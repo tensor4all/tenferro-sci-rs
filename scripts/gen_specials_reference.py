@@ -13,6 +13,9 @@ Outputs (committed; regenerating them is a separate commit):
 
 * crates/specials/tests/data/<function>.csv  -- reference values
 * crates/specials/tests/data/special_values.csv  -- SciPy's non-finite / zero results
+* crates/specials/tests/data/erf_special_values.csv  -- the same for the
+  error-function family of #9 (`uv run scripts/gen_specials_reference.py erf`
+  writes only those and their reference files)
 * crates/specials/tests/data/elementary_special_values.csv  -- the same for the
   elementary helpers of #19 (`uv run scripts/gen_specials_reference.py elementary`
   writes only those and their reference files)
@@ -1938,6 +1941,283 @@ def write_ortho_special_values():
 
 
 # --------------------------------------------------------------------------
+# Error-function family (#9): points for the double-double algorithms of
+# `generic/erf.rs` (both sides of every switch, the overflow and underflow
+# edges, fixed-seed random double-double arguments) and SciPy's exact results.
+# The references are mpmath's under `stable()`; the inverses solve the forward
+# function by `findroot`, in log form for small arguments, and `owens_t` is a
+# quadrature checked by two rules and by T(h, 1) (as in import_xsref.py).
+# --------------------------------------------------------------------------
+
+RNGF = random.Random(20261128)
+
+
+def rndf(lo, hi, log=False):
+    """rnd() with this family's own generator."""
+    if log:
+        u = mp.exp(mp.log(lo) + (mp.log(hi) - mp.log(lo)) * mp.mpf(RNGF.random()))
+    else:
+        u = mp.mpf(lo) + (mp.mpf(hi) - mp.mpf(lo)) * mp.mpf(RNGF.random())
+    return ("dd", u * (1 + mp.mpf(RNGF.random()) * mp.mpf(2) ** -60))
+
+
+def _neg(points):
+    return [("dd", -mpv(arg(p))) for p in points]
+
+
+def mp_erfc_safe(x):
+    return mp.erfc(x)
+
+
+def _asym_sum(x, sign):
+    """sum_n sign^n (2n-1)!!/(2x^2)^n, summed while the terms decrease (DLMF 7.12.1);
+    for |x| > 1e4 the smallest term is below e^(-10^8), far beyond any precision used."""
+    u = 1 / (2 * x * x)
+    s, t, n = mp.mpf(1), mp.mpf(1), 1
+    while True:
+        nt = t * (2 * n - 1) * u * sign
+        if abs(nt) >= abs(t) or abs(nt) < abs(s) * mp.mpf(2) ** -(mp.mp.prec + 10):
+            break
+        s, t, n = s + nt, nt, n + 1
+    return s
+
+
+def mp_erfcx(x):
+    if x > 1e4:
+        # mpmath 1.3.0's erfc raises OverflowError for huge x.
+        return _asym_sum(x, -1) / (x * mp.sqrt(mp.pi))
+    return mp.erfc(x) * mp.exp(x * x)
+
+
+def mp_erfi(x):
+    return mp.erfi(x)
+
+
+def mp_dawsn(x):
+    if abs(x) > 30:
+        return _asym_sum(x, 1) / (2 * x)
+    return mp.sqrt(mp.pi) / 2 * mp.exp(-x * x) * mp.erfi(x)
+
+
+def mp_log_ndtr(x):
+    t = x / mp.sqrt(2)
+    if x < -1e4:
+        return mp.log(_asym_sum(-t, -1) / (-t * mp.sqrt(mp.pi)) / 2) - t * t
+    if x < 0:
+        return mp.log(mp.erfc(-t) / 2)
+    return mp.log1p(-mp.erfc(t) / 2)
+
+
+def _erfcinv_mp(y):
+    if y >= mp.mpf(1) / 2:
+        with mp.workprec(mp.mp.prec + _extra(1, y) + 10):
+            return +mp.erfinv(1 - y)
+    return _erfcinv_log(mp.log(y))
+
+
+def _erfcinv_log(ly):
+    """The z with ln erfc z = ly (ly <= ln 1/2): Newton's method on
+    ln erfcx(z) - z^2 - ly, whose derivative is -2/(sqrt(pi) erfcx z) (DLMF 7.10),
+    from sqrt(-ly), at 20 extra bits, until the step is below 2^-(prec+10) z."""
+    with mp.workprec(mp.mp.prec + 20):
+        ly = +ly
+        z = mp.sqrt(-ly) if ly < -1 else mp.mpf(1) / 2
+        for _ in range(200):
+            e = mp_erfcx(z)
+            dz = (mp.log(e) - z * z - ly) * e * mp.sqrt(mp.pi) / 2
+            z += dz
+            if abs(dz) <= abs(z) * mp.mpf(2) ** -(mp.mp.prec - 10):
+                break
+        else:
+            raise RuntimeError(f"erfcinv Newton did not converge for ln y = {ly}")
+    return +z
+
+
+def mp_erfinv(y):
+    if not -1 < y < 1 or y == 0:
+        return None
+    if abs(y) <= mp.mpf(1) / 2:
+        return mp.erfinv(y)
+    with mp.workprec(mp.mp.prec + _extra(1, y) + 10):
+        q = 1 - abs(y)
+    return mp.sign(y) * _erfcinv_mp(q)
+
+
+def mp_erfcinv(y):
+    if not 0 < y < 2 or y == 1:
+        return None
+    return _erfcinv_mp(y)
+
+
+def mp_ndtri(p):
+    if not 0 < p < 1 or p == mp.mpf(1) / 2:
+        return None
+    return -mp.sqrt(2) * _erfcinv_mp(2 * p)
+
+
+def mp_ndtri_exp(y):
+    if not y < 0:
+        return None
+    if y < -2:
+        return -mp.sqrt(2) * _erfcinv_log(y + mp.log(2))
+    with mp.workprec(mp.mp.prec + 20):
+        p = mp.exp(y)
+        if p > mp.mpf(1) / 2:
+            return mp.sqrt(2) * _erfcinv_mp(-2 * mp.expm1(y))
+        return -mp.sqrt(2) * _erfcinv_mp(2 * p)
+
+
+def _owens_t_int(h, a):
+    g = lambda u: mp.exp(-u * u / 2) / (1 + (u / h) ** 2)
+    ah = a * h
+    pts = [mp.mpf(0)] + [mp.mpf(p) for p in (0.5, 1, 2, 4, 8, 16, 32) if p < ah] + [ah]
+    ts = mp.quad(g, pts, method="tanh-sinh")
+    gl = mp.quad(g, pts, method="gauss-legendre")
+    if abs(ts - gl) > abs(ts) * mp.mpf(2) ** -150:
+        raise RuntimeError(f"owens_t quadratures disagree at h={h}, a={a}")
+    return ts * mp.exp(-h * h / 2) / (2 * mp.pi * h)
+
+
+def mp_owens_t(h, a):
+    h = abs(h)
+    sgn = -1 if a < 0 else 1
+    a = abs(a)
+    if a == 0:
+        return None
+    if h == 0:
+        return sgn * mp.atan(a) / (2 * mp.pi)
+    if a <= 1:
+        return sgn * _owens_t_int(h, a)
+    q1, q2 = mp.ncdf(-h), mp.ncdf(-a * h)
+    return sgn * ((q1 + q2) / 2 - q1 * q2 - _owens_t_int(a * h, 1 / a))
+
+
+def mp_voigt(x, sigma, gamma):
+    if sigma == 0:
+        return None if gamma == 0 else gamma / mp.pi / (x * x + gamma * gamma)
+    if gamma == 0:
+        return mp.exp(-(x / sigma) ** 2 / 2) / (sigma * mp.sqrt(2 * mp.pi))
+    z = mp.mpc(x, gamma) / (sigma * mp.sqrt(2))
+    return mp.re(mp.exp(-z * z) * mp.erfc(-1j * z)) / (sigma * mp.sqrt(2 * mp.pi))
+
+
+def _mp_fresnel(which):
+    def f(x):
+        with mp.workprec(mp.mp.prec + max(0, 2 * (mp.mag(x) + 1))):
+            return +(mp.fresnels(x) if which == "s" else mp.fresnelc(x))
+    f.__name__ = f"mp_fresnel_{which}"
+    return f
+
+
+def _sc_fresnel(i):
+    return lambda x: sc.fresnel(x)[i]
+
+
+SW = 1.5  # series / continued fraction
+SWD = 8.75  # Dawson series / asymptotic series
+ERF_X = [1e-300, 1e-20, -1e-10, 0.003, 0.25, 0.5, 1.0, 1.4999999999999998, 1.5, 2.0, 3.0, 5.0, 6.0, -0.7, -2.5, -6.0, THIRD, MTHIRD, PI]
+ERF_X += around(SW) + _neg(around(SW)) + [rndf(-6, 6) for _ in range(NR)] + [rndf(1e-20, 1, log=True) for _ in range(NR // 4)]
+ERFC_X = [1e-300, 0.1, 0.5, 1.0, 1.5, 2.0, 5.0, 10.0, 20.0, 26.0, 26.5, 26.6, 27.0, 27.2, -0.5, -1.5, -3.0, -10.0, THIRD, MTHIRD, PI]
+ERFC_X += around(SW) + _neg(around(SW)) + around(26.5) + [rndf(-5, 27) for _ in range(NR)] + [rndf(1.5, 27) for _ in range(NR // 2)]
+ERFCX_X = [1e-300, 0.5, 1.5, 2.0, 10.0, 50.0, 1e3, 1e8, 1e10, 1e20, 1e100, 1e200, 1e300, 1.7e308, -0.5, -1.5, -5.0, -20.0, -26.0, -26.6, THIRD, MTHIRD]
+ERFCX_X += around(SW) + _neg(around(SW)) + around(2**27) + [rndf(-26, 30) for _ in range(NR)] + [rndf(1, 1e300, log=True) for _ in range(NR // 2)]
+ERFI_X = [1e-300, 1e-20, 0.5, 1.0, 3.0, 8.0, 8.75, 9.0, 15.0, 20.0, 26.0, 26.6, 26.64, -1.0, -10.0, -26.6, THIRD, MTHIRD, PI]
+ERFI_X += around(SWD) + _neg(around(SWD)) + [rndf(-26.6, 26.6) for _ in range(NR)]
+DAWSN_X = [1e-300, 1e-20, 0.5, 0.9241388730, 1.0, 5.0, 8.75, 9.0, 20.0, 100.0, 1e10, 1e100, 1e154, 1e200, 1e300, 1.7e308, -1.0, -20.0, THIRD, MTHIRD, PI]
+DAWSN_X += around(SWD) + _neg(around(SWD)) + [rndf(-30, 30) for _ in range(NR)] + [rndf(10, 1e300, log=True) for _ in range(NR // 4)]
+_SW2 = mp.mpf(SW) * mp.sqrt(2)
+NDTR_X = [1e-300, 0.5, 1.0, 2.0, 2.12, 2.13, 5.0, 8.0, 9.0, -0.5, -1.0, -2.12, -2.13, -5.0, -10.0, -20.0, -30.0, -37.0, -37.5, -38.0, -38.4, THIRD, MTHIRD, PI]
+NDTR_X += around(_SW2) + _neg(around(_SW2)) + [rndf(-38, 8) for _ in range(NR)]
+LOG_NDTR_X = [1e-300, 0.5, 1.0, 2.0, 5.0, 8.0, 10.0, 20.0, 30.0, 37.0, -0.5, -1.0, -2.0, -2.13, -5.0, -10.0, -40.0, -100.0, -1e5, -1e10, -1e100, -1e150, THIRD, MTHIRD, PI]
+LOG_NDTR_X += around(1) + _neg(around(1)) + around(_SW2) + _neg(around(_SW2)) + [rndf(-100, 10) for _ in range(NR)] + _neg([rndf(10, 1e150, log=True) for _ in range(NR // 4)])
+ERFINV_Y = [1e-300, 1e-20, 1e-10, 9.9e-8, 1.01e-7, 1e-6, 1e-4, 1e-3, 0.1, 0.3, 0.5, 0.75, 0.9, 0.999, 1 - 2.0**-53, -0.2, -0.5, -0.99, ("dd", 1 - mp.mpf("1e-25")), ("dd", -1 + mp.mpf("1e-30")), THIRD, MTHIRD]
+ERFINV_Y += around(0.5) + _neg(around(0.5)) + [rndf(-1, 1) for _ in range(NR)] + [rndf(1e-20, 0.5, log=True) for _ in range(NR // 4)]
+ERFCINV_Y = [5e-324, 1e-320, 2.2250738585072014e-308, 1e-300, 1e-100, 1e-20, 1e-5, 0.1, 0.3, 0.5, 0.75, 0.999999, 1.000001, 1.25, 1.5, 1.9, 1.99999, 2 - 2.0**-52, ("dd", 1 + mp.mpf("1e-25")), ("dd", 2 - mp.mpf("1e-25")), THIRD, 1.7]
+ERFCINV_Y += around(0.5) + around(1.5) + [rndf(0, 2) for _ in range(NR)] + [rndf(1e-300, 0.5, log=True) for _ in range(NR // 2)]
+NDTRI_P = [5e-324, 1e-300, 1e-100, 1e-20, 1e-5, 0.01, 0.1, 0.2, 0.25, 0.3, 0.6, 0.75, 0.9, 0.99, 1 - 1e-10, 1 - 2.0**-53, ("dd", mp.mpf(1) / 2 + mp.mpf("1e-25")), ("dd", 1 - mp.mpf("1e-25")), THIRD]
+NDTRI_P += around(0.25) + around(0.75) + [rndf(0, 1) for _ in range(NR)] + [rndf(1e-300, 0.25, log=True) for _ in range(NR // 2)]
+_L14, _L34 = mp.log(mp.mpf(1) / 4), mp.log(mp.mpf(3) / 4)
+NDTRI_EXP_Y = [-1e-300, -1e-20, -1e-5, -0.1, -0.5, -1.0, -2.0, -3.0, -10.0, -100.0, -745.0, -1e5, -2e5, -1e6, -1e10, -1e100, -1e300, -8.98846567431158e307, -1.7976931348623157e308, MTHIRD]
+NDTRI_EXP_Y += around(_L14) + around(_L34) + around(-2) + [rndf(-10, 0) for _ in range(NR)] + _neg([rndf(10, 1e300, log=True) for _ in range(NR // 2)])
+FRESNEL_X = [1e-300, 1e-100, 1e-20, 0.1, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 5.0, 10.0, 36974.0, 1e5, 1e8, 1e10, 1e15, 1e20, 2.0**27, 1e100, 1e150, -0.7, -3.3, THIRD, MTHIRD, PI]
+FRESNEL_X += around(SW) + _neg(around(SW)) + around(2**27) + [rndf(-10, 10) for _ in range(NR)] + [rndf(1, 1e6, log=True) for _ in range(NR // 2)]
+OWENS_T_HA = [(0.0, 0.5), (0.0, 3.0), (0.5, 1.0), (3.0, 1.0), (-2.0, -1.0), (0.5, 0.5), (1.0, 0.25), (2.0, 0.9), (5.0, 0.3), (0.3, 5.0), (THIRD, 1.0), (PI, -1.0), (1.0, ("dd", mp.mpf(1) / 2))]
+VOIGT_XSG = [(1.0, 0.0, 1.0), (0.0, 0.0, 2.0), (-3.0, 0.0, 0.5), (1.0, 1.0, 0.0), (5.0, 2.0, 0.0), (0.0, 1.0, 0.0), (THIRD, 0.0, PI), (THIRD, PI, 0.0), (1.0, 1.0, 1.0), (2.0, 0.5, 0.1), (-4.0, 1.0, 3.0)]
+
+ERF_FAMILY = {
+    "erf": (1, ERF_X, mp.erf, sc.erf),
+    "erfc": (1, ERFC_X, mp_erfc_safe, sc.erfc),
+    "erfcx": (1, ERFCX_X, mp_erfcx, sc.erfcx),
+    "erfi": (1, ERFI_X, mp_erfi, sc.erfi),
+    "dawsn": (1, DAWSN_X, mp_dawsn, sc.dawsn),
+    "ndtr": (1, NDTR_X, mp.ncdf, sc.ndtr),
+    "log_ndtr": (1, LOG_NDTR_X, mp_log_ndtr, sc.log_ndtr),
+    "erfinv": (1, ERFINV_Y, mp_erfinv, sc.erfinv),
+    "erfcinv": (1, ERFCINV_Y, mp_erfcinv, sc.erfcinv),
+    "ndtri": (1, NDTRI_P, mp_ndtri, sc.ndtri),
+    "ndtri_exp": (1, NDTRI_EXP_Y, mp_ndtri_exp, sc.ndtri_exp),
+    "fresnel_s": (1, FRESNEL_X, _mp_fresnel("s"), _sc_fresnel(0)),
+    "fresnel_c": (1, FRESNEL_X, _mp_fresnel("c"), _sc_fresnel(1)),
+    "owens_t": (2, OWENS_T_HA, mp_owens_t, sc.owens_t),
+    "voigt_profile": (3, VOIGT_XSG, mp_voigt, sc.voigt_profile),
+}
+FUNCS.update(ERF_FAMILY)
+
+# SciPy's exact results (non-finite, signed zero, +-1, +-1/2, 2).
+ERF_SPECIAL = [
+    ("erf", sc.erf, [(0.0,), (-0.0,), (INF,), (-INF,), (NAN,), (10.0,), (-10.0,)]),
+    ("erfc", sc.erfc, [(INF,), (-INF,), (NAN,), (0.0,), (-0.0,), (30.0,), (-30.0,), (1e300,)]),
+    ("erfcx", sc.erfcx, [(INF,), (-INF,), (NAN,), (0.0,), (-30.0,), (-1e300,)]),
+    ("erfi", sc.erfi, [(0.0,), (-0.0,), (INF,), (-INF,), (NAN,), (30.0,), (-30.0,)]),
+    ("dawsn", sc.dawsn, [(0.0,), (-0.0,), (INF,), (-INF,), (NAN,)]),
+    ("ndtr", sc.ndtr, [(0.0,), (-0.0,), (INF,), (-INF,), (NAN,), (-40.0,), (40.0,)]),
+    ("log_ndtr", sc.log_ndtr, [(INF,), (-INF,), (NAN,), (40.0,)]),
+    ("erfinv", sc.erfinv, [(0.0,), (-0.0,), (1.0,), (-1.0,), (1.5,), (-1.5,), (INF,), (NAN,)]),
+    ("erfcinv", sc.erfcinv, [(0.0,), (-0.0,), (1.0,), (2.0,), (-1.0,), (2.5,), (INF,), (NAN,)]),
+    ("ndtri", sc.ndtri, [(0.0,), (-0.0,), (0.5,), (1.0,), (-0.5,), (1.5,), (INF,), (NAN,)]),
+    ("ndtri_exp", sc.ndtri_exp, [(0.0,), (-0.0,), (1.0,), (-INF,), (INF,), (NAN,)]),
+    ("fresnel_s", _sc_fresnel(0), [(0.0,), (-0.0,), (INF,), (-INF,), (NAN,), (2.0**512,), (-1e200,)]),
+    ("fresnel_c", _sc_fresnel(1), [(0.0,), (-0.0,), (INF,), (-INF,), (NAN,), (2.0**512,), (-1e200,)]),
+    ("owens_t", sc.owens_t, [(0.0, 0.0), (1.0, 0.0), (1.0, -0.0), (INF, 1.0), (NAN, 1.0), (1.0, NAN), (0.0, INF), (0.0, -INF), (-INF, 0.5)]),
+    ("voigt_profile", sc.voigt_profile, [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (NAN, 0.0, 0.0), (NAN, 1.0, 1.0), (1.0, NAN, 1.0), (INF, 1.0, 1.0), (INF, 0.0, 1.0), (INF, 1.0, 0.0)]),
+]
+ERF_EXACT = (0.0, 1.0, -1.0, 0.5, -0.5, 0.25, -0.25, 2.0)
+
+
+def xsf_erf_rules(name, args):
+    """The value xsf at the pinned commit gives where SciPy 1.16.3 differs, or None:
+    SciPy's `erfinv` is Boost's (`+0` at `-0`; Cephes' `erfinv` keeps `-0`), and
+    SciPy 1.16.3 vendors an xsf from before gh-386 (`tests/xsf_tests/test_fresnel.cpp`,
+    "fresnel huge x"), whose `fresnel` is NaN once `x * x` overflows (now +-1/2)."""
+    x = args[0]
+    if name == "erfinv" and x == 0.0 and math.copysign(1.0, x) < 0:
+        return -0.0
+    if name in ("fresnel_s", "fresnel_c") and math.isfinite(x) and x * x == math.inf:
+        return math.copysign(0.5, x)
+    return None
+
+
+def write_erf_special_values():
+    lines = [
+        HEADER,
+        "# columns: function,a0,a1,a2,expected,scipy  (exact results: non-finite, signed zero, +-1, +-1/2, +-1/4 or 2)\n",
+        "# expected = SciPy's value, except erfinv(-0) (SciPy's erfinv is Boost's) and fresnel once x*x\n",
+        "# overflows (fixed in xsf by gh-386, after SciPy 1.16.3): see xsf_erf_rules.\n",
+    ]
+    for name, f, cases in ERF_SPECIAL:
+        for args in cases:
+            with np.errstate(all="ignore"):
+                v = float(f(*args))
+            if math.isfinite(v) and v not in ERF_EXACT:
+                raise SystemExit(f"{name}{args} = {v} is not a special value")
+            rule = xsf_erf_rules(name, args)
+            expected = v if rule is None else rule
+            a = list(args) + [""] * (3 - len(args))
+            lines.append(",".join([name] + [fmt(x) if x != "" else "" for x in a] + [fmt(expected), fmt(v)]) + "\n")
+    (DATA / "erf_special_values.csv").write_text("".join(lines))
+
+
+# --------------------------------------------------------------------------
 # Constant tables for the precision-adaptive (generic) algorithms.
 # --------------------------------------------------------------------------
 
@@ -2059,13 +2339,18 @@ if __name__ == "__main__":
         write_reference(list(ORTHO))
         write_ortho_special_values()
         raise SystemExit(0)
+    if only == ["erf"]:
+        write_reference(list(ERF_FAMILY))
+        write_erf_special_values()
+        raise SystemExit(0)
     if only == ["tables"]:
         write_tables()
         raise SystemExit(0)
     write_reference(only)
-    write_special_values([n for n in only if n not in ELEMENTARY and n not in ORTHO] if only else None)
+    write_special_values([n for n in only if n not in ELEMENTARY and n not in ORTHO and n not in ERF_FAMILY] if only else None)
     if not only:
         write_elementary_special_values()
         write_ortho_special_values()
+        write_erf_special_values()
         write_tables()
     print("wrote", DATA, "" if only else "and " + str(CRATE / "src" / "generic" / "tables.rs"))

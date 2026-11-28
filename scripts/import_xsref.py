@@ -424,6 +424,176 @@ def ref_pmv(m, v, x):
     return mp.legenp(mp.mpf(v), int(m), mp.mpf(x), type=2)
 
 
+# Error-function family (#9).
+
+
+def ref_erf(x):
+    return mp.erf(x)
+
+
+def ref_erfc(x):
+    if abs(x) > 1e6:
+        # mpmath 1.3.0's erfc raises OverflowError for huge x. erfc(x) < e^(-10^12) here,
+        # which rounds to 0 in double-double (and erfc(-x) = 2 - erfc(x) to 2).
+        return mp.mpf(0) if x > 0 else mp.mpf(2)
+    return mp.erfc(x)
+
+
+def ref_erfcx(x):
+    x = mp.mpf(x)
+    return mp.erfc(x) * mp.exp(x * x)
+
+
+def ref_erfi(x):
+    if abs(x) > 30:
+        # e^(x^2) is far beyond the double range; mpmath's erfi is slow there.
+        return mp.inf if x > 0 else -mp.inf
+    return mp.erfi(x)
+
+
+def _dawson_asymptotic(x):
+    """D(x) ~ 1/(2x) sum (2n-1)!!/(2x^2)^n (DLMF 7.12.1 with D = sqrt(pi)/2 e^(-x^2) erfi x),
+    summed to its smallest term, which is below e^(-x^2) < 2^-1298 for |x| > 30."""
+    x = mp.mpf(x)
+    u = 1 / (2 * x * x)
+    s, t, n = mp.mpf(1), mp.mpf(1), 1
+    while True:
+        nt = t * (2 * n - 1) * u
+        if abs(nt) >= abs(t) or abs(nt) < abs(s) * mp.mpf(2) ** -(mp.mp.prec + 10):
+            break
+        s += nt
+        t = nt
+        n += 1
+    return s / (2 * x)
+
+
+def ref_dawsn(x):
+    if abs(x) > 30:
+        return _dawson_asymptotic(x)
+    x = mp.mpf(x)
+    return mp.sqrt(mp.pi) / 2 * mp.exp(-x * x) * mp.erfi(x)
+
+
+def ref_voigt_profile(x, sigma, gamma):
+    """Re w(z) / (sigma sqrt(2 pi)), z = (x + i gamma) / (sigma sqrt 2), with w(z) =
+    e^(-z^2) erfc(-iz) (DLMF 7.2.3), as xsf's formula (also for negative sigma, gamma)."""
+    x, sigma, gamma = mp.mpf(x), mp.mpf(sigma), mp.mpf(gamma)
+    if sigma == 0:
+        if gamma == 0:
+            return None  # a delta: SciPy's 0 / inf are checked through xsref
+        return gamma / mp.pi / (x * x + gamma * gamma)
+    if gamma == 0:
+        return mp.exp(-(x / sigma) ** 2 / 2) / (sigma * mp.sqrt(2 * mp.pi))
+    z = mp.mpc(x, gamma) / (sigma * mp.sqrt(2))
+    w = mp.exp(-z * z) * mp.erfc(-1j * z)
+    return mp.re(w) / (sigma * mp.sqrt(2 * mp.pi))
+
+
+def _erfcinv(y):
+    """The z with erfc(z) = y, 0 < y < 2: erfinv(1 - y) with 1 - y exact, or, for
+    y < 1/2, a root of ln erfc(z) = ln y (which keeps tiny y representable)."""
+    y = mp.mpf(y)
+    if y >= mp.mpf(1) / 2:
+        with mp.workprec(mp.mp.prec + extra_bits(1, y) + 10):
+            return +mp.erfinv(1 - y)
+    ly = mp.log(y)
+    z0 = mp.sqrt(-ly)
+    with mp.workprec(mp.mp.prec + 20):
+        z = mp.findroot(lambda z: mp.log(mp.erfc(z)) - ly, z0, tol=mp.mpf(2) ** -(mp.mp.prec + 10))
+    return +z
+
+
+def ref_erfcinv(y):
+    if not 0 < y < 2:
+        return None
+    return _erfcinv(y)
+
+
+def ref_ndtr(x):
+    if abs(x) > 1e6:
+        # As in ref_erfc: mpmath raises OverflowError; the tail is below e^(-10^12).
+        return mp.mpf(1) if x > 0 else mp.mpf(0)
+    return mp.ncdf(x)
+
+
+def ref_ndtri(p):
+    if not 0 < p < 1:
+        return None
+    return -mp.sqrt(2) * _erfcinv(2 * mp.mpf(p))
+
+
+def _owens_t(h, a):
+    """T(h, a) = 1/(2 pi) int_0^a e^(-h^2 (1 + x^2) / 2) / (1 + x^2) dx for h > 0, 0 < a <= 1.
+
+    Integrated in u = h x, where the integrand e^(-u^2/2) / (1 + u^2/h^2) varies on a unit scale,
+    split at u = 1/2, 1, 2, ..., 32. A quadrature error does not shrink with the working precision,
+    so `stable()` would not see it: the tanh-sinh and Gauss-Legendre values must agree to 2^-150,
+    and `_owens_t_self_test` checks the exact T(h, 1) = Q(h)(1 - Q(h))/2 (Owen 1956).
+    """
+    g = lambda u: mp.exp(-u * u / 2) / (1 + (u / h) ** 2)
+    ah = a * h
+    pts = [mp.mpf(0)] + [mp.mpf(p) for p in (0.5, 1, 2, 4, 8, 16, 32) if p < ah] + [ah]
+    ts = mp.quad(g, pts, method="tanh-sinh")
+    gl = mp.quad(g, pts, method="gauss-legendre")
+    if abs(ts - gl) > abs(ts) * mp.mpf(2) ** -150:
+        raise RuntimeError(f"owens_t quadratures disagree at h={h}, a={a}")
+    return ts * mp.exp(-h * h / 2) / (2 * mp.pi * h)
+
+
+def _owens_t_self_test():
+    for h in (1e-3, 0.5, 3.0, 35.51556396484375, 1e3):
+        h = mp.mpf(h)
+        q = mp.ncdf(-h)
+        exact = q * (1 - q) / 2
+        if abs(_owens_t(h, mp.mpf(1)) - exact) > exact * mp.mpf(2) ** -200:
+            raise RuntimeError(f"owens_t reference fails T(h, 1) at h={h}")
+
+
+def ref_owens_t(h, a):
+    h, a = abs(mp.mpf(h)), mp.mpf(a)
+    sgn = -1 if a < 0 else 1
+    a = abs(a)
+    if a == 0:
+        return mp.mpf(0)
+    if h == 0:
+        return sgn * mp.atan(a) / (2 * mp.pi)
+    if a <= 1:
+        return sgn * _owens_t(h, a)
+    if a * h > 1e5:
+        # T(ah, 1/a) < Q(ah)/2 < e^(-10^10): far below Q(h) / 2 at any precision used here.
+        q1 = mp.ncdf(-h)
+        return sgn * q1 / 2
+    # T(h, a) = (Q(h) + Q(ah)) / 2 - Q(h) Q(ah) - T(ah, 1/a), Q the upper normal tail (h >= 0, a > 0).
+    q1, q2 = mp.ncdf(-h), mp.ncdf(-a * h)
+    return sgn * ((q1 + q2) / 2 - q1 * q2 - _owens_t(a * h, 1 / a))
+
+
+def _fresnel(x, which):
+    """mpmath's S or C (normalized, DLMF 7.2.7-8). For |x| > 1e20, the asymptotic form
+    1/2 + f sin(pi x^2/2) - g cos(...) (DLMF 7.5.3-4, 7.12.2-3) with f = 1/(pi x), g = 1/(pi^2 x^3),
+    whose next terms are below 2^-190 relative there; x^2/2 is reduced modulo 2 exactly."""
+    x = mp.mpf(x)
+    if abs(x) <= 10**20:
+        with mp.workprec(mp.mp.prec + max(0, 2 * (mp.mag(x) + 1))):
+            return +(mp.fresnels(x) if which == "s" else mp.fresnelc(x))
+    s = -1 if x < 0 else 1
+    x = abs(x)
+    with mp.workprec(mp.mp.prec + 2 * mp.mag(x) + 20):
+        r = mp.fmod(x * x / 2, 2)
+        sn, cs = mp.sinpi(r), mp.cospi(r)
+        f, g = 1 / (mp.pi * x), 1 / (mp.pi**2 * x**3)
+        v = mp.mpf(1) / 2 + (f * sn - g * cs if which == "c" else -f * cs - g * sn)
+    return s * v
+
+
+def ref_fresnel_s(x):
+    return _fresnel(x, "s")
+
+
+def ref_fresnel_c(x):
+    return _fresnel(x, "c")
+
+
 # (crate name, xsref name, signature, reference, output column)
 FUNCS = [
     ("gamma", "gamma", "d-d", ref_gamma, 0),
@@ -471,6 +641,19 @@ FUNCS = [
     ("log1p", "log1p", "d-d", ref_log1p, 0),
     # Associated Legendre function (#16).
     ("pmv", "pmv", "d_d_d-d", ref_pmv, 0),
+    # Error-function family (#9). fresnel returns (S, C); each gets its own table.
+    ("erf", "erf", "d-d", ref_erf, 0),
+    ("erfc", "erfc", "d-d", ref_erfc, 0),
+    ("erfcx", "erfcx", "d-d", ref_erfcx, 0),
+    ("erfi", "erfi", "d-d", ref_erfi, 0),
+    ("dawsn", "dawsn", "d-d", ref_dawsn, 0),
+    ("voigt_profile", "voigt_profile", "d_d_d-d", ref_voigt_profile, 0),
+    ("erfcinv", "erfcinv", "d-d", ref_erfcinv, 0),
+    ("ndtr", "ndtr", "d-d", ref_ndtr, 0),
+    ("ndtri", "ndtri", "d-d", ref_ndtri, 0),
+    ("owens_t", "owens_t", "d_d-d", ref_owens_t, 0),
+    ("fresnel_s", "fresnel", "d-d_d", ref_fresnel_s, 0),
+    ("fresnel_c", "fresnel", "d-d_d", ref_fresnel_c, 1),
 ]
 
 
@@ -485,6 +668,8 @@ def main(xsref: Path, only: list[str] | None = None):
     tables = xsref / "src" / "xsref" / "tables" / "scipy_special_tests"
     OUT.mkdir(parents=True, exist_ok=True)
     mp.mp.prec = BASE_PREC
+    if not only or "owens_t" in only:
+        _owens_t_self_test()
     for name, xname, sig, ref, col in FUNCS:
         if only and name not in only:
             continue
@@ -493,7 +678,7 @@ def main(xsref: Path, only: list[str] | None = None):
         out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
         tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
         nargs = len(inp[0])
-        which = f" (output out{col})" if name.startswith("ellipj_") else ""
+        which = f" (output out{col})" if name.startswith(("ellipj_", "fresnel_")) else ""
         lines = [
             f"# imported from scipy/xsref {commit} tables/scipy_special_tests/{xname}/*_{sig}.parquet{which}\n",
             f"# by scripts/import_xsref.py on {datetime.date.today().isoformat()}; xsref is BSD-3-Clause.\n",
