@@ -17,6 +17,7 @@ pub(crate) mod digamma;
 pub(crate) mod digammainv;
 pub(crate) mod elementary;
 pub(crate) mod ellip;
+pub(crate) mod erf;
 pub(crate) mod gamma;
 pub(crate) mod gen_harmonic;
 pub(crate) mod legendre;

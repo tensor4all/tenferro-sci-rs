@@ -93,6 +93,21 @@ pub fn data(name: &str) -> (&'static str, usize) {
         "elliprj" => (include_str!("../tests/data/elliprj.csv"), 4),
         "elliprg" => (include_str!("../tests/data/elliprg.csv"), 3),
         "agm" => (include_str!("../tests/data/agm.csv"), 2),
+        "erf" => (include_str!("../tests/data/erf.csv"), 1),
+        "erfc" => (include_str!("../tests/data/erfc.csv"), 1),
+        "erfcx" => (include_str!("../tests/data/erfcx.csv"), 1),
+        "erfi" => (include_str!("../tests/data/erfi.csv"), 1),
+        "dawsn" => (include_str!("../tests/data/dawsn.csv"), 1),
+        "ndtr" => (include_str!("../tests/data/ndtr.csv"), 1),
+        "log_ndtr" => (include_str!("../tests/data/log_ndtr.csv"), 1),
+        "erfinv" => (include_str!("../tests/data/erfinv.csv"), 1),
+        "erfcinv" => (include_str!("../tests/data/erfcinv.csv"), 1),
+        "ndtri" => (include_str!("../tests/data/ndtri.csv"), 1),
+        "ndtri_exp" => (include_str!("../tests/data/ndtri_exp.csv"), 1),
+        "fresnel_s" => (include_str!("../tests/data/fresnel_s.csv"), 1),
+        "fresnel_c" => (include_str!("../tests/data/fresnel_c.csv"), 1),
+        "owens_t" => (include_str!("../tests/data/owens_t.csv"), 2),
+        "voigt_profile" => (include_str!("../tests/data/voigt_profile.csv"), 3),
         "cosm1" => (include_str!("../tests/data/cosm1.csv"), 1),
         "log1pmx" => (include_str!("../tests/data/log1pmx.csv"), 1),
         "xlogy" => (include_str!("../tests/data/xlogy.csv"), 2),
@@ -187,6 +202,26 @@ pub fn special_values() -> Vec<(String, Vec<f64>, f64)> {
 /// (see `scripts/gen_specials_reference.py`).
 pub fn elementary_special_values() -> Vec<(String, Vec<f64>, f64, f64)> {
     include_str!("../tests/data/elementary_special_values.csv")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| {
+            let f: Vec<&str> = l.split(',').collect();
+            let args = f[1..4]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .map(|s| num(s))
+                .collect();
+            (f[0].to_string(), args, num(f[4]), num(f[5]))
+        })
+        .collect()
+}
+
+/// The exact results of the error-function family (#9):
+/// `(function, args, expected, scipy)`, with signed zeros. `expected` is
+/// SciPy's value except where xsf at the pinned commit differs
+/// (`xsf_erf_rules` in `scripts/gen_specials_reference.py`).
+pub fn erf_special_values() -> Vec<(String, Vec<f64>, f64, f64)> {
+    include_str!("../tests/data/erf_special_values.csv")
         .lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .map(|l| {
@@ -357,6 +392,18 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         "cbrt" => (include_str!("../tests/data/xsref/cbrt.csv"), 1),
         "expm1" => (include_str!("../tests/data/xsref/expm1.csv"), 1),
         "log1p" => (include_str!("../tests/data/xsref/log1p.csv"), 1),
+        "erf" => (include_str!("../tests/data/xsref/erf.csv"), 1),
+        "erfc" => (include_str!("../tests/data/xsref/erfc.csv"), 1),
+        "erfcx" => (include_str!("../tests/data/xsref/erfcx.csv"), 1),
+        "erfi" => (include_str!("../tests/data/xsref/erfi.csv"), 1),
+        "dawsn" => (include_str!("../tests/data/xsref/dawsn.csv"), 1),
+        "erfcinv" => (include_str!("../tests/data/xsref/erfcinv.csv"), 1),
+        "ndtr" => (include_str!("../tests/data/xsref/ndtr.csv"), 1),
+        "ndtri" => (include_str!("../tests/data/xsref/ndtri.csv"), 1),
+        "fresnel_s" => (include_str!("../tests/data/xsref/fresnel_s.csv"), 1),
+        "fresnel_c" => (include_str!("../tests/data/xsref/fresnel_c.csv"), 1),
+        "owens_t" => (include_str!("../tests/data/xsref/owens_t.csv"), 2),
+        "voigt_profile" => (include_str!("../tests/data/xsref/voigt_profile.csv"), 3),
         "pmv" => (include_str!("../tests/data/xsref/pmv.csv"), 3),
         _ => panic!("no xsref table for {name}"),
     };

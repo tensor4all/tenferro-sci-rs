@@ -78,6 +78,7 @@ where they pin a boundary. A random sweep complements this set.
   | `carlson_ratchet.rs` | `df64_homogeneity`, `df64_homogeneity_beyond_spread_600`, `df64_reference_table` | `Df64` only, as before #30. |
   | `orthogonal.rs` | `integer_degree_df64_matches_mpmath`, `real_degree_df64_is_as_accurate_as_the_f64_kernel`, `legendre_functions_df64_match_mpmath`, `pmv_real_degree_df64_is_as_accurate_as_the_f64_kernel`, `second_kind_df64_matches_mpmath`, `df64_second_kind_backward_recurrence_is_consistent` | Their tolerances (1e-29 to 2e-29) and checks are statements about `Df64`. The other tests run their `f64` halves; `special_values_match_scipy`, `f64_limits_are_the_documented_ones` and `legendre_p_matches_the_legendre_polynomial_rows` gate only their `Df64` blocks. |
   | `xsf_orthogonal.rs` | none | Every test runs its `f64` case; `for_both!` adds the `Df64` case. |
+  | `erf.rs` (#9) | the five tests of its `df64` module | Their tolerances (1e-30 to 5e-30, `f64` accuracy for the `owens_t` and `voigt_profile` fallbacks) are statements about `Df64`; the five `f64` tests run without the feature. |
 
   A test name that says `df64` but runs without `xprec` (for example
   `n1_zetac_df64_is_minus_infinity_where_f64_is`) checks only its `f64`

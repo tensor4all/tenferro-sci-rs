@@ -120,7 +120,7 @@ SciPy's AI policy asks that issues there be written by a human.
 Not a bug in this repository or in xsf. The SciPy 1.16.3 used for the parity
 column of `tests/data/*.csv` was released before these xsf fixes, so its values
 differ from the pinned xsf (and from mpmath) on the affected rows; the parity
-check in `tests/reference.rs` skips them (`scipy_comparable`) and the rows are
+check in `tests/reference.rs` and `tests/erf.rs` skips them (`scipy_comparable`) and the rows are
 still checked against mpmath and, for `f64`, against xsf's own regression
 cases:
 
@@ -132,6 +132,9 @@ cases:
 | `stirling2` | gh-378 | Temme approximation for `n > 50`: 2e-5 at `S(51, 7)` |
 | `ellipj` | (xsf transformation for `m < 0`) | NaN in all four outputs for `m < 0`, e.g. `ellipj(0.0, -2.0)`; xsf evaluates `m < 0` through DLMF 22.17 |
 | `elliprf` | gh-467 | NaN or `-inf` if `x` is 0 or subnormal and `y * z` underflows, e.g. `elliprf(0, 1e-300, 1e-30)` (xsf: 3.1223528191531603e17) |
+| `erfcinv` | gh-309 | `0.5 y` loses precision or underflows for subnormal `y`: `erfcinv(5e-324) = inf` (xsf: 27.21329321081295) |
+| `ndtri_exp` | gh-458 | relative error up to 6.6e-13 for `-2^35 < y < -2048` (no Newton step after the `P2/Q2` rational function) |
+| `fresnel` | gh-386 | NaN once `x * x` overflows (`abs(x) >= 2^512`); xsf: `±1/2` (2 rows of `tests/data/erf_special_values.csv`) |
 | `sindg`, `tandg`, `cotdg` | scipy/scipy#20731 (xsf `tests/xsf_tests/test_trig.cpp`) | signed zeros and infinities: `sindg(-0) = +0`, `tandg(-0) = +0`, `tandg(-90) = +inf`, `tandg(540) = +0`, `cotdg(-0) = +inf`, `cotdg(270) = +0`, ... (18 rows of `tests/data/elementary_special_values.csv`, whose `expected` column follows xsf's tests and whose `scipy` column keeps SciPy's value) |
 
 
@@ -326,6 +329,8 @@ cases:
   - `Df64::ln` loses accuracy below about 1e-290, where `exp` in its Newton
     step has a subnormal low word: `Df64::from(1e-300).ln()` is off by 1.2e-27
     (relative).
+  - `Df64::exp` returns 0 for `x < -709.78` (the threshold of overflow), where `e^x` is a
+    subnormal `f64` down to about -745.
   - A product that is zero is `+0` whatever the signs:
     `Df64::from(-10.0) * Df64::from(0.0)` is `+0`.
 - **Upstream:** not reported.
@@ -333,7 +338,7 @@ cases:
   directly, `1 + x` evaluated exactly near `-1`, `exp2`/`exp10` with an exact
   integer split, `cbrt` by a Newton step from the `f64` root, non-finite
   arguments returned before `sin`/`cos`, zero products signed from the `f64`
-  product), and `generic::ln` now rescales arguments below 2^-900 (it
+  product), `generic/erf.rs` squares `e^{x/2}` below `e^-700`, and `generic::ln` now rescales arguments below 2^-900 (it
   previously did so only below `f64::MIN_POSITIVE`).
   `tests/elementary.rs::df64::xprec_defects_are_handled` checks them.
 
@@ -671,6 +676,50 @@ cases:
 - **Upstream:** not reported.
 - **Here:** `f64` keeps xsf's value (faithful port). `Df64` returns the finite value
   (`eval_chebyt_int(2, 9.4e153)` = `1.7672e308`).
+
+## scipy/xsf: Cephes `erfinv` loses accuracy for small `abs(y)` and next to `±1`
+
+- **Affects:** xsf `31177fd9` (`include/xsf/cephes/erfinv.h`), `xsf::cephes::erfinv`. SciPy's
+  `scipy.special.erfinv` is Boost's `erf_inv`, not this routine, and is accurate.
+- **Cause:** for `1e-7 <= abs(y) < 1` it returns `ndtri(0.5 (y + 1)) / √2`. Rounding `y + 1` costs up
+  to `ε/2` absolutely, which the inverse amplifies by `√π e^{x²}/abs(x)` (relative), `x` the result:
+  about `ε/abs(y)` near 0, and without bound towards `±1`.
+- **Examples** (relative error against mpmath): 8.0e-10 at `y = 1.01e-7`, 8.2e-11 at `1e-6`,
+  6.6e-12 at `1e-5`, 1.1e-13 at `1e-3`; `erfinv(1 - 2^-53) = +inf` (exact: 5.8635847487551676),
+  because `0.5 (y + 1)` rounds to 1.
+- **Fix upstream would be:** Newton steps on `erf(x) - y` (or Boost's rational approximations, as
+  SciPy uses).
+- **Upstream:** not reported.
+- **Here:** the `f64` path ports the routine as it is (the issue names `cephes/erfinv.h`); the mapping
+  table and the documentation of `specials::erfinv` state the loss, and `tests/erf.rs` checks it with the tolerance
+  `8 ε + ε √π e^{x²}/abs(x)` and exempts `erfinv(1 - 2^-53)` (`f64_known_limit`). The `Df64` path
+  refines the `f64` value by Newton's method and is accurate to 1e-30.
+
+## scipy/xsf: `erfi(x)` is `±inf` for `26.64 < abs(x) <= 26.71`, where it is finite
+
+- **Affects:** xsf `31177fd9` (`include/xsf/faddeeva.h`, real `Faddeeva::erfi`), and SciPy 1.16.3.
+- **Cause:** `erfi(x) = exp(x²) w_im(x)` returns `±inf` once `x² > 720`, and `exp(x²)` overflows from
+  `x² > 709.78`; with `w_im(x) ≈ 1/(√π x) ≈ 0.021` the product is finite up to `x² ≈ 713.6`.
+- **Example:** `erfi(26.7)` is `inf`; mpmath gives 8.4998672612689851e307.
+- **Upstream:** not reported.
+- **Here:** `f64` follows xsf; `tests/erf.rs` skips those points in the `f64` mpmath check
+  (`f64_known_limit`). `Df64` computes `(e^{x²/2} c) e^{x²/2}` and returns the finite value.
+
+## scipy/xsref: wrong `owens_t` references for large `h`
+
+- **Affects:** xsref `c5fde949`, `tables/scipy_special_tests/owens_t/*_d_d-d.parquet`: the 37 rows with
+  `h` in {7.88, 15.85, 31.31, 35.52} whose `gcc-linux-x86_64` tolerance is above 1e-13.
+- **Evidence:** the reference is off by up to 1.6%: at `h = 35.51556396484375`, `a = 0.9838473796844482`
+  xsref has 6.957895771347553e-277, but `T(h, a)` is within `e^{-1236}` of the exact
+  `T(h, 1) = Q(h)(1 - Q(h))/2 = 7.0680237901872...e-277` (Owen 1956; `Q` the normal upper tail).
+  xsf returns 7.0680...e-277 there; xsref's tolerance (0.0158) records the distance to its own wrong
+  value. Over the 37 rows xsf's relative error against a correct reference is at most 5.3e-16.
+- **Upstream:** not reported.
+- **Here:** `scripts/import_xsref.py` computes its own reference by quadrature in `u = h x`, checked by
+  two rules and against `T(h, 1)` (`_owens_t_self_test`). A first version of that quadrature, in `x`,
+  was itself off by 7e-5 at these points while two working precisions agreed (`stable()` cannot see a
+  quadrature error). `tests/erf.rs` keeps xsf's criterion on these rows and also checks the `f64`
+  result against the correct values (`f64_owens_t_is_accurate_where_xsref_is_not`, 1e-13).
 
 ## scipy/xsf and SciPy 1.16.3: values the pinned xsf fixed
 
