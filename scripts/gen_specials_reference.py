@@ -2121,7 +2121,7 @@ ERFC_X = [1e-300, 0.1, 0.5, 1.0, 1.5, 2.0, 5.0, 10.0, 20.0, 26.0, 26.5, 26.6, 27
 ERFC_X += around(SW) + _neg(around(SW)) + around(26.5) + [rndf(-5, 27) for _ in range(NR)] + [rndf(1.5, 27) for _ in range(NR // 2)]
 ERFCX_X = [1e-300, 0.5, 1.5, 2.0, 10.0, 50.0, 1e3, 1e8, 1e10, 1e20, 1e100, 1e200, 1e300, 1.7e308, -0.5, -1.5, -5.0, -20.0, -26.0, -26.6, THIRD, MTHIRD]
 ERFCX_X += around(SW) + _neg(around(SW)) + around(2**27) + [rndf(-26, 30) for _ in range(NR)] + [rndf(1, 1e300, log=True) for _ in range(NR // 2)]
-ERFI_X = [1e-300, 1e-20, 0.5, 1.0, 3.0, 8.0, 8.75, 9.0, 15.0, 20.0, 26.0, 26.6, 26.64, -1.0, -10.0, -26.6, THIRD, MTHIRD, PI]
+ERFI_X = [1e-300, 1e-20, 0.5, 1.0, 3.0, 8.0, 8.75, 9.0, 15.0, 20.0, 26.0, 26.6, 26.64, 26.68, 26.71, -26.7, -1.0, -10.0, -26.6, THIRD, MTHIRD, PI]
 ERFI_X += around(SWD) + _neg(around(SWD)) + [rndf(-26.6, 26.6) for _ in range(NR)]
 DAWSN_X = [1e-300, 1e-20, 0.5, 0.9241388730, 1.0, 5.0, 8.75, 9.0, 20.0, 100.0, 1e10, 1e100, 1e154, 1e200, 1e300, 1.7e308, -1.0, -20.0, THIRD, MTHIRD, PI]
 DAWSN_X += around(SWD) + _neg(around(SWD)) + [rndf(-30, 30) for _ in range(NR)] + [rndf(10, 1e300, log=True) for _ in range(NR // 4)]
