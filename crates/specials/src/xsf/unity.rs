@@ -1,8 +1,9 @@
 //! ln Γ(1 + x), cos(x) − 1, ln(1 + x) and ln(1 + x) − x for `f64`.
 //!
 //! Ported from xsf `include/xsf/cephes/unity.h` (`lgam1p`, `lgam1p_taylor`,
-//! `cosm1`, `log1p`, `log1pmx`). `expm1` of that header is not ported: the
-//! public `expm1` uses `f64::exp_m1`, which passes xsref's `expm1` table.
+//! `cosm1`, `log1p`, `log1pmx`, `expm1`). The public `expm1` uses
+//! `f64::exp_m1`, which passes xsref's `expm1` table; Cephes' `expm1` is used
+//! only inside `owens_t`, as in xsf.
 //! Cephes Math Library, Copyright 1984, 1987, 1989, 1992 by Stephen L.
 //! Moshier; `lgam1p` added by SciPy developers (2016); C++ translation by
 //! SciPy developers (2024).
@@ -11,6 +12,36 @@ use super::consts::{MACHEP, SCIPY_EULER};
 use super::gamma::lgam_sgn;
 use super::polevl::{p1evl, polevl};
 use super::zeta::zeta;
+
+const EP: [f64; 3] = [
+    1.2617719307481059087798E-4,
+    3.0299440770744196129956E-2,
+    9.9999999999999999991025E-1,
+];
+
+const EQ: [f64; 4] = [
+    3.0019850513866445504159E-6,
+    2.5244834034968410419224E-3,
+    2.2726554820815502876593E-1,
+    2.0000000000000000000897E0,
+];
+
+/// `e^x - 1`: `e^x = 1 + 2x P(x^2)/(Q(x^2) - P(x^2))` for `-0.5 <= x <= 0.5`.
+pub(crate) fn expm1(x: f64) -> f64 {
+    if !x.is_finite() {
+        if x.is_nan() || x > 0.0 {
+            return x;
+        }
+        return -1.0;
+    }
+    if !(-0.5..=0.5).contains(&x) {
+        return x.exp() - 1.0;
+    }
+    let xx = x * x;
+    let r = x * polevl(xx, &EP);
+    let r = r / (polevl(xx, &EQ) - r);
+    r + r
+}
 
 /// `xsf::cephes::detail::MAXITER`.
 const MAXITER: u64 = 500;

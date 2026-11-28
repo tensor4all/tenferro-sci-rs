@@ -2,6 +2,9 @@ Applies to src/xsf/lanczos.rs, ported from xsf include/xsf/cephes/lanczos.h,
 which was formed from Boost's lanczos.hpp:
 (C) Copyright John Maddock 2006.
 
+and to src/xsf/owens_t.rs, ported from xsf include/xsf/cephes/owens_t.h:
+Copyright Benjamin Sobotta 2012.
+
 Boost Software License - Version 1.0 - August 17th, 2003
 
 Permission is hereby granted, free of charge, to any person or organization
