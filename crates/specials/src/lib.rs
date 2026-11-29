@@ -1427,7 +1427,18 @@ pub fn erfcx<T: Real>(x: T) -> T {
 /// ```
 pub fn erfi<T: Real>(x: T) -> T {
     match T::STRATEGY {
-        Strategy::F64Kernels => k64(xsf::faddeeva::erfi(x.approx_f64())),
+        Strategy::F64Kernels => {
+            // xsf's `exp(x²)` takes a rounded `x²`, so its relative error grows like
+            // `x² ε` (1.4e-14 at 10, 6e-14 at 23) and it overflows from `|x| = 26.64`,
+            // although `erfi` is finite up to 26.71. Above 9 the
+            // generic kernel (exact `x²` split) is accurate to a few `ε` throughout.
+            let v = x.approx_f64();
+            k64(if v.abs() > 9.0 {
+                generic::erf::erfi(v)
+            } else {
+                xsf::faddeeva::erfi(v)
+            })
+        }
         Strategy::Adaptive => generic::erf::erfi(x),
     }
 }
@@ -1497,7 +1508,7 @@ pub fn voigt_profile<T: Real>(x: T, sigma: T, gamma: T) -> T {
 /// ```
 pub fn erfinv<T: Real>(y: T) -> T {
     match T::STRATEGY {
-        Strategy::F64Kernels => k64(xsf::erfinv::erfinv(y.approx_f64())),
+        Strategy::F64Kernels => k64(generic::erf::erfinv(y.approx_f64())),
         Strategy::Adaptive => generic::erf::erfinv(y),
     }
 }
