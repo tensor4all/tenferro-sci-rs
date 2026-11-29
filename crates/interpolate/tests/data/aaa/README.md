@@ -45,7 +45,8 @@ each with its own tolerance (worst observed deviation over all cases in the midd
 
 | Quantity | Worst observed | Tolerance | Notes |
 |---|---|---|---|
-| support points and values, number of samples kept, number of iterations, converged or not, number of Froissart doublets | exact | exact | the greedy selection picks the same samples. Not for the rounding-level fits (`froissart_45`, `froissart_50`, `froissart_50_cleanup_in_fit`, `exhaust_points_rtol0`): there the first 20 / 20 / 5 / 4 SciPy support points must be among ours (SciPy dropped the front one for 45 and 50) |
+| support points and values, number of iterations, converged or not, number of Froissart doublets | exact | exact | the greedy selection picks the same samples. Checked for 21 of the 25 fit rows. Not for the four rounding-level fits (`froissart_45_three_doublets`, `froissart_50_eight_doublets`, `froissart_50_cleanup_in_fit`, `exhaust_points_rtol0`): there the first 20 / 20 / 5 / 4 SciPy support points must be among ours (SciPy dropped the front one for 45 and 50), and nothing else of the fit is compared end to end |
+| number of samples kept (`Aaa::samples`) | exact | exact | all 25 fit rows, the four rounding-level ones included |
 | `r(z)` at finite grid points | 2.8e-10 | 1e-8 | relative to `max(|r|, 1)`; values above `1e10` (within rounding distance of a pole) are skipped |
 | `errors` (convergence history) | 2.4e-3 | 3e-2 | relative to `max(error, 1e-13 max|f|)`: all of it in iterations whose error is already rounding |
 | weights | 1.1e-3 | 1e-2 | after fitting the best complex factor; `tan_spiral`'s smallest singular values are `1e-13` |
@@ -66,10 +67,17 @@ the clean-up), where the SVD's sensitivity does not enter:
 
 Reproducibility of SciPy itself. The first CI run of `--check` (the runner's SciPy 1.16.3, a different BLAS and CPU than the host
 that generated the data) reproduced 23 of the 28 `ok` rows (25 fits and 3 `after_clean_up`) within `1e-6` (relative) and every refused row exactly,
-and returned different support points for exactly the rounding-level fits, `froissart_45_three_doublets`,
-`froissart_50_eight_doublets` and `froissart_50_cleanup_in_fit` (and the `.after` rows of the first two): the same weights
-that are noise to colmat are noise to two builds of SciPy. `--check` therefore compares those rows (and
-`exhaust_points_rtol0`, the fourth rounding-level row) by input, options and counts only.
+and returned different support points for five rows: the rounding-level fits `froissart_45_three_doublets`,
+`froissart_50_eight_doublets` and `froissart_50_cleanup_in_fit`, and the `.after` rows of the first two. The same weights
+that are noise to colmat are noise to two builds of SciPy. `--check` therefore compares those rows, and `exhaust_points_rtol0`
+(the fourth rounding-level fit, which did reproduce on that runner; excluded as the same kind of fit), by input, options and
+counts only. It also compares poles, residues and roots as unordered sets with the numerically infinite ones cut, because their
+order is LAPACK's and an eigenvalue at infinity is `inf` or `1e14` depending on rounding.
+
+What each layer covers. End to end (`aaa_reference.rs`): the 25 fit rows, 21 of them in full and 4 (the rounding-level fits)
+for the support-point prefix and the samples kept. On SciPy's own state (`src/aaa/reference_tests.rs`): all 28 `ok` rows for
+poles, residues, roots and `r(grid)` including `r(inf)`, and the 3 `after_clean_up` rows for `clean_up`. So the poles, residues and
+roots of the four rounding-level fits are checked as maps of SciPy's weights, and not as outputs of our fit.
 
 Eigenvalues at infinity. The pencil of poles and roots has `B = diag(0, 1, ..., 1)`, so some eigenvalues are infinite.
 SciPy's `isfinite` drops those that LAPACK returns as `inf`; one that comes back as a huge finite number is kept

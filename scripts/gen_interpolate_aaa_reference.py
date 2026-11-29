@@ -309,6 +309,70 @@ EXACT = {"id", "snapshot", "input_of", "group", "dtype", "rtol", "max_terms", "c
          "n_kept"}
 
 
+# poles(), residues() and roots() come from a generalized eigenvalue problem: the order of the eigenvalues is LAPACK's, and an
+# eigenvalue at infinity is `inf` (dropped by SciPy's isfinite) or a huge finite number (kept) depending on rounding. --check
+# therefore compares them as unordered sets, after cutting the numerically infinite ones (|value| > FAR times the scale of the
+# support points), pairing each residue with its pole.
+FAR = 1e12
+EIGEN_COLUMNS = {"poles_re", "poles_im", "res_re", "res_im", "roots_re", "roots_im"}
+
+
+def complex_list(cells: dict[str, str], name: str) -> list[complex]:
+    re_, im_ = cells[f"{name}_re"], cells[f"{name}_im"]
+    if not re_:
+        return []
+    return [complex(float(a), float(b)) for a, b in zip(re_.split(";"), im_.split(";"))]
+
+
+def greedy_pairs(want: list[complex], got: list[complex]) -> list[int]:
+    """pairs[i] = index into `got` of the entry matched to want[i]: the closest pairs first."""
+    dist = sorted((abs(w - g), i, j) for i, w in enumerate(want) for j, g in enumerate(got))
+    used_w, used_g, pairs = set(), set(), [-1] * len(want)
+    for _, i, j in dist:
+        if i not in used_w and j not in used_g:
+            used_w.add(i)
+            used_g.add(j)
+            pairs[i] = j
+    return pairs
+
+
+def eigen_differences(old: dict[str, str], new: dict[str, str]) -> list[str]:
+    """Names of the eigenvalue quantities that differ between two rows, as unordered sets."""
+    if not old["sp_re"]:
+        return []
+    far = FAR * max([1.0] + [abs(c) for c in complex_list(old, "sp")])
+    bad = []
+
+    def tolerance_ok(a: complex, b: complex, floor: float) -> bool:
+        return abs(a - b) <= CHECK_ABS + CHECK_REL * max(abs(a), abs(b), floor)
+
+    old_p, new_p = complex_list(old, "poles"), complex_list(new, "poles")
+    old_r, new_r = complex_list(old, "res"), complex_list(new, "res")
+    keep_old = [i for i, p in enumerate(old_p) if abs(p) <= far]
+    keep_new = [i for i, p in enumerate(new_p) if abs(p) <= far]
+    if len(keep_old) != len(keep_new):
+        return ["poles (count)"]
+    wp, gp = [old_p[i] for i in keep_old], [new_p[i] for i in keep_new]
+    wr, gr = [old_r[i] for i in keep_old], [new_r[i] for i in keep_new]
+    scale = max([abs(c) for c in complex_list(old, "sv")] + [0.0])
+    for i, j in enumerate(greedy_pairs(wp, gp)):
+        if not tolerance_ok(wp[i], gp[j], 1.0):
+            bad.append("poles")
+            break
+    for i, j in enumerate(greedy_pairs(wp, gp)):
+        finite = all(map(math.isfinite, (wr[i].real, wr[i].imag, gr[j].real, gr[j].imag)))
+        if finite and not tolerance_ok(wr[i], gr[j], 1e-3 * scale):
+            bad.append("residues")
+            break
+    old_z = [z for z in complex_list(old, "roots") if abs(z) <= far]
+    new_z = [z for z in complex_list(new, "roots") if abs(z) <= far]
+    if len(old_z) != len(new_z):
+        bad.append("roots (count)")
+    elif any(not tolerance_ok(old_z[i], new_z[j], 1.0) for i, j in enumerate(greedy_pairs(old_z, new_z))):
+        bad.append("roots")
+    return bad
+
+
 def check(path: Path) -> int:
     old = [ln for ln in path.read_text().splitlines() if not ln.startswith("#")]
     new = [ln for ln in to_csv(build()).splitlines() if not ln.startswith("#")]
@@ -320,8 +384,12 @@ def check(path: Path) -> int:
     for lo, ln in zip(old[1:], new[1:]):
         fo, fn = lo.split(","), ln.split(",")
         noise = is_noise(fo[names.index("id")], fo[names.index("input_of")])
+        if not noise:
+            for what in eigen_differences(dict(zip(names, fo)), dict(zip(names, fn))):
+                bad += 1
+                print(f"{fo[0]}: {what} differ")
         for c, a, b in zip(names, fo, fn):
-            if noise and c not in EXACT:
+            if (noise and c not in EXACT) or c in EIGEN_COLUMNS:
                 continue
             ok = (a == b) if c in EXACT else close(a, b)
             # the weights are defined up to a scalar: not compared here (the Rust tests fit the factor)

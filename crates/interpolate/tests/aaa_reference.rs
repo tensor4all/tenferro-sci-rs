@@ -204,6 +204,17 @@ fn run_ok_case<T: Conv>(r: &Row) -> Worst {
             );
         }
     }
+    // the samples the fit kept: exact for every row, noise or not (finite y, repeated x once)
+    assert_eq!(
+        fit.samples().0.len(),
+        r.usize("n_kept"),
+        "{id}: samples kept"
+    );
+    assert_eq!(
+        fit.samples().1.len(),
+        r.usize("n_kept"),
+        "{id}: values kept"
+    );
     if noise.is_some() {
         return w;
     }
@@ -352,7 +363,7 @@ fn all_ok_cases(print: bool) -> Worst {
         worst.merge(w);
         n += 1;
     }
-    assert!(n >= 25, "only {n} ok cases");
+    assert_eq!(n, 25, "the number of ok fit rows of the data");
     worst
 }
 

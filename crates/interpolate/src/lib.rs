@@ -37,7 +37,7 @@
 //!
 //! | `scipy.interpolate` | `interpolate` | Agreement |
 //! |---|---|---|
-//! | `AAA(x, y, rtol=None, max_terms=100, clean_up=True, clean_up_tol=1e-13)` | [`Aaa::fit`], [`Aaa::fit_best_effort`], [`AaaConfig`] (`Default` is SciPy's defaults) | The same support points and values, number of iterations and outcome on every recorded run; the function at finite points to `1e-8`, the poles, residues and roots near the data to `1e-5`; the weights only to `1e-2` (see below) |
+//! | `AAA(x, y, rtol=None, max_terms=100, clean_up=True, clean_up_tol=1e-13)` | [`Aaa::fit`], [`Aaa::fit_best_effort`], [`AaaConfig`] (`Default` is SciPy's defaults) | The same support points and values, number of iterations and outcome on every recorded run except the four rounding-level fits (`rtol = 0` past the resolution of the function, where SciPy's own weights are noise: a prefix of the support points); the function at finite points to `1e-8`, the poles, residues and roots near the data to `1e-5`; the weights only to `1e-2` (see below) |
 //! | `AAA.support_points`, `AAA.support_values` | [`Aaa::support_points`], [`Aaa::support_values`] | Equal (they are samples) |
 //! | `AAA.weights` | [`Aaa::weights`] | Up to a scalar factor and the conditioning of the SVD |
 //! | `AAA.errors` | [`Aaa::errors`] | Within `3e-2` of `max(error, 1e-13 max\|f\|)`, the rest is rounding |
@@ -69,6 +69,9 @@
 //! - An eigenvalue at infinity (the pencil of poles and roots has `B = diag(0, 1, ..., 1)`) is dropped when it is exactly
 //!   infinite or NaN, as in SciPy; one that the solver returns as a huge finite number is kept, as in SciPy. Which of the two
 //!   happens depends on the LAPACK or colmat rounding, so a root or pole of magnitude `1e14` or more is such an eigenvalue.
+//! - [`Scalar`] is sealed (`f64` and `Complex<f64>`), where the cores that need only vector operations are generic over a
+//!   caller-defined scalar: AAA is built on colmat's SVD, generalized eigenvalue solver and product, which exist for those two
+//!   types only (see [`Scalar`]).
 //! - Real data are real: `f64` input runs in real arithmetic like SciPy's `float64` path. SciPy's `x` and `y` may differ in
 //!   dtype (real `x`, complex `y`); here they are one type, so convert `x` to `Complex<f64>`.
 //! - SciPy's `y` must be one-dimensional for `AAA`; the batch shape lives in [`BarycentricRational`] only (for

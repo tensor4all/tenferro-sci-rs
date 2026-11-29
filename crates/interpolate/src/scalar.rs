@@ -71,6 +71,11 @@ pub(crate) mod sealed {
 /// A scalar type the AAA algorithm runs on: `f64` or [`Complex<f64>`](num_complex::Complex).
 ///
 /// The trait is sealed: the two implementations are the two dtypes SciPy's `AAA` computes in (`float64` and `complex128`).
+/// Unlike the scalar traits of the cores that need only vector operations, this one carries the three colmat operations AAA is
+/// built on (the Cauchy-matrix product, the SVD and the generalized eigenvalue problem), and colmat provides them for `f64` and
+/// `Complex<f64>` only. A further scalar (`Df64`, a complex `Df64`) becomes an implementation of this trait when colmat or
+/// the workspace's complex-type decision (#17) provides those operations for it; until then a caller-defined scalar cannot work,
+/// and an open trait would only move that failure to the caller.
 ///
 /// ```
 /// use interpolate::{c64, Scalar};

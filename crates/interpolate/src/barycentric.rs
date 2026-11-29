@@ -35,6 +35,9 @@ pub enum BarycentricError {
         /// Product of `batch_shape`.
         batch_len: usize,
     },
+    /// The product of `batch_shape` (or of it and the number of support points) does not fit in `usize`.
+    #[error("batch shape {0:?} is too large")]
+    BatchShapeTooLarge(Vec<usize>),
     /// There is no support point.
     #[error("a barycentric rational function needs at least one support point")]
     Empty,
@@ -83,20 +86,27 @@ impl<T: Scalar> BarycentricRational<T> {
     /// # Errors
     ///
     /// [`BarycentricError::Empty`] without support points, [`BarycentricError::LengthMismatch`] if
-    /// `weights.len() != support_points.len()` or `support_values.len() != support_points.len() * batch_len`.
+    /// `weights.len() != support_points.len()` or `support_values.len() != support_points.len() * batch_len`,
+    /// [`BarycentricError::BatchShapeTooLarge`] if that product overflows `usize`.
     pub fn new(
         support_points: Vec<T>,
         support_values: Vec<T>,
         weights: Vec<T>,
         batch_shape: &[usize],
     ) -> Result<Self, BarycentricError> {
-        let batch_len: usize = batch_shape.iter().product();
+        let too_large = || BarycentricError::BatchShapeTooLarge(batch_shape.to_vec());
+        let batch_len = batch_shape
+            .iter()
+            .try_fold(1usize, |a, &b| a.checked_mul(b))
+            .ok_or_else(too_large)?;
         if support_points.is_empty() {
             return Err(BarycentricError::Empty);
         }
-        if weights.len() != support_points.len()
-            || support_values.len() != support_points.len() * batch_len
-        {
+        let expected = support_points
+            .len()
+            .checked_mul(batch_len)
+            .ok_or_else(too_large)?;
+        if weights.len() != support_points.len() || support_values.len() != expected {
             return Err(BarycentricError::LengthMismatch {
                 points: support_points.len(),
                 weights: weights.len(),

@@ -48,7 +48,19 @@ impl Default for AaaConfig {
     }
 }
 
-/// Errors of [`Aaa::fit`] and its relatives. SciPy raises `ValueError` for the first five and for the exhausted points, and
+/// Errors of [`Aaa::fit`] and its relatives.
+///
+/// ```
+/// use interpolate::{Aaa, AaaConfig, AaaError};
+///
+/// // `x` and `y` must have the same length, and the error says so
+/// let e = Aaa::fit(&[1.0, 2.0], &[1.0], &AaaConfig::default()).unwrap_err();
+/// assert_eq!(e, AaaError::LengthMismatch { x: 2, y: 1 });
+/// assert!(e.to_string().contains("2 entries"));
+/// ```
+///
+/// Which variants SciPy raises as a `ValueError` and which it only warns about is in the variants' documentation; the rest of
+/// this paragraph is that documentation. SciPy raises `ValueError` for the first five and for the exhausted points, and
 /// only *warns* for [`AaaError::NotConverged`].
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum AaaError {
@@ -224,7 +236,9 @@ impl<T: Scalar> Aaa<T> {
     /// # Errors
     ///
     /// [`AaaError::ZeroMaxTerms`], [`AaaError::LengthMismatch`], [`AaaError::NonFiniteX`], [`AaaError::InvalidRtol`],
-    /// [`AaaError::NoFiniteSamples`], [`AaaError::PointsExhausted`], [`AaaError::NotConverged`] and [`AaaError::Linalg`].
+    /// [`AaaError::NoFiniteSamples`], [`AaaError::PointsExhausted`], [`AaaError::NotConverged`], [`AaaError::Linalg`], and
+    /// the two that the clean-up of the fit (on by default) can return, [`AaaError::AllSupportPointsRemoved`] and
+    /// [`AaaError::DegenerateWeights`].
     ///
     /// ```
     /// use interpolate::{Aaa, AaaConfig, AaaError};
@@ -268,7 +282,8 @@ impl<T: Scalar> Aaa<T> {
     ///
     /// # Errors
     ///
-    /// The errors of [`Aaa::fit`] except [`AaaError::NotConverged`].
+    /// The errors of [`Aaa::fit`] except [`AaaError::NotConverged`], including [`AaaError::AllSupportPointsRemoved`] and
+    /// [`AaaError::DegenerateWeights`] from the clean-up.
     pub fn fit_best_effort(x: &[T], y: &[T], config: &AaaConfig) -> Result<Self, AaaError> {
         // AAA._input_validation, then _BarycentricRational._input_validation
         if config.max_terms < 1 {
@@ -341,6 +356,21 @@ impl<T: Scalar> Aaa<T> {
     /// The function values at the support points (SciPy's `support_values`).
     pub fn support_values(&self) -> &[T] {
         self.rational.support_values()
+    }
+
+    /// The samples the fit used, `(x, y)`: the entries with a non-finite `y` dropped, sorted by `x` (real part, then imaginary
+    /// part), the first of repeated `x` kept (SciPy's private `_points` and `_values`).
+    ///
+    /// ```
+    /// use interpolate::{Aaa, AaaConfig};
+    ///
+    /// let x = [3.0, 1.0, 1.0, 2.0, 4.0];
+    /// let y = [9.0, 1.0, f64::NAN, 4.0, 16.0]; // the second `1.0` has a NaN value and is dropped
+    /// let fit = Aaa::fit(&x, &y, &AaaConfig::default()).unwrap();
+    /// assert_eq!(fit.samples(), (&[1.0, 2.0, 3.0, 4.0][..], &[1.0, 4.0, 9.0, 16.0][..]));
+    /// ```
+    pub fn samples(&self) -> (&[T], &[T]) {
+        (&self.points, &self.values)
     }
 
     /// The barycentric weights. They are the singular vector of a smallest singular value, so they are defined only up to a

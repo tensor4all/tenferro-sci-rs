@@ -141,6 +141,13 @@ fn barycentric_constructor_errors() {
             batch_len: 2
         }
     );
+    // a batch shape whose product overflows is an error, not an overflow panic
+    let e =
+        BarycentricRational::new(vec![1.0], vec![1.0], vec![1.0], &[usize::MAX, 2]).unwrap_err();
+    assert_eq!(e, BarycentricError::BatchShapeTooLarge(vec![usize::MAX, 2]));
+    let e = BarycentricRational::new(vec![1.0, 2.0], vec![], vec![1.0, 1.0], &[usize::MAX])
+        .unwrap_err();
+    assert_eq!(e, BarycentricError::BatchShapeTooLarge(vec![usize::MAX]));
     // residues and roots are for scalar-valued functions
     let b = BarycentricRational::new(
         vec![1.0, 2.0],
