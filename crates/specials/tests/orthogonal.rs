@@ -10,7 +10,7 @@
 //! the constants `C` below are 3x or more above the worst measured error.
 //!
 //! The `f64` rows run in every configuration; the `Df64` tests need the `xprec`
-//! feature (on by default).
+//! feature (opt-in, off by default).
 
 #[path = "../src/refdata.rs"]
 mod refdata;

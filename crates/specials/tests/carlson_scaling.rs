@@ -25,7 +25,7 @@
 //! (`f64_kept_xsf_value_is_within_1e_10`).
 //!
 //! Every test checks `f64` and runs in every configuration; the `Df64` half of
-//! each needs the `xprec` feature (on by default).
+//! each needs the `xprec` feature (opt-in, off by default).
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 

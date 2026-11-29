@@ -33,8 +33,9 @@ pub enum Strategy {
 
 /// A real floating-point scalar.
 ///
-/// Implemented for `f64` and, with the `xprec` feature (on by default), for
-/// [`xprec::Df64`] (double-double, about 32 significant digits).
+/// Implemented for `f64` and, with the opt-in `xprec` feature (off by default), for
+/// `xprec::Df64` (double-double, about 32 significant digits). Without the feature
+/// `Df64` does not implement `Real`, so no function of this crate accepts it.
 ///
 /// # Examples
 ///

@@ -1,13 +1,17 @@
-//! Special functions in pure Rust, for `f64` and double-double.
+//! Special functions in pure Rust: `f64` always, double-double `Df64` as an opt-in feature.
 //!
 //! Every function at the crate root is generic over [`Real`], which is implemented for `f64`
-//! and, with the `xprec` feature (on by default), for [`xprec::Df64`]. The
-//! two use different algorithms ([`Strategy`]):
+//! and, only with the opt-in `xprec` feature (`specials = { features = ["xprec"] }`; off by
+//! default), for `xprec::Df64`. Without the feature `Df64` is not a `Real`, so code that
+//! passes a `Df64` does not compile; it never silently runs in `f64`. Turning the feature
+//! on adds the `Df64` instances of every function (about 32 significant digits, checked
+//! against mpmath at 1e-29 to 1e-30) and the `xprec` dependency; nothing else changes. The
+//! two types use different algorithms ([`Strategy`]):
 //!
 //! * **`f64`** runs kernels ported from SciPy's
 //!   [xsf](https://github.com/scipy/xsf) (Cephes), so results agree with
 //!   `scipy.special` to within a few ulp.
-//! * **`Df64`** runs precision-adaptive algorithms (series, asymptotic
+//! * **`Df64`** (feature `xprec` only) runs precision-adaptive algorithms (series, asymptotic
 //!   expansions and recurrences truncated at the type's epsilon), because
 //!   Cephes' rational approximations stop at double precision.
 //!
@@ -169,7 +173,7 @@
 //!   and two `pmv` rows because of another libm function; those three rows
 //!   alone are checked against a per-row allowance of their observed error
 //!   there (see `docs/upstream-issues.md`).
-//! * **`Df64`** is checked against mpmath double-double values at the same
+//! * **`Df64`** (feature `xprec`; run with `cargo test -p specials --features xprec`) is checked against mpmath double-double values at the same
 //!   xsref points and at points chosen for the double-double algorithms: both
 //!   sides of every switch between algorithms, arguments whose low word
 //!   matters (next to poles) and fixed-seed random double-double arguments.
@@ -190,7 +194,7 @@
 //! assert!((gamma(0.5_f64) - core::f64::consts::PI.sqrt()).abs() < 1e-15);
 //! ```
 //!
-//! With double-double:
+//! With double-double (needs `features = ["xprec"]`; the example is compiled only then):
 //!
 //! ```
 //! # #[cfg(feature = "xprec")] {

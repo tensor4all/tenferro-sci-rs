@@ -222,6 +222,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "interpolate"
+version = "0.1.0"
+dependencies = [
+ "colmat",
+ "num-complex",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"

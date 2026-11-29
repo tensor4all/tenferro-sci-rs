@@ -6,7 +6,7 @@
 //!
 //! The xsf sources are BSD-3-Clause licensed; see `LICENSE-BSD-3-Clause-xsf`
 //! in this crate. Reference values, tolerances and comments are kept as in xsf.
-//! Every case runs for `f64` and, with the `xprec` feature (on by default), for
+//! Every case runs for `f64` and, with the `xprec` feature (opt-in, off by default), for
 //! `xprec::Df64`; the `Df64` result is rounded to its high word (`hi()`) and
 //! compared against the same f64 reference with the same tolerance. Without
 //! `xprec` every test still runs its `f64` case. Complex-valued and

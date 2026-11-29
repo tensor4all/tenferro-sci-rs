@@ -60,14 +60,39 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: cargo test --profile ci $LOCKED --workspace
 
+      # `xprec` (double-double `Df64`) is opt-in, so the steps above do not build it. These keep the optional path from rotting, inside
+      # this (required) job so that a broken `--features xprec` blocks the merge; cost: one more build and test run of `specials`.
+      - name: cargo clippy specials --features xprec
+        if: steps.ws.outputs.present == 'true'
+        run: cargo clippy $LOCKED -p specials --features xprec --all-targets -- -D warnings
+
+      - name: cargo test specials --features xprec
+        if: steps.ws.outputs.present == 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --profile ci $LOCKED -p specials --features xprec 2>&1 | tee xprec-test.log
+
+      - name: Require that every suite ran tests (xprec)
+        if: steps.ws.outputs.present == 'true'
+        run: python3 scripts/assert_tests_ran.py xprec-test.log crates/specials/tests
+
+      - name: cargo doc specials --features xprec
+        if: steps.ws.outputs.present == 'true'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc $LOCKED -p specials --features xprec --no-deps
+
       - name: cargo doc
         if: steps.ws.outputs.present == 'true'
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc $LOCKED --workspace --no-deps
 
-  specials-no-default:
-    name: specials without default features
+  # Default features of `specials` are empty. A suite gated as a whole file behind `xprec` would compile to an empty binary and
+  # pass with `0 tests`, so the log is checked: every suite under crates/specials/tests must run >= 1 test.
+  specials-default:
+    name: specials default features (f64 only)
     if: inputs.tenferro == 'release'
     runs-on: ubuntu-24.04
     steps:
@@ -79,9 +104,13 @@ jobs:
         with:
           key: tenferro-${{ inputs.tenferro }}-no-default
 
-      # `xprec` is a default feature. A suite gated as a whole file behind it
-      # compiles to an empty binary and passes with `0 tests`, so the log is
-      # checked: every suite under crates/specials/tests must run >= 1 test.
+      - name: No xprec in the default dependency tree
+        run: |
+          cargo tree --locked -p specials -e normal --prefix none > tree.txt
+          if grep -q '^xprec ' tree.txt; then
+            echo "xprec is in the default build of specials"; exit 1
+          fi
+
       - name: cargo test --no-default-features
         shell: bash
         run: |
@@ -140,6 +169,42 @@ jobs:
           cargo tree --locked -p minimize -e normal,build --prefix none > tree.txt
           if grep -E '^(cc|cmake|bindgen|[A-Za-z0-9_-]+-sys) ' tree.txt; then
             echo "::error::a native-build crate is in minimize's dependency tree (see the lines above)"; exit 1
+          fi
+          echo "no native-build crate among $(sort -u tree.txt | wc -l) unique packages"
+
+  # The committed SciPy reference data of crates/interpolate (scipy.interpolate.AAA) is regenerated with the versions pinned in the
+  # script's inline metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12) and compared; nothing is written. The inputs, the options and
+  # the structure of every outcome (counts, error messages, warnings; for the rounding-level rows only the input, options, status and
+  # samples kept) must match exactly, SciPy's float values within 1e-6 relative
+  # (1e-9 absolute) and the weights not at all: they are defined up to a scalar factor.
+  interpolate-reference:
+    name: interpolate reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Compare the regenerated AAA data with the committed CSV
+        run: uv run scripts/gen_interpolate_aaa_reference.py --check
+
+  # interpolate must stay pure Rust at build time, like minimize (REPOSITORY_RULES: no C, C++ or Fortran build dependency); its only
+  # linear algebra is colmat, pinned with default-features = false. Fail if a native-build crate is in its tree.
+  interpolate-pure-rust:
+    name: interpolate has no native build dependency
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: No cc, cmake, bindgen or *-sys crate in the normal and build tree
+        run: |
+          cargo tree --locked -p interpolate -e normal,build --prefix none > tree.txt
+          if grep -E '^(cc|cmake|bindgen|[A-Za-z0-9_-]+-sys) ' tree.txt; then
+            echo "::error::a native-build crate is in interpolate's dependency tree (see the lines above)"; exit 1
           fi
           echo "no native-build crate among $(sort -u tree.txt | wc -l) unique packages"
 

@@ -55,9 +55,20 @@ where they pin a boundary. A random sweep complements this set.
   the bound with the assertion. Keep mathematical accuracy and SciPy/xsf
   parity independently visible. Identify known upstream disagreements in
   [the upstream findings log](upstream-issues.md).
+- Trace each requested case from the input list through fixture generation to
+  the assertion on the public API. Match cases by function, supported scalar
+  type and input bits (both words for `Df64`). If the generator hands a pole
+  or signed zero to a special-values suite, verify that suite checks the same
+  case. Fail generation on an unresolved reference and fail the test on a
+  missing assertion. Equal row counts can hide a duplicate replacing a case.
+- Test the comparator with deliberately wrong results for the cases it claims
+  to distinguish. For example, a reference of `f64::from_bits(0x19e0f)` with
+  a two-ULP tolerance must reject zero, and a finite reference must reject
+  infinity. A parity exception is keyed to the input and upstream revision.
+  An unexpected result from the implementation must reach the mathematical
+  assertion.
 - Store fixtures and versioned regeneration scripts with the tests. A
-  regression test for a fix must fail on the old behavior. Record skipped
-  cases and why they are skipped.
+  regression test for a fix must fail on the old behavior.
 - Check which configuration actually runs a test before citing it. Until
   #30, the five suites with the public-API `f64` reference and parity rows
   (`crates/specials/tests/reference.rs`, `xsref.rs`, `xsf_regressions.rs`,
@@ -93,11 +104,12 @@ where they pin a boundary. A random sweep complements this set.
   (`#[cfg(feature = "xprec")]` on the item, or on a block inside the test),
   never the whole file, and show its test names, with a nonzero count, in the
   `--no-default-features` output.
-- CI (`.github/workflows/checks.yml`) builds and tests only the default
-  features, which include `xprec`. No lane runs
-  `cargo test -p specials --no-default-features` yet (#32 tracks adding one),
-  so that configuration is checked only when someone runs it locally, with
-  the per-file test counts above.
+- `xprec` is off by default. The release CI workflow runs `cargo test -p specials` (no `xprec`) and
+  `cargo test -p specials --features xprec`, the `xprec` run as steps of the required `checks` job, the default run in `specials-default`, and checks in both
+  that every integration suite ran at least one test. Case-level
+  coverage belongs in the reference tests. See the
+  [CI job](../.github/workflows/checks.yml) and its
+  [suite-count check](../scripts/assert_tests_ran.py).
 
 ## Check numerical range and computational work
 
