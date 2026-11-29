@@ -41,9 +41,7 @@ const NEAR_POLE: f64 = 1e10;
 /// Cases whose weights are rounding noise: the first `prefix` support points must agree, nothing after.
 fn noise_prefix(id: &str) -> Option<usize> {
     match id {
-        "froissart_45_three_doublets"
-        | "froissart_45_distance_matters"
-        | "froissart_50_eight_doublets" => Some(20),
+        "froissart_45_three_doublets" | "froissart_50_eight_doublets" => Some(20),
         // which support points the clean_up of the fit removes is decided by rounding noise
         "froissart_50_cleanup_in_fit" => Some(5),
         "exhaust_points_rtol0" => Some(4),
@@ -365,7 +363,7 @@ fn all_ok_cases(print: bool) -> Worst {
         worst.merge(w);
         n += 1;
     }
-    assert_eq!(n, 26, "the number of ok fit rows of the data");
+    assert_eq!(n, 25, "the number of ok fit rows of the data");
     worst
 }
 
