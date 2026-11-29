@@ -13,8 +13,8 @@ This file only records what is specific to `tenferro-sci-rs`. The repository's o
 
 - **MSRV**: the same `rust-version` as tenferro-rs (1.96 at the time of writing), set once in the root `Cargo.toml`.
 - `specials` has no default features: `Df64` (double-double) is the opt-in `xprec` feature. The release CI workflow
-  builds, lints, tests and documents the workspace with default features (no `xprec`), and has a separate
-  `specials-xprec` job that runs clippy, doc and the tests with `--features xprec`. See the
+  builds, lints, tests and documents the workspace with default features (no `xprec`), and runs clippy, the tests
+  and doc of `specials` with `--features xprec` as extra steps of the same required job. See the
   [CI jobs](.github/workflows/checks.yml). GPU features are added with the first GPU path.
 - **Platforms claimed**: Linux x86_64, tested in CI. Other platforms are not claimed yet.
 - **Local gate**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,

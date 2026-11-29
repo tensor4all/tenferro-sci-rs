@@ -104,7 +104,7 @@ where they pin a boundary. A random sweep complements this set.
   never the whole file, and show its test names, with a nonzero count, in the
   `--no-default-features` output.
 - `xprec` is off by default. The release CI workflow runs `cargo test -p specials` (no `xprec`) and
-  `cargo test -p specials --features xprec`, each in its own job (`specials-default`, `specials-xprec`), and checks in both
+  `cargo test -p specials --features xprec`, the `xprec` run as steps of the required `checks` job, the default run in `specials-default`, and checks in both
   that every integration suite ran at least one test. Case-level
   coverage belongs in the reference tests. See the
   [CI job](../.github/workflows/checks.yml) and its

@@ -1,6 +1,6 @@
 [package]
 name = "specials"
-description = "Special functions in pure Rust for f64: a port of SciPy's xsf. Double-double (xprec Df64) is opt-in behind the `xprec` feature"
+description = "Special functions in pure Rust, a port of SciPy's xsf: f64 today; Df64 (xprec) behind the `xprec` feature, added on request"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
