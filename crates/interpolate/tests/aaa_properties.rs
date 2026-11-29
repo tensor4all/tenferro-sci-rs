@@ -312,10 +312,11 @@ fn clean_up_in_the_fit_is_clean_up_afterwards() {
     let before = manual.support_points().len();
     let removed = manual.clean_up(tol).unwrap();
     // two spurious poles can share their nearest support point, so at most `removed` support points go (np.delete of duplicate
-    // indices), and at least one
+    // indices). How many doublets this rounding-level fit has is decided by rounding noise (9 here, 8 in SciPy's data), so no
+    // minimum is asserted: only that the bookkeeping is consistent, whatever the count.
     let left = manual.support_points().len();
     assert!(
-        removed >= 1 && left < before && left >= before - removed,
+        left <= before && left >= before - removed,
         "{removed} doublets, {before} -> {left} support points"
     );
     let in_fit = Aaa::fit_best_effort(

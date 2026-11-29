@@ -10,7 +10,7 @@ sha256 `5fbaad29…70f02`, which is also the sha256 of the file at that commit).
 `cases.csv` is the only file: 38 rows (the `#` header lines record SciPy, NumPy, Python, platform and date). Generate with
 `uv run scripts/gen_interpolate_aaa_reference.py` from the repository root; `--check` regenerates in memory and compares
 (inputs, options and the structure of every outcome exactly; the numbers within `1e-6` relative / `1e-9` absolute, the weights
-not at all because they are defined up to a scalar factor; the four rounding-level fits below, with their `.after` rows, by input, options and counts only). Regenerating is a separate commit. Produced on Linux x86_64,
+not at all because they are defined up to a scalar factor; the four rounding-level fits below, with their `.after` rows, by input, options, status and samples kept only). Regenerating is a separate commit. Produced on Linux x86_64,
 Python 3.12.3, SciPy 1.16.3, NumPy 2.3.5.
 
 Format: one row per call (`snapshot = fit`) or per call of `r.clean_up(tol)` on the object of an earlier row
@@ -70,8 +70,8 @@ that generated the data) reproduced 23 of the 28 `ok` rows that the data had the
 and returned different support points for five rows: the rounding-level fits `froissart_45_three_doublets`,
 `froissart_50_eight_doublets` and `froissart_50_cleanup_in_fit`, and the `.after` rows of the first two. The same weights
 that are noise to colmat are noise to two builds of SciPy. `--check` therefore compares those rows, and `exhaust_points_rtol0`
-(the fourth rounding-level fit, which did reproduce on that runner; excluded as the same kind of fit), by input, options and
-counts only. It also compares poles, residues and roots as unordered sets with the numerically infinite ones cut, because their
+(the fourth rounding-level fit, which did reproduce on that runner; excluded as the same kind of fit), by input, options, status,
+whether SciPy warned about convergence and the samples kept (`n_kept`) only: everything that does not depend on the noisy state. It also compares poles, residues and roots as unordered sets with the numerically infinite ones cut, because their
 order is LAPACK's and an eigenvalue at infinity is `inf` or `1e14` depending on rounding.
 
 What each layer covers. End to end (`aaa_reference.rs`): the 25 fit rows, 21 of them in full and 4 (the rounding-level fits)
@@ -103,7 +103,10 @@ What the row pins, and what it does not. It pins that the residue is divided by 
 distance is measured against: the nearest sample, the nearest kept sample and the nearest support point give the same flags on
 this state, so a `clean_up` that measured against the support points would pass. The margin is a factor 2.6, not the 3 decades of
 the other rows. On SciPy's own state the Rust residues agree to 1e-6 relative, so the Rust test is safe; the count of this row is
-not compared by `--check` (nor is any count of the rounding-level rows: the state they come from is the one that differed between
-hosts), only by the Rust tests against the committed data.
+not compared by `--check`, nor is any count derived from the state of a rounding-level row (`warn_doublets`, `clean_up_count`: that
+state is the one that differed between hosts); `n_kept` and `warn_not_converged`, which depend on the input only, still are. The Rust
+tests compare the `clean_up_count` of the `.after` rows with the committed data. `warn_doublets` of the rounding-level *fit* rows (8 for
+`froissart_50_cleanup_in_fit`) is compared by no test; the in-fit count is tested for wiring only
+(`clean_up_in_the_fit_is_clean_up_afterwards`).
 The points are the roots of unity warped by `u -> u**1.2`: on the exact roots of unity `f` takes every value four times and the
 greedy argmax has exact ties.

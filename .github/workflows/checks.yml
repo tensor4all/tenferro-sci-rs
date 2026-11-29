@@ -145,7 +145,8 @@ jobs:
 
   # The committed SciPy reference data of crates/interpolate (scipy.interpolate.AAA) is regenerated with the versions pinned in the
   # script's inline metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12) and compared; nothing is written. The inputs, the options and
-  # the structure of every outcome (counts, error messages, warnings) must match exactly, SciPy's float values within 1e-6 relative
+  # the structure of every outcome (counts, error messages, warnings; for the rounding-level rows only the input, options, status and
+  # samples kept) must match exactly, SciPy's float values within 1e-6 relative
   # (1e-9 absolute) and the weights not at all: they are defined up to a scalar factor.
   interpolate-reference:
     name: interpolate reference data (SciPy 1.16.3)

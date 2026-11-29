@@ -305,12 +305,14 @@ def close(a: str, b: str) -> bool:
 # The rows whose fit has run into rounding level (rtol = 0 and more terms than the function needs): their support points, weights,
 # poles and values are rounding noise even in SciPy. The CI runner's SciPy 1.16.3 returned different support points for exactly
 # these rows than the host that generated the data (an exact zero weight in one of them, which SciPy drops), so --check compares
-# their input, options and counts, and not the numbers the noise decides.
+# their input, options, status, convergence warning and samples kept (what does not depend on the noisy state), and not the
+# numbers the noise decides.
 NOISE_ROWS = {"exhaust_points_rtol0", "froissart_45_three_doublets", "froissart_50_eight_doublets", "froissart_50_cleanup_in_fit"}
 
 
 # For these rows even the counts derived from the noisy state (doublets found, clean_up_count) depend on the BLAS: the state
-# they are computed from is the one that differed between hosts. The Rust tests compare them with the committed data.
+# they are computed from is the one that differed between hosts. (The Rust tests compare clean_up_count of the .after rows with the
+# committed data; warn_doublets of the rounding-level fit rows is compared by no test, only wired in-fit == manual clean_up.)
 NOISE_STATE_COUNTS = {"warn_doublets", "clean_up_count"}
 
 
