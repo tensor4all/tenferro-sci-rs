@@ -12,8 +12,9 @@ This file only records what is specific to `tenferro-sci-rs`. The repository's o
 ## Local facts
 
 - **MSRV**: the same `rust-version` as tenferro-rs (1.96 at the time of writing), set once in the root `Cargo.toml`.
-- **Feature combinations CI builds**: default features. GPU features are added with the first GPU path. No CI lane
-  builds `specials` with `--no-default-features` yet (#32); run it locally (below).
+- The release CI workflow builds the workspace with default features and runs
+  the `specials` tests with `--no-default-features`. See the
+  [CI jobs](.github/workflows/checks.yml). GPU features are added with the first GPU path.
 - **Platforms claimed**: Linux x86_64, tested in CI. Other platforms are not claimed yet.
 - **Local gate**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --profile ci --workspace`, `cargo clippy -p specials --no-default-features --all-targets -- -D warnings`,

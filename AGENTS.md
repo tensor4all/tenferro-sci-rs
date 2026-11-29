@@ -25,9 +25,11 @@ Short version of the repository rules:
 - Depend on tenferro only through the versions pinned once in the root
   `Cargo.toml`. No git or path dependency on tenferro-rs; the
   `upstream-main.yml` workflow covers its `main`.
-- Every numerical claim is checked against SciPy or mpmath reference values
-  with a stated tolerance. A test that only checks finiteness is not
-  validation.
+- Check every numerical claim against reference values with a stated tolerance.
+  For scalar special functions, check mathematical accuracy at each requested
+  reference input and check SciPy parity separately. Follow the
+  [numerical validation rules](REPOSITORY_RULES.md#numerical-validation) for
+  case coverage and tolerances.
 - Ported code records its source project, file and commit, and keeps the
   upstream license.
 - Contractions, GEMM, decompositions and solves go through tenferro, tcontract,
