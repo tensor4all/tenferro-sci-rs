@@ -106,7 +106,8 @@ jobs:
 
       - name: No xprec in the default dependency tree
         run: |
-          if cargo tree --locked -p specials -e normal --prefix none | grep -q '^xprec '; then
+          cargo tree --locked -p specials -e normal --prefix none > tree.txt
+          if grep -q '^xprec ' tree.txt; then
             echo "xprec is in the default build of specials"; exit 1
           fi
 
