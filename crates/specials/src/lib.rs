@@ -73,7 +73,7 @@
 //! | `erf(x)` | [`erf`] | 1e-30 |
 //! | `erfc(x)` | [`erfc`] | 5e-30 (`1 - erf` below `x = 1.5` cancels by up to 30x) |
 //! | `erfcx(x)` | [`erfcx`] | 5e-30 |
-//! | `erfi(x)` | [`erfi`] | 3e-30 (finite up to `abs(x) ≈ 26.71`; `f64` is `±∞` from `x² > 720`, as xsf) |
+//! | `erfi(x)` | [`erfi`] | 3e-30 (`f64` overflows early, as xsf; see [`erfi`]) |
 //! | `dawsn(x)` | [`dawsn`] | 2e-30 |
 //! | `ndtr(x)` | [`ndtr`] | 5e-30 |
 //! | `log_ndtr(x)` | [`log_ndtr`] | 5e-30 |
@@ -1413,8 +1413,10 @@ pub fn erfcx<T: Real>(x: T) -> T {
 
 /// The imaginary error function `erfi x = -i erf(ix) = (2/√π) ∫_0^x e^{t²} dt`.
 ///
-/// `f64` follows xsf and returns `±∞` once `x² > 720`; the exact value is finite up
-/// to `|x| ≈ 26.71`, which `Df64` returns (see `docs/upstream-issues.md`).
+/// **Overflow boundary:** the exact value is finite up to `|x| ≈ 26.71`, which `Df64`
+/// returns. `f64` follows xsf and returns `±∞` already for `|x| > 26.64` (where `e^{x²}`
+/// overflows), e.g. `erfi(26.7_f64) = ∞` although the exact value is `8.4999e307` (see
+/// `docs/upstream-issues.md`).
 ///
 /// # Examples
 ///
@@ -1480,7 +1482,10 @@ pub fn voigt_profile<T: Real>(x: T, sigma: T, gamma: T) -> T {
 /// `±∞` at `y = ±1`, NaN outside `[-1, 1]`. The `f64` kernel is xsf's Cephes
 /// `erfinv`, which loses accuracy for `1e-7 <= |y| < 1e-3` (relative error up to
 /// 8e-10 at `y = 1.01e-7`; `scipy.special.erfinv` uses Boost and does not; see
-/// `docs/upstream-issues.md`).
+/// `docs/upstream-issues.md`), and the loss grows without bound towards `±1`: the
+/// relative error is 1.8e-3 at `y = 1 - 1e-15`, and **`erfinv(1 - 2^-53)` is `+∞` in
+/// `f64` although the exact value is `5.8636`**. For `y` near 1, use `erfcinv(1 - y)`,
+/// or `Df64`, which is accurate there.
 ///
 /// # Examples
 ///
