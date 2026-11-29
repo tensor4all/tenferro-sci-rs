@@ -215,6 +215,10 @@ def build():
     add("froissart_30_none_found", "doublets", zc, fc, rtol=0, max_terms=30, clean_up=False, post_clean_up=1e-13)
     add("froissart_45_three_doublets", "doublets", zc, fc, rtol=0, max_terms=45, clean_up=False, post_clean_up=1e-7)
     add("froissart_50_eight_doublets", "doublets", zc, fc, rtol=0, max_terms=50, clean_up=False, post_clean_up=1e-5)
+    # The distance in the clean_up test: the same state as the 45-term row with a tolerance (7e-3) at which dividing the residue by
+    # the distance to the nearest sample matters (3 poles are flagged; without the division, 6). The ratios involved belong to real
+    # poles, not to rounding noise, and the nearest one is a factor 2.6 from the tolerance on either side.
+    add("froissart_45_distance_matters", "doublets", zc, fc, rtol=0, max_terms=45, clean_up=False, post_clean_up=7e-3)
     add("froissart_50_cleanup_in_fit", "doublets", zc, fc, rtol=0, max_terms=50, clean_up=True, clean_up_tol=1e-5)
 
     # --- the paths that SciPy only warns about, and the edge of that warning ----------------------------------------------
@@ -296,7 +300,7 @@ def close(a: str, b: str) -> bool:
 # poles and values are rounding noise even in SciPy. The CI runner's SciPy 1.16.3 returned different support points for exactly
 # these rows than the host that generated the data (an exact zero weight in one of them, which SciPy drops), so --check compares
 # their input, options and counts, and not the numbers the noise decides.
-NOISE_ROWS = {"exhaust_points_rtol0", "froissart_45_three_doublets", "froissart_50_eight_doublets", "froissart_50_cleanup_in_fit"}
+NOISE_ROWS = {"exhaust_points_rtol0", "froissart_45_three_doublets", "froissart_45_distance_matters", "froissart_50_eight_doublets", "froissart_50_cleanup_in_fit"}
 
 
 def is_noise(row_id: str, input_of: str) -> bool:
