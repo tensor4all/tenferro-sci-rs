@@ -486,11 +486,14 @@ impl<T: Scalar> Aaa<T> {
     /// ```
     /// use interpolate::{Aaa, AaaConfig};
     ///
-    /// // 1 / (1 + 25 x^2) has no finite zero: the numerator is a constant
-    /// let x: Vec<f64> = (0..60).map(|i| -1.1 + 2.0 * i as f64 / 59.0).collect();
-    /// let y: Vec<f64> = x.iter().map(|v| 1.0 / (1.0 + 25.0 * v * v)).collect();
+    /// // (x - 1/4) / (1 + x^2) has the root 1/4; the pole pencil's eigenvalues at infinity (a huge finite number when the
+    /// // solver does not return an exact infinity) are not roots, so cut them
+    /// let x: Vec<f64> = (0..50).map(|i| -1.1 + 2.0 * i as f64 / 49.0).collect();
+    /// let y: Vec<f64> = x.iter().map(|v| (v - 0.25) / (1.0 + v * v)).collect();
     /// let fit = Aaa::fit(&x, &y, &AaaConfig::default()).unwrap();
-    /// assert!(fit.roots().unwrap().iter().all(|r| r.norm() > 1e8));
+    /// let roots: Vec<_> = fit.roots().unwrap().into_iter().filter(|r| r.norm() < 1e8).collect();
+    /// assert_eq!(roots.len(), 1);
+    /// assert!((roots[0].re - 0.25).abs() < 1e-10 && roots[0].im.abs() < 1e-10);
     /// ```
     ///
     /// # Errors

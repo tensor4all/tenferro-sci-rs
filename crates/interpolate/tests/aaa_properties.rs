@@ -290,6 +290,87 @@ fn non_convergence_is_never_silent() {
     .is_err());
 }
 
+/// `clean_up: true` inside the fit is `clean_up(tol)` on the fit without it, and the report counts what it removed. (The
+/// number of doublets of this fit is decided by rounding noise, so it is not compared with SciPy's; the wiring is what is tested.)
+#[test]
+fn clean_up_in_the_fit_is_clean_up_afterwards() {
+    let r = row("froissart_50_cleanup_in_fit");
+    let (x, y): (Vec<C>, Vec<C>) = (r.c64s("x"), r.c64s("y"));
+    let tol = r.opt_f64("clean_up_tol").unwrap();
+    let base = AaaConfig {
+        rtol: Some(0.0),
+        max_terms: 50,
+        clean_up: false,
+        clean_up_tol: tol,
+    };
+    let mut manual = Aaa::fit_best_effort(&x, &y, &base).unwrap();
+    assert_eq!(
+        manual.report().froissart_doublets,
+        0,
+        "no clean-up, nothing removed"
+    );
+    let before = manual.support_points().len();
+    let removed = manual.clean_up(tol).unwrap();
+    // two spurious poles can share their nearest support point, so at most `removed` support points go (np.delete of duplicate
+    // indices), and at least one
+    let left = manual.support_points().len();
+    assert!(
+        removed >= 1 && left < before && left >= before - removed,
+        "{removed} doublets, {before} -> {left} support points"
+    );
+    let in_fit = Aaa::fit_best_effort(
+        &x,
+        &y,
+        &AaaConfig {
+            clean_up: true,
+            ..base
+        },
+    )
+    .unwrap();
+    assert_eq!(in_fit.report().froissart_doublets, removed);
+    assert_eq!(in_fit.support_points(), manual.support_points());
+    assert_eq!(in_fit.weights(), manual.weights());
+    assert_eq!(
+        in_fit.errors(),
+        manual.errors(),
+        "the history of the iterations is not touched by the clean-up"
+    );
+}
+
+/// A rational function with a finite root: `(x - 1/4) / (1 + x^2)` has the root 1/4 and the poles `+-i`. (Unlike a constant
+/// numerator, whose only eigenvalues are at infinity, a missing or misplaced root cannot hide here.)
+#[test]
+fn a_known_root_is_found() {
+    let x: Vec<f64> = (0..50).map(|i| -1.1 + 2.0 * i as f64 / 49.0).collect();
+    let y: Vec<f64> = x.iter().map(|v| (v - 0.25) / (1.0 + v * v)).collect();
+    let fit = Aaa::fit(&x, &y, &AaaConfig::default()).unwrap();
+    let roots: Vec<C> = fit
+        .roots()
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.norm() < 1e8)
+        .collect();
+    assert_eq!(roots.len(), 1, "{roots:?}");
+    assert!(
+        (roots[0] - C::new(0.25, 0.0)).norm() < 1e-10,
+        "root {}",
+        roots[0]
+    );
+    let poles: Vec<C> = fit
+        .poles()
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.norm() < 1e8)
+        .collect();
+    assert_eq!(poles.len(), 2);
+    assert!(
+        poles
+            .iter()
+            .all(|p| p.re.abs() < 1e-10 && (p.im.abs() - 1.0).abs() < 1e-10),
+        "{poles:?}"
+    );
+}
+
 /// SciPy's default `rtol` is `eps ** 0.75`; the constant of the crate is that number.
 #[test]
 fn default_rtol_is_eps_to_the_three_quarters() {
