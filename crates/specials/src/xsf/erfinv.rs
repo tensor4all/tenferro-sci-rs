@@ -2,8 +2,10 @@
 //!
 //! Ported from xsf `include/xsf/cephes/erfinv.h` (`erfinv`, `erfcinv`), at the
 //! commit named in `xsf/mod.rs`; translated into C++ by SciPy developers (2024).
-//! `erfinv` loses accuracy for `1e-7 <= |y| < 1e-3`, where `0.5 (y + 1)` rounds
-//! away digits of `y` (see `docs/upstream-issues.md`); the port keeps it.
+//! `erfinv` loses accuracy for `1e-7 <= |y| < 1e-3` and next to `±1`, where
+//! `0.5 (y + 1)` rounds away digits of `y` (see `docs/upstream-issues.md`); the port keeps
+//! it, and `specials::erfinv` does not use it for `f64` results (it is only the starting
+//! value of the Newton iteration in `generic/erf.rs`).
 
 use super::ndtri::{ndtri, ndtri_exp};
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_2_SQRT_PI, LN_2};

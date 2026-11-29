@@ -73,11 +73,11 @@
 //! | `erf(x)` | [`erf`] | 1e-30 |
 //! | `erfc(x)` | [`erfc`] | 5e-30 (`1 - erf` below `x = 1.5` cancels by up to 30x) |
 //! | `erfcx(x)` | [`erfcx`] | 5e-30 |
-//! | `erfi(x)` | [`erfi`] | 3e-30 (`f64` overflows early, as xsf; see [`erfi`]) |
+//! | `erfi(x)` | [`erfi`] | 3e-30; `f64`: a few `ε`, see [`erfi`] for the overflow boundary |
 //! | `dawsn(x)` | [`dawsn`] | 2e-30 |
 //! | `ndtr(x)` | [`ndtr`] | 5e-30 |
 //! | `log_ndtr(x)` | [`log_ndtr`] | 5e-30 |
-//! | `erfinv(y)` | [`erfinv`] | 1e-30; **`f64`: xsf's Cephes `erfinv`**, relative error up to 8e-10 for `1e-7 <= abs(y) < 1e-3` and growing towards `±1` (SciPy uses Boost's; see [`erfinv`]) |
+//! | `erfinv(y)` | [`erfinv`] | 1e-30; `f64`: a few `ε`, up to the last `y < 1` (not xsf's Cephes `erfinv`, see [`erfinv`]) |
 //! | `erfcinv(y)` | [`erfcinv`] | 1e-30 |
 //! | `ndtri(p)` | [`ndtri`] | 1e-30 |
 //! | `ndtri_exp(y)` | [`ndtri_exp`] | 1e-30 |
@@ -1413,10 +1413,10 @@ pub fn erfcx<T: Real>(x: T) -> T {
 
 /// The imaginary error function `erfi x = -i erf(ix) = (2/√π) ∫_0^x e^{t²} dt`.
 ///
-/// **Overflow boundary:** the exact value is finite up to `|x| ≈ 26.71`, which `Df64`
-/// returns. `f64` follows xsf and returns `±∞` already for `|x| > 26.64` (where `e^{x²}`
-/// overflows), e.g. `erfi(26.7_f64) = ∞` although the exact value is `8.4999e307` (see
-/// `docs/upstream-issues.md`).
+/// The result is finite up to `|x| ≈ 26.71` (`erfi(26.7) = 8.4999e307`) and `±∞` beyond,
+/// where the exact value exceeds `f64::MAX`. `f64` is xsf's kernel for `|x| <= 9` and the
+/// generic kernel above, which is accurate to a few `ε` where xsf loses `x² ε` and returns
+/// `±∞` from `|x| = 26.64` (see `docs/upstream-issues.md`).
 ///
 /// # Examples
 ///
@@ -1490,13 +1490,14 @@ pub fn voigt_profile<T: Real>(x: T, sigma: T, gamma: T) -> T {
 
 /// The inverse error function: the `x` with `erf x = y`, for `-1 <= y <= 1`.
 ///
-/// `±∞` at `y = ±1`, NaN outside `[-1, 1]`. The `f64` kernel is xsf's Cephes
-/// `erfinv`, which loses accuracy for `1e-7 <= |y| < 1e-3` (relative error up to
-/// 8e-10 at `y = 1.01e-7`; `scipy.special.erfinv` uses Boost and does not; see
-/// `docs/upstream-issues.md`), and the loss grows without bound towards `±1`: the
-/// relative error is 1.8e-3 at `y = 1 - 1e-15`, and **`erfinv(1 - 2^-53)` is `+∞` in
-/// `f64` although the exact value is `5.8636`**. For `y` near 1, use `erfcinv(1 - y)`,
-/// or `Df64`, which is accurate there.
+/// `±∞` at `y = ±1`, NaN outside `[-1, 1]`. Accurate to a few `ε` relative to the exact
+/// inverse of the given `y`, including the last double below 1: `erfinv(1 - 2^-53) =
+/// 5.8636`. (xsf's Cephes `erfinv` forms `0.5 (y + 1)` and loses the tail probability
+/// there, 1.8e-3 at `1 - 1e-15` and `+∞` at `1 - 2^-53`, 8e-10 for `1e-7 <= |y| < 1e-3`;
+/// the `f64` kernel avoids it, see `docs/upstream-issues.md`.) The argument itself is the
+/// limit: doubles near 1 are `2^-53` apart, which the inverse magnifies by `e^{x²}`, so a
+/// caller holding a small tail probability `q` should call `erfcinv(q)`, not
+/// `erfinv(1 - q)`.
 ///
 /// # Examples
 ///

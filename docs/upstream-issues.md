@@ -690,10 +690,11 @@ cases:
 - **Fix upstream would be:** Newton steps on `erf(x) - y` (or Boost's rational approximations, as
   SciPy uses).
 - **Upstream:** not reported.
-- **Here:** the `f64` path ports the routine as it is (the issue names `cephes/erfinv.h`); the mapping
-  table and the documentation of `specials::erfinv` state the loss, and `tests/erf.rs` checks it with the tolerance
-  `8 ε + ε √π e^{x²}/abs(x)` and exempts `erfinv(1 - 2^-53)` (`f64_known_limit`). The `Df64` path
-  refines the `f64` value by Newton's method and is accurate to 1e-30.
+- **Here:** `xsf/erfinv.rs` keeps the port as it is (the issue names `cephes/erfinv.h`), but
+  `specials::erfinv` does not return its value: the `f64` kernel is the generic one (Newton on `erf`
+  for `|y| <= 1/2`, `erfcinv` of the exact `1 - |y|` above), accurate to 1.1e-16 including
+  `erfinv(1 - 2^-53) = 5.8635847487551676`. `tests/erf_endpoints.rs` checks it against mpmath and
+  fails on the xsf value. `Df64` refines the `f64` value by Newton's method, 1e-30.
 
 ## scipy/xsf: `erfi(x)` is `±inf` for `26.64 < abs(x) <= 26.71`, where it is finite
 
@@ -701,9 +702,13 @@ cases:
 - **Cause:** `erfi(x) = exp(x²) w_im(x)` returns `±inf` once `x² > 720`, and `exp(x²)` overflows from
   `x² > 709.78`; with `w_im(x) ≈ 1/(√π x) ≈ 0.021` the product is finite up to `x² ≈ 713.6`.
 - **Example:** `erfi(26.7)` is `inf`; mpmath gives 8.4998672612689851e307.
+- **Also:** the `exp(x²)` takes a rounded `x²`, so the relative error grows like `x² ε`: 1.4e-14 at 10,
+  6e-14 at 23, 1.5e-14 at 26.6 (against mpmath).
 - **Upstream:** not reported.
-- **Here:** `f64` follows xsf; `tests/erf.rs` skips those points in the `f64` mpmath check
-  (`f64_known_limit`). `Df64` computes `(e^{x²/2} c) e^{x²/2}` and returns the finite value.
+- **Here:** `f64` uses xsf's kernel for `|x| <= 9` and the generic kernel above (exact `x²` split;
+  6e-16 against mpmath, finite up to 26.71). `tests/erf_endpoints.rs` checks 26.0 to 26.7109 and
+  the `±∞` beyond; `tests/erf.rs` still skips the xsf-overflow points in its `f64` xsf comparison
+  (`f64_known_limit`), which no longer triggers. `Df64` computes `(e^{x²/2} c) e^{x²/2}`.
 
 ## scipy/xsref: wrong `owens_t` references for large `h`
 
