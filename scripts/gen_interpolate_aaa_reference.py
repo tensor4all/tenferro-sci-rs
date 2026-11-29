@@ -220,9 +220,9 @@ def build():
     # The second tolerance of the 45-term row, 7e-3, is for the distance in the clean_up test: SciPy divides the residue by the
     # distance from the pole to the nearest sample, and the three tolerances of the other rows flag the same poles with or without
     # that division. At 7e-3 the three doublets are flagged (ratios about 1e-13); the nearest pole above the tolerance is a real
-    # one, at 1.9e-2 (a factor 2.6 away), so the flagged set is the same for every correct implementation. Without the division
-    # the flagged set is different (SciPy's data: 6 poles; four of the ratios lie within 3% of the tolerance, so the count is not
-    # pinned, only that it is not 3).
+    # one, at 1.9e-2 (a factor 2.6 away), so on SciPy's own state the flagged set does not depend on the eigensolver. Without the division
+    # the flagged set is different (SciPy's data: 6 poles; the ratios of the formula without it lie within 8% of the tolerance,
+    # 6.5e-3 to 7.2e-3, so the count is not pinned, only that it is not 3).
     add("froissart_45_three_doublets", "doublets", zc, fc, rtol=0, max_terms=45, clean_up=False, post_clean_up=[1e-7, 7e-3])
     add("froissart_50_eight_doublets", "doublets", zc, fc, rtol=0, max_terms=50, clean_up=False, post_clean_up=1e-5)
     add("froissart_50_cleanup_in_fit", "doublets", zc, fc, rtol=0, max_terms=50, clean_up=True, clean_up_tol=1e-5)
@@ -307,6 +307,11 @@ def close(a: str, b: str) -> bool:
 # these rows than the host that generated the data (an exact zero weight in one of them, which SciPy drops), so --check compares
 # their input, options and counts, and not the numbers the noise decides.
 NOISE_ROWS = {"exhaust_points_rtol0", "froissart_45_three_doublets", "froissart_50_eight_doublets", "froissart_50_cleanup_in_fit"}
+
+
+# For these rows even the counts derived from the noisy state (doublets found, clean_up_count) depend on the BLAS: the state
+# they are computed from is the one that differed between hosts. The Rust tests compare them with the committed data.
+NOISE_STATE_COUNTS = {"warn_doublets", "clean_up_count"}
 
 
 def is_noise(row_id: str, input_of: str) -> bool:
@@ -399,7 +404,7 @@ def check(path: Path) -> int:
                 bad += 1
                 print(f"{fo[0]}: {what} differ")
         for c, a, b in zip(names, fo, fn):
-            if (noise and c not in EXACT) or c in EIGEN_COLUMNS:
+            if (noise and (c not in EXACT or c in NOISE_STATE_COUNTS)) or c in EIGEN_COLUMNS:
                 continue
             ok = (a == b) if c in EXACT else close(a, b)
             # the weights are defined up to a scalar: not compared here (the Rust tests fit the factor)

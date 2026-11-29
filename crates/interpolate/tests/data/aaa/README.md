@@ -95,10 +95,15 @@ The distance in that ratio. SciPy's test is `|res| / dist < tol * gmean(|f|)` wi
 sample. The three tolerances above flag the same poles with or without the division (every `dist` is between 2e-3 and 1.7 and the
 ratios of the poles that matter are 3 decades apart), so they cannot tell the two apart. The second tolerance of the 45-term row,
 `froissart_45_three_doublets.after2` with `tol = 7e-3`, can: with the division the 3 poles flagged are the doublets (ratios about
-1e-13), and the nearest pole above the tolerance is a real one, at ratio 1.9e-2, a factor 2.6 away; without the division the flagged
-set is different. SciPy's data gives 6 flagged poles for the formula without the division, but four of those ratios lie within 3% of
-the tolerance, so the count is not pinned: what the test relies on is that the correct formula flags 3 and the other one does not.
-The ratios that decide the correct count are those of real poles and of doublets, not of rounding noise at the tolerance, so the
-tolerance is robust where a noise-level one would not be.
+1e-13), and the nearest pole above the tolerance is a real one, at ratio 1.9e-2, a factor 2.6 away. Without the division the ratios
+(`|res| / gmean`) of the poles near `0.84 ± 0.84i` are 6.5e-3, 6.7e-3, 6.8e-3 and 7.2e-3, within 8% of the tolerance: SciPy's data
+gives 6 flagged poles for that formula, but the count is not pinned, only that it is not 3.
+
+What the row pins, and what it does not. It pins that the residue is divided by a distance. It does not pin which sample set the
+distance is measured against: the nearest sample, the nearest kept sample and the nearest support point give the same flags on
+this state, so a `clean_up` that measured against the support points would pass. The margin is a factor 2.6, not the 3 decades of
+the other rows. On SciPy's own state the Rust residues agree to 1e-6 relative, so the Rust test is safe; the count of this row is
+not compared by `--check` (nor is any count of the rounding-level rows: the state they come from is the one that differed between
+hosts), only by the Rust tests against the committed data.
 The points are the roots of unity warped by `u -> u**1.2`: on the exact roots of unity `f` takes every value four times and the
 greedy argmax has exact ties.
