@@ -7,7 +7,7 @@
 //! Stirling numbers are exact Python integers (recurrence, closed forms, and
 //! Graham–Knuth–Patashnik (6.43)).
 //!
-//! Without the `xprec` feature (on by default) the tests run their `f64`
+//! Without the `xprec` feature (opt-in, off by default) the tests run their `f64`
 //! assertions only; `n4`, `n7`, `n8` and the agreement grid compare against
 //! `Df64` and need the feature.
 

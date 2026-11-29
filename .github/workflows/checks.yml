@@ -66,6 +66,8 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc $LOCKED --workspace --no-deps
 
+  # The nightly upstream-main run (`tenferro: main`) does not build `Df64` any more: `xprec` is version-pinned and independent of
+  # tenferro-rs, so only the release lane below covers it.
   # `xprec` (double-double `Df64`) is opt-in: the workspace job above builds, lints, tests and documents `specials` WITHOUT it.
   # This job is the lane that keeps the `Df64` validation (mpmath and xsref comparisons) running, with `--features xprec`.
   specials-xprec:

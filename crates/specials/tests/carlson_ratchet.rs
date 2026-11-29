@@ -31,7 +31,7 @@
 //! Both strategies: `f64` takes `Strategy::F64Kernels` (the xsf port, where the
 //! threshold band lives) and runs in every configuration; `xprec::Df64` takes
 //! `Strategy::Adaptive` (the duplication algorithms, where the generic overflow
-//! lived) and needs the `xprec` feature (on by default). Only the `Df64` tests
+//! lived) and needs the `xprec` feature (opt-in, off by default). Only the `Df64` tests
 //! are gated, so `cargo test --no-default-features` still runs the six tests
 //! that do not need it.
 //!

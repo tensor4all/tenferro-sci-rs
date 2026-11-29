@@ -23,7 +23,7 @@
 //!
 //! `f64_matches_xsref`, `apple_libm_allowances_are_needed` and
 //! `tolerance_is_the_gcc_column_on_every_platform` run in every configuration;
-//! the two `Df64` tests need the `xprec` feature (on by default).
+//! the two `Df64` tests need the `xprec` feature (opt-in, off by default).
 
 #[path = "../src/refdata.rs"]
 mod refdata;
