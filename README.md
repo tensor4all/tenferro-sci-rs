@@ -33,9 +33,22 @@ batching and traced use on top.
 
 | Crate | Contents | Status |
 | --- | --- | --- |
-| [`specials`](crates/specials) | Special functions for `f64` (a port of SciPy's [xsf](https://github.com/scipy/xsf)) and double-double `xprec::Df64` (precision-adaptive algorithms). Gamma family (gamma, beta, polygamma, zeta, Stirling numbers, ...), complete and incomplete elliptic integrals, Jacobi elliptic functions and Carlson forms, elementary helpers (`cosm1`, `xlogy`, `sinpi`, `exp10`, ...), classical orthogonal polynomials of integer and real degree, and Legendre functions (`pmv`, associated, spherical, second kind) so far. | not published |
+| [`specials`](crates/specials) | Special functions for `f64` (a port of SciPy's [xsf](https://github.com/scipy/xsf)); double-double `xprec::Df64` (precision-adaptive algorithms) is opt-in behind the `xprec` feature. Gamma family (gamma, beta, polygamma, zeta, Stirling numbers, ...), complete and incomplete elliptic integrals, Jacobi elliptic functions and Carlson forms, elementary helpers (`cosm1`, `xlogy`, `sinpi`, `exp10`, ...), classical orthogonal polynomials of integer and real degree, and Legendre functions (`pmv`, associated, spherical, second kind) so far. | not published |
 | [`minimize`](crates/minimize) | Unconstrained L-BFGS (the `bounds=None` path of SciPy's `L-BFGS-B`) as an ask/tell state machine on a caller-defined `Vector` (`f64`, with a closure driver `minimize`), built on a port of SciPy's Moré–Thuente strong-Wolfe search (MINPACK-2 `dcsrch`/`dcstep`, `scipy.optimize._dcsrch`) with the semantics of `scalar_search_wolfe1`. Unconstrained BFGS (SciPy's `minimize(method="BFGS")`, `wolfe1` branch) with a dense inverse Hessian (host memory) as an ask/tell state machine on the same search. Checked against recorded SciPy 1.16.3 runs (requested points, evaluation counts and terminations; BFGS also step by step against exact mpmath results, and as a trajectory only where SciPy's `wolfe2` fallback never fires) and the paper's Tables I–VI; bounds and the zoom search come later. | not published |
 | [`interpolate`](crates/interpolate) | AAA rational approximation (a port of SciPy's `scipy.interpolate.AAA`, SciPy 1.16.3 `_bary_rational.py`) for `f64` and `Complex<f64>` on plain slices, with the barycentric evaluation (also for a batch shape), `support_points`, `support_values`, `poles()`, `residues()`, `roots()` and `clean_up()`. A fit that does not converge is an error (`Aaa::fit`) or a report field (`Aaa::fit_best_effort`), not a warning. The SVD, the generalized eigenvalue problem and the products are colmat's. Checked against recorded SciPy runs (selection exactly, the function, poles, residues and roots with a stated tolerance each) and against closed-form poles and residues. `FloaterHormannInterpolator` is next. | not published |
+
+## Using `specials`: `f64` by default, double-double opt-in
+
+```toml
+specials = { git = "https://github.com/tensor4all/tenferro-sci-rs" }                        # f64 only
+specials = { git = "https://github.com/tensor4all/tenferro-sci-rs", features = ["xprec"] }  # f64 and Df64
+```
+
+The default build is `f64` only and does not depend on `xprec`. The `xprec` feature adds a
+`Real` implementation for `xprec::Df64` (double-double, about 32 significant digits), so every
+function also accepts `Df64`, computed with the precision-adaptive algorithms, and pulls in the
+`xprec` dependency. Without the feature `Df64` is not a `Real`: code that passes one does not
+compile, and nothing falls back to `f64`.
 
 ## Validation
 
@@ -54,7 +67,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents start from
   from SciPy's xsf, tests and reference values first; physics functions beyond
   SciPy (Fermi–Dirac and Bose–Einstein integrals, Debye, Coulomb wave and
   others, see [#2](https://github.com/tensor4all/tenferro-sci-rs/issues/2));
-  double-double variants.
+  more double-double (`xprec` feature) variants.
 - **`tenferro-krylov`** following its design in
   [#3](https://github.com/tensor4all/tenferro-sci-rs/issues/3); the path
   without autodiff can start now on krylov 0.4.

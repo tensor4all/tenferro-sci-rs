@@ -103,8 +103,9 @@ where they pin a boundary. A random sweep complements this set.
   (`#[cfg(feature = "xprec")]` on the item, or on a block inside the test),
   never the whole file, and show its test names, with a nonzero count, in the
   `--no-default-features` output.
-- The release CI workflow also runs `cargo test -p specials --no-default-features`
-  and checks that every integration suite ran at least one test. Case-level
+- `xprec` is off by default. The release CI workflow runs `cargo test -p specials` (no `xprec`) and
+  `cargo test -p specials --features xprec`, each in its own job (`specials-default`, `specials-xprec`), and checks in both
+  that every integration suite ran at least one test. Case-level
   coverage belongs in the reference tests. See the
   [CI job](../.github/workflows/checks.yml) and its
   [suite-count check](../scripts/assert_tests_ran.py).

@@ -12,13 +12,14 @@ This file only records what is specific to `tenferro-sci-rs`. The repository's o
 ## Local facts
 
 - **MSRV**: the same `rust-version` as tenferro-rs (1.96 at the time of writing), set once in the root `Cargo.toml`.
-- The release CI workflow builds the workspace with default features and runs
-  the `specials` tests with `--no-default-features`. See the
+- `specials` has no default features: `Df64` (double-double) is the opt-in `xprec` feature. The release CI workflow
+  builds, lints, tests and documents the workspace with default features (no `xprec`), and has a separate
+  `specials-xprec` job that runs clippy, doc and the tests with `--features xprec`. See the
   [CI jobs](.github/workflows/checks.yml). GPU features are added with the first GPU path.
 - **Platforms claimed**: Linux x86_64, tested in CI. Other platforms are not claimed yet.
 - **Local gate**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --profile ci --workspace`, `cargo clippy -p specials --no-default-features --all-targets -- -D warnings`,
-  `cargo test --profile ci -p specials --no-default-features`, and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`.
+  `cargo test --profile ci --workspace`, `cargo clippy -p specials --features xprec --all-targets -- -D warnings`,
+  `cargo test --profile ci -p specials --features xprec`, and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`.
 
 ## Anything here that departs from the shared rules
 
