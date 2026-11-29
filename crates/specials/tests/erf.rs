@@ -67,6 +67,19 @@ const NAMES: [&str; 15] = [
     "fresnel_c",
 ];
 
+/// `owens_t` and `voigt_profile` exist for `f64` only (no double-double version); the
+/// `Df64` tests leave them out (`F64_ONLY`), and this fails if one reaches them.
+const F64_ONLY: [&str; 2] = ["voigt_profile", "owens_t"];
+
+fn f64_only<T: Real>(v: f64) -> T {
+    assert_eq!(
+        T::STRATEGY,
+        specials::Strategy::F64Kernels,
+        "f64-only function"
+    );
+    T::from_dd(v, 0.0)
+}
+
 fn eval<T: Real>(name: &str, a: &[T]) -> T {
     match name {
         "erf" => specials::erf(a[0]),
@@ -74,14 +87,18 @@ fn eval<T: Real>(name: &str, a: &[T]) -> T {
         "erfcx" => specials::erfcx(a[0]),
         "erfi" => specials::erfi(a[0]),
         "dawsn" => specials::dawsn(a[0]),
-        "voigt_profile" => specials::voigt_profile(a[0], a[1], a[2]),
+        "voigt_profile" => f64_only(specials::voigt_profile(
+            a[0].approx_f64(),
+            a[1].approx_f64(),
+            a[2].approx_f64(),
+        )),
         "erfinv" => specials::erfinv(a[0]),
         "erfcinv" => specials::erfcinv(a[0]),
         "ndtr" => specials::ndtr(a[0]),
         "log_ndtr" => specials::log_ndtr(a[0]),
         "ndtri" => specials::ndtri(a[0]),
         "ndtri_exp" => specials::ndtri_exp(a[0]),
-        "owens_t" => specials::owens_t(a[0], a[1]),
+        "owens_t" => f64_only(specials::owens_t(a[0].approx_f64(), a[1].approx_f64())),
         "fresnel_s" => specials::fresnel(a[0]).0,
         "fresnel_c" => specials::fresnel(a[0]).1,
         _ => unreachable!("{name}"),
@@ -165,6 +182,34 @@ fn f64_matches_xsref() {
     }
     println!("rows with an xsref tolerance >= {BAD_REFERENCE:e}: {flagged}");
     finish("f64 against xsref", &worst, &fails);
+}
+
+/// `owens_t` and `voigt_profile` have no `Df64` version, so their general case is checked
+/// here, in `f64`, against the mpmath double-double values at every xsref point that has
+/// one (the closed forms `a = 0`, `h = 0`, `|a| = 1`, `σ = 0`, `γ = 0` among them).
+#[test]
+fn f64_only_functions_match_mpmath_on_xsref_points() {
+    let mut worst = vec![];
+    let mut fails = vec![];
+    for name in F64_ONLY {
+        let tol = if name == "owens_t" { 1e-13 } else { 5e-14 };
+        let mut w = Worst::default();
+        for r in xsref_rows(name) {
+            let Some(d) = r.dd else { continue };
+            let got = eval::<f64>(name, &r.args);
+            let e = error(got, d, 0.0);
+            w.add(e, tol, &r.args);
+            if e.is_nan() || e > tol {
+                fails.push(format!(
+                    "{name} line {} {:?}: got {got:e}, mpmath {:e}, error {e:e} > {tol:e}",
+                    r.line, r.args, d.0
+                ));
+            }
+        }
+        assert!(w.rows > 200, "{name}: only {} rows", w.rows);
+        worst.push((name, w));
+    }
+    finish("f64-only functions against mpmath", &worst, &fails);
 }
 
 /// The `owens_t` rows with an xsref tolerance above 1e-13, against the mpmath
@@ -287,6 +332,9 @@ fn check_special_values<T: Real>(conv: impl Fn(f64) -> T, back: impl Fn(T) -> f6
     let mut fails = vec![];
     let mut n = 0;
     for (name, args, expected, _scipy) in erf_special_values() {
+        if T::STRATEGY != specials::Strategy::F64Kernels && F64_ONLY.contains(&name.as_str()) {
+            continue;
+        }
         let a: Vec<T> = args.iter().map(|&x| conv(x)).collect();
         let got = eval::<T>(&name, &a);
         n += 1;
@@ -297,7 +345,8 @@ fn check_special_values<T: Real>(conv: impl Fn(f64) -> T, back: impl Fn(T) -> f6
             ));
         }
     }
-    assert!(n > 100, "only {n} special values");
+    // `Df64` skips the f64-only `owens_t` and `voigt_profile` values.
+    assert!(n > 80, "only {n} special values");
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
@@ -409,13 +458,13 @@ fn xsf_ndtri_exp<T: Real>() {
 }
 
 /// `test_owens_t.cpp`, "owens_t large h small a".
-fn xsf_owens_t<T: Real>() {
+fn xsf_owens_t() {
     for (h, a, desired) in [
         (5.0, 1e-10, 5.931152735254122e-17),
         (6.0, 1e-14, 2.423926559560457e-23),
         (8.0, 1e-3, 2.0155423762820997e-18),
     ] {
-        let out = specials::owens_t(T::from_dd(h, 0.0), T::from_dd(a, 0.0));
+        let out = specials::owens_t(h, a);
         check_rel(&format!("owens_t({h}, {a})"), out, desired, 1e-13);
     }
 }
@@ -424,12 +473,12 @@ fn xsf_regressions<T: Real>() {
     xsf_erfcinv_subnormal::<T>();
     xsf_fresnel_huge::<T>();
     xsf_ndtri_exp::<T>();
-    xsf_owens_t::<T>();
 }
 
 #[test]
 fn f64_xsf_regressions() {
     xsf_regressions::<f64>();
+    xsf_owens_t();
 }
 
 // ----------------------------------------------------------------- Df64
@@ -443,12 +492,8 @@ mod df64 {
     ///
     /// The figures are those of the mapping table in `lib.rs`; the worst errors
     /// measured are in the comments, each tolerance 3x or more above them.
-    /// `owens_t` and `voigt_profile` evaluate the `f64` kernel outside their
-    /// closed forms (`f64` accuracy).
-    fn tolerance(name: &str, a: &[f64]) -> f64 {
+    fn tolerance(name: &str, _a: &[f64]) -> f64 {
         match name {
-            "owens_t" if !owens_t_closed(a) => 1e-13,
-            "voigt_profile" if a[1] != 0.0 && a[2] != 0.0 => 5e-14,
             // `1 - erf` just below the switch to the continued fraction at 1.5
             // cancels by up to a factor 30 (worst 1.16e-30, `erfc(1.6317)`;
             // erfcx 1.10e-30, ndtr 1.11e-30, log_ndtr 1.12e-30).
@@ -463,9 +508,13 @@ mod df64 {
         }
     }
 
-    /// The arguments for which `Df64` `owens_t` uses a closed form.
-    fn owens_t_closed(a: &[f64]) -> bool {
-        a[0] == 0.0 || a[1] == 0.0 || a[1].abs() == 1.0 || !a[0].is_finite() || !a[1].is_finite()
+    /// The functions with a `Df64` version.
+    fn df64_names(names: &[&'static str]) -> Vec<&'static str> {
+        names
+            .iter()
+            .copied()
+            .filter(|n| !F64_ONLY.contains(n))
+            .collect()
     }
 
     fn check(
@@ -507,7 +556,7 @@ mod df64 {
                     })
                     .collect()
             },
-            &XSREF_NAMES,
+            &df64_names(&XSREF_NAMES),
         );
     }
 
@@ -521,7 +570,7 @@ mod df64 {
                     .map(|r| (r.args_as::<Df64>(), r.reference, r.line))
                     .collect()
             },
-            &NAMES,
+            &df64_names(&NAMES),
         );
     }
 
@@ -532,7 +581,7 @@ mod df64 {
     fn df64_matches_xsref_where_mpmath_is_undefined() {
         let mut fails = vec![];
         let mut n = 0;
-        for name in XSREF_NAMES {
+        for name in df64_names(&XSREF_NAMES) {
             for r in xsref_rows(name) {
                 if r.dd.is_some() || r.tol.is_infinite() {
                     continue;
@@ -550,7 +599,8 @@ mod df64 {
                 }
             }
         }
-        assert!(n > 50, "only {n} rows");
+        // Without the f64-only `owens_t` and `voigt_profile` rows.
+        assert!(n > 30, "only {n} rows");
         assert!(fails.is_empty(), "{}", fails.join("\n"));
     }
 

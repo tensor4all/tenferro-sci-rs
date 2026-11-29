@@ -82,8 +82,8 @@
 //! | `ndtri(p)` | [`ndtri`] | 1e-30 |
 //! | `ndtri_exp(y)` | [`ndtri_exp`] | 1e-30 |
 //! | `fresnel(x)` | [`fresnel`](fn@fresnel) | 2e-30 (`S` and `C`) |
-//! | `owens_t(h, a)` | [`owens_t`] | **`f64` accuracy** (`Df64` evaluates the `f64` kernel; 1e-13 asserted, 9.7e-15 measured) except at the closed forms `a = 0`, `h = 0`, `abs(a) = 1`, `±∞` (1e-30) |
-//! | `voigt_profile(x, σ, γ)` | [`voigt_profile`] | **`f64` accuracy** (`Df64` evaluates the `f64` kernel; 5e-14 asserted, 1.1e-14 measured) except for `σ = 0` or `γ = 0` (1e-30) |
+//! | `owens_t(h, a)` | [`owens_t`] | `f64` only, 1e-14 (9.7e-15 measured); no `Df64` version |
+//! | `voigt_profile(x, σ, γ)` | [`voigt_profile`] | `f64` only, 5e-14 (1.1e-14 measured); no `Df64` version |
 //! | `eval_jacobi(n, α, β, x)`, integer `n` | [`eval_jacobi_int`] | 1e-28 away from zeros, in general `(n + 1) ε` times the largest term of the recurrence over the result (`α + β` not a negative integer below `-1`; NaN there) |
 //! | `eval_sh_jacobi(n, p, q, x)`, integer `n` | [`eval_sh_jacobi_int`] | 1e-28 |
 //! | `eval_gegenbauer(n, α, x)`, integer `n` | [`eval_gegenbauer_int`] | 1e-28 |
@@ -1463,29 +1463,17 @@ pub fn dawsn<T: Real>(x: T) -> T {
 /// `sigma` with a Cauchy density of half-width `gamma`, `Re w(z)/(σ√(2π))` with
 /// `z = (x + iγ)/(σ√2)` and `w` the Faddeeva function (DLMF 7.19.4).
 ///
-/// **`Df64` has `f64` accuracy** except for `sigma = 0` (a Cauchy density) and
-/// `gamma = 0` (a normal density): the general case evaluates xsf's `f64` kernel.
+/// `f64` only: xsf's kernel, accurate to about 1e-14 (there is no double-double version).
 ///
 /// # Examples
 ///
 /// ```
 /// use specials::voigt_profile;
 ///
-/// assert!((voigt_profile(1.0_f64, 1.0, 1.0) - 0.1657956626891665).abs() < 1e-15);
+/// assert!((voigt_profile(1.0, 1.0, 1.0) - 0.1657956626891665).abs() < 1e-15);
 /// ```
-pub fn voigt_profile<T: Real>(x: T, sigma: T, gamma: T) -> T {
-    let kernel = |x: T, s: T, g: T| {
-        k64(xsf::faddeeva::voigt_profile(
-            x.approx_f64(),
-            s.approx_f64(),
-            g.approx_f64(),
-        ))
-    };
-    match T::STRATEGY {
-        Strategy::F64Kernels => kernel(x, sigma, gamma),
-        Strategy::Adaptive => generic::erf::voigt_profile_closed(x, sigma, gamma)
-            .unwrap_or_else(|| kernel(x, sigma, gamma)),
-    }
+pub fn voigt_profile(x: f64, sigma: f64, gamma: f64) -> f64 {
+    xsf::faddeeva::voigt_profile(x, sigma, gamma)
 }
 
 /// The inverse error function: the `x` with `erf x = y`, for `-1 <= y <= 1`.
@@ -1604,25 +1592,19 @@ pub fn ndtri_exp<T: Real>(y: T) -> T {
 
 /// Owen's T function `T(h, a) = (1/2π) ∫_0^a e^{-h²(1+x²)/2}/(1+x²) dx`.
 ///
-/// **`Df64` has `f64` accuracy** except for the closed forms (`a = 0`, `h = 0`,
-/// `|a| = 1`, `|a| = ∞`, `|h| = ∞`): the general case evaluates xsf's `f64` kernel
-/// (Patefield–Tandy), whose worst relative error against mpmath over the xsref
-/// points is 9.7e-15.
+/// `f64` only: xsf's Patefield–Tandy kernel, worst relative error against mpmath over the
+/// xsref points 9.7e-15 (there is no double-double version).
 ///
 /// # Examples
 ///
 /// ```
 /// use specials::owens_t;
 ///
-/// assert!((owens_t(0.5_f64, 0.5) - 0.06448860284750377).abs() < 1e-16);
-/// assert!(owens_t(0.5_f64, -0.5) < 0.0);
+/// assert!((owens_t(0.5, 0.5) - 0.06448860284750377).abs() < 1e-16);
+/// assert!(owens_t(0.5, -0.5) < 0.0);
 /// ```
-pub fn owens_t<T: Real>(h: T, a: T) -> T {
-    let kernel = |h: T, a: T| k64(xsf::owens_t::owens_t(h.approx_f64(), a.approx_f64()));
-    match T::STRATEGY {
-        Strategy::F64Kernels => kernel(h, a),
-        Strategy::Adaptive => generic::erf::owens_t_closed(h, a).unwrap_or_else(|| kernel(h, a)),
-    }
+pub fn owens_t(h: f64, a: f64) -> f64 {
+    xsf::owens_t::owens_t(h, a)
 }
 
 /// The Fresnel integrals `(S(x), C(x))`, `S(x) = ∫_0^x sin(πt²/2) dt`,
