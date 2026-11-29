@@ -143,6 +143,41 @@ jobs:
           fi
           echo "no native-build crate among $(sort -u tree.txt | wc -l) unique packages"
 
+  # The committed SciPy reference data of crates/interpolate (scipy.interpolate.AAA) is regenerated with the versions pinned in the
+  # script's inline metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12) and compared; nothing is written. The inputs, the options and
+  # the structure of every outcome (counts, error messages, warnings) must match exactly, SciPy's float values within 1e-6 relative
+  # (1e-9 absolute) and the weights not at all: they are defined up to a scalar factor.
+  interpolate-reference:
+    name: interpolate reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Compare the regenerated AAA data with the committed CSV
+        run: uv run scripts/gen_interpolate_aaa_reference.py --check
+
+  # interpolate must stay pure Rust at build time, like minimize (REPOSITORY_RULES: no C, C++ or Fortran build dependency); its only
+  # linear algebra is colmat, pinned with default-features = false. Fail if a native-build crate is in its tree.
+  interpolate-pure-rust:
+    name: interpolate has no native build dependency
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: No cc, cmake, bindgen or *-sys crate in the normal and build tree
+        run: |
+          cargo tree --locked -p interpolate -e normal,build --prefix none > tree.txt
+          if grep -E '^(cc|cmake|bindgen|[A-Za-z0-9_-]+-sys) ' tree.txt; then
+            echo "::error::a native-build crate is in interpolate's dependency tree (see the lines above)"; exit 1
+          fi
+          echo "no native-build crate among $(sort -u tree.txt | wc -l) unique packages"
+
   msrv:
     name: msrv
     if: inputs.tenferro == 'release'

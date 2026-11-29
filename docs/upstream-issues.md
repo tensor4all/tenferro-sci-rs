@@ -732,3 +732,59 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
 - **Here:** `LbfgsState::f()` and `Report::f` are `f(x)` at the returned point after every
   termination, including `LineSearchFailed`; the replay pins SciPy's value in the data
   (`runs.csv`, column `f`) and Rust's consistent one separately.
+
+## scipy: `_BarycentricRational.__call__` at infinity sums over the batch axis
+
+- **Affects:** SciPy v1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),
+  `scipy/interpolate/_bary_rational.py`, `_BarycentricRational.__call__`, lines 106-108:
+  `r[np.isinf(zv)] = np.sum(weights * support_values) / np.sum(weights)`, where `support_values` has shape
+  `(n, batch)` and `weights` has shape `(n, 1)`.
+- **Evidence:** `np.sum` runs over every axis, so the limit `sum(w f) / sum(w)` is summed over the batch entries too. With
+  `FloaterHormannInterpolator(x, f, d=0)` for `x = [0, 1, 2, 3, 4]` and the two columns `f = [1, 2, 3, 5, 4]` and
+  `[2, 1, 0, 7, 1]` (`sum(w) = 1`), the per-column limits are `[1, -5]` and SciPy returns `r(inf) = [-4, -4]`, the sum of
+  the two for both. Scalar-valued functions (`AAA`, and a one-column `FloaterHormannInterpolator`) are not affected.
+- **Upstream:** not reported.
+- **Here:** `BarycentricRational::eval` gives each batch entry its own limit
+  (`tests/aaa_properties.rs::batch_evaluation_matches_the_columns`). `AAA` has no batch axis; this concerns the
+  `FloaterHormannInterpolator` that follows.
+
+## scipy: `AAA` warns "failed to converge" also when it converged at the last allowed iteration
+
+- **Affects:** SciPy v1.16.3, `AAA._compute_weights`, lines 511-516: the loop `break`s when `max_error <= atol`, and the
+  check after it is `if m == max_terms - 1: warnings.warn(...)`.
+- **Evidence:** when the tolerance is met exactly at iteration `max_terms - 1` (zero-based), `m == max_terms - 1` holds
+  after the `break` as well. `exp(x)` on 30 points of `[0, 1]` with `rtol=1e-6` converges in `k` iterations; `max_terms=k`
+  warns, `max_terms=k+1` does not (`converged_on_last_term` and `converged_one_term_spare` in
+  `crates/interpolate/tests/data/aaa/cases.csv`; `errors[-1] <= atol` in both).
+- **Impact:** a caller who treats the warning as "the fit is not good enough" rejects a fit that met its tolerance.
+- **Upstream:** not reported.
+- **Here:** `AaaReport::converged` is the stopping test itself (`max_error <= atol`); `Aaa::fit` errs exactly when it is
+  `false` (`tests/aaa_properties.rs::non_convergence_is_never_silent`).
+
+## scipy: invalid `AAA` inputs fail with a numpy error that does not name the input
+
+- **Affects:** SciPy v1.16.3, `AAA` with a negative or NaN `rtol`, with no finite `y`, and with empty input.
+- **Evidence:** `AAA(x, np.exp(x), rtol=-1)` and `rtol=nan` raise `ValueError: attempt to get argmax of an empty
+  sequence` (line 459, after every sample has become a support point because the stopping test can never succeed);
+  `AAA(x, [nan, nan])` the same; `AAA([], [])` raises `cannot reshape array of size 0 into shape (0,newaxis)` (line 47).
+  `rtol=inf` with `y = 0` (`atol = inf * 0 = nan`) is the same failure. `_input_validation` checks `max_terms`, the shape of `y`,
+  the lengths and the finiteness of `x`, and nothing else.
+- **Upstream:** not reported.
+- **Here:** `AaaError::InvalidRtol`, `AaaError::NoFiniteSamples` and `AaaError::PointsExhausted`, checked before the first
+  iteration where that is possible (`tests/aaa_reference.rs::inputs_scipy_refuses_are_errors`).
+
+## scipy and colmat: an eigenvalue at infinity can come back as a huge finite number in `poles()` / `roots()`
+
+- **Affects:** SciPy v1.16.3 `_BarycentricRational.poles` and `.roots` (`scipy.linalg.eigvals(E, B)` with
+  `B = diag(0, 1, ..., 1)`, then `pol[np.isfinite(pol)]`), and this crate (colmat 0.34.0 `gevd_real` / `gevd_cplx`).
+- **Evidence:** the pencil has eigenvalues at infinity (a numerator of lower degree than the denominator, or a constant
+  numerator). LAPACK returns `1/0` as `inf` only when `beta` is exactly 0. SciPy returns a root of `-1.64e14` for
+  `1/(1 + 25 x^2)` (`runge_real`, which has no finite root), and colmat a root of `6.4e15` for `green_matsubara`; on
+  `runge_real` colmat returns exact infinity. Which of them happens is rounding.
+- **Impact:** `roots()` / `poles()` of a rational function whose numerator or denominator is of lower degree may contain
+  one spurious entry of magnitude `1e13` or more.
+- **Upstream:** not reported (this is the documented behavior of `isfinite`, not a bug).
+- **Here:** the crate does what SciPy does and documents it on `poles` and `roots`; the tests cut both sides at `1e12`
+  times the scale of the support points before comparing. A caller who wants only the poles near the data filters by
+  magnitude.
+

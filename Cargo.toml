@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/minimize", "crates/specials"]
+members = ["crates/interpolate", "crates/minimize", "crates/specials"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,8 @@ colmat = { version = "0.34.0", default-features = false, features = ["std"] }
 
 # Exact pin: the families it provides are re-exported by `specials`.
 few_special_functions = "=0.2.1"
+# The public complex scalar of `interpolate`; the same type as `colmat::c64`, which colmat already requires (0.4.x).
+num-complex = { version = "0.4.6", default-features = false, features = ["std"] }
 num-traits = "0.2.19"
 thiserror = "2"
 xprec = "0.2.3"
