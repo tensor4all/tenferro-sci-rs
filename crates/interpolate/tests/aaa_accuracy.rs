@@ -66,6 +66,8 @@ fn runge_poles_residues_and_roots() {
         assert!((r - residue).norm() < 1e-11, "residue {r} vs {residue}");
     }
     // the numerator is a constant: the only root the pencil can return is the eigenvalue at infinity, which is dropped
+    // an empty list is the right answer here (colmat returns exact infinities), a root below 1e8 would be a wrong one; the
+    // test of a fit that has a root is `a_known_root_is_found` in aaa_properties.rs
     assert!(
         fit.roots().unwrap().iter().all(|r| r.norm() > 1e8),
         "a finite root of a constant numerator"

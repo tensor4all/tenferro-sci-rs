@@ -268,7 +268,7 @@ fn run_all() -> Worst {
         }
     }
     assert!(
-        n_state == 28 && n_clean == 3,
+        n_state == 30 && n_clean == 4,
         "{n_state} states, {n_clean} clean-ups"
     );
     w
