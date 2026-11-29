@@ -10,7 +10,7 @@ sha256 `5fbaad29…70f02`, which is also the sha256 of the file at that commit).
 `cases.csv` is the only file: 37 rows (the `#` header lines record SciPy, NumPy, Python, platform and date). Generate with
 `uv run scripts/gen_interpolate_aaa_reference.py` from the repository root; `--check` regenerates in memory and compares
 (inputs, options and the structure of every outcome exactly; the numbers within `1e-6` relative / `1e-9` absolute, the weights
-not at all because they are defined up to a scalar factor). Regenerating is a separate commit. Produced on Linux x86_64,
+not at all because they are defined up to a scalar factor; the four rounding-level rows below by input, options and counts only). Regenerating is a separate commit. Produced on Linux x86_64,
 Python 3.12.3, SciPy 1.16.3, NumPy 2.3.5.
 
 Format: one row per call (`snapshot = fit`) or per call of `r.clean_up(tol)` on the object of an earlier row
@@ -63,6 +63,13 @@ the clean-up), where the SVD's sensitivity does not enter:
 | `r(inf) = sum(w f) / sum(w)` | 3e-17 | 1e-12, divided by the cancellation factor `sum|w f| / (|sum w| |r|)` |
 | `clean_up`: doublets found, support points removed | exact | exact |
 | `clean_up`: recomputed weights | `(‖A w‖ − σ_min) / σ_max = 1e-16` | 1e-10: both SciPy's and ours must be optimal; the vector itself is not determined (σ_min ≈ 1e-15 with a cluster above it) |
+
+Reproducibility of SciPy itself. The first CI run of `--check` (the runner's SciPy 1.16.3, a different BLAS and CPU than the host
+that generated the data) reproduced 23 of the 28 `ok` rows (25 fits and 3 `after_clean_up`) within `1e-6` (relative) and every refused row exactly,
+and returned different support points for exactly the rounding-level fits, `froissart_45_three_doublets`,
+`froissart_50_eight_doublets` and `froissart_50_cleanup_in_fit` (and the `.after` rows of the first two): the same weights
+that are noise to colmat are noise to two builds of SciPy. `--check` therefore compares those rows (and
+`exhaust_points_rtol0`, the fourth rounding-level row) by input, options and counts only.
 
 Eigenvalues at infinity. The pencil of poles and roots has `B = diag(0, 1, ..., 1)`, so some eigenvalues are infinite.
 SciPy's `isfinite` drops those that LAPACK returns as `inf`; one that comes back as a huge finite number is kept
