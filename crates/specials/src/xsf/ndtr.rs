@@ -71,6 +71,31 @@ const NDTR_U: [f64; 5] = [
     4.92673942608635921086E4,
 ];
 
+/// `s * erfc(x)` for `x >= 1` computed so that a subnormal result keeps full
+/// accuracy. The caller passes `x^2 = hi + lo` as an exact two-term sum (the
+/// exponent must not carry the rounding error of `x*x`, or the relative error
+/// ~`x^2 * 2^-53` becomes hundreds of subnormal ulps), `exp(-hi)` is formed as
+/// `e1 * e1` with `e1 = exp(-hi/2)` (so no intermediate is subnormal) and the
+/// only rounding into the subnormal grid is the final product. Past `x = 27.3`
+/// the true value is below half the smallest subnormal and rounds to 0.
+fn erfc_tail_scaled(x: f64, hi: f64, lo: f64, s: f64) -> f64 {
+    if x > 27.3 {
+        return 0.0;
+    }
+    let (p, q) = if x < 8.0 {
+        (polevl(x, &NDTR_P), p1evl(x, &NDTR_Q))
+    } else {
+        (polevl(x, &NDTR_R), p1evl(x, &NDTR_S))
+    };
+    let e1 = (-0.5 * hi).exp();
+    (e1 * (s * (p / q) * (1.0 - lo))) * e1
+}
+
+fn erfc_tail_exact(x: f64) -> f64 {
+    let hi = x * x;
+    erfc_tail_scaled(x, hi, x.mul_add(x, -hi), 1.0)
+}
+
 /// The complementary error function, `1 - erf(a)`.
 pub(crate) fn erfc(a: f64) -> f64 {
     if a.is_nan() {
@@ -82,8 +107,9 @@ pub(crate) fn erfc(a: f64) -> f64 {
     }
     let z = -a * a;
     if z < -MAXLOG {
-        // under:
-        return if a < 0.0 { 2.0 } else { 0.0 };
+        // The result is subnormal or below: the single exp(z) below would
+        // overflow-guard to 0 although the value is representable up to a ~ 27.2.
+        return if a < 0.0 { 2.0 } else { erfc_tail_exact(x) };
     }
     let z = z.exp();
     let (p, q) = if x < 8.0 {
@@ -94,15 +120,30 @@ pub(crate) fn erfc(a: f64) -> f64 {
     let mut y = (z * p) / q;
     if a < 0.0 {
         y = 2.0 - y;
+    } else if y < f64::MIN_POSITIVE {
+        // Subnormal tail: redo it with the exact split (see erfc_tail_scaled).
+        return erfc_tail_exact(x);
     }
-    if y != 0.0 {
-        return y;
-    }
-    // under:
-    if a < 0.0 {
-        2.0
+    y
+}
+
+/// `c * erfc(t) / 2` in the subnormal tail, `t = a/sqrt 2`, exponent rebuilt
+/// exactly from `a` (see `erfc_scaled_half`).
+pub(crate) fn erfc_half_tail_times(t: f64, a: f64, c: f64) -> f64 {
+    let hi = a * a;
+    erfc_tail_scaled(t, 0.5 * hi, 0.5 * a.mul_add(a, -hi), 0.5 * c)
+}
+
+/// `erfc(t) / 2` for `t = a/sqrt 2 >= 1` (`a >= 0`), rounded once into the
+/// subnormal grid. `t` is the caller's own rounded `a/sqrt 2` (kept, so normal
+/// results are bit-identical to `0.5 * erfc(t)`); in the subnormal tail the
+/// exponent `t^2 = a^2/2` is rebuilt exactly from `a`.
+pub(crate) fn erfc_scaled_half(t: f64, a: f64) -> f64 {
+    let y = 0.5 * erfc(t);
+    if y < f64::MIN_POSITIVE {
+        erfc_half_tail_times(t, a, 1.0)
     } else {
-        0.0
+        y
     }
 }
 
@@ -131,11 +172,13 @@ pub(crate) fn ndtr(a: f64) -> f64 {
     if z < 1.0 {
         0.5 + 0.5 * erf(x)
     } else {
-        let mut y = 0.5 * erfc(z);
+        // Lower tail goes through erfc_scaled_half: one rounding when subnormal.
+        let y = erfc_scaled_half(z, a.abs());
         if x > 0.0 {
-            y = 1.0 - y;
+            1.0 - y
+        } else {
+            y
         }
-        y
     }
 }
 

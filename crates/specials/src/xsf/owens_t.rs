@@ -8,7 +8,7 @@
 //! accurate calculation of Owen's T-function", Journal of Statistical
 //! Software 5 (5), 1-25 (2000).
 
-use super::ndtr::{erf, erfc};
+use super::ndtr::{erf, erfc, erfc_half_tail_times, erfc_scaled_half};
 use super::unity::expm1;
 use core::f64::consts::PI;
 
@@ -121,7 +121,12 @@ fn norm1(x: f64) -> f64 {
 }
 
 fn norm2(x: f64) -> f64 {
-    erfc(x / 2.0_f64.sqrt()) / 2.0
+    let t = x / 2.0_f64.sqrt();
+    if t >= 1.0 {
+        // Upper tail: scale inside erfc so a subnormal result is rounded once.
+        return erfc_scaled_half(t, x);
+    }
+    erfc(t) / 2.0
 }
 
 fn owens_t1(h: f64, a: f64, m: f64) -> f64 {
@@ -249,7 +254,16 @@ fn owens_t_dispatch(h: f64, a: f64, ah: f64) -> f64 {
         return 0.0;
     }
     if a == 1.0 {
-        return norm2(-h) * norm2(h) / 2.0;
+        // T(h, 1) = Phi(-h) Phi(h) / 2. Written (n1 / 2) * n2, identical in the
+        // normal range; when the product is subnormal (h > ~37.5) it is rebuilt
+        // with one rounding from the exact exponent h^2 / 2.
+        let n1 = norm2(-h) / 2.0;
+        let y = n1 * norm2(h);
+        let t = h / 2.0_f64.sqrt();
+        if y < f64::MIN_POSITIVE && t >= 1.0 {
+            return erfc_half_tail_times(t, h, n1);
+        }
+        return y;
     }
 
     let index = get_method(h, a);

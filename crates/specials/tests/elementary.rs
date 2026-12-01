@@ -205,12 +205,14 @@ fn f64_tolerance(name: &str, a: &[f64], v: f64) -> (f64, f64) {
 
 /// Points where the `f64` result is not expected to equal SciPy's within
 /// `4 ε`: `exp2` and `exp10` are `std`'s, which are subnormal where Cephes
-/// returns 0 (`x < -1024`, `x < -308.25`); `tandg`/`cotdg` and `cosm1` near
+/// returns 0 (`x < -1024`, `x < -308.25`); `expit` returns the subnormal
+/// `e^x` below `-ln(f64::MAX)` where xsf's `1/(1 + e^-x)` flushes to 0 (#60); `tandg`/`cotdg` and `cosm1` near
 /// their poles/zeros, where both are only as accurate as their tolerance.
 fn scipy_comparable(name: &str, a: &[f64]) -> bool {
     match name {
         "exp2" => a[0] >= -1024.0,
         "exp10" => a[0] >= -308.25,
+        "expit" => a[0] >= -709.782_712_893_384,
         _ => true,
     }
 }

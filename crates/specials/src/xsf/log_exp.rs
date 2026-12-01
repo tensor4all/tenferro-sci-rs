@@ -3,8 +3,15 @@
 //! Ported from xsf `include/xsf/log_exp.h` (`expit`, `logit`, `log_expit`).
 //! xsf calls `std::log1p`; this port calls `f64::ln_1p`.
 
+use super::consts::MAXLOG;
+
 /// 1/(1 + e^-x).
 pub(crate) fn expit(x: f64) -> f64 {
+    if x < -MAXLOG {
+        // e^-x overflows, so 1/(1 + e^-x) flushed to 0; but 1/(1 + e^-x) = e^x
+        // to the f64 precision here and e^x is still representable (subnormal).
+        return x.exp();
+    }
     1.0 / (1.0 + (-x).exp())
 }
 
