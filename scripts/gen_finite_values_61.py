@@ -124,6 +124,7 @@ val("elliprf", (1e-300, MAX, 1e300), rf(1e-300, MAX, 1e300))
 val("elliprf", (2.0**1022, 2.0**1023, 1.5 * 2.0**1023), rf(2.0**1022, 2.0**1023, 1.5 * 2.0**1023))
 val("elliprf", (1.0, MAX, MAX), rf(1.0, MAX, MAX))
 nan("elliprf", (-1.0, 1.0, 1.0))
+nan("elliprc", (-1.0, 2.0))  # x < 0 with y > 0
 ROWS.append(("elliprf", (0.0, 0.0, 1.0), "inf", float("inf")))
 
 # --- incomplete elliptic integrals, m > 1: the guard is m sin^2(phi)
