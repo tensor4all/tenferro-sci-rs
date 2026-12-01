@@ -407,6 +407,17 @@ fn lpmv0(v: f64, m: i32, x: f64) -> f64 {
             r0 = 0.5 * r0 * xq / f64::from(j);
         }
         c0 = r0 * rg;
+        if !c0.is_finite() && rg.is_infinite() && r0 != 0.0 {
+            // `rg` (a product of m factors of size v^2) overflows before the
+            // equally many factors `xq / 2j` of `r0` bring it back: pair them
+            // (`pmv(100, 150, 0.5)` is -8.9e212; tensor4all/tenferro-sci-rs#61).
+            c0 = v * (v + mf);
+            for j in 1..m {
+                let jf = f64::from(j);
+                c0 *= (v * v - jf * jf) * (0.5 * xq / jf);
+            }
+            c0 *= 0.5 * xq / mf;
+        }
     }
 
     if v0 == 0.0 {

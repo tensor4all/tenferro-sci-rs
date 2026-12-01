@@ -967,22 +967,83 @@ pub(crate) fn rj(
 
 const RERR: f64 = 5e-16;
 
+/// The power of four `4^j` by which [`elliprc`], [`elliprd`] and [`elliprf`]
+/// retry with scaled arguments: 0 unless a finite argument lies beyond 2^300,
+/// then the `j` that brings the largest to 2^0..2^1.
+///
+/// xsf starts from the centroid `(x + y + z) / 3` (R_C: `(x + 2y) / 3`), which
+/// is infinite from about `MAX / 3`, and returns NaN (or 0 from `rc`) although
+/// the integral (of order `MAX^(-1/2)`) is finite: `elliprc(0, MAX)`,
+/// `elliprf(1e-300, MAX, 1e300)` (tensor4all/tenferro-sci-rs#61). The
+/// integrals are homogeneous (DLMF 19.20.18: `R_C`, `R_F` of degree -1/2,
+/// `R_D` of degree -3/2), and scaling by a power of four is exact. An argument
+/// that underflows in the scaled call is below 2^-1000 of the largest: for
+/// `R_F` and `R_D` it enters through a relative correction of order
+/// `sqrt(x / y)` below 1e-150, and a scaled call that then has an argument 0
+/// where xsf needs a positive one returns NaN, which is not used.
+fn shift_for_large(args: &[f64]) -> i32 {
+    let mut max_exp = i32::MIN;
+    for v in args {
+        if !v.is_finite() {
+            return 0;
+        }
+        if *v != 0.0 {
+            max_exp = max_exp.max(v.abs().log2().floor() as i32);
+        }
+    }
+    if max_exp > UNSCALED_BITS {
+        max_exp.div_euclid(2)
+    } else {
+        0
+    }
+}
+
+/// `f` at `args`, as xsf evaluates it, unless that is NaN or 0 and an argument
+/// is beyond 2^300: then `f` at the arguments divided by `4^j`, rescaled by
+/// `2^(-degree j)` (`degree` is 1 for R_C and R_F, 3 for R_D), if that is not
+/// NaN. Where xsf's value is usable it is returned unchanged, so no argument
+/// that worked before changes (`elliprc(1e300, 1e-300)` would lose its
+/// small argument to the scaling).
+fn retry_scaled(args: &[f64], degree: i32, f: impl Fn(&[f64]) -> f64) -> f64 {
+    let r = f(args);
+    if !(r.is_nan() || r == 0.0) {
+        return r;
+    }
+    let j = shift_for_large(args);
+    if j == 0 {
+        return r;
+    }
+    let scaled: Vec<f64> = args.iter().map(|v| ldexp(*v, -2 * j)).collect();
+    let rs = ldexp(f(&scaled), -degree * j);
+    if rs.is_nan() {
+        r
+    } else {
+        rs
+    }
+}
+
 pub(crate) fn elliprc(x: f64, y: f64) -> f64 {
-    let mut r = 0.0;
-    rc(x, y, RERR, &mut r);
-    r
+    retry_scaled(&[x, y], 1, |a| {
+        let mut r = 0.0;
+        rc(a[0], a[1], RERR, &mut r);
+        r
+    })
 }
 
 pub(crate) fn elliprd(x: f64, y: f64, z: f64) -> f64 {
-    let mut r = 0.0;
-    rd(x, y, z, RERR, &mut r);
-    r
+    retry_scaled(&[x, y, z], 3, |a| {
+        let mut r = 0.0;
+        rd(a[0], a[1], a[2], RERR, &mut r);
+        r
+    })
 }
 
 pub(crate) fn elliprf(x: f64, y: f64, z: f64) -> f64 {
-    let mut r = 0.0;
-    rf(x, y, z, RERR, &mut r);
-    r
+    retry_scaled(&[x, y, z], 1, |a| {
+        let mut r = 0.0;
+        rf(a[0], a[1], a[2], RERR, &mut r);
+        r
+    })
 }
 
 /// Largest exponent, in bits, of a nonzero argument that [`elliprg`] and

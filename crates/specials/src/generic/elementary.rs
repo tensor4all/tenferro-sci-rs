@@ -457,7 +457,17 @@ pub(crate) fn radian<T: Real>(d: T, m: T, s: T) -> T {
         let (d, m, s) = (d.approx_f64(), m.approx_f64(), s.approx_f64());
         return T::from_dd((d * 60.0 + m) * 60.0 + s, 0.0);
     }
-    signed_product(sec, T::PI() / k(648000.0))
+    let arc_second = T::PI() / k(648000.0);
+    let finite = |v: T| v.approx_f64().is_finite();
+    if !finite(sec) && finite(d) && finite(m) && finite(s) {
+        // `60 m` overflows before the product with an arc second does
+        // (`radian(0, MAX, 0)` is 5.2e304; tenferro-sci-rs#61): scale each term.
+        return add(
+            add(mul(d, arc_second * k(3600.0)), mul(m, arc_second * k(60.0))),
+            mul(s, arc_second),
+        );
+    }
+    signed_product(sec, arc_second)
 }
 
 /// `2^x = 2^n e^(f ln 2)` with `n = round(x)` and `f = x - n` exact, so that

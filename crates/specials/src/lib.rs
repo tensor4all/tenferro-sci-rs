@@ -673,7 +673,10 @@ pub fn ellipe<T: Real>(m: T) -> T {
 /// `∫₀^φ dθ / √(1 − m sin²θ)`, for any real `φ`.
 ///
 /// F is odd in `φ` and `F(φ + nπ | m) = F(φ | m) + 2n K(m)`. `ellipkinc(φ, 0) = φ`;
-/// NaN for `m > 1`; `ellipkinc(±∞, m) = ±∞` and `ellipkinc(φ, -∞) = 0`. For
+/// for `m > 1` it is real only while `|φ| <= π/2` and `m sin²φ <= 1` (the
+/// integrand is real on the whole path), where it is `sin φ R_F(cos²φ, 1 − m sin²φ, 1)`
+/// (`ellipkinc(1e-300, 1e300) = 1e-300`; xsf and SciPy return NaN for every
+/// `m > 1`), and NaN beyond; `ellipkinc(±∞, m) = ±∞` and `ellipkinc(φ, -∞) = 0`. For
 /// `m = 1` the integral is `asinh(tan φ)`, and `+∞` for `|φ| >= π/2`. Each type
 /// compares with its own value of π/2: the `f64` value 1.5707963267948966 is
 /// 6.1e-17 below π/2, so `ellipkinc(1.5707963267948966_f64, 1.0)` is `+∞` as in
@@ -702,7 +705,9 @@ pub fn ellipkinc<T: Real>(phi: T, m: T) -> T {
 /// `∫₀^φ √(1 − m sin²θ) dθ`, for any real `φ`.
 ///
 /// E is odd in `φ` and `E(φ + nπ | m) = E(φ | m) + 2n E(m)`. `ellipeinc(φ, 0) = φ`;
-/// NaN for `m > 1`; `ellipeinc(±∞, m) = ±∞` and `ellipeinc(φ, -∞) = +∞`.
+/// for `m > 1` it is real only while `|φ| <= π/2` and `m sin²φ <= 1`, where it
+/// is `sin φ R_F − (m/3) sin³φ R_D` (`ellipeinc(1e-300, 1e300) = 1e-300`; xsf
+/// and SciPy return NaN for every `m > 1`), and NaN beyond; `ellipeinc(±∞, m) = ±∞` and `ellipeinc(φ, -∞) = +∞`.
 ///
 /// # Examples
 ///
@@ -755,7 +760,9 @@ pub fn ellipj<T: Real>(u: T, m: T) -> (T, T, T, T) {
 ///
 /// Defined for `x >= 0` and `y != 0`. For `y < 0` it is the Cauchy principal
 /// value (DLMF 19.20.14). `y = 0` and `x < 0` give NaN; an infinite argument
-/// gives 0.
+/// gives 0. In `f64`, arguments beyond 2^300 for which xsf's centroid
+/// overflows (`elliprc(0, f64::MAX)`, NaN in xsf) are evaluated scaled by a
+/// power of four and return the value (about 1e-154).
 ///
 /// # Examples
 ///
@@ -804,7 +811,10 @@ pub fn elliprd<T: Real>(x: T, y: T, z: T) -> T {
 /// (DLMF 19.16.1), symmetric in its arguments.
 ///
 /// Defined for `x, y, z >= 0` with at most one of them zero. `+∞` if two are
-/// zero; 0 if an argument is infinite; NaN for a negative argument.
+/// zero; 0 if an argument is infinite; NaN for a negative argument. In `f64`,
+/// arguments beyond 2^300 for which xsf's centroid overflows
+/// (`elliprf(1e-300, f64::MAX, 1e300)`, NaN in xsf) are evaluated scaled by a
+/// power of four and return the value.
 ///
 /// # Examples
 ///

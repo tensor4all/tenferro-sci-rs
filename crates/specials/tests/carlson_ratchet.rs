@@ -186,8 +186,8 @@ const EPS_DF64: f64 = 2.465_190_328_815_662e-32;
 ///   6.1e-13); every other row the window scales keeps the ordinary
 ///   tolerance, so a degradation to the ceiling elsewhere fails.
 /// * `f64` R_C and R_F in `f64_top_range`: NaN or 0 is accepted where the row
-///   allows NaN (xsf overflows in a sum of the arguments; [`F64_TOP_BITS`]);
-///   SciPy gives the same NaN and 0, which [`f64_matches_scipy`] pins.
+///   allows NaN. No R_C or R_F row does since tenferro-sci-rs#61 (the `f64`
+///   path scales; xsf overflows in a sum of the arguments, [`F64_TOP_BITS`]).
 /// * R_J with `p < 0`: `4 cond ε`, with `cond` the condition number of the
 ///   transformation the strategy evaluates (Eq. 2.26 in `f64`, DLMF 19.20.14
 ///   in `Df64`) and `ε` its epsilon, since the three terms cancel and no
@@ -403,9 +403,8 @@ fn nan_flags_follow_the_documented_rule() {
         let max = nz.iter().copied().fold(0.0, f64::max);
         let min = nz.iter().copied().fold(f64::INFINITY, f64::min);
         let ill = r.regime == "pv_ill_conditioned";
-        let f64_rule = ill
-            || (matches!(r.name.as_str(), "elliprj" | "elliprg") && floor_spread > 600)
-            || (matches!(r.name.as_str(), "elliprc" | "elliprf") && max.log2() >= F64_TOP_BITS);
+        let f64_rule =
+            ill || (matches!(r.name.as_str(), "elliprj" | "elliprg") && floor_spread > 600);
         let df64_rule = ill || (r.name == "elliprj" && (max / min).log2() > 600.0);
         if r.f64_nan_ok != f64_rule || r.df64_nan_ok != df64_rule {
             failures.push(format!(
@@ -442,7 +441,7 @@ fn table_contents_are_pinned() {
 
 /// Rows of [`f64_matches_scipy`]: every row outside [`f64_window`]. Pinned so
 /// that a drift of that copy cannot empty the comparison.
-const SCIPY_ROWS: usize = 515;
+const SCIPY_ROWS: usize = 510;
 
 /// The `f64` path against SciPy 1.16.3 where it does not scale the arguments
 /// (there it is xsf's code, unchanged): 2e-15 for R_J and 1e-15 for the
@@ -453,7 +452,18 @@ const SCIPY_ROWS: usize = 515;
 fn f64_matches_scipy() {
     let mut failures = Vec::new();
     let mut checked = 0;
-    for r in table().iter().filter(|r| !f64_window(&r.name, &r.args)) {
+    // R_C and R_F in the top binades: SciPy's NaN or 0 is xsf's overflow of
+    // `x + y + z`; the `f64` path scales these (tenferro-sci-rs#61) and is
+    // checked against mpmath by `f64_reference_table`.
+    let xsf_top_overflow = |r: &Row| {
+        r.regime == "f64_top_range"
+            && matches!(r.name.as_str(), "elliprc" | "elliprf")
+            && (r.scipy.is_nan() || r.scipy == 0.0)
+    };
+    for r in table()
+        .iter()
+        .filter(|r| !f64_window(&r.name, &r.args) && !xsf_top_overflow(r))
+    {
         let f = eval(&r.name, &r.args);
         let tol = if r.name == "elliprj" { 2e-15 } else { 1e-15 };
         let ok = if r.scipy.is_nan() {
@@ -510,12 +520,12 @@ fn pow2(e: i32) -> f64 {
 
 /// The `f64` path is checked for homogeneity while its largest argument is
 /// below `2^F64_TOP_BITS`. From there on xsf's R_C and R_F overflow in a sum
-/// of their arguments and return NaN or 0 (SciPy 1.16.3 gives the same values;
+/// of their arguments and return NaN or 0 (SciPy 1.16.3 gives these values;
 /// `docs/upstream-issues.md`, "`elliprj` is NaN for one huge ..."): for example
-/// `elliprc(2^1022, -2^1022)` is NaN and `elliprf(2^1022, 2^1023, 3 2^1022)`
-/// is NaN, pinned with SciPy's values by the `f64_top_range` rows. There
-/// [`f64_homogeneity`] accepts NaN or 0 from the `f64` R_C, NaN from R_F and
-/// R_J, and only the value from R_G; never a wrong nonzero value. R_D
+/// `elliprc(2^1022, -2^1022)` is NaN in xsf. This crate's `f64` R_C and R_F
+/// scale such arguments by a power of four and return the value
+/// (tenferro-sci-rs#61). There [`f64_homogeneity`] accepts NaN from R_J and
+/// only the value from R_C, R_F and R_G; never a wrong value. R_D
 /// (degree -3/2) never reaches the top with a normal result, so no exponent of
 /// its base points is checked there. The `Df64` path is checked up to
 /// `f64::MAX`.
@@ -706,8 +716,7 @@ fn f64_homogeneity() {
         // gives NaN or 0 there, R_F and R_J NaN; R_G must stay accurate. R_D
         // does not reach the top with a normal result (see F64_TOP_BITS).
         let at_top = match name {
-            "elliprc" => Allow::NanZeroOrValue,
-            "elliprf" | "elliprj" => Allow::NanOrValue,
+            "elliprj" => Allow::NanOrValue,
             _ => Allow::Value,
         };
         let (w, n, nans, bad) = check_homogeneity(

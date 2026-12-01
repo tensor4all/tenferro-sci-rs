@@ -183,6 +183,25 @@ pub(crate) fn eval_gegenbauer_l(n: i64, alpha: f64, mut x: f64) -> f64 {
         return 2.0 * alpha * x;
     }
 
+    // The normalized recurrence below divides by `k + 2 alpha` and by the
+    // normalization `binom(n + 2 alpha - 1, n)`; both vanish when `2 alpha` is
+    // an integer in `[-(n-1), -1]` (`C_2^(-1/2)(1/2)` is 0.375, not NaN;
+    // tensor4all/tenferro-sci-rs#61). There the unnormalized recurrence
+    // `(k+1) C_(k+1) = 2 (k + alpha) x C_k - (k + 2 alpha - 1) C_(k-1)`
+    // (DLMF 18.9.8) has no division by zero.
+    let alpha2 = 2.0 * alpha;
+    if alpha2 == alpha2.floor() && alpha2 <= -1.0 && alpha2 >= 1.0 - n as f64 {
+        let mut prev = 1.0;
+        let mut cur = 2.0 * alpha * x;
+        for kk in 1..n {
+            let k = kk as f64;
+            let next = (2.0 * (k + alpha) * x * cur - (k + alpha2 - 1.0) * prev) / (k + 1.0);
+            prev = cur;
+            cur = next;
+        }
+        return cur;
+    }
+
     // Symmetry property: C_n^alpha(-x) = (-1)^n C_n^alpha(x) for integer n
     let sign = if x < 0.0 && n % 2 != 0 { -1.0 } else { 1.0 };
     x = x.abs();
@@ -335,6 +354,22 @@ pub(crate) fn eval_chebyt_l(mut k: i64, mut x: f64) -> f64 {
         k = -k;
     }
 
+    if k == 0 {
+        return 1.0;
+    }
+    if k == 1 {
+        return x;
+    }
+    if x.is_finite() && x.abs() > f64::MAX / 2.0 {
+        // `2 x` below overflows, and with it `T_n` for every n >= 2
+        // (`T_n(x) >= 2 x^2 - 1`): the infinity of the polynomial's sign
+        // rather than the NaN of `inf * 0`.
+        return if x < 0.0 && k % 2 == 1 {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
     let mut b2 = 0.0;
     let mut b1 = -1.0;
     let mut b0 = 0.0;

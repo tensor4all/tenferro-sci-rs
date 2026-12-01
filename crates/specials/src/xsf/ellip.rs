@@ -15,6 +15,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
+use super::carlson::{elliprd, elliprf};
 use super::consts::MACHEP;
 use super::polevl::polevl;
 use super::unity::cosm1;
@@ -188,6 +189,49 @@ fn ellik_neg_m(phi: f64, m: f64) -> f64 {
     scale * (1.0 - e2 / 10.0 + e3 / 14.0 + e2 * e2 / 24.0 - 3.0 * e2 * e3 / 44.0) / a.sqrt()
 }
 
+/// `(sin phi, cos phi, m sin^2 phi)` for `m > 1`, or `None` outside the
+/// real domain of `F(phi | m)` and `E(phi | m)`.
+///
+/// For `m > 1` the integrand `1 / sqrt(1 - m sin^2 t)` is real on `[0, phi]`
+/// exactly when `m sin^2 phi <= 1` and `|phi| <= pi/2` (beyond `pi/2` the
+/// path reaches `sin t = 1`). The guard is the product `m sin^2 phi`, not the
+/// parameter `m`: `phi = 1e-300`, `m = 1e300` is a finite value. Not in xsf,
+/// which returns NaN for every `m > 1` (tensor4all/tenferro-sci-rs#61). The
+/// product is formed as `(m sin phi) sin phi`, so it does not underflow
+/// through `sin^2 phi = 1e-600`.
+fn m_gt1_args(phi: f64, m: f64) -> Option<(f64, f64, f64)> {
+    if !(phi.is_finite() && m.is_finite()) || phi.abs() > FRAC_PI_2 {
+        return None;
+    }
+    let s = phi.sin();
+    let ms2 = (m * s) * s;
+    if ms2 > 1.0 || ms2.is_nan() {
+        return None;
+    }
+    Some((s, phi.cos(), ms2))
+}
+
+/// `F(phi | m)` for `m > 1`: `sin phi R_F(cos^2 phi, 1 - m sin^2 phi, 1)`
+/// (DLMF 19.25.5), NaN where it is not real.
+fn ellik_m_gt1(phi: f64, m: f64) -> f64 {
+    match m_gt1_args(phi, m) {
+        Some((s, c, ms2)) => s * elliprf(c * c, 1.0 - ms2, 1.0),
+        None => f64::NAN,
+    }
+}
+
+/// `E(phi | m)` for `m > 1`: `sin phi R_F - (m / 3) sin^3 phi R_D`
+/// (DLMF 19.25.9), NaN where it is not real.
+fn ellie_m_gt1(phi: f64, m: f64) -> f64 {
+    match m_gt1_args(phi, m) {
+        Some((s, c, ms2)) => {
+            let y = 1.0 - ms2;
+            s * elliprf(c * c, y, 1.0) - (ms2 * s / 3.0) * elliprd(c * c, y, 1.0)
+        }
+        None => f64::NAN,
+    }
+}
+
 /// F(phi | m), the incomplete elliptic integral of the first kind
 /// (`cephes/ellik.h`, `ellik`).
 pub(crate) fn ellik(mut phi: f64, m: f64) -> f64 {
@@ -195,7 +239,7 @@ pub(crate) fn ellik(mut phi: f64, m: f64) -> f64 {
         return f64::NAN;
     }
     if m > 1.0 {
-        return f64::NAN;
+        return ellik_m_gt1(phi, m);
     }
     if phi.is_infinite() || m.is_infinite() {
         if m.is_infinite() && phi.is_finite() {
@@ -403,7 +447,7 @@ pub(crate) fn ellie(phi: f64, m: f64) -> f64 {
         return f64::NAN;
     }
     if m > 1.0 {
-        return f64::NAN;
+        return ellie_m_gt1(phi, m);
     }
     if phi.is_infinite() {
         return phi;

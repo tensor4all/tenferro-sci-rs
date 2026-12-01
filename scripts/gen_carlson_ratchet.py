@@ -383,14 +383,16 @@ def kept_xsf():
 def top_range():
     """Arguments in the top binades: xsf's R_C and R_F overflow in a sum of
     their arguments and return NaN (R_C also 0) although the result is about
-    1e-154 (`docs/upstream-issues.md`, "`elliprj` is NaN for one huge ..."),
-    with neighbors one and two binades lower, which are accurate; and R_J and
-    R_G there, which must be accurate."""
+    1e-154 (`docs/upstream-issues.md`, "`elliprj` is NaN for one huge ...").
+    The `f64` path scales these arguments (tensor4all/tenferro-sci-rs#61), so
+    NaN is no longer allowed on them; the rows still differ from SciPy. With
+    neighbors one and two binades lower, which are accurate; and R_J and R_G
+    there, which must be accurate."""
     top = [("elliprc", (p2(1022), -p2(1022))), ("elliprc", (p2(1020), -p2(1022))),
            ("elliprc", (p2(1022), p2(1023))), ("elliprf", (p2(1022), p2(1023), p2(1023, 1.5))),
            ("elliprf", (p2(1021), p2(1022), p2(1022, 1.5)))]
     for name, a in top:
-        add(name, "f64_top_range", a, f64_nan_ok=True)
+        add(name, "f64_top_range", a)
     for name, a in [("elliprc", (p2(1021), -p2(1021))), ("elliprc", (p2(1019), -p2(1021))),
                     ("elliprc", (p2(1020), p2(1021))), ("elliprf", (p2(1020), p2(1021), p2(1021, 1.5)))]:
         add(name, "f64_top_range", a)

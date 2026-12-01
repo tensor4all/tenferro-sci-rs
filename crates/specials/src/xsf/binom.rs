@@ -4,7 +4,7 @@
 //! Virtanen, Eric Moore; C++ translation by SciPy developers (2024).
 
 use super::beta::{beta, lbeta};
-use super::gamma::gamma;
+use super::gamma::{gamma, lgam_sgn};
 use super::sinpi;
 
 /// `static_cast<int>(x) == x` without the undefined behavior of the C++ cast.
@@ -54,16 +54,35 @@ pub(crate) fn binom(n: f64, k: f64) -> f64 {
     }
     if k > 1e8 * n.abs() {
         // Avoid loss of precision (DLMF 5.11.13).
-        let mut num = gamma(1.0 + n) / k.abs() * (1.0 + n * (n + 1.0) / (2.0 * k)); // + ...
-                                                                                    // Split k^n, which can overflow when the result does not.
-        let den = k.abs().powf(n / 2.0);
-        num = num / (core::f64::consts::PI * den) / den;
+        let g = gamma(1.0 + n);
         if k > 0.0 {
             kx = k.floor();
             let dk = k - kx;
             let sgn = if kx % 2.0 == 0.0 { 1.0 } else { -1.0 };
-            return num * sinpi(dk - n) * sgn;
+            let sine = sinpi(dk - n) * sgn;
+            if sine == 0.0 {
+                // n and k are integers with k > n: the coefficient is exactly
+                // 0, whatever Gamma(1 + n) (infinite from n = 171) does.
+                return 0.0;
+            }
+            if g.is_infinite() && n.is_finite() {
+                // Gamma(1 + n) overflows, but Gamma(1 + n) / k^n can be
+                // finite: form it in log space (relative error about
+                // |ln result| eps, only in this range).
+                let lnum = lgam_sgn(1.0 + n).0 - (1.0 + n) * k.ln()
+                    + (1.0 + n * (n + 1.0) / (2.0 * k)).ln()
+                    - core::f64::consts::PI.ln();
+                return lnum.exp() * sine;
+            }
+            let mut num = g / k.abs() * (1.0 + n * (n + 1.0) / (2.0 * k)); // + ...
+                                                                           // Split k^n, which can overflow when the result does not.
+            let den = k.abs().powf(n / 2.0);
+            num = num / (core::f64::consts::PI * den) / den;
+            return num * sine;
         }
+        let mut num = g / k.abs() * (1.0 + n * (n + 1.0) / (2.0 * k));
+        let den = k.abs().powf(n / 2.0);
+        num = num / (core::f64::consts::PI * den) / den;
         kx = k.floor();
         if is_i32(kx) {
             return 0.0;

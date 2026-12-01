@@ -47,6 +47,11 @@ pub(crate) fn zeta(x: f64, q: f64) -> f64 {
 
     // Euler–Maclaurin summation.
     let mut s = q.powf(-x);
+    if s == 0.0 && q > 0.0 {
+        // Every term q^-x, (q+1)^-x, ... underflows, so the sum does too; the
+        // convergence test below would divide 0 by 0.
+        return 0.0;
+    }
     let mut a = q;
     let mut i = 0;
     let mut b = 0.0;

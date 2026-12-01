@@ -124,5 +124,11 @@ const P64800: f64 = 4.848136811095359935899141023579479759563533023727e-6;
 
 /// Degrees, minutes and seconds to radians.
 pub(crate) fn radian(d: f64, m: f64, s: f64) -> f64 {
-    ((d * 60.0 + m) * 60.0 + s) * P64800
+    let r = ((d * 60.0 + m) * 60.0 + s) * P64800;
+    if r.is_finite() || !(d.is_finite() && m.is_finite() && s.is_finite()) {
+        return r;
+    }
+    // The sexagesimal sum overflows before the product with the arc second
+    // does (`60 m` for `m` near the top of the range). Scale each term first.
+    (d * (3600.0 * P64800) + m * (60.0 * P64800)) + s * P64800
 }

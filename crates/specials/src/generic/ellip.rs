@@ -148,9 +148,36 @@ fn incomplete_core<T: Real>(psi: T, m: T, p: T, want_e: bool) -> (T, T) {
     (f, e)
 }
 
+/// `(F, E)` of `F(phi | m)` and `E(phi | m)` for
+/// `m > 1`, NaN outside the real domain `|phi| <= pi/2`, `m sin^2 phi <= 1`
+/// (the guard is the product, not `m`: `phi = 1e-300`, `m = 1e300` is finite;
+/// tensor4all/tenferro-sci-rs#61), from `sin phi R_F(cos^2 phi, 1 - m sin^2 phi,
+/// 1)` and `- (m/3) sin^3 phi R_D(...)` (DLMF 19.25.5, 19.25.9).
+fn incomplete_m_gt1<T: Real>(phi: T, m: T, want_e: bool) -> (T, T) {
+    let nan = (T::nan(), T::nan());
+    if !(phi.is_finite() && m.is_finite()) || phi.abs() > T::FRAC_PI_2() {
+        return nan;
+    }
+    let (s, c) = phi.sin_cos();
+    let ms2 = mul(mul(m, s), s);
+    if ms2 > T::one() || ms2.is_nan() {
+        return nan;
+    }
+    let y = T::one() - ms2;
+    let f = mul(s, elliprf(mul(c, c), y, T::one()));
+    if !want_e {
+        return (f, T::nan());
+    }
+    let rd = elliprd(mul(c, c), y, T::one());
+    (f, add(f, -mul(div(mul(ms2, s), k::<T>(3.0)), rd)))
+}
+
 pub(crate) fn ellipkinc<T: Real>(phi: T, m: T) -> T {
-    if phi.is_nan() || m.is_nan() || m > T::one() {
+    if phi.is_nan() || m.is_nan() {
         return T::nan();
+    }
+    if m > T::one() {
+        return incomplete_m_gt1(phi, m, false).0;
     }
     if phi.is_infinite() || m.is_infinite() {
         return if m.is_infinite() && phi.is_finite() {
@@ -180,8 +207,11 @@ pub(crate) fn ellipkinc<T: Real>(phi: T, m: T) -> T {
 }
 
 pub(crate) fn ellipeinc<T: Real>(phi: T, m: T) -> T {
-    if phi.is_nan() || m.is_nan() || m > T::one() {
+    if phi.is_nan() || m.is_nan() {
         return T::nan();
+    }
+    if m > T::one() {
+        return incomplete_m_gt1(phi, m, true).1;
     }
     if phi.is_infinite() {
         return phi;
