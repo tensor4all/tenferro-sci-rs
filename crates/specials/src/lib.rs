@@ -1049,10 +1049,9 @@ pub fn logit<T: Real>(x: T) -> T {
 
 /// 1/(1 + e^−x), the logistic sigmoid (`scipy.special.expit`).
 ///
-/// `expit(-∞) = 0`, `expit(+∞) = 1`. On the `f64` path the result is `0` for
-/// `x < -709.78` (where `e^-x` overflows, as in SciPy), although the exact
-/// value is subnormal down to `x ≈ -745`; the `Df64` path returns that
-/// subnormal value.
+/// `expit(-∞) = 0`, `expit(+∞) = 1`. Below `x = -709.78` (where `e^-x`
+/// overflows) the result is the subnormal `e^x`, down to `x ≈ -745.13` where it
+/// rounds to `0`; SciPy returns `0` from `-709.78`.
 ///
 /// # Examples
 ///
@@ -1378,8 +1377,8 @@ pub fn erf<T: Real>(x: T) -> T {
 
 /// The complementary error function `erfc x = 1 - erf x` (DLMF 7.2.2).
 ///
-/// Underflows to `0` beyond `x ≈ 26.5` (`f64`: xsf returns 0 once `x²` exceeds
-/// `ln(f64::MAX)`).
+/// Subnormal for `x` in about `26.54..27.23`, accurate to 1 ulp of the subnormal
+/// grid on the `f64` path; `0` beyond `x ≈ 27.226` where the true value rounds to 0.
 ///
 /// # Examples
 ///

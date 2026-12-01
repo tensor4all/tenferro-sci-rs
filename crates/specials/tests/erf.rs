@@ -271,8 +271,9 @@ fn f64_tolerance(name: &str, a: &[f64], v: f64) -> f64 {
 /// (gh-309; SciPy gives `inf` at 5e-324) and `ndtri_exp` for `-2^35 < y < -2048`
 /// (gh-458; SciPy is off by up to 6.6e-13). Both are checked against mpmath.
 /// Also `erfc` for `x > 26.64` and `ndtr` for `x < -37.67`: xsf flushes the
-/// representable subnormal tail to 0, we return it (#60; checked against mpmath
-/// here and to 1 subnormal ulp in `tests/subnormal_tails.rs`).
+/// representable subnormal tail to 0, we return it (#60). `refdata::error` ignores
+/// references below `f64::MIN_POSITIVE`, so only `tests/subnormal_tails.rs`
+/// pins those values (to 1 subnormal ulp).
 fn scipy_comparable(name: &str, a: &[f64]) -> bool {
     match name {
         "erfcinv" => a[0] >= 2.0 * f64::MIN_POSITIVE,
