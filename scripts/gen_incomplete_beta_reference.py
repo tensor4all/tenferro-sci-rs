@@ -383,8 +383,8 @@ def cases():
     for _ in range(24):
         ax.append(
             (
-                (10 ** rng.uniform(-2, 3), 1e-30),
-                (10 ** rng.uniform(-2, 3), -1e-30),
+                (float(mp.power(10, mp.mpf(rng.uniform(-2, 3)))), 1e-30),
+                (float(mp.power(10, mp.mpf(rng.uniform(-2, 3)))), -1e-30),
                 (rng.uniform(0.001, 0.999), 1e-30),
             )
         )
@@ -469,7 +469,7 @@ def generate(only, check=False):
             words = [w for a in arg for w in pair(a)]
             binary = tuple(pair(a)[0] for a in arg)
             # SciPy 1.16.3 betaincc does not return on these exact inputs on
-            # Darwin/aarch64 (isolated 5s timeout, also >4 minutes in the first
+            # Darwin/x86_64 (isolated 5s timeout, also >4 minutes in the first
             # generation). P returns NaN. Mathematical references remain mandatory.
             timeout = name == "betaincc" and binary in [
                 (1e300, 1e300, 0.5),

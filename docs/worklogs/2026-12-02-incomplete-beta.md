@@ -74,3 +74,10 @@ zero for a representable tail, loss of a Df64 low word and a missing endpoint ta
 The SciPy real regression cases fail with unimplemented APIs and pass with these
 kernels. The separate mathematical assertions remain mandatory before the
 exact-input parity qualifications documented in `docs/upstream-issues.md`.
+
+The mean-rounding, sparse-offset and coupled-underflow regressions reproduced
+wrong results in intermediate implementations before their fixes: about 0.5
+instead of 1, 5.34e-24 relative tail error, and 5.3e-15 absolute inverse error,
+respectively. The committed guards pass with the stated mathematical budgets.
+Fixed-seed logarithmic random inputs are rounded through mpmath rather than
+platform libm pow; this preserves the recorded input bits across CI hosts.

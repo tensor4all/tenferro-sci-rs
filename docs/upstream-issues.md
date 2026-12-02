@@ -1010,7 +1010,7 @@ checks are separately qualified because of the upstream truncated sums.
 
 ## SciPy 1.16.3 incomplete beta: extreme shapes and inverse range
 
-Measured on Darwin/aarch64 with SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),
+Measured with an x86_64 Python process on macOS and SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),
 whose public functions use `special/boost_special_functions.h` / Boost.Math.
 The generated beta CSVs preserve its raw parity values; independent mpmath
 references remain mandatory at every input. These qualifications are keyed to
