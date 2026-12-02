@@ -1,0 +1,23 @@
+# Derived from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d, BSD-3-Clause; bdtr/fdtr real tables.
+# by scripts/import_incomplete_beta_inputs.py; rounded binary64 beta arguments.
+# source,source_row,a,b,x
+bdtr,3,1.0,1.0,0.5
+bdtr,14,0.0,3.0,0.5
+bdtr,21,2.0,1.0,0.5
+bdtr,30,2.0,1.0,0.5
+bdtr,49,1.0,2.0,0.5
+bdtr,55,0.0,2.0,0.0
+bdtr,58,0.0,11.0,0.0
+bdtr,65,0.0,2.0,0.5
+bdtr,67,1.0,2.0,0.5
+bdtr,73,9.0,2.0,0.0
+fdtr,6,0.5,0.5,0.0
+fdtr,8,5.0,0.5,0.9900990099009901
+fdtr,10,5e-07,2.5,1.999996000008e-06
+fdtr,13,5.0,5.0,0.5
+fdtr,24,5.0,5.0,0.9090909090909091
+fdtr,43,0.5,0.5,0.5
+fdtr,44,5.0,0.5,0.9090909090909091
+fdtr,46,0.5,0.5,0.9090909090909091
+fdtr,48,0.5,5.0,0.5
+fdtr,55,0.5,5.0,0.09090909090909091
