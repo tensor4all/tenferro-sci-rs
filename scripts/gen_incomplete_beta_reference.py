@@ -153,6 +153,8 @@ def inverse(a, b, p, upper=False):
     if leading < -900 and leading + mp.log(b) < -200:
         return mp.mpf(0)
     z = mp.log(seed) if seed > 0 else (mp.log(p) + mp.log(a) + lb) / a
+    if a < 1:
+        z = min(mp.log(mp.mpf(".5")), leading)
     if z < -900:
         return mp.mpf(0)
     for _ in range(160):
@@ -172,6 +174,11 @@ def inverse(a, b, p, upper=False):
 
 
 def self_test():
+    roots = []
+    for bits in (256, 640):
+        with mp.workprec(bits):
+            roots.append(dd(mp.findroot(lambda x: x - mp.log(x) - 2, mp.mpf(".16"))))
+    assert roots[0] == roots[1] == (0.15859433956303937, -3.8167031734029044e-18)
     for bits in (256, 640):
         with mp.workprec(bits):
             for a, b, x in [
@@ -376,7 +383,12 @@ def cases():
         (0.01, 2.0, 1e-100),
     ]
     ap += [((2.0, 1e-25), (4.0, -1e-25), (0.5, 1e-25)), (0.5, 0.5, (1.0, -1e-25))]
-    ap += [(2.0, 3.0, 5e-324)]
+    ap += [
+        (2.0, 3.0, 5e-324),
+        (1000.0, 2000.0, 1e-310),
+        (1e-310, 2.0, 1e-310),
+        (500.0, 500.0, 1e-310),
+    ]
     return ax, ap
 
 
@@ -468,6 +480,8 @@ def generate(only, check=False):
 
 
 def parity_qualified(name, a):
+    if name in ("betaincinv", "betainccinv") and a == (1e-310, 2.0, 1e-310):
+        return True
     return (
         (
             name in ("betainc", "betaincc")
