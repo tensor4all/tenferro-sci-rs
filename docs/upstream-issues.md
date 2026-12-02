@@ -1007,3 +1007,29 @@ algorithm in f64 arithmetic on exhausted series/fraction iterations; its
 uniform branch covers these large-shape cases. Both P and Q at both inputs
 have mathematical assertions for f64 and Df64. Their SciPy 1.16.3 parity
 checks are separately qualified because of the upstream truncated sums.
+
+## SciPy 1.16.3 incomplete beta: extreme shapes and inverse range
+
+Measured on Darwin/aarch64 with SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),
+whose public functions use `special/boost_special_functions.h` / Boost.Math.
+The generated beta CSVs preserve its raw parity values; independent mpmath
+references remain mandatory at every input. These qualifications are keyed to
+exact binary inputs and that upstream version in the tests and generator.
+
+| Call | SciPy | Mathematical result / this implementation |
+| --- | --- | --- |
+| `betainc(1e300,1e300,0.5)` and `betainc(1e300,3e300,0.25)` | NaN | rounds to 0.5; the first is exact by symmetry |
+| `betaincc` at those same two triples | did not return within isolated 5-second limits; the first generator also stalled for over four minutes | rounds to 0.5; parity calls are omitted for these exact inputs to keep regeneration bounded |
+| `betainc(2,3,1e-155)` | 0 | about `6e-310`, representable |
+| `betainc(1e-310,1e-310,0.25)` | 0 | about 0.5; SciPy's complement is already correct |
+| `betaincinv(0.05,0.1,1e-100)` and `betaincinv(0.01,2,1e-100)` | approximately minimum normal (`2.225073858507201e-308`) | round to zero |
+| `betaincinv(2,3,1e-310)` | `4.306075059919418e-155` | `4.082482904638624e-156` |
+| `betainccinv(0.05,0.1,1-2^-52)` | approximately minimum normal | `2.43324828170963e-310` |
+| `betaincinv(2,3,2^-1074)` / `betainccinv(2,3,2^-1074)` | NaN / NaN | finite, independently checked roots |
+| `betaincinv(1e-310,2,1e-310)` / `betainccinv(1e-310,2,1e-310)` | `1.8189894035458565e-12` / approximately minimum normal | zero / `0.15859433956303937` (the latter independently checked by the small-shape limit) |
+
+Our kernels avoid factor flushing, clipped inverse seeds and lost complementary
+probabilities; the generic inverse uses logarithmic residuals for subnormal
+probabilities. The huge-shape defining-integral oracle is checked independently
+against positive binomial sums at 256/640 bits in the generator's self-test.
+These findings have not been submitted upstream.

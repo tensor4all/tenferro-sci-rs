@@ -7,7 +7,9 @@ use num_traits::{Float, FloatConst};
 /// How a scalar type evaluates special functions.
 ///
 /// Rational approximations such as Cephes' are fitted to one precision: their
-/// coefficients are good to about `f64::EPSILON` and no further. A wider type
+/// coefficients are good to about `f64::EPSILON` and no further. Precision-independent
+/// algorithms (such as incomplete beta) can serve both strategies in the caller's
+/// arithmetic. A wider type
 /// therefore cannot reuse them; it needs algorithms whose truncation follows
 /// the type's own epsilon (series, asymptotic expansions, recurrences).
 ///

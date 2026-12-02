@@ -166,3 +166,7 @@ pub(crate) fn power_series<T: Real>(coef: &[(f64, f64)], z: T, init: T) -> T {
 pub(crate) mod incomplete_gamma;
 #[rustfmt::skip]
 pub(crate) mod incomplete_gamma_coefficients;
+
+pub(crate) mod incomplete_beta;
+#[rustfmt::skip]
+pub(crate) mod incomplete_beta_quadrature;
