@@ -199,6 +199,13 @@ def cases():
         (0.6, 3.0),
         (0.7, math.inf),
     ]
+    # Complete SciPy test_chi2_edgecases_gh20972 parameter grid. Evaluate
+    # mathematical truth independently, rather than reusing Rust gamma calls.
+    forward += [
+        (v, x)
+        for v in (-0.01, 0.0, 0.01, 1.0, math.inf)
+        for x in (-math.inf, -0.01, 0.0, 0.01, math.inf)
+    ]
     inv = [
         (v, p)
         for v in (0.1, 0.6, 1.0, 2.0, 4.0, 20.0, 400.0)
@@ -297,7 +304,18 @@ def generate():
             manifest.append(f"{name},{kind},{len(selected)},{fingerprint(selected)}\n")
     outputs["chi_square_cases.csv"] = "".join(manifest)
     rows = [header, "# function,v,x,reference_hi,reference_lo,scipy\n"]
-    vs = [-1.0, -math.ulp(0.0), -0.0, 0.0, math.ulp(0.0), 1.0, 2.0, math.inf, math.nan]
+    vs = [
+        -math.inf,
+        -1.0,
+        -math.ulp(0.0),
+        -0.0,
+        0.0,
+        math.ulp(0.0),
+        1.0,
+        2.0,
+        math.inf,
+        math.nan,
+    ]
     xs = [
         -math.inf,
         -1.0,
