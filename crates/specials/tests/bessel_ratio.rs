@@ -1,13 +1,14 @@
 //! Inputs from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d
 //! and SciPy special/tests/test_iv_ratio.py at
 //! b9105ccc2237f57acb1060202cd77f6dd264fb34. BSD-3-Clause-xsref/scipy.
-use specials::{iv_ratio, Real};
+use specials::{iv_ratio, iv_ratio_c, Real};
 #[path = "../src/refdata.rs"]
 mod refdata;
-const NAMES: [&str; 1] = ["iv_ratio"];
+const NAMES: [&str; 2] = ["iv_ratio", "iv_ratio_c"];
 fn eval<T: Real>(name: &str, v: T, x: T) -> T {
     match name {
         "iv_ratio" => iv_ratio(v, x),
+        "iv_ratio_c" => iv_ratio_c(v, x),
         _ => unreachable!(),
     }
 }
@@ -15,6 +16,7 @@ fn rows(name: &str) -> Vec<refdata::Row> {
     refdata::parse(
         match name {
             "iv_ratio" => include_str!("data/iv_ratio.csv"),
+            "iv_ratio_c" => include_str!("data/iv_ratio_c.csv"),
             _ => unreachable!(),
         },
         2,
@@ -240,4 +242,29 @@ fn comparator_rejects_lost_tails_and_invalid_answers() {
 #[test]
 fn ordinary_real_order_is_not_the_small_argument_limit() {
     assert!((iv_ratio(2.34_f64, 5.0826666666666656) - 0.6755252698800679).abs() < 2e-15);
+}
+
+#[test]
+fn complement_retains_a_tail_when_the_ratio_rounds_to_one() {
+    let want = 0.25 / 1e40;
+    assert!((iv_ratio_c(0.75_f64, 1e40) / want - 1.).abs() < 2e-14);
+}
+
+#[test]
+fn scipy_canonical_regressions() {
+    let mut count = 0;
+    for line in include_str!("data/bessel_ratio_scipy_regressions.csv")
+        .lines()
+        .filter(|s| !s.starts_with('#'))
+    {
+        let f: Vec<_> = line.split(',').collect();
+        let a: Vec<f64> = f[1..].iter().map(|s| s.parse().unwrap()).collect();
+        let got = eval(f[0], a[0], a[1]);
+        assert!(
+            refdata::extended_relative_error(got, a[2]) <= a[3],
+            "{line}: {got:e}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 40);
 }

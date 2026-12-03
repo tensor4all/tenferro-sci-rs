@@ -130,3 +130,23 @@ fn evaluate<T: Real>(v: T, x: T) -> (T, T) {
 pub fn iv_ratio<T: Real>(v: T, x: T) -> T {
     evaluate(v, x).0
 }
+
+/// Direct complement `1 - I_v(x) / I_(v-1)(x)` for `v >= 1/2`, `x >= 0`.
+///
+/// Preserves small positive tails when [`iv_ratio`] rounds to one. The scaled
+/// continued-fraction tail and half-order divided difference are evaluated
+/// directly; no subtraction from the public ratio is used. Domain and infinity
+/// conventions follow [`iv_ratio`], with zero argument giving one.
+///
+/// Tested relative budgets are `2e-14` for f64 and `2e-29` for Df64, plus
+/// four minimum-subnormal units. The same 4096-depth convergence cap applies.
+///
+/// # Examples
+/// ```
+/// let c = specials::iv_ratio_c(0.75_f64, 1e40);
+/// assert!((c / 2.5e-41 - 1.).abs() < 1e-14);
+/// assert_eq!(specials::iv_ratio(0.75_f64, 1e40), 1.);
+/// ```
+pub fn iv_ratio_c<T: Real>(v: T, x: T) -> T {
+    evaluate(v, x).1
+}
