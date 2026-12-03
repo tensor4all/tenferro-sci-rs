@@ -1,0 +1,7 @@
+# function,kind,count,FNV64 of exact big-endian hi/lo input words
+chdtr,all,301,796ab7f6996ad73f
+chdtr,f64,277,35091d6678d0cf66
+chdtrc,all,280,624b307aae81a162
+chdtrc,f64,256,52d6770534a93d63
+chdtri,all,121,ac8b3f84037c1ef9
+chdtri,f64,101,9b0e67935b8ab053
