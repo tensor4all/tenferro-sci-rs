@@ -243,3 +243,15 @@ jobs:
       - name: cargo build at the MSRV
         if: steps.msrv.outputs.version != ''
         run: cargo build --profile ci --locked --workspace
+
+  poisson-reference:
+    name: Poisson reference data
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check independent Poisson oracle
+        run: uv run scripts/gen_poisson_reference.py --self-test
+      - name: Regenerate Poisson mathematical and parity data
+        run: uv run scripts/gen_poisson_reference.py --check

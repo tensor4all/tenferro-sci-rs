@@ -32,6 +32,8 @@
 //! | `rgamma(x)` | [`rgamma`] | 1e-29 |
 //! | `gammainc(a,x)`, `gammaincc(a,x)` | [`gammainc`], [`gammaincc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; see [`gammainc`] |
 //! | `gammaincinv(a,p)`, `gammainccinv(a,q)` | [`gammaincinv`], [`gammainccinv`] | `2e-29` relative, plus 4 minimum-subnormal units |
+//! | `pdtr(k,m)`, `pdtrc(k,m)` | [`pdtr`], [`pdtrc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; real counts are floored |
+//! | `pdtri(k,p)` | [`pdtri`] | `2e-29` relative plus 4 minimum-subnormal units; exact `i64` count, inverse in the mean |
 //! | `digamma(x)`, `psi(x)` | [`digamma`] | 1e-29 |
 //! | `zeta(x, q)` | [`zeta`] | 1e-29 |
 //! | `beta(a, b)` | [`beta`] | 1e-29 (`5e-30 · max(1, abs(ln B))` for huge arguments) |
@@ -221,11 +223,13 @@
 #![warn(missing_docs)]
 
 mod generic;
+mod poisson;
 mod real;
 // Coefficients keep upstream's digits, so later xsf changes can be diffed.
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod xsf;
 
+pub use poisson::{pdtr, pdtrc, pdtri};
 pub use real::{Real, Strategy};
 
 pub use few_special_functions::{
@@ -2926,6 +2930,8 @@ mod tests;
 /// Negative arguments, (0,0), and (infinity,infinity) return NaN.
 ///
 /// The f64 path follows xsf's series, continued fraction and uniform expansion.
+/// At shapes at least 2^52 near the transition it uses the independent uniform
+/// expansion to avoid rounded unit increments in the continued fraction.
 /// The adaptive path independently evaluates the DLMF formulas, using generated
 /// double-double coefficients for the large-shape transition. Its tested relative
 /// error budget is `2e-29 + 32 ε abs(ln(result))`, `ε = 2^-106`: logarithmic
