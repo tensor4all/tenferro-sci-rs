@@ -6,7 +6,7 @@
 
 Usage: uv run scripts/import_bessel_ratio_inputs.py /path/to/xsref
 Source: scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d,
-tables/scipy_special_tests/iv_ratio. See specials/LICENSE-BSD-3-Clause-xsref.
+tables/scipy_special_tests/{iv_ratio,iv_ratio_c}. See specials/LICENSE-BSD-3-Clause-xsref.
 """
 from pathlib import Path
 import subprocess
@@ -22,7 +22,7 @@ rows = [
     f"# scipy/xsref {revision}; BSD-3-Clause; all input rows.\n",
     "# function,source_row,v,x,desired,fallback,tol_gcc,tol_darwin\n",
 ]
-for name in ("iv_ratio",):
+for name in ("iv_ratio", "iv_ratio_c"):
     p = root / "src/xsref/tables/scipy_special_tests" / name
     inputs, outputs, gcc, darwin = [
         pq.read_table(p / f"{f}_d_d-d{suffix}.parquet").to_pylist()

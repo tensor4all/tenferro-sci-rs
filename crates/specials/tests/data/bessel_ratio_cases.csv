@@ -1,3 +1,5 @@
 # function,kind,count,FNV64 of exact big-endian hi/lo input words
-iv_ratio,all,314,0ed6f881fa4c773d
-iv_ratio,f64,204,d3b6a9c38cccc18e
+iv_ratio,all,329,40c58289da3029f4
+iv_ratio,f64,212,52bea5a9481f4a51
+iv_ratio_c,all,329,391640faca225344
+iv_ratio_c,f64,212,4cf43afd68dac3b1

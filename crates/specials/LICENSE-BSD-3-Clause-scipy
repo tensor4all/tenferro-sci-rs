@@ -29,4 +29,4 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-Scope: Bessel-ratio regression inputs in scripts/gen_bessel_ratio_reference.py and tests/bessel_ratio.rs; SciPy special/tests/test_iv_ratio.py, b9105ccc2237f57acb1060202cd77f6dd264fb34.
+Scope: Bessel-ratio regression inputs in scripts/gen_bessel_ratio_reference.py and tests/bessel_ratio.rs, plus tests/data/bessel_ratio_scipy_regressions.csv; SciPy special/tests/test_iv_ratio.py, b9105ccc2237f57acb1060202cd77f6dd264fb34.
