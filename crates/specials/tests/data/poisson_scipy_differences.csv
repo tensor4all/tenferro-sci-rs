@@ -1,0 +1,44 @@
+# SciPy 1.16.3 parity qualifications only; every row still requires mathematical accuracy.
+# function,k,x,reason
+pdtr,9007199254740991.0,9007198780209663.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,9007199254740992.0,9007198780209664.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,9007199254740992.0,9007199254740991.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,9007199254740992.0,9007199254740992.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,9007199254740992.0,9007199254740994.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,9007199254740992.0,9007199729272320.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,9007199254740994.0,9007198780209666.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,9007199254740994.0,9007199254740992.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,9007199254740994.0,9007199254740994.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,9007199254740994.0,9007199254740996.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,9007199254740994.0,9007199729272322.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,1e+16,9999999500000000.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,1e+16,9999999999999998.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,1e+16,1e+16,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,1e+16,1.0000000000000002e+16,rounded unit shift or inaccurate large-shape gamma tail
+pdtr,1e+16,1.00000005e+16,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,9007199254740991.0,9007198780209663.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,9007199254740992.0,9007198780209664.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,9007199254740992.0,9007199254740991.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,9007199254740992.0,9007199254740992.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,9007199254740992.0,9007199254740994.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,9007199254740994.0,9007198780209666.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,9007199254740994.0,9007199254740992.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,9007199254740994.0,9007199254740994.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,9007199254740994.0,9007199254740996.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,1e+16,9999999500000000.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,1e+16,9999999999999998.0,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,1e+16,1e+16,rounded unit shift or inaccurate large-shape gamma tail
+pdtrc,1e+16,1.0000000000000002e+16,rounded unit shift or inaccurate large-shape gamma tail
+pdtri,10.0,5e-324,minimum-subnormal inverse target
+pdtri,100.0,5e-324,minimum-subnormal inverse target
+pdtri,2147483647.0,-0.0,C int count-plus-one overflow
+pdtri,2147483647.0,5e-324,C int count-plus-one overflow
+pdtri,2147483647.0,0.1,C int count-plus-one overflow
+pdtri,2147483647.0,0.5,C int count-plus-one overflow
+pdtri,2147483647.0,0.9,C int count-plus-one overflow
+pdtr,4503599627370494.0,4503599291826174.0,inaccurate large-shape gamma tail
+pdtr,4503599627370495.0,4503599291826175.0,inaccurate large-shape gamma tail
+pdtr,4503599627370496.0,4503599291826176.0,inaccurate large-shape gamma tail
+pdtrc,4503599627370494.0,4503599291826174.0,inaccurate large-shape gamma tail
+pdtrc,4503599627370495.0,4503599291826175.0,inaccurate large-shape gamma tail
+pdtrc,4503599627370496.0,4503599291826176.0,inaccurate large-shape gamma tail
