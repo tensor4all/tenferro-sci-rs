@@ -1009,3 +1009,61 @@ algorithm in f64 arithmetic on exhausted series/fraction iterations; its
 uniform branch covers these large-shape cases. Both P and Q at both inputs
 have mathematical assertions for f64 and Df64. Their SciPy 1.16.3 parity
 checks are separately qualified because of the upstream truncated sums.
+
+
+## SciPy 1.16.3: chi-square rescaling and inherited gamma inverse range defects
+
+Checked with x86_64 Python 3.14.2/macOS, SciPy 1.16.3
+(`b9105ccc2237f57acb1060202cd77f6dd264fb34`), against exact binary inputs
+recomputed with mpmath 1.3.0 at two precisions (at least 256/640 bits).
+Let u=2^-1074 and n=2^-1022. The pinned xsf public paths are
+`include/xsf/stats.h` -> `cephes/chdtr.h` at `31177fd9a458539cf05c04d215341245d0245e53`.
+
+| Exact input | SciPy | Mathematical result |
+| --- | --- | --- |
+| chdtr(1,u) | 0 | 1.7735048886036274e-162 |
+| chdtr(0.01,u) / chdtrc(0.01,u) | 0 / 1 | about 0.0241661948617129 / 0.9758338051382871 |
+| chdtr(u,u) / chdtrc(u,u) | NaN / NaN | 1 / 372*u |
+| chdtrc(u,0.5) | 0 | u (Q is approximately 0.522*u before rounding) |
+| chdtri(u,u) | 0 | 0.1647440592414405 |
+| chdtri(1e-310,1e-310) | 0.16446767880326257 | 0.1647440592414405 |
+| chdtri(1,u) | 1480.8852551563307 | 1481.1266547553562 |
+| chdtri(0,u), including negative zero degrees | 0 | NaN by the interior-zero-shape inverse contract |
+
+The first defects arise from halving degrees or x before evaluating gamma:
+this erases the smallest argument, rounds odd subnormals by a substantial
+relative fraction, or changes a negative subnormal degree to negative zero.
+Source-version qualifications cover only the requested committed inputs with
+0<abs(v)<2*n, or 0<x<2*n for the two forward APIs. The defining gamma/pointwise
+boundary assertions remain mandatory. Negative original degrees are rejected
+before scaling, including -u.
+
+The inherited inverse error also appears at v in {next_down(2*n), 2*n,
+next_up(2*n)} with p in {u,3*u,1e-310}; these exact degree/probability sets
+are parity-qualified. For example chdtri(2*n,1e-310) returns
+7.720705351507511 instead of 7.714816464484319. The ordinary gamma tail
+failures already recorded above carry through at (v,x)=(2e6,1.99e6) and
+(2e8,1.998e8): the latter P is 6.413019934564911e-24 instead of
+7.369931066896994e-24. The regression list also checks (1e6,9.95e5), whose
+parity remains within the bound on this host.
+
+Here the wrappers normalize tiny shapes and targets by powers of two,
+retain log(x/2) for tiny x, and rescale an inverse before its result can
+underflow. A degree-two halfway case is resolved using the sign of the
+small exponential correction. Every requested xsref input reaches an
+independent mathematical assertion before original-xsref/SciPy parity;
+no accuracy assertion is relaxed by the source-version qualifications.
+Upstream: not reported. The exact-input reproducers and finite references
+would be useful in an upstream report.
+
+## mpmath 1.3.0: slow generic upper gamma for a tiny shape and argument
+
+The direct regularized upper-gamma call at a=2^-1075, x=2^-1075, with
+1330 working bits, exceeded 40 seconds in a separate probe; fixture generation
+was stopped after over four minutes near this input. This is a performance
+finding, not a claim that the eventual numerical value is wrong.
+The chi-square oracle uses the independently evaluated limit Q(a,x)/a=E1(x)
+for a<1e-100. Its omitted relative correction is below 1e-96 over the generated
+range, beyond the 150-bit agreement target. Positive defining-integral checks
+in logarithmic coordinates validate this limit at two precisions without
+calling the slow generic routine. Upstream: not reported.

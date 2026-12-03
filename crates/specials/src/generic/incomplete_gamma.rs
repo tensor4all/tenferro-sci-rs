@@ -12,7 +12,7 @@ use crate::real::{c, k, Real};
 const MAXITER: usize = 20000;
 
 /// exp with gradual underflow; xprec exp otherwise flushes below -709.78.
-fn exp<T: Real>(x: T) -> T {
+pub(crate) fn exp<T: Real>(x: T) -> T {
     if x < k(-1500.) {
         return T::zero();
     }

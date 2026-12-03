@@ -9,8 +9,8 @@
 //! two types use different algorithms ([`Strategy`]):
 //!
 //! * **`f64`** runs kernels ported from SciPy's
-//!   [xsf](https://github.com/scipy/xsf) (Cephes), so results agree with
-//!   `scipy.special` to within a few ulp.
+//!   [xsf](https://github.com/scipy/xsf) (Cephes). Per-function documentation
+//!   states accuracy bounds and the range corrections that differ from SciPy.
 //! * **`Df64`** (feature `xprec` only) runs precision-adaptive algorithms (series, asymptotic
 //!   expansions and recurrences truncated at the type's epsilon), because
 //!   Cephes' rational approximations stop at double precision.
@@ -32,6 +32,8 @@
 //! | `rgamma(x)` | [`rgamma`] | 1e-29 |
 //! | `gammainc(a,x)`, `gammaincc(a,x)` | [`gammainc`], [`gammaincc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; see [`gammainc`] |
 //! | `gammaincinv(a,p)`, `gammainccinv(a,q)` | [`gammaincinv`], [`gammainccinv`] | `2e-29` relative, plus 4 minimum-subnormal units |
+//! | `chdtr(v,x)`, `chdtrc(v,x)` | [`chdtr`], [`chdtrc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units |
+//! | `chdtri(v,p)` | [`chdtri`] | `2e-29` relative, plus 8 minimum-subnormal units |
 //! | `digamma(x)`, `psi(x)` | [`digamma`] | 1e-29 |
 //! | `zeta(x, q)` | [`zeta`] | 1e-29 |
 //! | `beta(a, b)` | [`beta`] | 1e-29 (`5e-30 · max(1, abs(ln B))` for huge arguments) |
@@ -220,12 +222,14 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod chi_square;
 mod generic;
 mod real;
 // Coefficients keep upstream's digits, so later xsf changes can be diffed.
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod xsf;
 
+pub use chi_square::{chdtr, chdtrc, chdtri};
 pub use real::{Real, Strategy};
 
 pub use few_special_functions::{

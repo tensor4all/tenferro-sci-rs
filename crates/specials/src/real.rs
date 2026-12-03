@@ -24,7 +24,7 @@ use num_traits::{Float, FloatConst};
 #[non_exhaustive]
 pub enum Strategy {
     /// Evaluate in `f64` with the kernels ported from SciPy's xsf, and round
-    /// the result to the type. Results match SciPy to within a few ulp.
+    /// the result to the type. Accuracy and parity are documented per function.
     F64Kernels,
     /// Evaluate with the precision-adaptive algorithms, which truncate their
     /// series at `Float::epsilon()` of the type.
