@@ -6,11 +6,12 @@
 //! passes a `Df64` does not compile; it never silently runs in `f64`. Turning the feature
 //! on adds the `Df64` instances of every function (about 32 significant digits, checked
 //! against mpmath at 1e-29 to 1e-30) and the `xprec` dependency; nothing else changes. The
-//! two types use different algorithms ([`Strategy`]):
+//! algorithms are selected by [`Strategy`] where precision-specific kernels are available:
 //!
-//! * **`f64`** runs kernels ported from SciPy's
-//!   [xsf](https://github.com/scipy/xsf) (Cephes), so results agree with
-//!   `scipy.special` to within a few ulp.
+//! * **`f64`** generally runs kernels ported from SciPy's
+//!   [xsf](https://github.com/scipy/xsf) (Cephes). Functions such as incomplete
+//!   beta use independent precision-adaptive formulas for both scalar types.
+//!   Accuracy and SciPy parity bounds are documented per function.
 //! * **`Df64`** (feature `xprec` only) runs precision-adaptive algorithms (series, asymptotic
 //!   expansions and recurrences truncated at the type's epsilon), because
 //!   Cephes' rational approximations stop at double precision.
@@ -30,7 +31,7 @@
 //! | `gammaln(x)` | [`lgamma`] | 1e-29 |
 //! | `gammasgn(x)` | [`gammasgn`] | exact |
 //! | `rgamma(x)` | [`rgamma`] | 1e-29 |
-//! | `betainc(a,b,x)`, `betaincc(a,b,x)` | [`betainc`], [`betaincc`] | `3e-29 + 64 ε abs(ln(result))`, plus 4 minimum-subnormal units; see [`betainc`] |
+//! | `betainc(a,b,x)`, `betaincc(a,b,x)` | [`betainc`], [`betaincc`] | `3e-29 + 64 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; see [`betainc`] |
 //! | `betaincinv(a,b,p)`, `betainccinv(a,b,q)` | [`betaincinv`], [`betainccinv`] | Same bound relative to the nearer endpoint; see [`betaincinv`] |
 //! | `gammainc(a,x)`, `gammaincc(a,x)` | [`gammainc`], [`gammaincc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; see [`gammainc`] |
 //! | `gammaincinv(a,p)`, `gammainccinv(a,q)` | [`gammaincinv`], [`gammainccinv`] | `2e-29` relative, plus 4 minimum-subnormal units |
@@ -3072,7 +3073,10 @@ pub fn betaincc<T: Real>(a: T, b: T, x: T) -> T {
 ///
 /// A bracketed Newton solve retains both complementary probabilities during
 /// reflection and evaluates subnormal lower-tail residuals in logarithmic form.
-/// It has a 256-step cap and returns NaN on nonconvergence. The tested error
+/// Gamma concentration bounds enclose large-shape quantiles; geometric
+/// bisection spans tiny roots without walking linearly from one. The solve
+/// has a 192-step cap and returns NaN on unresolved nonconvergence. A bracket
+/// narrower than the scalar resolution returns its rounded midpoint. The tested error
 /// bound is relative to the distance from the nearer endpoint: `4e-13 +
 /// 64*f64::EPSILON*abs(ln(distance))` for f64, or `3e-29 +
 /// 64*2^-106*abs(ln(distance))` for Df64, plus four minimum-subnormal units and two ulps of the stored last word.

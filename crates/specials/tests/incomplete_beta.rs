@@ -95,6 +95,10 @@ fn f64_oracle_and_scipy() {
             let got = eval(name, args[0], args[1], args[2]);
             if let Some(s) = r.scipy {
                 // Parity is independent of the mathematical assertion above.
+                if inverse_scipy_disagreement(name, r) {
+                    // Pinned 1.16.3 exact-input findings in upstream-issues.md.
+                    continue;
+                }
                 if name.ends_with("inv") && r.args == [(1e-310, 0.), (2., 0.), (1e-310, 0.)] {
                     assert!(s > 0.);
                     continue;
@@ -148,13 +152,41 @@ fn f64_oracle_and_scipy() {
                 );
             } else {
                 assert!(
-                    name == "betaincc" && huge_center(r),
+                    (name == "betaincc" && huge_center(r))
+                        || (name.ends_with("inv") && inverse_scipy_timeout(r)),
                     "missing SciPy parity: {name} {:?}",
                     r.args
                 );
             }
         }
     }
+}
+fn inverse_scipy_disagreement(name: &str, r: &refdata::Row) -> bool {
+    if !name.ends_with("inv") || !r.is_f64() {
+        return false;
+    }
+    let (a, b, p) = (r.args[0].0, r.args[1].0, r.args[2].0);
+    let tails = [1e-300, 1e-100, 1e-10].contains(&p);
+    (tails
+        && [1e20, 1e100, 1e300].contains(&a)
+        && [1e20, 1e100, 1e300].contains(&b)
+        && (a, b) != (1e300, 1e100))
+        || (a, b, p) == (1e60, 1e300, 1e-199)
+        || (tails && (a, b) == (2., 1e300))
+}
+fn inverse_scipy_timeout(r: &refdata::Row) -> bool {
+    r.args[0] == r.args[1]
+        && r.args[2] == (0.1, 0.)
+        && [
+            4.36333966053355e31,
+            4.363339660533551e31,
+            4.363339660533552e31,
+            3.539961689391993e63,
+            3.539961689391994e63,
+            3.5399616893919945e63,
+        ]
+        .iter()
+        .any(|&a| r.args[0] == (a, 0.))
 }
 fn huge_center(r: &refdata::Row) -> bool {
     [
@@ -336,4 +368,23 @@ fn comparator_rejects_bad_results() {
         ))
         .is_err());
     }
+}
+
+#[test]
+fn extreme_shape_inverse_regressions() {
+    // Both tails concentrate near a/(a+b); the omitted quantile displacement
+    // is < 1e-27 relative by the independent gamma Chernoff enclosure.
+    let values = [
+        betaincinv(1e60_f64, 1e300, 1e-199),
+        betainccinv(1e60_f64, 1e300, 1e-199),
+        betaincinv(1e177_f64, 8e54, 1e-109),
+        betainccinv(1e177_f64, 8e54, 1e-109),
+    ];
+    assert!(
+        (values[0] / 1e-240 - 1.).abs() < 4e-13
+            && (values[1] / 1e-240 - 1.).abs() < 4e-13
+            && values[2] == 1.
+            && values[3] == 1.,
+        "lower/upper roots for both shape pairs: {values:?}"
+    );
 }

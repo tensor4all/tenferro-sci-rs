@@ -5,6 +5,8 @@
 """Import all applicable beta inputs from xsref's bdtr and fdtr tables.
 
 Usage: uv run scripts/import_incomplete_beta_inputs.py /path/to/xsref
+Derived data: scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d,
+BSD-3-Clause (crates/specials/LICENSE-BSD-3-Clause-xsref).
 Only domain-valid, finite distribution inputs are transformed. These are beta
 inputs, not distribution-function parity assertions: the transformed x is
 rounded to binary64 first, then independently evaluated by the beta oracle.

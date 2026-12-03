@@ -81,3 +81,58 @@ instead of 1, 5.34e-24 relative tail error, and 5.3e-15 absolute inverse error,
 respectively. The committed guards pass with the stated mathematical budgets.
 Fixed-seed logarithmic random inputs are rounded through mpmath rather than
 platform libm pow; this preserves the recorded input bits across CI hosts.
+
+## Extreme-shape inverse correction
+
+Review exposed inverse failures at (a,b,p)=(1e60,1e300,1e-199) and
+(1e177,8e54,1e-109). A focused regression reproduced NaN before the fix.
+Both tails of the first distribution concentrate near 1e-240; the second
+concentrates near 1-8e-123, which rounds to one in f64 and retains the
+complement in a sparse Df64 low word.
+
+The inverse now intersects its endpoint bracket with a gamma concentration
+enclosure. For independent Gamma(a), Gamma(b), the Chernoff inequalities
+bound departures by sqrt(2*k*t)+2*t. The union probability is at most
+4*exp(-t); t=-ln(min(p,q))+2 puts it below either requested tail. For
+u=sqrt(2*t/a), v=sqrt(2*t/b)<1/2, the beta quantile lies within
+2*mean*(u+v+u*u+v*v) of the mean. Outward arithmetic padding preserves
+the enclosure. When its width is below scalar resolution, returning the
+mean meets the stated accuracy without trying to resolve a density narrower
+than a floating-point step.
+
+Otherwise, rejected Newton steps bisect geometrically across the exponent
+range, switching to arithmetic bisection once bracket endpoints are within
+a factor of two. This avoids hundreds of linear halvings for roots near
+1e-300, permits a smaller 192-step cap, and returns a rounded bracket point
+when its width reaches scalar resolution. An overflowed log-density prefactor
+has the exact saturated logarithmic tail, so it need not enter quadrature.
+Unresolved nonconvergence still returns NaN rather than silently accepting
+an inaccurate bracket endpoint; that safeguard is independent of valid-domain
+quantiles whose representable bracket has collapsed.
+
+Inverse references now span the full cross product of shapes 1e20, 1e100,
+1e300 and probabilities 1e-300, 1e-100, 1e-10, the two review reproducers,
+small-shape/huge-shape tails, and neighbors of the concentration switches.
+The oracle refines in standardized x, independently of the Rust integral
+coordinate and gamma enclosure. Gaussian and first Cornish-Fisher limits
+independently check the huge-shape references at two precisions, retaining
+sparse displacements from one half. A separate fixed-seed 400-input exponent
+sweep found no non-finite/out-of-range inverse output in either scalar type;
+this is a classification check, not an accuracy claim about those 400 inputs.
+
+The provenance policy now covers the exact SciPy wrapper functions and
+regressions, and the xsref-derived input CSV and importer. The corresponding
+BSD scopes name their covered files. Per-function precision and strategy
+wording replaces the blanket few-ulp SciPy claim. Reference word comparison
+remains exact after mpmath evaluation and deterministic binary64 rounding;
+SciPy runtime parity retains its separate tolerance and exact-input exceptions.
+
+The expanded set contains 675 mathematical rows (545 applicable f64 rows)
+and 1,152 independently enumerated wrapper cases. The new suites pass 13
+xprec tests and eight f64 tests. Complete local runs pass 795 workspace,
+338 xprec-specials and 285 no-default-specials tests including doctests;
+formatting, strict Clippy, documentation and MSRV gates pass as well.
+The original generated mathematical words are unchanged by the new
+standardized inverse oracle. Exact-input SciPy failures and isolated
+five-second hangs are documented in the upstream findings log; only the
+known hanging parity calls are omitted from bounded regeneration.

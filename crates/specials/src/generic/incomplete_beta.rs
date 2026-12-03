@@ -1,7 +1,8 @@
 //! Regularized incomplete beta, independently written from DLMF 8.17.1,
 //! 8.17.7 and 8.17.22. Both precisions use these formulas in their own arithmetic.
 //! SciPy 1.16.3 special/boost_special_functions.h at b9105ccc2237f57acb1060202cd77f6dd264fb34
-//! supplies the public boundary conventions (BSD-3-Clause); no Boost numerical
+//! functions ibeta, ibetac, ibeta_inv and ibetac_inv supply the public boundary
+//! conventions (BSD-3-Clause); no Boost numerical
 //! approximation or Cephes kernel is translated here.
 use super::elementary::{expm1, log1p, log1pmx};
 use super::gamma::{lgamma_pos, stirling_tail};
@@ -217,6 +218,9 @@ fn series<T: Real>(a: T, b: T, x: T) -> (T, T, T) {
 }
 fn fraction<T: Real>(a: T, b: T, x: T, xc: T, logarithm: bool) -> T {
     let lf = log_factor(a, b, x, xc);
+    if lf == T::neg_infinity() {
+        return if logarithm { lf } else { T::zero() };
+    }
     if !logarithm && lf < k(-800.) {
         return T::zero();
     }
@@ -339,6 +343,9 @@ impl<T: Real> Integral<T> {
 }
 fn integral<T: Real>(a: T, b: T, x: T, xc: T, logarithm: bool) -> T {
     let lf = log_factor(a, b, x, xc);
+    if lf == T::neg_infinity() {
+        return if logarithm { lf } else { T::zero() };
+    }
     if !logarithm && lf < k(-800.) {
         return T::zero();
     }
@@ -558,6 +565,29 @@ fn solve<T: Real>(a: T, b: T, p: T, q: T, may_reflect: bool) -> T {
         let r = div(a, b);
         div(r, T::one() + r)
     };
+    let mut lo = T::zero();
+    let mut hi = k::<T>(0.5);
+    // X=A/(A+B), with independent Gamma(a), Gamma(b). Their Chernoff
+    // bounds enclose each gamma by k +/- sqrt(2*k*t)+2*t except on
+    // probability at most 2*exp(-t). For u,v<1/2, division by A+B gives
+    // |X-mean| <= 2*mean*(u+v+u*u+v*v). The union probability is
+    // at most 4*exp(-t), below both p and q for this choice of t. This
+    // also handles a quantile
+    // narrower than one representable step without evaluating its density.
+    let t = -lp.min(lq) + k(2.);
+    let u = sqrt(div(k::<T>(2.) * t, a));
+    let v = sqrt(div(k::<T>(2.) * t, b));
+    if u < k(0.5) && v < k(0.5) {
+        let width = mul(k::<T>(2.) * mean, u + v + u * u + v * v);
+        if width <= k::<T>(8.) * T::epsilon() * mean.min(T::one() - mean) {
+            return mean;
+        }
+        // Round outward by a few arithmetic ulps before intersecting the
+        // known endpoint bracket. The exact mean may lie between floats.
+        let padding = k::<T>(8.) * T::epsilon() * mean;
+        lo = (mean - width - padding).max(T::zero());
+        hi = (mean + width + padding).min(hi);
+    }
     let z = if p <= q {
         super::erf::ndtri(p)
     } else {
@@ -581,13 +611,9 @@ fn solve<T: Real>(a: T, b: T, p: T, q: T, may_reflect: bool) -> T {
     if x == T::zero() {
         return T::zero();
     }
-    if x >= T::one() {
-        x = k(0.5);
-    }
+    x = x.max(lo).min(hi);
     let target = if upper { q } else { p };
-    let mut lo = T::zero();
-    let mut hi = T::one();
-    for _ in 0..256 {
+    for _ in 0..192 {
         let value = ratio(a, b, x, upper);
         if !value.is_finite() {
             return T::nan();
@@ -602,6 +628,13 @@ fn solve<T: Real>(a: T, b: T, p: T, q: T, may_reflect: bool) -> T {
             lo = x;
         } else {
             hi = x;
+        }
+        if hi - lo <= k::<T>(8.) * T::epsilon() * x + k(f64::from_bits(1)) {
+            return if lo == T::zero() {
+                hi
+            } else {
+                lo + (hi - lo) / k(2.)
+            };
         }
         let log_density = log_factor(a, b, x, T::one() - x) - ln(x) - log1p(-x);
         let mut step = if let Some(logv) = logv {
@@ -620,7 +653,7 @@ fn solve<T: Real>(a: T, b: T, p: T, q: T, may_reflect: bool) -> T {
         }
         let mut next = x - step;
         if !next.is_finite() || next <= lo || next >= hi {
-            next = lo + (hi - lo) / k(2.);
+            next = midpoint(lo, hi);
         }
         if next == x {
             return next;
@@ -628,4 +661,18 @@ fn solve<T: Real>(a: T, b: T, p: T, q: T, may_reflect: bool) -> T {
         x = next;
     }
     T::nan()
+}
+
+/// Geometric bisection spans the entire exponent range; linear bisection
+/// would spend hundreds of iterations reaching a tiny, representable root.
+/// Once the endpoints are close, arithmetic bisection retains relative bits.
+fn midpoint<T: Real>(lo: T, hi: T) -> T {
+    if lo > T::zero() && hi <= k::<T>(2.) * lo {
+        lo + (hi - lo) / k(2.)
+    } else {
+        // -746 is below log(half the smallest subnormal): zero remains
+        // the true lower endpoint while the logarithmic search is bounded.
+        let lower = if lo > T::zero() { ln(lo) } else { k(-746.) };
+        exp((lower + ln(hi)) / k(2.))
+    }
 }
