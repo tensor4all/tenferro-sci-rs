@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["mpmath==1.3.0", "scipy==1.16.3", "pyarrow==22.0.0"]
+# dependencies = ["mpmath==1.3.0", "scipy==1.16.3"]
 # ///
 """Incomplete-beta references for #14 (SciPy 1.16.3 wrapper conventions).
 
@@ -138,12 +138,31 @@ def inverse(a, b, p, upper=False):
         return p ** (1 / a)
     if a == 1:
         return -mp.expm1(mp.log1p(-p) / b)
+    if min(a, b) >= 100000:
+        # Refine in standardized x, independently of Rust's logarithmic-x
+        # integral and concentration enclosure. This retains sparse endpoint
+        # displacements even when the mean itself rounds exactly to 1/2.
+        mean = a / (a + b)
+        sd = mp.sqrt(mean * (1 - mean) / (a + b + 1))
+        z = mp.sqrt(2) * mp.erfinv(2 * p - 1)
+        lb = mp.loggamma(a) + mp.loggamma(b) - mp.loggamma(a + b)
+        for _ in range(32):
+            x = mean + sd * z
+            value = forward(a, b, x)
+            density = mp.exp((a - 1) * mp.log(x) + (b - 1) * mp.log1p(-x) - lb)
+            step = mp.log(value / p) * value / (density * sd)
+            z -= step
+            if abs(sd * step) < min(x, 1 - x) * mp.mpf(2) ** -180:
+                return mean + sd * z
+        raise RuntimeError(f"standardized inverse did not converge: {a}, {b}, {p}")
     seed = (
         float(sc.betainccinv(float(a), float(b), float(1 - p)))
         if p > mp.mpf(".5")
         else float(sc.betaincinv(float(a), float(b), float(p)))
     )
-    if seed > 0.5:
+    if seed > 0.5 or (
+        not math.isfinite(seed) and a > b and forward(a, b, mp.mpf(".5")) < p
+    ):
         return 1 - inverse(b, a, 1 - p)
     lb = mp.loggamma(a) + mp.loggamma(b) - mp.loggamma(a + b)
     leading = (mp.log(p) + mp.log(a) + lb) / a
@@ -222,7 +241,25 @@ def self_test():
                     got,
                     total,
                 )
-    print("Independent positive binomial sums agree at 256/640 bits.")
+    for bits in (1456, 1840):
+        with mp.workprec(bits):
+            a = actual(1e300)
+            p = actual(1e-300)
+            sd = mp.sqrt(mp.mpf(".25") / (2 * a + 1))
+            z = mp.sqrt(2) * mp.erfinv(2 * p - 1)
+            got = inverse(a, a, p)
+            assert abs((got - mp.mpf(".5")) / sd - z) < mp.mpf(2) ** -140
+            # Independent first Cornish-Fisher term, using beta skewness.
+            a, b, p = actual(1e60), actual(1e300), actual(1e-199)
+            mean = a / (a + b)
+            sd = mp.sqrt(mean * (1 - mean) / (a + b + 1))
+            z = mp.sqrt(2) * mp.erfinv(2 * p - 1)
+            skew = 2 * (b - a) * mp.sqrt(a + b + 1) / ((a + b + 2) * mp.sqrt(a * b))
+            got = (inverse(a, b, p) - mean) / sd
+            assert abs(got - (z + skew * (z * z - 1) / 6)) < mp.mpf("1e-54")
+    print(
+        "Independent binomial, Gaussian and Cornish-Fisher checks agree at two precisions."
+    )
 
 
 def stable(f, args, inverse_case=False):
@@ -422,6 +459,35 @@ def cases():
         (1e-310, 2.0, 1e-310),
         (500.0, 500.0, 1e-310),
     ]
+    # Review #103: inverse concentration must cover extreme scales and
+    # shape ratios independently of the already extensive forward cases.
+    ap += [
+        (a, b, p)
+        for a in (1e20, 1e100, 1e300)
+        for b in (1e20, 1e100, 1e300)
+        for p in (1e-300, 1e-100, 1e-10)
+    ]
+    ap += [(1e60, 1e300, 1e-199), (1e177, 8e54, 1e-109)]
+    ap += [(2.0, 1e300, p) for p in (1e-300, 1e-100, 1e-10)]
+
+    # Neighbors of the concentration-enclosure and scalar-resolution switches.
+    def switch_neighbors(value):
+        h, l = dd(value)
+        return [
+            math.nextafter(h, 0.0),
+            h,
+            math.nextafter(h, math.inf),
+            (h, l - h * 1e-30),
+            (h, l + h * 1e-30),
+        ]
+
+    t = -mp.log(actual(0.1)) + 2
+    ap += [(a, 100.0, 0.1) for a in switch_neighbors(8 * t)]
+    for bits in (52, 105):
+        eps = mp.mpf(2) ** -bits
+        u = 4 * eps / (1 + mp.sqrt(1 + 8 * eps))
+        shape = 2 * t / (u * u)
+        ap += [(a, a, 0.1) for a in switch_neighbors(shape)]
     ap += [(2.0, 3.0, p) for p in neighbors(1e-280)]
     ap += [(2.0, 4.0, p) for p in neighbors(0.8125)]
     return ax, ap
@@ -475,6 +541,7 @@ def generate(only, check=False):
                 (1e300, 1e300, 0.5),
                 (1e300, 3e300, 0.25),
             ]
+            timeout = timeout or (name.endswith("inv") and inverse_timeout(binary))
             parity = (
                 str(float(getattr(sc, name)(*binary)))
                 if not timeout and all(pair(a)[1] == 0 for a in arg)
@@ -533,7 +600,39 @@ def generate(only, check=False):
     return outputs
 
 
+def inverse_timeout(args):
+    # SciPy 1.16.3 on Darwin/x86_64: each tail exceeded isolated 5s limits.
+    a, b, p = args
+    return (
+        a == b
+        and p == 0.1
+        and a
+        in (
+            4.36333966053355e31,
+            4.363339660533551e31,
+            4.363339660533552e31,
+            3.539961689391993e63,
+            3.539961689391994e63,
+            3.5399616893919945e63,
+        )
+    )
+
+
 def parity_qualified(name, a):
+    if name.endswith("inv"):
+        x, y, p = a
+        tails = p in (1e-300, 1e-100, 1e-10)
+        if (
+            (
+                tails
+                and x in (1e20, 1e100, 1e300)
+                and y in (1e20, 1e100, 1e300)
+                and (x, y) != (1e300, 1e100)
+            )
+            or a == (1e60, 1e300, 1e-199)
+            or (tails and (x, y) == (2.0, 1e300))
+        ):
+            return True
     if name in ("betaincinv", "betainccinv") and a == (1e-310, 2.0, 1e-310):
         return True
     return (
@@ -579,6 +678,10 @@ def check_file(path, text):
         ) and not before.startswith("#"):
             b = before.split(",")
             a = after.split(",")
+            # Inputs and rounded mathematical words are intentionally exact:
+            # Python float(mpf) pins ties-to-even binary64 rounding, including
+            # the residual word. Unlike SciPy parity, these words do not pass
+            # through platform libm. stable() first demands 150-bit agreement.
             assert (
                 b[:-1] == a[:-1]
             ), f"{path}:{i+1}: mathematical values or inputs changed"
