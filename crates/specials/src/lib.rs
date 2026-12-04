@@ -11,6 +11,8 @@
 //! * **`f64`** runs kernels ported from SciPy's
 //!   [xsf](https://github.com/scipy/xsf) (Cephes), so results agree with
 //!   `scipy.special` to within a few ulp.
+//!   The real-order modified Bessel ratios are an exception: their shared
+//!   Perron fraction is evaluated directly in the caller's arithmetic.
 //! * **`Df64`** (feature `xprec` only) runs precision-adaptive algorithms (series, asymptotic
 //!   expansions and recurrences truncated at the type's epsilon), because
 //!   Cephes' rational approximations stop at double precision.
