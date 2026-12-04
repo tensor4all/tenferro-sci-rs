@@ -587,23 +587,28 @@ pub(crate) fn ellpj(u: f64, m: f64) -> (f64, f64, f64, f64) {
         let dn = 1.0 - 0.5 * m * t * t;
         return (sn, cn, dn, ph);
     }
-    if m >= 0.9999999999 {
-        let mut ai = 0.25 * (1.0 - m);
-        let b = u.cosh();
-        let t = u.tanh();
-        let phi = 1.0 / b;
-        let twon = b * u.sinh();
-        let sn = t + ai * (twon - u) / (b * b);
-        let ph = 2.0 * u.exp().atan() - FRAC_PI_2 + ai * (twon - u) / b;
-        ai *= t * phi;
-        let cn = phi - ai * (twon - u);
-        let dn = phi + ai * (twon + u);
+    if m == 1.0 {
+        if !u.is_finite() {
+            return (f64::NAN, f64::NAN, f64::NAN, f64::NAN);
+        }
+        // sn = tanh(u), cn = dn = sech(u). The expansion in 1 - m above is
+        // zero at m == 1, but its cosh(u) overflows for |u| > 710 and loses
+        // the subnormal sech(u) it should return.
+        let e = (-u.abs()).exp();
+        let e2 = e * e;
+        let den = 1.0 + e2;
+        let cn = 2.0 * e / den;
+        let dn = cn;
+        // tanh keeps the tiny-u rows exact; (1 - e^2) / (1 + e^2) cancels
+        // there.
+        let sn = u.tanh();
+        let ph = sn.atan2(cn);
         return (sn, cn, dn, ph);
     }
 
     // A. G. M. scale. See DLMF 22.20(ii)
-    let mut a = [0.0_f64; 9];
-    let mut c = [0.0_f64; 9];
+    let mut a = [0.0_f64; 12];
+    let mut c = [0.0_f64; 12];
     a[0] = 1.0;
     let mut b = (1.0 - m).sqrt();
     c[0] = m.sqrt();
@@ -611,7 +616,7 @@ pub(crate) fn ellpj(u: f64, m: f64) -> (f64, f64, f64, f64) {
     let mut i = 0_usize;
 
     while (c[i] / a[i]).abs() > MACHEP {
-        if i > 7 {
+        if i > 10 {
             // xsf reports an overflow here and continues with the table full.
             break;
         }
@@ -641,7 +646,11 @@ pub(crate) fn ellpj(u: f64, m: f64) -> (f64, f64, f64, f64) {
     let cn = t;
     let dnfac = (phi - b).cos();
     // See discussion after DLMF 22.20.5
-    let dn = if dnfac.abs() < 0.1 {
+    let dn = if m > 0.9 {
+        // 1 - m sn^2 = (1 - m) + m cn^2: the left side cancels when m is
+        // close to 1 and sn is close to +-1, the right side does not.
+        (1.0 - m + m * t * t).sqrt()
+    } else if dnfac.abs() < 0.1 {
         (1.0 - m * sn * sn).sqrt()
     } else {
         t / dnfac

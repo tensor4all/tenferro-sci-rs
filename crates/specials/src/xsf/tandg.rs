@@ -5,11 +5,12 @@
 //! 1984, 1987 by Stephen L. Moshier. C++ translation by SciPy developers
 //! (2024).
 //!
-//! Deviation from upstream: xsf reports `SF_ERROR_NO_RESULT` (|x| > 1e14,
-//! result 0) and `SF_ERROR_SINGULAR` (poles, result ±∞); this port returns the
-//! same values without the flag.
+//! Deviation from upstream: xsf reports `SF_ERROR_NO_RESULT` for finite
+//! `|x| > 1e14` (result 0); this port reduces the exact `f64` argument modulo
+//! 360° and returns the value. It reports `SF_ERROR_SINGULAR` for the poles
+//! (result ±∞) without the flag. `±∞` still returns 0, as upstream.
 
-use super::sindg::{LOSSTH, PI180};
+use super::sindg::PI180;
 
 /// tan(x°) (`cot = false`) or cot(x°) (`cot = true`).
 pub(crate) fn tancot(xx: f64, cot: bool) -> f64 {
@@ -19,12 +20,13 @@ pub(crate) fn tancot(xx: f64, cot: bool) -> f64 {
     } else {
         (xx, 1.0)
     };
-    if x > LOSSTH {
+    if x.is_infinite() {
         return 0.0;
     }
-    // modulo 180
-    let k = (x / 180.0).floor();
-    x -= 180.0 * k;
+    // modulo 360 (exact for every finite f64), then modulo 180
+    let r = x % 360.0;
+    let k_odd = r >= 180.0;
+    x = if k_odd { r - 180.0 } else { r };
     if cot {
         if x <= 90.0 {
             x = 90.0 - x;
@@ -36,8 +38,6 @@ pub(crate) fn tancot(xx: f64, cot: bool) -> f64 {
         x = 180.0 - x;
         sign = -sign;
     }
-    // k <= 1e14 / 180, so the cast is exact.
-    let k_odd = (k as i64) & 1 != 0;
     if x == 0.0 {
         if k_odd {
             sign = -sign;

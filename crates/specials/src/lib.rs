@@ -9,12 +9,17 @@
 //! algorithms are selected by [`Strategy`] where precision-specific kernels are available:
 //!
 //! * **`f64`** generally runs kernels ported from SciPy's
-//!   [xsf](https://github.com/scipy/xsf) (Cephes). Functions such as incomplete
-//!   beta use independent precision-adaptive formulas for both scalar types.
+//!   [xsf](https://github.com/scipy/xsf) (Cephes). Where xsf's kernel was
+//!   inaccurate or slow, the port replaces it with one written independently
+//!   from the DLMF (documented per function; for example the polynomial
+//!   approximations of [`exp1`] and the tables of [`i0`]). Incomplete beta
+//!   uses independent precision-adaptive formulas for both scalar types.
 //!   Accuracy and SciPy parity bounds are documented per function.
-//! * **`Df64`** (feature `xprec` only) runs precision-adaptive algorithms (series, asymptotic
-//!   expansions and recurrences truncated at the type's epsilon), because
-//!   Cephes' rational approximations stop at double precision.
+//! * **`Df64`** (feature `xprec` only) runs algorithms for its own precision,
+//!   because Cephes' rational approximations stop at double precision: series,
+//!   asymptotic expansions and recurrences truncated at the type's epsilon, and
+//!   for some functions fixed polynomials and tables generated to `2^-106`
+//!   (documented per function).
 //!
 //! Domain errors and overflow are reported in the value, as in SciPy: NaN
 //! outside the domain and at the poles where the sign is undefined, ±∞ at
@@ -62,6 +67,16 @@
 //! | `agm(a, b)` | [`agm`] | 1e-30 |
 //! | `cosm1(x)` | [`cosm1`] | 1e-30 for `abs(x) <= 2^50`; beyond, `f64` accuracy (absolute 1e-16) |
 //! | `log1pmx(x)` (xsf `log1pmx`) | [`log1pmx`] | 1e-30 |
+//! | `exp1(x)` | [`exp1`] | 1e-29 (`x` below about 670: the result has a normal low word) |
+//! | `expi(x)` | [`expi`] | 1e-29, plus an absolute 2e-31 next to its zero at 0.3725 |
+//! | `_scaled_exp1(x)` (xsf `scaled_exp1`) | [`scaled_exp1`] | 1e-29 |
+//! | `expn(n, x)` | [`expn`] | 1e-29 (integer `n`) |
+//! | `sici(x)` (`Si`) | [`sici`] | 1e-30 |
+//! | `sici(x)` (`Ci`) | [`sici`] | 1e-29 plus an absolute 2e-31 next to its zeros (times the amplitude `1/abs(x)` above 4), for every finite `x` (the phase is reduced exactly) |
+//! | `shichi(x)` (`Shi`, `Chi`) | [`shichi`] | 1e-30 (`Chi` plus an absolute 2e-31 next to its zero at 0.5238) |
+//! | `spence(x)` | [`spence`] | 1e-30 |
+//! | `exprel(x)` | [`exprel`] | 1e-30 |
+//! | `lambertw(x, k)`, `k` = 0 or -1, real values (the real branches only) | [`lambertw`] | 1e-30 (up to `x + 1/e = 1e-33` from the branch point) |
 //! | `xlogy(x, y)` | [`xlogy`] | 1e-30 |
 //! | `xlog1py(x, y)` | [`xlog1py`] | 1e-30 |
 //! | `logit(x)` | [`logit`] | 1e-30 |
@@ -111,6 +126,13 @@
 //! | `sph_legendre_p(n, m, θ)` | [`sph_legendre_p`] | 1e-29 (relative accuracy of `sin θ`, an absolute 1e-32, next to multiples of `π` for `m != 0`) |
 //! | `lqn(n, x)` | [`lqn`] | 2e-29 for `Q_n`; the derivative loses a factor `1/abs(1 - x^2)`; at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `lqmn(m, n, x)` | [`lqmn`] | 2e-29, with a factor `1/abs(1 - x^2)^m` (`m + 1` for the derivative); at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
+//! | `j0(x)`, `j1(x)` (`cyl_bessel_j0`, `cyl_bessel_j1`) | [`j0`], [`j1`] | `Df64`: 2e-29 for `abs(x)` up to 1e308; `f64`: on the Arb audit grid, at most 3.14/3.96 ulp of `max(abs(J), M)`, `M = sqrt(J^2 + Y^2)`, and at most 1.2/1.5 relative ulp around the first 11/10 zeros below `11 π`; absolute at larger zeros (see [`j0`]) |
+//! | `y0(x)`, `y1(x)` | [`y0`], [`y1`] | `Df64`: 2e-29 (absolute next to the zeros, as `j0`); `f64`: on the Arb audit grid, at most 2.96/3.23 ulp of `max(abs(Y), M)`, and at most 1.2/1.8 relative ulp around the first 11 zeros below `11 π`; absolute at larger zeros |
+//! | `i0(x)`, `i1(x)`, `i0e(x)`, `i1e(x)` | [`i0`], [`i1`], [`i0e`], [`i1e`] | 1e-30 (measured within `7 2^-106`, 8.6e-32, against Arb) |
+//! | `k0(x)`, `k1(x)`, `k0e(x)`, `k1e(x)` | [`k0`], [`k1`], [`k0e`], [`k1e`] | 1e-30 (measured within `6 2^-106`, 7.4e-32, against Arb; results below 1e-292 have a subnormal low word: `f64` accuracy there) |
+//! | `kn(n, x)` | [`kn`] | `(3.5 abs(n) + 40) 2^-106`, about `4.3e-32 abs(n) + 4.9e-31` (linear cost below `abs(n) = 1000`, then constant-work Debye; results below about 1e-292 have a subnormal low word); `f64` is xsf's series for `x <= 2`, `abs(n) <= 31`, a stable recurrence for `x > 2`, within `abs(n)/2 + 4` ulp, and Debye's expansion for `abs(n) >= 32`, within 4 ulp at a cost independent of `n` (`docs/upstream-issues.md`) |
+//! | `yn(n, x)` | [`yn`] | `Df64`: `(4 abs(n) + 128) 2^-106`, about `4.9e-32 abs(n) + 1.6e-30`, times the modulus `M_n(x) = sqrt(J_n(x)^2 + Y_n(x)^2)` for `abs(n) >= 2`: relative for `x <= n` (`M_n` within 16 % of `abs(Y_n)` there), absolute in units of the amplitude `M_n >= sqrt(2/(π x))` next to the zeros (see [`yn`]); linear below `abs(n) = 1000`, bounded transition recurrence up to `abs(n) < 16384`, then constant-work Debye/Airy; `f64`: at most 66 ULP of `M_n` on 9,637 Arb points for `2 <= n <= 1000` (xsf: 98), no sign or class failures, and no per-order maximum above xsf's (see [`yn`]); `n = 0`, `±1` as `y0`, `y1` |
+//! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
 //!
 //! The polynomials and Legendre functions of integer degree evaluate a forward recurrence in the
@@ -124,6 +146,15 @@
 //! the Kelvin zeros (`ber_zeros`, ...). The Kelvin functions cost a fixed number of terms in
 //! `f64` (at most 60 per series, 18 asymptotic terms); in `Df64` at most 20 series terms, 75
 //! (first kind) or 92 (second kind) quadrature nodes, or at most 42 Hankel terms (13 at x = 1100).
+//!
+//! The exponential integral family takes real arguments only: `sici` and `shichi` return the real
+//! part of `Ci` and `Chi` for `x < 0` as xsf's Cephes kernels (`Df64` too), `lambertw` covers the
+//! branches `k = 0` and `k = -1` where they are real (the complex branches are
+//! tenferro-sci-rs#17), and `exp1` and `spence` are NaN where SciPy's real loops are (except that `Df64`
+//! returns the limit `spence(+∞) = -∞`). Every `Df64`
+//! function in the family has its own algorithm (series, generated double-double Chebyshev tables,
+//! continued fractions and Newton or Halley iterations); none falls back to the `f64` kernel
+//! except that `lambertw` uses it as the starting value.
 //!
 //! `exp2`, `exp10`, `cbrt`, `expm1` and `log1p` are `std`'s functions for
 //! `f64` (they pass xsref's tables); the crate provides them for the `Df64`
@@ -1005,6 +1036,264 @@ pub fn log1pmx<T: Real>(x: T) -> T {
     }
 }
 
+/// (eˣ − 1)/x (`scipy.special.exprel`), accurate for small `x`; 1 at `x = 0`.
+///
+/// `+∞` from 716.36 up, where the result overflows (xsf's `f64` kernel returns `+∞` already
+/// above 709.78, where its `expm1(x)` overflows; this port applies `e^x` in two halves there,
+/// `docs/upstream-issues.md`), `0` at `-∞`, NaN for NaN.
+///
+/// # Examples
+///
+/// ```
+/// use specials::exprel;
+///
+/// // exprel(1) = e - 1
+/// assert!((exprel(1.0_f64) - 1.718281828459045).abs() < 1e-15);
+/// // (e^x - 1)/x = 1 + x/2 + ... keeps its digits for tiny x.
+/// assert!((exprel(1e-10_f64) - 1.00000000005).abs() < 1e-15);
+/// assert_eq!(exprel(0.0_f64), 1.0);
+/// ```
+pub fn exprel<T: Real>(x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::log_exp::exprel(x.approx_f64())),
+        Strategy::Adaptive => generic::elementary::exprel(x),
+    }
+}
+
+/// The exponential integral E₁(x) = ∫ₓ^∞ e^(−t)/t dt for real `x`
+/// (`scipy.special.exp1`, DLMF 6.2.1).
+///
+/// `+∞` at `x = 0` (and `-0`), `0` at `+∞` and where the result rounds to zero,
+/// NaN for `x < 0` (E₁ is complex there; see [`expi`] for the real function on the
+/// negative axis) and for NaN. The `f64` kernel uses polynomial approximations
+/// and retains subnormal results down to the underflow boundary near `x = 738.5`.
+///
+/// # Examples
+///
+/// ```
+/// use specials::exp1;
+///
+/// assert!((exp1(1.0_f64) - 0.21938393439552029).abs() < 1e-15);
+/// assert_eq!(exp1(0.0_f64), f64::INFINITY);
+/// assert!(exp1(-1.0_f64).is_nan());
+/// ```
+pub fn exp1<T: Real>(x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::expint::exp1(x.approx_f64())),
+        Strategy::Adaptive => generic::expint::exp1(x),
+    }
+}
+
+/// The exponential integral Ei(x) = −PV ∫₋ₓ^∞ e^(−t)/t dt for real `x`
+/// (`scipy.special.expi`, DLMF 6.2.5); `Ei(-x) = -E₁(x)` for `x > 0`.
+///
+/// `-∞` at `x = 0` (and `-0`), `+∞` at `+∞` and on overflow near 716.36,
+/// `-0` at `-∞`, NaN for NaN. Ei has one real zero, at 0.3725…
+/// The `f64` kernel is within 2 ULP for `0 < x < 40` (fixed-degree polynomials: it factors out
+/// the distance from the zero near 0.3725, and `eˣ` above 1/2) and approximates the scaled
+/// factor `x e⁻ˣ Ei(x)` for `x >= 40`.
+///
+/// # Examples
+///
+/// ```
+/// use specials::expi;
+///
+/// assert!((expi(1.0_f64) - 1.8951178163559368).abs() < 1e-15);
+/// assert_eq!(expi(0.0_f64), f64::NEG_INFINITY);
+/// // Ei(-x) = -E1(x)
+/// assert!((expi(-1.0_f64) + 0.21938393439552029).abs() < 1e-15);
+/// ```
+pub fn expi<T: Real>(x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::expint::expi(x.approx_f64())),
+        Strategy::Adaptive => generic::expint::expi(x),
+    }
+}
+
+/// The scaled exponential integral `F(x) = x eˣ E₁(x)` (xsf `scaled_exp1`),
+/// which increases from `F(0) = 0` to `lim F = 1`.
+///
+/// `0` at `x = 0`, NaN for `x < 0` and for NaN. `F(+∞) = 1`.
+/// For `1 < x <= 1250`, the `f64` kernel evaluates the scaled polynomial
+/// factor also used by [`exp1`].
+///
+/// # Examples
+///
+/// ```
+/// use specials::scaled_exp1;
+///
+/// assert!((scaled_exp1(1.0_f64) - 0.5963473623231941).abs() < 1e-15);
+/// assert_eq!(scaled_exp1(0.0_f64), 0.0);
+/// // The scaling keeps F finite where E1 underflows.
+/// assert!((scaled_exp1(1e3_f64) - 0.9990019940238807).abs() < 1e-15);
+/// ```
+pub fn scaled_exp1<T: Real>(x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::expint::scaled_exp1(x.approx_f64())),
+        Strategy::Adaptive => generic::expint::scaled_exp1(x),
+    }
+}
+
+/// The generalized exponential integral Eₙ(x) = ∫₁^∞ e^(−xt)/tⁿ dt of integer
+/// order `n >= 0` (`scipy.special.expn`, DLMF 8.19.2).
+///
+/// `+∞` at `x = 0` for `n < 2` and `1/(n - 1)` for `n >= 2`, `0` at `+∞` and
+/// where the result underflows, NaN for `n < 0`, `x < 0` and NaN. `n` is an `i64`
+/// (xsf's kernel takes an `int`).
+/// At `n = 1` this evaluates the same function as [`exp1`]. For `2 <= n <= 50` and
+/// `x <= 1` the `f64` kernel evaluates xsf's power series with its leading terms in two
+/// words, within 2 ULP; xsf's binary64 sum loses up to 20 there. For `2 <= n <= 10` and
+/// `1 < x < 32`, it evaluates generated fixed-degree polynomials for `e^x E_n(x)` to avoid the
+/// deep continued fraction in this range.
+///
+/// # Examples
+///
+/// ```
+/// use specials::expn;
+///
+/// // E_2(1) = e^-1 - E_1(1)
+/// assert!((expn(2, 1.0_f64) - 0.14849550677592205).abs() < 1e-15);
+/// assert_eq!(expn(3, 0.0_f64), 0.5);
+/// assert!(expn(-1, 1.0_f64).is_nan());
+/// ```
+pub fn expn<T: Real>(n: i64, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::expn::expn(n, x.approx_f64())),
+        Strategy::Adaptive => generic::expint::expn(n, x),
+    }
+}
+
+/// `(Si(x), Ci(x))`: the sine integral `Si(x) = ∫₀ˣ sin t/t dt` and the cosine
+/// integral `Ci(x) = γ + ln x + ∫₀ˣ (cos t − 1)/t dt` for real `x` (`scipy.special.sici`,
+/// DLMF 6.2.9 and 6.2.13).
+///
+/// `Si` is odd, `Si(±∞) = ±π/2`; `Si(-0)` is `-0` in `Df64` and `+0` in `f64` (xsf's kernel, as
+/// SciPy). For `x < 0` the cosine integral is complex; the
+/// `f64` kernel (xsf's Cephes `sici`) returns the real part `Ci(|x|)` there, and
+/// `Ci(-∞)` is NaN. `Ci(0) = -∞`, `Ci(+∞) = 0`. Both are NaN for NaN.
+/// For `|x|` in `[0.5, 0.75]` and `[2, 4]`, the `f64` kernel factors out the distance from the
+/// first and the second positive zero of Ci, 0.6165 and 3.3842, so Ci is relatively accurate
+/// there; Cephes' `γ + ln x + c` is accurate in absolute terms only. Above 4 the same holds next
+/// to every zero: on `(4, 128)` Si and Ci come from polynomials on the half-pieces
+/// `[hπ/2, (h+1)π/2]` (Ci with the zero factored out), and from 128 to `2^53` Ci is evaluated
+/// next to a zero as `±R sin u` with the phase `u` in two words, where Cephes'
+/// `f sin x − g cos x` cancels. Ci is within 3 ULP below 128 and 4 above, Si within 1.
+///
+/// # Examples
+///
+/// ```
+/// use specials::sici;
+///
+/// let (si, ci) = sici(1.0_f64);
+/// assert!((si - 0.946083070367183).abs() < 1e-15);
+/// assert!((ci - 0.3374039229009681).abs() < 1e-15);
+/// assert_eq!(sici(0.0_f64), (0.0, f64::NEG_INFINITY));
+/// ```
+pub fn sici<T: Real>(x: T) -> (T, T) {
+    match T::STRATEGY {
+        Strategy::F64Kernels => {
+            let (si, ci) = xsf::sici::sici(x.approx_f64());
+            (k64(si), k64(ci))
+        }
+        Strategy::Adaptive => generic::expint::sici(x),
+    }
+}
+
+/// `(Shi(x), Chi(x))`: the hyperbolic sine integral `Shi(x) = ∫₀ˣ sinh t/t dt`
+/// and the hyperbolic cosine integral `Chi(x) = γ + ln x + ∫₀ˣ (cosh t − 1)/t dt`
+/// for real `x` (`scipy.special.shichi`, DLMF 6.2.15 and 6.2.16).
+///
+/// `Shi` is odd and `Shi(±∞) = ±∞` (`Shi(-0)` is `-0` in `Df64` and `+0` in `f64`, as
+/// [`sici`]); `Chi(0) = -∞` and `Chi(±∞) = +∞`; for `x < 0`
+/// the `f64` kernel (xsf's Cephes `shichi`) returns the real part `Chi(|x|)`. `Shi`
+/// and `Chi` overflow to `±∞` from `|x| = 717.05` up (xsf's `f64` kernel returns `±∞` already
+/// from 710.48, where its `cosh` overflows; this port applies `e^x/2` in two halves there,
+/// `docs/upstream-issues.md`). NaN for NaN. For `|x|` in `[0.4375, 0.625]`, the `f64` kernel
+/// factors out the distance from the zero 0.5238 of Chi, so Chi is relatively accurate there.
+///
+/// # Examples
+///
+/// ```
+/// use specials::shichi;
+///
+/// let (shi, chi) = shichi(1.0_f64);
+/// assert!((shi - 1.0572508753757286).abs() < 1e-15);
+/// assert!((chi - 0.8378669409802082).abs() < 1e-15);
+/// assert_eq!(shichi(0.0_f64), (0.0, f64::NEG_INFINITY));
+/// ```
+pub fn shichi<T: Real>(x: T) -> (T, T) {
+    match T::STRATEGY {
+        Strategy::F64Kernels => {
+            let (shi, chi) = xsf::shichi::shichi(x.approx_f64());
+            (k64(shi), k64(chi))
+        }
+        Strategy::Adaptive => generic::expint::shichi(x),
+    }
+}
+
+/// Spence's function (the dilogarithm) `spence(x) = ∫₁ˣ ln t/(1 − t) dt = Li₂(1 − x)`
+/// for real `x >= 0` (`scipy.special.spence`, DLMF 25.12.1).
+///
+/// `spence(0) = π²/6`, `spence(1) = 0`, decreasing to `-∞` as `x → ∞`; `Df64` returns
+/// `spence(+∞) = -∞`, while the `f64` kernel returns NaN there (as xsf's Cephes `spence`). NaN
+/// for `x < 0` (the function is complex there) and for NaN. The `f64` kernel is written from
+/// DLMF 25.12 in place of xsf's Cephes kernel (up to 21 ulp off next to its switches) and is
+/// within 3 ulp of the correctly rounded value (Arb: 1.92 ulp).
+///
+/// # Examples
+///
+/// ```
+/// use specials::spence;
+///
+/// // spence(1/2) = π²/12 - ln²(2)/2
+/// assert!((spence(0.5_f64) - 0.5822405264650125).abs() < 1e-15);
+/// assert_eq!(spence(1.0_f64), 0.0);
+/// assert!(spence(-1.0_f64).is_nan());
+/// ```
+pub fn spence<T: Real>(x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::spence::spence(x.approx_f64())),
+        Strategy::Adaptive => generic::spence::spence(x),
+    }
+}
+
+/// The real branches `W₀` (`k = 0`) and `W₋₁` (`k = -1`) of the Lambert W
+/// function, the solutions of `w e^w = x` (`scipy.special.lambertw`, DLMF 4.13).
+///
+/// This is the real-valued part of SciPy's complex `lambertw`: the result is
+/// NaN wherever the branch is not real, that is for `k = 0` and `x < -1/e`, for
+/// `k = -1` and `x < -1/e` or `x > 0`, for `x = -∞`, and for every other `k`
+/// (the complex branches belong to tenferro-sci-rs#17). `W₀(+∞) = +∞`,
+/// `W₀(±0) = +0` and `W₋₁(±0) = -∞`, as SciPy; `W(-1/e) = -1` on both branches.
+/// `f64` follows xsf, which takes the `f64` nearest `-1/e` (`-0.36787944117144233`,
+/// 1.2e-17 below the true value) for the branch point, and returns `-1` for it: the real part
+/// of the exact (complex) value there rounds to `-1`, and it is the value of the `f64`
+/// `-1/e` that a caller means (xsf's own approximation gives `-0.9999999999999999` on `k = 0`;
+/// SciPy 1.16.3's complex `lambertw` gives NaN, reported as scipy/scipy#24770). `Df64`
+/// compares exactly and returns NaN for it. Next to the branch point the `f64` kernel takes
+/// `-1/e` in two words, where xsf's one word made `W₀(-0.3678794411714423)` wrong by 1.9e7 ulp
+/// (`docs/upstream-issues.md`). The `f64` kernel replaces most of xsf's approximation (up to
+/// 24 ulp off) by tables generated from DLMF 4.13 and is within 2 ulp of the correctly rounded
+/// value on both branches (Arb: 0.73 ulp for `W₀`, 1.15 for `W₋₁`).
+///
+/// # Examples
+///
+/// ```
+/// use specials::lambertw;
+///
+/// // W₀(1) is the omega constant, W₋₁(-0.1) = -3.5771...
+/// assert!((lambertw(1.0_f64, 0) - 0.5671432904097838).abs() < 1e-15);
+/// assert!((lambertw(-0.1_f64, -1) + 3.577152063957297).abs() < 1e-14);
+/// assert!(lambertw(-1.0_f64, 0).is_nan()); // -1 < -1/e: the value is complex
+/// assert!(lambertw(0.5_f64, 1).is_nan()); // a complex branch
+/// ```
+pub fn lambertw<T: Real>(x: T, k: i64) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::lambertw::lambertw(x.approx_f64(), k)),
+        Strategy::Adaptive => generic::lambertw::lambertw(x, k),
+    }
+}
+
 /// x ln y, with `xlogy(0, y) = 0` for every `y` that is not NaN
 /// (`scipy.special.xlogy`), including `y = 0` and `y < 0`.
 ///
@@ -1158,10 +1447,11 @@ pub fn cospi<T: Real>(x: T) -> T {
 
 /// sin(x°), the sine of an angle in degrees (`scipy.special.sindg`).
 ///
-/// The argument is reduced exactly, so multiples of 90° give exact `0` and
-/// `±1`, unlike `x.to_radians().sin()`. `sindg(±0) = ±0`. For
-/// `|x| > 1e14` the result is `0` (no fractional degrees are left; SciPy
-/// returns 0 there too, also for `±∞`). NaN for NaN.
+/// The argument is reduced exactly modulo 360° for every finite `x` (`fmod`
+/// is exact in binary floating point), so multiples of 90° give exact `0` and
+/// `±1`, unlike `x.to_radians().sin()`, and large arguments such as `1e20`
+/// keep their angle. `sindg(±0) = ±0`; `±∞` gives `0` and NaN gives NaN (as
+/// SciPy). For finite `|x| > 1e14` this differs from SciPy, which returns 0.
 ///
 /// # Examples
 ///
@@ -1181,8 +1471,7 @@ pub fn sindg<T: Real>(x: T) -> T {
 
 /// cos(x°), the cosine of an angle in degrees (`scipy.special.cosdg`).
 ///
-/// Reduced exactly as [`sindg`]; `0` for `|x| > 1e14` and `±∞` (as SciPy);
-/// NaN for NaN.
+/// Reduced exactly as [`sindg`]; `0` for `±∞`, NaN for NaN.
 ///
 /// # Examples
 ///
@@ -1203,8 +1492,8 @@ pub fn cosdg<T: Real>(x: T) -> T {
 ///
 /// Exact `±0` at multiples of 180°, `±1` at odd multiples of 45° and `±∞` at
 /// odd multiples of 90°, signed as in SciPy (`tandg(90) = +∞`,
-/// `tandg(270) = -∞`, `tandg(540) = -0`); `0` for `|x| > 1e14` and `±∞`
-/// (as SciPy); NaN for NaN.
+/// `tandg(270) = -∞`, `tandg(540) = -0`); reduced modulo 360° for every finite
+/// `x`; `0` for `±∞`; NaN for NaN.
 ///
 /// # Examples
 ///
@@ -1225,8 +1514,8 @@ pub fn tandg<T: Real>(x: T) -> T {
 /// cot(x°), the cotangent of an angle in degrees (`scipy.special.cotdg`).
 ///
 /// `±∞` at multiples of 180° (`cotdg(0) = +∞`, `cotdg(-0) = -∞`), exact `±0`
-/// at odd multiples of 90°, signed as in SciPy; `0` for `|x| > 1e14` and `±∞`
-/// (as SciPy); NaN for NaN.
+/// at odd multiples of 90°, signed as in SciPy; reduced modulo 360° for every
+/// finite `x`; `0` for `±∞`; NaN for NaN.
 ///
 /// # Examples
 ///
@@ -2911,6 +3200,371 @@ pub fn lqmn<T: Real>(m: usize, n: usize, x: T) -> (Vec<T>, Vec<T>) {
             (qm, qd)
         }
     }
+}
+
+// Bessel functions of integer order (#12).
+
+/// The Bessel function of the first kind `J_0(x)` (DLMF 10.2.2); even in `x`.
+///
+/// `J_0(±∞)` and NaN give NaN, as in SciPy. `f64` is xsf's (Cephes) kernel from `2^19` and at
+/// infinity; below, kernels generated from DLMF 10.2, 10.18 and 10.21: a polynomial in `x^2`
+/// below `π/2`, below `11 π` polynomials on `π/2`-wide pieces about the zeros (two-word) and the midpoints, so
+/// the result is relatively accurate next to the first 11 zeros of `J_0` and 10 of `J_1`;
+/// above, the modulus and phase of DLMF 10.18.4 with the phase reduced against a two-word
+/// `π/4`. Against Arb on 56,868 audit inputs, `f64` is within 3.14 ULP of
+/// `max(abs(J_0), M)`, `M = sqrt(J_0^2 + Y_0^2)`, and within 1.2 relative ULP of `J_0` at the
+/// nearest binary64 inputs and three neighbours on either side of its first 11 zeros. Above
+/// `11 π`, its error next to zeros is absolute, as in every other `f64` library. `Df64`
+/// uses the power series for `abs(x) <= 2`, Miller's backward recurrence up to 40 and Hankel's
+/// expansion with an exactly reduced phase beyond, so it is accurate for every finite `x`;
+/// near a zero of `J_0` the accuracy is absolute, about `1e-31` times `1/sqrt(1 + abs(x))`.
+///
+/// # Examples
+///
+/// ```
+/// use specials::j0;
+///
+/// assert_eq!(j0(0.0_f64), 1.0);
+/// assert!((j0(1.0_f64) - 0.7651976865579665).abs() < 1e-15);
+/// // The first zero.
+/// assert!(j0(2.404825557695773_f64).abs() < 1e-15);
+/// ```
+pub fn j0<T: Real>(x: T) -> T {
+    dispatch_int([x], |a| xsf::j0::j0(a[0]), |a| generic::bessel::j0(a[0]))
+}
+
+/// The Bessel function of the first kind `J_1(x)` (DLMF 10.2.2); odd in `x`.
+///
+/// `J_1(±∞)` and NaN give NaN, `J_1(-0) = -0`. Algorithms and accuracy as [`j0`].
+///
+/// # Examples
+///
+/// ```
+/// use specials::j1;
+///
+/// assert_eq!(j1(0.0_f64), 0.0);
+/// assert!((j1(1.0_f64) - 0.44005058574493355).abs() < 1e-15);
+/// assert!((j1(-1.0_f64) + 0.44005058574493355).abs() < 1e-15);
+/// ```
+pub fn j1<T: Real>(x: T) -> T {
+    dispatch_int([x], |a| xsf::j1::j1(a[0]), |a| generic::bessel::j1(a[0]))
+}
+
+/// The Bessel function of the second kind `Y_0(x)` (DLMF 10.2.3).
+///
+/// `-∞` at `x = 0`, NaN for `x < 0`, `Y_0(+∞)` is NaN as in SciPy. Algorithms and accuracy
+/// as [`j0`] (`Df64`: the power series with `ln(x/2)` for `x <= 2`, Neumann's series on Miller's
+/// values up to 40). On `[2.5, 5.5]` the `f64` kernel replaces Cephes' approximations with one
+/// about the second zero 3.9577, and on `[0.75, 1.05]` with one about the first zero 0.8936; above
+/// 5.5 it uses the kernels of [`j0`]. Against Arb on 56,868 audit inputs, the `f64` error is
+/// within 2.96 ULP of `max(abs(Y_0), M)` and within 1.2 relative ULP next to its first 11 zeros
+/// below `11 π` (nearest input and three neighbours on each side).
+///
+/// # Examples
+///
+/// ```
+/// use specials::y0;
+///
+/// assert!((y0(1.0_f64) - 0.08825696421567697).abs() < 1e-15);
+/// assert_eq!(y0(0.0_f64), f64::NEG_INFINITY);
+/// assert!(y0(-1.0_f64).is_nan());
+/// ```
+pub fn y0<T: Real>(x: T) -> T {
+    dispatch_int([x], |a| xsf::j0::y0(a[0]), |a| generic::bessel::y0(a[0]))
+}
+
+/// The Bessel function of the second kind `Y_1(x)` (DLMF 10.2.3).
+///
+/// `-∞` at `x = 0`, NaN for `x < 0` and at `+∞`. Algorithms and accuracy as [`y0`]; on
+/// `[2.5, 5.5]` the `f64` kernel replaces Cephes' approximations with one about the first two
+/// zeros 2.1971 and 5.4297, and on `[1.85, 2.5)` with one about the first zero; above 5.5 it uses
+/// the kernels of [`j0`]. Against Arb on 56,356 audit inputs, the `f64` error is within 3.23 ULP
+/// of `max(abs(Y_1), M)` and within 1.8 relative ULP next to its first 11 zeros below `11 π`
+/// (nearest input and three neighbours on each side).
+///
+/// # Examples
+///
+/// ```
+/// use specials::y1;
+///
+/// assert!((y1(1.0_f64) + 0.7812128213002888).abs() < 1e-15);
+/// assert_eq!(y1(0.0_f64), f64::NEG_INFINITY);
+/// ```
+pub fn y1<T: Real>(x: T) -> T {
+    dispatch_int([x], |a| xsf::j1::y1(a[0]), |a| generic::bessel::y1(a[0]))
+}
+
+/// The modified Bessel function of the first kind `I_0(x)` (DLMF 10.25.2); even in `x`.
+///
+/// Overflows to `+∞` above `abs(x) = 713.98`. `I_0(±∞)` is NaN as in SciPy (xsf's two-halves
+/// evaluation gives `∞/∞`; the limit is `+∞`, `docs/upstream-issues.md`). `Df64` sums the power
+/// series (positive terms) for `abs(x) <= 4`, a fixed polynomial of `exp(-x) I_0(x)` (Chebyshev
+/// interpolants on four pieces per octave, coefficients in two words) up to 40 and Hankel's
+/// expansion beyond. `f64` replaces xsf's Cephes kernel (Chebyshev series of 25 to 30 terms,
+/// up to 14 ulp off for `i1`) with the power series below 0.5, fixed polynomials on eighths of
+/// an octave up to 1024 and Hankel's expansion beyond, from tables generated by
+/// `scripts/gen_ik_f64.py`: within 2 ulp of Arb at every switch and within 3.02 ulp on the
+/// audit's dense grid for `i0`, `i0e`, `i1`, `i1e`.
+///
+/// # Examples
+///
+/// ```
+/// use specials::i0;
+///
+/// assert_eq!(i0(0.0_f64), 1.0);
+/// assert!((i0(1.0_f64) - 1.2660658777520082).abs() < 1e-15);
+/// assert_eq!(i0(1000.0_f64), f64::INFINITY);
+/// ```
+pub fn i0<T: Real>(x: T) -> T {
+    dispatch_int([x], |a| xsf::i0::i0(a[0]), |a| generic::bessel::i0(a[0]))
+}
+
+/// The exponentially scaled `exp(-abs(x)) I_0(x)` (`scipy.special.i0e`); even in `x`, and
+/// `0` at `±∞`. Never overflows. Algorithms as [`i0`].
+///
+/// # Examples
+///
+/// ```
+/// use specials::i0e;
+///
+/// assert!((i0e(1.0_f64) - 0.46575960759364043).abs() < 1e-15);
+/// // exp(-x) I_0(x) -> 1 / sqrt(2 pi x)
+/// assert!((i0e(1e6_f64) * (2.0 * core::f64::consts::PI * 1e6).sqrt() - 1.0).abs() < 1e-6);
+/// ```
+pub fn i0e<T: Real>(x: T) -> T {
+    dispatch_int([x], |a| xsf::i0::i0e(a[0]), |a| generic::bessel::i0e(a[0]))
+}
+
+/// The modified Bessel function of the first kind `I_1(x)` (DLMF 10.25.2); odd in `x`.
+///
+/// `I_1(-0)` is `-0` in `Df64`; the `f64` kernel returns `+0` at both zeros, as xsf and SciPy
+/// (`docs/upstream-issues.md`). Overflows to `±∞` above `abs(x) = 713.98`; `I_1(±∞)` is NaN as
+/// in SciPy (see [`i0`]). Algorithms as [`i0`].
+///
+/// # Examples
+///
+/// ```
+/// use specials::i1;
+///
+/// assert!((i1(1.0_f64) - 0.5651591039924851).abs() < 1e-15);
+/// assert_eq!(i1(-1000.0_f64), f64::NEG_INFINITY);
+/// ```
+pub fn i1<T: Real>(x: T) -> T {
+    dispatch_int([x], |a| xsf::i1::i1(a[0]), |a| generic::bessel::i1(a[0]))
+}
+
+/// The exponentially scaled `exp(-abs(x)) I_1(x)` (`scipy.special.i1e`); odd in `x`, and
+/// `±0` at `±∞`. At `-0` it is `-0` in `Df64` and `+0` in `f64` (xsf's kernel, as SciPy; as
+/// [`i1`]). Never overflows. Algorithms as [`i0`].
+///
+/// # Examples
+///
+/// ```
+/// use specials::i1e;
+///
+/// assert!((i1e(1.0_f64) - 0.2079104153497085).abs() < 1e-15);
+/// assert!((i1e(-1.0_f64) + 0.2079104153497085).abs() < 1e-15);
+/// ```
+pub fn i1e<T: Real>(x: T) -> T {
+    dispatch_int([x], |a| xsf::i1::i1e(a[0]), |a| generic::bessel::i1e(a[0]))
+}
+
+/// The modified Bessel function of the second kind `K_0(x)` (DLMF 10.25.3).
+///
+/// `+∞` at `x = 0`, NaN for `x < 0`, `0` at `+∞`. `f64` replaces xsf's Cephes kernel, whose
+/// `chbevl(x^2 - 2) - ln(x/2) I_0(x)` cancels on `[0.5, 2]`, with the series in positive terms
+/// below 0.5 (DLMF 10.31.2), the tables of [`i0`] up to 1024 and Hankel's expansion beyond:
+/// within 2 ulp of Arb at every switch, 2.27 ulp at most on the audit's dense grid for `k0`,
+/// `k0e`, `k1`, `k1e`. `Df64` uses
+/// the power series for `x <= 1`, a fixed polynomial of `exp(x) K_0(x)` (Chebyshev interpolants
+/// on four pieces per octave, coefficients in two words) up to 40 and Hankel's expansion beyond. Results below
+/// about `1e-292` (`x` above 672) have a subnormal low word, so their relative accuracy falls
+/// towards that of `f64`.
+///
+/// # Examples
+///
+/// ```
+/// use specials::k0;
+///
+/// assert!((k0(1.0_f64) - 0.42102443824070823).abs() < 1e-15);
+/// assert_eq!(k0(0.0_f64), f64::INFINITY);
+/// assert!(k0(-1.0_f64).is_nan());
+/// ```
+pub fn k0<T: Real>(x: T) -> T {
+    dispatch_int([x], |a| xsf::k0::k0(a[0]), |a| generic::bessel::k0(a[0]))
+}
+
+/// The exponentially scaled `exp(x) K_0(x)` (`scipy.special.k0e`). Algorithms as [`k0`].
+///
+/// # Examples
+///
+/// ```
+/// use specials::k0e;
+///
+/// assert!((k0e(1.0_f64) - 1.1444630798068947).abs() < 1e-15);
+/// // exp(x) K_0(x) -> sqrt(pi / (2 x))
+/// assert!((k0e(1e6_f64) - (core::f64::consts::FRAC_PI_2 / 1e6).sqrt()).abs() < 1e-6 * 1e-3);
+/// ```
+pub fn k0e<T: Real>(x: T) -> T {
+    dispatch_int([x], |a| xsf::k0::k0e(a[0]), |a| generic::bessel::k0e(a[0]))
+}
+
+/// The modified Bessel function of the second kind `K_1(x)` (DLMF 10.25.3).
+///
+/// `+∞` at `x = 0`, NaN for `x < 0`, `0` at `+∞`. Algorithms and accuracy as [`k0`].
+///
+/// # Examples
+///
+/// ```
+/// use specials::k1;
+///
+/// assert!((k1(1.0_f64) - 0.6019072301972346).abs() < 1e-15);
+/// assert_eq!(k1(0.0_f64), f64::INFINITY);
+/// ```
+pub fn k1<T: Real>(x: T) -> T {
+    dispatch_int([x], |a| xsf::k1::k1(a[0]), |a| generic::bessel::k1(a[0]))
+}
+
+/// The exponentially scaled `exp(x) K_1(x)` (`scipy.special.k1e`). Algorithms as [`k0`].
+///
+/// # Examples
+///
+/// ```
+/// use specials::k1e;
+///
+/// assert!((k1e(1.0_f64) - 1.636153486263258).abs() < 1e-15);
+/// ```
+pub fn k1e<T: Real>(x: T) -> T {
+    dispatch_int([x], |a| xsf::k1::k1e(a[0]), |a| generic::bessel::k1e(a[0]))
+}
+
+/// The modified Bessel function of the second kind `K_n(x)` of integer order `n` (DLMF
+/// 10.25.3); `K_(-n) = K_n`.
+///
+/// `+∞` at `x = 0` and where `K_n(x)` overflows, NaN for `x < 0`. `f64`, for `abs(n) <= 31`, is
+/// xsf's `kn` (its power series) for `x <= 2`, and elsewhere, or where that series reports an
+/// overflow, the upward recurrence `K_(j+1) = K_(j-1) + (2j/x) K_j` on `exp(x) K_j(x)` from `k0e`
+/// and `k1e` (xsf's own `kn` is inaccurate above `x = 2` and returns `+∞` for every
+/// `abs(n) > 31`; `scipy.special.kn` calls the real-order `cyl_bessel_k` instead;
+/// `docs/upstream-issues.md`). For `abs(n) >= 32` it is Debye's uniform expansion (DLMF 10.41.4)
+/// with twelve terms, `K_n(x) = sqrt(π/(2R)) exp(-n η) S` with `R = sqrt(n^2 + x^2)` and
+/// `n η = R - n ln((n + R)/x)` in two words, whose cost does not depend on `n`. The result is `+∞`
+/// or `0` only where `K_n(x)` overflows or underflows (within the error below of `f64::MAX`, the
+/// classification follows the computed value). `Df64` uses the recurrence below `abs(n) = 1000`
+/// and Debye's expansion from that order on, with work independent of `n`.
+///
+/// # Accuracy
+///
+/// `f64`: within 4 ulp for `abs(n) >= 32`. The first omitted term of Debye's expansion is below
+/// `2^-59` there (`max |U_13(p)| / 32^13 = 1.3e-18`, DLMF 10.41.10), the two-word `n η` keeps
+/// `exp(-n η)` relatively accurate, and the rest is a few roundings (square roots, `exp`, three
+/// products). The double-word logarithm in `n η` has an absolute error of about `2^-86`, so above
+/// `abs(n) = 10^9` the error grows as about `abs(n) 2^-33` ulp (94 ulp at `n = 2^40`). For
+/// `2 <= abs(n) <= 31` the error is below `abs(n)/2 + 4` ulp: the series corrects `(2/x)^n` for
+/// the rounding of `2/x`, and the recurrence rounds `2j/x` once in every step, so that no rounding
+/// enters every step with the same sign; the remaining ones add up like a random walk.
+/// `kn(0, x)` and `kn(±1, x)` are [`k0`] and [`k1`], with their accuracy. Measured against Arb on
+/// a dense grid of `n` from 2 to 5000, on the sets of tenferro-sci-benchmark and up to `n = 10^9`:
+/// at most 4 ulp from `n = 32`, 15 at `n = 31`, 10 at `n = 20` (until the fourth round, 107 ulp
+/// at `n = 100`, 588 at `n = 1000`, 2137 at `n = 5000`).
+///
+/// `Df64`: the absolute error is below `(3.5 abs(n) + 40) 2^-106 |K_n(x)| + 2^-1074`, where
+/// `2^-1074` is the smallest positive `f64`. Away from underflow this gives the relative bound
+/// `4.3e-32 abs(n) + 4.9e-31`; near underflow the additive term accounts for the binary64
+/// subnormal spacing of the low word, so double-double relative precision is not guaranteed.
+/// Below `abs(n) = 1000`, upward recurrence adds roundoff at each order. From 1000 on, Debye's
+/// expansion avoids order-linear work and its cancellation-sensitive exponent is evaluated around
+/// the zero of `eta`; the reference fixture checks both paths and orders through `i64::MIN` against
+/// direct mpmath values and 600-bit evaluations of DLMF 10.41.4.
+///
+/// # Examples
+///
+/// ```
+/// use specials::kn;
+///
+/// assert!((kn(2, 1.0_f64) - 1.6248388986351774).abs() < 1e-15);
+/// assert_eq!(kn(-2, 1.0_f64), kn(2, 1.0_f64));
+/// // K_40(100) is finite and tiny.
+/// assert!((kn(40, 100.0_f64) / 1.2084207999827e-41 - 1.0).abs() < 1e-12);
+/// ```
+pub fn kn<T: Real>(n: i64, x: T) -> T {
+    dispatch_int(
+        [x],
+        |a| xsf::kn::kn(n, a[0]),
+        |a| generic::bessel::kn(n, a[0]),
+    )
+}
+
+/// The Bessel function of the second kind `Y_n(x)` of integer order `n` (DLMF 10.2.3);
+/// `Y_(-n) = (-1)^n Y_n`.
+///
+/// `-∞` (times `(-1)^n`) at `x = 0` and where `Y_n(x)` overflows, NaN for `x < 0` and at `+∞`.
+/// The `f64` implementation refines the forward recurrence near zeros through order 999 and uses
+/// Debye and Airy expansions for large orders, so its work is bounded independently of `abs(n)`.
+/// `Df64` uses the forward recurrence below `abs(n) = 1000`; larger orders use Debye expansions
+/// outside the transition and an Airy-type expansion inside it. The bounded transition
+/// recurrence is used only up to order 16383; the Airy path handles larger orders with work
+/// independent of `n`.
+///
+/// # Accuracy
+///
+/// `yn(0, x)` and `yn(±1, x)` are [`y0`] and `±`[`y1`], with their accuracy. For `abs(n) >= 2`
+/// the `Df64` error is below `(4 abs(n) + 128) 2^-106` times the modulus
+/// `M_n(x) = sqrt(J_n(x)^2 + Y_n(x)^2)` (DLMF 10.18.1). `M_n >= abs(Y_n)` everywhere: for
+/// `x <= n`, where `Y_n` does not oscillate, `M_n` is within 16 % of `abs(Y_n)` (`J_n/abs(Y_n)`
+/// grows to at most `1/sqrt(3)` at `x = n`) and the bound is relative; above `n`, `M_n` is the
+/// amplitude of the oscillation, `sqrt(2/π) (x^2 - n^2)^(-1/4)` well above `n`, about
+/// `0.9 n^(-1/3)` at the transition and never below `sqrt(2/(π x))` (`x M_n^2` decreases to
+/// `2/π`, Watson §13.74), so next to the zeros the error is absolute in units of the amplitude.
+/// The `f64` implementation was checked on 9,637 Arb points with orders 2 through 1000,
+/// including transition and large-argument regions; its maximum error was 66 ULP of `M_n`.
+///
+/// Below the large-order switch, errors propagate through the recurrence
+/// `Y_(j+1) = (2j/x) Y_j - Y_(j-1)`. An error `e` added to `Y_(j+1)` reaches `Y_n` as
+/// `e (π x/2) (Y_j J_n - J_j Y_n)` (the Casoratian `J_(j+1) Y_j - J_j Y_(j+1) = 2/(π x)`, DLMF
+/// 10.5.5), at most `e (π x/2) M_j M_n`. Where `Y_j` oscillates (`j < x`), `(π x/2) M_j^2` is
+/// about `x / sqrt(x^2 - j^2)`, so each step adds its own roundings (a few units of
+/// `2^-106 M_j`) to `Y_n` in units of `M_n` without amplification, apart from the steps with
+/// `j` close to `x`; where `Y_j` grows (`j > x`), the error relative to `Y_j` carries over
+/// as a relative error of `Y_n` with a factor `j / sqrt(j^2 - x^2)` at most. Summed over the
+/// steps this is linear in `n`: `2 (x - sqrt(x^2 - n^2)) <= 2 n` for the rounding of `2/x`
+/// (the same in every step; at most 2.8 units, see [`kn`]) and up to about `(π/2) n` for the
+/// others, which change sign from step to step and add up like a random walk. The errors of
+/// `Y_0` and `Y_1` (at most about 70 units of their modulus) carry over to `Y_n` in units of
+/// `M_n` and give the constant term. Every rounding at its bound and of the same sign gives
+/// about `17 abs(n)` units. Measured against Arb on a dense grid (`n` = 2 to 5000, about 10^4
+/// points per order: `x` log-uniform up to 1e300, next to the transition `x = n`, and the doubles
+/// and double-double pairs next to the zeros) before the large-order paths existed: from `n = 50`
+/// up at most `1.6 abs(n)` to `2.25 abs(n)` units of `2^-106 M_n` (1125 at `n = 500`, 1631 at
+/// 1000, 8003 at 5000), up to 72 units for `n <= 10`, 0.53 of the bound at most; on the sets of
+/// tenferro-sci-benchmark (`n` = 2 to 1000) at most 0.69 of the bound, checked with the smaller
+/// `max(abs(Y_n), sqrt(2/(π x)))` in place of `M_n`. From `n = 1000` the Debye and Airy paths are
+/// checked against direct mpmath values around `n = 1000` and 600-bit DLMF evaluations through
+/// `i64::MIN`, including the `n = 16384` Airy switch, and on Arb's dense grid (orders 2 to 1001)
+/// within the bound.
+///
+/// The `f64` implementation was checked on 9,637 Arb points with orders 2 through 1000,
+/// including transition and large-argument regions: its maximum error was 66 ULP of `M_n` (xsf:
+/// 98), at most 10 below the transition `x < n` for orders above 20 (xsf: 83), with no sign or
+/// finite/infinite-class failures and no per-order maximum above the previous xsf kernel. A
+/// separate set of 4,305 points around zeros for selected orders 2 through 3000 had no sign
+/// failures and at most 3.5 ULP of `M_n`.
+///
+/// # Examples
+///
+/// ```
+/// use specials::yn;
+///
+/// assert!((yn(2, 1.0_f64) + 1.6506826068162546).abs() < 1e-15);
+/// assert_eq!(yn(-3, 2.0_f64), -yn(3, 2.0_f64));
+/// assert_eq!(yn(5, 0.0_f64), f64::NEG_INFINITY);
+/// ```
+pub fn yn<T: Real>(n: i64, x: T) -> T {
+    dispatch_int(
+        [x],
+        |a| xsf::yn::yn(n, a[0]),
+        |a| generic::bessel::yn(n, a[0]),
+    )
 }
 
 #[inline]

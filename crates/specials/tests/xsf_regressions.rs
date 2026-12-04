@@ -3,7 +3,9 @@
 //! `test_betaln.cpp`, `test_binom.cpp`, `test_trigamma.cpp`,
 //! `test_digammainv.cpp`, `test_gen_harmonic.cpp`, `test_lgam1p.cpp`,
 //! `test_zetac.cpp`, `test_stirling2.cpp`, `test_ellip.cpp`, `test_ellpj.cpp`,
-//! `test_agm.cpp` and `test_ellint_carlson.cpp` at commit
+//! `test_agm.cpp`, `test_ellint_carlson.cpp`, `test_j0y0_tiny_x.cpp`,
+//! `test_bessel_functions_large_inputs.cpp`, `test_exp1.cpp`, `test_expn.cpp`,
+//! `test_spence.cpp` and `test_lambertw.cpp` at commit
 //! `31177fd9a458539cf05c04d215341245d0245e53`).
 //!
 //! The xsf sources are BSD-3-Clause licensed; see `LICENSE-BSD-3-Clause-xsf`
@@ -1812,6 +1814,180 @@ fn carlson_rf_tiny_x_with_underflowing_yz_test() {
     for_both!(carlson_rf_tiny_x_with_underflowing_yz);
 }
 
+// ------------------------------------- exponential and trigonometric integrals (#10)
+//
+// `tests/xsf_tests/test_exp1.cpp`, `test_expn.cpp`, `test_sici.cpp`,
+// `test_spence.cpp` and `test_lambertw.cpp`. Only the real-valued cases are
+// ported: `test_exp1.cpp`'s first case and `test_sici.cpp` are about complex
+// arguments (the cut of E1, the imaginary axis of Si and Ci), `test_spence.cpp`
+// uses complex arguments with a zero imaginary part for its real cases (a real
+// argument in `spence`'s domain, `z >= 0`, has the same value), and the `float`
+// cases of `test_lambertw.cpp` are not ported.
+
+fn expi_overflows_only_above_the_true_threshold<T: Num>() {
+    // exp(x) overflows for x > 709.78 but Ei(x) only for x > 716.35, so this used to be inf/nan.
+    // Reference: float(mpmath.ei(712)) with mpmath.mp.dps = 50.
+    let rtol = 1e-14;
+    let out = specials::expi(T::from_f64(712.0));
+    close("expi", &[712.0], out, 2.3216800841052115e306, rtol);
+}
+
+#[test]
+fn expi_overflows_only_above_the_true_threshold_test() {
+    for_both!(expi_overflows_only_above_the_true_threshold);
+}
+
+fn expn_subnormal_results<T: Num>() {
+    // Regression test: expn returned 0 for x > MAXLOG (about 709.78), but E_n(x) is subnormal up to
+    // x of about 738.5 (n = 0). Subnormal results are compared in units of the smallest subnormal.
+    // Reference: float(mpmath.expint(n, x)) with mpmath.mp.dps = 50.
+    let cases = [
+        (50, 714.9428986597577, 4.174959247e-314),
+        (1, 720.0, 2.81863344e-316),
+        (0, 738.5281143251407, 5e-324),
+        (52, 738.4605862096265, 5e-324),
+        // The exact value is just below half the smallest subnormal.
+        (69, 738.4394566275181, 0.0),
+    ];
+    for (n, x, desired) in cases {
+        let out = specials::expn(n, T::from_f64(x)).to_f64();
+        // The exact values for n = 0, 52, 69 are just above, just above and just below half
+        // the smallest subnormal.
+        let tol = if desired < 1e-320 {
+            0.0
+        } else {
+            f64::from_bits(1)
+        };
+        assert!(
+            (out - desired).abs() <= tol,
+            "[{}] expn({n}, {x}) = {out:e}, desired {desired:e}, tol {tol:e}",
+            T::NAME
+        );
+    }
+}
+
+#[test]
+fn expn_subnormal_results_test() {
+    for_both!(expn_subnormal_results);
+}
+
+fn spence_special_values<T: Num>() {
+    // "cspence special values test" at the real arguments z >= 0 (the complex value of the case
+    // z = -1 has no real counterpart).
+    let rtol = 1e-14;
+    let phi = (1.0 + 5.0_f64.sqrt()) / 2.0;
+    let pi2 = core::f64::consts::PI * core::f64::consts::PI;
+    let ln2 = 2.0_f64.ln();
+    let lphi = phi.ln();
+    let cases = [
+        (1.0, 0.0),
+        (2.0, -pi2 / 12.0),
+        (0.5, pi2 / 12.0 - ln2 * ln2 / 2.0),
+        (0.0, pi2 / 6.0),
+        ((-1.0 + 5.0_f64.sqrt()) / 2.0, pi2 / 15.0 - lphi * lphi),
+        ((3.0 - 5.0_f64.sqrt()) / 2.0, pi2 / 10.0 - lphi * lphi),
+        (phi, -pi2 / 15.0 + lphi * lphi / 2.0),
+        ((3.0 + 5.0_f64.sqrt()) / 2.0, -pi2 / 10.0 - lphi * lphi),
+    ];
+    for (z, expected) in cases {
+        close(
+            "spence",
+            &[z],
+            specials::spence(T::from_f64(z)),
+            expected,
+            rtol,
+        );
+    }
+    // "cspence nan"
+    assert!(specials::spence(T::from_f64(f64::NAN)).to_f64().is_nan());
+}
+
+#[test]
+fn spence_special_values_test() {
+    for_both!(spence_special_values);
+}
+
+fn spence_circle_about_one<T: Num>() {
+    // The points of "cspence circle about z=1" on the real axis (theta = 0); the reference
+    // values are float(mpmath.polylog(2, 1 - z)) with mpmath.mp.dps = 50.
+    let rtol = 1e-14;
+    for (z, expected) in [
+        (1.5, -0.4484142069236462),
+        (1.8333333333333333, -0.7041493333253307),
+        (2.1666666666666665, -0.93540928477883845),
+        (2.5, -1.1473806603755707),
+    ] {
+        close(
+            "spence",
+            &[z],
+            specials::spence(T::from_f64(z)),
+            expected,
+            rtol,
+        );
+    }
+}
+
+#[test]
+fn spence_circle_about_one_test() {
+    for_both!(spence_circle_about_one);
+}
+
+fn lambertw_branches<T: Num>() {
+    // "lambertw k=0 branch" and "lambertw k=-1 branch": reference values from mpmath,
+    // `lambertw(x, k)`, absolute error 1e-11 (`extended_absolute_error`).
+    let k0 = [
+        (-0.366879441171442, -0.9280201500545675),
+        (-0.3, -0.4894022271802149),
+        (-0.1, -0.11183255915896297),
+        (-1e-06, -1.0000010000014999e-06),
+        (0.0, 0.0),
+        (1e-06, 9.999990000015e-07),
+        (1.0, 0.5671432904097838),
+        (10.0, 1.7455280027406994),
+        (1000.0, 5.249602852401596),
+        (1000000.0, 11.383358086140053),
+    ];
+    let km1 = [
+        (-0.366879441171442, -1.0756089411866245),
+        (-0.3, -1.7813370234216277),
+        (-0.1, -3.577152063957297),
+        (-0.001, -9.11800647040274),
+    ];
+    for (k, cases) in [(0_i64, &k0[..]), (-1, &km1[..])] {
+        for &(x, w) in cases {
+            let out = specials::lambertw(T::from_f64(x), k).to_f64();
+            let e = extended_absolute_error(out, w);
+            assert!(
+                e <= 1e-11,
+                "[{}] lambertw({x}, {k}) = {out:e}, mpmath {w:e}, error {e:e}",
+                T::NAME
+            );
+        }
+    }
+}
+
+#[test]
+fn lambertw_branches_test() {
+    for_both!(lambertw_branches);
+}
+
+fn lambertw_nan_inf<T: Num>() {
+    // "lambertw nan inf" (its last line repeats `-inf` on k = 0; the k = -1 case is spelled out).
+    let (nan, inf) = (f64::NAN, f64::INFINITY);
+    let w = |x: f64, k: i64| specials::lambertw(T::from_f64(x), k).to_f64();
+    assert!(w(nan, 0).is_nan());
+    assert_eq!(w(inf, 0), f64::INFINITY);
+    assert!(w(-inf, 0).is_nan());
+    assert!(w(nan, -1).is_nan());
+    assert!(w(inf, -1).is_nan());
+    assert!(w(-inf, -1).is_nan());
+}
+
+#[test]
+fn lambertw_nan_inf_test() {
+    for_both!(lambertw_nan_inf);
+}
+
 // ------------------------------------------------- non-finite agreement between strategies
 //
 // Both strategies must return the same non-finite value (`generic/mod.rs`). A double-double
@@ -1842,4 +2018,224 @@ fn non_finite_agreement() {
 #[test]
 fn non_finite_agreement_test() {
     non_finite_agreement();
+}
+
+// ------------------------------------------------ Bessel functions (tests/xsf_tests/
+// test_j0y0_tiny_x.cpp and test_bessel_functions_large_inputs.cpp)
+
+fn bessel_check<T: Num>(name: &str, x: f64, out: T, desired: f64, rtol: f64) {
+    let out = out.to_f64();
+    let error = extended_relative_error(out, desired);
+    assert!(
+        error <= rtol,
+        "[{}] {name}(x={x:e}): out={out:e}, desired={desired:e}, error={error:e}, rtol={rtol:e}",
+        T::NAME
+    );
+}
+
+fn j0_tiny_x<T: Num>() {
+    // Regression test for gh-25199: j0 and y0 at tiny x must not underflow. xsf checks the
+    // floating-point exceptions and `==`; here the values are compared with rtol 5e-16 (about two
+    // ulp). Reference values: mpmath with 1000 digits (see xsf's comment).
+    let f = T::from_f64;
+    for x in [0.0, 1e-200, 1e-100, 1e-10, 2e-154] {
+        bessel_check::<T>("j0", x, specials::j0(f(x)), 1.0, 5e-16);
+    }
+    // j0 at 1e-5 uses 1 - x^2/4: 0.9999999999 < w < 1.
+    let w = specials::j0(f(1e-5)).to_f64();
+    assert!(w > 0.9999999999 && w < 1.0, "[{}] j0(1e-5) = {w}", T::NAME);
+    assert_eq!(specials::y0(f(0.0)).to_f64(), f64::NEG_INFINITY);
+    bessel_check::<T>(
+        "y0",
+        1e-200,
+        specials::y0(f(1e-200)),
+        -293.2480438468798,
+        5e-16,
+    );
+    for x in [1e-100, 2e-154] {
+        let w = specials::y0(f(x)).to_f64();
+        assert!(w.is_finite() && w < 0.0, "[{}] y0({x:e}) = {w}", T::NAME);
+    }
+}
+
+#[test]
+fn j0_tiny_x_test() {
+    for_both!(j0_tiny_x);
+}
+
+fn j0_right_tail<T: Num>() {
+    // x = 10 +- 1 ulp, 100, 1e4, ..., 1e20; xsf's reference values and tolerances.
+    let cases = [
+        (9.999999999999998, -0.24593576445134826, 5e-15),
+        (10.0, -0.24593576445134834, 5e-15),
+        (10.000000000000002, -0.24593576445134841, 5e-15),
+        (100.0, 0.019985850304223122, 5e-15),
+        (1e4, -0.0070961603533888015, 5e-15),
+        (1e8, 3.206029534041208e-05, 1e-15),
+        (1e12, 1.0167125050040682e-07, 1e-15),
+        (1e13, 1.1926484739665653e-07, 1e-15),
+        (1e15, 6.156638646885021e-09, 1e-15),
+        (1e20, 6.698009040703424e-12, 2e-15),
+    ];
+    for (x, ref_, rtol) in cases {
+        bessel_check::<T>("j0", x, specials::j0(T::from_f64(x)), ref_, rtol);
+    }
+}
+
+#[test]
+fn j0_right_tail_test() {
+    for_both!(j0_right_tail);
+}
+
+fn y0_right_tail<T: Num>() {
+    let cases = [
+        (9.999999999999998, 0.055671167283599834, 5e-15),
+        (10.0, 0.05567116728359939, 5e-15),
+        (10.000000000000002, 0.05567116728359895, 5e-15),
+        (100.0, -0.07724431336508315, 5e-15),
+        (1e4, 0.003647805558986606, 5e-15),
+        (1e8, 0.00007306391165521707, 1e-15),
+        (1e12, -7.913802683850949e-7, 1e-15),
+        (1e13, -2.2234629165383075e-7, 1e-15),
+        (1e15, 2.4468665123771323e-8, 1e-15),
+        (1e20, -7.95068198242545e-11, 2e-15),
+    ];
+    for (x, ref_, rtol) in cases {
+        bessel_check::<T>("y0", x, specials::y0(T::from_f64(x)), ref_, rtol);
+    }
+}
+
+#[test]
+fn y0_right_tail_test() {
+    for_both!(y0_right_tail);
+}
+
+fn j1_right_tail<T: Num>() {
+    // xsf's list: nextafter(10, 100), nextafter(10, 0), then logspace(2, 20, 20).
+    let cases = [
+        (10.000000000000002, 0.043472746168860994, 5e-15),
+        (9.999999999999998, 0.04347274616886188, 5e-15),
+        (100.0, -0.07714535201411216, 1e-15),
+        (885.8667904100823, -0.020092316011146107, 1e-15),
+        (7847.5997035146065, -0.0069653536476014105, 1e-15),
+        (69519.27961775605, 0.0029402478891245158, 1e-15),
+        (615848.2110660254, 0.0008651783371245079, 1e-15),
+        (5455594.781168515, -0.0003415758031327532, 1e-15),
+        (48329302.38571752, 0.00011473305310448148, 1e-15),
+        (428133239.8719396, 3.647690393737593e-05, 1e-15),
+        (3792690190.7322383, 1.0661301225390192e-05, 1e-15),
+        (33598182862.83774, 2.535659724115016e-06, 1e-15),
+        (297635144163.1313, 1.3721936572672073e-06, 1e-15),
+        (2636650898730.3555, 1.801055949369533e-09, 5e-14),
+        (23357214690901.215, 6.120507921031749e-08, 1e-15),
+        (206913808111479.0, -4.805366849955263e-08, 1e-15),
+        (1832980710832430.0, 1.375098982967035e-08, 1e-15),
+        (1.6237767391887176e+16, 4.295602361218747e-09, 1e-15),
+        (1.438449888287654e+17, -1.968878305887983e-09, 1e-15),
+        (1.2742749857031322e+18, 4.3550674582051375e-10, 1e-15),
+        (1.1288378916846838e+19, 1.904229128619541e-10, 1e-15),
+        (1e+20, -7.95068198242545e-11, 1e-15),
+    ];
+    for (x, ref_, rtol) in cases {
+        bessel_check::<T>("j1", x, specials::j1(T::from_f64(x)), ref_, rtol);
+    }
+}
+
+#[test]
+fn j1_right_tail_test() {
+    for_both!(j1_right_tail);
+}
+
+fn y1_right_tail<T: Num>() {
+    let cases = [
+        (9.999999999999998, 0.24901542420695383, 5e-15),
+        (10.0, 0.24901542420695388, 5e-15),
+        (10.000000000000002, 0.24901542420695394, 5e-15),
+        (100.0, -0.020372312002759792, 5e-15),
+        (1e4, 0.007096342752536495, 5e-15),
+        (1e8, -3.2060294975092524e-05, 5e-15),
+        (1e12, -1.016712505008025e-07, 5e-15),
+        (1e13, -1.1926484739666765e-07, 5e-15),
+        (1e15, -6.15663864688501e-09, 5e-15),
+        (1e20, -6.698009040703424e-12, 5e-15),
+    ];
+    for (x, ref_, rtol) in cases {
+        bessel_check::<T>("y1", x, specials::y1(T::from_f64(x)), ref_, rtol);
+    }
+}
+
+#[test]
+fn y1_right_tail_test() {
+    for_both!(y1_right_tail);
+}
+
+// i0 and i1 used to compute exp(x) before dividing by sqrt(x), so they returned inf for every x
+// above log(DBL_MAX) ~ 709.78 although the result stays representable up to x ~ 713.99
+// (scipy/scipy#25823, #25824).
+fn i0_i1_near_the_overflow_threshold<T: Num>() {
+    let i0_cases = [
+        (709.0, 1.231547706701654e+306),
+        (709.7827128933839, 2.6923992106264072e+306),
+        (709.7827128933841, 2.692399210627019e+306),
+        (710.0, 3.345334558619656e+306),
+        (711.0, 9.087162727263793e+306),
+        (712.0, 2.4684110577627523e+307),
+        (713.0, 6.705128263670996e+307),
+        (713.5, 1.1051012081178279e+308),
+        (713.9, 1.6481551866951379e+308),
+        (713.98, 1.785325134768229e+308),
+    ];
+    for (x, ref_) in i0_cases {
+        bessel_check::<T>("i0", x, specials::i0(T::from_f64(x)), ref_, 5e-15);
+    }
+    let i1_cases = [
+        (709.0, 1.2306788896524786e+306),
+        (709.7827128933839, 2.690501905423821e+306),
+        (709.7827128933841, 2.6905019054244322e+306),
+        (710.0, 3.3429778585097626e+306),
+        (711.0, 9.080770067322847e+306),
+        (712.0, 2.4666770135246153e+307),
+        (713.0, 6.700424559186402e+307),
+        (713.5, 1.1043265136795952e+308),
+        (713.9, 1.6470004499232343e+308),
+        (713.98, 1.7840744336676367e+308),
+    ];
+    for (x, ref_) in i1_cases {
+        bessel_check::<T>("i1", x, specials::i1(T::from_f64(x)), ref_, 5e-15);
+    }
+}
+
+#[test]
+fn i0_i1_near_the_overflow_threshold_test() {
+    for_both!(i0_i1_near_the_overflow_threshold);
+}
+
+// i0(x) exceeds DBL_MAX just above 713.9869, so these must still overflow.
+fn i0_i1_still_overflow_beyond_the_representable_range<T: Num>() {
+    for x in [714.0, 715.0, 1e5, 1e300] {
+        let f = T::from_f64;
+        assert_eq!(
+            specials::i0(f(x)).to_f64(),
+            f64::INFINITY,
+            "[{}] i0({x:e})",
+            T::NAME
+        );
+        assert_eq!(
+            specials::i1(f(x)).to_f64(),
+            f64::INFINITY,
+            "[{}] i1({x:e})",
+            T::NAME
+        );
+        assert_eq!(
+            specials::i1(f(-x)).to_f64(),
+            f64::NEG_INFINITY,
+            "[{}] i1(-{x:e})",
+            T::NAME
+        );
+    }
+}
+
+#[test]
+fn i0_i1_still_overflow_beyond_the_representable_range_test() {
+    for_both!(i0_i1_still_overflow_beyond_the_representable_range);
 }

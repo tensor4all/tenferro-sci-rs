@@ -5,8 +5,10 @@
 //! Cephes Math Library Release 2.0: April, 1987. Copyright 1985, 1987 by
 //! Stephen L. Moshier. C++ translation by SciPy developers (2024).
 //!
-//! Deviation from upstream: for `|x| > 1e14` xsf reports `SF_ERROR_NO_RESULT`
-//! and returns 0; this port returns 0 without the flag.
+//! Deviation from upstream: for finite `|x| > 1e14` xsf reports
+//! `SF_ERROR_NO_RESULT` and returns 0; this port reduces the exact `f64`
+//! argument modulo 360° and returns the trigonometric value. `±∞` still
+//! returns 0, as upstream, and NaN returns NaN.
 
 use super::polevl::polevl;
 
@@ -32,28 +34,21 @@ const COSCOF: [f64; 7] = [
 /// `xsf::cephes::detail::PI180` (`cephes/const.h`), π/180.
 pub(crate) const PI180: f64 = 1.745329251994329576923690768488612713443E-2;
 
-/// `sindg_lossth`: beyond this the argument has no fractional degrees left.
-pub(crate) const LOSSTH: f64 = 1.0e14;
-
-/// Octant reduction shared by `sindg` and `cosdg`: `(y, j)` with `y` the
-/// octant index (rounded up to even) and `j` the octant modulo 8.
+/// Octant reduction shared by `sindg` and `cosdg`: `(z, j)` with `z` the
+/// signed offset in degrees from the octant boundary (in `[-45, 45]`) and `j`
+/// the octant modulo 8.
+///
+/// `x % 360` is exact for every finite `f64` (`fmod`), so the reduction stays
+/// exact past xsf's `1e14` cutoff, where `x - 45 floor(x/45)` has lost the
+/// fractional degrees. Only the low three bits of the quotient are needed.
 fn octant(x: f64) -> (f64, i32) {
-    let mut y = (x / 45.0).floor(); // integer part of x / 45
-                                    // strip high bits of the integer part to prevent integer overflow
-    let mut z = ldexp(y, -4).floor(); // integer part of y / 16
-    z = y - ldexp(z, 4); // y - 16 (y / 16)
-    let mut j = z as i32;
-    // map zeros to origin
+    let r = x % 360.0; // [0, 360) for finite x >= 0
+    let mut j = (r / 45.0) as i32; // trunc: r < 360, so j <= 8
     if j & 1 != 0 {
-        j += 1;
-        y += 1.0;
+        j += 1; // map zeros to origin
     }
-    (y, j & 0o7)
-}
-
-/// `ldexp` for the powers of two used here (`2^±4`; exact).
-fn ldexp(x: f64, e: i32) -> f64 {
-    x * 2.0_f64.powi(e)
+    let z = r - 45.0 * f64::from(j);
+    (z, j & 0o7)
 }
 
 /// sin(x°).
@@ -64,16 +59,16 @@ pub(crate) fn sindg(mut x: f64) -> f64 {
         x = -x;
         sign = -1.0;
     }
-    if x > LOSSTH {
+    if x.is_infinite() {
         return 0.0;
     }
-    let (y, mut j) = octant(x);
+    let (z, mut j) = octant(x);
     // reflect in x axis
     if j > 3 {
         sign = -sign;
         j -= 4;
     }
-    let z = (x - y * 45.0) * PI180; // x mod 45 degrees, in radians
+    let z = z * PI180; // x mod 45 degrees, in radians
     let zz = z * z;
     let r = if j == 1 || j == 2 {
         1.0 - zz * polevl(zz, &COSCOF)
@@ -94,10 +89,10 @@ pub(crate) fn cosdg(mut x: f64) -> f64 {
     if x < 0.0 {
         x = -x;
     }
-    if x > LOSSTH {
+    if x.is_infinite() {
         return 0.0;
     }
-    let (y, mut j) = octant(x);
+    let (z, mut j) = octant(x);
     if j > 3 {
         j -= 4;
         sign = -sign;
@@ -105,7 +100,7 @@ pub(crate) fn cosdg(mut x: f64) -> f64 {
     if j > 1 {
         sign = -sign;
     }
-    let z = (x - y * 45.0) * PI180; // x mod 45 degrees, in radians
+    let z = z * PI180; // x mod 45 degrees, in radians
     let zz = z * z;
     let r = if j == 1 || j == 2 {
         z + z * (zz * polevl(zz, &SINCOF))

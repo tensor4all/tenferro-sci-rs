@@ -10,6 +10,7 @@
 //! return the same non-finite values.
 
 pub(crate) mod agm;
+pub(crate) mod bessel;
 pub(crate) mod beta;
 pub(crate) mod binom;
 pub(crate) mod carlson;
@@ -18,13 +19,17 @@ pub(crate) mod digammainv;
 pub(crate) mod elementary;
 pub(crate) mod ellip;
 pub(crate) mod erf;
+pub(crate) mod expint;
 pub(crate) mod gamma;
 pub(crate) mod gen_harmonic;
 pub(crate) mod kelvin;
+pub(crate) mod lambertw;
 pub(crate) mod legendre;
 pub(crate) mod lgam1p;
 pub(crate) mod orthogonal;
 pub(crate) mod poch;
+pub(crate) mod reduce;
+pub(crate) mod spence;
 pub(crate) mod stirling2;
 #[rustfmt::skip]
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
@@ -93,6 +98,17 @@ pub(crate) fn div<T: Real>(a: T, b: T) -> T {
         T::from_dd(a.approx_f64() / b.approx_f64(), 0.0)
     } else {
         r
+    }
+}
+
+/// `a / x` for `x > 0`, also where `1/x` overflows the double-double division (`x` below
+/// `2^-1000`, where it loses the low word or returns NaN): both scaled by `2^600`.
+pub(crate) fn div_tiny<T: Real>(a: T, x: T) -> T {
+    if x.approx_f64() < 2.0_f64.powi(-1000) {
+        let s = k::<T>(2.0_f64.powi(600));
+        mul(div(a, x * s), s)
+    } else {
+        div(a, x)
     }
 }
 

@@ -91,7 +91,15 @@ pub(crate) fn gamma(mut x: f64) -> f64 {
             if z == 0.0 {
                 return sgngam * f64::INFINITY;
             }
-            core::f64::consts::PI / (z.abs() * stirf(q))
+            if q < MAXGAM {
+                // `z * stirf(q)` overflows just below `MAXGAM` where the
+                // quotient is still a normal (or subnormal) number:
+                // gamma(-171.5) = 1.93e-310.
+                core::f64::consts::PI * (1.0 / stirf(q)) / z.abs()
+            } else {
+                // Γ(q) itself overflows here; `rgamma(q)` does not.
+                core::f64::consts::PI * (rgamma(q) / z.abs())
+            }
         } else {
             stirf(x)
         };
@@ -309,6 +317,17 @@ pub(crate) fn rgamma(x: f64) -> f64 {
         return x * rgamma(x + 1.0);
     }
     if x.abs() > 4.0 {
+        if x >= MAXGAM {
+            // Γ(x) overflows, but 1/Γ(x) can still be a normal or subnormal
+            // number: rgamma(172) = 8.06e-310. Near the overflow the
+            // recurrence keeps the last bits of the subnormal grid; the log
+            // form (whose absolute error is a few eps of |ln Γ| ~ 710) takes
+            // over where the recurrence would need many steps.
+            if x <= 180.0 {
+                return rgamma(x - 1.0) / (x - 1.0);
+            }
+            return (-lgam_sgn(x).0).exp();
+        }
         return 1.0 / gamma(x);
     }
 

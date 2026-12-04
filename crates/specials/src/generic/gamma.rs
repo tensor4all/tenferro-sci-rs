@@ -4,11 +4,14 @@
 //! series of ln Γ(1+z)) and 5.11.1 / 5.11.3 (Stirling series).
 
 use super::tables::{EULER_GAMMA, LN_PI, LN_SQRT_2PI, SQRT_2PI, STIRLING, ZETA_M1};
-use super::{div, ln, mul, sinpi};
+use super::{div, ldexp, ln, mul, sinpi};
 use crate::real::{c, k, Real};
 
 /// Below this, Stirling's series is not used.
 pub(crate) const STIRLING_MIN: f64 = 20.0;
+
+/// Γ overflows above this (Γ⁻¹(MAX) for f64).
+const MAXGAM: f64 = 171.624_376_956_302_7;
 
 /// Below -this, 1/Γ(x) uses the recurrence 1/Γ(x) = x/Γ(x+1) (Γ(1-x) overflows).
 const RGAMMA_REC_MIN: f64 = 170.0;
@@ -210,7 +213,39 @@ pub(crate) fn gamma<T: Real>(x: T) -> T {
         return gamma_pos(x);
     }
     // Reflection, DLMF 5.5.3: Γ(x) = π / (sin(πx) Γ(1-x)).
-    div(T::PI(), mul(sinpi(x), gamma_pos(T::one() - x)))
+    let sx = sinpi(x);
+    let one_minus_x = T::one() - x;
+    if one_minus_x >= k(MAXGAM) {
+        // Γ(1-x) overflows while 1/Γ(1-x) does not: Γ(x) = π rgamma(1-x)/sin(πx).
+        let g = div(mul(T::PI(), rgamma(one_minus_x)), sx);
+        // Double-double division can drop the sign of a zero quotient.
+        return if g == T::zero() {
+            T::zero().copysign(sx)
+        } else {
+            g
+        };
+    }
+    div(T::PI(), mul(sx, gamma_pos(one_minus_x)))
+}
+
+/// `exp(x)` for a negative `x` that may be below the normal range: shift by
+/// exact powers of two so the xprec kernel (which flushes at ln(MAX)) is used
+/// only on `[-600, 0)`.
+fn exp_neg<T: Real>(mut x: T) -> T {
+    if !x.is_finite() || x >= T::zero() {
+        return x.exp();
+    }
+    if x < k(-1000.0) {
+        // Below the smallest subnormal of either supported type.
+        return T::zero();
+    }
+    let shift = k::<T>(600.0 * core::f64::consts::LN_2);
+    let mut e = 0;
+    while x < k(-600.0) {
+        x = x + shift;
+        e -= 600;
+    }
+    ldexp(x.exp(), e)
 }
 
 /// 1/Γ(x), zero at the poles.
@@ -230,6 +265,11 @@ pub(crate) fn rgamma<T: Real>(x: T) -> T {
     if x.abs() < k(1e-20) {
         // DLMF 5.7.1: 1/Γ(x) = x + γx² + O(x³).
         return x + c::<T>(EULER_GAMMA) * x * x;
+    }
+    if x >= k(MAXGAM) {
+        // Γ(x) overflows, but 1/Γ(x) = exp(-ln Γ(x)) can still be a
+        // normal or subnormal number.
+        return exp_neg(-lgamma_pos(x));
     }
     if x >= k(0.5) {
         return div(T::one(), gamma_pos(x));
