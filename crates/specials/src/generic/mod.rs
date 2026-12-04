@@ -10,6 +10,7 @@
 //! return the same non-finite values.
 
 pub(crate) mod agm;
+pub(crate) mod airy;
 pub(crate) mod bessel;
 pub(crate) mod beta;
 pub(crate) mod binom;
