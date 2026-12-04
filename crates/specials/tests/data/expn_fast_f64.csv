@@ -1,0 +1,5 @@
+# Generated 2026-12-01 with mpmath 1.4.1, Python 3.12.16.
+# Values are rounded from the generalized exponential integral E_n(x).
+# n,x_bits,reference_bits
+2,3ff0000000000003,3fc301e6989a4ed7
+10,40207940ee1e395b,3eef56a7c04624a5

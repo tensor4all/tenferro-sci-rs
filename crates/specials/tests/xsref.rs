@@ -58,12 +58,57 @@ fn eval<T: Real>(name: &str, a: &[T]) -> T {
         "ellipj_cn" => specials::ellipj(a[0], a[1]).1,
         "ellipj_dn" => specials::ellipj(a[0], a[1]).2,
         "ellipj_ph" => specials::ellipj(a[0], a[1]).3,
+        // Exponential and trigonometric integrals (#10). `n` and `k` are integers stored as f64.
+        "exp1" => specials::exp1(a[0]),
+        "expi" => specials::expi(a[0]),
+        "scaled_exp1" => specials::scaled_exp1(a[0]),
+        "exprel" => specials::exprel(a[0]),
+        "expn" | "expn_p" => specials::expn(a[0].approx_f64() as i64, a[1]),
+        "sici_si" => specials::sici(a[0]).0,
+        "sici_ci" => specials::sici(a[0]).1,
+        "shichi_shi" => specials::shichi(a[0]).0,
+        "shichi_chi" => specials::shichi(a[0]).1,
+        "spence" => specials::spence(a[0]),
+        "lambertw" => specials::lambertw(a[0], a[1].approx_f64() as i64),
         "pmv" => specials::pmv(a[0], a[1], a[2]),
+        "j0" => specials::j0(a[0]),
+        "j1" => specials::j1(a[0]),
+        "y0" => specials::y0(a[0]),
+        "y1" => specials::y1(a[0]),
+        "i0" => specials::i0(a[0]),
+        "i0e" => specials::i0e(a[0]),
+        "i1" => specials::i1(a[0]),
+        "i1e" => specials::i1e(a[0]),
+        "k0" => specials::k0(a[0]),
+        "k0e" => specials::k0e(a[0]),
+        "k1" => specials::k1(a[0]),
+        "k1e" => specials::k1e(a[0]),
         _ => unreachable!("{name}"),
     }
 }
 
-const NAMES: [&str; 22] = [
+/// The tables of the exponential integral family (#10), checked like the others.
+const EXPINT_NAMES: [&str; 12] = [
+    "exp1",
+    "expi",
+    "scaled_exp1",
+    "exprel",
+    "expn",
+    "expn_p",
+    "sici_si",
+    "sici_ci",
+    "shichi_shi",
+    "shichi_chi",
+    "spence",
+    "lambertw",
+];
+
+/// Every table: the older families and the exponential integrals.
+fn all_names() -> Vec<&'static str> {
+    NAMES.into_iter().chain(EXPINT_NAMES).collect()
+}
+
+const NAMES: [&str; 34] = [
     "gamma",
     "lgamma",
     "rgamma",
@@ -86,6 +131,18 @@ const NAMES: [&str; 22] = [
     "ellipj_dn",
     "ellipj_ph",
     "pmv",
+    "j0",
+    "j1",
+    "y0",
+    "y1",
+    "i0",
+    "i0e",
+    "i1",
+    "i1e",
+    "k0",
+    "k0e",
+    "k1",
+    "k1e",
 ];
 
 /// One failing row.
@@ -186,7 +243,7 @@ fn apple_libm_allowances_are_needed() {
 #[test]
 fn f64_matches_xsref() {
     let mut report = Report::default();
-    for name in NAMES {
+    for name in all_names() {
         let mut fails = vec![];
         for r in xsref_rows(name) {
             let got = eval::<f64>(name, &r.args);
@@ -231,13 +288,32 @@ fn dd_tolerance(name: &str, args: &[f64]) -> f64 {
         "ellipkm1" | "ellipe" | "ellipkinc" | "ellipeinc" => 1e-30,
         "ellipj_sn" | "ellipj_cn" | "ellipj_dn" => 1e-29,
         "ellipj_ph" => 5e-30,
+        // Exponential and trigonometric integrals (#10): the worst measured errors are in the
+        // mapping table of `lib.rs`. Ci beyond 2^50 has the accuracy of the f64 trigonometric
+        // functions; Ei, Ci and Chi also allow an absolute error next to their zeros
+        // (`refdata::expint_floor`).
+        "sici_ci" if args[0].abs() > 2.0_f64.powi(50) => 1e-15,
+        "exp1" | "expi" | "scaled_exp1" | "expn" | "expn_p" | "sici_ci" => 1e-29,
+        "exprel" | "spence" | "sici_si" | "shichi_shi" | "shichi_chi" | "lambertw" => 1e-30,
         // pmv. An integer degree is evaluated by the double-double recurrence
         // (worst measured 1.2e-29); a non-integer degree by the f64 kernel, whose
         // series stops at 1e-14 (worst measured 9.6e-14).
         "pmv" if args[1] == args[1].floor() => 1e-28,
         "pmv" => 3e-13,
+        // Integer-order Bessel functions (#12). Worst measured over the xsref points: j0
+        // 1.1e-30, j1 2.8e-30, y0 3.5e-32, y1 3.6e-32 (with the absolute allowance of
+        // `bessel_scale` next to their zeros), i and k at most 4.2e-32.
+        "j0" | "j1" | "y0" | "y1" => 1e-29,
+        "i0" | "i0e" | "i1" | "i1e" | "k0" | "k0e" | "k1" | "k1e" => 1e-30,
         _ => unreachable!("{name}"),
     }
+}
+
+/// Amplitude `1/sqrt(1 + |x|)` of J and Y: near their zeros the `Df64` accuracy is absolute,
+/// about 1e-31 times this (the allowance is 24 eps scale, eps = 2^-105).
+#[cfg(feature = "xprec")]
+fn bessel_scale(x: f64) -> f64 {
+    1.0 / (1.0 + x.abs()).sqrt()
 }
 
 #[cfg(feature = "xprec")]
@@ -245,7 +321,7 @@ fn dd_tolerance(name: &str, args: &[f64]) -> f64 {
 fn df64_matches_mpmath_on_xsref_points() {
     let mut report = Report::default();
     // gammasgn has no double-double values.
-    for name in NAMES.into_iter().filter(|&n| n != "gammasgn") {
+    for name in all_names().into_iter().filter(|&n| n != "gammasgn") {
         let mut fails = vec![];
         for r in xsref_rows(name) {
             let Some(d) = r.dd else { continue };
@@ -253,12 +329,16 @@ fn df64_matches_mpmath_on_xsref_points() {
             let got = eval::<Df64>(name, &a);
             let tol = dd_tolerance(name, &r.args);
             // Absolute error 24 ε scale, ε = 2^-105 (measured worst 1.6 ε scale).
-            let scale =
-                refdata::jacobi_scale(name, r.args[0], r.args.get(1).copied().unwrap_or(0.0), d.0);
+            let scale = if matches!(name, "j0" | "j1" | "y0" | "y1") {
+                bessel_scale(r.args[0])
+            } else {
+                refdata::jacobi_scale(name, r.args[0], r.args.get(1).copied().unwrap_or(0.0), d.0)
+            };
             let e = error(
                 got,
                 d,
-                refdata::jacobi_floor(scale, 24.0, 2.0_f64.powi(-105), tol),
+                refdata::jacobi_floor(scale, 24.0, 2.0_f64.powi(-105), tol)
+                    .max(refdata::expint_floor(name, tol)),
             );
             if e.is_nan() || e > tol {
                 fails.push(Failure {
@@ -280,7 +360,7 @@ fn df64_matches_mpmath_on_xsref_points() {
 #[test]
 fn df64_matches_xsref_where_mpmath_is_undefined() {
     let mut report = Report::default();
-    for name in NAMES {
+    for name in all_names() {
         let mut fails = vec![];
         for r in xsref_rows(name) {
             // Rows with an infinite tolerance are known disagreements with

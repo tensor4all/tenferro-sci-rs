@@ -121,6 +121,32 @@ fn df64_mathematics() {
         }
     }
 }
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_chdtri_large_shapes_keep_the_normal_deviation() {
+    let cases = [
+        (
+            1e32,
+            1e-112,
+            0.0,
+            1.0000000000000033e32,
+            -5603447195761632.0,
+        ),
+        (1e40, 1e-111, 0.0, 1e40, 3.1721010279149585e21),
+        (1e40, 1.0, -1e-111, 1e40, -3.1721010279149585e21),
+        (1e55, 1e-112, 0.0, 1e55, 1.0076778835352065e29),
+    ];
+    for (v, p_hi, p_lo, expected_hi, expected_lo) in cases {
+        let got = chdtri(xprec::Df64::new(v), xprec::Df64::new_full(p_hi, p_lo));
+        let expected = xprec::Df64::new_full(expected_hi, expected_lo);
+        let bound = xprec::Df64::new(2e-29) * expected.abs();
+        assert!(
+            got.is_finite() && (got - expected).abs() <= bound,
+            "chdtri({v:e}, ({p_hi:e}, {p_lo:e})) = {got:?}, expected {expected:?}"
+        );
+    }
+}
 #[test]
 fn exact_requested_input_fingerprints() {
     let mut keys = std::collections::BTreeSet::new();
