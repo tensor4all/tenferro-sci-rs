@@ -663,7 +663,7 @@ pub(super) fn jv_large<T: Real>(nu: T, x: T, weight: T) -> (T, T) {
     }
     let length = if above {
         let r = div(nu, x);
-        x * sqrt((T::one() - r) * (T::one() + r))
+        x * sqrt(div(x - nu, x) * (T::one() + r))
     } else {
         nu * sqrt(div(nu - x, nu) * (T::one() + div(x, nu)))
     };

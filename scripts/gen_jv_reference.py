@@ -367,13 +367,12 @@ if __name__ == "__main__":
                 if u == v:
                     continue
                 x, y = u.split(","), v.split(",")
+                # The final column is SciPy parity data. SciPy can differ
+                # across Linux/macOS builds (including at huge orders); it is
+                # not the mathematical oracle. Check inputs and mpmath values
+                # here, while the Rust tests separately validate the frozen
+                # parity samples against their mathematical references.
                 assert x[:-1] == y[:-1], (path, i)
-                r, s = float(x[-1]), float(y[-1])
-                assert (
-                    (math.isnan(r) and math.isnan(s))
-                    or r == s
-                    or abs(r - s) < 1e-12 * max(abs(r), abs(s)) + 4 * math.ulp(0.0)
-                )
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)

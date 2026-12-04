@@ -26,3 +26,7 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Scope also includes tests/data/jv_xsref_inputs.csv and tests/data/jve.csv,
+derived from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d by
+scripts/gen_jv_reference.py and scripts/gen_jve_reference.py.

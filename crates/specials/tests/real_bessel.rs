@@ -1,3 +1,7 @@
+//! Real J/Jve references: SciPy 1.16.3 and mpmath 1.4.1 via
+//! `scripts/gen_jv_reference.py`/`gen_jve_reference.py`; xsref inputs are
+//! pinned at c5fde949. Real-input xsf regressions follow
+//! `tests/xsf_tests/test_bessel.cpp` at the wrapper revision.
 use specials::{jv, jve, Real};
 fn compare<T: Real>(got: T, a: &[f64], wide: bool) -> (bool, f64, f64) {
     let want = T::from_dd(a[4], a[5]);
@@ -87,6 +91,86 @@ fn df64_mathematics() {
 #[test]
 fn half_order_matches_the_closed_form() {
     assert!((jv(0.5_f64, 1.) - 0.6713967071418039).abs() < 2e-15);
+}
+
+#[test]
+fn miller_is_finite_at_zeros_of_the_requested_order() {
+    let rows = [
+        (1.0, 3.8317059702075125, -6.149807356994906e-17),
+        (5.5, 9.355812111042747, -1.4646883520048475e-16),
+        (10.0, 14.475500686554534, 1.231230085802304e-15),
+        (100.0, 108.83616589695394, 7.03074079984665e-11),
+    ];
+    for (v, x, expected) in rows {
+        let got = jv(v, x);
+        assert!(got.is_finite(), "jv({v}, {x}) = {got}");
+        assert!(
+            (got - expected).abs() <= 2e-15_f64.max(expected.abs() * 2e-12),
+            "jv({v}, {x}) = {got}, expected {expected}"
+        );
+        let scaled = jve(v, x);
+        assert!(scaled.is_finite(), "jve({v}, {x}) = {scaled}");
+        assert!((scaled - expected).abs() <= 2e-15_f64.max(expected.abs() * 2e-12));
+    }
+}
+
+#[test]
+fn subnormal_argument_is_not_divided_before_amplification() {
+    let x = f64::from_bits(1);
+    for (v, expected) in [
+        (0.6, 7.6656816484592e-195),
+        (0.75, 2.1439810233451472e-243),
+        (0.9, 5.893996193195314e-292),
+    ] {
+        let got = jv(v, x);
+        assert!(got.is_finite() && got > 0.);
+        assert!(
+            (got / expected - 1.).abs() < 1e-13,
+            "jv({v}, {x:e})={got:e}"
+        );
+    }
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_miller_is_finite_at_j_zeros() {
+    for (v, x, expected) in [
+        (1.0, 3.8317059702075125, -6.149807356994906e-17),
+        (5.5, 9.355812111042747, -1.4646883520048475e-16),
+        (10.0, 14.475500686554534, 1.231230085802304e-15),
+    ] {
+        let v = xprec::Df64::new(v);
+        let x = xprec::Df64::new(x);
+        let expected = xprec::Df64::new(expected);
+        // For real x, SciPy's Jve scale factor is one.
+        for (got, target) in [(jv(v, x), expected), (jve(v, x), expected)] {
+            assert!(got.is_finite(), "order/argument {v:?}/{x:?}: {got:?}");
+            assert!(
+                (got - target).abs() <= xprec::Df64::new(1e-30),
+                "order/argument {v:?}/{x:?}: {got:?} vs {target:?}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn large_order_turning_point_uses_the_resolvable_gap() {
+    let rows = [
+        (1e18, 1e18 + 2.5e7),
+        (1e24, 1e24 + 2.5e9),
+        (1e26, 1e26_f64.next_up()),
+    ];
+    for (v, x) in rows {
+        let f64_value = jv(v, x);
+        let dd_value = jv(xprec::Df64::new(v), xprec::Df64::new(x));
+        let reference = dd_value.approx_f64();
+        assert!(f64_value.is_finite() && reference.is_finite());
+        assert!(
+            (f64_value / reference - 1.).abs() < 2e-12,
+            "jv({v:e}, {x:e}) f64={f64_value:e}, Df64={dd_value:?}"
+        );
+    }
 }
 
 #[path = "../src/refdata.rs"]

@@ -82,7 +82,9 @@ fn small_j<T: Real>(v: T, x: T) -> T {
     let (even, odd) = gamma_parts(mu);
     let mut pref = exp(mu * l) * (even + mu * odd);
     for r in 1..=n {
-        pref = mul(pref, div(x, k::<T>(2.) * (mu + k(r as f64))));
+        // Multiply by x before dividing: dividing a subnormal x first can
+        // discard many bits even when the amplified final value is normal.
+        pref = div(mul(pref, x), k::<T>(2.) * (mu + k(r as f64)));
         if pref == T::zero() {
             return pref;
         }
@@ -228,9 +230,11 @@ fn miller<T: Real>(mu: T, n: usize, x: T, j0: T, j1: T) -> T {
         let mut cur = T::one();
         let mut next = T::zero();
         let mut target = T::zero();
+        let mut target_scale = T::zero();
         for k0 in (1..=n + extra).rev() {
             if k0 == n {
                 target = cur;
+                target_scale = cur.abs().max(next.abs());
             }
             let prev = div(k::<T>(2.) * (mu + k(k0 as f64)) * cur, x) - next;
             next = cur;
@@ -244,16 +248,21 @@ fn miller<T: Real>(mu: T, n: usize, x: T, j0: T, j1: T) -> T {
         if n == 0 {
             target = cur;
         }
-        let result = if j0.abs() > j1.abs() {
-            div(target, cur) * j0
+        let (denominator, normalization) = if j0.abs() > j1.abs() {
+            (cur, j0)
         } else {
-            div(target, next) * j1
+            (next, j1)
         };
+        let result = div(target, denominator) * normalization;
         // Compare relative to the requested order, not the starting values:
         // a recessive target can be hundreds of decades smaller. Allow
         // accumulated recurrence roundoff and require two stable depths.
+        let recurrence_floor = k::<T>(32. * (n + extra) as f64)
+            * T::epsilon()
+            * div(target_scale * normalization.abs(), denominator.abs());
         if (result - previous).abs()
             <= k::<T>(32. * (n + extra) as f64) * T::epsilon() * result.abs()
+                + recurrence_floor
                 + k(2. * f64::from_bits(1))
         {
             stable += 1;
