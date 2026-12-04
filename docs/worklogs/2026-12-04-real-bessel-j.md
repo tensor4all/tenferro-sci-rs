@@ -1,8 +1,9 @@
 # Real-order Bessel J foundation and public functions (#13)
 
 Martin selected reusable Jv, its required Airy support, then Jve, with one
-implementation commit per feature. Work is stacked on integer-order PR #106
-at 9aa4631; that PR and its owner are unchanged. The parent stays open, and
+implementation commit per feature. This builds on merged integer-order PR
+#106 at 9aa4631 and is based on main including merged #107; the six feature
+and reference commits are rebased onto 5a2afa4. The parent stays open, and
 this slice does not implement the full public airy/airye family or besselpoly.
 
 ## Shared Airy transition support
@@ -36,17 +37,25 @@ The reciprocal-Gamma Taylor coefficients are independently generated from
 DLMF 5.7.3. The near-integer Y divided difference and scaled weighted-Y
 recurrence preserve negative-order reflection even if unweighted Y overflows.
 
-Both f64 and Df64 calculate in their own arithmetic. The only extra-precision
-backend is astro-float-num 0.3.7 for the large-order Debye phase. It is pure
-Rust, exactly pinned, with no native build dependency or global precision.
-It reconstructs both input words and uses ceil(log2(x))+256 bits before
-reducing the phase. Each call owns its constants cache. This is required
-because ordinary relative precision loses the absolute phase when v and x
-are very large. The ordinary fractional base uses the existing Payne–Hanek
-reducer, preserving the low word. There is no Df64-to-f64 result fallback.
+Df64 calculates in its own arithmetic, with extra precision only for the
+large-order Debye phase. Binary64 uses guarded arithmetic from
+astro-float-num 0.3.7 above abs(x)=2 and below abs(v)=16384, to meet the
+original xsref parity criterion through phase and order recurrences.
+The guarded path independently evaluates the fractional J series and
+reflection below x=32, Hankel above it, and stable order recurrences.
+It retains both words of the generated reciprocal-Gamma coefficients.
+Binary64 rounding explicitly handles ties, subnormals and overflow.
+
+The exactly pinned backend is pure Rust, with no native build dependency or
+global precision. Each guarded evaluation owns its constants cache and heap
+scratch. Working precision includes guards for the input phase exponent and
+near-integer divided difference. The large-order Debye phase reconstructs
+both input words and uses ceil(log2(x))+256 bits before reduction. Ordinary
+Df64 starting values use the existing Payne–Hanek reducer, retaining the low
+word. There is no Df64-to-f64 result fallback.
 
 For orders below 16384, work is bounded by the base ODE interval (steps of
-at most 1/4 to x<64; f64 selects Hankel from 24) and recurrence length less
+at most 1/4 to x<64 for Df64; guarded f64 selects Hankel from 32) and recurrence length less
 than 16384+4096. Miller convergence compares relative to the requested
 recessive result and requires two successive stable depths, with an
 order-dependent roundoff allowance. A failed cap returns NaN. Above that
@@ -54,7 +63,8 @@ order, four Airy correction rows or 26 Debye polynomials give bounded work.
 The latter are evaluated homogeneously to prevent overflow before small
 powers are applied. Phase precision is bounded by binary64's exponent range.
 No unbounded loop, hidden transfer, public scratch parameter or global cache
-is added; ordinary caller arithmetic allocates no heap scratch.
+is added. Ordinary Df64 caller arithmetic allocates no heap scratch; the
+f64 guard uses per-call backend allocations with bounded precision.
 
 Validation imports **all 3416** real J inputs from scipy/xsref
 c5fde949accb98bcad515b19af1cd64bed8cb19d, preserving original desired values,
@@ -63,7 +73,7 @@ canonical real J regression inputs from xsf `tests/xsf_tests/test_bessel.cpp`
 at the pinned wrapper revision (overflow signs, finite reflection rescue,
 and orders above 2^30). Complex-input tests are outside the real API.
 
-The 3699-row mathematical fixture includes 3639 binary64 inputs and 60
+The 3713-row mathematical fixture includes 3645 binary64 inputs and 68
 normalized two-word inputs. Every applicable row reaches a mathematical
 accuracy/classification assertion through the public entry point. Exact
 counts and FNV fingerprints freeze the requested input bits and duplicates;
@@ -71,16 +81,16 @@ the source rows are matched to mathematical rows by their input bits.
 An independently enumerated boundary/special grid guards coverage. Mutant
 comparisons reject zero, wrong signs, infinities, NaN and missing low-word
 accuracy. The error budget is stated beside the public function and test;
-SciPy exceptions never alter it. The suite includes x=2,24,64, forward/Miller
+SciPy exceptions never alter it. The suite includes x=2,32,64, forward/Miller
 and v=16384 switch neighbors, exact Airy t=+/-30 neighbors, minsubnormal
-underflow, nearly integral reflection, and coupled orders through 1e300.
+underflow, nearly integral reflection, a fixed-seed Df64 sweep, guarded subnormal/overflow edges, and coupled orders through 1e300.
 The huge-order oracle uses leading DLMF formulas whose omitted terms are
 below 1e-60, evaluated independently in mpmath with enough bits to retain
 the entire phase. Ordinary references are checked at 256/640 bits plus
 input-exponent guards; certified Arb handles mpmath transition convergence
-failures. Source parity has 34 explicitly keyed qualifications: 16 AMOS
-range failures and 18 finite f64 rounding/phase differences; all still
-pass the mathematical assertion. Details are in docs/upstream-issues.md.
+failures. Source parity has 16 explicitly keyed AMOS range qualifications; all
+finite source outputs pass the original parity criterion. All requested
+inputs still pass the mathematical assertion. Details are in docs/upstream-issues.md.
 
 Red-first evidence: a zero placeholder fails the half-order identity in
 `/Volumes/agent-work/jv-red.log`. The earlier Miller criterion failed at
@@ -90,3 +100,33 @@ had mistaken a tiny result for convergence. The requested-result criterion
 fixes these without weakening the accuracy assertion. Negative fractional
 minsubnormal inputs and J1 at the half-minsubnormal tie also exposed and
 fixed IEEE infinity/underflow handling.
+
+## Real Jve
+
+`jve(v,x)` evaluates Jv times exp(-abs(Im(x))). The scale is exactly one
+for the real API, so this feature reuses the Jv engine without an extra
+arithmetic operation. It retains the same domain, signs and accuracy.
+All 21 real Jve xsref inputs (same pinned revision and original criteria)
+and the real xsf negative-order overflow regression are independently
+regenerated by `scripts/gen_jve_reference.py`. Both scalar types check all
+22 rows against mathematics and source parity. Both also run the entire
+3713-row J fixture through the public Jve entry point (3645 apply to f64).
+A separate frozen input fingerprint covers the imported Jve cases.
+The placeholder zero failed the scaled half-order assertion before the
+wrapper was implemented (`/Volumes/agent-work/jve-red.log`).
+
+The additional binary64 guard removed all 18 finite parity differences from
+an earlier implementation. During this check the documented abs_cmp method
+in astro-float-num was found to compare signed finite values; explicit
+absolute values before cmp avoid that dependency bug. See the findings log.
+The final guard was red against the full fixture before this correction,
+with missing Hankel corrections, then green under the original math budget.
+
+The explicit range-edge additions at (v,x)=(190.5,3.5) and (194.5,3.5)
+failed before the final fixes: binary64 power-of-two conversion underflowed
+before multiplying the mantissa, and Df64 Miller scaling could erase the
+recessive target or demand convergence below the low-word spacing. Chunked
+exact scaling, a higher recurrence rescale threshold, and a two-minsubnormal
+convergence floor fix them. The mathematical bound remains unchanged, and
+both nonzero representable results are mandatory. Their negative orders
+also check finite reflected Y rescue and true overflow.

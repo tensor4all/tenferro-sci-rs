@@ -39,3 +39,17 @@ use crate::Real;
 pub fn jv<T: Real>(v: T, x: T) -> T {
     crate::generic::bessel_jv::jv(v, x)
 }
+
+/// Exponentially scaled real-order cylindrical Bessel function of the first kind.
+///
+/// This is `J_v(x) * exp(-abs(Im(x)))`. For real `x` the scale is one, so
+/// [`jv`] supplies the shared engine, domain, signed-zero and accuracy contract.
+/// Both input words are retained for `Df64`. Complex arguments are not accepted.
+///
+/// ```
+/// assert!((specials::jve(0.5_f64,1.)-0.6713967071418039).abs()<1e-14);
+/// assert_eq!(specials::jve(3_f64,-2.), specials::jv(3_f64,-2.));
+/// ```
+pub fn jve<T: Real>(v: T, x: T) -> T {
+    jv(v, x)
+}

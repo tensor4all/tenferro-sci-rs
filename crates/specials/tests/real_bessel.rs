@@ -1,4 +1,4 @@
-use specials::{jv, Real};
+use specials::{jv, jve, Real};
 fn compare<T: Real>(got: T, a: &[f64], wide: bool) -> (bool, f64, f64) {
     let want = T::from_dd(a[4], a[5]);
     let eps = if wide { 2_f64.powi(-106) } else { f64::EPSILON };
@@ -30,7 +30,7 @@ fn compare<T: Real>(got: T, a: &[f64], wide: bool) -> (bool, f64, f64) {
     (okay, error, bound)
 }
 
-fn run<T: Real>(wide: bool) {
+fn run<T: Real>(wide: bool, scaled: bool) {
     let mut failures = Vec::new();
     let mut count = 0;
     let mut max = 0_f64;
@@ -44,7 +44,8 @@ fn run<T: Real>(wide: bool) {
         if !wide && (a[1] != 0. || a[3] != 0.) {
             continue;
         }
-        let got = jv(T::from_dd(a[0], a[1]), T::from_dd(a[2], a[3]));
+        let f = if scaled { jve::<T> } else { jv::<T> };
+        let got = f(T::from_dd(a[0], a[1]), T::from_dd(a[2], a[3]));
         let want = T::from_dd(a[4], a[5]);
         let (okay, error, bound) = compare(got, &a, wide);
         if !okay {
@@ -58,7 +59,7 @@ fn run<T: Real>(wide: bool) {
         count += 1;
     }
     println!(
-        "{}: {count} Jv rows; max error/budget {max:e}; {} failures",
+        "{}: {count} J/Jve rows; max error/budget {max:e}; {} failures",
         if wide { "Df64" } else { "f64" },
         failures.len()
     );
@@ -76,12 +77,12 @@ fn run<T: Real>(wide: bool) {
 }
 #[test]
 fn f64_mathematics() {
-    run::<f64>(false);
+    run::<f64>(false, false);
 }
 #[cfg(feature = "xprec")]
 #[test]
 fn df64_mathematics() {
-    run::<xprec::Df64>(true);
+    run::<xprec::Df64>(true, false);
 }
 #[test]
 fn half_order_matches_the_closed_form() {
@@ -253,4 +254,52 @@ fn comparator_rejects_bad_values_and_classifications() {
         let row = [0., 0., 0., 0., want, 0., 0.];
         assert!(!compare(bad, &row, false).0);
     }
+}
+
+#[test]
+fn scaled_half_order_matches_the_closed_form() {
+    assert!((jve(0.5_f64, 1.) - 0.6713967071418039).abs() < 2e-15);
+}
+
+#[test]
+fn f64_scaled_mathematics() {
+    run::<f64>(false, true);
+}
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_scaled_mathematics() {
+    run::<xprec::Df64>(true, true);
+}
+
+fn scaled_source<T: Real>(wide: bool) {
+    let mut hash = 0xcbf29ce484222325_u64;
+    let mut count = 0;
+    for line in include_str!("data/jve.csv")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+    {
+        let a: Vec<f64> = line.split(',').map(|s| s.parse().unwrap()).collect();
+        for w in &a[..2] {
+            for b in w.to_bits().to_le_bytes() {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+            }
+        }
+        let got = jve(T::from_dd(a[0], 0.), T::from_dd(a[1], 0.));
+        let r = [a[0], 0., a[1], 0., a[6], a[7], a[8]];
+        assert!(compare(got, &r, wide).0, "{line}: {got:?}");
+        let e = refdata::extended_relative_error(got.approx_f64(), a[2]);
+        assert!(e <= refdata::adjust_tolerance(a[4]), "{line}: parity {e:e}");
+        count += 1;
+    }
+    assert_eq!(count, 22);
+    assert_eq!(hash, 0xe52d8db23fd541d1);
+}
+#[test]
+fn f64_scaled_source_coverage_and_parity() {
+    scaled_source::<f64>(false);
+}
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_scaled_source_coverage_and_parity() {
+    scaled_source::<xprec::Df64>(true);
 }
