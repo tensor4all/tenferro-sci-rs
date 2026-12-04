@@ -123,6 +123,7 @@
 //! | `sph_legendre_p(n, m, θ)` | [`sph_legendre_p`] | 1e-29 (relative accuracy of `sin θ`, an absolute 1e-32, next to multiples of `π` for `m != 0`) |
 //! | `lqn(n, x)` | [`lqn`] | 2e-29 for `Q_n`; the derivative loses a factor `1/abs(1 - x^2)`; at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `lqmn(m, n, x)` | [`lqmn`] | 2e-29, with a factor `1/abs(1 - x^2)^m` (`m + 1` for the derivative); at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
+//! | `jv(v,x)` (`cyl_bessel_j`) | [`jv`] | Real inputs, f64 and Df64; condition-aware reference-grid bound and zero conventions in [`jv`] |
 //! | `j0(x)`, `j1(x)` (`cyl_bessel_j0`, `cyl_bessel_j1`) | [`j0`], [`j1`] | `Df64`: 2e-29 for `abs(x)` up to 1e308; `f64`: on the Arb audit grid, at most 3.14/3.96 ulp of `max(abs(J), M)`, `M = sqrt(J^2 + Y^2)`, and at most 1.2/1.5 relative ulp around the first 11/10 zeros below `11 π`; absolute at larger zeros (see [`j0`]) |
 //! | `y0(x)`, `y1(x)` | [`y0`], [`y1`] | `Df64`: 2e-29 (absolute next to the zeros, as `j0`); `f64`: on the Arb audit grid, at most 2.96/3.23 ulp of `max(abs(Y), M)`, and at most 1.2/1.8 relative ulp around the first 11 zeros below `11 π`; absolute at larger zeros |
 //! | `i0(x)`, `i1(x)`, `i0e(x)`, `i1e(x)` | [`i0`], [`i1`], [`i0e`], [`i1e`] | 1e-30 (measured within `7 2^-106`, 8.6e-32, against Arb) |
@@ -250,6 +251,9 @@
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+
+mod bessel_real;
+pub use bessel_real::jv;
 
 mod generic;
 mod real;

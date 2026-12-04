@@ -100,3 +100,8 @@ keeps its upstream license as well; each such crate declares it.
 Which external projects each crate builds on, the algorithm-origin references
 and how to cite them are in the
 [Provenance and Citation Policy](docs/PROVENANCE_AND_CITATION_POLICY.md).
+
+The `specials` real-order Bessel `jv(v, x)` supports `f64` and optional
+`xprec::Df64`; see its API documentation for domains and accuracy. The
+[implementation and validation record](docs/worklogs/2026-12-04-real-bessel-j.md)
+tracks this slice of #13.

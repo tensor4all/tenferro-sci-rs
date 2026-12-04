@@ -1557,3 +1557,38 @@ algorithm in f64 arithmetic on exhausted series/fraction iterations; its
 uniform branch covers these large-shape cases. Both P and Q at both inputs
 have mathematical assertions for f64 and Df64. Their SciPy 1.16.3 parity
 checks are separately qualified because of the upstream truncated sums.
+
+## Real J reference limitations and parity (#13, 2026-12-04)
+
+- **mpmath 1.4.1 pole sign:** `besselj(-1.5, 0)` is `+inf` while
+  the positive-side limit is `-inf` (DLMF 10.4.2, since `sin(1.5*pi)=-1`).
+  The generator explicitly computes the signed divergence for negative
+  fractional orders. Both supported scalar types assert it.
+- **mpmath 1.4.1 convergence:** direct `besselj(16384,16384)` can raise
+  `NoConvergence` at the requested precision even after increasing its
+  working precision. `scripts/gen_jv_reference.py` uses python-flint 0.9.0
+  Arb balls, requiring more than 220 certified relative bits, for this
+  transition regime; no source rows are removed. `--selftest` cross-checks
+  Arb against direct mpmath and the half-order closed form.
+- **SciPy 1.16.3 / xsref huge order range:** `jv(1e100,1e8)` is NaN,
+  whereas its mathematical result rounds to +0. The xsref snapshot
+  `c5fde949accb98bcad515b19af1cd64bed8cb19d` contains 16 such signed/order
+  variants (orders `1e100` and `3.162277660168379e50`; arguments
+  `31622.776601683792` and `1e8`). We return the mathematical underflow.
+- **SciPy zero signs:** `jv(1.6666666666666667,0)` is -0, despite the
+  positive-side limit being +0; `jv(301,-1)` underflows to +0, despite
+  odd-order parity. We use limiting/parity signs, checked separately from
+  the source metric (which equates zero signs).
+- **astro-float-num 0.3.7 comparison:** `BigFloat::abs_cmp` compares signed
+  finite values internally: `(-0.1).abs_cmp(-1)` returns positive although
+  its documented magnitude comparison should return negative. Guarded f64
+  evaluation uses `a.abs().cmp(&b.abs())` instead. The full public J fixture
+  caught premature Hankel truncation when the documented abs_cmp was used.
+  This is a dependency finding; no upstream issue was prepared or posted.
+- The first f64 recurrence implementation exceeded xsref's original
+  tolerance on 18 finite rows. Guarded arithmetic now makes those rows pass
+  the unmodified criterion, without parity exemptions. Only the 16 AMOS
+  range failures above qualify source parity.
+
+Reproduce with `cargo test -p specials --features xprec --test real_bessel
+-- --nocapture`. Findings are recorded locally; nothing was submitted upstream.

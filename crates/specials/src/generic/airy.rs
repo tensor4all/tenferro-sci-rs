@@ -46,8 +46,6 @@ fn inv_int<T: Real>(n: u64) -> T {
     let h = 1. / x;
     T::from_dd(h, (-h).mul_add(x, 1.) / x)
 }
-// INVARIANT: the next Jv feature consumes this shared transition primitive.
-#[allow(dead_code)]
 pub(crate) fn ai<T: Real>(t: T) -> (T, T) {
     if !t.is_finite() || t.abs() > k(30.) {
         return (T::nan(), T::nan());

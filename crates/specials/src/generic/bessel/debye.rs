@@ -618,3 +618,104 @@ fn yn_transition<T: Real>(n: u64, x: T) -> T {
     }
     cur
 }
+
+/// Continuous-order J and a weighted Y, sharing the integer-order coefficient
+/// tables. Homogeneous polynomial evaluation avoids overflowing Q_k(s) before
+/// its small power of 1/W is applied at orders far beyond i64.
+pub(super) fn jv_large<T: Real>(nu: T, x: T, weight: T) -> (T, T) {
+    let c0 = k::<T>(nu.approx_f64().cbrt());
+    let cc = c0 + (div(nu, c0 * c0) - c0) / k(3.);
+    let estimate = c::<T>(AIRY_P[0]) * div(nu - x, cc);
+    if estimate.abs() < k(40.) {
+        let y = div(nu - x, nu) * (T::one() + div(x, nu));
+        let zeta = y * horner(&AIRY_G, AIRY_G.len(), y);
+        let t = cc * cc * zeta;
+        if t.abs() <= k(30.) {
+            let (ai, aip) = super::super::airy::ai(t);
+            let (bi, bip) = airy_bi(t);
+            let inv = div(T::one(), nu);
+            let inv2 = inv * inv;
+            let mut power = T::one();
+            let mut sa = T::one();
+            let mut sb = T::zero();
+            for i in 0..AIRY_A.len() {
+                sb = sb + power * horner(&AIRY_B[i], AIRY_B[i].len(), y);
+                power = power * inv2;
+                sa = sa + power * horner(&AIRY_A[i], AIRY_A[i].len(), y);
+            }
+            let pre = horner(&AIRY_P, AIRY_P.len(), y);
+            return (
+                pre * (div(ai * sa, cc) + div(div(aip * sb, nu), cc * cc)),
+                -weight * pre * (div(bi * sa, cc) + div(div(bip * sb, nu), cc * cc)),
+            );
+        }
+    }
+    let above = x > nu;
+    if !above && div(x, nu) < k(0.1) {
+        return (
+            T::zero(),
+            if weight == T::zero() {
+                T::zero()
+            } else {
+                -T::infinity().copysign(weight)
+            },
+        );
+    }
+    let length = if above {
+        let r = div(nu, x);
+        x * sqrt((T::one() - r) * (T::one() + r))
+    } else {
+        nu * sqrt(div(nu - x, nu) * (T::one() + div(x, nu)))
+    };
+    let a = div(T::one(), length);
+    let r = div(nu, length);
+    let b = div(r * r, length) * (if above { -T::one() } else { T::one() });
+    let mut sums = [T::zero(); 4];
+    for (i, row) in DEBYE_Q.iter().enumerate() {
+        let mut acc = c::<T>(row[row.len() - 1]);
+        let mut ap = a;
+        for q in row[..row.len() - 1].iter().rev() {
+            acc = acc * b + c::<T>(*q) * ap;
+            ap = ap * a;
+        }
+        sums[(i + 1) % 4] = sums[(i + 1) % 4] + acc;
+    }
+    if above {
+        let phase = super::super::phase::debye(nu, x);
+        if !phase.is_finite() {
+            return (T::nan(), T::nan());
+        }
+        let (sn, cs) = (phase.sin(), phase.cos());
+        let p = T::one() + sums[0] - sums[2];
+        let q = sums[3] - sums[1];
+        let amp = div(sqrt(T::FRAC_2_PI()), sqrt(length));
+        (amp * (cs * p - sn * q), weight * amp * (sn * p + cs * q))
+    } else {
+        let big = nu * odd_tail(div(length, nu), false);
+        if big.is_infinite() {
+            return (
+                T::zero(),
+                if weight == T::zero() {
+                    T::zero()
+                } else {
+                    -T::infinity().copysign(weight)
+                },
+            );
+        }
+        let log_amp = k::<T>(0.5) * (T::FRAC_2_PI().ln() - super::super::ln(length));
+        let jlog = -big + log_amp - T::LN_2();
+        let j = super::super::bessel_jv::exp(jlog)
+            * (T::one() + sums.iter().copied().fold(T::zero(), |a, b| a + b));
+        let y = if weight == T::zero() {
+            T::zero()
+        } else {
+            let log = big + log_amp + super::super::ln(weight.abs());
+            -mul(
+                super::super::bessel_jv::exp(log),
+                T::one() + sums[0] - sums[1] + sums[2] - sums[3],
+            )
+            .copysign(weight)
+        };
+        (j, y)
+    }
+}
