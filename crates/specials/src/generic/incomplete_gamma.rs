@@ -12,7 +12,7 @@ use crate::real::{c, k, Real};
 const MAXITER: usize = 20000;
 
 /// exp with gradual underflow; xprec exp otherwise flushes below -709.78.
-fn exp<T: Real>(x: T) -> T {
+pub(crate) fn exp<T: Real>(x: T) -> T {
     if x < k(-1500.) {
         return T::zero();
     }
@@ -28,6 +28,11 @@ pub(crate) fn log_factor<T: Real>(a: T, x: T) -> T {
         let d = div(x - a, a);
         let lead = if !div(x, a).is_finite() {
             return T::neg_infinity();
+        } else if d.abs() < k(1e-30) {
+            // Form sqrt(a)*d before squaring: d*d can have a subnormal
+            // low word even when the final deviance is of order one.
+            let z = sqrt(a) * d;
+            -k::<T>(0.5) * z * z * (T::one() - k::<T>(2.) / k::<T>(3.) * d)
         } else if d.abs() < k(0.5) {
             mul(a, log1pmx(d))
         } else {
@@ -126,7 +131,13 @@ fn upper_series<T: Real>(a: T, x: T, shift: T) -> T {
 }
 fn uniform<T: Real>(a: T, x: T, upper: bool, shift: T) -> T {
     let sigma = div(x - a, a);
-    let eta = sqrt(-k::<T>(2.) * log1pmx(sigma)).copysign(sigma);
+    let eta = if sigma.abs() < k(1e-30) {
+        // eta = sigma*sqrt(1-2*sigma/3+O(sigma^2)); the omitted
+        // relative term is <1e-60, below double-double precision.
+        sigma * sqrt(T::one() - k::<T>(2.) / k::<T>(3.) * sigma)
+    } else {
+        sqrt(-k::<T>(2.) * log1pmx(sigma)).copysign(sigma)
+    };
     let z = eta * sqrt(a / k(2.));
     if z.abs() > k(40.) {
         return if (x < a) == upper {
@@ -261,7 +272,15 @@ pub(crate) fn inverse<T: Real>(a: T, p: T, upper: bool) -> T {
     }
     let seed =
         crate::xsf::incomplete_gamma_inverse::kernel_inverse(a.approx_f64(), p.approx_f64(), upper);
-    let mut x = if seed > 0. && seed.is_finite() {
+    let mut x = if a >= k(1e28) && a < k(1e100) {
+        // Wilson–Hilferty is a double-double quality starting point in the
+        // large-shape regime. The f64 kernel seed rounds a + O(sqrt(a)) back
+        // to a once the correction is below one binary64 ulp.
+        let z = super::erf::ndtri(p);
+        let z = if upper { -z } else { z };
+        let correction = T::one() - div(T::one(), k::<T>(9.) * a) + div(z, k::<T>(3.) * sqrt(a));
+        a * correction * correction * correction
+    } else if seed > 0. && seed.is_finite() {
         k::<T>(seed)
     } else if !upper {
         exp(div(ln(p) + lgam1p(a), a))

@@ -1558,6 +1558,93 @@ uniform branch covers these large-shape cases. Both P and Q at both inputs
 have mathematical assertions for f64 and Df64. Their SciPy 1.16.3 parity
 checks are separately qualified because of the upstream truncated sums.
 
+## SciPy/xsf: Poisson large counts and minimum-subnormal inverse targets
+
+- **Affects:** SciPy 1.16.3, xsf `31177fd9a458539cf05c04d215341245d0245e53`,
+  `include/xsf/cephes/pdtr.h` and its incomplete-gamma dependencies.
+- **Count shift:** `pdtr(2^53,2^53)` gives 0.49999999859882, whereas the
+  independent defining-integral reference is 0.50000000280236. `floor(k)+1`
+  rounds back to k, erasing a probability mass of about 4.20e-9. Other exact
+  count/mean pairs also expose inaccurate large-shape gamma tails, e.g.
+  `pdtrc(9007199254740991,9007198780209663)` gives 3.1344269648666184e-11
+  instead of 2.866514327925214e-7. The standardized positive Poisson sums and
+  Gaussian limits in `gen_poisson_reference.py --self-test` check the oracle.
+- **Integer overflow:** `pdtri(2147483647,0.5)` returns NaN instead of
+  2147483647.6666667: the C int expression `k+1` overflows before conversion
+  to double. It also gives NaN at probability zero. Rust forms the shape
+  through i128 and a normalized hi/lo split, and handles endpoints first.
+- **Minimum subnormal:** `pdtri(100,2^-1074)` gives 1079.1701448662361 instead
+  of 1079.1948890926426; count ten gives 796.1461104047552 instead of
+  796.1461105171967. Independent log-coordinate inverse refinement agrees
+  at 256/640 bits. The existing gamma inverse's subnormal-target refinement
+  already handles these inputs here.
+- **Here:** preserve the unit shift by a gamma recurrence, use the shared
+  gamma fixes described in the Poisson worklog, and retain every mathematical
+  assertion. `poisson_scipy_differences.csv` enumerates 42 exact input keys
+  (zero probability includes either zero sign) qualifying raw SciPy parity
+  only. Regeneration still compares inputs and mathematical words exactly;
+  only qualified raw SciPy values may differ across platforms. Counts outside
+  the C int range have no SciPy inverse parity column, but both Rust scalar
+  types are checked against mathematical references.
+- **Upstream:** not reported; SciPy's AI issue policy calls for a human report.
+
+## SciPy 1.16.3: chi-square rescaling and inherited gamma inverse range defects
+
+Checked with x86_64 Python 3.14.2/macOS, SciPy 1.16.3
+(`b9105ccc2237f57acb1060202cd77f6dd264fb34`), against exact binary inputs
+recomputed with mpmath 1.3.0 at two precisions (at least 256/640 bits).
+Let u=2^-1074 and n=2^-1022. The pinned xsf public paths are
+`include/xsf/stats.h` -> `cephes/chdtr.h` at `31177fd9a458539cf05c04d215341245d0245e53`.
+
+| Exact input | SciPy | Mathematical result |
+| --- | --- | --- |
+| chdtr(1,u) | 0 | 1.7735048886036274e-162 |
+| chdtr(0.01,u) / chdtrc(0.01,u) | 0 / 1 | about 0.0241661948617129 / 0.9758338051382871 |
+| chdtr(u,u) / chdtrc(u,u) | NaN / NaN | 1 / 372*u |
+| chdtrc(u,0.5) | 0 | u (Q is approximately 0.522*u before rounding) |
+| chdtri(u,u) | 0 | 0.1647440592414405 |
+| chdtri(1e-310,1e-310) | 0.16446767880326257 | 0.1647440592414405 |
+| chdtri(1,u) | 1480.8852551563307 | 1481.1266547553562 |
+| chdtri(0,u), including negative zero degrees | 0 | NaN by the interior-zero-shape inverse contract |
+
+The first defects arise from halving degrees or x before evaluating gamma:
+this erases the smallest argument, rounds odd subnormals by a substantial
+relative fraction, or changes a negative subnormal degree to negative zero.
+Source-version qualifications cover only the requested committed inputs with
+0<abs(v)<2*n, or 0<x<2*n for the two forward APIs. The defining gamma/pointwise
+boundary assertions remain mandatory. Negative original degrees are rejected
+before scaling, including -u.
+
+The inherited inverse error also appears at v in {next_down(2*n), 2*n,
+next_up(2*n)} with p in {u,3*u,1e-310}; these exact degree/probability sets
+are parity-qualified. For example chdtri(2*n,1e-310) returns
+7.720705351507511 instead of 7.714816464484319. The ordinary gamma tail
+failures already recorded above carry through at (v,x)=(2e6,1.99e6) and
+(2e8,1.998e8): the latter P is 6.413019934564911e-24 instead of
+7.369931066896994e-24. The regression list also checks (1e6,9.95e5), whose
+parity remains within the bound on this host.
+
+Here the wrappers normalize tiny shapes and targets by powers of two,
+retain log(x/2) for tiny x, and rescale an inverse before its result can
+underflow. A degree-two halfway case is resolved using the sign of the
+small exponential correction. Every requested xsref input reaches an
+independent mathematical assertion before original-xsref/SciPy parity;
+no accuracy assertion is relaxed by the source-version qualifications.
+Upstream: not reported. The exact-input reproducers and finite references
+would be useful in an upstream report.
+
+## mpmath 1.3.0: slow generic upper gamma for a tiny shape and argument
+
+The direct regularized upper-gamma call at a=2^-1075, x=2^-1075, with
+1330 working bits, exceeded 40 seconds in a separate probe; fixture generation
+was stopped after over four minutes near this input. This is a performance
+finding, not a claim that the eventual numerical value is wrong.
+The chi-square oracle uses the independently evaluated limit Q(a,x)/a=E1(x)
+for a<1e-100. Its omitted relative correction is below 1e-96 over the generated
+range, beyond the 150-bit agreement target. Positive defining-integral checks
+in logarithmic coordinates validate this limit at two precisions without
+calling the slow generic routine. Upstream: not reported.
+
 ## scipy/xsf: the real `hyp2f1`, `hyp1f1` and `hyperu` kernels are wrong or non-finite on large parts of their domain
 
 - **Affects:** xsf `31177fd9` (`cephes::hyp2f1`, `specfun::chgm`, `cpu/hyperu.h`),

@@ -24,10 +24,8 @@ use num_traits::{Float, FloatConst};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Strategy {
-    /// Evaluate in `f64` with the kernels ported from SciPy's xsf (some
-    /// replaced by more accurate or faster ones, documented per function),
-    /// and round the result to the type. Results match SciPy to within a few
-    /// ulp.
+    /// Evaluate in `f64` with the kernels ported from SciPy's xsf, and round
+    /// the result to the type. Accuracy and parity are documented per function.
     F64Kernels,
     /// Evaluate with the algorithms for the type's precision: series truncated
     /// at `Float::epsilon()` of the type, and for some functions fixed
