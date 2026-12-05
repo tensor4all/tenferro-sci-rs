@@ -1427,6 +1427,32 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
   (`tests/aaa_properties.rs::batch_evaluation_matches_the_columns`). `AAA` has no batch axis; this concerns the
   `FloaterHormannInterpolator` that follows.
 
+## scipy: `BarycentricInterpolator.add_xi` updates prior weights with the wrong sign
+
+- **Affects:** SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),
+  `scipy/interpolate/_polyint.py`, `BarycentricInterpolator.add_xi`.
+- **Evidence:** the source multiplies each prior denominator by
+  `(x_new - x_prior)`, while the constructor's denominator uses
+  `(x_prior - x_new)`. This reverses the sign of every prior weight when a node
+  is appended. With `BarycentricInterpolator([0., 1.], [0., 1.], rng=0)` and
+  `add_xi([2.], [4.])`, SciPy returns `p(0.5) = 0.9999999999999999` and
+  `p'(0.5) = 0.2`. A fresh SciPy interpolator with all three samples returns
+  `0.25000000000000006` and `1.0000000000000002`; the independent polynomial
+  `x²` gives exactly `0.25` and `1`. SciPy's second derivative after append is
+  `-4.6`, versus the exact `2`. The pinned reproducer is the
+  `bary_x2_add_xi_scipy_bug` row in
+  `crates/tsci-interpolate/tests/data/barycentric/cases.csv`; its generator
+  verifies the SciPy source hashes
+  `5fbaad29bf2fc497d71d0d105e7bb026f58a720a6963df1c1a2c01e55ac70f02`
+  (`_bary_rational.py`) and
+  `2b4a3c15c45e1de662da82144e781864356e81f9be89559367973e15dbf3b83c`
+  (`_polyint.py`).
+- **Upstream:** not reported.
+- **Here:** `BarycentricInterpolator::add_xi` validates the complete appended
+  state, recomputes polynomial weights from every node, and commits the new
+  state atomically. The regression test compares values and first and second
+  derivatives against the independent `x²` polynomial.
+
 ## scipy: `AAA` warns "failed to converge" also when it converged at the last allowed iteration
 
 - **Affects:** SciPy v1.16.3, `AAA._compute_weights`, lines 511-516: the loop `break`s when `max_error <= atol`, and the

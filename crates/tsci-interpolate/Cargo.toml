@@ -1,6 +1,6 @@
 [package]
 name = "tsci-interpolate"
-description = "AAA rational approximation (a port of scipy.interpolate.AAA) and its barycentric evaluation, in pure Rust"
+description = "Pure Rust AAA and Floater-Hormann rational interpolation and barycentric polynomial interpolation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ repository.workspace = true
 license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
 readme = "README.md"
 documentation = "https://docs.rs/tsci-interpolate"
-keywords = ["interpolation", "rational-approximation", "aaa", "barycentric", "scipy"]
+keywords = ["interpolation", "rational-approximation", "aaa", "barycentric", "floater-hormann"]
 categories = ["mathematics", "science"]
 publish = false
 

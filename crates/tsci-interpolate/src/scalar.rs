@@ -30,6 +30,19 @@ pub type c64 = Complex<f64>;
 pub(crate) fn cdiv(a: c64, b: c64) -> c64 {
     let (ar, ai, br, bi) = (a.re, a.im, b.re, b.im);
     let (abs_br, abs_bi) = (br.abs(), bi.abs());
+    // Smith's reciprocal scaling overflows for a subnormal real divisor even
+    // when the component-wise quotients are representable. Restrict this path
+    // to that finite case so the established NaN, infinity, and zero behavior
+    // below remains unchanged.
+    if bi == 0.0
+        && br != 0.0
+        && br.is_finite()
+        && ar.is_finite()
+        && ai.is_finite()
+        && abs_br <= 1.0 / f64::MAX
+    {
+        return Complex::new(ar / br, ai / br);
+    }
     if abs_br >= abs_bi {
         if abs_br == 0.0 && abs_bi == 0.0 {
             // division by zero: numpy returns (ar / 0, ai / 0)

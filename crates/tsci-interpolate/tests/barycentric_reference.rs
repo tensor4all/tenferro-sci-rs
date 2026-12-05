@@ -144,6 +144,7 @@ fn scipy_reference_cases_replay() {
                 assert_near(
                     &interpolator
                         .eval(&queries.iter().map(|x| x.re).collect::<Vec<_>>())
+                        .unwrap()
                         .iter()
                         .map(|&x| C::new(x, 0.0))
                         .collect::<Vec<_>>(),
@@ -286,6 +287,44 @@ fn floater_hormann_validates_degree_after_filtering_and_deduplication() {
 }
 
 #[test]
+fn floater_hormann_interpolates_complex_values() {
+    let points = [0.0, 1.0, 2.0].map(|x| C::new(x, 0.0));
+    let values = [0.0, 1.0, 2.0].map(|x| C::new(x, x));
+    let interpolator =
+        FloaterHormannInterpolator::with_degree(points.to_vec(), values.to_vec(), 1, &[]).unwrap();
+    assert_near(
+        &interpolator
+            .eval(&[C::new(0.5, 0.25), C::new(1.5, -0.5)])
+            .unwrap(),
+        &[C::new(0.25, 0.75), C::new(2.0, 1.0)],
+        "complex Floater-Hormann interpolation of (1+i)x",
+    );
+}
+
+#[test]
+fn floater_hormann_reports_empty_filtered_data_and_nonfinite_nodes() {
+    let error = FloaterHormannInterpolator::with_degree(
+        vec![0.0, 1.0],
+        vec![f64::NAN, f64::INFINITY],
+        0,
+        &[],
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        tsci_interpolate::InterpolationError::EmptyNodes
+    ));
+
+    let error =
+        FloaterHormannInterpolator::with_degree(vec![0.0, f64::NAN], vec![0.0, 1.0], 0, &[])
+            .unwrap_err();
+    assert!(matches!(
+        error,
+        tsci_interpolate::InterpolationError::NonFiniteNode { index: 1 }
+    ));
+}
+
+#[test]
 fn polynomial_interpolator_reuses_weights_and_mutations_are_atomic() {
     let mut interpolator =
         BarycentricInterpolator::<f64>::new(vec![0.0, 1.0, 2.0], None, &[]).unwrap();
@@ -381,4 +420,20 @@ fn barycentric_function_evaluates_requested_derivative_order() {
         vec![1.0],
     );
     let _complex_type_check: c64 = C::new(0.0, 0.0);
+}
+
+#[test]
+fn complex_polynomial_weights_keep_subnormal_real_scaling_representable() {
+    let unit = f64::from_bits(1);
+    let interpolator = BarycentricInterpolator::new(
+        vec![C::new(0.0, 0.0), C::new(unit, 0.0), C::new(2.0 * unit, 0.0)],
+        Some(vec![C::new(0.0, 0.0), C::new(1.0, 0.0), C::new(4.0, 0.0)]),
+        &[],
+    )
+    .unwrap();
+    assert_weights_up_to_scale(
+        interpolator.weights(),
+        &[C::new(1.0, 0.0), C::new(-2.0, 0.0), C::new(1.0, 0.0)],
+        "complex nodes with subnormal real spacing",
+    );
 }

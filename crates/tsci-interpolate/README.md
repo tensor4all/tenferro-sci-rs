@@ -1,8 +1,18 @@
 # tsci-interpolate
 
-Pure Rust AAA rational approximation and barycentric evaluation for `f64` and
-`Complex<f64>` samples. It includes support-point selection, evaluation, poles,
-residues, roots and cleanup operations, using `colmat` for its linear algebra.
+Pure Rust interpolation and rational approximation for `f64` and
+`Complex<f64>` data. The crate provides AAA rational approximation with support
+selection, evaluation, poles, residues, roots and cleanup operations; the
+Floater-Hormann rational interpolator; and polynomial barycentric interpolation
+with reusable weights, derivatives, and append or value-update methods.
+`colmat` provides its matrix products and linear algebra.
+
+Floater-Hormann samples are filtered for non-finite value rows, sorted by node
+(real part, then imaginary part for complex nodes), and deduplicated while
+retaining the first surviving sample. Polynomial nodes must be finite and
+distinct; custom weights must correspond to those nodes. Values use sample-major
+storage with trailing batch entries: `values[node * batch_len + batch]`. All
+APIs use one scalar type for nodes and values.
 
 See the [SciPy mapping table](https://docs.rs/tsci-interpolate/latest/tsci_interpolate/#scipy-mapping)
 for the function mapping and documented accuracy bounds.

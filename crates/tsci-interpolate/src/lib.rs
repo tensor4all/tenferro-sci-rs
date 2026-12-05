@@ -1,6 +1,7 @@
-//! Rational approximation in pure Rust: [`Aaa`], a port of SciPy's `scipy.interpolate.AAA`, and the barycentric rational
-//! function [`BarycentricRational`] it is built on (`_BarycentricRational` in SciPy), which `FloaterHormannInterpolator` will
-//! reuse.
+//! Interpolation and rational approximation in pure Rust: [`Aaa`], the
+//! [`FloaterHormannInterpolator`] rational interpolant, and polynomial
+//! [`BarycentricInterpolator`] with [`barycentric_interpolate`]. The rational
+//! interpolants share [`BarycentricRational`].
 //!
 //! The crate is an independent core: it depends on no tenferro crate, takes plain slices (`&[f64]` or `&[Complex<f64>]`) and
 //! returns `Vec`s. The tensor, autodiff and batching layer is `tenferro-interpolate`'s job. The linear algebra (the SVD that
@@ -31,9 +32,11 @@
 //!
 //! # SciPy mapping
 //!
-//! The reference is SciPy 1.16.3 (commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`), `scipy/interpolate/_bary_rational.py`.
-//! The goal is mathematical parity, not bit-for-bit agreement: the tests replay SciPy's recorded runs
-//! (`tests/data/aaa/README.md` states the comparison and the tolerance of every quantity).
+//! The references are SciPy 1.16.3 (commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`),
+//! `scipy/interpolate/_bary_rational.py` and `_polyint.py`. The goal is
+//! mathematical parity, not bit-for-bit agreement. Reference tolerances and
+//! case qualifications are recorded in `tests/data/aaa/README.md` and
+//! `tests/data/barycentric/README.md`.
 //!
 //! | `scipy.interpolate` | `tsci-interpolate` | Agreement |
 //! |---|---|---|
@@ -44,11 +47,19 @@
 //! | `AAA.__call__` | [`Aaa::eval`], [`Aaa::eval_one`] | `1e-11` at finite points, `1e-12` at infinity, SciPy's weights in |
 //! | `AAA.poles()`, `.residues()`, `.roots()` | [`Aaa::poles`], [`Aaa::residues`], [`Aaa::roots`] | `1e-6`, `1e-5`, `1e-5`, SciPy's weights in |
 //! | `AAA.clean_up(cleanup_tol)` | [`Aaa::clean_up`] | The same doublets and support points; the new weights are optimal for the least-squares problem |
+//! | `FloaterHormannInterpolator(x, f, d=3)` | [`FloaterHormannInterpolator::new`], [`FloaterHormannInterpolator::with_degree`] | Values and weights agree for finite real nodes after dropping non-finite value rows, sorting and retaining the first surviving duplicate; weights are compared up to scale |
+//! | `FloaterHormannInterpolator.__call__` | [`FloaterHormannInterpolator::eval`] | `2e-13` relative or `2e-14` absolute for the recorded SciPy values |
 //! | `_BarycentricRational.__call__`, `.poles`, `.residues`, `.roots` | [`BarycentricRational`] | As above; evaluation also for a batch shape, see below |
+//! | `BarycentricInterpolator(xi, yi=None)` | [`BarycentricInterpolator::new`], [`BarycentricInterpolator::with_weights`] | Finite distinct nodes; supplied weights are normalized by a common scale |
+//! | `BarycentricInterpolator.xi`, `.yi`, `.wi` | [`BarycentricInterpolator::points`], [`BarycentricInterpolator::values`], [`BarycentricInterpolator::weights`] | The node, sample-value, and normalized-weight slices |
+//! | `BarycentricInterpolator.set_yi(yi)` | [`BarycentricInterpolator::set_yi`] | Same values and atomic validation |
+//! | `BarycentricInterpolator.add_xi(xi, yi)` | [`BarycentricInterpolator::add_xi`] | Recomputes weights from all nodes; SciPy 1.16.3's incremental update has a sign defect (recorded below and in `docs/upstream-issues.md`) |
+//! | `BarycentricInterpolator.__call__` | [`BarycentricInterpolator::eval`] | `2e-13` relative or `2e-14` absolute for the recorded values |
+//! | `BarycentricInterpolator.derivative(x, der)` | [`BarycentricInterpolator::derivative`], [`BarycentricInterpolator::derivatives`] | Checked on nodes and away from nodes through degree plus one |
+//! | `barycentric_interpolate(xi, yi, x, der=0)` | [`barycentric_interpolate`] | Evaluates the requested derivative from computed polynomial weights |
 //! | the `RuntimeWarning` "failed to converge" | [`Aaa::fit`] returns [`AaaError::NotConverged`]; [`Aaa::fit_best_effort`] returns the fit and [`AaaReport::converged`]` == false` | Deliberate: see below |
 //!
-//! Not provided in this PR: `FloaterHormannInterpolator` (next), `pade`, and the multivariate case (AAA approximates a
-//! function of one variable).
+//! Not provided: `pade` and the multivariate case (AAA approximates a function of one variable).
 //!
 //! # How a caller learns that the fit did not converge
 //!
@@ -74,19 +85,28 @@
 //!   types only (see [`Scalar`]).
 //! - Real data are real: `f64` input runs in real arithmetic like SciPy's `float64` path. SciPy's `x` and `y` may differ in
 //!   dtype (real `x`, complex `y`); here they are one type, so convert `x` to `Complex<f64>`.
-//! - SciPy's `y` must be one-dimensional for `AAA`; the batch shape lives in [`BarycentricRational`] only (for
-//!   `FloaterHormannInterpolator`), and its `eval` gives each batch entry its own limit at infinity (SciPy 1.16.3 sums over
-//!   the batch axis there).
+//! - SciPy's `y` must be one-dimensional for `AAA`. The Floater-Hormann and polynomial interpolators accept trailing batch
+//!   axes; Floater-Hormann evaluation gives each batch entry its own limit at infinity (SciPy 1.16.3 sums over the batch axis).
+//! - Polynomial `add_xi` recomputes all weights after validation. SciPy 1.16.3 updates prior weights with the wrong sign,
+//!   producing incorrect values and derivatives after an append; see `docs/upstream-issues.md`.
+//! - This crate uses one scalar type for nodes and values (`f64` or `Complex<f64>`), and stores values in sample-major order
+//!   with trailing batch entries, `values[node * batch_len + batch]`.
 
 #[cfg(test)]
 extern crate self as tsci_interpolate;
 
 mod aaa;
 mod barycentric;
+mod floater_hormann;
+mod interpolation;
 mod linalg;
+mod polynomial;
 mod scalar;
 
 pub use aaa::{Aaa, AaaConfig, AaaError, AaaReport};
 pub use barycentric::{BarycentricError, BarycentricRational};
+pub use floater_hormann::FloaterHormannInterpolator;
+pub use interpolation::InterpolationError;
 pub use linalg::LinalgError;
+pub use polynomial::{barycentric_interpolate, BarycentricInterpolator};
 pub use scalar::{c64, Complex, Scalar};
