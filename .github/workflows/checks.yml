@@ -381,6 +381,9 @@ jobs:
       - name: Compare the regenerated AAA data with the committed CSV
         run: uv run scripts/gen_interpolate_aaa_reference.py --check
 
+      - name: Compare regenerated barycentric interpolation data with the committed CSV
+        run: uv run scripts/gen_interpolate_barycentric_reference.py --check
+
   # tsci-interpolate must stay pure Rust at build time, like tsci-optimize (REPOSITORY_RULES: no C, C++ or Fortran build dependency); its only
   # linear algebra is colmat, pinned with default-features = false. Fail if a native-build crate is in its tree.
   tsci-interpolate-pure-rust:
