@@ -1,13 +1,23 @@
 # tsci-interpolate
 
-Pure Rust interpolation algorithms for `f64` and `Complex<f64>` values. The
-crate provides AAA rational approximation and barycentric evaluation, plus
-rectilinear-grid interpolation through `RegularGridInterpolator` and `interpn`
+Pure Rust interpolation tools for `f64` and `Complex<f64>` samples. The crate
+includes AAA rational approximation and barycentric evaluation, plus a shared
+piecewise-polynomial representation with cubic Hermite, shape-preserving PCHIP,
+Akima and Makima interpolators. PCHIP and Akima follow SciPy's real-ordinate
+contract; cubic Hermite splines and `PPoly` also support complex values.
+
+`PPoly` stores local power coefficients in row-major `[power, interval,
+batch...]` order. Its evaluation, derivatives, continuous antiderivative,
+integration and real roots are shared by all local cubic interpolators. General
+polynomial roots use the `colmat` eigenvalue backend.
+
+Rectilinear-grid interpolation uses `RegularGridInterpolator` and `interpn`
 with `linear`, `nearest`, and degree-one `slinear` methods. AAA uses `colmat`
-for its linear algebra; grid interpolation blends sparse grid corners directly.
+for its linear algebra. Grid interpolation blends sparse grid corners directly.
 
 See the [SciPy mapping table](https://docs.rs/tsci-interpolate/latest/tsci_interpolate/#scipy-mapping)
-for the function mapping and documented accuracy bounds.
+for the function mapping and documented accuracy bounds. The piecewise fixtures
+are checked against SciPy 1.16.3 by `scripts/gen_interpolate_piecewise_reference.py`.
 
 ## Grid layout and accuracy
 

@@ -1,5 +1,6 @@
-//! Interpolation algorithms in pure Rust: [`Aaa`], a port of SciPy's `scipy.interpolate.AAA`; the barycentric rational
-//! function [`BarycentricRational`] it is built on (`_BarycentricRational` in SciPy); and rectilinear-grid interpolation
+//! Interpolation and rational approximation in pure Rust. [`Aaa`] ports SciPy's `scipy.interpolate.AAA` and uses
+//! [`BarycentricRational`] for barycentric rational evaluation. Local piecewise-polynomial interpolation uses [`PPoly`],
+//! [`CubicHermiteSpline`], [`PchipInterpolator`] and [`Akima1DInterpolator`]. Rectilinear-grid interpolation is available
 //! through [`RegularGridInterpolator`] and [`interpn`].
 //!
 //! The crate is an independent core: it depends on no tenferro crate, takes plain slices (`&[f64]` or `&[Complex<f64>]`) and
@@ -47,6 +48,10 @@
 //! | `AAA.clean_up(cleanup_tol)` | [`Aaa::clean_up`] | The same doublets and support points; the new weights are optimal for the least-squares problem |
 //! | `_BarycentricRational.__call__`, `.poles`, `.residues`, `.roots` | [`BarycentricRational`] | As above; evaluation also for a batch shape, see below |
 //! | the `RuntimeWarning` "failed to converge" | [`Aaa::fit`] returns [`AaaError::NotConverged`]; [`Aaa::fit_best_effort`] returns the fit and [`AaaReport::converged`]` == false` | Deliberate: see below |
+//! | `PPoly` (`__call__`, `derivative`, `antiderivative`, `integrate`, `roots`) | [`PPoly`] | Values and derivatives checked to `2e-13` absolute + `2e-12` relative; direct roots through degree two to `2e-12` absolute + relative, with a cubic companion-root residual checked separately |
+//! | `CubicHermiteSpline` | [`CubicHermiteSpline`] | Coefficients to `2e-14` absolute + `2e-13` relative; values, derivatives, antiderivative and integration to `2e-13` absolute + `2e-12` relative, including complex batch values |
+//! | `PchipInterpolator`, `pchip_interpolate` | [`PchipInterpolator`], [`pchip_interpolate`], [`pchip_interpolate_batched`] | Coefficients to `2e-14` absolute + `2e-13` relative; values, derivatives, antiderivative and integration to `2e-13` absolute + `2e-12` relative; monotonicity checked on monotone samples |
+//! | `Akima1DInterpolator` (`method="akima"` or `method="makima"`) | [`Akima1DInterpolator`], [`AkimaMethod`] | Coefficients to `2e-14` absolute + `2e-13` relative; values, derivatives, antiderivative and integration to `2e-13` absolute + `2e-12` relative, including two-point data and disabled extrapolation |
 //! | `RegularGridInterpolator(points, values, method, bounds_error, fill_value)` | [`RegularGridInterpolator::new`], [`GridInterpolationOptions`], [`GridInterpolationMethod`] | Linear and slinear agree with SciPy and independent mpmath references within `2e-13` relative to `max(1, abs(reference))`; nearest agrees exactly on the recorded grid and midpoint cases |
 //! | `RegularGridInterpolator.__call__(xi)` | [`RegularGridInterpolator::evaluate`] | Same values and boundary behavior on the 13 recorded 1-D to 4-D cases; this API returns a flat point-major row-major buffer |
 //! | `interpn(points, values, xi, method, bounds_error, fill_value)` | [`interpn`] | Same contract and case-specific tolerances as `RegularGridInterpolator::evaluate` |
@@ -95,12 +100,17 @@ extern crate self as tsci_interpolate;
 mod aaa;
 mod barycentric;
 mod linalg;
+mod piecewise;
 mod regular_grid;
 mod scalar;
 
 pub use aaa::{Aaa, AaaConfig, AaaError, AaaReport};
 pub use barycentric::{BarycentricError, BarycentricRational};
 pub use linalg::LinalgError;
+pub use piecewise::{
+    pchip_interpolate, pchip_interpolate_batched, Akima1DInterpolator, AkimaMethod,
+    CubicHermiteSpline, Extrapolate, PPoly, PchipInterpolator, PiecewiseError,
+};
 pub use regular_grid::{
     interpn, GridInterpolationError, GridInterpolationMethod, GridInterpolationOptions,
     RegularGridInterpolator,
