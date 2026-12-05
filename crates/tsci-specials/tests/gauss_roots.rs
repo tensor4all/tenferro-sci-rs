@@ -278,3 +278,81 @@ fn invalid_orders_and_parameters_return_typed_errors() {
         GaussRuleErrorKind::InvalidParameter,
     );
 }
+
+#[test]
+fn direct_chebyshev_rules_preserve_symmetry_and_analytic_moments() {
+    use std::f64::consts::PI;
+    type Constructor = fn(usize) -> Result<GaussRule, tsci_specials::GaussRuleError>;
+    // In the normalized coordinate t in [-1, 1], the even moments of
+    // arcsine and semicircle probability measures come from beta integrals.
+    let first = [1.0, 0.0, 0.5, 0.0, 3.0 / 8.0, 0.0, 5.0 / 16.0, 0.0];
+    let second = [1.0, 0.0, 0.25, 0.0, 1.0 / 8.0, 0.0, 5.0 / 64.0, 0.0];
+    let rules: [(Constructor, f64, f64, f64, [f64; 8]); 6] = [
+        (roots_chebyt, 0.0, 1.0, PI, first),
+        (roots_chebyu, 0.0, 1.0, PI / 2.0, second),
+        (roots_chebyc, 0.0, 2.0, 2.0 * PI, first),
+        (roots_chebys, 0.0, 2.0, PI, second),
+        (roots_sh_chebyt, 0.5, 0.5, PI, first),
+        (roots_sh_chebyu, 0.5, 0.5, PI / 8.0, second),
+    ];
+    for (construct, center, radius, mass, moments) in rules {
+        for invalid in [0, 4097] {
+            assert_eq!(
+                construct(invalid).unwrap_err().kind(),
+                GaussRuleErrorKind::InvalidOrder
+            );
+        }
+        for n in [31, 32, 160, 4096] {
+            let rule = construct(n).unwrap();
+            let nodes = rule.nodes();
+            let weights = rule.weights();
+            assert_eq!(nodes.len(), n);
+            assert_eq!(weights.len(), n);
+            assert!(nodes.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(nodes.iter().all(|&x| (x - center).abs() < radius));
+            assert!(weights.iter().all(|&w| w.is_finite() && w > 0.0));
+            for i in 0..n / 2 {
+                let j = n - 1 - i;
+                assert_eq!(nodes[i] + nodes[j], 2.0 * center);
+                assert_eq!(weights[i], weights[j]);
+            }
+            if n % 2 == 1 {
+                assert_eq!(nodes[n / 2], center);
+            }
+            assert_mass(
+                rule.mu(),
+                mass,
+                MU_MPMATH_RTOL,
+                "Chebyshev",
+                "analytic mass",
+            );
+            for (degree, expected) in moments.into_iter().enumerate() {
+                let observed: f64 = nodes
+                    .iter()
+                    .zip(weights)
+                    .map(|(&x, &w)| w * ((x - center) / radius).powi(degree as i32))
+                    .sum();
+                assert!(
+                    (observed - mass * expected).abs() <= 2e-13 * mass,
+                    "n={n}, degree={degree}: {observed:e} vs {:e}",
+                    mass * expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_shifted_chebyshev_resolves_the_leftmost_node_at_max_order() {
+    // mpmath 1.3.0 at 256 and 640 bits, evaluated as (1-cos(theta))/2.
+    for (rule, expected) in [
+        (roots_sh_chebyt(4096).unwrap(), 3.6767141074427637e-08_f64),
+        (roots_sh_chebyu(4096).unwrap(), 1.4699677436351626e-07_f64),
+    ] {
+        let actual = rule.nodes()[0];
+        assert!(
+            (actual - expected).abs() <= 5e-15 * expected,
+            "left node: {actual:e} vs {expected:e}"
+        );
+    }
+}
