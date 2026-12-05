@@ -393,3 +393,15 @@ jobs:
         run: uv run scripts/gen_poisson_reference.py --self-test
       - name: Regenerate Poisson mathematical and parity data
         run: uv run scripts/gen_poisson_reference.py --check
+
+  bessel-ratio-reference:
+    name: Real-order Bessel ratio reference data
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check independent Bessel-ratio oracles
+        run: uv run scripts/gen_bessel_ratio_reference.py --self-test
+      - name: Regenerate Bessel-ratio references
+        run: uv run scripts/gen_bessel_ratio_reference.py --check

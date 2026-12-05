@@ -16,6 +16,8 @@
 //!   or slow, the port replaces it with one written independently from the
 //!   DLMF (its documentation and module header say so; for example the
 //!   polynomial approximations of [`exp1`] and the tables of [`i0`]).
+//!   The real-order modified Bessel ratios use a shared Perron fraction
+//!   evaluated directly in the caller's arithmetic.
 //! * **`Df64`** (feature `xprec` only) runs algorithms for its own precision,
 //!   because Cephes' rational approximations stop at double precision: series,
 //!   asymptotic expansions and recurrences truncated at the type's epsilon, and
@@ -39,6 +41,8 @@
 //! | `rgamma(x)` | [`rgamma`] | 1e-29 |
 //! | `gammainc(a,x)`, `gammaincc(a,x)` | [`gammainc`], [`gammaincc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; see [`gammainc`] |
 //! | `gammaincinv(a,p)`, `gammainccinv(a,q)` | [`gammaincinv`], [`gammainccinv`] | `2e-29` relative, plus 4 minimum-subnormal units |
+//! | `_iv_ratio(v,x)` | [`iv_ratio`] | `2e-29` relative plus four minimum-subnormal units; real order `v >= 1/2` |
+//! | `_iv_ratio_c(v,x)` | [`iv_ratio_c`] | `2e-29` relative plus four minimum-subnormal units; direct complement retains small tails |
 //! | `chdtr(v,x)`, `chdtrc(v,x)` | [`chdtr`], [`chdtrc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units |
 //! | `chdtri(v,p)` | [`chdtri`] | `2e-29` relative, plus 8 minimum-subnormal units |
 //! | `pdtr(k,m)`, `pdtrc(k,m)` | [`pdtr`], [`pdtrc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; real counts are floored |
@@ -268,6 +272,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod bessel_ratio;
 mod chi_square;
 mod gauss_roots;
 mod generic;
@@ -277,6 +282,7 @@ mod real;
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod xsf;
 
+pub use bessel_ratio::{iv_ratio, iv_ratio_c};
 pub use chi_square::{chdtr, chdtrc, chdtri};
 pub use gauss_roots::{
     roots_chebyc, roots_chebys, roots_chebyt, roots_chebyu, roots_gegenbauer, roots_genlaguerre,
