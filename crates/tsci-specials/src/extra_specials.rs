@@ -180,13 +180,29 @@ pub fn polygamma(n: usize, x: f64) -> f64 {
     }
 
     let integer_part = x.floor();
+    let log_left = log_hurwitz_zeta_integer(s, 1.0 - x);
+    // Offset from the nearest half-integer centre; exact for |offset| <= 1/4
+    // because the centre and `x` then agree within a factor of two.
+    let offset = x - (integer_part + 0.5);
+    if offset.abs() <= HALF_INTEGER_WINDOW {
+        // ζ(s, 1/2 - t) - ζ(s, 1/2 + t) is far smaller than either term, so
+        // it is summed from its odd Taylor series instead of subtracted.
+        let log_difference = log_odd_hurwitz_difference(s, offset.abs());
+        let difference_positive = offset >= 0.0;
+        if n.is_multiple_of(2) {
+            // ζ(c) - ζ(f) - ζ(left) with D = ζ(c) - ζ(f) = ±|D|.
+            let (sign, log_abs) = if offset == 0.0 {
+                (-1.0, log_left)
+            } else if difference_positive {
+                signed_log_difference(log_difference, log_left)
+            } else {
+                (-1.0, log_add_exp(log_difference, log_left))
+            };
+            return sign * (log_factorial + log_abs).exp();
+        }
+    }
     let fractional = x - integer_part;
     let complementary_fractional = (integer_part + 1.0) - x;
-    let log_left = log_hurwitz_zeta_integer(s, 1.0 - x);
-    if n.is_multiple_of(2) && fractional == 0.5 {
-        // ζ(s, 1/2) cancels exactly between the two reflected terms.
-        return -(log_factorial + log_left).exp();
-    }
     let log_fractional = log_hurwitz_zeta_integer(s, fractional);
     let log_complement = log_hurwitz_zeta_integer(s, complementary_fractional);
     let (sign, log_abs) = if n.is_multiple_of(2) {
@@ -197,6 +213,43 @@ pub fn polygamma(n: usize, x: f64) -> f64 {
         signed_log_difference(log_positive, log_left)
     };
     sign * (log_factorial + log_abs).exp()
+}
+
+/// Half-width, around a half-integer, of the window where the reflected
+/// difference `ζ(s, 1/2 - t) - ζ(s, 1/2 + t)` uses its Taylor series.
+const HALF_INTEGER_WINDOW: f64 = 1e-2;
+
+/// `ln(ζ(s, 1/2 - t) - ζ(s, 1/2 + t))` for `0 < t <= HALF_INTEGER_WINDOW`
+/// (and `-∞` at `t = 0`), from
+/// `2 Σ_{k odd} (s)_k / k! ζ(s + k, 1/2) t^k`.
+fn log_odd_hurwitz_difference(s: f64, t: f64) -> f64 {
+    if t == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    let log_t = t.ln();
+    let mut logs: Vec<f64> = Vec::new();
+    // log of (s)_k / k! for the current k.
+    let mut log_coefficient = 0.0;
+    let mut previous = f64::NEG_INFINITY;
+    let mut k = 0_usize;
+    while k < 400 {
+        k += 1;
+        let kf = k as f64;
+        log_coefficient += ((s + kf - 1.0) / kf).ln();
+        if k.is_multiple_of(2) {
+            continue;
+        }
+        let term = log_coefficient + kf * log_t + log_hurwitz_zeta_integer(s + kf, 0.5);
+        let peak = logs.iter().copied().fold(term, f64::max);
+        logs.push(term);
+        if logs.len() > 2 && term < previous && term < peak - 45.0 {
+            break;
+        }
+        previous = term;
+    }
+    let peak = logs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let sum: f64 = logs.iter().map(|value| (value - peak).exp()).sum();
+    core::f64::consts::LN_2 + peak + sum.ln()
 }
 
 /// The logarithm of the multivariate gamma function, `ln Γ_d(a)`.

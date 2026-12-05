@@ -104,6 +104,111 @@ fn max_propagating_nan(values: &[f64]) -> f64 {
     maximum
 }
 
+const LN2_HI: f64 = 6.931_471_803_691_238e-1;
+const LN2_LO: f64 = 1.908_214_929_270_587_7e-10;
+
+/// A finite-precision mantissa with an unbounded binary exponent.
+#[derive(Clone, Copy)]
+struct ScaledSum {
+    mantissa: f64,
+    exponent: i64,
+}
+
+/// Splits a finite nonzero `x` into `(m, e)` with `|m|` in `[0.5, 1)`.
+fn split_binary(x: f64) -> (f64, i64) {
+    let (x, bias) = if x.abs() < f64::MIN_POSITIVE {
+        (x * 2.0_f64.powi(100), -100)
+    } else {
+        (x, 0)
+    };
+    let bits = x.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i64 - 1022;
+    let mantissa = f64::from_bits((bits & !(0x7ff_u64 << 52)) | (1022_u64 << 52));
+    (mantissa, exponent + bias)
+}
+
+impl ScaledSum {
+    const ZERO: Self = Self {
+        mantissa: 0.0,
+        exponent: 0,
+    };
+
+    fn add(self, mantissa: f64, exponent: i64) -> Self {
+        if mantissa == 0.0 {
+            return self;
+        }
+        if self.mantissa == 0.0 {
+            return Self { mantissa, exponent };
+        }
+        let (high, low) = if self.exponent >= exponent {
+            (self, Self { mantissa, exponent })
+        } else {
+            (Self { mantissa, exponent }, self)
+        };
+        let gap = high.exponent - low.exponent;
+        if gap > 2000 {
+            return high;
+        }
+        let total = high.mantissa + low.mantissa * 2.0_f64.powi(-(gap as i32));
+        if total == 0.0 {
+            return Self::ZERO;
+        }
+        let (mantissa, shift) = split_binary(total);
+        Self {
+            mantissa,
+            exponent: high.exponent + shift,
+        }
+    }
+}
+
+/// `log|sum_i w_i exp(a_i)|` and its sign for finite `a_i` and finite nonzero
+/// `w_i`. Each term is kept as a mantissa and an unbounded binary exponent,
+/// relative to the largest `a_i`, so the weights are never folded into the
+/// exponent (which rounds for large `a_i`) and a term that survives a
+/// cancellation of larger ones is not flushed to zero by a fixed scale.
+fn finite_signed_logsumexp(
+    values: &[f64],
+    weights: Option<&[f64]>,
+    return_sign: bool,
+) -> (f64, f64) {
+    let mut reference = f64::NEG_INFINITY;
+    for (index, &value) in values.iter().enumerate() {
+        if weights.is_none_or(|slice| slice[index] != 0.0) && value > reference {
+            reference = value;
+        }
+    }
+    let mut terms: Vec<(i64, f64)> = Vec::with_capacity(values.len());
+    for (index, &value) in values.iter().enumerate() {
+        let weight = weights.map_or(1.0, |slice| slice[index]);
+        if weight == 0.0 {
+            continue;
+        }
+        let difference = value - reference;
+        let steps = (difference / core::f64::consts::LN_2).round();
+        let remainder = (difference - steps * LN2_HI) - steps * LN2_LO;
+        let (weight_mantissa, weight_exponent) = split_binary(weight);
+        terms.push((
+            steps as i64 + weight_exponent,
+            weight_mantissa * remainder.exp(),
+        ));
+    }
+    terms.sort_by_key(|term| core::cmp::Reverse(term.0));
+    let mut total = ScaledSum::ZERO;
+    for (exponent, mantissa) in terms {
+        total = total.add(mantissa, exponent);
+    }
+    if total.mantissa == 0.0 {
+        return (f64::NEG_INFINITY, 0.0);
+    }
+    let sign = total.mantissa.signum();
+    if !return_sign && sign < 0.0 {
+        return (f64::NAN, sign);
+    }
+    let exponent = total.exponent as f64;
+    let log_scale = exponent * LN2_HI + (total.mantissa.abs().ln() + exponent * LN2_LO);
+    (reference + log_scale, sign)
+}
+
 fn logsumexp_inner(
     values: &[f64],
     weights: Option<&[f64]>,
@@ -123,11 +228,15 @@ fn logsumexp_inner(
     let mut terms_log = Vec::with_capacity(values.len());
     let mut maximum = f64::NEG_INFINITY;
     let mut has_nan = false;
+    let mut all_finite = true;
     for (index, &value) in values.iter().enumerate() {
         let weight = weights.map_or(1.0, |slice| slice[index]);
         if weight == 0.0 {
             // SciPy masks zero-weight entries before combining with `a`.
             continue;
+        }
+        if !value.is_finite() || !weight.is_finite() {
+            all_finite = false;
         }
         let log_magnitude = value + weight.abs().ln();
         if log_magnitude.is_nan() {
@@ -136,6 +245,9 @@ fn logsumexp_inner(
             maximum = log_magnitude;
         }
         terms_log.push((log_magnitude, weight.signum()));
+    }
+    if all_finite && !terms_log.is_empty() {
+        return Ok(finite_signed_logsumexp(values, weights, return_sign));
     }
     if has_nan {
         maximum = f64::NAN;
@@ -789,7 +901,9 @@ pub fn kl_div(x: f64, y: f64) -> f64 {
         if relative.abs() <= 0.5 {
             x * relative.ln_1p() - difference
         } else {
-            x * (x.ln() - y.ln()) - difference
+            // x ln(x/y) - x + y, factored so the product cannot overflow
+            // while the finite result can still be represented.
+            x.mul_add((x.ln() - y.ln()) - 1.0, y)
         }
     } else {
         f64::INFINITY
@@ -852,12 +966,16 @@ pub fn pseudo_huber(delta: f64, r: f64) -> f64 {
     if magnitude.is_infinite() {
         return f64::INFINITY;
     }
-    let hypotenuse = delta.hypot(magnitude);
-    if hypotenuse.is_infinite() {
-        return f64::INFINITY;
+    // delta (hypot(delta, r) - delta) = delta r² / (hypot(delta, r) + delta),
+    // arranged with the smaller of delta and |r| as the ratio so that no
+    // intermediate under- or overflows when the result is representable.
+    if magnitude <= delta {
+        let ratio = magnitude / delta;
+        (magnitude / (1.0 + 1.0_f64.hypot(ratio))) * magnitude
+    } else {
+        let ratio = delta / magnitude;
+        (delta / (1.0_f64.hypot(ratio) + ratio)) * magnitude
     }
-    let fraction = (magnitude / hypotenuse) / (1.0 + delta / hypotenuse);
-    (delta * fraction) * magnitude
 }
 
 /// The periodic Dirichlet sinc `sin(n x/2) / (n sin(x/2))`.
@@ -885,8 +1003,49 @@ pub fn diric(x: f64, n: f64) -> f64 {
     let sine = half_x.sin();
     let denominator = n * sine;
     if denominator.abs() < 1e-14 {
-        return ((n - 1.0) * half_x).cos();
+        return scaled_cos(n - 1.0, half_x);
     }
-    let numerator = (n * half_x).sin();
-    numerator / denominator
+    scaled_sin(n, half_x) / denominator
+}
+
+/// `sin(n h)` for an integer-valued `n`. The product is formed exactly as a
+/// pair `p + e` so that the rounding of `n h` does not perturb a result near a
+/// zero of the sine; if `n h` overflows, the angle is built by repeated
+/// doubling of `(sin h, cos h)`.
+fn scaled_sin(n: f64, h: f64) -> f64 {
+    let product = n * h;
+    if product.is_finite() {
+        let error = n.mul_add(h, -product);
+        return product.sin() + error * product.cos();
+    }
+    rotated(n, h).0
+}
+
+/// `cos(n h)`, with the same treatment as [`scaled_sin`].
+fn scaled_cos(n: f64, h: f64) -> f64 {
+    let product = n * h;
+    if product.is_finite() {
+        let error = n.mul_add(h, -product);
+        return product.cos() - error * product.sin();
+    }
+    rotated(n, h).1
+}
+
+/// `(sin(n h), cos(n h))` by binary powering of the rotation by `h`.
+fn rotated(n: f64, h: f64) -> (f64, f64) {
+    let (mut base_sin, mut base_cos) = h.sin_cos();
+    let (mut sin, mut cos) = (0.0, 1.0);
+    let mut remaining = n;
+    while remaining >= 1.0 {
+        if remaining % 2.0 == 1.0 {
+            let next_sin = sin * base_cos + cos * base_sin;
+            cos = cos * base_cos - sin * base_sin;
+            sin = next_sin;
+        }
+        let doubled_sin = 2.0 * base_sin * base_cos;
+        base_cos = (base_cos - base_sin) * (base_cos + base_sin);
+        base_sin = doubled_sin;
+        remaining = (remaining / 2.0).floor();
+    }
+    (sin, cos)
 }
