@@ -20,6 +20,12 @@ Run from the repository root with a checkout of xsref:
 
 Output: crates/specials/tests/data/xsref/<function>.csv (committed;
 regenerating it is a separate commit).
+
+    uv run scripts/import_xsref.py --full-hyperu /tmp/hyperu_full.csv /path/to/xsref
+
+writes all 250,814 rows of the hyperu table (the committed CSV holds a deterministic subset,
+see SUBSET_RULE); the ignored test `hyperu_f64_matches_the_full_xsref_table` reads it from the
+environment variable XSREF_HYPERU_FULL_CSV.
 """
 
 from __future__ import annotations
@@ -797,6 +803,102 @@ def _kelvin_ref(k):
     return ref
 
 
+def _is_neg_int(x):
+    return x <= 0 and x == mp.floor(x)
+
+
+def hyp_scale(f, args, v):
+    """`|f| + sum_i |p_i df/dp_i|` over the arguments that are not exact small integers (and not 0).
+
+    The a priori error bound of the tests is `C 2^-104 scale` (`C` in tests/hypergeometric.rs): an
+    algorithm that rounds an argument-derived quantity (`c - a - b`, `x / (x - 1)`, ...) by
+    `2^-105` relative moves the result by `2^-105 sum |p df/dp|`. The derivative is a central
+    difference with the relative step 2^-100 at 500 bits (accurate to far better than the 2 digits
+    that matter). Generation fails if it cannot be evaluated.
+    """
+    total = abs(v)
+    for i, p in enumerate(args):
+        if p == 0 or (p == mp.floor(p) and abs(p) < 2**53):
+            continue
+        d = abs(p) * mp.mpf(2) ** -100
+        with mp.workprec(500):
+            hi = f(*[q + d if j == i else q for j, q in enumerate(args)])
+            lo = f(*[q - d if j == i else q for j, q in enumerate(args)])
+            if hi is None or lo is None or isinstance(hi, mp.mpc) or isinstance(lo, mp.mpc):
+                raise RuntimeError(f"condition number undefined: {f.__name__}{args}")
+            total += abs(p) * abs(hi - lo) / (2 * d)
+    return total
+
+
+def ref_hyp2f1(a, b, c, x):
+    """2F1(a, b; c; x) for real x < 1, x = 1 and polynomial cases; None where it is complex or
+    undefined (x > 1 with a non-terminating series, a pole of c reached before termination)."""
+    if x > 1 and not (_is_neg_int(a) or _is_neg_int(b)):
+        return None
+    if _is_neg_int(c) and not ((_is_neg_int(a) and a > c) or (_is_neg_int(b) and b > c)):
+        return None
+    if x == 1 and not (_is_neg_int(a) or _is_neg_int(b)) and c - a - b <= 0:
+        return None
+    with mp.workprec(mp.mp.prec + extra_bits(a, b, c, x, 1)):
+        a, b, c, x = (mp.mpf(v) for v in (a, b, c, x))
+        # mpmath's hypercomb splits c - a - b exactly only when it can; keep the arguments exact.
+        v = mp.hyp2f1(a, b, c, x)
+        return +mp.re(v) if isinstance(v, mp.mpc) and v.imag == 0 else +v
+
+
+def ref_hyperu(a, b, x):
+    """U(a, b, x) for x > 0 (x = 0 and x < 0 have no mpmath value here)."""
+    if x <= 0:
+        return None
+    with mp.workprec(mp.mp.prec + extra_bits(a, b, x, 1) + 64):
+        a, b, x = mp.mpf(a), mp.mpf(b), mp.mpf(x)
+        if _is_neg_int(a) and -a <= 4000:
+            return +_hyperu_poly(int(-a), b, x)
+        if _is_neg_int(a - b + 1) and (b - a - 1) <= 4000:
+            # DLMF 13.2.40: U(a, b, x) = x^(1-b) U(a - b + 1, 2 - b, x)
+            return +(x ** (1 - b) * _hyperu_poly(int(b - a - 1), 2 - b, x))
+        return +mp.hyperu(a, b, x)
+
+
+def _hyperu_poly(m, b, x):
+    """U(-m, b, x) = (-1)^m sum_k (-m)_k (b + k)_(m-k) x^k / k! (DLMF 13.2.7, finite for every b)."""
+    return (-1) ** m * mp.fsum(mp.rf(-m, k) * mp.rf(b + k, m - k) * x**k / mp.factorial(k) for k in range(m + 1))
+
+
+# The hyperu table has 250,814 rows and 225,170 of them carry a nonzero tolerance (xsf's own
+# rounding error, at most 45 eps for all but 4,251 rows). Committing the rows needs a deterministic
+# subset: SUBSET_RULE is written to the CSV header and is what `select_rows` implements.
+SCALE_TABLES = ("hyp2f1", "hyp2f1_cancel", "hyperu")  # these tables carry the dd_scale column (see hyp_scale)
+HYPERU_STRIDE = 40
+HYPERU_TOL_THRESHOLD = 1e-14
+SUBSET_RULE = {
+    "hyperu": (
+        f"subset of the 250,814 rows: every row with fallback set, every row whose gcc-linux-x86_64 tolerance exceeds "
+        f"{HYPERU_TOL_THRESHOLD:g}, and every {HYPERU_STRIDE}th row (0-based index % {HYPERU_STRIDE} == 0) of the others; "
+        f"`--full-hyperu PATH` writes all rows"
+    )
+}
+
+
+def select_rows(name, inp, out, tols):
+    """Indices of the rows to commit (all of them unless SUBSET_RULE has a rule for the table)."""
+    if name != "hyperu":
+        return list(range(len(inp)))
+    gcc = PLATFORMS.index("gcc-linux-x86_64")
+    return [
+        i
+        for i in range(len(inp))
+        if out[i]["fallback"] or tols[gcc][i]["err0"] > HYPERU_TOL_THRESHOLD or i % HYPERU_STRIDE == 0
+    ]
+
+
+# crate name -> (xsref group, platforms with an Err file). transform_cancellation has no
+# clang-darwin-aarch64 table: its column repeats the gcc-linux-x86_64 value.
+GROUPS = {
+    "hyp2f1_cancel": ("transform_cancellation", ["gcc-linux-x86_64", "other"]),
+}
+
+
 # (crate name, xsref name, signature, reference, output column)
 FUNCS = [
     ("gamma", "gamma", "d-d", ref_gamma, 0),
@@ -892,6 +994,10 @@ FUNCS = [
     ("beip", "beip", "d-d", _kelvin_ref(5), 0),
     ("kerp", "kerp", "d-d", _kelvin_ref(6), 0),
     ("keip", "keip", "d-d", _kelvin_ref(7), 0),
+    # Hypergeometric functions (#15). hyp1f1 has only a complex table.
+    ("hyp2f1", "hyp2f1", "d_d_d_d-d", ref_hyp2f1, 0),
+    ("hyp2f1_cancel", "hyp2f1", "d_d_d_d-d", ref_hyp2f1, 0),
+    ("hyperu", "hyperu", "d_d_d-d", ref_hyperu, 0),
 ]
 
 
@@ -914,6 +1020,21 @@ FUNCS += [
 ]
 
 
+def write_full_hyperu(xsref: Path, path: Path):
+    """All rows of the hyperu table: `a,b,x,desired,tol_gcc-linux-x86_64`, for the ignored
+    `hyperu_f64_matches_the_full_xsref_table` test (not committed: 250,814 rows)."""
+    d = xsref / "src" / "xsref" / "tables" / "scipy_special_tests" / "hyperu"
+    sig = "d_d_d-d"
+    inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+    out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+    tol = pq.read_table(d / f"Err_{sig}_gcc-linux-x86_64.parquet").to_pylist()
+    with open(path, "w") as f:
+        f.write("# a,b,x,desired,tol_gcc-linux-x86_64 (all rows of xsref scipy_special_tests/hyperu)\n")
+        for r, o, t in zip(inp, out, tol):
+            f.write(",".join(fmt(v) for v in (r["in0"], r["in1"], r["in2"], o["out0"], t["err0"])) + "\n")
+    print("wrote", len(inp), "rows to", path)
+
+
 def main(xsref: Path, only: list[str] | None = None):
     commit = subprocess.run(
         ["git", "-C", str(xsref), "rev-parse", "HEAD"],
@@ -921,7 +1042,7 @@ def main(xsref: Path, only: list[str] | None = None):
         text=True,
         check=True,
     ).stdout.strip()
-    tables = xsref / "src" / "xsref" / "tables" / "scipy_special_tests"
+    root_tables = xsref / "src" / "xsref" / "tables"
     OUT.mkdir(parents=True, exist_ok=True)
     mp.mp.prec = BASE_PREC
     if not only or "owens_t" in only:
@@ -929,7 +1050,8 @@ def main(xsref: Path, only: list[str] | None = None):
     for name, xname, sig, ref, col in FUNCS:
         if only and name not in only:
             continue
-        d = tables / xname
+        group, plats = GROUPS.get(name, ("scipy_special_tests", PLATFORMS))
+        d = root_tables / group / xname
         note = ""
         if name == "lambertw":
             inp, out, tols = read_lambertw(d, sig, PLATFORMS)
@@ -937,26 +1059,37 @@ def main(xsref: Path, only: list[str] | None = None):
         else:
             inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
             out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
-            tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+            tols = {p: pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in plats}
+            # Columns follow PLATFORMS; a missing clang-darwin-aarch64 table repeats the gcc one.
+            tols = [tols.get(p, tols["gcc-linux-x86_64"]) for p in PLATFORMS]
         if name == "expn":
             # SciPy's d_d loop truncates a non-integer n; xsref's one such row has no integer-order reference.
             keep = [i for i, r in enumerate(inp) if r["in0"] == math.floor(r["in0"])]
             note = f" ({len(inp) - len(keep)} row with a non-integer n dropped)" if len(keep) < len(inp) else ""
             inp, out, tols = [inp[i] for i in keep], [out[i] for i in keep], [[t[i] for i in keep] for t in tols]
+        total_rows = len(inp)
+        keep = select_rows(name, inp, out, tols)
+        if len(keep) < total_rows:
+            note += f" ({SUBSET_RULE[name]}; {len(keep)} rows)"
+            inp, out, tols = [inp[i] for i in keep], [out[i] for i in keep], [[t[i] for i in keep] for t in tols]
+        if group != "scipy_special_tests":
+            note += f" (group {group}; no clang-darwin-aarch64 table: that column repeats gcc-linux-x86_64)"
         nargs = len(inp[0])
         if name.startswith("gammainc"):
             record_cases("xsref",name,[[(row[f"in{j}"],0.) for j in range(nargs)] for row in inp])
         which = f" (output out{col})" if name.startswith(("ellipj_", "fresnel_", "sici_", "shichi_")) else ""
         which += note
         lines = [
-            f"# imported from scipy/xsref {commit} tables/scipy_special_tests/{xname}/*_{sig}.parquet{which}\n",
+            f"# imported from scipy/xsref {commit} tables/{group}/{xname}/*_{sig}.parquet{which}\n",
             f"# by scripts/import_xsref.py on {datetime.date.today().isoformat()}; xsref is BSD-3-Clause.\n",
             f"# dd_hi,dd_lo: mpmath {mp.__version__} at >= {BASE_PREC} bits at the same inputs (empty: pole or outside the domain); python {platform.python_version()}, scipy {scipy.__version__} (inverse seeds only).\n",
             "# columns: "
             + ",".join(f"a{i}" for i in range(nargs))
             + ",desired,fallback,"
             + ",".join(f"tol_{p}" for p in PLATFORMS)
-            + ",dd_hi,dd_lo\n",
+            + ",dd_hi,dd_lo"
+            + (",dd_scale" if name in SCALE_TABLES else "")
+            + "\n",
         ]
         for i, row in enumerate(inp):
             if name.startswith("gammainc") and i % 500 == 0:
@@ -964,6 +1097,7 @@ def main(xsref: Path, only: list[str] | None = None):
             args = [row[f"in{j}"] for j in range(nargs)]
             o = out[i]
             ddv = ("", "")
+            scale_cell = [""]
             if ref is not None and all(math.isfinite(a) for a in args):
                 try:
                     v = stable(ref, *args)
@@ -973,8 +1107,12 @@ def main(xsref: Path, only: list[str] | None = None):
                     v = None
                 if v is not None and not isinstance(v, mp.mpc):
                     ddv = tuple(fmt(c) for c in dd(v))
+                    if name in SCALE_TABLES:
+                        scale_cell = ["%.6e" % hyp_scale(ref, [mp.mpf(a) for a in args], v)]
             cells = [fmt(a) for a in args] + [fmt(o[f"out{col}"]), str(int(o["fallback"]))]
             cells += [fmt(t[i][f"err{col}"]) for t in tols] + list(ddv)
+            if name in SCALE_TABLES:
+                cells += scale_cell
             lines.append(",".join(cells) + "\n")
         (OUT / f"{name}.csv").write_text("".join(lines))
         print(name, len(inp))
@@ -983,4 +1121,7 @@ def main(xsref: Path, only: list[str] | None = None):
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
+    if sys.argv[1] == "--full-hyperu":
+        write_full_hyperu(Path(sys.argv[3]), Path(sys.argv[2]))
+        raise SystemExit(0)
     main(Path(sys.argv[1]), sys.argv[2:] or None)
