@@ -222,10 +222,18 @@ def _render() -> dict[str, str]:
         (200, 60.0),
         (200, 1e100),
     }
+    negative_half_integer_cancellation = {
+        (n, -3.5) for n in range(6, 21, 2)
+    }
     for n, x in polygamma_cases():
         expected = rd.stable(_polygamma_mp, n, x)
         scipy_value = float(sc.polygamma(n, x))
-        parity = "gamma-zeta-range" if (n, x) in parity_exceptions else "checked"
+        if (n, x) in parity_exceptions:
+            parity = "gamma-zeta-range"
+        elif (n, x) in negative_half_integer_cancellation:
+            parity = "negative-half-integer-cancellation"
+        else:
+            parity = "checked"
         polygamma_rows.append(
             {
                 "id": _row_id(str(n), x.hex()),
@@ -349,6 +357,11 @@ def _check_file(path: Path, generated: str) -> None:
                 exceptions[(row["id"], "scipy")] = rd.ToleranceException(
                     math.inf,
                     "SciPy's separate gamma and Hurwitz-zeta calls underflow/overflow before multiplication",
+                )
+            elif row["parity"] == "negative-half-integer-cancellation":
+                exceptions[(row["id"], "scipy")] = rd.ToleranceException(
+                    1.1,
+                    "SciPy's gamma-zeta formula loses precision to cancellation at negative half-integers",
                 )
     mismatches = rd.check(
         parity_old,

@@ -1,13 +1,12 @@
 //! Scalar extra special functions (#74): mathematical references are mpmath
 //! 1.3.0 at two precisions; SciPy 1.16.3 parity is checked separately.
 
-use tsci_specials::{
-    SpecialFunctionError, bernoulli, euler, multigammaln, polygamma, wrightomega,
-};
+use tsci_specials::{bernoulli, euler, multigammaln, polygamma, wrightomega, SpecialFunctionError};
 
 fn rows(text: &str) -> impl Iterator<Item = Vec<&str>> {
     text.lines()
         .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .skip(1)
         .map(|line| line.split(',').collect())
 }
 
@@ -31,7 +30,10 @@ fn assert_close(
     if want.is_nan() {
         assert!(got.is_nan(), "{name}({input}): got {got:?}, expected NaN");
     } else if want.is_infinite() {
-        assert_eq!(got, want, "{name}({input}) must match infinity classification and sign");
+        assert_eq!(
+            got, want,
+            "{name}({input}) must match infinity classification and sign"
+        );
     } else if want.abs() < f64::MIN_POSITIVE {
         let bound = absolute_tolerance + 2.0 * f64::from_bits(1);
         assert!(
@@ -39,7 +41,11 @@ fn assert_close(
             "{name}({input}): got {got:e}, expected {want:e}; absolute tolerance {bound:e} (two minimum-subnormal units)",
         );
         if want != 0.0 {
-            assert_eq!(got.is_sign_negative(), want.is_sign_negative(), "{name}({input}) lost a subnormal sign");
+            assert_eq!(
+                got.is_sign_negative(),
+                want.is_sign_negative(),
+                "{name}({input}) lost a subnormal sign"
+            );
         }
     } else {
         let bound = absolute_tolerance + relative_tolerance * want.abs();
@@ -54,7 +60,11 @@ fn assert_close(
 #[test]
 fn polygamma_matches_mpmath_and_scipy_separately() {
     let rows: Vec<_> = rows(include_str!("data/polygamma.csv")).collect();
-    assert!(rows.len() >= 380, "only {} requested polygamma cases", rows.len());
+    assert!(
+        rows.len() >= 380,
+        "only {} requested polygamma cases",
+        rows.len()
+    );
     let mut orders = [false; 21];
     let mut negative_and_positive = [[false; 2]; 21];
     for row in rows {
@@ -90,8 +100,16 @@ fn polygamma_matches_mpmath_and_scipy_separately() {
             );
         }
     }
-    assert!(orders.into_iter().all(|seen| seen), "each order 0 through 20 is checked");
-    assert!(negative_and_positive.into_iter().all(|sides| sides == [true, true]), "each order 0 through 20 is checked on both sides of zero");
+    assert!(
+        orders.into_iter().all(|seen| seen),
+        "each order 0 through 20 is checked"
+    );
+    assert!(
+        negative_and_positive
+            .into_iter()
+            .all(|sides| sides == [true, true]),
+        "each order 0 through 20 is checked on both sides of zero"
+    );
 }
 
 #[test]
@@ -103,20 +121,42 @@ fn polygamma_poles_and_infinities_follow_the_documented_convention() {
             f64::INFINITY
         };
         for pole in [0.0, -1.0, -2.0] {
-            assert_eq!(polygamma(n, pole), expected, "exact SciPy pole convention, n={n}, x={pole}");
+            assert_eq!(
+                polygamma(n, pole),
+                expected,
+                "exact SciPy pole convention, n={n}, x={pole}"
+            );
         }
     }
-    assert!(polygamma(0, -1.0).is_nan(), "digamma keeps its NaN convention at negative integer poles");
-    assert_eq!(polygamma(2, f64::INFINITY).to_bits(), (-0.0_f64).to_bits(), "positive infinity returns the parity-signed zero");
-    assert_eq!(polygamma(3, f64::INFINITY).to_bits(), 0.0_f64.to_bits(), "positive infinity returns the parity-signed zero");
-    assert!(polygamma(20, f64::NEG_INFINITY).is_nan(), "negative infinity has no real limit");
+    assert!(
+        polygamma(0, -1.0).is_nan(),
+        "digamma keeps its NaN convention at negative integer poles"
+    );
+    assert_eq!(
+        polygamma(2, f64::INFINITY).to_bits(),
+        (-0.0_f64).to_bits(),
+        "positive infinity returns the parity-signed zero"
+    );
+    assert_eq!(
+        polygamma(3, f64::INFINITY).to_bits(),
+        0.0_f64.to_bits(),
+        "positive infinity returns the parity-signed zero"
+    );
+    assert!(
+        polygamma(20, f64::NEG_INFINITY).is_nan(),
+        "negative infinity has no real limit"
+    );
     assert!(polygamma(20, f64::NAN).is_nan(), "NaN input returns NaN");
 }
 
 #[test]
 fn multigammaln_matches_mpmath_and_scipy_separately() {
     let data: Vec<_> = rows(include_str!("data/multigammaln.csv")).collect();
-    assert_eq!(data.len(), 14, "all requested dimensions and domain-edge cases are present");
+    assert_eq!(
+        data.len(),
+        14,
+        "all requested dimensions and domain-edge cases are present"
+    );
     for row in data {
         let (a, d) = (number(row[1]), row[2].parse::<usize>().unwrap());
         let got = multigammaln(a, d).unwrap();
@@ -139,11 +179,11 @@ fn multigammaln_matches_mpmath_and_scipy_separately() {
     }
     assert!(matches!(
         multigammaln(1.0, 0),
-        Err(SpecialFunctionError::InvalidDimension { d: 0 })
+        Err(SpecialFunctionError::InvalidDimension(0))
     ));
     assert!(matches!(
         multigammaln(0.5, 2),
-        Err(SpecialFunctionError::MultigammalnDomain { .. })
+        Err(SpecialFunctionError::MultigammalnDomain(..))
     ));
 }
 
@@ -151,8 +191,16 @@ fn multigammaln_matches_mpmath_and_scipy_separately() {
 fn bernoulli_and_euler_match_exact_rational_references_rounded_by_mpmath() {
     let bernoulli_rows: Vec<_> = rows(include_str!("data/bernoulli.csv")).collect();
     let euler_rows: Vec<_> = rows(include_str!("data/euler.csv")).collect();
-    assert_eq!(bernoulli_rows.len(), 301, "Bernoulli fixture spans orders 0 through 300");
-    assert_eq!(euler_rows.len(), 301, "Euler fixture spans orders 0 through 300");
+    assert_eq!(
+        bernoulli_rows.len(),
+        301,
+        "Bernoulli fixture spans orders 0 through 300"
+    );
+    assert_eq!(
+        euler_rows.len(),
+        301,
+        "Euler fixture spans orders 0 through 300"
+    );
     let bernoulli_values = bernoulli(300).unwrap();
     let euler_values = euler(300).unwrap();
     assert_eq!(bernoulli_values.len(), 301);
@@ -170,7 +218,14 @@ fn bernoulli_and_euler_match_exact_rational_references_rounded_by_mpmath() {
             number(row[5]),
         );
         if row[3] != "" {
-            assert_close("bernoulli/SciPy", &format!("n={n}"), got, number(row[3]), 3e-12, 0.0);
+            assert_close(
+                "bernoulli/SciPy",
+                &format!("n={n}"),
+                got,
+                number(row[3]),
+                3e-12,
+                0.0,
+            );
         }
     }
     for (row, got) in euler_rows.into_iter().zip(euler_values) {
@@ -185,23 +240,33 @@ fn bernoulli_and_euler_match_exact_rational_references_rounded_by_mpmath() {
             number(row[5]),
         );
         if row[3] != "" {
-            assert_close("euler/SciPy", &format!("n={n}"), got, number(row[3]), 3e-12, 0.0);
+            assert_close(
+                "euler/SciPy",
+                &format!("n={n}"),
+                got,
+                number(row[3]),
+                3e-12,
+                0.0,
+            );
         }
     }
     assert!(matches!(
         bernoulli(usize::MAX),
-        Err(SpecialFunctionError::SequenceLengthOverflow { .. })
+        Err(SpecialFunctionError::SequenceLengthOverflow(..))
     ));
     assert!(matches!(
         euler(usize::MAX / core::mem::size_of::<f64>()),
-        Err(SpecialFunctionError::SequenceAllocation { .. })
+        Err(SpecialFunctionError::SequenceAllocation(..))
     ));
 }
 
 #[test]
 fn wrightomega_matches_mpmath_and_scipy_separately() {
     let data: Vec<_> = rows(include_str!("data/wrightomega.csv")).collect();
-    assert!(data.len() >= 20, "range and subnormal boundaries are covered");
+    assert!(
+        data.len() >= 20,
+        "range and subnormal boundaries are covered"
+    );
     for row in data {
         let x = number(row[1]);
         let got = wrightomega(x);
