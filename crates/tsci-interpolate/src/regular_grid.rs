@@ -421,7 +421,7 @@ impl<T: Scalar> RegularGridInterpolator<T> {
         )?;
         let mut output = vec![T::zero(); output_len];
         let mut lower_indices = vec![0; rank];
-        let mut fractions = vec![0.0; rank];
+        let mut axis_weights = vec![[1.0, 0.0]; rank];
 
         for (point_index, point) in points.iter().enumerate() {
             let output_start = point_index * self.component_count;
@@ -468,13 +468,20 @@ impl<T: Scalar> RegularGridInterpolator<T> {
                     for (axis_index, (&coordinate, axis)) in
                         point.iter().zip(&self.axes).enumerate()
                     {
-                        if axis.len() == 1 {
-                            lower_indices[axis_index] = 0;
-                            fractions[axis_index] = 0.0;
-                        } else {
-                            let (lower, fraction) = locate(axis, coordinate);
-                            lower_indices[axis_index] = lower;
-                            fractions[axis_index] = fraction;
+                        if axis.len() > 1 {
+                            let (first, ascending) = locate(axis, coordinate);
+                            let (lo, hi) = if ascending {
+                                (axis[first], axis[first + 1])
+                            } else {
+                                (axis[first + 1], axis[first])
+                            };
+                            let fraction = fraction_between(coordinate, lo, hi);
+                            lower_indices[axis_index] = first;
+                            axis_weights[axis_index] = if ascending {
+                                [1.0 - fraction, fraction]
+                            } else {
+                                [fraction, 1.0 - fraction]
+                            };
                         }
                     }
 
@@ -483,10 +490,9 @@ impl<T: Scalar> RegularGridInterpolator<T> {
                         let mut value_offset = 0usize;
                         let mut weight = 1.0;
                         for (active_index, &axis_index) in self.active_axes.iter().enumerate() {
-                            let high = corner & (1usize << active_index) != 0;
-                            let index = lower_indices[axis_index] + usize::from(high);
-                            let fraction = fractions[axis_index];
-                            weight *= if high { fraction } else { 1.0 - fraction };
+                            let side = (corner >> active_index) & 1;
+                            let index = lower_indices[axis_index] + side;
+                            weight *= axis_weights[axis_index][side];
                             value_offset += index * self.strides[axis_index];
                         }
                         let scalar_weight = T::from_real(weight);
@@ -592,51 +598,15 @@ fn is_outside(coordinate: f64, axis: &[f64]) -> bool {
     coordinate < lower || coordinate > upper
 }
 
-/// Locate an interval in the original axis order and return the fraction measured from its first knot.
-fn locate(axis: &[f64], coordinate: f64) -> (usize, f64) {
-    let last_interval = axis.len() - 2;
+/// Locate an interval in the original order and report its orientation.
+fn locate(axis: &[f64], coordinate: f64) -> (usize, bool) {
     let ascending = axis[0] < axis[axis.len() - 1];
-    if ascending {
-        if coordinate <= axis[0] {
-            return (0, fraction_between(coordinate, axis[0], axis[1]));
-        }
-        if coordinate >= axis[axis.len() - 1] {
-            return (
-                last_interval,
-                fraction_between(coordinate, axis[last_interval], axis[last_interval + 1]),
-            );
-        }
-        let (mut low, mut high) = (0, axis.len() - 1);
-        while high - low > 1 {
-            let middle = low + (high - low) / 2;
-            if axis[middle] <= coordinate {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        (low, fraction_between(coordinate, axis[low], axis[low + 1]))
+    let insertion = if ascending {
+        axis.partition_point(|&knot| knot <= coordinate)
     } else {
-        if coordinate >= axis[0] {
-            return (0, fraction_between(coordinate, axis[0], axis[1]));
-        }
-        if coordinate <= axis[axis.len() - 1] {
-            return (
-                last_interval,
-                fraction_between(coordinate, axis[last_interval], axis[last_interval + 1]),
-            );
-        }
-        let (mut low, mut high) = (0, axis.len() - 1);
-        while high - low > 1 {
-            let middle = low + (high - low) / 2;
-            if axis[middle] >= coordinate {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        (low, fraction_between(coordinate, axis[low], axis[low + 1]))
-    }
+        axis.partition_point(|&knot| knot > coordinate)
+    };
+    (insertion.saturating_sub(1).min(axis.len() - 2), ascending)
 }
 
 /// Compute the normalized coordinate without overflowing for a wide, finite interval.
@@ -658,17 +628,40 @@ fn nearest_index(axis: &[f64], coordinate: f64) -> usize {
     if axis.len() == 1 {
         return 0;
     }
-    let (lower, fraction) = locate(axis, coordinate);
-    let ascending = axis[0] < axis[axis.len() - 1];
-    if ascending {
-        if fraction <= 0.5 {
-            lower
-        } else {
-            lower + 1
-        }
-    } else if fraction >= 0.5 {
-        lower + 1
+    let (first, ascending) = locate(axis, coordinate);
+    let (low, high) = if ascending {
+        (first, first + 1)
     } else {
-        lower
+        (first + 1, first)
+    };
+    let (lo, hi) = (axis[low], axis[high]);
+    let lower_is_nearest = if lo.is_finite() && hi.is_finite() {
+        let midpoint = lo.midpoint(hi);
+        if coordinate == midpoint {
+            let left = coordinate - lo;
+            let right = hi - coordinate;
+            // An exact tie chooses the lower coordinate. If the rounded
+            // midpoint hides an asymmetric interval, compare the fine parts
+            // of the two differences as well.
+            left < right
+                || (left == right
+                    && difference_tail(coordinate, lo, left)
+                        <= difference_tail(hi, coordinate, right))
+        } else {
+            coordinate < midpoint
+        }
+    } else {
+        fraction_between(coordinate, lo, hi) <= 0.5
+    };
+    if lower_is_nearest {
+        low
+    } else {
+        high
     }
+}
+
+/// Error-free tail of an already rounded finite subtraction.
+fn difference_tail(a: f64, b: f64, difference: f64) -> f64 {
+    let virtual_b = a - difference;
+    (a - (difference + virtual_b)) + (virtual_b - b)
 }

@@ -132,9 +132,19 @@ pub(crate) fn hermite_coefficients<T: Scalar>(
 ) -> [T; 4] {
     let h = x1 - x0;
     let delta = (y1 - y0).fdiv(T::from_real(h));
-    let a = (d0 + d1 - T::from_real(2.0) * delta)
-        .fdiv(T::from_real(h))
-        .fdiv(T::from_real(h));
-    let b = (T::from_real(3.0) * delta - T::from_real(2.0) * d0 - d1).fdiv(T::from_real(h));
+    let two = T::from_real(2.0);
+    let width = T::from_real(h);
+    let a = (d0 + d1 - two * delta).fdiv(width).fdiv(width);
+    let b = (T::from_real(3.0) * delta - two * d0 - d1).fdiv(width);
+    if a.is_finite() && b.is_finite() {
+        return [a, b, d0, y0];
+    }
+
+    // Large slopes on a tiny interval can amplify roundoff in the power
+    // coefficients to infinity, even for an exactly linear segment.
+    let left_error = d0 - delta;
+    let right_error = d1 - delta;
+    let a = (left_error + right_error).fdiv(width).fdiv(width);
+    let b = -(left_error + left_error + right_error).fdiv(width);
     [a, b, d0, y0]
 }

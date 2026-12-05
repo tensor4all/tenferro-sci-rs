@@ -1,7 +1,7 @@
 use num_complex::Complex;
 
 use super::{batch_len, validate_knots, Extrapolate, PiecewiseError};
-use crate::linalg::pencil_eigenvalues_real;
+use crate::linalg::RealEigenvalues;
 use crate::scalar::{c64, cdiv};
 use crate::Scalar;
 
@@ -387,9 +387,6 @@ impl<T: Scalar> PPoly<T> {
     }
 
     fn integrate_nonperiodic(&self, a: f64, b: f64) -> Vec<T> {
-        if a == b {
-            return vec![T::zero(); self.batch_len];
-        }
         if b < a {
             return self
                 .integrate_nonperiodic(b, a)
@@ -401,40 +398,53 @@ impl<T: Scalar> PPoly<T> {
         let last = self.knots[self.knots.len() - 1];
         if self.extrapolate == Extrapolate::Disabled && (a < first.min(last) || b > first.max(last))
         {
-            return std::iter::repeat_n(T::from_real(f64::NAN), self.batch_len).collect();
+            return vec![T::from_real(f64::NAN); self.batch_len];
         }
-        let mut cuts = Vec::with_capacity(self.knots.len() + 2);
-        cuts.push(a);
-        cuts.extend(
-            self.knots
-                .iter()
-                .copied()
-                .filter(|&knot| knot > a && knot < b),
-        );
-        cuts.push(b);
-        cuts.sort_by(f64::total_cmp);
-        cuts.dedup_by(|left, right| *left == *right);
+        if a == b {
+            return vec![T::zero(); self.batch_len];
+        }
+
+        if self.ascending {
+            let start = self.knots.partition_point(|&knot| knot <= a);
+            let end = self.knots.partition_point(|&knot| knot < b);
+            self.integrate_segments(a, self.knots[start..end].iter().copied(), b)
+        } else {
+            let start = self.knots.partition_point(|&knot| knot >= b);
+            let end = self.knots.partition_point(|&knot| knot > a);
+            self.integrate_segments(a, self.knots[start..end].iter().rev().copied(), b)
+        }
+    }
+
+    fn integrate_segments(
+        &self,
+        mut left: f64,
+        interior: impl IntoIterator<Item = f64>,
+        end: f64,
+    ) -> Vec<T> {
         let mut result = vec![T::zero(); self.batch_len];
-        for pair in cuts.windows(2) {
-            let (left, right) = (pair[0], pair[1]);
-            let probe = if self.ascending {
-                left
-            } else if right.is_finite() {
-                right
-            } else if left.is_finite() {
+        for right in interior.into_iter().chain(std::iter::once(end)) {
+            if left == right {
+                continue;
+            }
+            let probe = if self.ascending || (!right.is_finite() && left.is_finite()) {
                 left
             } else {
                 right
             };
             let Some(interval) = self.interval_index(probe) else {
-                return std::iter::repeat_n(T::from_real(f64::NAN), self.batch_len).collect();
+                return vec![T::from_real(f64::NAN); self.batch_len];
             };
-            let local_left = left - self.knots[interval];
-            let local_right = right - self.knots[interval];
+            let origin = self.knots[interval];
             for (batch, value) in result.iter_mut().enumerate() {
                 *value = *value
-                    + self.integral_interval_between(interval, batch, local_left, local_right);
+                    + self.integral_interval_between(
+                        interval,
+                        batch,
+                        left - origin,
+                        right - origin,
+                    );
             }
+            left = right;
         }
         result
     }
@@ -538,10 +548,17 @@ impl PPoly<f64> {
         let intervals = self.knots.len() - 1;
         let stride = intervals * self.batch_len;
         let mut roots = Vec::new();
+        let mut coefficients = Vec::with_capacity(self.degree + 1);
+        let mut local_roots = Vec::new();
+        let mut in_interval = Vec::new();
+        let mut companion = Vec::new();
+        let mut solver = None;
         for interval in 0..intervals {
-            let coefficients: Vec<f64> = (0..=self.degree)
-                .map(|row| self.coefficients[row * stride + interval * self.batch_len + batch])
-                .collect();
+            coefficients.clear();
+            coefficients
+                .extend((0..=self.degree).map(|row| {
+                    self.coefficients[row * stride + interval * self.batch_len + batch]
+                }));
             let width = self.knots[interval + 1] - self.knots[interval];
             let first_nonzero = coefficients.iter().position(|&value| value != 0.0);
             if first_nonzero.is_none() {
@@ -550,7 +567,12 @@ impl PPoly<f64> {
                     roots.push(f64::NAN);
                 }
             } else {
-                let local_roots = polynomial_roots(&coefficients[first_nonzero.unwrap_or(0)..])?;
+                polynomial_roots(
+                    &coefficients[first_nonzero.unwrap_or(0)..],
+                    &mut local_roots,
+                    &mut companion,
+                    &mut solver,
+                )?;
                 let (mut low, mut high) = (width.min(0.0), width.max(0.0));
                 if width != 0.0 && self.extrapolate == Extrapolate::Enabled {
                     if intervals == 1 {
@@ -573,20 +595,22 @@ impl PPoly<f64> {
                         }
                     }
                 }
-                let mut in_interval: Vec<f64> = local_roots
-                    .into_iter()
-                    .filter(|root| root.re.is_finite() && root.im.is_finite())
-                    .filter(|root| root.im == 0.0)
-                    .filter_map(|root| {
-                        if root.re < low || root.re > high {
-                            None
-                        } else {
-                            Some(self.knots[interval] + root.re)
-                        }
-                    })
-                    .collect();
+                in_interval.clear();
+                in_interval.extend(
+                    local_roots
+                        .iter()
+                        .filter(|root| root.re.is_finite() && root.im.is_finite())
+                        .filter(|root| root.im == 0.0)
+                        .filter_map(|root| {
+                            if root.re < low || root.re > high {
+                                None
+                            } else {
+                                Some(self.knots[interval] + root.re)
+                            }
+                        }),
+                );
                 in_interval.sort_by(f64::total_cmp);
-                for root in in_interval {
+                for &root in &in_interval {
                     if roots
                         .last()
                         .is_some_and(|previous: &f64| previous.is_finite() && *previous == root)
@@ -616,59 +640,68 @@ impl PPoly<f64> {
     }
 }
 
-fn polynomial_roots(descending: &[f64]) -> Result<Vec<c64>, PiecewiseError> {
+fn polynomial_roots(
+    descending: &[f64],
+    roots: &mut Vec<c64>,
+    companion: &mut Vec<f64>,
+    solver: &mut Option<RealEigenvalues>,
+) -> Result<(), PiecewiseError> {
     let degree = descending.len() - 1;
-    let mut roots = match degree {
-        0 => Vec::new(),
-        1 => vec![Complex::new(-descending[1] / descending[0], 0.0)],
-        2 => quadratic_roots(descending[0], descending[1], descending[2]),
-        _ => companion_roots(descending)?,
-    };
-    for root in &mut roots {
+    roots.clear();
+    match degree {
+        0 => {}
+        1 => roots.push(Complex::new(-descending[1] / descending[0], 0.0)),
+        2 => quadratic_roots(descending[0], descending[1], descending[2], roots),
+        _ => {
+            let size = degree
+                .checked_mul(degree)
+                .ok_or(PiecewiseError::SizeOverflow("companion matrix"))?;
+            companion.resize(size, 0.0);
+            companion.fill(0.0);
+            for (column, &coefficient) in companion.chunks_exact_mut(degree).zip(&descending[1..]) {
+                column[0] = -coefficient / descending[0];
+            }
+            for column in 0..degree - 1 {
+                companion[column * degree + column + 1] = 1.0;
+            }
+            if solver
+                .as_ref()
+                .is_some_and(|workspace| workspace.order() != degree)
+            {
+                *solver = None;
+            }
+            solver
+                .get_or_insert_with(|| RealEigenvalues::new(degree))
+                .compute(companion, roots)?;
+        }
+    }
+    for root in roots {
         let value = evaluate_complex(descending, *root);
         let derivative = evaluate_derivative_complex(descending, *root);
         if derivative != Complex::new(0.0, 0.0) && derivative.norm().is_finite() {
             *root -= cdiv(value, derivative);
         }
     }
-    Ok(roots)
+    Ok(())
 }
 
-fn quadratic_roots(a: f64, b: f64, c: f64) -> Vec<c64> {
+fn quadratic_roots(a: f64, b: f64, c: f64, roots: &mut Vec<c64>) {
     let scale = a.abs().max(b.abs()).max(c.abs());
     if scale == 0.0 {
-        return Vec::new();
+        return;
     }
     let (a, b, c) = (a / scale, b / scale, c / scale);
     let discriminant = b.mul_add(b, -4.0 * a * c);
     if discriminant < 0.0 {
-        return Vec::new();
+        return;
     }
     let root = discriminant.sqrt();
     let q = -0.5 * (b + b.signum() * root);
     if q == 0.0 {
-        return vec![Complex::new(-b / (2.0 * a), 0.0)];
+        roots.push(Complex::new(-b / (2.0 * a), 0.0));
+    } else {
+        roots.extend([Complex::new(q / a, 0.0), Complex::new(c / q, 0.0)]);
     }
-    let mut roots = vec![Complex::new(q / a, 0.0), Complex::new(c / q, 0.0)];
-    roots.sort_by(|x, y| x.re.total_cmp(&y.re));
-    roots
-}
-
-fn companion_roots(descending: &[f64]) -> Result<Vec<c64>, PiecewiseError> {
-    let degree = descending.len() - 1;
-    let size = degree
-        .checked_mul(degree)
-        .ok_or(PiecewiseError::SizeOverflow("companion matrix"))?;
-    let mut companion = vec![0.0; size];
-    let mut identity = vec![0.0; size];
-    for column in 0..degree {
-        companion[column * degree] = -descending[column + 1] / descending[0];
-        identity[column + column * degree] = 1.0;
-        if column + 1 < degree {
-            companion[column * degree + column + 1] = 1.0;
-        }
-    }
-    Ok(pencil_eigenvalues_real(&companion, &identity, degree)?)
 }
 
 fn evaluate_complex(coefficients: &[f64], x: c64) -> c64 {

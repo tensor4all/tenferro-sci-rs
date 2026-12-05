@@ -1427,6 +1427,25 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
   (`tests/aaa_properties.rs::batch_evaluation_matches_the_columns`). `AAA` has no batch axis; this concerns the
   `FloaterHormannInterpolator` that follows.
 
+## scipy: rounding and overflow in interpolation at extreme finite inputs
+
+- **Affects:** SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`).
+- **Barycentric evaluation:** `BarycentricInterpolator` and
+  `FloaterHormannInterpolator` return NaN at the smallest positive
+  binary64 number for samples of `1+x²` at `[0, 0.5, 1, 1.5]`. The
+  expected value rounds to 1. Rust rescales distances before dividing
+  if a reciprocal at a nearby node overflows.
+- **PCHIP:** for `x=[0,1,2]`, `y=[0,1e-310,2e-310]`, SciPy computes a zero
+  interior tangent and gives `6.25e-311` at `0.5`. The line's tangent is
+  `1e-310` and its midpoint is approximately `5e-311`. Rust scales the
+  harmonic mean when the direct evaluation underflows or overflows.
+- **Nearest regular grid:** for `[-1,1]`, SciPy chooses the lower point at
+  `1e-17`. The normalized position rounds to a midpoint even though the
+  higher point is closer. Rust compares coordinates at the midpoint and
+  resolves the exact tie separately.
+- **Evidence:** the corresponding closed-form tests are in
+  `crates/tsci-interpolate/tests/audit_regressions.rs`.
+
 ## scipy: `BarycentricInterpolator.add_xi` updates prior weights with the wrong sign
 
 - **Affects:** SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),

@@ -237,6 +237,8 @@ impl<T: Scalar> FloaterHormannInterpolator<T> {
             self.batch_len,
             self.rational.batch_shape(),
         )?;
-        Ok(self.rational.eval(queries))
+        Ok(self
+            .rational
+            .eval_interpolant(queries, self.rational.support_values()))
     }
 }

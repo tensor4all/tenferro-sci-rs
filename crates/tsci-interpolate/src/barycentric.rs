@@ -244,6 +244,125 @@ impl<T: Scalar> BarycentricRational<T> {
         out
     }
 
+    /// Evaluates a polynomial or Floater–Hormann interpolant with a bounded
+    /// Cauchy buffer. The AAA evaluator keeps its separate support semantics.
+    pub(crate) fn eval_interpolant(&self, queries: &[T], values: &[T]) -> Vec<T> {
+        let n = self.support_points.len();
+        let batch = self.batch_len;
+        if queries.is_empty() || batch == 0 {
+            return Vec::new();
+        }
+
+        let first = &values[..batch];
+        if first.iter().all(|value| value.is_finite())
+            && values.chunks_exact(batch).all(|row| row == first)
+        {
+            // A constant interpolant does not need a barycentric denominator.
+            let mut output = Vec::with_capacity(queries.len() * batch);
+            for &query in queries {
+                if query.is_nan() {
+                    output.extend(std::iter::repeat_n(T::from_real(f64::NAN), batch));
+                } else {
+                    output.extend_from_slice(first);
+                }
+            }
+            return output;
+        }
+
+        let mut rhs = Vec::with_capacity(n * (batch + 1));
+        for b in 0..batch {
+            for k in 0..n {
+                rhs.push(self.weights[k] * values[k * batch + b]);
+            }
+        }
+        rhs.extend_from_slice(&self.weights);
+        let limit = queries.iter().any(|q| q.is_inf()).then(|| {
+            let sum = |column: &[T]| column.iter().copied().fold(T::zero(), |a, b| a + b);
+            let denominator = sum(&self.weights);
+            rhs.chunks_exact(n)
+                .take(batch)
+                .map(|column| sum(column).fdiv(denominator))
+                .collect::<Vec<_>>()
+        });
+
+        // INVARIANT: call colmat on query blocks so the Cauchy scratch is
+        // bounded by 32 Ki entries or one row when the node count exceeds it.
+        let block_size = (32_768 / n).max(1).min(queries.len());
+        let mut cauchy = Vec::with_capacity(n * block_size);
+        let mut output = Vec::with_capacity(queries.len() * batch);
+        for block in queries.chunks(block_size) {
+            let rows = block.len();
+            cauchy.clear();
+            for &point in &self.support_points {
+                cauchy.extend(block.iter().map(|&query| (query - point).recip()));
+            }
+            let prod = T::matmul(&cauchy, rows, n, &rhs, batch + 1);
+            for (row, &query) in block.iter().enumerate() {
+                let denominator = prod[batch * rows + row];
+                if !denominator.is_finite() && query.is_finite() {
+                    if let Some(node) = self.support_points.iter().position(|&point| point == query)
+                    {
+                        output.extend_from_slice(&values[node * batch..(node + 1) * batch]);
+                        continue;
+                    }
+                    if self.repair_near_node(query, &rhs, &mut output) {
+                        continue;
+                    }
+                }
+                if query.is_inf()
+                    && let Some(limit) = &limit
+                {
+                    output.extend_from_slice(limit);
+                    continue;
+                }
+                for b in 0..batch {
+                    let result = prod[b * rows + row].fdiv(denominator);
+                    if denominator == T::zero()
+                        && first[b].is_finite()
+                        && values
+                            .chunks_exact(batch)
+                            .all(|samples| samples[b] == first[b])
+                    {
+                        output.push(first[b]);
+                    } else {
+                        output.push(result);
+                    }
+                }
+            }
+        }
+        output
+    }
+
+    fn repair_near_node(&self, query: T, rhs: &[T], output: &mut Vec<T>) -> bool {
+        let n = self.support_points.len();
+        let batch = self.batch_len;
+        let anchor = self
+            .support_points
+            .iter()
+            .map(|&node| query - node)
+            .min_by(|a, b| a.abs().total_cmp(&b.abs()));
+        let Some(anchor) = anchor else { return false };
+        if anchor.abs() > f64::MIN_POSITIVE || anchor == T::zero() {
+            return false;
+        }
+        let scaled_row: Vec<T> = self
+            .support_points
+            .iter()
+            .map(|&node| {
+                let distance = query - node;
+                if distance.abs() < f64::MIN_POSITIVE {
+                    let scale = T::from_real(f64::from_bits(1535_u64 << 52));
+                    (anchor * scale).fdiv(distance * scale)
+                } else {
+                    anchor.fdiv(distance)
+                }
+            })
+            .collect();
+        let prod = T::matmul(&scaled_row, 1, n, rhs, batch + 1);
+        output.extend(prod[..batch].iter().map(|&v| v.fdiv(prod[batch])));
+        true
+    }
+
     /// The poles, repeated according to multiplicity, in no particular order: the finite generalized eigenvalues of the pencil
     /// `E - lambda B` with `B = diag(0, 1, ..., 1)`, `E = [[0, w^T], [1, diag(z)]]`.
     ///

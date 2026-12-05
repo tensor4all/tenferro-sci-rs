@@ -337,7 +337,9 @@ impl<T: Scalar> BarycentricInterpolator<T> {
             self.batch_len,
             &self.batch_shape,
         )?;
-        Ok(self.rational.eval(queries))
+        Ok(self
+            .rational
+            .eval_interpolant(queries, self.rational.support_values()))
     }
 
     /// Evaluate the derivative of the requested order; order zero is the
@@ -372,7 +374,9 @@ impl<T: Scalar> BarycentricInterpolator<T> {
             &self.batch_shape,
         )?;
         if order == 0 {
-            return Ok(self.rational.eval(queries));
+            return Ok(self
+                .rational
+                .eval_interpolant(queries, self.rational.support_values()));
         }
         let output = output_len(queries.len(), self.batch_len, &self.batch_shape)?;
         if order >= self.points().len() || output == 0 {
@@ -391,7 +395,7 @@ impl<T: Scalar> BarycentricInterpolator<T> {
                 self.points().len(),
             );
         }
-        Ok(self.rational.eval_with_values(queries, &values))
+        Ok(self.rational.eval_interpolant(queries, &values))
     }
 
     /// Evaluate derivatives from order zero through count minus one, in
@@ -443,7 +447,7 @@ impl<T: Scalar> BarycentricInterpolator<T> {
             if order >= n {
                 result.resize(result.len() + one_order, T::zero());
             } else {
-                result.extend(self.rational.eval_with_values(queries, &values));
+                result.extend(self.rational.eval_interpolant(queries, &values));
                 if order + 1 < count
                     && order + 1 < n
                     && let Some(matrix) = &matrix

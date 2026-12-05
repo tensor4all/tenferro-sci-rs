@@ -214,9 +214,7 @@ fn pchip_tangents(x: &[f64], y: &[f64], batch: usize) -> Vec<f64> {
             } else if left == 0.0 || right == 0.0 || (left > 0.0) != (right > 0.0) {
                 0.0
             } else {
-                let w1 = 2.0 * h[i] + h[i - 1];
-                let w2 = h[i] + 2.0 * h[i - 1];
-                (w1 + w2) / (w1 / left + w2 / right)
+                interior_tangent(h[i - 1], h[i], left, right)
             };
             tangents[i * batch + entry] = tangent;
         }
@@ -224,11 +222,39 @@ fn pchip_tangents(x: &[f64], y: &[f64], batch: usize) -> Vec<f64> {
     tangents
 }
 
+fn interior_tangent(h0: f64, h1: f64, left: f64, right: f64) -> f64 {
+    let w1 = 2.0 * h1 + h0;
+    let w2 = h1 + 2.0 * h0;
+    let tangent = (w1 + w2) / (w1 / left + w2 / right);
+    if tangent != 0.0 && tangent.is_finite() {
+        return tangent;
+    }
+
+    // Scale by the smaller same-sign slope. The reciprocal ratios have
+    // magnitude at most one even when the slopes are subnormal.
+    let width_scale = h0.max(h1);
+    let (h0, h1) = (h0 / width_scale, h1 / width_scale);
+    let w1 = 2.0 * h1 + h0;
+    let w2 = h1 + 2.0 * h0;
+    let scale = if left.abs() <= right.abs() {
+        left
+    } else {
+        right
+    };
+    scale * ((w1 + w2) / (w1 * (scale / left) + w2 * (scale / right)))
+}
+
 fn endpoint_tangent(h0: f64, h1: f64, m0: f64, m1: f64) -> f64 {
     if m0.is_nan() || m1.is_nan() {
         return f64::NAN;
     }
     let mut derivative = ((2.0 * h0 + h1) * m0 - h0 * m1) / (h0 + h1);
+    if !derivative.is_finite() {
+        let scale = h0.max(h1);
+        let (h0, h1) = (h0 / scale, h1 / scale);
+        let blend = h0 / (h0 + h1);
+        derivative = m0 + (blend * m0 - blend * m1);
+    }
     if derivative == 0.0 || (derivative > 0.0) != (m0 > 0.0) {
         derivative = 0.0;
     } else if (m0 > 0.0) != (m1 > 0.0) && derivative.abs() > 3.0 * m0.abs() {

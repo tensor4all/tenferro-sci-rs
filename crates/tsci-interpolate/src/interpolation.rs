@@ -305,8 +305,92 @@ pub(crate) fn floater_hormann_weights<T: Scalar>(
         .collect()
 }
 
-/// Polynomial barycentric weights, normalized projectively in log scale.
+/// Real barycentric weights use compensated products with a separate binary
+/// exponent. Keeping the common normalization a power of two preserves the
+/// rounded significands even for clustered nodes.
+fn real_polynomial_weights<T: Scalar>(points: &[T]) -> Result<Vec<T>, InterpolationError> {
+    let mut products = Vec::with_capacity(points.len());
+    for (index, &point) in points.iter().enumerate() {
+        let (mut high, mut low, mut exponent) = (1.0_f64, 0.0, 0_i64);
+        for (other_index, &other) in points.iter().enumerate() {
+            if other_index == index {
+                continue;
+            }
+            let (mut x, mut y) = (point.re(), other.re());
+            if (x - y).is_infinite() {
+                x *= 0.5;
+                y *= 0.5;
+                exponent += 1;
+            }
+            let mut factor = x - y;
+            let virtual_y = x - factor;
+            let mut tail = (x - (factor + virtual_y)) + (virtual_y - y);
+            if factor.abs() < f64::MIN_POSITIVE {
+                factor *= 18014398509481984.0;
+                tail *= 18014398509481984.0;
+                exponent -= 54;
+            }
+            let factor_exponent = ((factor.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+            let scale = power_of_two(-factor_exponent);
+            factor *= scale;
+            tail *= scale;
+            exponent += i64::from(factor_exponent);
+            let rounded = high * factor;
+            let error = high.mul_add(factor, -rounded) + high * tail + low * factor;
+            high = rounded + error;
+            low = error - (high - rounded);
+            if high.abs() >= 2.0 {
+                high *= 0.5;
+                low *= 0.5;
+                exponent += 1;
+            }
+        }
+        let reciprocal = high.recip();
+        let reciprocal_error = (-reciprocal).mul_add(high, 1.0) - reciprocal * low;
+        products.push((reciprocal + reciprocal_error / high, exponent));
+    }
+
+    let anchor = products
+        .iter()
+        .map(|&(_, exponent)| exponent)
+        .min()
+        .unwrap_or(0);
+    products
+        .into_iter()
+        .enumerate()
+        .map(|(index, (reciprocal, exponent))| {
+            let shift = anchor - exponent;
+            // Shift in two steps for subnormals so a rounded power of two
+            // never erases a representable normalized weight.
+            let weight = if shift >= -1022 {
+                reciprocal * power_of_two(shift as i32)
+            } else if shift >= -1075 {
+                (reciprocal * power_of_two(shift as i32 + 54)) * power_of_two(-54)
+            } else {
+                0.0
+            };
+            if weight == 0.0 || !weight.is_finite() {
+                Err(InterpolationError::UnrepresentableWeight { index })
+            } else {
+                Ok(T::from_real(weight))
+            }
+        })
+        .collect()
+}
+
+fn power_of_two(exponent: i32) -> f64 {
+    if exponent == -1023 {
+        f64::from_bits(1 << 51)
+    } else {
+        f64::from_bits(((exponent + 1023) as u64) << 52)
+    }
+}
+
+/// Polynomial barycentric weights, normalized by a common scale.
 pub(crate) fn polynomial_weights<T: Scalar>(points: &[T]) -> Result<Vec<T>, InterpolationError> {
+    if !T::IS_COMPLEX {
+        return real_polynomial_weights(points);
+    }
     // INVARIANT: constructors and add_xi validate finite, distinct nodes before
     // this required pairwise product, so the O(n^2) formula does not rescan them.
     let mut log_magnitudes = Vec::with_capacity(points.len());

@@ -178,36 +178,52 @@ fn akima_tangents(x: &[f64], y: &[f64], batch: usize, method: AkimaMethod) -> Ve
     let samples = x.len();
     let mut tangents = vec![0.0; samples * batch];
     let h: Vec<f64> = x.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    for entry in 0..batch {
-        let slopes: Vec<f64> = (0..samples - 1)
-            .map(|i| (y[(i + 1) * batch + entry] - y[i * batch + entry]) / h[i])
-            .collect();
-        if samples == 2 {
-            tangents[entry] = slopes[0];
-            tangents[batch + entry] = slopes[0];
-            continue;
+    if samples == 2 {
+        for entry in 0..batch {
+            let slope = (y[batch + entry] - y[entry]) / h[0];
+            tangents[entry] = slope;
+            tangents[batch + entry] = slope;
         }
-        let mut extended = vec![0.0; samples + 3];
-        extended[2..2 + slopes.len()].copy_from_slice(&slopes);
+        return tangents;
+    }
+
+    let mut extended = vec![0.0; samples + 3];
+    let mut fallback = vec![(0.0, 0.0); tangents.len()];
+    let mut max_weight: f64 = 0.0;
+    for entry in 0..batch {
+        for (i, &width) in h.iter().enumerate() {
+            extended[i + 2] = (y[(i + 1) * batch + entry] - y[i * batch + entry]) / width;
+        }
         extended[1] = 2.0 * extended[2] - extended[3];
         extended[0] = 2.0 * extended[1] - extended[2];
         extended[samples + 1] = 2.0 * extended[samples] - extended[samples - 1];
         extended[samples + 2] = 2.0 * extended[samples + 1] - extended[samples];
-        for i in 0..samples {
-            let (left_slope, right_slope) = (extended[i + 1], extended[i + 2]);
-            let mut w1 = (extended[i + 3] - extended[i + 2]).abs();
-            let mut w2 = (extended[i + 1] - extended[i]).abs();
-            if method == AkimaMethod::Makima {
-                w1 += 0.5 * (extended[i + 3] + extended[i + 2]).abs();
-                w2 += 0.5 * (extended[i + 1] + extended[i]).abs();
-            }
+        for (i, window) in extended.windows(4).enumerate() {
+            let (w1, w2) = akima_weights(window, method);
             let denominator = w1 + w2;
-            tangents[i * batch + entry] = if denominator == 0.0 {
-                0.5 * (left_slope + right_slope)
-            } else {
-                (w1 * left_slope + w2 * right_slope) / denominator
-            };
+            let index = i * batch + entry;
+            max_weight = max_weight.max(denominator);
+            fallback[index] = (denominator, 0.5 * (window[0] + window[3]));
+            tangents[index] = (w1 * window[1] + w2 * window[2]) / denominator;
+        }
+    }
+
+    // SciPy's _cubic.py uses one threshold across every node and batch entry.
+    let threshold = 1e-9 * max_weight;
+    for (tangent, (weight, outer_mean)) in tangents.iter_mut().zip(fallback) {
+        if weight <= threshold || weight.is_nan() {
+            *tangent = outer_mean;
         }
     }
     tangents
+}
+
+fn akima_weights(slopes: &[f64], method: AkimaMethod) -> (f64, f64) {
+    let mut w1 = (slopes[3] - slopes[2]).abs();
+    let mut w2 = (slopes[1] - slopes[0]).abs();
+    if method == AkimaMethod::Makima {
+        w1 += 0.5 * (slopes[3] + slopes[2]).abs();
+        w2 += 0.5 * (slopes[1] + slopes[0]).abs();
+    }
+    (w1, w2)
 }
