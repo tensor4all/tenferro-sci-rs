@@ -41,12 +41,13 @@ pub fn powm1(x: f64, y: f64) -> f64 {
         if !y.is_finite() || y.fract() != 0.0 {
             return f64::NAN;
         }
+        if y % 2.0 == 0.0 {
+            // The positive-base path uses ln_1p/exp_m1 near one and avoids
+            // cancellation in (-x)^y - 1 for even integer exponents.
+            return powm1(-x, y);
+        }
         let magnitude = (-x).powf(y);
-        return if y % 2.0 == 0.0 {
-            magnitude - 1.0
-        } else {
-            -magnitude - 1.0
-        };
+        return -magnitude - 1.0;
     }
     let logarithm = if (x - 1.0).abs() < 0.5 {
         (x - 1.0).ln_1p()

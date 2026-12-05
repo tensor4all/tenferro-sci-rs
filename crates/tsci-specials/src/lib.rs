@@ -92,10 +92,10 @@
 //! | `perm(N, k, exact=False)` | [`perm`], [`perm_exact`] | f64 path: `rtol=8e-14`, `atol=2e-14`; exact integer path returns `u128` or a typed overflow error |
 //! | `factorial(n, exact=False)` | [`factorial`], [`factorial_exact`] | f64 path: `rtol=8e-15`, `atol=2e-15`; exact integer path returns `u128` or a typed overflow error |
 //! | `factorial2(n, exact=False)`, `factorialk(n, k, exact=False)` | [`factorial2`], [`factorial2_exact`], [`factorialk`], [`factorialk_exact`] | f64 paths require finite integer `n` and use `rtol=2e-14`, `atol=2e-14`; exact paths return `u128` or typed errors |
-//! | `entr(x)`, `rel_entr(x, y)`, `kl_div(x, y)` | [`entr`], [`rel_entr`], [`kl_div`] | f64 only; `rtol=5e-15` for `entr` and `8e-15` for the other two, `atol=2e-15`; `kl_div` follows SciPy's NaN result for infinite positive operands |
+//! | `entr(x)`, `rel_entr(x, y)`, `kl_div(x, y)` | [`entr`], [`rel_entr`], [`kl_div`] | f64 only; `rtol=5e-15` for `entr` and `8e-15` for the other two, `atol=2e-15`; near `x=y`, `kl_div` uses a cancellation-free series and is checked with `rtol=8e-15`, `atol=0`; SciPy 1.16.3 returns zero for the recorded near-equality cases; infinite positive operands follow SciPy's NaN result |
 //! | `huber(delta, r)`, `pseudo_huber(delta, r)` | [`huber`], [`pseudo_huber`] | f64 only; `huber`: `rtol=5e-15`, `atol=2e-15`; `pseudo_huber`: `rtol=8e-15`, `atol=2e-15` |
-//! | `powm1(x, y)` | [`powm1`] | f64 only; Boost.Math behavior, SciPy parity and mpmath `rtol=8e-15`, `atol=2e-15` |
-//! | `diric(x, n)` | [`diric`] | f64 only; positive integer `n`, `rtol=5e-14`, `atol=2e-15` |
+//! | `powm1(x, y)` | [`powm1`] | f64 only; Boost.Math behavior, SciPy parity and mpmath `rtol=8e-15`, `atol=2e-15`; negative bases with even integer `y` use the stable positive-base `log1p`/`expm1` path near `x=-1` |
+//! | `diric(x, n)` | [`diric`] | f64 only; positive integer `n`, `rtol=5e-14`, `atol=2e-15`; SciPy 1.16.3 returns 1 for the recorded small-nonzero-`x`, large-`n` probes, which are checked against mpmath instead |
 //! | `sinpi(x)` (xsf `sinpi`) | [`sinpi`] | 1e-30 |
 //! | `cospi(x)` (xsf `cospi`) | [`cospi`] | 1e-30 |
 //! | `sindg(x)` | [`sindg`] | 1e-30 |

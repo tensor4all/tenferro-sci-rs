@@ -774,6 +774,18 @@ pub fn kl_div(x: f64, y: f64) -> f64 {
         }
         let difference = x - y;
         let relative = difference / y;
+        if relative.abs() <= 1e-2 {
+            // (1 + r) ln(1 + r) - r = r²/2 - r³/6 + r⁴/12 - ... .
+            // Factoring out r² avoids losing the quadratic result to the
+            // subtraction of the two O(r) terms in the defining expression.
+            let mut sum = 0.5;
+            let mut term = 0.5;
+            for index in 0..12 {
+                term *= -relative * (index + 1) as f64 / (index + 3) as f64;
+                sum += term;
+            }
+            return ((y * relative) * relative) * sum;
+        }
         if relative.abs() <= 0.5 {
             x * relative.ln_1p() - difference
         } else {
@@ -871,10 +883,10 @@ pub fn diric(x: f64, n: f64) -> f64 {
     }
     let half_x = 0.5 * x;
     let sine = half_x.sin();
-    if sine.abs() < 1e-14 {
+    let denominator = n * sine;
+    if denominator.abs() < 1e-14 {
         return ((n - 1.0) * half_x).cos();
     }
-    let denominator = n * sine;
     let numerator = (n * half_x).sin();
     numerator / denominator
 }
