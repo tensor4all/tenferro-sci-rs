@@ -21,10 +21,20 @@ fn nonpos_int(v: f64) -> bool {
     v <= 0.0 && v == v.floor()
 }
 
+/// Largest `max(|a|, |b|, |c|)` for which `hyp2f1` keeps xsf's kernel (with the routes below);
+/// above it the algorithms of `generic` answer.
+const LARGE_PARAMETER: f64 = 20.0;
+
 /// `2F1(a, b; c; x)`.
 pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
     if !(finite(a) && finite(b) && finite(c) && finite(x)) {
         return hyp2f1::hyp2f1(a, b, c, x);
+    }
+    if a.abs().max(b.abs()).max(c.abs()) > LARGE_PARAMETER {
+        // xsf's Cephes kernel returns NaN, an infinity or a grossly wrong value for 8% of the
+        // random points with parameters up to 1e3 (the mid-size benchmark of #15); `generic`
+        // falls back to it only where it has no algorithm.
+        return generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
     }
     // Both the 1/(1 - x) sums of the logarithmic case (c - a - b an integer, x above 1/2) and the
     // overflowing intermediates of xsf's transformations are evaluated by `generic`.

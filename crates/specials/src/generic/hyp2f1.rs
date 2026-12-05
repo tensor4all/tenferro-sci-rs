@@ -173,6 +173,20 @@ pub(crate) fn exp_sc<T: Real>(l: T) -> Sc<T> {
     }
 }
 
+/// `(1 - x)^p` for `x < 1`: [`pow_sc`] of `1 - x` where that difference is exact (TwoSum), else
+/// `exp(p log1p(-x))` (the rounding of `1 - x` would cost `|p|` ulps).
+pub(crate) fn one_minus_pow<T: Real>(x: T, p: T) -> Sc<T> {
+    let one = T::one();
+    let w = one - x;
+    let bb = w - one;
+    let exact = (one - (w - bb)) + (-x - bb) == T::zero();
+    if exact && w > T::zero() {
+        pow_sc(w, p)
+    } else {
+        exp_sc(mul(p, super::elementary::log1p(-x)))
+    }
+}
+
 /// `true` for a non-positive integer.
 pub(crate) fn is_nonpos_int<T: Real>(x: T) -> bool {
     x.is_finite() && x <= T::zero() && x.floor() == x
@@ -222,6 +236,102 @@ pub(crate) fn gauss_series<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(T, T)> {
         }
         if t == T::zero() {
             return Some((sum, abs));
+        }
+    }
+    None
+}
+
+/// The Gauss series of `2F1(a, b; c; z)`, `|z| < 1`, as a scaled number with its cancellation
+/// `Σ|t| / |Σ t|`. The term and the sums carry their own binary exponents, so terms that pass far
+/// beyond the range of the type (a large negative `c`: the factors `c + n` near zero) are summed.
+/// It is not ended before every factor has its final sign (`n > past`), and then once a term is
+/// below `epsilon` of the sum with the ratio under `(1 + |z|) / 2`, which bounds the tail. `None`
+/// if it does not converge within [`MAX_TERMS`] terms.
+pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>, f64)> {
+    let eps = T::epsilon();
+    let one = T::one();
+    let mut t = one;
+    let mut te = 0i64;
+    let mut sum = one;
+    let mut abs = one;
+    let mut e = 0i64;
+    let past = (-a).max(-b).max(-c_).approx_f64().max(0.0) + 2.0;
+    let r = ((one + z.abs()) * k(0.5)).max(k(0.6));
+    let tiny = eps * k(1.0 / 256.0) * (one - r);
+    for n in 0..MAX_TERMS {
+        let nf = k::<T>(n as f64);
+        let num = (a + nf) * (b + nf);
+        if num == T::zero() {
+            break;
+        }
+        let ratio = num / ((c_ + nf) * (nf + one)) * z;
+        t = t * ratio;
+        if t == T::zero() {
+            break;
+        }
+        if !t.is_finite() {
+            return None;
+        }
+        let th = t.approx_f64().abs();
+        if !(2f64.powi(-500)..=2f64.powi(500)).contains(&th) {
+            let ex = th.log2().floor() as i32;
+            t = ldexp(t, -ex);
+            te += i64::from(ex);
+        }
+        let d = te - e;
+        let contrib = if d < -1100 {
+            T::zero()
+        } else {
+            ldexp(t, d.min(1100) as i32)
+        };
+        sum = sum + contrib;
+        abs = abs + contrib.abs();
+        if !abs.is_finite() {
+            return None;
+        }
+        let h = abs.approx_f64();
+        if h > 1e250 {
+            let ex = h.log2().floor() as i32;
+            sum = ldexp(sum, -ex);
+            abs = ldexp(abs, -ex);
+            e += i64::from(ex);
+        }
+        if (n as f64) > past && ratio.abs() <= r && contrib.abs() <= tiny * sum.abs() {
+            break;
+        }
+        if n + 1 == MAX_TERMS {
+            return None;
+        }
+    }
+    let cancellation = (abs / sum.abs()).approx_f64();
+    Some((Sc { m: sum, e }.norm(), cancellation))
+}
+
+/// `2F1(a, b; c; x)` for `|x| < 1` by the best of the Gauss series in `x` and, for `x < 0`, the two
+/// Pfaff forms `(1 - x)^(-a) 2F1(a, c - b; c; x / (x - 1))` (and `a`, `b` exchanged) (DLMF 15.8.1),
+/// each summed by [`gauss_series_sc`]: the first whose cancellation is at most `lim`. For large
+/// parameters (a large negative `c` above all) where the transformations of [`unit`] overflow or
+/// cancel; `None` where every series cancels more or `|x|` (or `|x / (x - 1)|`) exceeds `0.95`.
+fn direct_series<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<Sc<T>> {
+    let one = T::one();
+    let near = k::<T>(0.95);
+    if x.abs() <= near
+        && let Some((s, canc)) = gauss_series_sc(a, b, c_, x)
+        && canc <= lim
+    {
+        return Some(s);
+    }
+    if x < T::zero() {
+        let sx = one - x;
+        let z = div(-x, sx);
+        if z <= near {
+            for (p, q) in [(a, b), (b, a)] {
+                if let Some((s, canc)) = gauss_series_sc(p, c_ - q, c_, z)
+                    && canc <= lim
+                {
+                    return Some(one_minus_pow(x, -p).mul(s));
+                }
+            }
         }
     }
     None
@@ -277,14 +387,15 @@ pub(crate) fn poly_recurrence<T: Real>(m: usize, b: T, c_: T, z: T) -> Option<Sc
     Some(Sc { m: f1, e }.norm())
 }
 
-/// [`gauss_series`] unless its terms cancel down by more than `1e16` (the sum would keep fewer digits
-/// than the f64 kernel: `None`, the declared fallback).
+/// [`gauss_series_sc`] unless its terms cancel by more than `lim` (`None`: the caller's fallback).
 fn series_checked<T: Real>(a: T, b: T, c_: T, z: T, lim: f64) -> Option<T> {
-    let (s, abs) = gauss_series(a, b, c_, z)?;
-    if abs.approx_f64() > lim * s.abs().approx_f64() {
+    // Scaled: the sum of the absolute terms of an alternating series can pass the range of the
+    // type while the sum is small, and the cancellation must still be measured.
+    let (s, cancellation) = gauss_series_sc(a, b, c_, z)?;
+    if cancellation.is_nan() || cancellation > lim {
         return None;
     }
-    Some(s)
+    Some(s.value())
 }
 
 /// `Γ(num..) / Γ(den..)` as a scaled number (zero if a denominator argument is a pole).
@@ -413,6 +524,13 @@ fn unit<T: Real>(a: T, b: T, c_: T, z: T, w: T, lim: f64) -> Option<Sc<T>> {
     {
         return Some(Sc::new(s));
     }
+    // Up to 0.9 the direct series (at most a few hundred terms past the parameters) is kept where it
+    // does not cancel: the transformation multiplies Γ quotients that round more.
+    if z <= k(0.9)
+        && let Some(s) = series_checked(a, b, c_, z, lim.min(MILD_LOSS))
+    {
+        return Some(Sc::new(s));
+    }
     if dist != T::zero() && !na_or_nb_c(a, b) {
         // Next to an integer the two terms of DLMF 15.8.4 carry 1/sin(pi d) and cancel: the
         // direct series (|z| below 0.99, at most about 7,300 terms) does not.
@@ -536,11 +654,6 @@ fn below_one<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<T> {
     let sx = one - x; // 1 - x > 1
     let w = div(one, sx);
     let z = mul(-x, w);
-    let lx = if x.abs() < k(1e-3) {
-        super::elementary::log1p(-x)
-    } else {
-        ln(sx)
-    };
     let keep_a = if is_nonpos_int(a) && is_nonpos_int(b) {
         // both terminate the series: the one nearer to zero does first (as in cephes)
         a >= b
@@ -560,7 +673,7 @@ fn below_one<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<T> {
     };
     let (p, q) = if keep_a { (a, b) } else { (b, a) };
     let s = unit(p, c_ - q, c_, z, w, lim)?;
-    let pref = exp_sc(-mul(p, lx));
+    let pref = one_minus_pow(x, -p);
     Some(pref.mul(s).value())
 }
 
@@ -659,7 +772,7 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
                 && e.abs() <= k(1e6)
             {
                 // (1 - x)^(-e) = (-1)^e (x - 1)^(-e)
-                let v = exp_sc(-mul(e, ln(x - one))).value();
+                let v = pow_sc(x - one, -e).value();
                 let odd = (e.approx_f64() % 2.0).abs() == 1.0;
                 return if odd { -v } else { v };
             }
@@ -692,10 +805,10 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
     }
     // x < 1.
     if b == c_ && !is_nonpos_int(c_) {
-        return exp_sc(-mul(a, super::elementary::log1p(-x))).value();
+        return one_minus_pow(x, -a).value();
     }
     if a == c_ && !is_nonpos_int(c_) {
-        return exp_sc(-mul(b, super::elementary::log1p(-x))).value();
+        return one_minus_pow(x, -b).value();
     }
     // A series that cancels by more than `SERIES_LOSS` keeps fewer digits than the f64 kernel
     // does: for a negative parameter the recurrence in it replaces the series, otherwise the
@@ -709,6 +822,9 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
         && !v.is_nan()
     {
         return v;
+    }
+    if let Some(v) = direct_series(a, b, c_, x, MILD_LOSS) {
+        return v.value();
     }
     match below_one(a, b, c_, x, SERIES_LOSS) {
         Some(v) if !v.is_nan() => v,
@@ -797,7 +913,11 @@ fn negative_parameter_recurrence<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> 
     };
     let f0 = start(a0)?;
     let f1 = start(a0 + T::one())?;
-    let (mut lo, mut hi, mut e) = (f0, f1, 0i64);
+    // The recurrence is linear: run the parts of the two start values separately, `u` from
+    // `(f0, 0)` and `v` from `(0, f1)`. `(|u| + |v|) / |u + v|` at the end is the factor by which
+    // the errors of the start values reach the result.
+    let zero = T::zero();
+    let (mut ulo, mut uhi, mut vlo, mut vhi, mut e) = (f0, zero, zero, f1, 0i64);
     let mut peak = f0.approx_f64().abs().max(f1.approx_f64().abs()).log2();
     let mut cur = a0;
     for _ in 0..(m as usize) {
@@ -805,23 +925,42 @@ fn negative_parameter_recurrence<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> 
         if den == T::zero() {
             return None;
         }
-        let num = mul(cur + cur - c_ + mul(q - cur, z), lo) + mul(mul(cur, z - T::one()), hi);
-        let new = -num / den;
-        hi = lo;
-        lo = new;
+        let p0 = cur + cur - c_ + mul(q - cur, z);
+        let p1 = mul(cur, z - T::one());
+        let un = -(mul(p0, ulo) + mul(p1, uhi)) / den;
+        let vn = -(mul(p0, vlo) + mul(p1, vhi)) / den;
+        uhi = ulo;
+        ulo = un;
+        vhi = vlo;
+        vlo = vn;
         cur = cur - T::one();
-        if !lo.is_finite() {
+        if !(ulo.is_finite() && vlo.is_finite()) {
             return None;
         }
-        rescale(&mut lo, &mut hi, &mut e);
-        let mag = lo.approx_f64().abs().log2() + e as f64;
+        let h = [ulo, uhi, vlo, vhi]
+            .iter()
+            .map(|t| t.approx_f64().abs())
+            .fold(0.0, f64::max);
+        if h > 1e100 || (h < 1e-100 && h > 0.0) {
+            let ex = h.log2().floor() as i32;
+            ulo = ldexp(ulo, -ex);
+            uhi = ldexp(uhi, -ex);
+            vlo = ldexp(vlo, -ex);
+            vhi = ldexp(vhi, -ex);
+            e += i64::from(ex);
+        }
+        let mag = (ulo + vlo).approx_f64().abs().log2() + e as f64;
         if mag > peak {
             peak = mag;
         }
     }
+    let lo = ulo + vlo;
+    let amplification = (ulo.abs() + vlo.abs()).approx_f64() / lo.abs().approx_f64();
     // The wanted solution must not be the minimal one of the recurrence (the values it passed
-    // through then dwarf the result and its rounding errors with them).
-    if peak - (lo.approx_f64().abs().log2() + e as f64) > max_growth {
+    // through then dwarf the result and its rounding errors with them), and the errors of the
+    // start values must not be amplified beyond the same budget.
+    let lost = (peak - (lo.approx_f64().abs().log2() + e as f64)).max(amplification.log2());
+    if lost.is_nan() || lost > max_growth {
         return None;
     }
     let r = Sc { m: lo, e }.norm();

@@ -284,8 +284,8 @@ fn f64_matches_xsref() {
             let got = eval::<f64>(name, &r.args);
             let e = extended_relative_error(got, r.desired);
             let mut tol = f64_tolerance(name, r.line, r.tol);
-            if name == "hyperu" && e > tol {
-                tol = tol.max(hyperu_condition_tolerance(&r.args));
+            if (name == "hyperu" || name == "hyp2f1") && e > tol {
+                tol = tol.max(condition_tolerance(name, &r.args));
             }
             if e.is_nan() || e > tol {
                 fails.push(Failure {
@@ -304,13 +304,13 @@ fn f64_matches_xsref() {
 }
 
 /// The a priori `f64` bound of `tests/hypergeometric.rs`, `64 2^-52 (1 + κ)` relative, with
-/// `κ = Σ |p ∂U/∂p| / |U|` over the arguments that are not exact integers (as the generator of
-/// that file). `f64` `hyperu` is evaluated by the algorithms of `generic`, not xsf's `chgu`
-/// (see the mapping table), so xsf's own error envelope does not bound it near a zero of `U`,
-/// where `κ` is large; the derivatives are central differences with step `1e-6 |p|` (their own
-/// error is far below the bound).
-fn hyperu_condition_tolerance(args: &[f64]) -> f64 {
-    let f = eval::<f64>("hyperu", args);
+/// `κ = Σ |p ∂f/∂p| / |f|` over the arguments that are not exact integers (as the generator of
+/// that file). `f64` `hyp2f1` and `hyperu` are evaluated by the algorithms of `generic`, not xsf's
+/// kernels (see the mapping table), so xsf's own error envelope does not bound them where `κ` is
+/// large (near a zero of `f`); the derivatives are central differences with step `1e-6 |p|`
+/// (their own error is far below the bound).
+fn condition_tolerance(name: &str, args: &[f64]) -> f64 {
+    let f = eval::<f64>(name, args);
     let mut kappa = 0.0;
     for i in 0..args.len() {
         let p = args[i];
@@ -321,7 +321,7 @@ fn hyperu_condition_tolerance(args: &[f64]) -> f64 {
         let at = |d: f64| {
             let mut q = args.to_vec();
             q[i] = p + d;
-            eval::<f64>("hyperu", &q)
+            eval::<f64>(name, &q)
         };
         kappa += (p * (at(h) - at(-h)) / (2.0 * h)).abs();
     }
@@ -540,7 +540,7 @@ fn tolerance_is_the_gcc_column_on_every_platform() {
     assert_eq!(row.tol, 1.5231444905425505e-14);
 }
 
-/// xsf's criterion, widened by [`hyperu_condition_tolerance`] as in `f64_matches_xsref`, on every row
+/// xsf's criterion, widened by [`condition_tolerance`] as in `f64_matches_xsref`, on every row
 /// of the xsref hyperu table (250,814 rows), `f64` only.
 ///
 /// The committed `tests/data/xsref/hyperu.csv` holds a deterministic subset (the rule is in its
@@ -580,7 +580,7 @@ fn hyperu_f64_matches_the_full_xsref_table() {
         let e = extended_relative_error(got, desired);
         let mut t = adjust_tolerance(tol);
         if e > t {
-            t = t.max(hyperu_condition_tolerance(&[a, b, x]));
+            t = t.max(condition_tolerance("hyperu", &[a, b, x]));
         }
         rows += 1;
         if e.is_nan() || e > t {
