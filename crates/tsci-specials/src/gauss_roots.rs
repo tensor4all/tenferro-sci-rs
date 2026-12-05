@@ -1,10 +1,12 @@
-//! Gauss quadrature rules ported from SciPy's orthogonal-polynomial module.
+//! Gauss quadrature rules for classical orthogonal polynomials.
 //!
 //! Ported from SciPy v1.16.3, `scipy/special/_orthogonal.py`, commit
 //! `b9105ccc2237f57acb1060202cd77f6dd264fb34`. The shared Golub–Welsch and
 //! Hermite asymptotic routines follow `_gen_roots_and_weights` and
 //! `_roots_hermite_asy`; the symmetric tridiagonal eigensolve is provided by
-//! `colmat`. The SciPy BSD-3-Clause license covers this module.
+//! `colmat`. The six Chebyshev constructors use direct formulas from DLMF
+//! 3.5.23–24 and interval transformations. The SciPy BSD-3-Clause license
+//! covers the ported portions of this module.
 
 use colmat::diag::Diag;
 use colmat::dyn_stack::{MemBuffer, MemStack};
@@ -999,7 +1001,7 @@ fn chebyshev_rule(
 ///
 /// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order.
 ///
-////// # Examples
+/// # Examples
 ///
 /// ```
 /// let rule = match tsci_specials::roots_chebyt(1) {
@@ -1021,7 +1023,7 @@ pub fn roots_chebyt(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order.
 ///
-////// # Examples
+/// # Examples
 ///
 /// ```
 /// let rule = match tsci_specials::roots_chebyu(1) {
@@ -1043,7 +1045,7 @@ pub fn roots_chebyu(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order.
 ///
-////// # Examples
+/// # Examples
 ///
 /// ```
 /// let rule = match tsci_specials::roots_chebyc(1) {
@@ -1065,7 +1067,7 @@ pub fn roots_chebyc(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order.
 ///
-////// # Examples
+/// # Examples
 ///
 /// ```
 /// let rule = match tsci_specials::roots_chebys(1) {
@@ -1150,7 +1152,7 @@ pub fn roots_sh_jacobi(n: usize, p: f64, q: f64) -> Result<GaussRule, GaussRuleE
 ///
 /// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order.
 ///
-////// # Examples
+/// # Examples
 ///
 /// ```
 /// let rule = match tsci_specials::roots_sh_chebyt(1) {
@@ -1172,7 +1174,7 @@ pub fn roots_sh_chebyt(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order.
 ///
-////// # Examples
+/// # Examples
 ///
 /// ```
 /// let rule = match tsci_specials::roots_sh_chebyu(1) {
