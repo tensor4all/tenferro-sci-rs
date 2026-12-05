@@ -1558,6 +1558,35 @@ uniform branch covers these large-shape cases. Both P and Q at both inputs
 have mathematical assertions for f64 and Df64. Their SciPy 1.16.3 parity
 checks are separately qualified because of the upstream truncated sums.
 
+## SciPy/xsf: Poisson large counts and minimum-subnormal inverse targets
+
+- **Affects:** SciPy 1.16.3, xsf `31177fd9a458539cf05c04d215341245d0245e53`,
+  `include/xsf/cephes/pdtr.h` and its incomplete-gamma dependencies.
+- **Count shift:** `pdtr(2^53,2^53)` gives 0.49999999859882, whereas the
+  independent defining-integral reference is 0.50000000280236. `floor(k)+1`
+  rounds back to k, erasing a probability mass of about 4.20e-9. Other exact
+  count/mean pairs also expose inaccurate large-shape gamma tails, e.g.
+  `pdtrc(9007199254740991,9007198780209663)` gives 3.1344269648666184e-11
+  instead of 2.866514327925214e-7. The standardized positive Poisson sums and
+  Gaussian limits in `gen_poisson_reference.py --self-test` check the oracle.
+- **Integer overflow:** `pdtri(2147483647,0.5)` returns NaN instead of
+  2147483647.6666667: the C int expression `k+1` overflows before conversion
+  to double. It also gives NaN at probability zero. Rust forms the shape
+  through i128 and a normalized hi/lo split, and handles endpoints first.
+- **Minimum subnormal:** `pdtri(100,2^-1074)` gives 1079.1701448662361 instead
+  of 1079.1948890926426; count ten gives 796.1461104047552 instead of
+  796.1461105171967. Independent log-coordinate inverse refinement agrees
+  at 256/640 bits. The existing gamma inverse's subnormal-target refinement
+  already handles these inputs here.
+- **Here:** preserve the unit shift by a gamma recurrence, use the shared
+  gamma fixes described in the Poisson worklog, and retain every mathematical
+  assertion. `poisson_scipy_differences.csv` enumerates 42 exact input keys
+  (zero probability includes either zero sign) qualifying raw SciPy parity
+  only. Regeneration still compares inputs and mathematical words exactly;
+  only qualified raw SciPy values may differ across platforms. Counts outside
+  the C int range have no SciPy inverse parity column, but both Rust scalar
+  types are checked against mathematical references.
+- **Upstream:** not reported; SciPy's AI issue policy calls for a human report.
 
 ## SciPy 1.16.3: chi-square rescaling and inherited gamma inverse range defects
 

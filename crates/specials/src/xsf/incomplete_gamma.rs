@@ -191,6 +191,12 @@ pub(crate) fn ratio(a: f64, x: f64, upper: bool) -> f64 {
         return if upper { 0. } else { 1. };
     }
     let distance = (x - a).abs() / a;
+    // At these shapes the unit increments in the continued fraction cease
+    // to be exact (e.g. 1-a), and it can falsely report convergence. The
+    // independent uniform expansion avoids those increments.
+    if a >= 4503599627370496. && distance < 0.3 {
+        return crate::generic::incomplete_gamma::ratio(a, x, upper);
+    }
     if (a > 20. && a < 200. && distance < 0.3) || (a > 200. && distance < 4.5 / a.sqrt()) {
         return asymptotic(a, x, upper);
     }
