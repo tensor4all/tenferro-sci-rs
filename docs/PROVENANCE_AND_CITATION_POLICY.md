@@ -19,9 +19,10 @@ every license or notice file in a crate is named by at least one row.
 
 **Status of this file.** The `tsci-optimize` and `tsci-interpolate` rows were checked
 against the module headers and the license files of the crates. The `tsci-specials`
-lineage is taken from its license files and the module headers of
-`src/xsf/`; the per-function algorithm origins of `tsci-specials` are **not yet
-mapped** and are marked so below. The table claims no more than was verified.
+lineage is taken from its license files and the module headers of `src/xsf/`;
+the preexisting special-function families whose per-function origins remain
+unchecked are marked **not yet mapped** below. The table claims no more than
+was verified.
 
 ## Citation policy
 
@@ -156,6 +157,8 @@ Each license file lists the source files it applies to, as the file itself says.
 | `tsci-specials` | Poisson regression tests | SciPy `special/tests/test_basic.py` at `b9105ccc2237f57acb1060202cd77f6dd264fb34` | Port: zero-mean, complement and canonical integer inverse regressions; Rust requires an explicit integer count | `LICENSE-BSD-3-Clause-scipy` |
 | `tsci-specials` | Poisson upstream fixtures | scipy/xsref `tables/scipy_special_tests/{pdtr,pdtrc,pdtri}` at `c5fde949accb98bcad515b19af1cd64bed8cb19d` | Derived (license): all 69 inputs, values and GCC/Darwin bounds via `scripts/import_poisson_inputs.py` | `LICENSE-BSD-3-Clause-xsref` |
 | `tsci-specials` | Poisson mathematical fixtures | mpmath 1.3.0 via `scripts/gen_poisson_reference.py` | Generated (runtime): independent defining integrals/saddle-density expansion, inverse refinement and positive-sum self-checks; no runtime SciPy dependency | Two precisions at least 256/640 bits; extra bits reconstruct sparse inputs before inverse evaluation; SciPy 1.16.3 parity stored separately |
+| `tsci-specials` f64 convenience functions (`src/convenience.rs`) | `logsumexp`, `softmax`, `log_softmax`, `softplus`, `comb`, `perm`, factorial family, convex-analysis scalar functions, and `diric` | SciPy v1.16.3 at `b9105ccc2237f57acb1060202cd77f6dd264fb34`, `special/_logsumexp.py`, `special/_basic.py`, `special/_comb.pyx`, and `special/_convex_analysis.pxd` | Port of the scalar and slice semantics; reference-tested against SciPy parity and two-precision mpmath values | `LICENSE-BSD-3-Clause-scipy` |
+| `tsci-specials::powm1` (`src/powm1.rs`) | Real `powm1` and its domain conventions | Boost.Math `boost/math/special_functions/powm1.hpp`, through SciPy v1.16.3 `special/boost_special_functions.h` at `b9105ccc2237f57acb1060202cd77f6dd264fb34` | Derived (license): stable real `powm1` and wrapper special cases | `LICENSE-BSL-1.0-boost` |
 | `tsci-specials` convenience reference tests and data | SciPy `special/_logsumexp.py`, `special/_basic.py`, `special/_comb.pyx`, `special/_convex_analysis.pxd`, and `special/boost_special_functions.h` at `b9105ccc2237f57acb1060202cd77f6dd264fb34` | Derived (license): `tests/convenience.rs` and SciPy parity values in `tests/data/convenience.csv`; mathematical values are independently generated with two-precision mpmath 1.3.0 by `scripts/gen_specials_convenience_reference.py` | `LICENSE-BSD-3-Clause-scipy`; Boost-derived `powm1` uses `LICENSE-BSL-1.0-boost` |
 | `tsci-specials` | Reference data (`tests/data/*.csv`) | SciPy 1.16.3 and mpmath 1.3.0 (numpy 2.3.5), run by `scripts/gen_specials_reference.py` and the other `scripts/gen_*` | Generated (runtime) | — |
 
