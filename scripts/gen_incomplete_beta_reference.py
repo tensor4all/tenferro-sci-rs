@@ -23,7 +23,7 @@ import scipy
 from scipy import special as sc
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "crates/specials/tests/data"
+DATA = ROOT / "crates/tsci-specials/tests/data"
 mp.mp.prec = 256
 
 

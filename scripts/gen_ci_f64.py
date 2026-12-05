@@ -32,10 +32,10 @@ import mpmath as mp
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "crates/specials/tests/data/ci_zero_f64.csv"
-COEFFICIENTS = ROOT / "crates/specials/src/xsf/sici/ci_coefficients.rs"
-LARGE_DATA = ROOT / "crates/specials/tests/data/ci_large_f64.csv"
-LARGE = ROOT / "crates/specials/src/xsf/sici/large_coefficients.rs"
+DATA = ROOT / "crates/tsci-specials/tests/data/ci_zero_f64.csv"
+COEFFICIENTS = ROOT / "crates/tsci-specials/src/xsf/sici/ci_coefficients.rs"
+LARGE_DATA = ROOT / "crates/tsci-specials/tests/data/ci_large_f64.csv"
+LARGE = ROOT / "crates/tsci-specials/src/xsf/sici/large_coefficients.rs"
 # The half-pieces [h pi/2, (h + 1) pi/2] of [4, 128] and their terms.
 HALF_PIECES, PIECE_TERMS, TABLE_END = range(2, 82), 14, 128
 # The terms of theta in t = 1/x; the first THETA_HEAD are held in two words.

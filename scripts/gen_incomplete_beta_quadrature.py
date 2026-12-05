@@ -30,7 +30,7 @@ for n in (32, 64):
     out.append("];\n")
 path = (
     Path(__file__).resolve().parents[1]
-    / "crates/specials/src/generic/incomplete_beta_quadrature.rs"
+    / "crates/tsci-specials/src/generic/incomplete_beta_quadrature.rs"
 )
 text = "".join(out)
 if "--check" in sys.argv:

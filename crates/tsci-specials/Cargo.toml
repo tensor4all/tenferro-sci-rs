@@ -1,0 +1,32 @@
+[package]
+name = "tsci-specials"
+description = "Special functions in pure Rust, a port of SciPy's xsf: f64 today; Df64 (xprec) behind the `xprec` feature, added on request"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause AND BSL-1.0 AND MIT"
+readme = "README.md"
+documentation = "https://docs.rs/tsci-specials"
+keywords = ["special-functions", "gamma", "scipy", "xsf", "math"]
+categories = ["mathematics", "science"]
+# Its reference fixtures under tests/data total 16 MiB; keep the tests out of the package archive.
+exclude = ["tests/**"]
+publish = false
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+## Opt in to double-double: implements `Real` for `xprec::Df64` (~32 significant digits), which adds the
+## `Df64` instances of every function. Off by default; without it `Df64` is not a `Real` and no entry point accepts it.
+xprec = ["dep:xprec"]
+
+[dependencies]
+colmat.workspace = true
+few_special_functions.workspace = true
+num-complex.workspace = true
+num-traits.workspace = true
+thiserror.workspace = true
+xprec = { workspace = true, optional = true }

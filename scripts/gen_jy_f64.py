@@ -36,9 +36,9 @@ import scipy
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "crates/specials/tests/data/jy_f64.csv"
-ORDER0 = ROOT / "crates/specials/src/xsf/j0/kernel_coefficients.rs"
-ORDER1 = ROOT / "crates/specials/src/xsf/j1/kernel_coefficients.rs"
+DATA = ROOT / "crates/tsci-specials/tests/data/jy_f64.csv"
+ORDER0 = ROOT / "crates/tsci-specials/src/xsf/j0/kernel_coefficients.rs"
+ORDER1 = ROOT / "crates/tsci-specials/src/xsf/j1/kernel_coefficients.rs"
 PIECES = 22  # pieces n < 22: x < 11 pi
 TERMS = 15  # coefficients of f / m: the double-double L and P of degree 13
 LARGE_TERMS = 6

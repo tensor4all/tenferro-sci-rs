@@ -6,7 +6,7 @@
 
 Usage: uv run scripts/import_incomplete_beta_inputs.py /path/to/xsref
 Derived data: scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d,
-BSD-3-Clause (crates/specials/LICENSE-BSD-3-Clause-xsref).
+BSD-3-Clause (crates/tsci-specials/LICENSE-BSD-3-Clause-xsref).
 Only domain-valid, finite distribution inputs are transformed. These are beta
 inputs, not distribution-function parity assertions: the transformed x is
 rounded to binary64 first, then independently evaluated by the beta oracle.
@@ -57,5 +57,5 @@ for name, sig in [("bdtr", "d_p_d-d"), ("fdtr", "d_d_d-d")]:
     print(name, n, "applicable of", len(data))
 (
     Path(__file__).resolve().parents[1]
-    / "crates/specials/tests/data/incomplete_beta_xsref_inputs.csv"
+    / "crates/tsci-specials/tests/data/incomplete_beta_xsref_inputs.csv"
 ).write_text("".join(rows))

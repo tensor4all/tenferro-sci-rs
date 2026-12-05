@@ -1,0 +1,21 @@
+[package]
+name = "tsci-interpolate"
+description = "AAA rational approximation (a port of scipy.interpolate.AAA) and its barycentric evaluation, in pure Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
+readme = "README.md"
+documentation = "https://docs.rs/tsci-interpolate"
+keywords = ["interpolation", "rational-approximation", "aaa", "barycentric", "scipy"]
+categories = ["mathematics", "science"]
+publish = false
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+colmat.workspace = true
+num-complex.workspace = true
+thiserror.workspace = true

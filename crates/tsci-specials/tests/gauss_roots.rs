@@ -1,0 +1,280 @@
+use tsci_specials::{
+    roots_chebyc, roots_chebys, roots_chebyt, roots_chebyu, roots_gegenbauer, roots_genlaguerre,
+    roots_hermite, roots_hermitenorm, roots_jacobi, roots_laguerre, roots_legendre,
+    roots_sh_chebyt, roots_sh_chebyu, roots_sh_jacobi, roots_sh_legendre, GaussRule,
+    GaussRuleErrorKind,
+};
+
+const REFERENCE: &str = include_str!("data/gauss_roots.csv");
+const NODE_MPMATH_RTOL: f64 = 8e-14;
+const WEIGHT_MPMATH_RTOL: f64 = 2e-12;
+const MU_MPMATH_RTOL: f64 = 5e-14;
+const NODE_SCIPY_RTOL: f64 = 8e-14;
+const WEIGHT_SCIPY_RTOL: f64 = 3e-12;
+const MU_SCIPY_RTOL: f64 = 5e-14;
+const EXACTNESS_RTOL: f64 = 5e-12;
+
+#[derive(Debug)]
+struct Fixture {
+    id: String,
+    family: String,
+    n: usize,
+    alpha: f64,
+    beta: f64,
+    nodes_mpmath: Vec<f64>,
+    weights_mpmath: Vec<f64>,
+    mu_mpmath: f64,
+    moments_mpmath: Vec<f64>,
+    nodes_scipy: Vec<f64>,
+    weights_scipy: Vec<f64>,
+    mu_scipy: f64,
+}
+
+fn vector(cell: &str) -> Vec<f64> {
+    if cell.is_empty() {
+        Vec::new()
+    } else {
+        cell.split(';')
+            .map(|value| value.parse::<f64>().expect("valid numeric reference cell"))
+            .collect()
+    }
+}
+
+fn fixtures() -> Vec<Fixture> {
+    REFERENCE
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("id,"))
+        .map(|line| {
+            let fields = line.split(',').collect::<Vec<_>>();
+            assert_eq!(fields.len(), 12, "reference CSV row shape");
+            Fixture {
+                id: fields[0].to_owned(),
+                family: fields[1].to_owned(),
+                n: fields[2].parse().expect("valid quadrature order"),
+                alpha: fields[3].parse().expect("valid first parameter"),
+                beta: fields[4].parse().expect("valid second parameter"),
+                nodes_mpmath: vector(fields[5]),
+                weights_mpmath: vector(fields[6]),
+                mu_mpmath: fields[7].parse().expect("valid mathematical mass"),
+                moments_mpmath: vector(fields[8]),
+                nodes_scipy: vector(fields[9]),
+                weights_scipy: vector(fields[10]),
+                mu_scipy: fields[11].parse().expect("valid SciPy mass"),
+            }
+        })
+        .collect()
+}
+
+fn rule(fixture: &Fixture) -> GaussRule {
+    let result = match fixture.family.as_str() {
+        "roots_legendre" => roots_legendre(fixture.n),
+        "roots_jacobi" => roots_jacobi(fixture.n, fixture.alpha, fixture.beta),
+        "roots_laguerre" => roots_laguerre(fixture.n),
+        "roots_genlaguerre" => roots_genlaguerre(fixture.n, fixture.alpha),
+        "roots_hermite" => roots_hermite(fixture.n),
+        "roots_hermitenorm" => roots_hermitenorm(fixture.n),
+        "roots_gegenbauer" => roots_gegenbauer(fixture.n, fixture.alpha),
+        "roots_chebyt" => roots_chebyt(fixture.n),
+        "roots_chebyu" => roots_chebyu(fixture.n),
+        "roots_chebyc" => roots_chebyc(fixture.n),
+        "roots_chebys" => roots_chebys(fixture.n),
+        "roots_sh_legendre" => roots_sh_legendre(fixture.n),
+        "roots_sh_jacobi" => roots_sh_jacobi(fixture.n, fixture.alpha, fixture.beta),
+        "roots_sh_chebyt" => roots_sh_chebyt(fixture.n),
+        "roots_sh_chebyu" => roots_sh_chebyu(fixture.n),
+        other => panic!("unknown reference family {other}"),
+    };
+    result.unwrap_or_else(|error| panic!("{} returned an error: {error}", fixture.id))
+}
+
+fn assert_nodes(actual: &[f64], expected: &[f64], relative_tolerance: f64, id: &str, source: &str) {
+    assert_eq!(actual.len(), expected.len(), "{id}: {source} node count");
+    for (index, (&got, &want)) in actual.iter().zip(expected).enumerate() {
+        let bound = relative_tolerance * want.abs().max(1.0);
+        assert!(
+            (got - want).abs() <= bound,
+            "{id}: node[{index}]={got:.17e}, {source}={want:.17e}, abs error={:.3e}, tolerance={bound:.3e}",
+            (got - want).abs(),
+        );
+    }
+}
+
+fn assert_weights(
+    actual: &[f64],
+    expected: &[f64],
+    relative_tolerance: f64,
+    id: &str,
+    source: &str,
+) {
+    assert_eq!(actual.len(), expected.len(), "{id}: {source} weight count");
+    for (index, (&got, &want)) in actual.iter().zip(expected).enumerate() {
+        let bound = relative_tolerance * want.abs();
+        assert!(
+            (got - want).abs() <= bound,
+            "{id}: weight[{index}]={got:.17e}, {source}={want:.17e}, abs error={:.3e}, tolerance={bound:.3e}",
+            (got - want).abs(),
+        );
+    }
+}
+
+fn assert_mass(actual: f64, expected: f64, relative_tolerance: f64, id: &str, source: &str) {
+    let bound = relative_tolerance * expected.abs().max(1.0);
+    assert!(
+        (actual - expected).abs() <= bound,
+        "{id}: mu={actual:.17e}, {source}={expected:.17e}, abs error={:.3e}, tolerance={bound:.3e}",
+        (actual - expected).abs(),
+    );
+}
+
+#[test]
+fn nodes_weights_and_mu_match_mpmath() {
+    for fixture in fixtures() {
+        let actual = rule(&fixture);
+        assert!(
+            actual.nodes().windows(2).all(|pair| pair[0] < pair[1]),
+            "{}: nodes must be strictly increasing",
+            fixture.id,
+        );
+        assert_nodes(
+            actual.nodes(),
+            &fixture.nodes_mpmath,
+            NODE_MPMATH_RTOL,
+            &fixture.id,
+            "mpmath",
+        );
+        assert_weights(
+            actual.weights(),
+            &fixture.weights_mpmath,
+            WEIGHT_MPMATH_RTOL,
+            &fixture.id,
+            "mpmath",
+        );
+        assert_mass(
+            actual.mu(),
+            fixture.mu_mpmath,
+            MU_MPMATH_RTOL,
+            &fixture.id,
+            "mpmath",
+        );
+    }
+}
+
+#[test]
+fn nodes_weights_and_mu_match_scipy_1163_separately() {
+    for fixture in fixtures() {
+        let actual = rule(&fixture);
+        assert_nodes(
+            actual.nodes(),
+            &fixture.nodes_scipy,
+            NODE_SCIPY_RTOL,
+            &fixture.id,
+            "SciPy 1.16.3",
+        );
+        assert_weights(
+            actual.weights(),
+            &fixture.weights_scipy,
+            WEIGHT_SCIPY_RTOL,
+            &fixture.id,
+            "SciPy 1.16.3",
+        );
+        assert_mass(
+            actual.mu(),
+            fixture.mu_scipy,
+            MU_SCIPY_RTOL,
+            &fixture.id,
+            "SciPy 1.16.3",
+        );
+    }
+}
+
+#[test]
+fn rules_integrate_every_monomial_through_degree_two_n_minus_one() {
+    for fixture in fixtures()
+        .into_iter()
+        .filter(|fixture| !fixture.moments_mpmath.is_empty())
+    {
+        let actual = rule(&fixture);
+        assert_eq!(fixture.moments_mpmath.len(), 2 * fixture.n);
+        for (degree, &expected) in fixture.moments_mpmath.iter().enumerate() {
+            let mut observed = 0.0;
+            let mut scale = expected.abs().max(1.0);
+            for (&node, &weight) in actual.nodes().iter().zip(actual.weights()) {
+                let term = weight * node.powi(degree as i32);
+                observed += term;
+                scale = scale.max(term.abs());
+            }
+            let bound = EXACTNESS_RTOL * scale * fixture.n as f64;
+            assert!(
+                (observed - expected).abs() <= bound,
+                "{}: degree {degree}, observed={observed:.17e}, mpmath={expected:.17e}, abs error={:.3e}, tolerance={bound:.3e}",
+                fixture.id,
+                (observed - expected).abs(),
+            );
+        }
+    }
+}
+
+#[test]
+fn hermite_asymptotic_switch_is_checked_at_150_151_and_257() {
+    for family in ["roots_hermite", "roots_hermitenorm"] {
+        for n in [150, 151, 257] {
+            let fixture = fixtures()
+                .into_iter()
+                .find(|fixture| fixture.family == family && fixture.n == n)
+                .unwrap_or_else(|| panic!("missing switch fixture {family}:{n}"));
+            let actual = rule(&fixture);
+            assert_nodes(
+                actual.nodes(),
+                &fixture.nodes_mpmath,
+                NODE_MPMATH_RTOL,
+                &fixture.id,
+                "mpmath at the Hermite switch",
+            );
+            assert_weights(
+                actual.weights(),
+                &fixture.weights_mpmath,
+                WEIGHT_MPMATH_RTOL,
+                &fixture.id,
+                "mpmath at the Hermite switch",
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_orders_and_parameters_return_typed_errors() {
+    assert_eq!(
+        roots_legendre(0).expect_err("zero order is invalid").kind(),
+        GaussRuleErrorKind::InvalidOrder,
+    );
+    assert_eq!(
+        roots_legendre(4097)
+            .expect_err("orders above the supported bound are invalid")
+            .kind(),
+        GaussRuleErrorKind::InvalidOrder,
+    );
+    assert_eq!(
+        roots_jacobi(4, -1.0, 0.0)
+            .expect_err("alpha must exceed -1")
+            .kind(),
+        GaussRuleErrorKind::InvalidParameter,
+    );
+    assert_eq!(
+        roots_genlaguerre(4, f64::NAN)
+            .expect_err("alpha must be finite")
+            .kind(),
+        GaussRuleErrorKind::InvalidParameter,
+    );
+    assert_eq!(
+        roots_gegenbauer(4, -0.5)
+            .expect_err("alpha must exceed -1/2")
+            .kind(),
+        GaussRuleErrorKind::InvalidParameter,
+    );
+    assert_eq!(
+        roots_sh_jacobi(4, 1.0, 0.0)
+            .expect_err("q must be positive")
+            .kind(),
+        GaussRuleErrorKind::InvalidParameter,
+    );
+}

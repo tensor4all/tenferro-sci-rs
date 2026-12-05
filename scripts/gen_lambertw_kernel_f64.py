@@ -7,7 +7,7 @@
 Run with `uv run scripts/gen_lambertw_kernel_f64.py --check` to check the committed outputs
 and the accuracy of the kernels they define.
 
-Lambert W (`crates/specials/src/xsf/lambertw/tables.rs`). W is DLMF 4.13 (mpmath's
+Lambert W (`crates/tsci-specials/src/xsf/lambertw/tables.rs`). W is DLMF 4.13 (mpmath's
 `lambertw`); each table covers a range of a variable `v` of the kernel by rows, one per quarter
 of a binade of `|v|` (the row is read from the exponent and the two leading mantissa bits of
 `v`). With `c` the centre of the quarter (`v - c` is exact) a row holds `W(c)` in two words and
@@ -24,7 +24,7 @@ Single polynomials cover `W0` for `|z| < 2^-10` (`W = z + z^2 Q(z)`) and both br
 `s < 2^-6` next to the branch point (`W = -1 + s P(s)`, `s` negated for `W-1`; `W0` switches at
 `d = 2^-12`).
 
-Spence (`crates/specials/src/xsf/spence/near_one.rs`): `Li2(w) = w + w^2 Q(w)` for
+Spence (`crates/tsci-specials/src/xsf/spence/near_one.rs`): `Li2(w) = w + w^2 Q(w)` for
 `|w| <= 1/8`, `w = 1 - x` (DLMF 25.12.1, mpmath's `polylog`), the Chebyshev interpolant of
 `(Li2(w) - w) / w^2`.
 
@@ -44,8 +44,8 @@ import mpmath as mp
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LAMBERTW = ROOT / "crates/specials/src/xsf/lambertw/tables.rs"
-SPENCE = ROOT / "crates/specials/src/xsf/spence/near_one.rs"
+LAMBERTW = ROOT / "crates/tsci-specials/src/xsf/lambertw/tables.rs"
+SPENCE = ROOT / "crates/tsci-specials/src/xsf/spence/near_one.rs"
 TERMS = 13
 QUARTER = 4
 # The f64 nearest -1/e and the remainder, as in xsf/lambertw.rs.

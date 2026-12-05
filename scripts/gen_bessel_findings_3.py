@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["mpmath==1.3.0", "python-flint==0.9.0"]
 # ///
-"""Print the reference table of `crates/specials/tests/bessel_findings_3.rs`: `Df64` `yn(n, x)`
+"""Print the reference table of `crates/tsci-specials/tests/bessel_findings_3.rs`: `Df64` `yn(n, x)`
 (tensor4all/tenferro-sci-rs#12) at the inputs where the third round of tenferro-sci-benchmark
 findings (2026-11-29, workstream G) found it above its documented accuracy (2e-29 relative, no
 absolute term), with the modulus `M_n(x) = sqrt(J_n(x)^2 + Y_n(x)^2)` (DLMF 10.18.1) that the

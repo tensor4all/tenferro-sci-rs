@@ -24,8 +24,8 @@ import mpmath as mp
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "crates/specials/tests/data/y1_zero_f64.csv"
-COEFFICIENTS = ROOT / "crates/specials/src/xsf/j1/y1_coefficients.rs"
+DATA = ROOT / "crates/tsci-specials/tests/data/y1_zero_f64.csv"
+COEFFICIENTS = ROOT / "crates/tsci-specials/src/xsf/j1/y1_coefficients.rs"
 INTERVAL = (2.5, 5.5)
 TERMS = 24
 
