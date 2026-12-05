@@ -688,7 +688,9 @@ name = "tsci-specials"
 version = "0.1.0"
 dependencies = [
  "few_special_functions",
+ "num-complex",
  "num-traits",
+ "thiserror 2.0.21",
  "xprec",
 ]
 
