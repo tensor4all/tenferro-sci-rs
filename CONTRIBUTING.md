@@ -25,7 +25,10 @@ This file only records what is specific to `tenferro-sci-rs`. The repository's o
   `cargo test --profile ci --workspace`, `cargo clippy -p tsci-specials --features xprec --all-targets -- -D warnings`,
   `cargo test --profile ci -p tsci-specials --features xprec`, and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`.
 
-## Anything here that departs from the shared rules
+## CI
 
-The repository has no crate yet, so the `fmt`, `clippy`, `test`, `msrv` and `docs` jobs skip until the first PR adds
-the root `Cargo.toml`. That PR makes them run.
+The release workflow checks formatting, clippy, tests and documentation for
+the workspace. It also validates package-index metadata, packages each
+independent core and records its file list and archive size. The
+`upstream-main` workflow checks compatibility with tenferro-rs `main`; it does
+not publish packages.
