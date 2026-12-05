@@ -1,0 +1,464 @@
+//! Tricomi's confluent hypergeometric function `U(a, b, x)` for real `x >= 0`, written for
+//! the precision-adaptive scalar types.
+//!
+//! Written independently from DLMF chapter 13 (§13.2(i) the definition and 13.2.42, 13.2.9
+//! the expansions at the origin, 13.2.7 and 13.2.40 polynomials, §13.7(ii) the asymptotic
+//! expansion 13.7.3); no code was translated and none of xsf's method switches
+//! (`x <= 5`, `a >= 1`, 30-point quadrature) is used.
+//!
+//! * `x = 0`: DLMF 13.2.16–13.2.21, with xsf's conventions for `b >= 1`.
+//! * `a = -m` (13.2.7) and `1 + a - b = -m` (13.2.40) are polynomials: the exact finite sum
+//!   `U(-m, b, x) = (-1)^m Σ_k (-m)_k (b+k)_(m-k) x^k / k!`.
+//! * `x` large: `U ~ x^(-a) Σ (a)_s (a-b+1)_s / (s! (-x)^s)`, used from `x >= 40` when the terms
+//!   reach `Float::epsilon()` before they grow.
+//! * otherwise the expansion at the origin: for non-integer `b` the two Kummer series of
+//!   13.2.42, for integer `b = n + 1` the logarithmic series 13.2.9 (and
+//!   `U(a, b, x) = x^(1-b) U(a - b + 1, 2 - b, x)` for `b <= 0`). The two parts cancel
+//!   (`U` decays like `x^(-a)` while `M` grows like `e^x`, and near an integer `b` each part
+//!   carries `1/sin(π b)`), so the series is accepted only if the estimated loss
+//!   (sum of the absolute parts over the result) is below [`MAX_LOSS`] (`1e9` for `abs(a) < 1e-3`).
+//! * where it is not, the differential equation `x u'' + (b - x) u' - a u = 0` integrated
+//!   downwards from the asymptotic expansion at `x0 = 80, 160, ...` in Taylor steps (`ode_down`):
+//!   `U` is the dominant solution in that direction, so the integration does not amplify rounding
+//!   errors (the steps are at most [`ODE_STEP`] long, because the starting values excite the
+//!   other solution by `e^step`).
+//! * the remainder (`x < 1e-3` where the series cancels, an integer `b` of modulus above
+//!   [`MAX_N`], huge `abs(a)`) has no double-double algorithm here: the `f64` kernel is
+//!   evaluated and converted (documented in the SciPy mapping table of the crate).
+
+use super::digamma::digamma;
+use super::gamma::rgamma;
+use super::hyp1f1::{kummer_series, laguerre_recurrence};
+use super::hyp2f1::{gamma_quotient, is_nonpos_int, pow_sc, Sc, MAX_TERMS};
+use super::tables::EULER_GAMMA;
+use super::{div, ldexp, ln, mul};
+use crate::real::{c, k, Real};
+
+/// Largest `m` of a polynomial `U(-m, b, x)` and largest `n` of `b = n + 1` (the finite sums are `O(m^2)`).
+pub(crate) const MAX_N: f64 = 200.0;
+/// Estimated loss of significance above which the series at the origin is not used in `f64`: two
+/// bits of the 52. In double-double 64 (six of 104 bits; the integration of the differential
+/// equation costs 100 us, the series 10 us). See [`max_loss`].
+const MAX_LOSS: f64 = 2.0;
+const MAX_LOSS_DD: f64 = 64.0;
+
+/// The loss accepted for the precision of `T`.
+fn max_loss<T: Real>() -> f64 {
+    if -T::epsilon().approx_f64().log2() > 80.0 {
+        MAX_LOSS_DD
+    } else {
+        MAX_LOSS
+    }
+}
+/// The cancellation accepted for `abs(a) < 1e-3`, where nothing better exists.
+const TINY_A_LOSS: f64 = 1e9;
+
+/// The magnitude of a scaled number, as a double (infinite if it exceeds the range).
+fn mag<T: Real>(s: Sc<T>) -> f64 {
+    let m = s.m.approx_f64().abs();
+    if m == 0.0 {
+        0.0
+    } else {
+        m * 2.0_f64.powi(s.e.clamp(-2000, 2000) as i32)
+    }
+}
+
+/// `|a| + |b|` over `|a + b|` of two scaled numbers.
+fn loss<T: Real>(x: Sc<T>, y: Sc<T>, total: Sc<T>) -> f64 {
+    let t = mag(total);
+    if t == 0.0 {
+        return f64::INFINITY;
+    }
+    let hi = if x.e >= y.e { x } else { y };
+    let lo = if x.e >= y.e { y } else { x };
+    let d = (hi.e - lo.e).clamp(0, 2000) as i32;
+    let big = hi.m.approx_f64().abs() + lo.m.approx_f64().abs() * 2.0_f64.powi(-d);
+    let denom =
+        total.m.approx_f64().abs() * 2.0_f64.powi((total.e - hi.e).clamp(-2000, 2000) as i32);
+    if denom == 0.0 {
+        f64::INFINITY
+    } else {
+        big / denom
+    }
+}
+
+/// `U(-m, b, x)`, `m >= 0`: the exact finite sum (`O(m^2)`; for a non-positive integer `b`).
+fn polynomial_sum<T: Real>(m: usize, b: T, x: T) -> Sc<T> {
+    let one = T::one();
+    let mut total = Sc::zero();
+    // c_k = (-m)_k (b+k)_(m-k) / k!
+    for kk in 0..=m {
+        let mut ck = one;
+        for j in 0..kk {
+            ck = ck * (-k::<T>(m as f64) + k::<T>(j as f64)) / k::<T>((j + 1) as f64);
+        }
+        for j in kk..m {
+            ck = mul(ck, b + k::<T>(j as f64));
+        }
+        let term = Sc::new(ck).mul(pow_int(x, kk));
+        total = total.add(term);
+    }
+    if m % 2 == 1 {
+        Sc {
+            m: -total.m,
+            e: total.e,
+        }
+    } else {
+        total
+    }
+}
+
+/// `U(-m, b, x) = (-1)^m (b)_m M(-m, b, x)` (DLMF 13.2.7), `M` by the Laguerre recurrence in the
+/// degree; the finite sum where `b` is a non-positive integer (`(b)_m` vanishes, the sum does not).
+fn polynomial<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
+    if let Some(mm) = laguerre_recurrence(m, b, x) {
+        let mut p = Sc::new(T::one());
+        for j in 0..m {
+            p = p.mul(Sc::new(b + k::<T>(j as f64)));
+        }
+        let v = p.mul(mm);
+        return Some(if m % 2 == 1 {
+            Sc { m: -v.m, e: v.e }
+        } else {
+            v
+        });
+    }
+    if m as f64 <= MAX_N {
+        return Some(polynomial_sum(m, b, x));
+    }
+    None
+}
+
+/// `x^n` as a scaled number, by repeated squaring on the mantissa.
+fn pow_int<T: Real>(x: T, n: usize) -> Sc<T> {
+    let mut result = Sc::new(T::one());
+    let mut base = Sc::new(x);
+    let mut e = n;
+    while e > 0 {
+        if e & 1 == 1 {
+            result = result.mul(base);
+        }
+        base = base.mul(base);
+        e >>= 1;
+    }
+    result
+}
+
+/// The asymptotic series `x^(-a) Σ (a)_s (a-b+1)_s / (s! (-x)^s)`, if it converges to `epsilon`.
+fn large_x<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
+    let eps = T::epsilon();
+    let one = T::one();
+    let mut t = one;
+    let mut sum = one;
+    let mut prev = T::infinity();
+    let a2 = a - b + one;
+    for s in 0..2000usize {
+        let sf = k::<T>(s as f64);
+        let num = (a + sf) * (a2 + sf);
+        if num == T::zero() {
+            return Some(pow_sc(x, -a).scale(sum));
+        }
+        t = -(t * num) / ((sf + one) * x);
+        let at = t.abs();
+        if !t.is_finite() || (at >= prev && s > 2) {
+            return None;
+        }
+        if at <= eps * k(1.0 / 8.0) * sum.abs() {
+            return Some(pow_sc(x, -a).scale(sum + t));
+        }
+        sum = sum + t;
+        prev = at;
+    }
+    None
+}
+
+/// 13.2.42 for a non-integer `b`.
+fn non_integer_b<T: Real>(a: T, b: T, x: T, max_loss: f64) -> Option<Sc<T>> {
+    let one = T::one();
+    let (s1, _) = kummer_series(a, b, x)?;
+    let (s2, _) = kummer_series(a - b + one, T::from_dd(2.0, 0.0) - b, x)?;
+    let t1 = gamma_quotient(&[one - b], &[a - b + one]).scale(s1);
+    let t2 = gamma_quotient(&[b - one], &[a])
+        .mul(pow_sc(x, one - b))
+        .scale(s2);
+    let total = t1.add(t2);
+    if loss(t1, t2, total) > max_loss {
+        return None;
+    }
+    Some(total)
+}
+
+/// 13.2.9 for `b = n + 1`, `n >= 0` an integer, `a` not a non-positive integer.
+fn integer_b<T: Real>(a: T, n: usize, x: T, max_loss: f64) -> Option<Sc<T>> {
+    if n as f64 > MAX_N {
+        return None;
+    }
+    let one = T::one();
+    let eps = T::epsilon();
+    let nn = k::<T>(n as f64);
+    // Σ_k (a)_k / ((n+1)_k k!) x^k [ln x + ψ(a+k) - ψ(1+k) - ψ(n+k+1)]
+    let lx = ln(x);
+    let mut psi_a = digamma(a);
+    let mut psi_k = -c::<T>(EULER_GAMMA); // ψ(1)
+    let mut psi_nk = -c::<T>(EULER_GAMMA);
+    for j in 1..=n {
+        psi_nk = psi_nk + k::<T>(j as f64).recip(); // ψ(n+1)
+    }
+    let mut u = one;
+    let mut sum = T::zero();
+    let mut abs_sum = T::zero();
+    let past = (-a).approx_f64().max(0.0) + 2.0;
+    let mut converged = false;
+    for j in 0..MAX_TERMS {
+        let jf = k::<T>(j as f64);
+        let term = u * (lx + psi_a - psi_k - psi_nk);
+        sum = sum + term;
+        abs_sum = abs_sum + term.abs();
+        if !sum.is_finite() {
+            return None;
+        }
+        let ratio = (a + jf) * x / ((nn + jf + one) * (jf + one));
+        if (j as f64) > past
+            && ratio.abs() <= k(0.6)
+            && u.abs() * (one + (lx + psi_a - psi_k - psi_nk).abs())
+                <= eps * k(1.0 / 256.0) * abs_sum
+        {
+            converged = true;
+            break;
+        }
+        u = u * ratio;
+        psi_a = psi_a + (a + jf).recip();
+        psi_k = psi_k + (jf + one).recip();
+        psi_nk = psi_nk + (nn + jf + one).recip();
+    }
+    if !converged {
+        return None;
+    }
+    let mut nfact = one;
+    for j in 1..=n {
+        nfact = mul(nfact, k::<T>(j as f64));
+    }
+    let sign = if (n + 1).is_multiple_of(2) { one } else { -one };
+    let first = Sc::new(mul(sign, mul(div(one, nfact), mul(rgamma(a - nn), sum))));
+    // Σ_{k=1}^n (k-1)! (1-a+k)_(n-k) / (n-k)! x^(-k), times 1/Γ(a)
+    let mut second = Sc::zero();
+    let xinv = div(one, x);
+    for kk in 1..=n {
+        let mut ck = one;
+        for j in 1..kk {
+            ck = mul(ck, k::<T>(j as f64)); // (k-1)!
+        }
+        for j in kk..n {
+            ck = mul(ck, one - a + k::<T>(j as f64));
+        }
+        for j in 1..=(n - kk) {
+            ck = div(ck, k::<T>(j as f64));
+        }
+        second = second.add(Sc::new(ck).mul(pow_int(xinv, kk)));
+    }
+    let second = second.scale(rgamma(a));
+    let total = first.add(second);
+    // The loss: the log series' own cancellation and the two parts.
+    let own = (abs_sum / sum.abs()).approx_f64().abs() * mag(first) / mag(total);
+    if loss(first, second, total) > max_loss || own > max_loss {
+        return None;
+    }
+    Some(total)
+}
+
+/// `U(a, b, x)` for `x > 0`, finite `a` and `b`; `None` outside the double-double algorithms.
+fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
+    let one = T::one();
+    // Polynomials.
+    if is_nonpos_int(a) && -a.approx_f64() <= MAX_TERMS as f64 {
+        return polynomial((-a).approx_f64() as usize, b, x);
+    }
+    let a2 = a - b + one;
+    if is_nonpos_int(a2) && -a2.approx_f64() <= MAX_TERMS as f64 {
+        // 13.2.40: U(a, b, x) = x^(1-b) U(a - b + 1, 2 - b, x)
+        let p = polynomial((-a2).approx_f64() as usize, T::from_dd(2.0, 0.0) - b, x)?;
+        return Some(p.mul(pow_sc(x, one - b)));
+    }
+    if x >= k(40.0)
+        && let Some(v) = large_x(a, b, x)
+    {
+        return Some(v);
+    }
+    // The expansion at the origin where its parts do not cancel (loss below [`MAX_LOSS`]).
+    // For tiny |a| the differential equation cannot be used (its starting value is U = 1 up to
+    // O(a), which the growth x^(1-b) towards the origin amplifies), but the origin series has a
+    // well-conditioned sum: accept a larger cancellation, whose size is exactly the error factor.
+    let base_loss = max_loss::<T>();
+    let max_loss = if a.abs().approx_f64() < 1e-3 {
+        TINY_A_LOSS
+    } else {
+        base_loss
+    };
+    let series = if b == b.floor() {
+        // b = n + 1 with n >= 0, or b <= 0 by x^(1-b) U(a - b + 1, 2 - b, x).
+        if b >= one {
+            integer_b(a, (b - one).approx_f64() as usize, x, max_loss)
+        } else {
+            let n = (one - b).approx_f64();
+            integer_b(a - b + one, n as usize, x, max_loss).map(|u| u.mul(pow_sc(x, one - b)))
+        }
+    } else {
+        non_integer_b(a, b, x, max_loss)
+    };
+    if series.is_some() || max_loss > base_loss {
+        return series;
+    }
+    // ... else the differential equation, integrated from the asymptotic expansion.
+    ode_down(a, b, x)
+}
+
+/// Starting points `x0` of [`ode_down`]: the asymptotic expansion reaches `epsilon` there for moderate
+/// `a`, `a - b + 1`.
+const ODE_STARTS: [f64; 7] = [80.0, 160.0, 320.0, 640.0, 1280.0, 2560.0, 5120.0];
+
+/// `U(a, b, x)` by integrating Kummer's equation `x u'' + (b - x) u' - a u = 0` from the
+/// asymptotic expansion (DLMF 13.7.3, `U` and `U' = -a U(a+1, b+1, x)`) at `x0 > x` down to `x`.
+///
+/// Towards smaller `x` the solution `U` dominates the other solution `e^x x^(a-b) ...` of the
+/// equation (it decays like `e^(-x)` relative to `U`), so the integration is stable, unlike the
+/// series at the origin, which loses `e^x`. Each step is a Taylor series at the current point
+/// `x_c` (radius `x_c`, the singularity is at `0`) with step `-x_c/2`, so about `log2(x0/x)`
+/// steps of at most [`ODE_TERMS`] terms (DLMF 13.2.1 gives the recurrence of the coefficients).
+fn ode_down<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
+    let one = T::one();
+    let xf = x.approx_f64();
+    if xf < 1e-3 {
+        return None;
+    }
+    let mut start = None;
+    for &x0 in &ODE_STARTS {
+        if x0 <= xf {
+            continue;
+        }
+        let x0t = k::<T>(x0);
+        if let (Some(u), Some(u1)) = (large_x(a, b, x0t), large_x(a + one, b + one, x0t)) {
+            start = Some((x0t, u, u1));
+            break;
+        }
+    }
+    let (mut xc, u0, u1) = start?;
+    // u = u0.m, u' = -a U(a+1, b+1) in units of 2^u0.e.
+    let mut s = u0.e;
+    let mut u = u0.m;
+    let ratio = Sc::new(-a).mul(u1);
+    let mut du = ldexp(ratio.m, (ratio.e - s).clamp(-3000, 3000) as i32);
+    let eps = T::epsilon();
+    let mut steps = 0;
+    while xc > x {
+        steps += 1;
+        if steps > 4000 {
+            return None;
+        }
+        // Step at most xc/2 (convergence of the Taylor series) and at most ODE_STEP: the round-off of
+        // the starting values excites the other solution, which the step multiplies by up to
+        // e^|h| before the next steps damp it again.
+        let h_max = (xc * k(0.5)).min(k(ODE_STEP));
+        let xn = if xc - x <= h_max { x } else { xc - h_max };
+        let h = xn - xc;
+        // Taylor series at xc in the scaled coefficients d_j = c_j xc^j (so that the powers are
+        // r^j, |r| <= 1/2, and cannot overflow): d_0 = u, d_1 = xc u',
+        // d_(j+2) = [(xc - b - j)(j + 1) d_(j+1) + (j + a) xc d_j] / ((j + 2)(j + 1)).
+        let r = div(h, xc);
+        let mut d0 = u;
+        let mut d1 = mul(xc, du);
+        let mut rp = one; // r^j
+        let mut val = u;
+        let mut dval = T::zero();
+        let mut abs = u.abs();
+        let mut converged = false;
+        for j in 0..ODE_TERMS {
+            let jf = k::<T>(j as f64);
+            let d2 = div(
+                mul(mul(xc - b - jf, jf + one), d1) + mul(mul(jf + a, xc), d0),
+                mul(jf + k(2.0), jf + one),
+            );
+            let rold = rp;
+            rp = mul(rp, r); // r^(j+1)
+            let t1 = mul(d1, rp); // d_(j+1) r^(j+1)
+            val = val + t1;
+            abs = abs + t1.abs();
+            dval = dval + mul(mul(jf + one, d1), rold);
+            d0 = d1;
+            d1 = d2;
+            if !val.is_finite() {
+                return None;
+            }
+            if t1.abs() <= eps * k(1.0 / 64.0) * val.abs() && j > 4 {
+                converged = true;
+                break;
+            }
+        }
+        if !converged {
+            return None;
+        }
+        let dval = div(dval, xc); // u' = sum (j+1) c_(j+1) h^j = sum (j+1) d_(j+1) r^j / xc
+        if abs.approx_f64() > 1e12 * val.abs().approx_f64() {
+            return None;
+        }
+        u = val;
+        du = dval;
+        xc = xn;
+        // keep the pair in range
+        let hmax = u.abs().approx_f64().max(du.abs().approx_f64());
+        if hmax > 1e100 || (hmax < 1e-100 && hmax > 0.0) {
+            let ex = hmax.log2().floor() as i32;
+            u = ldexp(u, -ex);
+            du = ldexp(du, -ex);
+            s += i64::from(ex);
+        }
+    }
+    Some(Sc { m: u, e: s }.norm())
+}
+
+/// Longest step of [`ode_down`] (the amplification of round-off is `e^step` per step).
+const ODE_STEP: f64 = 8.0;
+/// Longest Taylor series of one step of [`ode_down`].
+const ODE_TERMS: usize = 400;
+
+/// `U(a, b, x)`.
+pub(crate) fn hyperu<T: Real>(a: T, b: T, x: T) -> T {
+    let f64_kernel = || -> T {
+        T::from_dd(
+            crate::xsf::hyperu::hyperu(a.approx_f64(), b.approx_f64(), x.approx_f64()),
+            0.0,
+        )
+    };
+    if !(a.is_finite() && b.is_finite() && x.is_finite()) || x < T::zero() {
+        return f64_kernel();
+    }
+    let one = T::one();
+    if x == T::zero() {
+        if b < one {
+            // DLMF 13.2.16: U(a, b, 0) = Γ(1-b) / Γ(a-b+1)
+            return gamma_quotient(&[one - b], &[a - b + one]).value();
+        }
+        if b > one && is_nonpos_int(a) {
+            // DLMF 13.2.7: (-1)^m (b)_m; xsf stops the product at 171 factors.
+            let m = (-a).approx_f64();
+            let mut r = one;
+            let mut j = 0.0;
+            while j < m && j < 171.0 && r.is_finite() {
+                r = mul(r, b + k::<T>(j));
+                j += 1.0;
+            }
+            return if (m % 2.0) != 0.0 { -r } else { r };
+        }
+        return f64_kernel();
+    }
+    match positive(a, b, x) {
+        Some(v) => {
+            let r = v.value();
+            if r.is_nan() {
+                f64_kernel()
+            } else {
+                r
+            }
+        }
+        None => f64_kernel(),
+    }
+}
