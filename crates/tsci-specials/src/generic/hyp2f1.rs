@@ -400,36 +400,101 @@ pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>
 /// parameters (a large negative `c` above all) where the transformations of [`unit`] overflow or
 /// cancel; `None` where every series cancels more or `|x|` (or `|x / (x - 1)|`) exceeds `0.99`.
 fn direct_series<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<Sc<T>> {
-    let one = T::one();
-    let near = k::<T>(0.99);
-    if x.abs() <= near
-        && let Some((s, canc)) = gauss_series_sc(a, b, c_, x)
-        && canc <= lim
-    {
-        return Some(s);
-    }
-    // Euler (DLMF 15.8.1): `(1 - x)^(c - a - b) 2F1(c - a, c - b; c; x)`. A large negative `c`
-    // with `a` below it makes `c - a` positive and `c - b` follow `c`: no cancelling head.
-    if x.abs() <= near
-        && let Some((s, canc)) = gauss_series_sc(c_ - a, c_ - b, c_, x)
-        && canc <= lim
-    {
-        return Some(one_minus_pow(x, c_ - a - b).mul(s));
-    }
-    if x < T::zero() {
-        let sx = one - x;
-        let z = div(-x, sx);
-        if z <= near {
-            for (p, q) in [(a, b), (b, a)] {
-                if let Some((s, canc)) = gauss_series_sc(p, c_ - q, c_, z)
-                    && canc <= lim
-                {
-                    return Some(one_minus_pow(x, -p).mul(s));
-                }
-            }
+    DirectSeries::new(a, b, c_, x).pick(lim)
+}
+
+/// A Gauss series summed by [`gauss_series_sc`]: its scaled value and its cancellation.
+type SeriesSum<T> = Option<(Sc<T>, f64)>;
+
+/// The forms of [`direct_series`], each summed at most once: [`hyp2f1`] asks for them with
+/// [`MILD_LOSS`] and later with [`SERIES_LOSS`], which takes the same first form within its limit.
+struct DirectSeries<T: Real> {
+    a: T,
+    b: T,
+    c: T,
+    x: T,
+    /// Per form (Gauss, Euler, Pfaff in `a`, Pfaff in `b`): the sum and its cancellation, once
+    /// summed (`None` inside: not applicable or not convergent); and the f64 estimate of the
+    /// cancellation of [`screen`] (`None` inside: no estimate).
+    sums: [Option<SeriesSum<T>>; 4],
+    estimates: [Option<Option<f64>>; 4],
+}
+
+impl<T: Real> DirectSeries<T> {
+    fn new(a: T, b: T, c: T, x: T) -> Self {
+        DirectSeries {
+            a,
+            b,
+            c,
+            x,
+            sums: [None; 4],
+            estimates: [None; 4],
         }
     }
-    None
+
+    /// The parameters and argument of form `i`, if it applies.
+    fn form(&self, i: usize) -> Option<(T, T, T, T)> {
+        let (a, b, c_, x) = (self.a, self.b, self.c, self.x);
+        let near = k::<T>(0.99);
+        match i {
+            0 if x.abs() <= near => Some((a, b, c_, x)),
+            // Euler (DLMF 15.8.1): `(1 - x)^(c - a - b) 2F1(c - a, c - b; c; x)`. A large negative
+            // `c` with `a` below it makes `c - a` positive and `c - b` follow `c`: no cancelling head.
+            1 if x.abs() <= near => Some((c_ - a, c_ - b, c_, x)),
+            2 | 3 if x < T::zero() => {
+                let z = div(-x, T::one() - x);
+                let (p, q) = if i == 2 { (a, b) } else { (b, a) };
+                (z <= near).then_some((p, c_ - q, c_, z))
+            }
+            _ => None,
+        }
+    }
+
+    /// The first form whose cancellation is at most `lim`, with its prefactor.
+    fn pick(&mut self, lim: f64) -> Option<Sc<T>> {
+        for i in 0..4 {
+            let Some((p, q, c_, z)) = self.form(i) else {
+                continue;
+            };
+            if self.sums[i].is_none() {
+                let est = *self.estimates[i].get_or_insert_with(|| screen(p, q, c_, z));
+                if est.is_some_and(|e| e > 2.0 * lim) {
+                    continue;
+                }
+                self.sums[i] = Some(gauss_series_sc(p, q, c_, z));
+            }
+            if let Some(Some((s, canc))) = self.sums[i]
+                && canc <= lim
+            {
+                let x = self.x;
+                return Some(match i {
+                    0 => s,
+                    1 => one_minus_pow(x, self.c - self.a - self.b).mul(s),
+                    _ => one_minus_pow(x, -(if i == 2 { self.a } else { self.b })).mul(s),
+                });
+            }
+        }
+        None
+    }
+}
+
+/// For a type more precise than f64: the cancellation `Σ|t| / |Σ t|` of the Gauss series of
+/// `2F1(a, b; c; z)` summed in f64, about ten times cheaper than in the type. A sum that cancels by
+/// far more than a limit is rejected on it without being summed in the type: the ratio is the same
+/// quantity in both, and where f64 has lost every digit of the sum its estimate is still at least
+/// about `1 / (n epsilon)`, far above the limits used with it (at most [`SERIES_LOSS`]). `None`: no
+/// estimate (f64 itself, or an f64 series that does not converge, as where `c` rounds onto a pole).
+fn screen<T: Real>(a: T, b: T, c_: T, z: T) -> Option<f64> {
+    if T::epsilon().approx_f64() >= f64::EPSILON {
+        return None;
+    }
+    let (_, canc) = gauss_series_sc(
+        a.approx_f64(),
+        b.approx_f64(),
+        c_.approx_f64(),
+        z.approx_f64(),
+    )?;
+    (!canc.is_nan()).then_some(canc)
 }
 
 /// Keeps the pair of recurrence values of a polynomial in range: scales both by a power of two.
@@ -951,7 +1016,8 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
             return v;
         }
     }
-    if let Some(v) = direct_series(a, b, c_, x, MILD_LOSS) {
+    let mut direct = DirectSeries::new(a, b, c_, x);
+    if let Some(v) = direct.pick(MILD_LOSS) {
         return v.value();
     }
     c_recurrence(a, b, c_, x)
@@ -959,7 +1025,8 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
         .filter(|v| !v.is_nan())
         .or_else(|| below_one(a, b, c_, x, SERIES_LOSS).filter(|v| !v.is_nan()))
         .or_else(|| {
-            direct_series(a, b, c_, x, SERIES_LOSS)
+            direct
+                .pick(SERIES_LOSS)
                 .map(|v| v.value())
                 .filter(|v| !v.is_nan())
         })
@@ -1049,10 +1116,21 @@ fn negative_parameter_recurrence_sc<T: Real>(a: T, b: T, c_: T, x: T) -> Option<
     let a0 = p + k::<T>(m);
     // The start values: the series where it is mild, else (a negative `q` too) the same
     // recurrence in `q`.
+    // The series is summed once for both limits (and not at all, in a type more precise than f64,
+    // where its f64 sum cancels far beyond `SERIES_LOSS`; see [`screen`]).
     let start = |a1: T| -> Option<T> {
-        series_checked(a1, q, c_, z, MILD_LOSS)
+        let g = if screen(a1, q, c_, z).is_some_and(|e| e > 2.0 * SERIES_LOSS) {
+            None
+        } else {
+            gauss_series_sc(a1, q, c_, z)
+        };
+        let within = |lim: f64| {
+            g.filter(|&(_, canc)| !canc.is_nan() && canc <= lim)
+                .map(|(s, _)| s.value())
+        };
+        within(MILD_LOSS)
             .or_else(|| negative_parameter_recurrence(a1, q, c_, z))
-            .or_else(|| series_checked(a1, q, c_, z, SERIES_LOSS))
+            .or_else(|| within(SERIES_LOSS))
     };
     let f0 = start(a0)?;
     let f1 = start(a0 + T::one())?;
