@@ -181,8 +181,10 @@ pub fn polygamma(n: usize, x: f64) -> f64 {
 
     let integer_part = x.floor();
     let log_left = log_hurwitz_zeta_integer(s, 1.0 - x);
-    // Offset from the nearest half-integer centre; exact for |offset| <= 1/4
-    // because the centre and `x` then agree within a factor of two.
+    // Offset from the nearest half-integer centre. The subtraction is the same
+    // one as before; it is exact inside the window by Sterbenz's lemma (the
+    // centre and `x` agree within a factor of two), not because of any new
+    // arithmetic.
     let offset = x - (integer_part + 0.5);
     if offset.abs() <= HALF_INTEGER_WINDOW {
         // ζ(s, 1/2 - t) - ζ(s, 1/2 + t) is far smaller than either term, so
