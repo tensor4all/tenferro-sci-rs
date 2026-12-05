@@ -192,6 +192,37 @@ pub(crate) fn is_nonpos_int<T: Real>(x: T) -> bool {
     x.is_finite() && x <= T::zero() && x.floor() == x
 }
 
+/// The index the Gauss series of `2F1(a, b; c; z)` must pass before a term ratio at most `r` bounds
+/// its tail. The ratio is `|z| g(n)` with `g(n) = (n+a)(n+b) / ((n+c)(n+1))`, which tends to 1; past
+/// `past` it has no zero or pole, but it need not be monotone: with a negative `b` and a large `a` it
+/// dips near `n = -b` and then rises above `1 / |z|` (the terms grow again) before it falls back. A
+/// sum ended in such a dip misses the tail. Past the last critical point of `g` (where
+/// `(t - s) n^2 + 2 (q - p) n + (s q - p t) = 0`, `s = a + b`, `p = a b`, `t = c + 1`, `q = c`) it is
+/// monotone towards 1, so a ratio at most `r` there stays so; before a critical point where
+/// `|z g|` exceeds `r` it need not. Returns the largest such critical point beyond `past`, else 0.
+fn ratio_must_pass(a: f64, b: f64, c: f64, z: f64, r: f64, past: f64) -> f64 {
+    let (s, p, t, q) = (a + b, a * b, c + 1.0, c);
+    let (qa, qb, qc) = (t - s, 2.0 * (q - p), s * q - p * t);
+    let roots: [f64; 2] = if qa == 0.0 {
+        if qb == 0.0 {
+            return 0.0;
+        }
+        [-qc / qb, f64::NAN]
+    } else {
+        let d = qb * qb - 4.0 * qa * qc;
+        if d.is_nan() || d < 0.0 {
+            return 0.0;
+        }
+        let sd = d.sqrt();
+        [(-qb + sd) / (2.0 * qa), (-qb - sd) / (2.0 * qa)]
+    };
+    let g = |n: f64| ((n + a) * (n + b) / ((n + c) * (n + 1.0)) * z).abs();
+    roots
+        .iter()
+        .filter(|&&m| m.is_finite() && m > past && g(m) > r * (1.0 - 1e-6))
+        .fold(0.0, |acc: f64, &m| acc.max(m.ceil()))
+}
+
 /// The Gauss series of `2F1(a, b; c; z)`, `|z| <= 1/2`: `(sum, sum of |terms|)`, or `None` if it does
 /// not converge within `MAX_TERMS` terms or overflows.
 pub(crate) fn gauss_series<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(T, T)> {
@@ -207,6 +238,14 @@ pub(crate) fn gauss_series<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(T, T)> {
     let r = ((one + z.abs()) * k(0.5)).max(k(0.6));
     let half = r;
     let tiny = eps * k(1.0 / 256.0) * (one - r);
+    let pass = ratio_must_pass(
+        a.approx_f64(),
+        b.approx_f64(),
+        c_.approx_f64(),
+        z.approx_f64(),
+        r.approx_f64(),
+        past,
+    );
     for n in 0..MAX_TERMS {
         let nf = k::<T>(n as f64);
         let num = (a + nf) * (b + nf);
@@ -231,7 +270,7 @@ pub(crate) fn gauss_series<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(T, T)> {
         } else {
             k(1e-50)
         };
-        if ratio.abs() <= half && t.abs() <= tiny * guard * sum.abs() {
+        if ratio.abs() <= half && t.abs() <= tiny * guard * sum.abs() && (n as f64) > pass {
             return Some((sum, abs));
         }
         if t == T::zero() {
@@ -294,6 +333,17 @@ pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>
     if never_ends(a, b, c_, z, past, r.approx_f64()) {
         return None;
     }
+    let pass = ratio_must_pass(
+        a.approx_f64(),
+        b.approx_f64(),
+        c_.approx_f64(),
+        z.approx_f64(),
+        r.approx_f64(),
+        past,
+    );
+    if pass + 1.0 >= MAX_TERMS as f64 {
+        return None;
+    }
     for n in 0..MAX_TERMS {
         let nf = k::<T>(n as f64);
         let num = (a + nf) * (b + nf);
@@ -332,7 +382,7 @@ pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>
             abs = ldexp(abs, -ex);
             e += i64::from(ex);
         }
-        if (n as f64) > past && ratio.abs() <= r && contrib.abs() <= tiny * sum.abs() {
+        if (n as f64) > past.max(pass) && ratio.abs() <= r && contrib.abs() <= tiny * sum.abs() {
             break;
         }
         if n + 1 == MAX_TERMS {
