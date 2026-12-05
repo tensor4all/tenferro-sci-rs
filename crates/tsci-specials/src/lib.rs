@@ -1,13 +1,14 @@
 //! Special functions in pure Rust: `f64` always, double-double `Df64` as an opt-in feature.
 //!
-//! Most scalar special-function entry points at the crate root are generic over
-//! [`Real`], which is implemented for `f64` and, only with the opt-in `xprec`
-//! feature (`tsci-specials = { features = ["xprec"] }`; off by default), for
-//! `xprec::Df64`. Without the feature `Df64` is not a `Real`, so code that
+//! Generic functions at the crate root accept [`Real`], implemented for `f64`
+//! and, only with the opt-in `xprec` feature (`tsci-specials = { features = ["xprec"] }`; off by
+//! default), for `xprec::Df64`. New scalar APIs explicitly marked `f64` only
+//! are exceptions. Without the feature `Df64` is not a `Real`, so code that
 //! passes a `Df64` does not compile; it never silently runs in `f64`. Turning
-//! the feature on adds the `Df64` instances of those generic functions (about
-//! 32 significant digits, checked against mpmath at 1e-29 to 1e-30) and the
-//! `xprec` dependency. The two types use different algorithms ([`Strategy`]):
+//! the feature on adds the `Df64` instances of the generic functions (about 32
+//! significant digits, checked against mpmath at 1e-29 to 1e-30) and the
+//! `xprec` dependency; nothing else changes. The two types use different
+//! algorithms ([`Strategy`]):
 //!
 //! * **`f64`** runs kernels ported from SciPy's
 //!   [xsf](https://github.com/scipy/xsf) (Cephes). Per-function documentation
@@ -47,7 +48,7 @@
 //! | `chdtri(v,p)` | [`chdtri`] | `2e-29` relative, plus 8 minimum-subnormal units |
 //! | `pdtr(k,m)`, `pdtrc(k,m)` | [`pdtr`], [`pdtrc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; real counts are floored |
 //! | `pdtri(k,p)` | [`pdtri`] | `2e-29` relative plus 4 minimum-subnormal units; exact `i64` count, inverse in the mean |
-//! | `digamma(x)`, `psi(x)` | [`digamma`] | 1e-29 |
+//! | `digamma(x)`, `psi(x)`, `polygamma(0, x)` | [`digamma`] | 1e-29 for `Df64`; `f64` mpmath tolerance `5e-13` on the other references and `6e-9` within `2e-8` of a negative integer pole; SciPy parity `3e-12` |
 //! | `zeta(x, q)` | [`zeta`] | 1e-29 |
 //! | `beta(a, b)` | [`beta`] | 1e-29 (`5e-30 · max(1, abs(ln B))` for huge arguments) |
 //! | `betaln(a, b)` | [`lbeta`] | 2e-29 |
@@ -55,7 +56,12 @@
 //! | `lgam1p(x)` | [`lgam1p`] | 1e-29 (relative also next to the zeros `x = 0` and `x = 1`) |
 //! | `binom(n, k)` | [`binom`] | 5e-29 (grows like `ε abs(ln Γ)` for huge arguments: about 1e-22 at `k = 1e9`) |
 //! | `zetac(x)` | [`zetac`] | 5e-29 (1e-29 for `x > -160`) |
-//! | `polygamma(1, x)` (xsf `trigamma`) | [`trigamma`] | 1e-30 while the result is above 1e-292 (`x` below about 1e292) |
+//! | `polygamma(1, x)` (xsf `trigamma`) | [`trigamma`] | 1e-30 for `Df64` while the result is above 1e-292; `f64` mpmath tolerance `5e-13` and SciPy parity `3e-12` |
+//! | `polygamma(n, x)`, integer `n >= 2` | [`polygamma`] (`f64` only) | `5e-13` relative for normal results through `n = 200`; below the normal range, 2 minimum-subnormal units. Negative inputs use a shifted Hurwitz-zeta identity; relative accuracy near its zeros is condition-limited. SciPy parity is `3e-12` except recorded gamma-times-zeta range cases and cancellation at `x = -3.5`, even `n = 6..=20` |
+//! | `multigammaln(a, d)` | [`multigammaln`] (`f64` only) | `3e-13` relative plus `2e-15` absolute against mpmath through `d = 200`; SciPy parity `3e-12` relative plus `2e-15` absolute |
+//! | `bernoulli(n)` | [`bernoulli`] (`f64` only) | `3e-13` relative against exact rational values rounded by mpmath through `n = 300`; SciPy parity `3e-12` through `n = 20` |
+//! | `euler(n)` | [`euler`] (`f64` only) | `3e-13` relative against exact integer values rounded by mpmath through `n = 300`; SciPy parity `3e-12` through `n = 20` |
+//! | `wrightomega(z)`, real `z` | [`wrightomega`] (`f64` only) | `3e-15` relative against mpmath; below the normal range, 2 minimum-subnormal units; SciPy parity `3e-12` relative |
 //! | `digammainv(y)` (xsf `digammainv`) | [`digammainv`] | 1e-30 for `y >= -1e290` (see [`digammainv`]) |
 //! | `_gen_harmonic(n, a)` (xsf `gen_harmonic`) | [`gen_harmonic`] | 1e-30 for `a >= -3`; for `a < -3` it grows like `ε abs(a) ln n` (3.4e-30 measured at `a = -68`, `n = 70`) |
 //! | `stirling2(n, k)` | [`stirling2`] | 1e-30 (exact below 2^106) |
@@ -280,17 +286,22 @@
 
 mod bessel_ratio;
 mod chi_square;
+mod extra_specials;
+
 mod gauss_roots;
 mod generic;
 mod legendre_derivatives;
 mod poisson;
 mod real;
+mod wrightomega;
 // Coefficients keep upstream's digits, so later xsf changes can be diffed.
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod xsf;
 
 pub use bessel_ratio::{iv_ratio, iv_ratio_c};
 pub use chi_square::{chdtr, chdtrc, chdtri};
+pub use extra_specials::{bernoulli, euler, multigammaln, polygamma, SpecialFunctionError};
+
 pub use gauss_roots::{
     roots_chebyc, roots_chebys, roots_chebyt, roots_chebyu, roots_gegenbauer, roots_genlaguerre,
     roots_hermite, roots_hermitenorm, roots_jacobi, roots_laguerre, roots_legendre,
@@ -303,6 +314,7 @@ pub use legendre_derivatives::{
 };
 pub use poisson::{pdtr, pdtrc, pdtri};
 pub use real::{Real, Strategy};
+pub use wrightomega::wrightomega;
 
 pub use few_special_functions::{
     bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, marcum_q,

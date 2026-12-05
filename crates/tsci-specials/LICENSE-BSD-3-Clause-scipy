@@ -35,5 +35,11 @@ b9105ccc2237f57acb1060202cd77f6dd264fb34.
 
 Scope: Poisson regressions in tests/poisson.rs, derived from SciPy special/tests/test_basic.py at b9105ccc2237f57acb1060202cd77f6dd264fb34.
 
+Scope: `polygamma`, `bernoulli`, and `euler` API conventions and special-value
+behavior in `src/extra_specials.rs`, derived by reading
+`scipy/special/_basic.py` at SciPy v1.16.3,
+b9105ccc2237f57acb1060202cd77f6dd264fb34. The implementations are independent
+and follow the formulas cited in docs/PROVENANCE_AND_CITATION_POLICY.md.
+
 Scope: Bessel-ratio regression inputs in scripts/gen_bessel_ratio_reference.py and tests/bessel_ratio.rs, plus tests/data/bessel_ratio_scipy_regressions.csv; SciPy special/tests/test_iv_ratio.py at b9105ccc2237f57acb1060202cd77f6dd264fb34.
 Applies to src/gauss_roots.rs, ported from scipy/special/_orthogonal.py at SciPy v1.16.3, commit b9105ccc2237f57acb1060202cd77f6dd264fb34.
