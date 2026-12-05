@@ -1608,6 +1608,73 @@ uniform branch covers these large-shape cases. Both P and Q at both inputs
 have mathematical assertions for f64 and Df64. Their SciPy 1.16.3 parity
 checks are separately qualified because of the upstream truncated sums.
 
+## SciPy 1.16.3 incomplete beta: extreme shapes and inverse range
+
+Measured with an x86_64 Python process on macOS and SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),
+whose public functions use `special/boost_special_functions.h` / Boost.Math.
+The generated beta CSVs preserve its raw parity values; independent mpmath
+references remain mandatory at every input. These qualifications are keyed to
+exact binary inputs and that upstream version in the tests and generator.
+
+| Call | SciPy | Mathematical result / this implementation |
+| --- | --- | --- |
+| `betainc(1e300,1e300,0.5)` and `betainc(1e300,3e300,0.25)` | NaN | rounds to 0.5; the first is exact by symmetry |
+| `betaincc` at those same two triples | did not return within isolated 5-second limits; the first generator also stalled for over four minutes | rounds to 0.5; parity calls are omitted for these exact inputs to keep regeneration bounded |
+| `betainc(2,3,1e-155)` | 0 | about `6e-310`, representable |
+| `betainc(1e-310,1e-310,0.25)` | 0 | about 0.5; SciPy's complement is already correct |
+| `betaincinv(0.05,0.1,1e-100)` and `betaincinv(0.01,2,1e-100)` | approximately minimum normal (`2.225073858507201e-308`) | round to zero |
+| `betaincinv(2,3,1e-310)` | `4.306075059919418e-155` | `4.082482904638624e-156` |
+| `betainccinv(0.05,0.1,1-2^-52)` | approximately minimum normal | `2.43324828170963e-310` |
+| `betaincinv(2,3,2^-1074)` / `betainccinv(2,3,2^-1074)` | NaN / NaN | finite, independently checked roots |
+| `betaincinv(1e-310,2,1e-310)` / `betainccinv(1e-310,2,1e-310)` | `1.8189894035458565e-12` / approximately minimum normal | zero / `0.15859433956303937` (the latter independently checked by the small-shape limit) |
+
+Our kernels avoid factor flushing, clipped inverse seeds and lost complementary
+probabilities; the generic inverse uses logarithmic residuals for subnormal
+probabilities. The huge-shape defining-integral oracle is checked independently
+against positive binomial sums at 256/640 bits in the generator's self-test.
+These findings have not been submitted upstream.
+
+
+## SciPy 1.16.3: incomplete-beta inverse large-shape failures and hangs
+
+Measured on x86_64 Python 3.14.2/macOS against SciPy 1.16.3
+(`b9105ccc2237f57acb1060202cd77f6dd264fb34`), during PR #103 review fixes.
+Inputs below mean their exact binary64 values. The reference script evaluates
+all mathematical values at two independent working precisions (at least
+1456/1840 bits for these inverses), and checks Gaussian and Cornish-Fisher
+limits separately. These findings extend the earlier beta findings above.
+
+For **each** p in {1e-300, 1e-100, 1e-10}, both inverse APIs show the following:
+
+| (a,b) | SciPy result | Mathematical result |
+| --- | --- | --- |
+| (1e20,1e20) | lower/upper return approximately 0.49999999995568867 / 0.5000000000443113 for all three p | p-dependent quantiles, e.g. 0.49999999869018735 / 0.5000000013098127 at p=1e-300 |
+| (1e20,1e100), (1e20,1e300), (1e100,1e20), (1e100,1e100), (1e300,1e20), (1e300,1e300) | NaN | finite quantiles; fixtures retain the endpoint complements for Df64 |
+| (1e100,1e300) | 9.999999773488032e-201 for all three p | rounds to 1e-200 in f64 |
+| (2,1e300) | NaN | finite or correctly rounded zero, depending on tail/probability |
+
+Both inverses at (1e60,1e300,1e-199) return approximately
+9.999999916730416e-241, while the correctly rounded f64 root is approximately
+9.999999999999998e-241. Both tails concentrate near a/(a+b); the complementary
+inverse is also near 1e-240, rather than near one. The pair (1e300,1e100)
+from the full 3-by-3 shape grid returns the correct rounded f64 value one and
+is not parity-qualified.
+
+Each inverse also exceeded an isolated five-second subprocess limit at p=0.1,
+a=b, for **each** of these six exact shapes:
+4.36333966053355e31, 4.363339660533551e31, 4.363339660533552e31,
+3.539961689391993e63, 3.539961689391994e63, 3.5399616893919945e63.
+The first stalled fixture-generation process ran for several minutes before
+termination. These points straddle the scalar-resolution concentration switch;
+the independently computed roots are near one half. Only these twelve exact
+SciPy calls are omitted to keep regeneration bounded. Their mathematical rows
+remain mandatory for both types, including neighboring Df64 inputs.
+
+The CSVs retain all other raw SciPy outputs, and exact-input/version parity
+qualifications follow the tables above. No mathematical assertion is skipped
+or relaxed. Upstream: not reported; these isolated reproducers and finite
+reference values are suitable evidence for an upstream report.
+
 ## SciPy/xsf: Poisson large counts and minimum-subnormal inverse targets
 
 - **Affects:** SciPy 1.16.3, xsf `31177fd9a458539cf05c04d215341245d0245e53`,

@@ -220,6 +220,20 @@ jobs:
       - name: Require that every suite ran tests
         run: python3 scripts/assert_tests_ran.py test.log crates/tsci-specials/tests
 
+  incomplete-beta-reference:
+    name: incomplete beta reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical fixtures and SciPy parity
+        run: uv run scripts/gen_incomplete_beta_reference.py --check
+      - name: Check independently generated quadrature constants
+        run: uv run scripts/gen_incomplete_beta_quadrature.py --check
+      - name: Check the oracle against positive binomial sums
+        run: uv run scripts/gen_incomplete_beta_reference.py --self-test
+
   chi-square-reference:
     name: chi-square reference data (SciPy 1.16.3)
     if: inputs.tenferro == 'release'

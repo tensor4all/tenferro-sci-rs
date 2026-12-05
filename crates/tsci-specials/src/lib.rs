@@ -10,7 +10,7 @@
 //! `xprec` dependency; nothing else changes. The two types use different
 //! algorithms ([`Strategy`]):
 //!
-//! * **`f64`** runs kernels ported from SciPy's
+//! * **`f64`** generally runs kernels ported from SciPy's
 //!   [xsf](https://github.com/scipy/xsf) (Cephes). Per-function documentation
 //!   states accuracy bounds and the range corrections that differ from SciPy.
 //!   Where xsf's kernel was inaccurate
@@ -18,7 +18,8 @@
 //!   DLMF (its documentation and module header say so; for example the
 //!   polynomial approximations of [`exp1`] and the tables of [`i0`]).
 //!   The real-order modified Bessel ratios use a shared Perron fraction
-//!   evaluated directly in the caller's arithmetic.
+//!   evaluated directly in the caller's arithmetic. Incomplete beta
+//!   uses independent precision-adaptive formulas for both scalar types.
 //! * **`Df64`** (feature `xprec` only) runs algorithms for its own precision,
 //!   because Cephes' rational approximations stop at double precision: series,
 //!   asymptotic expansions and recurrences truncated at the type's epsilon, and
@@ -40,6 +41,8 @@
 //! | `gammaln(x)` | [`lgamma`] | 1e-29 |
 //! | `gammasgn(x)` | [`gammasgn`] | exact |
 //! | `rgamma(x)` | [`rgamma`] | 1e-29 |
+//! | `betainc(a,b,x)`, `betaincc(a,b,x)` | [`betainc`], [`betaincc`] | `3e-29 + 64 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; see [`betainc`] |
+//! | `betaincinv(a,b,p)`, `betainccinv(a,b,q)` | [`betaincinv`], [`betainccinv`] | Same bound relative to the nearer endpoint; see [`betaincinv`] |
 //! | `gammainc(a,x)`, `gammaincc(a,x)` | [`gammainc`], [`gammaincc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; see [`gammainc`] |
 //! | `gammaincinv(a,p)`, `gammainccinv(a,q)` | [`gammaincinv`], [`gammainccinv`] | `2e-29` relative, plus 4 minimum-subnormal units |
 //! | `_iv_ratio(v,x)` | [`iv_ratio`] | `2e-29` relative plus four minimum-subnormal units; real order `v >= 1/2` |
@@ -3733,4 +3736,83 @@ pub fn gammainccinv<T: Real>(a: T, q: T) -> T {
         )),
         Strategy::Adaptive => generic::incomplete_gamma::inverse(a, q, true),
     }
+}
+
+/// Regularized lower incomplete beta I_x(a,b) (DLMF 8.17.2).
+///
+/// For a,b>0 and 0<=x<=1. Negative shapes, x outside `[0,1]`, NaN inputs,
+/// (a,b)=(0,0) and (infinity,infinity) return NaN. Zero and infinite shapes
+/// follow SciPy's pointwise distribution limits: a=0 or b=infinity is a
+/// point mass at zero; b=0 or a=infinity is a point mass at one. Endpoints
+/// are evaluated after those indeterminate-shape checks.
+///
+/// Both f64 and Df64 independently evaluate the DLMF hypergeometric series,
+/// continued fraction, or a scaled defining integral in the caller's arithmetic.
+/// Direct complementary tails avoid subtracting a near-one result. The tested
+/// relative error budget is `4e-13 + 64*f64::EPSILON*abs(ln(result))` for f64,
+/// or `3e-29 + 64*2^-106*abs(ln(result))` for Df64, plus four minimum-subnormal
+/// units in absolute error. A Df64 low word loses relative precision near
+/// underflow; the exponent range is f64's. SciPy parity is checked separately.
+///
+/// Series and fractions have a 20,000-iteration cap; the integral compares
+/// 32/64-point Gauss rules with at most five panel subdivisions. Nonconvergence
+/// returns NaN. No heap allocation or native build dependency is used.
+///
+/// # Examples
+/// ```
+/// assert!((tsci_specials::betainc(2.0_f64, 4.0, 0.25) - 0.3671875).abs() < 1e-14);
+/// ```
+pub fn betainc<T: Real>(a: T, b: T, x: T) -> T {
+    generic::incomplete_beta::ratio(a, b, x, false)
+}
+/// Complementary regularized incomplete beta, 1-I_x(a,b).
+///
+/// Evaluates the upper tail directly. Domain, pointwise boundary limits,
+/// accuracy and convergence conventions are those of [`betainc`].
+///
+/// # Examples
+/// ```
+/// assert!((tsci_specials::betaincc(2.0_f64, 4.0, 0.25) - 0.6328125).abs() < 1e-14);
+/// ```
+pub fn betaincc<T: Real>(a: T, b: T, x: T) -> T {
+    generic::incomplete_beta::ratio(a, b, x, true)
+}
+/// Inverse of [`betainc`] with respect to x, for a,b>0 and 0<=p<=1.
+///
+/// Zero or negative shapes, invalid probabilities, NaN and interior
+/// probabilities with two infinite shapes return NaN. Returns zero at p=0
+/// and one at p=1 for positive shapes, including infinite shapes. With an
+/// interior p, a=infinity alone returns one and b=infinity alone returns zero.
+///
+/// A bracketed Newton solve retains both complementary probabilities during
+/// reflection and evaluates subnormal lower-tail residuals in logarithmic form.
+/// Gamma concentration bounds enclose large-shape quantiles; geometric
+/// bisection spans tiny roots without walking linearly from one. The solve
+/// has a 192-step cap and returns NaN on unresolved nonconvergence. A bracket
+/// narrower than the scalar resolution returns its rounded midpoint. The tested error
+/// bound is relative to the distance from the nearer endpoint: `4e-13 +
+/// 64*f64::EPSILON*abs(ln(distance))` for f64, or `3e-29 +
+/// 64*2^-106*abs(ln(distance))` for Df64, plus four minimum-subnormal units and two ulps of the stored last word.
+/// The latter accounts for endpoint complements held entirely in a Df64 low word.
+///
+/// # Examples
+/// ```
+/// let x = tsci_specials::betaincinv(2.0_f64, 4.0, 0.5);
+/// assert!((x - 0.3138101704556974).abs() < 1e-14);
+/// ```
+pub fn betaincinv<T: Real>(a: T, b: T, p: T) -> T {
+    generic::incomplete_beta::inverse(a, b, p, false)
+}
+/// Inverse of [`betaincc`] with respect to x, for a,b>0 and 0<=q<=1.
+///
+/// Returns one at q=0 and zero at q=1. The shape-domain, accuracy and
+/// convergence conventions are those of [`betaincinv`].
+///
+/// # Examples
+/// ```
+/// let x = tsci_specials::betainccinv(2.0_f64, 4.0, 0.5);
+/// assert!((tsci_specials::betaincc(2.0, 4.0, x) - 0.5).abs() < 1e-14);
+/// ```
+pub fn betainccinv<T: Real>(a: T, b: T, q: T) -> T {
+    generic::incomplete_beta::inverse(a, b, q, true)
 }
