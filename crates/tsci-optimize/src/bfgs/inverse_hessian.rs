@@ -1,4 +1,4 @@
-//! The dense inverse Hessian approximation of BFGS, as a `minimize`-owned type.
+//! The dense inverse Hessian approximation of BFGS, owned by `tsci-optimize`.
 //!
 //! The matrix is stored by a `colmat` matrix, which is an implementation detail: no `colmat` type appears in a public signature
 //! of this crate (review of #42: "I would rather lose the direct test than commit to colmat's type in our semver surface"). The

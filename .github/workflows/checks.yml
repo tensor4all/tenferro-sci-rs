@@ -214,7 +214,7 @@ jobs:
   # tsci-optimize must stay pure Rust at build time (REPOSITORY_RULES: no C, C++ or Fortran build dependency). colmat is pinned with
   # default-features = false because its default `npy` feature pulls npyz -> ... -> psm -> cc; Cargo unions features across the workspace, and
   # `cargo tree -p tsci-optimize` does not see a sibling crate's features, so the tree is taken with --workspace: any member that enables colmat's defaults
-  # (here or via a feature) brings the native build back into minimize's build. Fail if a native-build crate is in that tree.
+  # (here or via a feature) brings the native build back into a tsci-optimize build. Fail if a native-build crate is in that tree.
   tsci-optimize-pure-rust:
     name: tsci-optimize has no native build dependency
     if: inputs.tenferro == 'release'
@@ -279,7 +279,7 @@ jobs:
         run: |
           cargo tree --locked -p tsci-interpolate -e normal,build --prefix none > tree.txt
           if grep -E '^(cc|cmake|bindgen|[A-Za-z0-9_-]+-sys) ' tree.txt; then
-            echo "::error::a native-build crate is in interpolate's dependency tree (see the lines above)"; exit 1
+            echo "::error::a native-build crate is in tsci-interpolate's dependency tree (see the lines above)"; exit 1
           fi
           echo "no native-build crate among $(sort -u tree.txt | wc -l) unique packages"
 

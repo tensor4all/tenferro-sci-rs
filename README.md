@@ -19,7 +19,7 @@ The figure is maintained with the design document in tensor4all-meta
 | --- | --- | --- | --- |
 | `tenferro-krylov` | `sparse.linalg` (iterative part) | eigsolve, linsolve, exponentiate, svdsolve, Davidson | [`krylov`](https://github.com/Ryo-wtnb11/krylov-rs) |
 | `tenferro-optimize` | `optimize` | L-BFGS, Levenberg–Marquardt, trust region, root finding | [`tsci-optimize`](crates/tsci-optimize) |
-| `tenferro-special` | `special` | gamma, Bessel, error functions, orthogonal polynomials | [`tsci-specials`](crates/tsci-specials) (in this workspace) |
+| `tenferro-special` | `special` | gamma, Bessel, error functions, orthogonal polynomials | [`tsci-specials`](crates/tsci-specials) |
 | `tenferro-integrate` | `integrate` | adaptive quadrature, ODE solvers with adjoints | own |
 | `tenferro-interpolate` | `interpolate` | splines, grid interpolation, Chebyshev | [`tsci-interpolate`](crates/tsci-interpolate) |
 

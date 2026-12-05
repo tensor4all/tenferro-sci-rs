@@ -208,7 +208,7 @@ impl Case {
         cfg_with(self.ftol, self.gtol, self.xtol, self.stpmin, self.stpmax)
     }
 
-    /// Whether this run has non-finite values, where `minimize` departs from SciPy by design
+    /// Whether this run has non-finite values, where `tsci-optimize` departs from SciPy by design
     /// (option (b), decided on #38; see `nonfinite.rs`).
     pub fn is_nonfinite_group(&self) -> bool {
         self.group == "nonfinite"

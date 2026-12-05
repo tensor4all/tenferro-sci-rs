@@ -35,7 +35,7 @@
 //! The goal is mathematical parity, not bit-for-bit agreement: the tests replay SciPy's recorded runs
 //! (`tests/data/aaa/README.md` states the comparison and the tolerance of every quantity).
 //!
-//! | `scipy.interpolate` | `interpolate` | Agreement |
+//! | `scipy.interpolate` | `tsci-interpolate` | Agreement |
 //! |---|---|---|
 //! | `AAA(x, y, rtol=None, max_terms=100, clean_up=True, clean_up_tol=1e-13)` | [`Aaa::fit`], [`Aaa::fit_best_effort`], [`AaaConfig`] (`Default` is SciPy's defaults) | The same support points and values, number of iterations and outcome on every recorded run except the four rounding-level fits (`rtol = 0` past the resolution of the function, where SciPy's own weights are noise: a prefix of the support points); the function at finite points to `1e-8`, the poles, residues and roots near the data to `1e-5`; the weights only to `1e-2` (see below) |
 //! | `AAA.support_points`, `AAA.support_values` | [`Aaa::support_points`], [`Aaa::support_values`] | Equal (they are samples) |

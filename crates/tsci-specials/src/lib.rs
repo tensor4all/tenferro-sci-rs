@@ -1,7 +1,7 @@
 //! Special functions in pure Rust: `f64` always, double-double `Df64` as an opt-in feature.
 //!
 //! Every function at the crate root is generic over [`Real`], which is implemented for `f64`
-//! and, only with the opt-in `xprec` feature (`specials = { features = ["xprec"] }`; off by
+//! and, only with the opt-in `xprec` feature (`tsci-specials = { features = ["xprec"] }`; off by
 //! default), for `xprec::Df64`. Without the feature `Df64` is not a `Real`, so code that
 //! passes a `Df64` does not compile; it never silently runs in `f64`. Turning the feature
 //! on adds the `Df64` instances of every function (about 32 significant digits, checked
@@ -30,7 +30,7 @@
 //!
 //! # SciPy mapping
 //!
-//! | `scipy.special` | `specials` | `Df64` tolerance against mpmath (relative) |
+//! | `scipy.special` | `tsci-specials` | `Df64` tolerance against mpmath (relative) |
 //! | --- | --- | --- |
 //! | `gamma(x)` | [`gamma`] | 1e-29 |
 //! | `gammaln(x)` | [`lgamma`] | 1e-29 |

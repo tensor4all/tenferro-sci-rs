@@ -1,7 +1,7 @@
 //! The vector operations the quasi-Newton iterations need (tensor4all/tenferro-sci-rs#40, decision 1).
 //!
 //! The set follows the design's "operations krylov uses" plus the ∞-norm SciPy's `gtol` is measured in. The trait
-//! belongs to `minimize`, not to krylov, so the two cores release independently. `tenferro-optimize` implements it
+//! belongs to `tsci-optimize`, not to krylov, so the two cores release independently. `tenferro-optimize` implements it
 //! for tenferro tensors. Workspace is allocated by cloning `x0` when a state is created; [`Clone::clone_from`] reuses it
 //! afterwards, so an iteration allocates nothing.
 //!

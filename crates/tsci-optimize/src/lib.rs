@@ -13,7 +13,7 @@
 //! The goal is mathematical parity with SciPy 1.16.3, not bit-for-bit agreement: the tests replay SciPy's recorded
 //! runs, compare requested points within a stated tolerance and compare evaluation counts exactly.
 //!
-//! | `scipy.optimize` | `minimize` | Agreement |
+//! | `scipy.optimize` | `tsci-optimize` | Agreement |
 //! |---|---|---|
 //! | `_dcsrch.DCSRCH` (`_iterate`) | [`linesearch::MoreThuente`] | Steps within 1e-12 relative, evaluation counts equal (dcstep Case 1 tie: see below) |
 //! | `_linesearch.scalar_search_wolfe1` | [`linesearch::scalar_search_wolfe1`] | The same, plus `None` ↔ `alpha: None` |
