@@ -5,6 +5,31 @@ against. Each entry records the evidence, what this repository does about it,
 and whether it has been reported upstream. Not reporting is a valid state:
 SciPy's AI policy asks that issues there be written by a human.
 
+## scipy: `kl_div` cancels near equality and `diric` mishandles small x with large n
+
+- **Affects:** SciPy 1.16.3, `scipy.special.kl_div(x, y)` for positive `x` near
+  `y`, and `scipy.special.diric(x, n)` for small nonzero `x` and large integer
+  `n`.
+- **Evidence** (SciPy 1.16.3; mpmath 1.3.0 at 256/640 bits):
+  `kl_div(1 + 1e-8, 1)` through `kl_div(1 + 1e-14, 1)` all return `0.0` in
+  SciPy, while the mathematical values are respectively approximately
+  `4.999999922558624e-17`, `5.0000008272370776e-21`,
+  `5.000889045338311e-25`, and `4.9920104158516985e-29`.
+  `diric(2e-14, 1e14)` and `diric(1e-15, 1e16)` return `1.0` in SciPy, while
+  the mathematical values are `0.8414709848078965` and
+  `-0.19178485493262765`.
+- **Cause:** `kl_div` loses the quadratic remainder after cancellation of the
+  linear terms near `x = y`; the `diric` near-zero shortcut ignores the size of
+  `n * sin(x/2)`.
+- **Upstream:** not reported.
+- **Here:** `scripts/gen_specials_convenience_reference.py` records the
+  two-precision mpmath values and the SciPy outputs separately. The regression
+  tests require the mathematical values with `rtol=8e-15`, `atol=0` for the
+  near-equality `kl_div` cases, and mark the known SciPy parity divergence for
+  those rows and the two `diric` probes. The Rust `kl_div` uses a cancellation-
+  free series near equality; `diric` evaluates the ratio unless its denominator
+  is itself negligible.
+
 ## scipy/xsref: inaccurate `iv_ratio` and `iv_ratio_c` reference rows
 
 - **Affects:** xsref `c5fde949`, `iv_ratio` and `iv_ratio_c` real-valued tables.

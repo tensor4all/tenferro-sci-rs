@@ -3,12 +3,13 @@
 //! Generic functions at the crate root accept [`Real`], implemented for `f64`
 //! and, only with the opt-in `xprec` feature (`tsci-specials = { features = ["xprec"] }`; off by
 //! default), for `xprec::Df64`. New scalar APIs explicitly marked `f64` only
-//! are exceptions. Without the feature `Df64` is not a `Real`, so code that
-//! passes a `Df64` does not compile; it never silently runs in `f64`. Turning
-//! the feature on adds the `Df64` instances of the generic functions (about 32
-//! significant digits, checked against mpmath at 1e-29 to 1e-30) and the
-//! `xprec` dependency; nothing else changes. The two types use different
-//! algorithms ([`Strategy`]):
+//! are exceptions; the convenience functions in the mapping table remain `f64`
+//! only with or without `xprec`. Without the feature `Df64` is not a `Real`, so
+//! code that passes a `Df64` to a generic special function does not compile; it
+//! never silently runs in `f64`. Turning the feature on adds the `Df64` instances
+//! of the generic functions (about 32 significant digits, checked against
+//! mpmath at 1e-29 to 1e-30) and the `xprec` dependency. The two types use
+//! different algorithms ([`Strategy`]):
 //!
 //! * **`f64`** runs kernels ported from SciPy's
 //!   [xsf](https://github.com/scipy/xsf) (Cephes). Per-function documentation
@@ -95,6 +96,17 @@
 //! | `logit(x)` | [`logit`] | 1e-30 |
 //! | `expit(x)` | [`expit`] | 1e-30 |
 //! | `log_expit(x)` | [`log_expit`] | 1e-30 |
+//! | `logsumexp(a, b=None, return_sign=False)` | [`logsumexp`], [`logsumexp_with_weights`], [`logsumexp_with_sign`] | f64 only; SciPy parity and mpmath `rtol=5e-15`, `atol=2e-15`; signed empty and infinite sums preserve SciPy's signs (-1 and NaN), which differ from the mathematical signs (0 and ±1) |
+//! | `softmax`, `log_softmax` | [`softmax`], [`log_softmax`] | f64 only; `rtol=5e-15`, `atol=2e-15`; empty slices return empty vectors (SciPy raises `ValueError`) |
+//! | `softplus(x)` | [`softplus`] | f64 only; `rtol=3e-15`, `atol=2e-16` |
+//! | `comb(N, k, exact=False, repetition=False)` | [`comb`], [`comb_exact`] | f64 path: `rtol=8e-14`, `atol=2e-14`; exact integer path returns `u128` or a typed overflow error |
+//! | `perm(N, k, exact=False)` | [`perm`], [`perm_exact`] | f64 path: `rtol=8e-14`, `atol=2e-14`; exact integer path returns `u128` or a typed overflow error |
+//! | `factorial(n, exact=False)` | [`factorial`], [`factorial_exact`] | f64 path: `rtol=8e-15`, `atol=2e-15`; exact integer path returns `u128` or a typed overflow error |
+//! | `factorial2(n, exact=False)`, `factorialk(n, k, exact=False)` | [`factorial2`], [`factorial2_exact`], [`factorialk`], [`factorialk_exact`] | f64 paths require finite integer `n` and use `rtol=2e-14`, `atol=2e-14`; exact paths return `u128` or typed errors |
+//! | `entr(x)`, `rel_entr(x, y)`, `kl_div(x, y)` | [`entr`], [`rel_entr`], [`kl_div`] | f64 only; `rtol=5e-15` for `entr` and `8e-15` for the other two, `atol=2e-15`; near `x=y`, `kl_div` uses a cancellation-free series and is checked with `rtol=8e-15`, `atol=0`; SciPy 1.16.3 returns zero for the recorded near-equality cases; infinite positive operands follow SciPy's NaN result |
+//! | `huber(delta, r)`, `pseudo_huber(delta, r)` | [`huber`], [`pseudo_huber`] | f64 only; `huber`: `rtol=5e-15`, `atol=2e-15`; `pseudo_huber`: `rtol=8e-15`, `atol=2e-15` |
+//! | `powm1(x, y)` | [`powm1`] | f64 only; Boost.Math behavior, SciPy parity and mpmath `rtol=8e-15`, `atol=2e-15`; negative bases with even integer `y` use the stable positive-base `log1p`/`expm1` path near `x=-1` |
+//! | `diric(x, n)` | [`diric`] | f64 only; positive integer `n`, `rtol=5e-14`, `atol=2e-15`; SciPy 1.16.3 returns 1 for the recorded small-nonzero-`x`, large-`n` probes, which are checked against mpmath instead |
 //! | `sinpi(x)` (xsf `sinpi`) | [`sinpi`] | 1e-30 |
 //! | `cospi(x)` (xsf `cospi`) | [`cospi`] | 1e-30 |
 //! | `sindg(x)` | [`sindg`] | 1e-30 |
@@ -286,12 +298,13 @@
 
 mod bessel_ratio;
 mod chi_square;
+mod convenience;
 mod extra_specials;
-
 mod gauss_roots;
 mod generic;
 mod legendre_derivatives;
 mod poisson;
+mod powm1;
 mod real;
 mod wrightomega;
 // Coefficients keep upstream's digits, so later xsf changes can be diffed.
@@ -300,8 +313,13 @@ mod xsf;
 
 pub use bessel_ratio::{iv_ratio, iv_ratio_c};
 pub use chi_square::{chdtr, chdtrc, chdtri};
+pub use convenience::{
+    comb, comb_exact, diric, entr, factorial, factorial2, factorial2_exact, factorial_exact,
+    factorialk, factorialk_exact, huber, kl_div, log_softmax, logsumexp, logsumexp_with_sign,
+    logsumexp_with_weights, perm, perm_exact, pseudo_huber, rel_entr, softmax, softplus,
+    ConvenienceError,
+};
 pub use extra_specials::{bernoulli, euler, multigammaln, polygamma, SpecialFunctionError};
-
 pub use gauss_roots::{
     roots_chebyc, roots_chebys, roots_chebyt, roots_chebyu, roots_gegenbauer, roots_genlaguerre,
     roots_hermite, roots_hermitenorm, roots_jacobi, roots_laguerre, roots_legendre,
@@ -313,6 +331,7 @@ pub use legendre_derivatives::{
     sph_legendre_p_all, LegendreAllError,
 };
 pub use poisson::{pdtr, pdtrc, pdtri};
+pub use powm1::powm1;
 pub use real::{Real, Strategy};
 pub use wrightomega::wrightomega;
 
