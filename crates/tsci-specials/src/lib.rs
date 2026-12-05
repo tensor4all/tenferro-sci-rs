@@ -1,12 +1,13 @@
 //! Special functions in pure Rust: `f64` always, double-double `Df64` as an opt-in feature.
 //!
-//! Every function at the crate root is generic over [`Real`], which is implemented for `f64`
-//! and, only with the opt-in `xprec` feature (`tsci-specials = { features = ["xprec"] }`; off by
-//! default), for `xprec::Df64`. Without the feature `Df64` is not a `Real`, so code that
-//! passes a `Df64` does not compile; it never silently runs in `f64`. Turning the feature
-//! on adds the `Df64` instances of every function (about 32 significant digits, checked
-//! against mpmath at 1e-29 to 1e-30) and the `xprec` dependency; nothing else changes. The
-//! two types use different algorithms ([`Strategy`]):
+//! Most scalar special-function entry points at the crate root are generic over
+//! [`Real`], which is implemented for `f64` and, only with the opt-in `xprec`
+//! feature (`tsci-specials = { features = ["xprec"] }`; off by default), for
+//! `xprec::Df64`. Without the feature `Df64` is not a `Real`, so code that
+//! passes a `Df64` does not compile; it never silently runs in `f64`. Turning
+//! the feature on adds the `Df64` instances of those generic functions (about
+//! 32 significant digits, checked against mpmath at 1e-29 to 1e-30) and the
+//! `xprec` dependency. The two types use different algorithms ([`Strategy`]):
 //!
 //! * **`f64`** runs kernels ported from SciPy's
 //!   [xsf](https://github.com/scipy/xsf) (Cephes). Per-function documentation
@@ -15,6 +16,8 @@
 //!   or slow, the port replaces it with one written independently from the
 //!   DLMF (its documentation and module header say so; for example the
 //!   polynomial approximations of [`exp1`] and the tables of [`i0`]).
+//!   The real-order modified Bessel ratios use a shared Perron fraction
+//!   evaluated directly in the caller's arithmetic.
 //! * **`Df64`** (feature `xprec` only) runs algorithms for its own precision,
 //!   because Cephes' rational approximations stop at double precision: series,
 //!   asymptotic expansions and recurrences truncated at the type's epsilon, and
@@ -30,7 +33,7 @@
 //!
 //! # SciPy mapping
 //!
-//! | `scipy.special` | `tsci-specials` | Accuracy against mpmath and/or SciPy 1.16.3 |
+//! | `scipy.special` | `tsci-specials` | Checked accuracy against mpmath/SciPy or scalar support |
 //! | --- | --- | --- |
 //! | `gamma(x)` | [`gamma`] | 1e-29 |
 //! | `gammaln(x)` | [`lgamma`] | 1e-29 |
@@ -38,6 +41,8 @@
 //! | `rgamma(x)` | [`rgamma`] | 1e-29 |
 //! | `gammainc(a,x)`, `gammaincc(a,x)` | [`gammainc`], [`gammaincc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; see [`gammainc`] |
 //! | `gammaincinv(a,p)`, `gammainccinv(a,q)` | [`gammaincinv`], [`gammainccinv`] | `2e-29` relative, plus 4 minimum-subnormal units |
+//! | `_iv_ratio(v,x)` | [`iv_ratio`] | `2e-29` relative plus four minimum-subnormal units; real order `v >= 1/2` |
+//! | `_iv_ratio_c(v,x)` | [`iv_ratio_c`] | `2e-29` relative plus four minimum-subnormal units; direct complement retains small tails |
 //! | `chdtr(v,x)`, `chdtrc(v,x)` | [`chdtr`], [`chdtrc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units |
 //! | `chdtri(v,p)` | [`chdtri`] | `2e-29` relative, plus 8 minimum-subnormal units |
 //! | `pdtr(k,m)`, `pdtrc(k,m)` | [`pdtr`], [`pdtrc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; real counts are floored |
@@ -121,6 +126,12 @@
 //! | `eval_legendre`, `eval_sh_legendre`, integer `n` | [`eval_legendre_int`], [`eval_sh_legendre_int`] | 2e-29 |
 //! | `eval_laguerre`, `eval_genlaguerre`, integer `n` | [`eval_laguerre_int`], [`eval_genlaguerre_int`] | 1e-28 away from zeros; in general `(n + 1) ε` times the largest term of the recurrence over the result (measured 9e-29 at `eval_laguerre_int(157, 0.2230...)`, where that ratio is 63) |
 //! | `eval_hermite`, `eval_hermitenorm` | [`eval_hermite`], [`eval_hermitenorm`] | 1e-29 |
+//! | `roots_legendre(n)`, `roots_sh_legendre(n)` | [`roots_legendre`], [`roots_sh_legendre`] | `f64` only; mpmath nodes: `8e-14 * max(abs(x), 1)`, weights: `2e-12` relative, `mu`: `5e-14`; SciPy 1.16.3 parity: `8e-14`, `3e-12`, `5e-14`, respectively |
+//! | `roots_jacobi(n, α, β)`, `roots_sh_jacobi(n, p, q)` | [`roots_jacobi`], [`roots_sh_jacobi`] | `f64` only; same checked mpmath and SciPy tolerances as the Legendre roots |
+//! | `roots_laguerre(n)`, `roots_genlaguerre(n, α)` | [`roots_laguerre`], [`roots_genlaguerre`] | `f64` only; same checked mpmath and SciPy tolerances as the Legendre roots |
+//! | `roots_hermite(n)`, `roots_hermitenorm(n)` | [`roots_hermite`], [`roots_hermitenorm`] | `f64` only; same checked mpmath and SciPy tolerances as the Legendre roots, including `n = 150, 151, 257` around the asymptotic switch |
+//! | `roots_gegenbauer(n, α)` | [`roots_gegenbauer`] | `f64` only; same checked mpmath and SciPy tolerances as the Legendre roots |
+//! | `roots_chebyt`, `roots_chebyu`, `roots_chebyc`, `roots_chebys`, `roots_sh_chebyt`, `roots_sh_chebyu` | [`roots_chebyt`], [`roots_chebyu`], [`roots_chebyc`], [`roots_chebys`], [`roots_sh_chebyt`], [`roots_sh_chebyu`] | `f64` only; same checked mpmath and SciPy tolerances as the Legendre roots |
 //! | the same twelve functions with a real `n` | [`eval_jacobi`], [`eval_sh_jacobi`], [`eval_gegenbauer`], [`eval_chebyt`], [`eval_chebyu`], [`eval_chebyc`], [`eval_chebys`], [`eval_sh_chebyt`], [`eval_sh_chebyu`], [`eval_legendre`], [`eval_sh_legendre`], [`eval_laguerre`], [`eval_genlaguerre`] | as the integer-degree row for a non-negative integer-valued `n`; **`f64` accuracy for any other `n`** (`Df64` evaluates the `f64` kernel) |
 //! | `pmv(m, v, x)` (`lpmv`) | [`pmv`] | 1e-28 for an integer `v`; **the accuracy of xsf's `lpmv` for a non-integer `v`** (about 3e-13 on the xsref points, worse next to zeros by the condition number: 9e-12 at `pmv(-6, 39.5642498749246, -0.43842672603356236)`) |
 //! | `legendre_p(n, z)` | [`legendre_p`] | 2e-29 |
@@ -142,6 +153,11 @@
 //! | `yn(n, x)` | [`yn`] | `Df64`: `(4 abs(n) + 128) 2^-106`, about `4.9e-32 abs(n) + 1.6e-30`, times the modulus `M_n(x) = sqrt(J_n(x)^2 + Y_n(x)^2)` for `abs(n) >= 2`: relative for `x <= n` (`M_n` within 16 % of `abs(Y_n)` there), absolute in units of the amplitude `M_n >= sqrt(2/(π x))` next to the zeros (see [`yn`]); linear below `abs(n) = 1000`, bounded transition recurrence up to `abs(n) < 16384`, then constant-work Debye/Airy; `f64`: at most 66 ULP of `M_n` on 9,637 Arb points for `2 <= n <= 1000` (xsf: 98), no sign or class failures, and no per-order maximum above xsf's (see [`yn`]); `n = 0`, `±1` as `y0`, `y1` |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
+//!
+//! The `roots_*` Gauss quadrature constructors always use `f64`, including when
+//! the `xprec` feature is enabled. Each [`GaussRule`] includes its nodes,
+//! weights, and the weight-function integral `mu`. Their supported order range
+//! is `1..=4096`.
 //!
 //! The polynomials and Legendre functions of integer degree evaluate a forward recurrence in the
 //! degree (work linear in `n`; Miller's backward recurrence for `lqn`, `lqmn` at `abs(x) > 1`), and
@@ -262,7 +278,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod bessel_ratio;
 mod chi_square;
+mod gauss_roots;
 mod generic;
 mod legendre_derivatives;
 mod poisson;
@@ -271,7 +289,14 @@ mod real;
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod xsf;
 
+pub use bessel_ratio::{iv_ratio, iv_ratio_c};
 pub use chi_square::{chdtr, chdtrc, chdtri};
+pub use gauss_roots::{
+    roots_chebyc, roots_chebys, roots_chebyt, roots_chebyu, roots_gegenbauer, roots_genlaguerre,
+    roots_hermite, roots_hermitenorm, roots_jacobi, roots_laguerre, roots_legendre,
+    roots_sh_chebyt, roots_sh_chebyu, roots_sh_jacobi, roots_sh_legendre,
+};
+pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
 pub use legendre_derivatives::{
     assoc_laguerre, assoc_legendre_p_all, legendre_p_all, sph_harm_y, sph_harm_y_all,
     sph_legendre_p_all, LegendreAllError,

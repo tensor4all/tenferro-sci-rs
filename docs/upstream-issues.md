@@ -5,6 +5,23 @@ against. Each entry records the evidence, what this repository does about it,
 and whether it has been reported upstream. Not reporting is a valid state:
 SciPy's AI policy asks that issues there be written by a human.
 
+## scipy/xsref: inaccurate `iv_ratio` and `iv_ratio_c` reference rows
+
+- **Affects:** xsref `c5fde949`, `iv_ratio` and `iv_ratio_c` real-valued tables.
+- **Evidence:** the imported input manifest contains three non-fallback rows
+  whose stored outputs do not match independently evaluated mathematical
+  values:
+  - `iv_ratio(1.7976931348623157e308, 1.0)` is stored as `1.0` with tolerance
+    `1.0`; its value is approximately `2.781342323134e-309`.
+  - `iv_ratio_c(1.7976931348623157e308, 1.0)` is stored as `0.0` with infinite
+    tolerance; its value is `1.0`.
+  - `iv_ratio(inf, 0.0)` is stored as `NaN` with infinite tolerance; SciPy
+    1.16.3 and the implementation return `0.0`.
+- **Here:** `tests/bessel_ratio.rs` checks every manifest input independently
+  against generated mathematical references; the xsref outputs are retained
+  only as separate parity data.
+- **Upstream:** not reported.
+
 ## mpmath: Hurwitz zeta loses relative accuracy for tiny values
 
 - **Affects:** mpmath 1.3.0, 1.4.1 and 1.5.0a2, `mp.zeta(s, a)` for real `s > 1`, `a > 1`
