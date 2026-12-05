@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["mpmath==1.3.0", "python-flint==0.9.0"]
 # ///
-"""Print the reference table of `crates/specials/tests/expint_findings_3.rs`: `sici`
+"""Print the reference table of `crates/tsci-specials/tests/expint_findings_3.rs`: `sici`
 (tensor4all/tenferro-sci-rs#10) at the third round of tenferro-sci-benchmark findings
 (2026-11-29, workstream G):
 

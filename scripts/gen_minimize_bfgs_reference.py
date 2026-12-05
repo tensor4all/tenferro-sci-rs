@@ -2,7 +2,7 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["scipy==1.16.3", "numpy==2.3.5", "mpmath==1.3.0"]
 # ///
-"""Generate the SciPy reference data for `minimize::bfgs` (SciPy's `minimize(method="BFGS")`).
+"""Generate the SciPy reference data for `tsci_optimize::bfgs` (SciPy's `minimize(method="BFGS")`).
 
 Run from the repository root:
 
@@ -48,14 +48,14 @@ Hooks (they only observe; every number SciPy computes is unchanged):
   the cache hits per phase and whether ``_minimize_bfgs``'s ``myfprime(xkp1)`` after a ``last_trial`` step was a counted gradient
   evaluation. The totals are checked against SciPy's own ``nfev`` and ``njev``.
 
-The model of the port (``model_run``): the semantics of the wolfe1 -> wolfe2 fallback of ``minimize::bfgs`` (Q1 to Q4 of the pull
+The model of the port (``model_run``): the semantics of the wolfe1 -> wolfe2 fallback of ``tsci_optimize::bfgs`` (Q1 to Q4 of the pull
 request) written once more in Python on top of SciPy's own ``scalar_search_wolfe1`` (DCSRCH) and ``scalar_search_wolfe2``, run live on
 the objective. It produces the expected Rust columns of every run that is not a parity run (``rust_nit``, ``rust_nfev`` =
 evaluations, ``rust_njev`` = ``gradient_requests``, ``rust_x``), and the rule ``classify`` decides, for each run, ``claim`` (``exact`` =
 the port reproduces SciPy's run, ``outcome`` = same ending by another path, ``divergence`` = documented difference) and ``repro``
 (how ``--check`` compares the data across platforms). No run is classified by hand.
 
-Outputs (committed; regenerating them is a separate commit), all in crates/minimize/tests/data/bfgs/:
+Outputs (committed; regenerating them is a separate commit), all in crates/tsci-optimize/tests/data/bfgs/:
 
 * problems.csv    -- the test functions: dimension, quadratic data (A, b), minimizer, a strong-convexity bound
 * runs.csv        -- one row per run: options, SciPy's status/message/counts (``njev`` included), the expected Rust run, ``claim``, ``repro``
@@ -96,7 +96,7 @@ from scipy.optimize import rosen, rosen_der
 from scipy.optimize._dcsrch import DCSRCH
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "crates" / "minimize" / "tests" / "data" / "bfgs"
+DATA = ROOT / "crates" / "tsci-optimize" / "tests" / "data" / "bfgs"
 
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"  # tag v1.16.3 peeled; the tag object is 56e567e
 EPS = 2.0**-52
@@ -769,7 +769,7 @@ def mirror(spec: Spec, log: Log, bases):
 
 
 def scipy_termination(spec, res, log):
-    """The Rust `Termination` SciPy's own outcome corresponds to (names of minimize::bfgs::Termination)."""
+    """The Rust `Termination` SciPy's own outcome corresponds to (names of tsci_optimize::bfgs::Termination)."""
     gnorm = float(np.max(np.abs(res.jac)))
     if res.status == 1:
         return "MaxIter"
@@ -783,7 +783,7 @@ def scipy_termination(spec, res, log):
 
 
 # ----------------------------------------------------------------------------------------------
-# The model of the port: the semantics of the wolfe1 -> wolfe2 fallback of minimize::bfgs, written once more in Python
+# The model of the port: the semantics of the wolfe1 -> wolfe2 fallback of tsci_optimize::bfgs, written once more in Python
 # ----------------------------------------------------------------------------------------------
 #
 # The model runs the objective live and reuses SciPy's own DCSRCH (scalar_search_wolfe1) and scalar_search_wolfe2, so it differs

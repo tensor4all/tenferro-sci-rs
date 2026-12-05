@@ -28,10 +28,10 @@ import struct
 import mpmath as mp
 
 
-DATA = Path(__file__).resolve().parents[1] / "crates/specials/tests/data/expn_f64.csv"
+DATA = Path(__file__).resolve().parents[1] / "crates/tsci-specials/tests/data/expn_f64.csv"
 CF_DATA = DATA.with_name("expn_cf_f64.csv")
 SERIES_DATA = DATA.with_name("expn_series_f64.csv")
-TABLES = Path(__file__).resolve().parents[1] / "crates/specials/src/xsf/expn/series_tables.rs"
+TABLES = Path(__file__).resolve().parents[1] / "crates/tsci-specials/src/xsf/expn/series_tables.rs"
 DEPTHS = TABLES.with_name("fraction_depth.rs")
 FAST_DATA = DATA.with_name("expn_fast_f64.csv")
 FAST_TABLES = TABLES.with_name("fast_tables.rs")

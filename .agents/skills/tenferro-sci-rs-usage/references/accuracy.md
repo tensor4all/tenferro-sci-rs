@@ -1,0 +1,22 @@
+# Accuracy and convergence
+
+Use each crate's rustdoc SciPy mapping table as the index to the tested
+contract. The tables and the referenced test-data notes distinguish mathematical
+accuracy from parity with SciPy 1.16.3; passing one does not imply the other.
+
+- **`tsci-specials`:** per-function tolerances are stated in rustdoc. `f64`
+  kernels are checked against xsf/xsref references and regressions. The
+  `xprec`-gated `Df64` implementations are checked against mpmath values at
+  double-double precision. Function-specific limitations, including cases
+  where `f64` accuracy applies, are listed beside the mapping rows.
+- **`tsci-optimize`:** recorded SciPy runs compare requested points within
+  case-specific tolerances and check counts and termination exactly where
+  documented. BFGS updates are also checked against mpmath results. The
+  tolerance and parity classification for each recorded set are in the test
+  data README files.
+- **`tsci-interpolate`:** recorded SciPy fits compare support points, values,
+  outcomes and evaluation results. Poles, residues and roots use their own
+  tolerances; barycentric weights are defined only up to a scalar factor.
+
+Do not infer a crate-wide error bound from a few examples. A non-converged fit
+is not a successful fit; inspect the `AaaReport` when using the best-effort API.

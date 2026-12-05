@@ -3,7 +3,7 @@
 # dependencies = ["mpmath==1.3.0", "scipy==1.16.3", "numpy==2.3.5"]
 # ///
 """Generate the reference data and the double-double constant tables of the
-`specials` crate.
+`tsci-specials` crate.
 
 Run from the repository root:
 
@@ -11,21 +11,21 @@ Run from the repository root:
 
 Outputs (committed; regenerating them is a separate commit):
 
-* crates/specials/tests/data/<function>.csv  -- reference values
-* crates/specials/tests/data/special_values.csv  -- SciPy's non-finite / zero results
-* crates/specials/tests/data/erf_special_values.csv  -- the same for the
+* crates/tsci-specials/tests/data/<function>.csv  -- reference values
+* crates/tsci-specials/tests/data/special_values.csv  -- SciPy's non-finite / zero results
+* crates/tsci-specials/tests/data/erf_special_values.csv  -- the same for the
   error-function family of #9 (`uv run scripts/gen_specials_reference.py erf`
   writes only those and their reference files)
-* crates/specials/tests/data/elementary_special_values.csv  -- the same for the
+* crates/tsci-specials/tests/data/elementary_special_values.csv  -- the same for the
   elementary helpers of #19 (`uv run scripts/gen_specials_reference.py elementary`
   writes only those and their reference files)
-* crates/specials/tests/data/<bessel function>.csv  -- the Bessel functions of integer
+* crates/tsci-specials/tests/data/<bessel function>.csv  -- the Bessel functions of integer
   order (#12; `uv run scripts/gen_specials_reference.py bessel` writes only those and
   their rows of special_values.csv)
-* crates/specials/tests/data/kelvin_special_values.csv  -- the same for the
+* crates/tsci-specials/tests/data/kelvin_special_values.csv  -- the same for the
   Kelvin functions of #66 (`uv run scripts/gen_specials_reference.py kelvin`
   writes those and their reference files, `kelvin_special` only the former)
-* crates/specials/src/generic/tables.rs  -- Bernoulli-number tables and constants
+* crates/tsci-specials/src/generic/tables.rs  -- Bernoulli-number tables and constants
 
 Every real number is written as a double-double pair `hi,lo` with
 `hi = fl(v)` and `lo = fl(v - hi)`, computed in mpmath at 256 bits, so that the
@@ -50,7 +50,7 @@ import scipy.special as sc
 mp.mp.prec = 256
 
 ROOT = Path(__file__).resolve().parent.parent
-CRATE = ROOT / "crates" / "specials"
+CRATE = ROOT / "crates" / "tsci-specials"
 DATA = CRATE / "tests" / "data"
 
 HEADER = (

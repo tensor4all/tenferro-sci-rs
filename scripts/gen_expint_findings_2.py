@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["mpmath==1.3.0", "python-flint==0.9.0"]
 # ///
-"""Print the reference table of `crates/specials/tests/expint_findings_2.rs`: `shichi` and
+"""Print the reference table of `crates/tsci-specials/tests/expint_findings_2.rs`: `shichi` and
 `exprel` (tensor4all/tenferro-sci-rs#10) where they overflowed early (tenferro-sci-benchmark,
 2026-11-29, workstream E), and `expi`, `exp1`, `scaled_exp1` next to the same thresholds, where
 they did not.

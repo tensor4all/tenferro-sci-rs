@@ -55,8 +55,8 @@ import mpmath as mp
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TABLES = ROOT / "crates/specials/src/xsf/yn/tables.rs"
-DATA = ROOT / "crates/specials/tests/data/yn_f64.csv"
+TABLES = ROOT / "crates/tsci-specials/src/xsf/yn/tables.rs"
+DATA = ROOT / "crates/tsci-specials/tests/data/yn_f64.csv"
 TERMS = 16
 # Routing constants, mirrored in yn.rs: Debye for x > n where (s - OSC_S0)^3 >= CUBE n^2, for
 # x < n where (s + MONO_S0)^3 >= CUBE n^2.

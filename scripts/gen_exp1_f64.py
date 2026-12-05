@@ -20,9 +20,9 @@ import mpmath as mp
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "crates/specials/tests/data/exp1_f64.csv"
-SCALED_DATA = ROOT / "crates/specials/tests/data/scaled_exp1_f64.csv"
-COEFFICIENTS = ROOT / "crates/specials/src/xsf/expint/exp1_coefficients.rs"
+DATA = ROOT / "crates/tsci-specials/tests/data/exp1_f64.csv"
+SCALED_DATA = ROOT / "crates/tsci-specials/tests/data/scaled_exp1_f64.csv"
+COEFFICIENTS = ROOT / "crates/tsci-specials/src/xsf/expint/exp1_coefficients.rs"
 GENERATED = "2026-11-30"
 
 

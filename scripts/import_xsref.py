@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["mpmath==1.3.0", "pyarrow==22.0.0", "scipy==1.16.3"]
 # ///
-"""Import SciPy's xsref reference tables for the `specials` crate.
+"""Import SciPy's xsref reference tables for the `tsci-specials` crate.
 
 xsref (https://github.com/scipy/xsref, BSD-3-Clause) holds the reference
 tables that xsf's own test suite runs against: inputs, an mpmath reference
@@ -18,7 +18,7 @@ Run from the repository root with a checkout of xsref:
     git clone https://github.com/scipy/xsref /path/to/xsref
     uv run scripts/import_xsref.py /path/to/xsref
 
-Output: crates/specials/tests/data/xsref/<function>.csv (committed;
+Output: crates/tsci-specials/tests/data/xsref/<function>.csv (committed;
 regenerating it is a separate commit).
 
     uv run scripts/import_xsref.py --full-hyperu /tmp/hyperu_full.csv /path/to/xsref
@@ -47,7 +47,7 @@ import pyarrow.parquet as pq
 BASE_PREC = 256
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "crates" / "specials" / "tests" / "data" / "xsref"
+OUT = ROOT / "crates" / "tsci-specials" / "tests" / "data" / "xsref"
 
 PLATFORMS = ["clang-darwin-aarch64", "gcc-linux-x86_64", "other"]
 

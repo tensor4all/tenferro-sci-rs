@@ -31,8 +31,8 @@ import mpmath as mp
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LAMBERTW = ROOT / "crates/specials/tests/data/lambertw_f64.csv"
-SPENCE = ROOT / "crates/specials/tests/data/spence_f64.csv"
+LAMBERTW = ROOT / "crates/tsci-specials/tests/data/lambertw_f64.csv"
+SPENCE = ROOT / "crates/tsci-specials/tests/data/spence_f64.csv"
 # The f64 nearest -1/e (below it); xsf's branch point, where the kernel returns -1 by convention.
 Z0 = -0.36787944117144233
 W0_SWITCHES = [

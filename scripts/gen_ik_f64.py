@@ -6,7 +6,7 @@
 
 Run with `uv run scripts/gen_ik_f64.py --check` to check the committed outputs.
 
-The kernels (`crates/specials/src/xsf/{i0,i1,k0,k1}.rs`) evaluate three representations, all
+The kernels (`crates/tsci-specials/src/xsf/{i0,i1,k0,k1}.rs`) evaluate three representations, all
 written here independently of Cephes from the DLMF:
 
 * `0.5 <= x < 1024`: the scaled functions `exp(-x) I_n(x)` and `exp(x) K_n(x)` from a table of
@@ -61,12 +61,12 @@ import mpmath as mp
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
-    "i0": ROOT / "crates/specials/src/xsf/i0/coefficients.rs",
-    "i1": ROOT / "crates/specials/src/xsf/i1/coefficients.rs",
-    "k0": ROOT / "crates/specials/src/xsf/k0/coefficients.rs",
-    "k1": ROOT / "crates/specials/src/xsf/k1/coefficients.rs",
+    "i0": ROOT / "crates/tsci-specials/src/xsf/i0/coefficients.rs",
+    "i1": ROOT / "crates/tsci-specials/src/xsf/i1/coefficients.rs",
+    "k0": ROOT / "crates/tsci-specials/src/xsf/k0/coefficients.rs",
+    "k1": ROOT / "crates/tsci-specials/src/xsf/k1/coefficients.rs",
 }
-DATA = ROOT / "crates/specials/tests/data/ik_f64.csv"
+DATA = ROOT / "crates/tsci-specials/tests/data/ik_f64.csv"
 PER_OCTAVE = 8
 DEGREE = 10
 FIRST_OCTAVE = -1  # the table starts at 2^-1 = 0.5

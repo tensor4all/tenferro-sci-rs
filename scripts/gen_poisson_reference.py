@@ -25,7 +25,7 @@ from scipy import special as sc
 
 from incomplete_gamma_reference import gamma_ratio, gamma_inverse
 
-DATA = Path(__file__).resolve().parents[1] / "crates/specials/tests/data"
+DATA = Path(__file__).resolve().parents[1] / "crates/tsci-specials/tests/data"
 NAMES = ("pdtr", "pdtrc", "pdtri")
 mp.mp.prec = 256
 
