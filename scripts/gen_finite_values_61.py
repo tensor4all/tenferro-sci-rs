@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Reference values for `crates/specials/tests/finite_values.rs`
+"""Reference values for `crates/tsci-specials/tests/finite_values.rs`
 (tensor4all/tenferro-sci-rs#61): inputs where xsf returns NaN or an
 infinity although a finite f64 value exists, with mpmath as ground truth.
 
-Writes `crates/specials/tests/data/finite_values.csv`:
+Writes `crates/tsci-specials/tests/data/finite_values.csv`:
 
     function,a0,a1,a2,kind,truth
 

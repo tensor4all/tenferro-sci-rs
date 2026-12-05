@@ -54,7 +54,7 @@ SciPy's AI policy asks that issues there be written by a human.
 - **Upstream:** not reported.
 - **Here:** `scripts/import_xsref.py` raises the precision by the exponent gap
   (`extra_bits`) for its own double-double values, so the `Df64` checks in
-  `crates/specials/tests/xsref.rs` use correct references on these rows. The
+  `crates/tsci-specials/tests/xsref.rs` use correct references on these rows. The
   `f64` check uses xsref's `Out`/`Err` as xsf does, so on these rows it is as
   weak as xsf's own test.
 - **Affected argument pairs** (each also appears with the arguments swapped;
@@ -169,7 +169,7 @@ cases:
 - **Here:** the gcc-linux-x86_64 tolerances are asserted on every platform, as
   issue #8 requires, except that on macOS this row is checked against an
   allowance of 4.4e-13, its observed error rounded up (`APPLE_LIBM_ALLOWANCES`
-  in `crates/specials/tests/xsref.rs`; `apple_libm_allowances_are_needed` fails
+  in `crates/tsci-specials/tests/xsref.rs`; `apple_libm_allowances_are_needed` fails
   once the row no longer needs it). The row passes the gcc-linux-x86_64 bound on
   Linux x86-64 (CI) and Linux aarch64 (glibc, checked in Docker).
   Making the `f64` port independent of the platform libm (a correctly rounded
@@ -217,7 +217,7 @@ cases:
   6.420273070929153e-155), and `elliprf(2^1022, 2^1023, 1.5 2^1023)` is NaN
   (mpmath 1.084362095977639e-154). SciPy 1.16.3 gives the same values, and so
   does the `f64` path; the `Df64` path is accurate there to 3e-32
-  (`crates/specials/tests/carlson_ratchet.rs`, `F64_TOP_BITS`; found for
+  (`crates/tsci-specials/tests/carlson_ratchet.rs`, `F64_TOP_BITS`; found for
   tensor4all/tenferro-sci-rs#27).
 - **Upstream:** not reported.
 - **Here:** since tensor4all/tenferro-sci-rs#26 the `f64` path moves arguments
@@ -354,7 +354,7 @@ cases:
 - **Evidence** (Arb, python-flint 0.9.0): `Df64::from(4e9).sin()` is `-0.7392870259917508`,
   `sin(4e9) = +0.7392870259917508`; `Df64::from(1e14).sin()` is `-0.97783`, `sin(1e14) =
   -0.20941`; `Df64::from(9.6e14).sin()` and every `m 2^k >= 9.57e14` panic. Found through
-  `specials::sici` (tenferro-sci-benchmark, 2026-11-28), which evaluated `sin` of the low word of
+  `tsci_specials::sici` (tenferro-sci-benchmark, 2026-11-28), which evaluated `sin` of the low word of
   `x` beyond `2^50` and panicked for `x` from about `8e29`.
 - **Upstream:** not reported.
 - **Here:** `generic/reduce.rs` reduces modulo `2π` exactly (Payne–Hanek) before any `Df64`
@@ -412,7 +412,7 @@ cases:
   treatment of a subnormal argument as zero. Beyond 2^±300 xsf can also return a
   wrong finite value, e.g. `elliprj(3e-100, 1, 2e80, -1e-70)` times 2^-392 is
   -2.1e137 instead of 3.72e157; the scaling corrects it.
-  `crates/specials/tests/carlson_scaling.rs` checks both strategies at 2^±520
+  `crates/tsci-specials/tests/carlson_scaling.rs` checks both strategies at 2^±520
   and 2^±600 (tensor4all/tenferro-sci-rs#25).
 
 ## scipy/xsf: `elliprj` for `p < 0` cancels catastrophically when `|p|` is far below `y`
@@ -482,7 +482,7 @@ cases:
   The `f64` window of #26 moved some arguments into this case: the review of
   0873683 found `elliprj(2^-322, 2^-110, 2^-92, 2^-50)` 1.9e-6 off after
   scaling, while the unscaled value is right. The arbiter keeps that unscaled
-  value. `crates/specials/tests/carlson_ratchet.rs` pins the three points above
+  value. `crates/tsci-specials/tests/carlson_ratchet.rs` pins the three points above
   (regime `xsf_tiny_y`), against mpmath with the tolerance `y / z` and against
   SciPy for parity. It also pins the window's image of the review's point,
   `(2^-300, 2^-88, 2^-70, 2^-28)`, the same value 1.9e-6 off. The `Df64` path is
@@ -981,7 +981,7 @@ cases:
   SciPy uses).
 - **Upstream:** not reported.
 - **Here:** `xsf/erfinv.rs` keeps the port as it is (the issue names `cephes/erfinv.h`), but
-  `specials::erfinv` does not return its value: the `f64` kernel is the generic one (Newton on `erf`
+  `tsci_specials::erfinv` does not return its value: the `f64` kernel is the generic one (Newton on `erf`
   for `|y| <= 1/2`, `erfcinv` of the exact `1 - |y|` above), accurate to 1.1e-16 including
   `erfinv(1 - 2^-53) = 5.8635847487551676`. `tests/erf_endpoints.rs` checks it against mpmath and
   fails on the xsf value. `Df64` refines the `f64` value by Newton's method, 1e-30.
@@ -1047,7 +1047,7 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
   (`case_one_tie_takes_the_average`: the strict `<` returns the average 0, `<=` would return
   0.5); that test fails if the comparison is changed to `<=`.
 - **Upstream:** not reported.
-- **Here:** `crates/minimize/src/linesearch/dcstep.rs` uses the strict `<` of the paper and the
+- **Here:** `crates/tsci-optimize/src/linesearch/dcstep.rs` uses the strict `<` of the paper and the
   Fortran. A run that hits the tie would take the averaged step here and the cubic step in
   SciPy; the evaluation counts of such a run could differ by that one step.
 
@@ -1322,7 +1322,7 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
   the C code cannot write back, and every `task[0] == 3` request rebinds it
   (`f, g = func_and_grad(x)`), so the restore of `f` never reaches `OptimizeResult`. `x` and `g` are
   numpy arrays updated in place and do arrive. Reproducer (SciPy 1.16.3, the run
-  `maxls1_rosen2_first` of `crates/minimize/tests/data/lbfgs/runs.csv`): Rosenbrock from
+  `maxls1_rosen2_first` of `crates/tsci-optimize/tests/data/lbfgs/runs.csv`): Rosenbrock from
   `x0 = (-1.2, 1)` with `maxls = 1` gives `res.x = [-1.2, 1.]` and `res.jac` the gradient there,
   but `res.fun = 171.33595917774778`, the value at the rejected trial
   `(-0.27415235630480134, 1.3778969974266115)`, while `f(x0) = 24.199999999999996`; `res.message` is
@@ -1359,7 +1359,7 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
 - **Evidence:** when the tolerance is met exactly at iteration `max_terms - 1` (zero-based), `m == max_terms - 1` holds
   after the `break` as well. `exp(x)` on 30 points of `[0, 1]` with `rtol=1e-6` converges in `k` iterations; `max_terms=k`
   warns, `max_terms=k+1` does not (`converged_on_last_term` and `converged_one_term_spare` in
-  `crates/interpolate/tests/data/aaa/cases.csv`; `errors[-1] <= atol` in both).
+  `crates/tsci-interpolate/tests/data/aaa/cases.csv`; `errors[-1] <= atol` in both).
 - **Impact:** a caller who treats the warning as "the fit is not good enough" rejects a fit that met its tolerance.
 - **Upstream:** not reported.
 - **Here:** `AaaReport::converged` is the stopping test itself (`max_error <= atol`); `Aaa::fit` errs exactly when it is
@@ -1450,7 +1450,7 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
 ## scipy/xsf: NaN or an infinity where a finite value exists (nine audit inputs)
 
 - **Affects:** xsf `31177fd9` and SciPy 1.16.3 (`binom`, `lbeta`/`beta`, `radian`, `elliprc`/`elliprd`/`elliprf`, `ellipkinc`/`ellipeinc`, `pmv`, `eval_chebyt` and `eval_gegenbauer` of integer degree, `zeta`); found by the audit of tensor4all/tenferro-sci-rs#28.
-- **Evidence** (mpmath 1.4.1; `crates/specials/tests/data/finite_values.csv`, `scripts/gen_finite_values_61.py`): `binom(171, 1e15)` NaN (true 0; `Gamma(172)` is infinite and multiplies `sin(pi (k - n)) = 0`), `lbeta(1e308, 1e308)` NaN (`lgam(a + b)` overflows; true -1.386e308), `radian(0, MAX, 0)` inf (`60 m` overflows; true 5.229e304), `elliprc(0, MAX)` and `elliprf(1e-300, MAX, 1e300)` NaN (the centroid `(x + y + z)/3` overflows; true 1.17e-154, 8.12e-154), `ellipkinc`/`ellipeinc(1e-300, 1e300)` NaN (`m > 1` is rejected, `m sin^2 phi = 1e-300`; true 1e-300), `pmv(100, 150, 0.5)` NaN (`rg * r0` is `inf * tiny`; true -8.901446546425105e212), `eval_chebyt_int(0, MAX)` NaN (`2 x` overflows and `inf * 0`; true 1), `eval_gegenbauer_int(2, -0.5, 0.5)` NaN (normalization `binom(n + 2 alpha - 1, n)` is 0 and `k + 2 alpha` is 0; true 0.375), `zeta(1e100, 2)` NaN (every term underflows, `0/0`; true 0).
+- **Evidence** (mpmath 1.4.1; `crates/tsci-specials/tests/data/finite_values.csv`, `scripts/gen_finite_values_61.py`): `binom(171, 1e15)` NaN (true 0; `Gamma(172)` is infinite and multiplies `sin(pi (k - n)) = 0`), `lbeta(1e308, 1e308)` NaN (`lgam(a + b)` overflows; true -1.386e308), `radian(0, MAX, 0)` inf (`60 m` overflows; true 5.229e304), `elliprc(0, MAX)` and `elliprf(1e-300, MAX, 1e300)` NaN (the centroid `(x + y + z)/3` overflows; true 1.17e-154, 8.12e-154), `ellipkinc`/`ellipeinc(1e-300, 1e300)` NaN (`m > 1` is rejected, `m sin^2 phi = 1e-300`; true 1e-300), `pmv(100, 150, 0.5)` NaN (`rg * r0` is `inf * tiny`; true -8.901446546425105e212), `eval_chebyt_int(0, MAX)` NaN (`2 x` overflows and `inf * 0`; true 1), `eval_gegenbauer_int(2, -0.5, 0.5)` NaN (normalization `binom(n + 2 alpha - 1, n)` is 0 and `k + 2 alpha` is 0; true 0.375), `zeta(1e100, 2)` NaN (every term underflows, `0/0`; true 0).
 - **Upstream:** not reported.
 - **Here:** `f64` returns the value in each case (see the changelog entry and `tests/finite_values.rs`); where the correct result is still NaN it is NaN (`binom` of a negative integer `n`, `ellipkinc` with `m sin^2 phi > 1`, `pmv` with `|x| > 1`, `zeta(s < 1)`), and the poles stay infinite (`lbeta(-1, 2)`, `zeta(1, q)`). `eval_gegenbauer_int` with `2 alpha <= -n` (a negative-integer `binom` top) stays NaN as in xsf and SciPy, although the value exists by continuity in `alpha`; not changed here. Not fixed on `Df64`: `lbeta`, `binom` and `elliprf` near `f64::MAX` (the double-double arithmetic itself overflows there).
 
@@ -1458,7 +1458,7 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
 
 - **Affects:** xsf `31177fd9` `include/xsf/cpu/kelvin.h` (`klvna`) and SciPy 1.16.3 (`ber`, `bei`, `ker`, `kei`,
   `berp`, `beip`, `kerp`, `keip`); found while porting them for tensor4all/tenferro-sci-rs#66.
-- **Evidence** (SciPy 1.16.3; mpmath 1.3.0 `besselk`/`besseli` at `x e^{iπ/4}`, `crates/specials/tests/data/ker.csv` and
+- **Evidence** (SciPy 1.16.3; mpmath 1.3.0 `besselk`/`besseli` at `x e^{iπ/4}`, `crates/tsci-specials/tests/data/ker.csv` and
   the other Kelvin reference files):
   - `klvna` takes `log(x / 2.0)`. At the smallest subnormal `x / 2` is 0: `ker(5e-324)` is `inf` (true
     744.556), `kei`, `kerp`, `keip` are NaN (true `-π/4`, `-inf` by overflow, 1.84e-321). Where `x / 2` rounds

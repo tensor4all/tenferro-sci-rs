@@ -48,8 +48,8 @@ import flint
 from flint import arb, ctx
 
 ROOT = Path(__file__).resolve().parents[1]
-TABLES = ROOT / "crates/specials/src/generic/bessel/ik_tables.rs"
-DATA = ROOT / "crates/specials/tests/data/bessel_ik_df64.csv"
+TABLES = ROOT / "crates/tsci-specials/src/generic/bessel/ik_tables.rs"
+DATA = ROOT / "crates/tsci-specials/tests/data/bessel_ik_df64.csv"
 PREC = 400
 # Bounds `Z` of `z = x^2/4` for the power series: `x <= 1/4, 1, 2, 4`.
 TAYLOR_Z = [Fraction(1, 64), Fraction(1, 4), Fraction(1), Fraction(4)]

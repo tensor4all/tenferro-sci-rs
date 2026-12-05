@@ -3,7 +3,7 @@
 # dependencies = ["mpmath==1.3.0"]
 # ///
 """Print the reference values hard-coded in
-`crates/specials/tests/review_regressions.rs` (the regression tests of the
+`crates/tsci-specials/tests/review_regressions.rs` (the regression tests of the
 dispatched review of tensor4all/tenferro-sci-rs#21).
 
 Run from the repository root:

@@ -3,7 +3,7 @@
 # dependencies = ["mpmath==1.3.0"]
 # ///
 """Print the reference values hard-coded in
-`crates/specials/tests/carlson_scaling.rs` (tensor4all/tenferro-sci-rs#25:
+`crates/tsci-specials/tests/carlson_scaling.rs` (tensor4all/tenferro-sci-rs#25:
 Carlson's R_C, R_D, R_F, R_G and R_J at arguments near 2^±520 and 2^±600).
 
 Run from the repository root:

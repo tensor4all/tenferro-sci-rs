@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["mpmath==1.3.0", "python-flint==0.9.0"]
 # ///
-"""Print the reference table of `crates/specials/tests/bessel_findings.rs`: the
+"""Print the reference table of `crates/tsci-specials/tests/bessel_findings.rs`: the
 integer-order Bessel functions (tensor4all/tenferro-sci-rs#12) at the inputs where
 the tenferro-sci-benchmark campaign of 2026-11-28 found wrong results.
 

@@ -1,6 +1,6 @@
 ### Added
 
-- `specials`: the real Kelvin functions `ber`, `bei`, `ker`, `kei` and their
+- `tsci-specials`: the real Kelvin functions `ber`, `bei`, `ker`, `kei` and their
   derivatives `berp`, `beip`, `kerp`, `keip`, for `f64` (xsf's `klvna`) and
   `Df64` (series, trapezoidal integrals and Hankel expansions from the DLMF,
   within `8 ε (1 + |x|)` of the modulus of each pair, `ε = 2^-106`, outside

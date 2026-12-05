@@ -23,7 +23,7 @@ from pathlib import Path
 import mpmath as mp
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "crates/specials/tests/data/expn_large_n_df64.csv"
+OUTPUT = ROOT / "crates/tsci-specials/tests/data/expn_large_n_df64.csv"
 ORDERS = (2**53 + 1, 2**53 + 3, 2**63 - 1)
 ARGUMENTS = (0.0, 0.5, 1.0, 2.0)
 GENERATED_ON = "2026-12-04"

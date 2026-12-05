@@ -1,4 +1,4 @@
-# Numerical audit guide for `specials`
+# Numerical audit guide for `tsci-specials`
 
 When this guide applies is stated once, in the repository's
 [numerical validation rules](../REPOSITORY_RULES.md#numerical-validation),
@@ -12,7 +12,7 @@ the dispatched `f64` and `Df64` paths through shared helpers, dependency calls,
 and fallbacks. Check the actual feature configuration. A test of the adaptive
 kernel instantiated with `f64` exercises a different path from the public
 `f64` dispatch. For a re-export, exercise the public entry point through
-`specials` and record the dependency revision.
+`tsci-specials` and record the dependency revision.
 
 ## Pick inputs at the boundaries
 
@@ -71,10 +71,10 @@ where they pin a boundary. A random sweep complements this set.
   regression test for a fix must fail on the old behavior.
 - Check which configuration actually runs a test before citing it. Until
   #30, the five suites with the public-API `f64` reference and parity rows
-  (`crates/specials/tests/reference.rs`, `xsref.rs`, `xsf_regressions.rs`,
+  (`crates/tsci-specials/tests/reference.rs`, `xsref.rs`, `xsf_regressions.rs`,
   `review_regressions.rs`, `carlson_scaling.rs`) were gated as a whole file by
   `#![cfg(feature = "xprec")]` and compiled to zero tests under
-  `cargo test -p specials --no-default-features`. They now gate only their
+  `cargo test -p tsci-specials --no-default-features`. They now gate only their
   `Df64` items, so their `f64` rows run in both configurations (counts at
   #30: 65 tests in those five files without `xprec`, 73 with it). The tests
   that still need `xprec`, and why:
@@ -105,8 +105,8 @@ where they pin a boundary. A random sweep complements this set.
   (`#[cfg(feature = "xprec")]` on the item, or on a block inside the test),
   never the whole file, and show its test names, with a nonzero count, in the
   `--no-default-features` output.
-- `xprec` is off by default. The release CI workflow runs `cargo test -p specials` (no `xprec`) and
-  `cargo test -p specials --features xprec`, the `xprec` run as steps of the required `checks` job, the default run in `specials-default`, and checks in both
+- `xprec` is off by default. The release CI workflow runs `cargo test -p tsci-specials` (no `xprec`) and
+  `cargo test -p tsci-specials --features xprec`, the `xprec` run as steps of the required `checks` job, the default run in `tsci-specials-default`, and checks in both
   that every integration suite ran at least one test. Case-level
   coverage belongs in the reference tests. See the
   [CI job](../.github/workflows/checks.yml) and its

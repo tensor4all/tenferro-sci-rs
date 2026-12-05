@@ -1,6 +1,6 @@
 ### Added
 
-- `specials`: regularized incomplete gamma `gammainc`, `gammaincc`,
+- `tsci-specials`: regularized incomplete gamma `gammainc`, `gammaincc`,
   `gammaincinv`, and `gammainccinv` for f64 and optional double-double Df64.
   The adaptive paths use independent DLMF algorithms and generated uniform
   expansion coefficients; forward and inverse oracle checks cover tails,

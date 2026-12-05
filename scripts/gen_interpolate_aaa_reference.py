@@ -2,7 +2,7 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["scipy==1.16.3", "numpy==2.3.5"]
 # ///
-"""Generate the SciPy reference data for `interpolate::aaa` (SciPy's `scipy.interpolate.AAA`).
+"""Generate the SciPy reference data for `tsci_interpolate::aaa` (SciPy's `scipy.interpolate.AAA`).
 
 Run from the repository root:
 
@@ -60,7 +60,7 @@ import scipy.interpolate._bary_rational as br
 from scipy.interpolate import AAA
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "crates" / "interpolate" / "tests" / "data" / "aaa"
+DATA_DIR = ROOT / "crates" / "tsci-interpolate" / "tests" / "data" / "aaa"
 DATA = DATA_DIR / "cases.csv"
 INPUTS = DATA_DIR / "inputs.csv"
 
@@ -425,7 +425,7 @@ def build(inputs: Inputs):
 
 def to_csv(rows) -> str:
     head = [
-        "# Reference data of `interpolate::aaa`: SciPy 1.16.3 runs of `scipy.interpolate.AAA`.",
+        "# Reference data of `tsci_interpolate::aaa`: SciPy 1.16.3 runs of `scipy.interpolate.AAA`.",
         *reference_data.header(
             "scripts/gen_interpolate_aaa_reference.py",
             scipy=(f"{scipy.__version__} (commit {SCIPY_COMMIT}; file scipy/interpolate/_bary_rational.py; "

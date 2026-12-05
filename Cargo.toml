@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/interpolate", "crates/minimize", "crates/specials"]
+members = ["crates/tsci-interpolate", "crates/tsci-optimize", "crates/tsci-specials"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,12 +9,12 @@ rust-version = "1.96"
 repository = "https://github.com/tensor4all/tenferro-sci-rs"
 
 [workspace.dependencies]
-# Dense linear algebra (matrix-vector products, rank updates) for `minimize::bfgs`; as krylov 0.4.0.
+# Dense linear algebra (matrix-vector products, rank updates) for `tsci_optimize::bfgs`; as krylov 0.4.0.
 colmat = { version = "0.34.0", default-features = false, features = ["std"] }
 
-# Exact pin: the families it provides are re-exported by `specials`.
+# Exact pin: the families it provides are re-exported by `tsci-specials`.
 few_special_functions = "=0.2.1"
-# The public complex scalar of `interpolate`; the same type as `colmat::c64`, which colmat already requires (0.4.x).
+# The public complex scalar of `tsci-interpolate`; the same type as `colmat::c64`, which colmat already requires (0.4.x).
 num-complex = { version = "0.4.6", default-features = false, features = ["std"] }
 num-traits = "0.2.19"
 thiserror = "2"
@@ -33,7 +33,7 @@ debug-assertions = true
 overflow-checks = true
 
 # CI builds and tests with this profile (rules/common/repository.md, "Build Profiles"). It inherits
-# `test`, not `release`: `specials` has no `debug_assert!` of its own, but the code it runs does.
+# `test`, not `release`: `tsci-specials` has no `debug_assert!` of its own, but the code it runs does.
 # Every finite double-double table value goes through `xprec::Df64::new_full` (`src/real.rs`), whose only
 # validation is `debug_assert!(hi + lo == hi || !hi.is_finite())`, and `few_special_functions` states
 # its domain preconditions the same way. Inheriting `release` would turn a bad table entry from a
