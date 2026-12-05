@@ -565,3 +565,32 @@ pub(crate) fn cbrt<T: Real>(x: T) -> T {
         r
     }
 }
+
+/// `(e^x - 1)/x`, with `exprel(0) = 1`.
+///
+/// `|x| < 1e-40`: `1 + x/2` (the next term is below `1e-81`). `x < -80`: `-1/x` (`e^x` is below
+/// `1e-34` relative). `x > 700`: `e^x/x` with `e^x` in two halves, which is finite to 716.36;
+/// `+inf` above 717. Otherwise `expm1(x)/x`.
+pub(crate) fn exprel<T: Real>(x: T) -> T {
+    if x.is_nan() {
+        return x;
+    }
+    if x == T::zero() {
+        return T::one();
+    }
+    let xf = x.approx_f64();
+    if xf.abs() < 1e-40 {
+        return T::one() + x / k::<T>(2.0);
+    }
+    if xf < -80.0 {
+        return div(-T::one(), x);
+    }
+    if xf > 717.0 {
+        return T::infinity();
+    }
+    if xf > 700.0 {
+        let h = (x / k::<T>(2.0)).exp();
+        return mul(h, div(h, x));
+    }
+    expm1(x) / x
+}

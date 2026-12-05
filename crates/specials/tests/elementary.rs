@@ -1,4 +1,4 @@
-//! The elementary helpers of #19 (`cosm1`, `log1pmx`, `xlogy`, `xlog1py`,
+//! The elementary helpers of #19 and `exprel` of #10 (`cosm1`, `log1pmx`, `xlogy`, `xlog1py`,
 //! `logit`, `expit`, `log_expit`, `sinpi`, `cospi`, `sindg`, `cosdg`, `tandg`,
 //! `cotdg`, `radian`, `exp2`, `exp10`, `cbrt`, `expm1`, `log1p`).
 //!
@@ -29,7 +29,7 @@ use refdata::{
 };
 use specials::Real;
 
-const NAMES: [&str; 19] = [
+const NAMES: [&str; 20] = [
     "cosm1",
     "log1pmx",
     "xlogy",
@@ -49,6 +49,7 @@ const NAMES: [&str; 19] = [
     "cbrt",
     "expm1",
     "log1p",
+    "exprel",
 ];
 
 fn eval<T: Real>(name: &str, a: &[T]) -> T {
@@ -72,6 +73,7 @@ fn eval<T: Real>(name: &str, a: &[T]) -> T {
         "cbrt" => specials::cbrt(a[0]),
         "expm1" => specials::expm1(a[0]),
         "log1p" => specials::log1p(a[0]),
+        "exprel" => specials::exprel(a[0]),
         _ => unreachable!("{name}"),
     }
 }
@@ -147,7 +149,7 @@ fn f64_matches_xsref() {
         worst.push((name, w));
     }
     println!("rows with a wrong xsref reference, not in the worst errors: {flagged:?}");
-    assert_eq!(flagged.len(), 7, "{flagged:?}");
+    assert_eq!(flagged.len(), 8, "{flagged:?}");
     finish("f64 against xsref", &worst, &fails);
 }
 
@@ -156,7 +158,8 @@ fn f64_matches_xsref() {
 /// reference 4.5e-309 is right; xsf returns 0 because `e^710` overflows),
 /// `log_expit` at 500, 710, 725 and 735 (the references are 0; the values are
 /// `-e^-x`, which xsf returns), and `cbrt` at `-10` and `-1` (the references
-/// are NaN; the cube root is real). They still pass xsf's criterion with
+/// are NaN; the cube root is real), and `exprel(inf)` (the reference is NaN, the
+/// limit and the value are `+inf`). They still pass xsf's criterion with
 /// their recorded tolerance.
 const BAD_REFERENCE: f64 = 1e-3;
 
@@ -212,6 +215,9 @@ fn scipy_comparable(name: &str, a: &[f64]) -> bool {
     match name {
         "exp2" => a[0] >= -1024.0,
         "exp10" => a[0] >= -308.25,
+        // SciPy 1.16.3 has xsf's exprel, which is +inf for 709.78 < x < 716.36 although the value
+        // is finite (`expm1` overflows first; this crate fixes it, `docs/upstream-issues.md`).
+        "exprel" => !(709.78..716.36).contains(&a[0]),
         "expit" => a[0] >= -709.782_712_893_384,
         _ => true,
     }

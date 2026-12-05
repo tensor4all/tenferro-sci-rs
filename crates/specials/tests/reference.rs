@@ -41,12 +41,37 @@ fn eval<T: Real>(name: &str, a: &[T]) -> T {
         "ellipj_cn" => specials::ellipj(a[0], a[1]).1,
         "ellipj_dn" => specials::ellipj(a[0], a[1]).2,
         "ellipj_ph" => specials::ellipj(a[0], a[1]).3,
+        // Exponential and trigonometric integrals (#10). `n` and `k` are integers stored as f64.
+        "exp1" => specials::exp1(a[0]),
+        "expi" => specials::expi(a[0]),
+        "scaled_exp1" => specials::scaled_exp1(a[0]),
+        "expn" => specials::expn(a[0].approx_f64() as i64, a[1]),
+        "sici_si" => specials::sici(a[0]).0,
+        "sici_ci" => specials::sici(a[0]).1,
+        "shichi_shi" => specials::shichi(a[0]).0,
+        "shichi_chi" => specials::shichi(a[0]).1,
+        "spence" => specials::spence(a[0]),
+        "lambertw" => specials::lambertw(a[0], a[1].approx_f64() as i64),
         "elliprc" => specials::elliprc(a[0], a[1]),
         "elliprf" => specials::elliprf(a[0], a[1], a[2]),
         "elliprd" => specials::elliprd(a[0], a[1], a[2]),
         "elliprj" => specials::elliprj(a[0], a[1], a[2], a[3]),
         "elliprg" => specials::elliprg(a[0], a[1], a[2]),
         "agm" => specials::agm(a[0], a[1]),
+        "j0" => specials::j0(a[0]),
+        "j1" => specials::j1(a[0]),
+        "y0" => specials::y0(a[0]),
+        "y1" => specials::y1(a[0]),
+        "i0" => specials::i0(a[0]),
+        "i0e" => specials::i0e(a[0]),
+        "i1" => specials::i1(a[0]),
+        "i1e" => specials::i1e(a[0]),
+        "k0" => specials::k0(a[0]),
+        "k0e" => specials::k0e(a[0]),
+        "k1" => specials::k1(a[0]),
+        "k1e" => specials::k1e(a[0]),
+        "kn" => specials::kn(a[0].approx_f64() as i64, a[1]),
+        "yn" => specials::yn(a[0].approx_f64() as i64, a[1]),
         _ => unreachable!("{name}"),
     }
 }
@@ -111,6 +136,47 @@ const TOL: [(&str, f64, f64, f64, f64); 30] = [
     ("agm", 1e-15, 1e-15, 1e-30, 0.0),
 ];
 
+/// The integer-order Bessel functions (#12), same columns as `TOL`. Worst measured (f64 vs
+/// mpmath, f64 vs SciPy, Df64 vs mpmath): j0 9.2e-17 / 0 / 4.6e-30, j1 1.5e-16 / 3.7e-25 /
+/// 3.6e-30, y0 8.0e-16 / 0 / 3.4e-30, y1 2.2e-16 / 0 / 4.3e-30, i0 4.4e-16 / 0 / 3.3e-31, i0e
+/// 4.4e-16 / 0 / 3.2e-31, i1 4.3e-16 / 0 / 3.2e-31, i1e 4.1e-16 / 0 / 3.2e-31, k0 4.6e-16 / 0 /
+/// 1.4e-31, k0e 6.1e-16 / 0 / 1.5e-31, k1 4.3e-16 / 0 / 1.2e-31, k1e 3.0e-16 / 0 / 1.3e-31, kn
+/// 1.1e-14 (n = 100, recurrence) / 2e-14 / 7.7e-31, yn 6.0e-15 / 1.2e-13 / 5.0e-30. J and Y are
+/// compared with an absolute allowance next to their zeros (`refdata::jacobi_scale`: 100 eps
+/// times the amplitude `1/sqrt(1 + |x|)` for `f64`, 24 2^-105 for `Df64`). The tolerances are
+/// 2x or more above the measurements.
+const TOL_BESSEL: [(&str, f64, f64, f64, f64); 14] = [
+    ("j0", 3e-16, 1e-14, 2e-29, 0.0),
+    ("j1", 5e-16, 1e-14, 2e-29, 0.0),
+    ("y0", 3e-15, 1e-14, 2e-29, 0.0),
+    ("y1", 1e-15, 1e-14, 2e-29, 0.0),
+    ("i0", 1e-15, 1e-14, 1e-30, 0.0),
+    ("i0e", 1e-15, 1e-14, 1e-30, 0.0),
+    ("i1", 1e-15, 1e-14, 1e-30, 0.0),
+    ("i1e", 1e-15, 1e-14, 1e-30, 0.0),
+    ("k0", 2e-15, 1e-14, 1e-30, 0.0),
+    ("k0e", 2e-15, 1e-14, 1e-30, 0.0),
+    ("k1", 2e-15, 1e-14, 1e-30, 0.0),
+    ("k1e", 2e-15, 1e-14, 1e-30, 0.0),
+    ("kn", 3e-14, 1e-13, 3e-30, 0.0),
+    ("yn", 2e-14, 3e-13, 2e-29, 0.0),
+];
+
+/// Tolerances of the exponential integral family (#10), in the layout of [`TOL`].
+/// The measured worst errors are in the mapping table of `lib.rs`.
+const TOL_EXPINT: [(&str, f64, f64, f64, f64); 10] = [
+    ("exp1", 2e-15, 1e-15, 1e-29, 0.0),
+    ("expi", 2e-15, 1e-15, 1e-29, 0.05),
+    ("scaled_exp1", 2e-15, 1e-15, 1e-29, 0.0),
+    ("expn", 2e-15, 1e-15, 1e-29, 0.0),
+    ("sici_si", 1e-15, 1e-15, 1e-30, 0.0),
+    ("sici_ci", 5e-15, 1e-15, 1e-29, 0.05),
+    ("shichi_shi", 1e-15, 1e-15, 1e-30, 0.0),
+    ("shichi_chi", 1e-15, 1e-15, 1e-30, 0.05),
+    ("spence", 3e-15, 1e-15, 1e-30, 0.0),
+    ("lambertw", 2e-15, 1e-15, 1e-30, 0.0),
+];
+
 /// The f64 tolerance against mpmath, where it depends on the arguments.
 ///
 /// * `binom` with `k > 1e8 |n|` and `k < 1e6` uses xsf's large-`k` asymptotic
@@ -151,6 +217,28 @@ fn scipy_comparable(name: &str, a: &[f64]) -> bool {
         "zetac" => a[0] < 127.0,
         "binom" => a[1] <= 1e8 * a[0].abs(),
         "stirling2" => a[0] <= 50.0,
+        // SciPy 1.16.3 predates xsf's fixes of the large-argument tails of j0, y0, j1, y1
+        // (gh-25199 family: x >= 10 lost digits, 3e-13 at j0(123456.789)) and of i0, i1 near
+        // the overflow threshold (scipy/scipy#25823, #25824: inf above 709.78).
+        // Its y0 is accurate to about 1e-15 absolute for x <= 5, more than |Y0| within 1e-14 of
+        // the second zero 3.9577 (0 at the nearest input; `docs/upstream-issues.md`).
+        "y0" => a[0].abs() < 10.0 && (a[0] - 3.957678419314858).abs() >= 1e-14,
+        "j0" | "j1" | "y1" => a[0].abs() < 10.0,
+        "i0" | "i1" => a[0].abs() < 709.0,
+        // SciPy 1.16.3 returns 0 for kn(n, x >= 700) where K_n(x) is 5e-306 (an overflow
+        // test of its AMOS wrapper, `docs/upstream-issues.md`), and its yn for x >= 710 has
+        // the large-argument loss of y0, y1 (1e-12 at x = 1e4).
+        "kn" => a[1] < 600.0,
+        "yn" => a[1] <= 300.0,
+        // SciPy 1.16.3 predates xsf's fixes of the overflow and subnormal ranges of Ei (710 <= x <= 716.35
+        // gave inf) and E_n (x above 709.78 gave 0); the real branch k = -1 of lambertw returns NaN for
+        // z below 1e-300 (xsf has -751 at -5e-324).
+        "expi" => !(709.78..=716.35).contains(&a[0]),
+        "expn" => a[1] <= 709.78 && !(a[0] > 50.0 && (a[1] / a[0] - 0.5).abs() < 1e-9),
+        "lambertw" => !(a[1] == -1.0 && a[0].abs() < 1e-300),
+        // SciPy 1.16.3 has xsf's shichi, which is infinite for 710.47 < |x| < 717.05 although
+        // Shi and Chi are finite (`cosh` overflows first; fixed here, `docs/upstream-issues.md`).
+        "shichi_shi" | "shichi_chi" => !(710.47..717.05).contains(&a[0].abs()),
         // SciPy 1.16.3 returns NaN for a negative parameter (added to xsf later).
         // Close to m = 1 it evaluates the m = 1 formulas instead of the AGM
         // (xsf's `LOSSTH`-style cutoff), which is wrong once the expansion in
@@ -174,9 +262,15 @@ fn f64_floor(name: &str, a: &[f64], reference: f64, tol: f64, floor: f64) -> f64
     floor.max(refdata::jacobi_floor(scale, 100.0, f64::EPSILON, tol))
 }
 
+/// The intervals about the first two zeros of Ci where the `f64` kernel
+/// replaces xsf's evaluation.
+fn near_ci_zero(x: f64) -> bool {
+    (0.5..=0.75).contains(&x) || (2.0..=4.0).contains(&x)
+}
+
 #[test]
 fn f64_matches_mpmath_and_scipy() {
-    for (name, tol_mp, tol_sp, _, floor) in TOL {
+    for &(name, tol_mp, tol_sp, _, floor) in TOL.iter().chain(&TOL_BESSEL).chain(&TOL_EXPINT) {
         for r in rows(name).iter().filter(|r| r.is_f64()) {
             let a: Vec<f64> = r.args_as();
             let got = eval(name, &a);
@@ -194,6 +288,20 @@ fn f64_matches_mpmath_and_scipy() {
             );
             // digammainv and gen_harmonic are not in SciPy 1.16.3 (no value).
             if let Some(s) = r.scipy.filter(|_| scipy_comparable(name, &a)) {
+                // Allow the known SciPy discrepancies at E1(1), Ei(-1), and
+                // Ei(40.5). The mpmath comparison above uses its own tolerance.
+                let tol_sp = match name {
+                    "exp1" if a[0] == 1.0 => 1.3e-15,
+                    "expi" if a[0] == -1.0 => 1.3e-15,
+                    "expi" if a[0] == 40.5 => 2.2e-14,
+                    // About their zeros the f64 kernels factor out the distance to the
+                    // zero; SciPy's gamma + ln(x) + c is accurate there to 9.6e-16 (Ci)
+                    // and 1.1e-16 (Chi) absolute (Arb, 2026-12-01, on 580,000 and 290,000
+                    // inputs), relative to the floor 0.05 below 2e-14 and 2.5e-15.
+                    "sici_ci" if near_ci_zero(a[0].abs()) => 2e-14,
+                    "shichi_chi" if (0.4375..=0.625).contains(&a[0].abs()) => 2.5e-15,
+                    _ => tol_sp,
+                };
                 let e = error(got, (s, 0.0), f64_floor(name, &a, s, tol_sp, floor));
                 assert!(
                     e <= tol_sp,
@@ -208,7 +316,7 @@ fn f64_matches_mpmath_and_scipy() {
 #[cfg(feature = "xprec")]
 #[test]
 fn df64_matches_mpmath() {
-    for (name, _, _, tol, _) in TOL {
+    for &(name, _, _, tol, _) in TOL.iter().chain(&TOL_BESSEL).chain(&TOL_EXPINT) {
         for r in rows(name) {
             let a: Vec<Df64> = r.args_as();
             let got = eval(name, &a);
@@ -222,7 +330,8 @@ fn df64_matches_mpmath() {
             let e = error(
                 got,
                 r.reference,
-                refdata::jacobi_floor(scale, 24.0, 2.0_f64.powi(-105), tol),
+                refdata::jacobi_floor(scale, 24.0, 2.0_f64.powi(-105), tol)
+                    .max(refdata::expint_floor(name, tol)),
             );
             assert!(
                 e <= tol,
@@ -234,6 +343,10 @@ fn df64_matches_mpmath() {
         }
     }
 }
+
+/// The odd functions whose `Df64` value at `-0` is `-0` where SciPy's is `+0`.
+#[cfg(feature = "xprec")]
+const DF64_ODD_AT_MINUS_ZERO: &[&str] = &["i1", "i1e", "sici_si", "shichi_shi"];
 
 #[test]
 fn special_values_match_scipy() {
@@ -247,12 +360,69 @@ fn special_values_match_scipy() {
         {
             let a: Vec<Df64> = args.iter().map(|&x| Df64::from(x)).collect();
             let got = eval::<Df64>(&name, &a);
+            // `Df64` keeps the oddness of these functions at `-0`, where SciPy (xsf) gives `+0`
+            // (`docs/upstream-issues.md`).
+            let expected = if DF64_ODD_AT_MINUS_ZERO.contains(&name.as_str())
+                && args.len() == 1
+                && args[0] == 0.0
+                && args[0].is_sign_negative()
+            {
+                -0.0
+            } else {
+                expected
+            };
             assert!(
                 same(got, expected),
                 "Df64 {name}{args:?} = {got:?}, scipy {expected}"
             );
         }
     }
+}
+
+/// The finite exact values of the exponential integral family (#10) that are not zeros or
+/// non-finite, so `special_values.csv` does not hold them: limits and endpoints of xsf's
+/// kernels. Both strategies, exact comparison.
+fn expint_exact_values<T: Real>(conv: impl Fn(f64) -> T, back: impl Fn(T) -> f64) {
+    let t = &conv;
+    let b = &back;
+    // scaled_exp1(+inf) = 1 (xsf: the asymptotic series at infinity).
+    assert_eq!(b(specials::scaled_exp1(t(f64::INFINITY))), 1.0);
+    // expn(n, 0) = 1/(n - 1) for n >= 2.
+    assert_eq!(b(specials::expn(2, t(0.0))), 1.0);
+    assert_eq!(b(specials::expn(3, t(0.0))), 0.5);
+    assert_eq!(b(specials::expn(5, t(-0.0))), 0.25);
+    // spence(1) = 0 and spence(0) = pi^2/6.
+    assert_eq!(b(specials::spence(t(1.0))), 0.0);
+    let pi2_6 = core::f64::consts::PI * core::f64::consts::PI / 6.0;
+    assert!((b(specials::spence(t(0.0))) - pi2_6).abs() < 4e-16);
+    // spence(+inf): xsf's f64 kernel is NaN (docs/upstream-issues.md); Df64 returns the
+    // limit -inf.
+    let s = b(specials::spence(t(f64::INFINITY)));
+    if T::STRATEGY == specials::Strategy::F64Kernels {
+        assert!(s.is_nan());
+    } else {
+        assert_eq!(s, f64::NEG_INFINITY);
+    }
+    // Si(inf) = pi/2, Si(-inf) = -pi/2, Ci(-inf) = NaN.
+    let (si, ci) = specials::sici(t(f64::INFINITY));
+    assert_eq!((b(si), b(ci)), (core::f64::consts::FRAC_PI_2, 0.0));
+    let (si, ci) = specials::sici(t(f64::NEG_INFINITY));
+    assert!(b(si) == -core::f64::consts::FRAC_PI_2 && b(ci).is_nan());
+    // exprel(0) = 1, W0(0) = 0 and W-1(0) = -inf.
+    assert_eq!(b(specials::exprel(t(0.0))), 1.0);
+    assert_eq!(b(specials::lambertw(t(0.0), 0)), 0.0);
+    assert_eq!(b(specials::lambertw(t(0.0), -1)), f64::NEG_INFINITY);
+}
+
+#[test]
+fn expint_exact_values_f64() {
+    expint_exact_values::<f64>(|x| x, |x| x);
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn expint_exact_values_df64() {
+    expint_exact_values::<Df64>(Df64::from, |x| x.hi());
 }
 
 /// `S(n, n-3) = C(n,4) + 10 C(n,5) + 15 C(n,6)` in f64 (relative error ~1e-15 for the n used).

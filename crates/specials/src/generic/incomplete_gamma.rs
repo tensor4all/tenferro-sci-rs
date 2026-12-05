@@ -272,7 +272,15 @@ pub(crate) fn inverse<T: Real>(a: T, p: T, upper: bool) -> T {
     }
     let seed =
         crate::xsf::incomplete_gamma_inverse::kernel_inverse(a.approx_f64(), p.approx_f64(), upper);
-    let mut x = if seed > 0. && seed.is_finite() {
+    let mut x = if a >= k(1e28) && a < k(1e100) {
+        // Wilson–Hilferty is a double-double quality starting point in the
+        // large-shape regime. The f64 kernel seed rounds a + O(sqrt(a)) back
+        // to a once the correction is below one binary64 ulp.
+        let z = super::erf::ndtri(p);
+        let z = if upper { -z } else { z };
+        let correction = T::one() - div(T::one(), k::<T>(9.) * a) + div(z, k::<T>(3.) * sqrt(a));
+        a * correction * correction * correction
+    } else if seed > 0. && seed.is_finite() {
         k::<T>(seed)
     } else if !upper {
         exp(div(ln(p) + lgam1p(a), a))
