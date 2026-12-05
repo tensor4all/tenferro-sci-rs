@@ -331,12 +331,26 @@ def _render() -> dict[str, str]:
     return outputs
 
 
+def _pinned_library_versions(line: str) -> tuple[str, str, str]:
+    fields = {}
+    for field in line.removeprefix("# ").split(","):
+        name, separator, version = field.strip().partition(" ")
+        if separator:
+            fields[name] = version
+    return (fields["scipy"], fields["numpy"], fields["mpmath"])
+
+
 def _check_file(path: Path, generated: str) -> None:
     committed_lines = path.read_text().splitlines()
     generated_lines = generated.splitlines()
     assert len(committed_lines) >= 3 and len(generated_lines) >= 3, path
     assert committed_lines[0].split(" on ")[0] == generated_lines[0].split(" on ")[0], path
-    assert committed_lines[1] == generated_lines[1], (path, "version metadata")
+    assert _pinned_library_versions(committed_lines[1]) == _pinned_library_versions(
+        generated_lines[1]
+    ), (
+        path,
+        "pinned library version metadata",
+    )
 
     old_columns, old_rows = rd.read_csv(path)
     new_columns, new_rows = rd.read_csv(io.StringIO(generated))
