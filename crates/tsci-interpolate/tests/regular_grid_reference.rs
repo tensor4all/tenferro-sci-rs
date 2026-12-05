@@ -1,0 +1,227 @@
+//! SciPy and mpmath references for rectilinear grid interpolation.
+//!
+//! Source: SciPy v1.16.3 (commit b9105ccc2237f57acb1060202cd77f6dd264fb34),
+//! `scipy/interpolate/_rgi.py` and `_rgi_cython.pyx`. Mathematical references
+//! are generated independently with mpmath 1.3.0 at 192 and 384 bits.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use tsci_interpolate::{
+    GridInterpolationMethod, GridInterpolationOptions, RegularGridInterpolator, interpn,
+};
+
+struct Row(HashMap<String, String>);
+
+impl Row {
+    fn get(&self, name: &str) -> &str {
+        &self.0[name]
+    }
+
+    fn floats(&self, name: &str) -> Vec<f64> {
+        parse_floats(self.get(name))
+    }
+
+    fn axes(&self) -> Vec<Vec<f64>> {
+        self.get("axes").split('|').map(parse_floats).collect()
+    }
+
+    fn points(&self, name: &str) -> Vec<Vec<f64>> {
+        self.get(name).split('|').map(parse_floats).collect()
+    }
+
+    fn method(&self) -> GridInterpolationMethod {
+        match self.get("method") {
+            "linear" => GridInterpolationMethod::Linear,
+            "nearest" => GridInterpolationMethod::Nearest,
+            "slinear" => GridInterpolationMethod::Slinear,
+            other => panic!("unknown method {other}"),
+        }
+    }
+
+    fn options(&self) -> GridInterpolationOptions<f64> {
+        let fill_value = match self.get("fill_value") {
+            "none" => None,
+            value => Some(parse_float(value)),
+        };
+        GridInterpolationOptions {
+            method: self.method(),
+            bounds_error: self.get("bounds_error") == "true",
+            fill_value,
+        }
+    }
+}
+
+fn parse_float(value: &str) -> f64 {
+    match value {
+        "nan" => f64::NAN,
+        "inf" => f64::INFINITY,
+        "-inf" => f64::NEG_INFINITY,
+        value => value.parse().unwrap_or_else(|_| panic!("invalid float {value:?}")),
+    }
+}
+
+fn parse_floats(value: &str) -> Vec<f64> {
+    if value.is_empty() {
+        Vec::new()
+    } else {
+        value.split(';').map(parse_float).collect()
+    }
+}
+
+fn rows() -> Vec<Row> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/regular_grid/cases.csv");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut lines = text.lines().filter(|line| !line.starts_with('#'));
+    let header: Vec<&str> = lines.next().expect("header").split(',').collect();
+    lines
+        .map(|line| {
+            let cells: Vec<&str> = line.split(',').collect();
+            assert_eq!(cells.len(), header.len(), "ragged row: {line}");
+            Row(header.iter().zip(cells).map(|(key, value)| ((*key).to_owned(), value.to_owned())).collect())
+        })
+        .collect()
+}
+
+fn close(got: f64, expected: f64, tolerance: f64, label: &str) {
+    if expected.is_nan() {
+        assert!(got.is_nan(), "{label}: expected NaN, got {got}");
+    } else if expected.is_infinite() {
+        assert_eq!(got, expected, "{label}");
+    } else {
+        let error = (got - expected).abs() / expected.abs().max(1.0);
+        assert!(error <= tolerance, "{label}: {got} vs {expected}; relative error {error:e} > {tolerance:e}");
+    }
+}
+
+#[test]
+fn regular_grid_results_match_scipy_and_independent_mpmath() {
+    const SCIPY_REL_TOL: f64 = 2e-13;
+    const MPMATH_REL_TOL: f64 = 2e-13;
+
+    for row in rows() {
+        let axes = row.axes();
+        let points: Vec<&[f64]> = axes.iter().map(Vec::as_slice).collect();
+        let shape = row.floats("values_shape").into_iter().map(|n| n as usize).collect::<Vec<_>>();
+        let values = row.floats("values");
+        let queries = row.points("xi");
+        let query_refs: Vec<&[f64]> = queries.iter().map(Vec::as_slice).collect();
+        let options = row.options();
+        let got = match row.get("api") {
+            "rgi" => RegularGridInterpolator::new(&points, &values, &shape, options)
+                .expect("valid fixture")
+                .evaluate(&query_refs)
+                .expect("valid query batch"),
+            "interpn" => interpn(&points, &values, &shape, &query_refs, options)
+                .expect("valid fixture and query batch"),
+            other => panic!("unknown API {other}"),
+        };
+        let scipy = row.floats("scipy");
+        let mpmath = row.floats("mpmath");
+        assert_eq!(got.len(), scipy.len(), "{}: SciPy length", row.get("id"));
+        assert_eq!(got.len(), mpmath.len(), "{}: mpmath length", row.get("id"));
+        for (index, ((got, scipy), mpmath)) in got.iter().zip(scipy).zip(mpmath).enumerate() {
+            close(*got, scipy, SCIPY_REL_TOL, &format!("{} SciPy output {index}", row.get("id")));
+            close(*got, mpmath, MPMATH_REL_TOL, &format!("{} mpmath output {index}", row.get("id")));
+        }
+    }
+}
+
+#[test]
+fn complex_values_keep_both_components() {
+    use tsci_interpolate::c64;
+
+    let x = [0.0, 2.0];
+    let points = [&x[..]];
+    let values = [c64::new(1.0, -2.0), c64::new(5.0, 6.0)];
+    let shape = [2];
+    let queries = [[0.5], [1.0], [1.5]];
+    let query_refs: Vec<&[f64]> = queries.iter().map(|point| point.as_slice()).collect();
+    let interp = RegularGridInterpolator::new(&points, &values, &shape, GridInterpolationOptions::default())
+        .expect("valid complex grid");
+    let got = interp.evaluate(&query_refs).expect("valid queries");
+    assert_eq!(got, [c64::new(2.0, 0.0), c64::new(3.0, 2.0), c64::new(4.0, 4.0)]);
+}
+
+#[test]
+fn validation_errors_cover_shapes_axes_bounds_and_slinear_minimum() {
+    use tsci_interpolate::GridInterpolationError;
+
+    let x = [0.0, 1.0];
+    let points = [&x[..]];
+    let opts = GridInterpolationOptions::<f64>::default();
+    assert!(matches!(
+        RegularGridInterpolator::new(&points, &[0.0, 1.0], &[2, 1], opts),
+        Err(GridInterpolationError::ValuesRankMismatch { .. })
+    ));
+    assert!(matches!(
+        RegularGridInterpolator::new(&points, &[0.0], &[2], opts),
+        Err(GridInterpolationError::ValuesLengthMismatch { .. })
+    ));
+
+    let duplicate = [0.0, 1.0, 1.0];
+    let duplicate_points = [&duplicate[..]];
+    assert!(matches!(
+        RegularGridInterpolator::new(&duplicate_points, &[0.0, 1.0, 2.0], &[3], opts),
+        Err(GridInterpolationError::NonMonotoneAxis { axis: 0, .. })
+    ));
+
+    let one = [3.0];
+    let one_point = [&one[..]];
+    let slinear = GridInterpolationOptions { method: GridInterpolationMethod::Slinear, ..opts };
+    assert!(matches!(
+        RegularGridInterpolator::new(&one_point, &[7.0], &[1], slinear),
+        Err(GridInterpolationError::SlinearAxisTooShort { axis: 0, .. })
+    ));
+
+    let bounded = RegularGridInterpolator::new(&points, &[0.0, 1.0], &[2], opts).expect("valid grid");
+    assert!(matches!(
+        bounded.evaluate(&[&[-0.1]]),
+        Err(GridInterpolationError::OutOfBounds { point: 0, axis: 0, .. })
+    ));
+    assert!(matches!(
+        bounded.evaluate(&[&[f64::NAN]]),
+        Err(GridInterpolationError::OutOfBounds { point: 0, axis: 0, .. })
+    ));
+
+    let bounds_error_over_fill = GridInterpolationOptions {
+        fill_value: Some(f64::NAN),
+        ..opts
+    };
+    let bounded = RegularGridInterpolator::new(&points, &[0.0, 1.0], &[2], bounds_error_over_fill)
+        .expect("valid grid");
+    assert!(matches!(
+        bounded.evaluate(&[&[-0.1]]),
+        Err(GridInterpolationError::OutOfBounds { point: 0, axis: 0, .. })
+    ));
+}
+
+#[test]
+fn shape_products_are_checked_before_buffer_length_validation() {
+    use tsci_interpolate::GridInterpolationError;
+
+    let x = [0.0, 1.0];
+    let points = [&x[..]];
+    let shape = [2, usize::MAX, 2];
+    assert!(matches!(
+        RegularGridInterpolator::new(&points, &[], &shape, GridInterpolationOptions::default()),
+        Err(GridInterpolationError::ShapeProductOverflow { .. })
+    ));
+}
+
+#[test]
+fn finite_extreme_axis_span_keeps_interior_fraction() {
+    let x = [-f64::MAX, f64::MAX];
+    let points = [&x[..]];
+    let interp = RegularGridInterpolator::new(
+        &points,
+        &[0.0, 1.0],
+        &[2],
+        GridInterpolationOptions::default(),
+    )
+    .expect("finite monotone axis");
+    let queries = [[-1.0], [0.0], [1.0]];
+    let query_refs: Vec<&[f64]> = queries.iter().map(|point| point.as_slice()).collect();
+    let got = interp.evaluate(&query_refs).expect("interior queries");
+    assert_eq!(got, [0.5, 0.5, 0.5]);
+}
