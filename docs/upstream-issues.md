@@ -1738,10 +1738,12 @@ calling the slow generic routine. Upstream: not reported.
     `hyp2f1(.7, 1.3, -1e-300, .3)`), `0.9 < x < 1` (`hyp2f1(.3125, .4375, .75, 1 - 2**-53)`,
     `.751`, and the points above; the `near-one` rows of `hyp2f1.csv`), a NaN for a polynomial `a` or `b >= c`
     with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`) and the oscillating region
-    (`a`, `b` non-integers below `-5`, `x < 0`) routed to them. On the benchmark points they are
-    still wrong on 2%, in every range of `x` (most often `1/2 < x < 0.9` with `a` and `b` of
-    opposite signs, `-1 < x < -1/2` with `a` and `b` of the same sign, and `x < -1`): stated in the
-    mapping table, a follow-up after this PR.
+    (`a`, `b` non-integers below `-5`, `x < 0`) routed to them. On the benchmark's random points
+    they return the kernel's value, wrong by more than `1e-2` or not finite, on 0.26% (`Df64`
+    0.18%; 2.00% and 1.87% before the second-run check of the recurrences, Euler's forms, the
+    recurrence in `c` and the integration of the equation): every range of `x` but `0.9 < x < 1`, most often `1/2 < x < 0.9` with large `a` and
+    `b` of opposite signs and `-1 < x < -1/2` with `a` and `b` of the same sign, where every
+    algorithm here fails its check. Stated in the mapping table, a follow-up after this PR.
   Each is a regression test in `tests/xsf_hypergeometric.rs`
   (`f64_returns_the_correct_value_where_xsf_is_wrong`; the unmodified kernel returns the values listed
   above, which the SciPy column of the data files shows) and a row of `tests/hypergeometric.rs`. The
