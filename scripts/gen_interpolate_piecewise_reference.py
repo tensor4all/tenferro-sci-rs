@@ -184,6 +184,10 @@ def build() -> list[str]:
         x=[0, 1, 2], coeff=[[1, -1]], query=[0, 0.5, 1, 1.5, 2],
     ))
     rows.append(make_row(
+        cid="ppoly_jump_repeated_knot_roots", kind="ppoly", method="",
+        x=[0, 1, 1, 2], coeff=[[1, 1, -1]], query=[0, 0.5, 1, 1.5, 2],
+    ))
+    rows.append(make_row(
         cid="ppoly_shared_boundary_root", kind="ppoly", method="",
         x=[0, 1, 2], coeff=[[1, 1], [-1, 0]], query=[0, 1, 2],
     ))
@@ -233,6 +237,11 @@ def build() -> list[str]:
     rows.append(make_row(
         cid="akima_two_point", kind="akima", method="akima",
         x=[1, 3], y=[2, 8], query=[-1, 1, 2, 3, 5], extrapolate=False, a=1, b=3,
+    ))
+    rows.append(make_row(
+        cid="makima_batch", kind="akima", method="makima",
+        x=[0, 1, 2], y=np.array([[0, 0], [1, 2], [1.5, 4]], dtype=float),
+        batch_shape=[2], query=[0, 0.5, 1, 1.5, 2], extrapolate=False, a=0.25, b=1.75,
     ))
     return rows
 
