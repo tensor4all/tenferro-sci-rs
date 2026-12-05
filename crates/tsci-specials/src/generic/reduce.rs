@@ -61,12 +61,14 @@ fn inv_2pi_bits(start: i64) -> u64 {
     }
 }
 
-/// `v` modulo `2π`, in `[-π, π]`, for a finite `f64` `v`: the fraction of
-/// `v/(2π)` from the bits of `1/(2π)` (Payne–Hanek), good to about `2^-128`
-/// radians, then multiplied by `2π` in the type `T`.
-fn reduce_f64<T: Real>(v: f64) -> T {
+/// The signed fraction of `v/(2π)` in `[-1/2, 1/2)` turns, as two binary64
+/// words `hi + lo` with `|lo| <= ulp(hi)/2`, for a finite `v`: the top 128
+/// bits of the fraction from the bits of `1/(2π)` (Payne–Hanek), good to
+/// about `2^-128` turns, then rounded to the two words (about `2^-106`
+/// relative).
+pub(crate) fn turns_f64(v: f64) -> (f64, f64) {
     if v == 0.0 {
-        return T::zero();
+        return (0.0, 0.0);
     }
     let bits = v.abs().to_bits();
     let ef = ((bits >> 52) & 0x7ff) as i64;
@@ -93,7 +95,14 @@ fn reduce_f64<T: Real>(v: f64) -> T {
     let hi = s as f64;
     let lo = s.wrapping_sub(hi as i128) as f64;
     let scale = 2.0_f64.powi(-128);
-    let frac = T::from_dd(hi * scale, 0.0) + T::from_dd(lo * scale, 0.0);
+    (hi * scale, lo * scale)
+}
+
+/// `v` modulo `2π`, in `[-π, π]`, for a finite `f64` `v`: [`turns_f64`]
+/// multiplied by `2π` in the type `T`.
+fn reduce_f64<T: Real>(v: f64) -> T {
+    let (hi, lo) = turns_f64(v);
+    let frac = T::from_dd(hi, 0.0) + T::from_dd(lo, 0.0);
     frac * (T::PI() + T::PI())
 }
 
