@@ -252,7 +252,14 @@ impl Family {
             Self::Hermite => (kf / 2.0).sqrt(),
             Self::HermiteNorm => kf.sqrt(),
             Self::Gegenbauer { alpha } => {
-                (kf * (kf + 2.0 * alpha - 1.0) / (4.0 * (kf + alpha) * (kf + alpha - 1.0))).sqrt()
+                if k == 1 {
+                    // 2 alpha / (4 alpha (1 + alpha)): cancel alpha analytically
+                    // so that a small parameter is not lost in `1 + 2 alpha - 1`.
+                    (0.5 / (1.0 + alpha)).sqrt()
+                } else {
+                    (kf * (kf + 2.0 * alpha - 1.0) / (4.0 * (kf + alpha) * (kf + alpha - 1.0)))
+                        .sqrt()
+                }
             }
         }
     }
