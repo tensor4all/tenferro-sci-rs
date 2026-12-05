@@ -263,13 +263,15 @@ fn never_ends<T: Real>(a: T, b: T, c_: T, z: T, past: f64, r: f64) -> bool {
         z.approx_f64().abs(),
     );
     let lo = past.max(0.0) + 1.0;
+    // A margin for the f64 evaluation of a ratio near `r`.
+    let above =
+        |n: f64| ((n + af) * (n + bf) * zf / ((n + cf) * (n + 1.0))).abs() > r * (1.0 + 1e-6);
+    // The first point alone decides for ordinary parameters: before the logarithm and the powers.
+    if !above(lo.min(cap - 1.0)) {
+        return false;
+    }
     let q = (cap / lo).ln() / 63.0;
-    (0..64).all(|j| {
-        let n = (lo * (q * f64::from(j)).exp()).min(cap - 1.0);
-        let ratio = ((n + af) * (n + bf) * zf / ((n + cf) * (n + 1.0))).abs();
-        // A margin for the f64 evaluation of a ratio near `r`.
-        ratio > r * (1.0 + 1e-6)
-    })
+    (1..64).all(|j| above((lo * (q * f64::from(j)).exp()).min(cap - 1.0)))
 }
 
 /// The Gauss series of `2F1(a, b; c; z)`, `|z| < 1`, as a scaled number with its cancellation
@@ -1160,7 +1162,11 @@ fn c_recurrence<T: Real>(a: T, b: T, c_: T, x: T) -> Option<Sc<T>> {
         // The start values by the best of the Gauss series and its Euler and Pfaff forms; they
         // share one binary exponent for the recurrence.
         let s = |cc: T| direct_series(a, b, cc, x, MILD_LOSS);
-        if let (Some(g0), Some(g1), Some(g2)) = (s(c0), s(c0 + one), s(c0 + k(2.0))) {
+        // In turn: an attempt that fails at `c0` does not sum the other two.
+        if let Some(g0) = s(c0)
+            && let Some(g1) = s(c0 + one)
+            && let Some(g2) = s(c0 + k(2.0))
+        {
             let es = g0.e.max(g1.e).max(g2.e);
             let m = |g: Sc<T>| ldexp(g.m, (g.e - es).max(-2000) as i32);
             let (f0, f1, f2) = (m(g0), m(g1), m(g2));
@@ -1289,10 +1295,14 @@ fn ode<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
         if zs.abs().approx_f64() < zreach.abs() {
             return None;
         }
-        if let (Some((f, cf)), Some((g, cg))) = (
-            gauss_series_sc(a, b, c_, zs),
-            gauss_series_sc(a + one, b + one, c_ + one, zs),
-        ) && cf <= 2.0
+        let zf = zs.approx_f64();
+        if quick_series(af, bf, cf_, zf)
+            && quick_series(af + 1.0, bf + 1.0, cf_ + 1.0, zf)
+            && let (Some((f, cf)), Some((g, cg))) = (
+                gauss_series_sc(a, b, c_, zs),
+                gauss_series_sc(a + one, b + one, c_ + one, zs),
+            )
+            && cf <= 2.0
             && cg <= 2.0
         {
             start = Some((f, g.scale(div(ab, c_))));
@@ -1339,9 +1349,17 @@ fn ode<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
         let s1 = one - z - z;
         // Taylor sums of value and derivative for both solutions, on the scaled terms
         // `d_n = c_n h^n` (the coefficients alone grow like the inverse radius to the n-th power):
-        // `d_(n+2) = h^2 alpha_n d_n - h beta_n d_(n+1)`.
-        let h2 = mul(h, h);
+        // `(n+2)(n+1) d_(n+2) = (n+a)(n+b) (h^2/p0) d_n - (n+1)((1 - 2 z0) n + q0) (h/p0) d_(n+1)`.
+        // Plain arithmetic: a sum that is not finite ends the integration below.
+        let hp1 = div(h, p0);
+        let hp2 = hp1 * h;
         let h64 = h.approx_f64();
+        let (hp1f, hp2f, s1f, q0f) = (
+            hp1.approx_f64(),
+            hp2.approx_f64(),
+            s1.approx_f64(),
+            q0.approx_f64(),
+        );
         let (mut du0, mut du1, mut dv0, mut dv1) = (u, du * h64, v, dv * h64);
         let (mut dy0, mut dy1) = (y, mul(dy, h));
         let (mut su, mut sv, mut sy) = (du0 + du1, dv0 + dv1, dy0 + dy1);
@@ -1349,15 +1367,22 @@ fn ode<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
         let mut ay = dy0.abs() + dy1.abs();
         let mut small = 0;
         let mut converged = false;
+        let tol = eps * k(1.0 / 16.0);
+        let tolf = f64::EPSILON / 16.0;
         for n in 0..4000usize {
-            let nf = k::<T>(n as f64);
-            let n2 = nf + k(2.0);
-            let alpha = div(mul(mul(nf + a, nf + b), h2), mul(p0, n2 * (nf + one)));
-            let beta = div(mul(mul(s1, nf) + q0, h), mul(p0, n2));
-            let ty = mul(alpha, dy0) - mul(beta, dy1);
-            let (alf, bef, n2f) = (alpha.approx_f64(), beta.approx_f64(), n as f64 + 2.0);
-            let tu = alf * du0 - bef * du1;
-            let tv = alf * dv0 - bef * dv1;
+            let (n0f, n1f, n2f) = (n as f64, n as f64 + 1.0, n as f64 + 2.0);
+            let nf = k::<T>(n0f);
+            let n2 = k::<T>(n2f);
+            // `(n+2)(n+1)` is exact in f64 for these `n`.
+            let den = n2f * n1f;
+            let al = (nf + a) * (nf + b) * hp2;
+            let be = (s1 * nf + q0) * hp1 * k::<T>(n1f);
+            let ty = (al * dy0 - be * dy1) / k::<T>(den);
+            let alf = (n0f + af) * (n0f + bf) * hp2f;
+            let bef = (s1f * n0f + q0f) * hp1f * n1f;
+            let rden = 1.0 / den;
+            let tu = (alf * du0 - bef * du1) * rden;
+            let tv = (alf * dv0 - bef * dv1) * rden;
             su += tu;
             sv += tv;
             sy = sy + ty;
@@ -1379,8 +1404,6 @@ fn ode<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
             {
                 return None;
             }
-            let tol = eps * k(1.0 / 16.0);
-            let tolf = f64::EPSILON / 16.0;
             let scale_u = su.abs().max(sdu.abs());
             let scale_v = sv.abs().max(sdv.abs());
             let scale_y = sy.abs().max(sdy.abs());
@@ -1501,6 +1524,32 @@ fn ode<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
     }
     Some(fx.value())
 }
+
+/// Whether the Gauss series of `2F1(a, b; c; z)` converges in f64 within [`QUICK_TERMS`] terms and
+/// cancels by at most 4: the cheap screen of [`ode`]'s start search, which halves `z` from `x` and
+/// would otherwise sum long or cancelling series at every candidate (thousands of terms each where
+/// `a` and `b` are large). The full series still decides on a start that passes. One rejected here
+/// moves the start closer to 0, which costs few steps: near 0 the solutions vary slowly. A
+/// non-convergent screen is not a rejection of the point, only of that start.
+fn quick_series(a: f64, b: f64, c: f64, z: f64) -> bool {
+    let (mut t, mut s, mut sa) = (1.0f64, 1.0f64, 1.0f64);
+    for n in 0..QUICK_TERMS {
+        let nf = n as f64;
+        t *= (a + nf) * (b + nf) / ((c + nf) * (nf + 1.0)) * z;
+        s += t;
+        sa += t.abs();
+        if !sa.is_finite() {
+            return false;
+        }
+        if t.abs() <= f64::EPSILON * s.abs() {
+            return sa <= 4.0 * s.abs();
+        }
+    }
+    false
+}
+
+/// Terms of [`quick_series`].
+const QUICK_TERMS: usize = 256;
 
 /// `log2(2^p + 2^q)` (an upper bound of the log2 of `|P| + |Q|`); `-inf` terms are ignored.
 fn log2_sum(p: f64, q: f64) -> f64 {
