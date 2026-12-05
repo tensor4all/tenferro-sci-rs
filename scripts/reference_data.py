@@ -257,13 +257,27 @@ def stable(f: Callable[..., object], *args: object) -> object:
     previous = None
     for precision in (256, 640, 1600, 4000):
         with mp.workprec(precision):
-            values = [
-                +arg if isinstance(arg, (mp.mpf, mp.mpc)) else mp.mpf(arg)
-                for arg in args
-            ]
+            values = []
+            for arg in args:
+                if isinstance(arg, (mp.mpf, mp.mpc)):
+                    values.append(+arg)
+                elif isinstance(arg, complex):
+                    values.append(mp.mpc(arg.real, arg.imag))
+                else:
+                    values.append(mp.mpf(arg))
             value = f(*values)
+            if isinstance(value, complex) and not isinstance(value, mp.mpc):
+                value = mp.mpc(value.real, value.imag)
+            elif isinstance(value, (int, float)) and not isinstance(value, mp.mpf):
+                value = mp.mpf(value)
             value = +value if value is not None else None
-        if value is None or isinstance(value, mp.mpc) or not mp.isfinite(value):
+        if value is None:
+            return value
+        if isinstance(value, mp.mpc):
+            finite = mp.isfinite(value.real) and mp.isfinite(value.imag)
+        else:
+            finite = mp.isfinite(value)
+        if not finite:
             return value
         if previous is not None and (value == previous or abs(value - previous) <= abs(value) * mp.mpf(2) ** -150):
             return value

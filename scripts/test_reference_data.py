@@ -102,6 +102,19 @@ class ReferenceDataTests(unittest.TestCase):
         with mpmath.workprec(200):
             self.assertLess(abs(value * value - 2), mpmath.mpf(2) ** -190)
 
+    def test_stable_checks_finite_complex_values_at_two_precisions(self):
+        import mpmath
+
+        precisions = []
+
+        def exact_complex_value():
+            precisions.append(mpmath.mp.prec)
+            return mpmath.mpc(1, -2)
+
+        value = reference_data.stable(exact_complex_value)
+        self.assertEqual(value, mpmath.mpc(1, -2))
+        self.assertEqual(precisions, [256, 640])
+
 
 if __name__ == "__main__":
     unittest.main()
