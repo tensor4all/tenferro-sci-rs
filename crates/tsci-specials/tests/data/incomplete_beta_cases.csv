@@ -1,0 +1,9 @@
+# Requested input FNV64 over big-endian hi/lo words.
+betainc,all,217,8b643c4e17740fa2
+betainc,f64,164,a1a849a690a3b167
+betaincc,all,217,8b643c4e17740fa2
+betaincc,f64,164,a1a849a690a3b167
+betaincinv,all,119,d8497d640e44a320
+betaincinv,f64,107,03193a978f4f198d
+betainccinv,all,122,569c37f7e8c2f1a5
+betainccinv,f64,110,bcaadc6f004e2bdc
