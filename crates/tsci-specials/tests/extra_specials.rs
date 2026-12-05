@@ -133,6 +133,16 @@ fn polygamma_poles_and_infinities_follow_the_documented_convention() {
         "digamma keeps its NaN convention at negative integer poles"
     );
     assert_eq!(
+        polygamma(0, f64::INFINITY),
+        f64::INFINITY,
+        "n=0 delegates to digamma at positive infinity"
+    );
+    assert_eq!(
+        polygamma(1, f64::INFINITY),
+        0.0,
+        "n=1 delegates to trigamma at positive infinity"
+    );
+    assert_eq!(
         polygamma(2, f64::INFINITY).to_bits(),
         (-0.0_f64).to_bits(),
         "positive infinity returns the parity-signed zero"
@@ -185,6 +195,15 @@ fn multigammaln_matches_mpmath_and_scipy_separately() {
         multigammaln(0.5, 2),
         Err(SpecialFunctionError::MultigammalnDomain(..))
     ));
+    assert!(
+        multigammaln(f64::NAN, 1).unwrap().is_nan(),
+        "NaN input is propagated"
+    );
+    assert_eq!(
+        multigammaln(f64::INFINITY, 1).unwrap(),
+        f64::INFINITY,
+        "positive infinity is propagated"
+    );
 }
 
 #[test]
@@ -217,7 +236,7 @@ fn bernoulli_and_euler_match_exact_rational_references_rounded_by_mpmath() {
             number(row[4]),
             number(row[5]),
         );
-        if row[3] != "" {
+        if !row[3].is_empty() {
             assert_close(
                 "bernoulli/SciPy",
                 &format!("n={n}"),
@@ -239,7 +258,7 @@ fn bernoulli_and_euler_match_exact_rational_references_rounded_by_mpmath() {
             number(row[4]),
             number(row[5]),
         );
-        if row[3] != "" {
+        if !row[3].is_empty() {
             assert_close(
                 "euler/SciPy",
                 &format!("n={n}"),
