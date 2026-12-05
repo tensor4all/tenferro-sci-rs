@@ -1,15 +1,15 @@
 //! Special functions in pure Rust: `f64` always, double-double `Df64` as an opt-in feature.
 //!
-//! Most scalar special-function entry points at the crate root are generic over
-//! [`Real`], which is implemented for `f64` and, only with the opt-in `xprec`
-//! feature (`tsci-specials = { features = ["xprec"] }`; off by default), for
-//! `xprec::Df64`. The f64-only convenience functions in the mapping table stay
-//! f64-only with or without `xprec`. Without the feature `Df64` is not a `Real`,
-//! so code that passes a `Df64` to a generic special function does not compile;
-//! it never silently runs in `f64`. Turning the feature on adds the `Df64`
-//! instances of the generic functions (about 32 significant digits, checked
-//! against mpmath at 1e-29 to 1e-30) and the `xprec` dependency. The two types
-//! use different algorithms ([`Strategy`]):
+//! Generic functions at the crate root accept [`Real`], implemented for `f64`
+//! and, only with the opt-in `xprec` feature (`tsci-specials = { features = ["xprec"] }`; off by
+//! default), for `xprec::Df64`. New scalar APIs explicitly marked `f64` only
+//! are exceptions; the convenience functions in the mapping table remain `f64`
+//! only with or without `xprec`. Without the feature `Df64` is not a `Real`, so
+//! code that passes a `Df64` to a generic special function does not compile; it
+//! never silently runs in `f64`. Turning the feature on adds the `Df64` instances
+//! of the generic functions (about 32 significant digits, checked against
+//! mpmath at 1e-29 to 1e-30) and the `xprec` dependency. The two types use
+//! different algorithms ([`Strategy`]):
 //!
 //! * **`f64`** runs kernels ported from SciPy's
 //!   [xsf](https://github.com/scipy/xsf) (Cephes). Per-function documentation
@@ -35,7 +35,7 @@
 //!
 //! # SciPy mapping
 //!
-//! | `scipy.special` | `tsci-specials` | Checked accuracy or scalar support |
+//! | `scipy.special` | `tsci-specials` | Checked accuracy against mpmath/SciPy or scalar support |
 //! | --- | --- | --- |
 //! | `gamma(x)` | [`gamma`] | 1e-29 |
 //! | `gammaln(x)` | [`lgamma`] | 1e-29 |
@@ -49,7 +49,7 @@
 //! | `chdtri(v,p)` | [`chdtri`] | `2e-29` relative, plus 8 minimum-subnormal units |
 //! | `pdtr(k,m)`, `pdtrc(k,m)` | [`pdtr`], [`pdtrc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; real counts are floored |
 //! | `pdtri(k,p)` | [`pdtri`] | `2e-29` relative plus 4 minimum-subnormal units; exact `i64` count, inverse in the mean |
-//! | `digamma(x)`, `psi(x)` | [`digamma`] | 1e-29 |
+//! | `digamma(x)`, `psi(x)`, `polygamma(0, x)` | [`digamma`] | 1e-29 for `Df64`; `f64` mpmath tolerance `5e-13` on the other references and `6e-9` within `2e-8` of a negative integer pole; SciPy parity `3e-12` |
 //! | `zeta(x, q)` | [`zeta`] | 1e-29 |
 //! | `beta(a, b)` | [`beta`] | 1e-29 (`5e-30 · max(1, abs(ln B))` for huge arguments) |
 //! | `betaln(a, b)` | [`lbeta`] | 2e-29 |
@@ -57,7 +57,12 @@
 //! | `lgam1p(x)` | [`lgam1p`] | 1e-29 (relative also next to the zeros `x = 0` and `x = 1`) |
 //! | `binom(n, k)` | [`binom`] | 5e-29 (grows like `ε abs(ln Γ)` for huge arguments: about 1e-22 at `k = 1e9`) |
 //! | `zetac(x)` | [`zetac`] | 5e-29 (1e-29 for `x > -160`) |
-//! | `polygamma(1, x)` (xsf `trigamma`) | [`trigamma`] | 1e-30 while the result is above 1e-292 (`x` below about 1e292) |
+//! | `polygamma(1, x)` (xsf `trigamma`) | [`trigamma`] | 1e-30 for `Df64` while the result is above 1e-292; `f64` mpmath tolerance `5e-13` and SciPy parity `3e-12` |
+//! | `polygamma(n, x)`, integer `n >= 2` | [`polygamma`] (`f64` only) | `5e-13` relative for normal results through `n = 200`; below the normal range, 2 minimum-subnormal units. Negative inputs use a shifted Hurwitz-zeta identity; relative accuracy near its zeros is condition-limited. SciPy parity is `3e-12` except recorded gamma-times-zeta range cases and cancellation at `x = -3.5`, even `n = 6..=20` |
+//! | `multigammaln(a, d)` | [`multigammaln`] (`f64` only) | `3e-13` relative plus `2e-15` absolute against mpmath through `d = 200`; SciPy parity `3e-12` relative plus `2e-15` absolute |
+//! | `bernoulli(n)` | [`bernoulli`] (`f64` only) | `3e-13` relative against exact rational values rounded by mpmath through `n = 300`; SciPy parity `3e-12` through `n = 20` |
+//! | `euler(n)` | [`euler`] (`f64` only) | `3e-13` relative against exact integer values rounded by mpmath through `n = 300`; SciPy parity `3e-12` through `n = 20` |
+//! | `wrightomega(z)`, real `z` | [`wrightomega`] (`f64` only) | `3e-15` relative against mpmath; below the normal range, 2 minimum-subnormal units; SciPy parity `3e-12` relative |
 //! | `digammainv(y)` (xsf `digammainv`) | [`digammainv`] | 1e-30 for `y >= -1e290` (see [`digammainv`]) |
 //! | `_gen_harmonic(n, a)` (xsf `gen_harmonic`) | [`gen_harmonic`] | 1e-30 for `a >= -3`; for `a < -3` it grows like `ε abs(a) ln n` (3.4e-30 measured at `a = -68`, `n = 70`) |
 //! | `stirling2(n, k)` | [`stirling2`] | 1e-30 (exact below 2^106) |
@@ -150,6 +155,12 @@
 //! | `legendre_p(n, z)` | [`legendre_p`] | 2e-29 |
 //! | `assoc_legendre_p(n, m, z)` (`branch_cut` 2 and 3, `norm`) | [`assoc_legendre_p`], [`assoc_legendre_p_norm`] | 1e-29 |
 //! | `sph_legendre_p(n, m, θ)` | [`sph_legendre_p`] | 1e-29 (relative accuracy of `sin θ`, an absolute 1e-32, next to multiples of `π` for `m != 0`) |
+//! | `legendre_p_all(n, z, diff_n)` | [`legendre_p_all`] | `f64` only; `8e-13` absolute + `8e-13` relative to the larger magnitude against mpmath, and separately against SciPy all/single outputs |
+//! | `assoc_legendre_p_all(n, m, z, branch_cut, norm, diff_n)` | [`assoc_legendre_p_all`] | `f64` only; `8e-13` absolute + `8e-13` relative to the larger magnitude against mpmath, and separately against SciPy all/single outputs |
+//! | `sph_legendre_p_all(n, m, θ, diff_n)` | [`sph_legendre_p_all`] | `f64` only; `8e-13` absolute + `8e-13` relative to the larger magnitude against mpmath, and separately against SciPy all/single outputs |
+//! | `sph_harm_y(n, m, θ, φ, diff_n)` | [`sph_harm_y`] | `f64` only; complex value, gradient and Hessian checked to `8e-13` absolute + `8e-13` relative against mpmath and SciPy |
+//! | `sph_harm_y_all(n, m, θ, φ, diff_n)` | [`sph_harm_y_all`] | `f64` only; complex value, gradient and Hessian checked to `8e-13` absolute + `8e-13` relative against mpmath and SciPy all/single outputs |
+//! | `assoc_laguerre(x, n, k)` | [`assoc_laguerre`] | `f64` only; `8e-13` absolute + `8e-13` relative against mpmath and SciPy 1.16.3 |
 //! | `lqn(n, x)` | [`lqn`] | 2e-29 for `Q_n`; the derivative loses a factor `1/abs(1 - x^2)`; at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `lqmn(m, n, x)` | [`lqmn`] | 2e-29, with a factor `1/abs(1 - x^2)^m` (`m + 1` for the derivative); at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `j0(x)`, `j1(x)` (`cyl_bessel_j0`, `cyl_bessel_j1`) | [`j0`], [`j1`] | `Df64`: 2e-29 for `abs(x)` up to 1e308; `f64`: on the Arb audit grid, at most 3.14/3.96 ulp of `max(abs(J), M)`, `M = sqrt(J^2 + Y^2)`, and at most 1.2/1.5 relative ulp around the first 11/10 zeros below `11 π`; absolute at larger zeros (see [`j0`]) |
@@ -170,11 +181,11 @@
 //! degree (work linear in `n`; Miller's backward recurrence for `lqn`, `lqmn` at `abs(x) > 1`), and
 //! the `_int` suffix marks SciPy's integer-degree loop where the real-degree one has the same name.
 //! The work and the limits of each function are in its documentation; the limits of the `f64`
-//! kernels (xsf's, with its overflow and cancellation) are in `docs/upstream-issues.md`. Not
-//! provided: the derivatives of the Legendre functions with respect to the argument (xsf's `dual`
-//! numbers; `lqn` and `lqmn` return the first derivative), the complex-argument overloads,
-//! `sph_harm` (complex result), and SciPy's `kelvin` (the four complex Kelvin values at once) and
-//! the Kelvin zeros (`ber_zeros`, ...). The Kelvin functions cost a fixed number of terms in
+//! kernels (xsf's, with its overflow and cancellation) are in `docs/upstream-issues.md`. The
+//! scalar Legendre entrypoints remain value-only; the `_all` entrypoints return derivatives through
+//! second order. Not provided: complex-argument Legendre overloads, the older `sph_harm` spelling,
+//! SciPy's `kelvin` (the four complex Kelvin values at once), or the Kelvin zeros (`ber_zeros`, ...).
+//! The Kelvin functions cost a fixed number of terms in
 //! `f64` (at most 60 per series, 18 asymptotic terms); in `Df64` at most 20 series terms, 75
 //! (first kind) or 92 (second kind) quadrature nodes, or at most 42 Hankel terms (13 at x = 1100).
 //!
@@ -288,11 +299,14 @@
 mod bessel_ratio;
 mod chi_square;
 mod convenience;
+mod extra_specials;
 mod gauss_roots;
 mod generic;
+mod legendre_derivatives;
 mod poisson;
 mod powm1;
 mod real;
+mod wrightomega;
 // Coefficients keep upstream's digits, so later xsf changes can be diffed.
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod xsf;
@@ -305,15 +319,21 @@ pub use convenience::{
     logsumexp_with_weights, perm, perm_exact, pseudo_huber, rel_entr, softmax, softplus,
     ConvenienceError,
 };
+pub use extra_specials::{bernoulli, euler, multigammaln, polygamma, SpecialFunctionError};
 pub use gauss_roots::{
     roots_chebyc, roots_chebys, roots_chebyt, roots_chebyu, roots_gegenbauer, roots_genlaguerre,
     roots_hermite, roots_hermitenorm, roots_jacobi, roots_laguerre, roots_legendre,
     roots_sh_chebyt, roots_sh_chebyu, roots_sh_jacobi, roots_sh_legendre,
 };
 pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
+pub use legendre_derivatives::{
+    assoc_laguerre, assoc_legendre_p_all, legendre_p_all, sph_harm_y, sph_harm_y_all,
+    sph_legendre_p_all, LegendreAllError,
+};
 pub use poisson::{pdtr, pdtrc, pdtri};
 pub use powm1::powm1;
 pub use real::{Real, Strategy};
+pub use wrightomega::wrightomega;
 
 pub use few_special_functions::{
     bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, marcum_q,
