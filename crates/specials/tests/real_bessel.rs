@@ -68,6 +68,11 @@ fn run<T: Real>(wide: bool, scaled: bool) {
         failures.len()
     );
     assert_eq!(count, if wide { 3713 } else { 3645 });
+    // The budget is loose at large orders. Ratchet the measured worst case
+    // (f64 0.0093 and Df64 0.035 of the budget at this revision) so that a
+    // several-fold accuracy regression fails here, not only in parity rows.
+    let ratchet = if wide { 0.1 } else { 0.05 };
+    assert!(max < ratchet, "max error/budget {max:e} >= {ratchet}");
     assert!(
         failures.is_empty(),
         "{}",
@@ -171,6 +176,56 @@ fn large_order_turning_point_uses_the_resolvable_gap() {
             "jv({v:e}, {x:e}) f64={f64_value:e}, Df64={dd_value:?}"
         );
     }
+}
+
+/// `scripts/gen_jv_binary64.py`: tiny reflection fractions in the series
+/// region, arguments near the binary64 maximum, subnormal results, zeros of
+/// J below x=32, the x=8 switch and large Miller orders. Both types must
+/// meet the budget. Binary64 must also equal a subnormal reference, and
+/// otherwise be within one ulp of mpmath or, next to a zero, within
+/// `2^-100 M` of the envelope `M`: two-word roundoff. The former power series near
+/// x=32 kept only about `2^-62 M`.
+fn binary64_regressions<T: Real>(wide: bool) {
+    let mut count = 0;
+    for line in include_str!("data/jv_binary64.csv")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+    {
+        let a: Vec<f64> = line.split(',').map(|s| s.parse().unwrap()).collect();
+        let got = jv(T::from_dd(a[0], 0.), T::from_dd(a[1], 0.));
+        let row = [a[0], 0., a[1], 0., a[2], a[3], a[4]];
+        let (okay, error, bound) = compare(got, &row, wide);
+        assert!(okay, "{line}: {got:?}; error {error:e}, bound {bound:e}");
+        if !wide {
+            let want = a[2].abs();
+            let ulp = if want < f64::MIN_POSITIVE {
+                f64::from_bits(1)
+            } else {
+                f64::from_bits(want.to_bits() + 1) - want
+            };
+            // A subnormal result is rounded once and must be exact.
+            let tolerance = if want < f64::MIN_POSITIVE {
+                0.
+            } else {
+                ulp.max(2f64.powi(-100) * a[4])
+            };
+            assert!(
+                error <= tolerance,
+                "{line}: {got:?}; error {error:e} > {tolerance:e}"
+            );
+        }
+        count += 1;
+    }
+    assert_eq!(count, 30);
+}
+#[test]
+fn f64_two_word_regressions() {
+    binary64_regressions::<f64>(false);
+}
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_two_word_regressions() {
+    binary64_regressions::<xprec::Df64>(true);
 }
 
 #[path = "../src/refdata.rs"]

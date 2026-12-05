@@ -1581,13 +1581,23 @@ checks are separately qualified because of the upstream truncated sums.
   the source metric (which equates zero signs).
 - **astro-float-num 0.3.7 comparison:** `BigFloat::abs_cmp` compares signed
   finite values internally: `(-0.1).abs_cmp(-1)` returns positive although
-  its documented magnitude comparison should return negative. Guarded f64
-  evaluation uses `a.abs().cmp(&b.abs())` instead. The full public J fixture
-  caught premature Hankel truncation when the documented abs_cmp was used.
-  This is a dependency finding; no upstream issue was prepared or posted.
+  its documented magnitude comparison should return negative. The former
+  multiprecision f64 path used `a.abs().cmp(&b.abs())` instead; the full
+  public J fixture caught premature Hankel truncation when the documented
+  abs_cmp was used. That path is now two-word arithmetic, and the remaining
+  Debye phase does not compare magnitudes. This is a dependency finding; no
+  upstream issue was prepared or posted.
+- **mpmath 1.4.1 subnormal conversion:** `float()` of an `mpf` rounds to
+  53 bits before the subnormal grid, so it double-rounds. The exact
+  `J_228.83379808497017(7.608735462428907)` is 85387576671829.496 units of
+  2^-1074; `float()` gives ...830 units, while correct rounding gives ...829.
+  `scripts/gen_jv_binary64.py` rounds subnormal references once with
+  `mp.nint` at 400 bits and the test requires them exactly. All 7 subnormal
+  references of `tests/data/jv.csv` were rechecked this way and are
+  unaffected. No upstream issue was prepared or posted.
 - The first f64 recurrence implementation exceeded xsref's original
-  tolerance on 18 finite rows. Guarded arithmetic now makes those rows pass
-  the unmodified criterion, without parity exemptions. Only the 16 AMOS
+  tolerance on 18 finite rows. Two-word extra precision now makes those rows
+  pass the unmodified criterion, without parity exemptions. Only the 16 AMOS
   range failures above qualify source parity.
 
 Reproduce with `cargo test -p specials --features xprec --test real_bessel

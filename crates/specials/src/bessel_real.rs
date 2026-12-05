@@ -13,11 +13,22 @@ use crate::Real;
 /// These zero signs can differ from SciPy's AMOS path.
 ///
 /// The real series, recurrences and Debye/Airy expansions serve both types.
-/// `Df64` computes in caller arithmetic. Binary64 uses guarded arithmetic
-/// from the pure Rust `astro-float-num` backend for ordinary recurrences
-/// above `abs(x)=2`, to meet the original xsref parity criterion.
-/// Large-order oscillatory phase reduction also uses extra precision,
-/// retaining both input words.
+/// `Df64` computes in caller arithmetic. For `abs(x) > 2` and
+/// `abs(v) < 16384`, binary64 evaluates the series, Miller recurrences,
+/// Hankel expansion and order recurrences in two-word arithmetic (about 106
+/// bits, from error-free transforms, without heap allocation) and rounds
+/// once, to meet the original xsref parity criterion. Its results are
+/// within about one ulp, except next to a zero, where the absolute error is
+/// about `2^-100 M` (`M` below). For a nearly integral negative order at
+/// `8 <= abs(x) < 32` whose two reflection terms nearly cancel, it can reach
+/// about `2^-65 M`.
+/// Its work is a fixed series or expansion
+/// plus about `abs(v)` recurrence steps: in a release build on a current
+/// x86_64 core, a few to tens of microseconds per call for orders below
+/// 1000, and up to about a millisecond near order 16384. Large-order
+/// oscillatory phase reduction (`abs(v) >= 16384`, `abs(x) > abs(v)`)
+/// retains both input words in pure Rust multiprecision arithmetic and
+/// costs a few hundred microseconds per call.
 /// No complex-returning API is introduced.
 ///
 /// The reference-grid accuracy target is `128 eps C M + 4*2^-1074`, with

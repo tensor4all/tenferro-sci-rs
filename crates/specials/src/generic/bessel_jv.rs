@@ -4,7 +4,7 @@
 use super::elementary::{cospi, sinpi};
 use super::{add, div, div_tiny, ldexp, ln, mul, sqrt};
 use crate::real::{c, k, Real};
-mod guard;
+mod binary64;
 // INVARIANT: independently generated two-word coefficients retain their digits.
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod tables;
@@ -243,6 +243,7 @@ fn miller<T: Real>(mu: T, n: usize, x: T, j0: T, j1: T) -> T {
                 cur = ldexp(cur, -500);
                 next = ldexp(next, -500);
                 target = ldexp(target, -500);
+                target_scale = ldexp(target_scale, -500);
             }
         }
         if n == 0 {
@@ -389,7 +390,7 @@ pub(crate) fn jv<T: Real>(v: T, x: T) -> T {
     }
     if matches!(T::STRATEGY, crate::Strategy::F64Kernels) && v.abs() < k(16384.) && x.abs() > k(2.)
     {
-        return k(guard::jv(v.approx_f64(), x.approx_f64()));
+        return k(binary64::jv(v.approx_f64(), x.approx_f64()));
     }
     let a = v.abs();
     let s = if v < T::zero() && !integer {
