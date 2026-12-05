@@ -1,4 +1,13 @@
-"""Unit tests for scripts/reference_data.py."""
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = ["mpmath==1.3.0"]
+# ///
+"""Unit tests for scripts/reference_data.py.
+
+Run from the repository root:
+
+    uv run scripts/test_reference_data.py
+"""
 
 from __future__ import annotations
 
@@ -41,7 +50,7 @@ class ReferenceDataTests(unittest.TestCase):
             "id,scalar,vector\n"
             "case,0.1,0.0;inf;-inf;nan\n",
         )
-        columns, rows = reference_data.read_csv(rendered)
+        columns, rows = reference_data.parse_csv(rendered)
         self.assertEqual(columns, ["id", "scalar", "vector"])
         self.assertEqual(rows[0]["scalar"], "0.1")
         self.assertEqual(rows[0]["vector"], "0.0;inf;-inf;nan")
@@ -50,13 +59,28 @@ class ReferenceDataTests(unittest.TestCase):
             path = Path(directory) / "fixture.csv"
             reference_data.write_csv(path, columns, rows, preamble="# generated fixture\n")
             self.assertEqual(reference_data.read_csv(path), (columns, rows))
+            # A str names a file for reading as it does for writing.
+            reference_data.write_csv(str(path), columns, rows)
+            self.assertEqual(reference_data.read_csv(str(path)), (columns, rows))
+            with path.open() as stream:
+                self.assertEqual(reference_data.read_csv(stream), (columns, rows))
+
+    def test_read_csv_never_parses_its_argument_as_csv_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = str(Path(directory) / "missing.csv")
+            with self.assertRaises(FileNotFoundError):
+                reference_data.read_csv(missing)
+        with self.assertRaises(TypeError):
+            reference_data.read_csv(b"id\ncase\n")
+        with self.assertRaises(TypeError):
+            reference_data.parse_csv(Path("fixture.csv"))
 
     def test_check_rejects_mutated_csv_value(self):
         old_csv = reference_data.write_csv(None, ["id", "value"], [{"id": "case", "value": 1.0}])
         mutated_csv = old_csv.replace("case,1.0", "case,1.1")
-        _, old = reference_data.read_csv(old_csv)
-        _, same = reference_data.read_csv(old_csv)
-        _, mutated = reference_data.read_csv(mutated_csv)
+        _, old = reference_data.parse_csv(old_csv)
+        _, same = reference_data.parse_csv(old_csv)
+        _, mutated = reference_data.parse_csv(mutated_csv)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             self.assertEqual(reference_data.check(old, same, ["value"], 1e-3, {}), 0)
@@ -73,6 +97,16 @@ class ReferenceDataTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertIn("runner: test runner", output.getvalue())
         self.assertIn("recorded exception, observed rel 9.1e-02, bound 0.2", output.getvalue())
+
+    def test_check_fails_when_a_recorded_exception_is_exceeded(self):
+        old = [{"id": "case", "value": "1.0"}]
+        new = [{"id": "case", "value": "1.5"}]
+        exceptions = {("case", "value"): reference_data.ToleranceException(0.2, "measured runner variation")}
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = reference_data.check(old, new, ["value"], 1e-3, exceptions)
+        self.assertEqual(result, 1)
+        self.assertIn("recorded exception, observed rel 3.3e-01, bound 0.2 EXCEEDED", output.getvalue())
 
     def test_check_rejects_stale_exception(self):
         old = [{"id": "case", "value": "1.0"}]
@@ -114,6 +148,17 @@ class ReferenceDataTests(unittest.TestCase):
         value = reference_data.stable(exact_complex_value)
         self.assertEqual(value, mpmath.mpc(1, -2))
         self.assertEqual(precisions, [256, 640])
+
+
+    def test_stable_raises_when_the_reference_does_not_converge(self):
+        import mpmath
+
+        def precision_dependent():
+            # Differs by far more than 2^-150 relative at every precision.
+            return mpmath.mpf(mpmath.mp.prec)
+
+        with self.assertRaisesRegex(RuntimeError, "reference did not converge: precision_dependent"):
+            reference_data.stable(precision_dependent)
 
 
 if __name__ == "__main__":

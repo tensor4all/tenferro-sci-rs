@@ -116,14 +116,22 @@ def write_csv(
 
 
 def read_csv(source: str | Path | TextIO) -> tuple[list[str], list[dict[str, str]]]:
-    """Read a generated CSV, ignoring blank and comment lines."""
-    if hasattr(source, "read"):
-        text = source.read()
-    elif isinstance(source, Path):
-        text = source.read_text()
-    else:
-        text = source
+    """Read a generated CSV file or text stream, ignoring blank and comment lines.
 
+    A ``str`` is a path, as for :func:`write_csv`. Use :func:`parse_csv` for CSV
+    text already in memory.
+    """
+    if hasattr(source, "read"):
+        return parse_csv(source.read())
+    if isinstance(source, (str, Path)):
+        return parse_csv(Path(source).read_text())
+    raise TypeError(f"read_csv expects a path or a text stream, not {type(source).__name__}")
+
+
+def parse_csv(text: str) -> tuple[list[str], list[dict[str, str]]]:
+    """Parse CSV text, ignoring blank and comment lines."""
+    if not isinstance(text, str):
+        raise TypeError(f"parse_csv expects CSV text, not {type(text).__name__}")
     lines = [line for line in text.splitlines() if line and not line.startswith("#")]
     if not lines:
         raise ValueError("CSV has no header row")
@@ -271,16 +279,19 @@ def stable(f: Callable[..., object], *args: object) -> object:
             elif isinstance(value, (int, float)) and not isinstance(value, mp.mpf):
                 value = mp.mpf(value)
             value = +value if value is not None else None
-        if value is None:
-            return value
-        if isinstance(value, mp.mpc):
-            finite = mp.isfinite(value.real) and mp.isfinite(value.imag)
-        else:
-            finite = mp.isfinite(value)
-        if not finite:
-            return value
-        if previous is not None and (value == previous or abs(value - previous) <= abs(value) * mp.mpf(2) ** -150):
-            return value
+            if value is None:
+                return value
+            if isinstance(value, mp.mpc):
+                finite = mp.isfinite(value.real) and mp.isfinite(value.imag)
+            else:
+                finite = mp.isfinite(value)
+            if not finite:
+                return value
+            # Compared at the working precision of the newer value.
+            if previous is not None and (
+                value == previous or abs(value - previous) <= abs(value) * mp.mpf(2) ** -150
+            ):
+                return value
         previous = value
     name = getattr(f, "__name__", repr(f))
     raise RuntimeError(f"reference did not converge: {name}{args}")

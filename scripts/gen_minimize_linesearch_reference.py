@@ -714,7 +714,7 @@ EXACT_COLS = {"id", "run", "kind", "group", "fn", "reason", "task", "note", "k",
 
 
 def parse_csv(text: str) -> tuple[list[str], list[dict[str, str]]]:
-    return reference_data.read_csv(text)
+    return reference_data.parse_csv(text)
 
 
 def _num(a: str) -> float | None:

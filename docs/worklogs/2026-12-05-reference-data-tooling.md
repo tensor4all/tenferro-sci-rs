@@ -11,8 +11,15 @@ The AAA generator uses the shared header, float and vector formatting, CSV
 reader/writer, and exception comparator. The line-search generator uses the
 shared header, CSV reader/writer, and float formatting. Their `--check` output
 is identical to the output before each port on this host. The module tests cover
-round-trip cells, a mutated reference CSV, observed exception output, stale
-exceptions, and stable mpmath evaluation. No reference data was regenerated.
+round-trip cells, a mutated reference CSV, observed and exceeded exceptions,
+stale exceptions, and stable and non-converging mpmath evaluation. They pin
+their own Python and mpmath versions and run in the release checks as
+`uv run scripts/test_reference_data.py`. No reference data was regenerated.
+
+`read_csv` reads a path (a `str` or `Path`) or a text stream, like `write_csv`
+writes one; `parse_csv` parses CSV text already in memory. An earlier draft let
+`read_csv` take a `str` as CSV text, so `read_csv("cases.csv")` silently parsed
+the file name as a one-column header (review of #114).
 
 ## Follow-ups
 

@@ -181,6 +181,20 @@ jobs:
           fi
           echo "no native-build crate among $(sort -u tree.txt | wc -l) unique packages"
 
+  # Unit tests of scripts/reference_data.py, the CSV, tolerance-exception and mpmath-stability helpers shared by the reference
+  # generators. The script pins its Python and mpmath versions in its inline metadata.
+  reference-data-tooling:
+    name: reference data tooling
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Test the shared reference-data helpers
+        run: uv run scripts/test_reference_data.py
+
   # The committed SciPy reference data of crates/interpolate (scipy.interpolate.AAA) is regenerated with the versions pinned in the
   # script's inline metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12) and compared; nothing is written. The inputs, the options and
   # the structure of every outcome (counts, error messages, warnings; for the rounding-level rows only the input, options, status and

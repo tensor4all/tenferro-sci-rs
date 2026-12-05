@@ -573,19 +573,29 @@ def runner() -> str:
 
 
 def check(path: Path, frozen: dict[str, dict[str, str]]) -> int:
-    old_columns, old_rows = reference_data.read_csv(path)
-    old_lines = [ln for ln in path.read_text().splitlines() if not ln.startswith("#")]
+    old_text = path.read_text()
+    old_columns, old_rows = reference_data.parse_csv(old_text)
+    old_lines = [ln for ln in old_text.splitlines() if not ln.startswith("#")]
     assert_cases_inputs(old_lines, frozen, str(path))
     new_text = to_csv(build(Inputs(frozen)))
-    _, new_rows = reference_data.read_csv(new_text)
+    _, new_rows = reference_data.parse_csv(new_text)
     if len(old_rows) != len(new_rows):
         print(f"runner:", runner())
         print(f"row count differs: committed {len(old_rows)}, regenerated {len(new_rows)}")
         return 1
 
+    eigen_cache: dict[str, dict[str, float]] = {}
+
+    def eigen(old_row: dict[str, str], new_row: dict[str, str]) -> dict[str, float]:
+        """eigen_rels of a row pair, computed once for its three quantities."""
+        rid = old_row["id"]
+        if rid not in eigen_cache:
+            eigen_cache[rid] = eigen_rels(old_row, new_row)
+        return eigen_cache[rid]
+
     comparators = {
         quantity: (lambda old_row, new_row, q=quantity: None if is_noise(old_row["id"], old_row["input_of"])
-                   else eigen_rels(old_row, new_row).get(q))
+                   else eigen(old_row, new_row).get(q))
         for quantity in ("poles", "residues", "roots")
     }
     for column in old_columns:
@@ -605,8 +615,13 @@ def check(path: Path, frozen: dict[str, dict[str, str]]) -> int:
         labels=labels,
     )
 
-    for old_row, new_row in zip(old_rows, new_rows):
+    # Rows are matched by id, as in reference_data.check, which reports ids present on one side only.
+    new_by_id = {row["id"]: row for row in new_rows}
+    for old_row in old_rows:
         rid = old_row["id"]
+        new_row = new_by_id.get(rid)
+        if new_row is None:
+            continue
         noise = is_noise(rid, old_row["input_of"])
         for column in old_columns:
             if (noise and (column not in EXACT or column in NOISE_STATE_COUNTS)) or column in EIGEN_COLUMNS or column in INPUT_COLUMNS:
