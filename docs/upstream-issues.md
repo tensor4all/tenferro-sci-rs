@@ -1717,8 +1717,16 @@ calling the slow generic routine. Upstream: not reported.
   more than `1e-2` on 8% of the `hyp2f1` points (`hyp2f1(-49.54, 0.049, -908.1, 0.379)` is
   `-5.6e280` where the value is 1.001; SciPy the same), 10% of the `hyp1f1` points (`chgm`; SciPy's
   Boost-based `hyp1f1` is right on most of them) and 2.5% of the `hyperu` points (`chgu`, which also
-  costs up to 300 us; `hyperu(1.348, -494.6, 6.46e-5)` is `3.6e-119` where the value is
+  takes 110 to 270 us per call on average over each range of `x`; `hyperu(1.348, -494.6, 6.46e-5)` is `3.6e-119` where the value is
   `2.3e-4`).
+- **Next to `x = 1`** (Cephes `hyp2f1`, parameters up to 20): wrong beyond the conditioning of the
+  problem, not only at `c - a - b` near an integer. `hyp2f1(-0.025849458313335783,
+  -0.03567158816276328, -0.005557246852885348, 0.9999999999999986)` is -1.968 where the value is
+  -1.529 (29%; the condition number is 1.1e13, so `64 2^-52 (1 + κ)` allows 16%);
+  `hyp2f1(-16.592426416974085, 11.683756406218924, -0.047922549004935484, 0.9997884544847854)`
+  has a relative error of 2.3e-8 with a condition number of 94. On 1,200 random points with
+  `1 - x` log-uniform in `[1e-15, 1e-2]` and parameters up to 20, 51 values exceed that bound;
+  4 of the mid-size benchmark's `0.9 < x < 1` points are wrong by more than `1e-2`.
 - **Here:** `f64` keeps a port of the pinned xsf kernels (`src/xsf/{hyp2f1,hyperu,specfun}.rs`)
   as the fallback; `src/xsf/hyp_f64.rs` routes by predicates on the arguments (the regions and
   their tolerances are in the SciPy mapping table of `lib.rs`):
@@ -1727,12 +1735,13 @@ calling the slow generic routine. Upstream: not reported.
     algorithms have none (the declared fallbacks).
   - `hyp2f1`: the adaptive algorithms for `max(abs(a), abs(b), abs(c)) > 20`; below that xsf, with a
     non-finite xsf value for finite arguments (`hyp2f1(2, 2, 3.5, -1e100)`,
-    `hyp2f1(.7, 1.3, -1e-300, .3)`), `x >= 0.99` with `c - a - b` within 0.05 of an integer but not
-    one (`hyp2f1(.3125, .4375, .75, 1 - 2**-53)`, `.751`), a NaN for a polynomial `a` or `b >= c`
+    `hyp2f1(.7, 1.3, -1e-300, .3)`), `0.9 < x < 1` (`hyp2f1(.3125, .4375, .75, 1 - 2**-53)`,
+    `.751`, and the points above; the `near-one` rows of `hyp2f1.csv`), a NaN for a polynomial `a` or `b >= c`
     with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`) and the oscillating region
     (`a`, `b` non-integers below `-5`, `x < 0`) routed to them. On the benchmark points they are
-    still wrong on 2% (large `a` and `b` of opposite signs with `1/2 < x < 0.9`, and `x < -1`):
-    stated in the mapping table, a follow-up after this PR.
+    still wrong on 2%, in every range of `x` (most often `1/2 < x < 0.9` with `a` and `b` of
+    opposite signs, `-1 < x < -1/2` with `a` and `b` of the same sign, and `x < -1`): stated in the
+    mapping table, a follow-up after this PR.
   Each is a regression test in `tests/xsf_hypergeometric.rs`
   (`f64_returns_the_correct_value_where_xsf_is_wrong`; the unmodified kernel returns the values listed
   above, which the SciPy column of the data files shows) and a row of `tests/hypergeometric.rs`. The

@@ -36,12 +36,13 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
         // falls back to it only where it has no algorithm.
         return generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
     }
-    // Both the 1/(1 - x) sums of the logarithmic case (c - a - b an integer, x above 1/2) and the
-    // overflowing intermediates of xsf's transformations are evaluated by `generic`.
-    let d = c - a - b;
-    let dist = (d - d.round()).abs();
-    if dist > 0.0 && dist < 0.05 && (0.99..1.0).contains(&x) {
-        // xsf's value is wrong here (see the mapping table); `generic` is the value.
+    if x > 0.9 && x < 1.0 {
+        // Next to x = 1 xsf's Cephes kernel is wrong beyond the conditioning of the problem: by
+        // 212 for 8.56 at x = 1 - 2^-53 with c - a - b within 0.05 of an integer, by 29% at
+        // `hyp2f1(-0.0258, -0.0357, -0.00556, 1 - 1.4e-15)` (κ ≈ 1e13, bound 0.16), by 2e-8 at
+        // `hyp2f1(-16.6, 11.7, -0.048, 1 - 2.1e-4)` (κ ≈ 94). On 1,200 random points with
+        // 1 - x from 1e-15 to 1e-2 and parameters up to 20, 51 of xsf's values exceed
+        // `64 2^-52 (1 + κ)` and none of `generic`'s (worst 0.80 of it).
         return generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
     }
     if x < 0.0 && a < -5.0 && b < -5.0 && a != a.round() && b != b.round() {
