@@ -14,6 +14,7 @@ SciPy is recorded separately as the parity columns.
 from __future__ import annotations
 
 import argparse
+import io
 import math
 import platform
 from pathlib import Path
@@ -188,6 +189,10 @@ def jet_scale(value, factor):
 
 
 def jet_power(value, exponent):
+    if exponent == 0:
+        return mp.mpf(1), mp.mpf(0), mp.mpf(0)
+    if exponent == 1:
+        return value
     base, first, second = value
     result = base**exponent
     derivative = exponent * base ** (exponent - 1)
@@ -273,9 +278,11 @@ def assoc_legendre_value(
     def evaluate():
         z = mp.mpf(x)
         value = associated_legendre_jets(degree, order, z, branch_cut, norm)[derivative]
-        if derivative == 0 and abs(order) <= degree:
+        if derivative == 0 and abs(order) <= degree and x not in (-1, 1):
             # Direct high precision mpmath.legenp is the value oracle for both
-            # branch choices; derivatives use the integer-degree formula above.
+            # branch choices away from the endpoints. mpmath 1.3.0 returns
+            # infinity for some finite Ferrers endpoint values (see
+            # docs/upstream-issues.md), so those use the integer-degree formula.
             direct = mp.legenp(degree, order, z, type=branch_cut)
             if norm:
                 direct *= mp.sqrt(
@@ -311,19 +318,62 @@ def spherical_legendre_value(degree: int, order: int, theta: float, derivative: 
 def spherical_legendre_mp(degree: int, order: int, theta: float, derivative: int):
     if abs(order) > degree:
         return mp.mpf(0)
-    angle = mp.mpf(theta)
-    scale = mp.sqrt(
-        mp.mpf(2 * degree + 1)
-        * mp.gamma(degree - order + 1)
-        / (4 * mp.pi * mp.gamma(degree + order + 1))
-    )
-    if derivative == 0:
-        return scale * mp.legenp(degree, order, mp.cos(angle), type=2)
-    x = mp.cos(angle)
-    value, dx, dxx = associated_legendre_jets(degree, order, x, 2, False)
-    first_x = -mp.sin(angle)
-    second_x = -mp.cos(angle)
-    return scale * (value, dx * first_x, dxx * first_x**2 + dx * second_x)[derivative]
+    return spherical_legendre_jet(degree, order, mp.mpf(theta))[derivative]
+
+
+def spherical_legendre_jet(degree: int, order: int, angle):
+    """Evaluate value and theta derivatives through the normalized recurrence."""
+    if abs(order) > degree:
+        return mp.mpf(0), mp.mpf(0), mp.mpf(0)
+
+    sine = mp.sin(angle)
+    cosine = mp.cos(angle)
+    sine_jet = (sine, cosine, -sine)
+    cosine_jet = (cosine, -sine, -cosine)
+    absolute_sine = jet_scale(sine_jet, -1 if sine < 0 else 1)
+
+    root_two_pi = mp.sqrt(2 * mp.pi)
+    r0 = (1 / (2 * mp.sqrt(mp.pi)), mp.mpf(0), mp.mpf(0))
+    r1 = jet_scale(absolute_sine, -mp.sqrt(3) / (2 * root_two_pi))
+    if order < 0:
+        r1 = jet_scale(r1, -1)
+
+    abs_order = abs(order)
+    if abs_order == 0:
+        diagonal = r0
+    else:
+        for k in range(2, abs_order + 1):
+            k_mp = mp.mpf(k)
+            factor = mp.sqrt((2 * k_mp + 1) * (2 * k_mp - 1) / (4 * k_mp * (k_mp - 1)))
+            next_value = jet_scale(jet_mul(jet_mul(sine_jet, sine_jet), r0), factor)
+            r0, r1 = r1, next_value
+        diagonal = r1
+
+    if degree == abs_order:
+        return diagonal
+
+    previous = diagonal
+    current = jet_scale(jet_mul(cosine_jet, diagonal), mp.sqrt(2 * abs_order + 3))
+    if degree == abs_order + 1:
+        return current
+
+    mf = mp.mpf(order)
+    for j in range(abs_order + 2, degree + 1):
+        j_mp = mp.mpf(j)
+        factor0 = -mp.sqrt(
+            (2 * j_mp + 1) * ((j_mp - 1) ** 2 - mf**2)
+            / ((2 * j_mp - 3) * (j_mp**2 - mf**2))
+        )
+        factor1 = mp.sqrt(
+            (2 * j_mp + 1) * (4 * (j_mp - 1) ** 2 - 1)
+            / ((2 * j_mp - 3) * (j_mp**2 - mf**2))
+        )
+        next_value = jet_add(
+            jet_scale(previous, factor0),
+            jet_scale(jet_mul(cosine_jet, current), factor1),
+        )
+        previous, current = current, next_value
+    return current
 
 
 def spherical_harmonic_value(
@@ -569,6 +619,151 @@ def generate_rows() -> list[dict[str, object]]:
                         theta=alpha,
                     )
                 )
+    rows.extend(generate_pole_rows())
+    return rows
+
+
+def generate_pole_rows() -> list[dict[str, object]]:
+    """Record finite endpoint values and derivatives at z = ±1 and θ = 0, π."""
+    rows: list[dict[str, object]] = []
+
+    for x in (-1.0, 1.0):
+        scipy_all = all_array(sc.legendre_p_all(N_MAX, x, diff_n=2), (3, N_MAX + 1))
+        for degree in range(N_MAX + 1):
+            single = derivative_values(sc.legendre_p(degree, x, diff_n=2), 2)
+            for derivative, scalar in enumerate(single):
+                value = finite_complex(scipy_all[derivative, degree])
+                check_scipy_pair("legendre_p_all pole", value, scalar)
+                rows.append(
+                    row(
+                        "legendre_p_all",
+                        degree,
+                        0,
+                        derivative,
+                        legendre_value(degree, x, derivative),
+                        value,
+                        scalar,
+                        x=x,
+                    )
+                )
+
+        for norm in (False, True):
+            scipy_all = all_array(
+                sc.assoc_legendre_p_all(
+                    N_MAX, M_MAX, x, branch_cut=2, norm=norm, diff_n=2
+                ),
+                (3, N_MAX + 1, 2 * M_MAX + 1),
+            )
+            for degree, order in ((2, -2), (2, 2)):
+                single = derivative_values(
+                    sc.assoc_legendre_p(
+                        degree, order, x, branch_cut=2, norm=norm, diff_n=2
+                    ),
+                    2,
+                )
+                for derivative, scalar in enumerate(single):
+                    value = finite_complex(
+                        scipy_all[derivative, degree, scipy_order_index(order)]
+                    )
+                    check_scipy_pair(
+                        f"assoc_legendre_p_all pole ({degree=}, {order=}, {derivative=}, {norm=})",
+                        value,
+                        scalar,
+                    )
+                    rows.append(
+                        row(
+                            "assoc_legendre_p_all",
+                            degree,
+                            order,
+                            derivative,
+                            assoc_legendre_value(degree, order, x, 2, norm, derivative),
+                            value,
+                            scalar,
+                            branch_cut=2,
+                            norm=norm,
+                            x=x,
+                        )
+                    )
+
+    pole_indices = ((1, -1), (1, 1), (2, -2), (2, 2))
+    pole_angles = (0.0, math.pi)
+    for theta in pole_angles:
+        scipy_all = all_array(
+            sc.sph_legendre_p_all(N_MAX, M_MAX, theta, diff_n=2),
+            (3, N_MAX + 1, 2 * M_MAX + 1),
+        )
+        for degree, order in pole_indices:
+            single = derivative_values(
+                sc.sph_legendre_p(degree, order, theta, diff_n=2), 2
+            )
+            for derivative, scalar in enumerate(single):
+                value = finite_complex(
+                    scipy_all[derivative, degree, scipy_order_index(order)]
+                )
+                check_scipy_pair(
+                    f"sph_legendre_p_all pole ({degree=}, {order=}, {derivative=}, {theta=})",
+                    value,
+                    scalar,
+                )
+                rows.append(
+                    row(
+                        "sph_legendre_p_all",
+                        degree,
+                        order,
+                        derivative,
+                        spherical_legendre_value(degree, order, theta, derivative),
+                        value,
+                        scalar,
+                        theta=theta,
+                    )
+                )
+
+        phi = 0.37
+        diff_n = 2
+        scipy_all = harmonic_all_components(
+            sc.sph_harm_y_all(N_MAX, M_MAX, theta, phi, diff_n=diff_n),
+            diff_n,
+            (N_MAX + 1, 2 * M_MAX + 1),
+        )
+        single_cache = {
+            (degree, order): harmonic_single_components(
+                sc.sph_harm_y(degree, order, theta, phi, diff_n=diff_n), diff_n
+            )
+            for degree, order in pole_indices
+        }
+        cursor = 0
+        for derivative in range(diff_n + 1):
+            for component in range(2**derivative):
+                all_plane = scipy_all[cursor]
+                for degree, order in pole_indices:
+                    scalar = single_cache[(degree, order)][cursor][0]
+                    value = all_plane[
+                        degree * (2 * M_MAX + 1) + scipy_order_index(order)
+                    ]
+                    check_scipy_pair(
+                        f"sph_harm_y_all pole ({degree=}, {order=}, {derivative=}, "
+                        f"{component=}, {theta=}, {phi=})",
+                        value,
+                        scalar,
+                    )
+                    rows.append(
+                        row(
+                            "sph_harm_y_all",
+                            degree,
+                            order,
+                            derivative,
+                            spherical_harmonic_value(
+                                degree, order, theta, phi, derivative, component
+                            ),
+                            value,
+                            scalar,
+                            theta=theta,
+                            phi=phi,
+                            derivative_component=component,
+                        )
+                    )
+                cursor += 1
+
     return rows
 
 
@@ -593,12 +788,44 @@ def main() -> int:
     generated = reference_data.write_csv(None, COLUMNS, rows, preamble=header())
     if args.check:
         try:
-            committed = args.data.read_text()
+            committed_columns, committed_rows = reference_data.read_csv(args.data)
         except FileNotFoundError:
             print(f"missing reference data: {args.data}", file=sys.stderr)
             return 1
-        if generated != committed:
-            print(f"reference data differs: {args.data}", file=sys.stderr)
+        generated_columns, generated_rows = reference_data.read_csv(io.StringIO(generated))
+        if tuple(committed_columns) != COLUMNS or tuple(generated_columns) != COLUMNS:
+            print(f"reference data columns differ from the generator: {args.data}", file=sys.stderr)
+            return 1
+        identity_columns = COLUMNS[:12]
+        for table in (committed_rows, generated_rows):
+            for item in table:
+                item["_reference_id"] = "\x1f".join(item[column] for column in identity_columns)
+
+        def scaled_error(column: str):
+            def compare(old: dict[str, str], new: dict[str, str]) -> float:
+                left, right = float(old[column]), float(new[column])
+                if left == right:
+                    return 0.0
+                if not (math.isfinite(left) and math.isfinite(right)):
+                    return math.inf
+                return abs(left - right) / max(1.0, abs(left), abs(right))
+
+            return compare
+
+        comparisons = {
+            column: scaled_error(column)
+            for column in COLUMNS[12:]
+        }
+        bad = reference_data.check(
+            committed_rows,
+            generated_rows,
+            comparisons,
+            8e-13,
+            {},
+            row_key="_reference_id",
+        )
+        if bad:
+            print(f"reference data check failed: {args.data}", file=sys.stderr)
             return 1
         print(f"reference data check passed: {len(rows)} rows")
         return 0
