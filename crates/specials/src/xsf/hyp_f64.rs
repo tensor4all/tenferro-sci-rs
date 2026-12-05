@@ -61,31 +61,14 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
     }
 }
 
-/// `x` from which `hyp1f1` uses the adaptive algorithms (the asymptotic expansion): xsf's `chgm`
-/// has relative errors of 1e-11 there.
-const LARGE_X: f64 = 30.0;
-
-/// `M(a, b, x)`.
+/// `M(a, b, x)`: the algorithms of `generic` evaluated in `f64` (xsf's `chgm` is grossly wrong for
+/// large parameters, see `docs/upstream-issues.md`); `chgm` only answers where they do not apply
+/// (the fallbacks of the mapping table) and for non-finite arguments.
 pub(crate) fn hyp1f1_f64(a: f64, b: f64, x: f64) -> f64 {
     if !(finite(a) && finite(b) && finite(x)) {
         return specfun::hyp1f1(a, b, x);
     }
-    // After Kummer's transformation (x < 0) or directly (x > 0) a negative parameter makes the
-    // 500-term series of `chgm` cancel (and run out of terms); a polynomial (a = -n) is exact.
-    let ap = if x < 0.0 { b - a } else { a };
-    if nonpos_int(a) || ap < 0.0 || x >= LARGE_X {
-        return generic::hyp1f1::hyp1f1::<f64>(a, b, x);
-    }
-    let v = specfun::hyp1f1(a, b, x);
-    if finite(v) {
-        return v;
-    }
-    let g = generic::hyp1f1::hyp1f1::<f64>(a, b, x);
-    if finite(g) {
-        g
-    } else {
-        v
-    }
+    generic::hyp1f1::hyp1f1::<f64>(a, b, x)
 }
 
 /// `abs(a)` below which `hyperu` uses the first-order expansion in `a`.

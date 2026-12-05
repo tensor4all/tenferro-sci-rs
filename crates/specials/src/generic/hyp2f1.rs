@@ -112,6 +112,17 @@ impl<T: Real> Sc<T> {
         .norm()
     }
 
+    /// `|self| / |o|` as an `f64` (infinite for `o = 0`, NaN for a NaN).
+    pub fn value_rel(self, o: Self) -> f64 {
+        let (a, b) = (self.norm(), o.norm());
+        let r = (a.m.approx_f64() / b.m.approx_f64()).abs();
+        let d = a.e - b.e;
+        if r == 0.0 || !r.is_finite() {
+            return r;
+        }
+        r * 2f64.powi(d.clamp(-3000, 3000) as i32)
+    }
+
     /// The value, rounded to the type: infinite or zero (with the sign) beyond its range.
     pub fn value(self) -> T {
         let n = self.norm();
