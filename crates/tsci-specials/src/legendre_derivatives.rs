@@ -199,7 +199,11 @@ pub fn legendre_p_all(n: usize, z: f64, diff_n: usize) -> Result<Vec<f64>, Legen
     let mut previous = Jet2::constant(1.0);
     let mut current = zjet;
     for degree in 0..=n {
-        output[degree] = crate::legendre_p(degree as i32, z);
+        output[degree] = if degree == 0 {
+            previous.value
+        } else {
+            current.value
+        };
         if diff_n >= 1 {
             output[degree_count + degree] = if degree == 0 { 0.0 } else { current.first };
         }
@@ -228,53 +232,47 @@ fn associated_diagonal(
     norm: bool,
 ) -> Jet2 {
     let negative_order = signed_order < 0;
-    let (base, mut root) = match kind {
-        LegendreType::Ferrers => {
-            let base = Jet2::constant(1.0).add(z.multiply(z).scale(-1.0));
-            let root = base
-                .power(0.5)
-                .scale(if negative_order { 1.0 } else { -1.0 });
-            (base, root)
-        }
-        LegendreType::Outside => {
-            let base = Jet2::constant(1.0).add(z.multiply(z).scale(-1.0));
-            (base, base.scale(-1.0).power(0.5))
-        }
-    };
-
-    let mut previous = Jet2::constant(if norm {
+    let c0 = if norm {
         core::f64::consts::FRAC_1_SQRT_2
     } else {
         1.0
-    });
-    if order == 0 {
-        return previous;
-    }
-    if norm {
-        root = root.scale(3.0_f64.sqrt() / 2.0);
-    } else if negative_order {
-        root = root.scale(0.5);
-    }
-    let mut current = root;
-    let branch_factor = if kind == LegendreType::Outside {
-        -1.0
-    } else {
-        1.0
     };
+    if order == 0 {
+        return Jet2::constant(c0);
+    }
+    let mut coefficient_previous = c0;
+    let mut coefficient_current = match kind {
+        LegendreType::Ferrers if !negative_order => -1.0,
+        _ => 1.0,
+    };
+    if norm {
+        coefficient_current *= 3.0_f64.sqrt() / 2.0;
+    } else if negative_order {
+        coefficient_current *= 0.5;
+    }
     for k in 2..=order {
         let kf = k as f64;
         let factor = if norm {
-            branch_factor * (((2.0 * kf + 1.0) * (2.0 * kf - 1.0)) / (4.0 * kf * (kf - 1.0))).sqrt()
+            (((2.0 * kf + 1.0) * (2.0 * kf - 1.0)) / (4.0 * kf * (kf - 1.0))).sqrt()
         } else if negative_order {
-            branch_factor / (4.0 * kf * (kf - 1.0))
+            1.0 / (4.0 * kf * (kf - 1.0))
         } else {
-            branch_factor * (2.0 * kf - 1.0) * (2.0 * kf - 3.0)
+            (2.0 * kf - 1.0) * (2.0 * kf - 3.0)
         };
-        let next = base.scale(factor).multiply(previous);
-        previous = current;
-        current = next;
+        let next = factor * coefficient_previous;
+        coefficient_previous = coefficient_current;
+        coefficient_current = next;
     }
-    current
+
+    // Taking the integer/half-integer power directly avoids `0 * inf` at the
+    // Ferrers endpoints for even orders while retaining the genuine singular
+    // z-derivative of odd orders.
+    let base = Jet2::constant(1.0).add(z.multiply(z).scale(-1.0));
+    let factor = match kind {
+        LegendreType::Ferrers => base.power(order as f64 / 2.0),
+        LegendreType::Outside => base.scale(-1.0).power(order as f64 / 2.0),
+    };
+    factor.scale(coefficient_current)
 }
 
 fn for_each_associated_jet(
@@ -388,11 +386,7 @@ pub fn assoc_legendre_p_all(
         let order_index = (order + m_signed) as usize;
         for_each_associated_jet(n, order, z, kind, norm, |degree, jet| {
             let offset = degree * order_count + order_index;
-            output[offset] = if norm {
-                crate::assoc_legendre_p_norm(degree as i32, order as i32, z, kind)
-            } else {
-                crate::assoc_legendre_p(degree as i32, order as i32, z, kind)
-            };
+            output[offset] = jet.value;
             if diff_n >= 1 {
                 output[plane + offset] = jet.first;
             }
@@ -441,26 +435,100 @@ pub fn sph_legendre_p_all(
     let mut output = reserve(len)?;
     output.resize(len, 0.0);
     let plane = degree_count * order_count;
-    let z = theta.cos();
-    let dz = -theta.sin();
-    let ddz = -theta.cos();
-    let normalization = 1.0 / (2.0 * PI).sqrt();
     let m_signed = m as i64;
     for order in -m_signed..=m_signed {
         let order_index = (order + m_signed) as usize;
-        for_each_associated_jet(n, order, z, LegendreType::Ferrers, true, |degree, jet| {
+        for_each_spherical_jet(n, order, theta, |degree, jet| {
             let offset = degree * order_count + order_index;
-            output[offset] = crate::sph_legendre_p(degree as i32, order as i32, theta);
+            output[offset] = jet.value;
             if diff_n >= 1 {
-                output[plane + offset] = jet.first * dz * normalization;
+                output[plane + offset] = jet.first;
             }
             if diff_n >= 2 {
-                output[2 * plane + offset] =
-                    (jet.second * dz * dz + jet.first * ddz) * normalization;
+                output[2 * plane + offset] = jet.second;
             }
         });
     }
     Ok(output)
+}
+
+fn for_each_spherical_jet(n: usize, order: i64, theta: f64, mut visit: impl FnMut(usize, Jet2)) {
+    let abs_order = order.unsigned_abs() as usize;
+    if abs_order > n {
+        for degree in 0..=n {
+            visit(degree, Jet2::ZERO);
+        }
+        return;
+    }
+
+    for degree in 0..abs_order {
+        visit(degree, Jet2::ZERO);
+    }
+
+    let sine_value = theta.sin();
+    let cosine_value = theta.cos();
+    let sine = Jet2 {
+        value: sine_value,
+        first: cosine_value,
+        second: -sine_value,
+    };
+    let cosine = Jet2 {
+        value: cosine_value,
+        first: -sine_value,
+        second: -cosine_value,
+    };
+    let absolute_sine = sine.scale(if sine_value.is_sign_negative() {
+        -1.0
+    } else {
+        1.0
+    });
+
+    let mut previous = Jet2::constant(1.0 / (2.0 * PI.sqrt()));
+    let mut current = absolute_sine.scale(-3.0_f64.sqrt() / (2.0 * (2.0 * PI).sqrt()));
+    if order < 0 {
+        current = current.scale(-1.0);
+    }
+    let diagonal = if abs_order == 0 {
+        previous
+    } else {
+        let sin_squared = sine.multiply(sine);
+        for k in 2..=abs_order {
+            let kf = k as f64;
+            let factor = (((2.0 * kf + 1.0) * (2.0 * kf - 1.0)) / (4.0 * kf * (kf - 1.0))).sqrt();
+            let next = sin_squared.multiply(previous).scale(factor);
+            previous = current;
+            current = next;
+        }
+        current
+    };
+    visit(abs_order, diagonal);
+    if abs_order == n {
+        return;
+    }
+
+    let mf = order as f64;
+    previous = diagonal;
+    current = cosine
+        .multiply(diagonal)
+        .scale((2.0 * abs_order as f64 + 3.0).sqrt());
+    visit(abs_order + 1, current);
+    for degree in abs_order + 2..=n {
+        let j = degree as f64;
+        let (factor0, factor1) = (
+            -(((2.0 * j + 1.0) * ((j - 1.0) * (j - 1.0) - mf * mf))
+                / ((2.0 * j - 3.0) * (j * j - mf * mf)))
+                .sqrt(),
+            (((2.0 * j + 1.0) * (4.0 * (j - 1.0) * (j - 1.0) - 1.0))
+                / ((2.0 * j - 3.0) * (j * j - mf * mf)))
+                .sqrt(),
+        );
+        let next = previous
+            .scale(factor0)
+            .add(cosine.multiply(current).scale(factor1));
+        previous = current;
+        current = next;
+        visit(degree, current);
+    }
 }
 
 fn polar_jet(n: i32, m: i32, theta: f64) -> Jet2 {
@@ -470,39 +538,22 @@ fn polar_jet(n: i32, m: i32, theta: f64) -> Jet2 {
     if m.unsigned_abs() > n as u32 {
         return Jet2::ZERO;
     }
-    let z = theta.cos();
-    let dz = -theta.sin();
-    let ddz = -theta.cos();
     let mut result = Jet2::nan();
-    for_each_associated_jet(
-        n as usize,
-        i64::from(m),
-        z,
-        LegendreType::Ferrers,
-        true,
-        |degree, jet| {
-            if degree == n as usize {
-                let scale = 1.0 / (2.0 * PI).sqrt();
-                result = Jet2 {
-                    value: crate::sph_legendre_p(n, m, theta),
-                    first: jet.first * dz * scale,
-                    second: (jet.second * dz * dz + jet.first * ddz) * scale,
-                };
-            }
-        },
-    );
+    for_each_spherical_jet(n as usize, i64::from(m), theta, |degree, jet| {
+        if degree == n as usize {
+            result = jet;
+        }
+    });
     result
 }
 
 fn harmonic_component(
-    n: i32,
     m: i32,
-    theta: f64,
     phi: f64,
+    jet: Jet2,
     derivative: usize,
     component: usize,
 ) -> Complex64 {
-    let jet = polar_jet(n, m, theta);
     let phi_derivatives = component.count_ones() as usize;
     let theta_derivatives = derivative - phi_derivatives;
     let polar = match theta_derivatives {
@@ -556,10 +607,11 @@ pub fn sph_harm_y(
     diff_n: usize,
 ) -> Result<Vec<Complex64>, LegendreAllError> {
     let slot_count = derivative_slot_count(diff_n)?;
+    let polar = polar_jet(n, m, theta);
     let mut output = reserve(slot_count)?;
     for derivative in 0..=diff_n {
         for component in 0..(1usize << derivative) {
-            output.push(harmonic_component(n, m, theta, phi, derivative, component));
+            output.push(harmonic_component(m, phi, polar, derivative, component));
         }
     }
     Ok(output)

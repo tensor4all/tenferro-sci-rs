@@ -10,6 +10,8 @@ const MP_ABS_TOL: f64 = 8.0e-13;
 const MP_REL_TOL: f64 = 8.0e-13;
 const SCIPY_PARITY_TOL: f64 = 8.0e-13;
 const SINGLE_VALUE_TOL: f64 = 2.0e-14;
+const POLE_ABS_TOL: f64 = 2.0e-14;
+const POLE_REL_TOL: f64 = 2.0e-14;
 
 fn close_real(label: &str, actual: f64, expected: f64, abs_tol: f64, rel_tol: f64) {
     let error = (actual - expected).abs();
@@ -185,20 +187,30 @@ fn legendre_and_spherical_values_match_mpmath_and_scipy() {
             MP_ABS_TOL,
             MP_REL_TOL,
         );
-        close_complex(
-            &format!("{label} SciPy all parity (abs/rel {SCIPY_PARITY_TOL:.1e})"),
-            actual,
-            scipy_all,
-            SCIPY_PARITY_TOL,
-            SCIPY_PARITY_TOL,
-        );
-        close_complex(
-            &format!("{label} SciPy single parity (abs/rel {SCIPY_PARITY_TOL:.1e})"),
-            actual,
-            scipy_single,
-            SCIPY_PARITY_TOL,
-            SCIPY_PARITY_TOL,
-        );
+        // SciPy 1.16.3 omits `norm` from associated-Legendre derivatives at
+        // Ferrers endpoints. Keep those raw parity values in the fixture, but
+        // qualify parity only for this known upstream discrepancy.
+        let scipy_normalized_endpoint_derivative = api == "assoc_legendre_p_all"
+            && branch_cut == 2
+            && norm
+            && x.abs() == 1.0
+            && derivative > 0;
+        if !scipy_normalized_endpoint_derivative {
+            close_complex(
+                &format!("{label} SciPy all parity (abs/rel {SCIPY_PARITY_TOL:.1e})"),
+                actual,
+                scipy_all,
+                SCIPY_PARITY_TOL,
+                SCIPY_PARITY_TOL,
+            );
+            close_complex(
+                &format!("{label} SciPy single parity (abs/rel {SCIPY_PARITY_TOL:.1e})"),
+                actual,
+                scipy_single,
+                SCIPY_PARITY_TOL,
+                SCIPY_PARITY_TOL,
+            );
+        }
     }
 }
 
@@ -209,4 +221,171 @@ fn derivative_order_above_scipy_limit_is_a_typed_error() {
     assert!(sph_legendre_p_all(2, 1, 0.25, 3).is_err());
     assert!(sph_harm_y(2, 1, 0.25, 0.5, 3).is_err());
     assert!(sph_harm_y_all(2, 1, 0.25, 0.5, 3).is_err());
+}
+
+#[test]
+fn endpoint_values_and_derivatives_match_pole_limits() {
+    let degree_count = 3;
+    for z in [-1.0, 1.0] {
+        let legendre = legendre_p_all(2, z, 2).expect("valid derivative order");
+        for degree in 0..=2 {
+            let n = degree as f64;
+            let first = n * (n + 1.0) / 2.0;
+            let second = (n - 1.0) * n * (n + 1.0) * (n + 2.0) / 8.0;
+            let sign = if z < 0.0 && degree % 2 == 1 {
+                -1.0
+            } else {
+                1.0
+            };
+            close_real(
+                "Legendre endpoint value",
+                legendre[degree],
+                if z > 0.0 {
+                    1.0
+                } else {
+                    (-1.0_f64).powi(degree as i32)
+                },
+                POLE_ABS_TOL,
+                POLE_REL_TOL,
+            );
+            close_real(
+                "Legendre endpoint first derivative",
+                legendre[degree_count + degree],
+                if z > 0.0 { first } else { -sign * first },
+                POLE_ABS_TOL,
+                POLE_REL_TOL,
+            );
+            close_real(
+                "Legendre endpoint second derivative",
+                legendre[2 * degree_count + degree],
+                if z > 0.0 { second } else { sign * second },
+                POLE_ABS_TOL,
+                POLE_REL_TOL,
+            );
+        }
+
+        let associated = assoc_legendre_p_all(2, 2, z, LegendreType::Ferrers, false, 2)
+            .expect("valid derivative order");
+        let plane = degree_count * 5;
+        for order in [-2, 2] {
+            let index = 2 * 5 + (order + 2) as usize;
+            let factor = if order < 0 { 1.0 / 8.0 } else { 3.0 };
+            close_real(
+                "associated Legendre endpoint value",
+                associated[index],
+                0.0,
+                POLE_ABS_TOL,
+                POLE_REL_TOL,
+            );
+            close_real(
+                "associated Legendre endpoint first derivative",
+                associated[plane + index],
+                -2.0 * z * factor,
+                POLE_ABS_TOL,
+                POLE_REL_TOL,
+            );
+            close_real(
+                "associated Legendre endpoint second derivative",
+                associated[2 * plane + index],
+                -2.0 * factor,
+                POLE_ABS_TOL,
+                POLE_REL_TOL,
+            );
+        }
+    }
+
+    let coefficient_m1 = (3.0 / (8.0 * core::f64::consts::PI)).sqrt();
+    let coefficient_m2 = (15.0 / (8.0 * core::f64::consts::PI)).sqrt();
+    for theta in [0.0, core::f64::consts::PI] {
+        let at_north_pole = theta == 0.0;
+        let spherical = sph_legendre_p_all(2, 2, theta, 2).expect("valid derivative order");
+        let plane = degree_count * 5;
+        for order in [-1, 1] {
+            let index = 5 + (order + 2) as usize;
+            let derivative_sign = if (order > 0) == at_north_pole {
+                -1.0
+            } else {
+                1.0
+            };
+            close_real(
+                "spherical Legendre first-order pole value",
+                spherical[index],
+                0.0,
+                POLE_ABS_TOL,
+                POLE_REL_TOL,
+            );
+            close_real(
+                "spherical Legendre first-order pole derivative",
+                spherical[plane + index],
+                derivative_sign * coefficient_m1,
+                POLE_ABS_TOL,
+                POLE_REL_TOL,
+            );
+            close_real(
+                "spherical Legendre first-order pole second derivative",
+                spherical[2 * plane + index],
+                0.0,
+                POLE_ABS_TOL,
+                POLE_REL_TOL,
+            );
+        }
+        for order in [-2, 2] {
+            let index = 2 * 5 + (order + 2) as usize;
+            close_real(
+                "spherical Legendre second-order pole value",
+                spherical[index],
+                0.0,
+                POLE_ABS_TOL,
+                POLE_REL_TOL,
+            );
+            close_real(
+                "spherical Legendre second-order pole first derivative",
+                spherical[plane + index],
+                0.0,
+                POLE_ABS_TOL,
+                POLE_REL_TOL,
+            );
+            close_real(
+                "spherical Legendre second-order pole second derivative",
+                spherical[2 * plane + index],
+                coefficient_m2,
+                POLE_ABS_TOL,
+                POLE_REL_TOL,
+            );
+        }
+
+        let phi = 0.37;
+        let harmonics = sph_harm_y_all(2, 2, theta, phi, 2).expect("valid derivative order");
+        for (degree, order) in [(1_i32, -1_i32), (1, 1), (2, -2), (2, 2)] {
+            let single = sph_harm_y(degree, order, theta, phi, 2).expect("valid derivative order");
+            let index = degree as usize * 5 + (order + 2) as usize;
+            for slot in 0..7 {
+                close_complex(
+                    "spherical harmonic all/single at a pole",
+                    harmonics[slot * plane + index],
+                    single[slot],
+                    POLE_ABS_TOL,
+                    POLE_REL_TOL,
+                );
+            }
+        }
+
+        let signed_pole_derivative = if at_north_pole { -1.0 } else { 1.0 };
+        let positive_m1 = sph_harm_y(1, 1, theta, phi, 2).expect("valid derivative order");
+        close_complex(
+            "spherical harmonic m=1 theta derivative at a pole",
+            positive_m1[1],
+            Complex64::from_polar(signed_pole_derivative * coefficient_m1, phi),
+            POLE_ABS_TOL,
+            POLE_REL_TOL,
+        );
+        let positive_m2 = sph_harm_y(2, 2, theta, phi, 2).expect("valid derivative order");
+        close_complex(
+            "spherical harmonic m=2 theta-theta derivative at a pole",
+            positive_m2[3],
+            Complex64::from_polar(coefficient_m2, 2.0 * phi),
+            POLE_ABS_TOL,
+            POLE_REL_TOL,
+        );
+    }
 }

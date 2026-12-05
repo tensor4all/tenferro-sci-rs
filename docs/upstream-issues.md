@@ -21,6 +21,39 @@ SciPy's AI policy asks that issues there be written by a human.
   (`stable()`). Keep this after upgrading mpmath; it guards against the same
   class of bug in other functions.
 
+## mpmath 1.3.0: Ferrers `legenp` endpoint values can be infinite
+
+- **Affects:** `mpmath.legenp(n, m, z, type=2)` at `z = ±1` for positive integer
+  orders, where the associated Legendre value can be finite.
+- **Example:** `mp.legenp(2, 2, 1, type=2)` returns `+inf`, while
+  `P_2^2(z) = 3(1 - z²)` gives `0` at `z = 1`. For `theta = pi`, composing
+  `mp.legenp` with `cos(theta)` can also produce infinities or NaNs instead of
+  the finite spherical Legendre endpoint value.
+- **Evidence:** mpmath 1.3.0 at 128 and 256 bits; the polynomial and normalized
+  spherical recurrences agree with SciPy 1.16.3 at both poles.
+- **Upstream:** not reported.
+- **Here:** `scripts/gen_legendre_spherical_reference.py` uses its integer-degree
+  derivative formula at `z = ±1`, and the normalized theta recurrence for
+  spherical endpoint references. Interior value rows continue to check against
+  `mpmath.legenp`; spherical-harmonic values use `mpmath.spherharm`.
+
+## SciPy 1.16.3: normalized associated-Legendre endpoint derivatives omit `norm`
+
+- **Affects:** `scipy.special.assoc_legendre_p` and
+  `assoc_legendre_p_all` at Ferrers endpoints with `norm=True` and `diff_n > 0`.
+- **Example:** for degree 2, order 2, the unnormalized derivatives at `z = -1`
+  are `[6, -6]`; the normalized derivatives are `[1.9364916731037085,
+  -1.9364916731037085]`. SciPy 1.16.3 returns the unnormalized derivatives.
+  For order -2 it returns `[0.25, -0.25]` rather than the normalized values
+  `[1.9364916731037085, -1.9364916731037085]`.
+- **Evidence:** `tests/data/legendre_spherical.csv` keeps SciPy all and single
+  outputs alongside the 128/256-bit mpmath polynomial derivatives; both SciPy
+  APIs agree with each other, but not with the normalized mathematical values.
+- **Upstream:** not reported; SciPy's AI issue policy calls for a human report.
+- **Here:** endpoint derivatives remain mathematically normalized and are
+  checked against mpmath. The fixture test qualifies SciPy parity only for
+  normalized Ferrers endpoint derivatives; all other parity rows remain checked.
+
 ## scipy/xsref: wrong `beta` / `betaln` references when `a + b` is not exact at dps = 100
 
 - **Affects:** xsref `c5fde949`, `tables/scipy_special_tests/beta/*_d_d-d.parquet`
