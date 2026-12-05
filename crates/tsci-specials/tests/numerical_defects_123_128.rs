@@ -135,10 +135,10 @@ fn issue_128_gegenbauer_small_nonzero_alpha() {
 fn issue_128_gegenbauer_tiny_alpha_matches_chebyshev_n6() {
     let expected = [
         -0.9659258262890683,
-        -0.7071067811865476,
+        -core::f64::consts::FRAC_1_SQRT_2,
         -0.25881904510252074,
         0.25881904510252074,
-        0.7071067811865476,
+        core::f64::consts::FRAC_1_SQRT_2,
         0.9659258262890683,
     ];
     let nodes = roots_gegenbauer(6, 1e-20).unwrap();
