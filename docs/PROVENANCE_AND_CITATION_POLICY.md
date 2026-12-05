@@ -20,8 +20,9 @@ every license or notice file in a crate is named by at least one row.
 **Status of this file.** The `tsci-optimize` and `tsci-interpolate` rows were checked
 against the module headers and the license files of the crates. The `tsci-specials`
 lineage is taken from its license files and the module headers of
-`src/xsf/`; the per-function algorithm origins of `tsci-specials` are **not yet
-mapped** and are marked so below. The table claims no more than was verified.
+`src/xsf/`. The per-function algorithm origins of `tsci-specials` are partly
+mapped; the Gauss quadrature rules have a separate row below, and the remaining
+unmapped families are listed there. The table claims no more than was verified.
 
 ## Citation policy
 
@@ -154,12 +155,14 @@ Each license file lists the source files it applies to, as the file itself says.
 | `tsci-specials` | Double-double scalar `Df64` (feature `xprec`) | [`xprec`](https://crates.io/crates/xprec) 0.2.3 (MIT per crates.io; repository [tuwien-cms/xprec-rs](https://github.com/tuwien-cms/xprec-rs)) | Backend (optional dependency) | — |
 | `tsci-specials` | Reference data (`tests/data/xsref/*`) | [xsref](https://github.com/scipy/xsref) (SciPy), the reference tables of xsf's own test suite, imported by `scripts/import_xsref.py` | Derived (license): the tables are xsref's data, converted to CSV, with an mpmath double-double value added | `LICENSE-BSD-3-Clause-xsref` (copyright SciPy 2025): states no scope; `scripts/import_xsref.py` names xsref as BSD-3-Clause and writes `tests/data/xsref/*`. No source header names it |
 | `tsci-specials` chi-square functions | Gamma reductions and boundary conventions | xsf `include/xsf/stats.h` and `include/xsf/cephes/chdtr.h` (`chdtr`, `chdtrc`, `chdtri`) at `31177fd9a458539cf05c04d215341245d0245e53` | Derived (license): public reductions/conventions in `src/chi_square.rs`; exceptional range formulas independently implement DLMF 8.7.3 and the small-shape E1 limit, using the existing scalar gamma kernels | `LICENSE-BSD-3-Clause-xsf`, `LICENSE-BSD-3-Clause-cephes` |
+| `tsci-specials::roots_*` | Fifteen Gauss quadrature node and weight constructors, including `mu`; SciPy's 15 public `roots_*` functions and the shared `_gen_roots_and_weights` and `_roots_hermite_asy` helpers | SciPy v1.16.3 `scipy/special/_orthogonal.py` at `b9105ccc2237f57acb1060202cd77f6dd264fb34`; `colmat` supplies the symmetric tridiagonal EVD, and the Hermite large-order path follows SciPy's Tricomi/Gatteschi initial guesses and Townsend–Trogdon–Olver asymptotics | Port: `src/gauss_roots.rs` records the source revision and follows SciPy's recurrence, Newton polishing, derivative weights and symmetry handling; implementation is `f64` only | `LICENSE-BSD-3-Clause-scipy` (`src/gauss_roots.rs`) |
 | `tsci-specials` chi-square tests | Regression cases and imported inputs | SciPy `scipy/special/tests/test_basic.py` at `b9105ccc2237f57acb1060202cd77f6dd264fb34`; xsref chi-square binary64 tables at `c5fde949accb98bcad515b19af1cd64bed8cb19d` | Derived (license): `tests/chi_square.rs`; `tests/data/chi_square_xsref_inputs.csv` via `scripts/import_chi_square_inputs.py`. Mathematical references are independently computed by `scripts/gen_chi_square_reference.py` | `LICENSE-BSD-3-Clause-scipy`, `LICENSE-BSD-3-Clause-xsref`, explicitly scoped to the covered files |
 | `tsci-specials` | Poisson wrappers (`src/poisson.rs`) | scipy/xsf `include/xsf/cephes/pdtr.h` at `31177fd9a458539cf05c04d215341245d0245e53` | Derived (license): domains and reductions, with an independent large-count recurrence (DLMF 8.8.6) | `LICENSE-BSD-3-Clause-xsf`, `LICENSE-BSD-3-Clause-cephes`; Moshier 1984, 1987, 1995 and SciPy developers 2024 |
 | `tsci-specials` | Poisson regression tests | SciPy `special/tests/test_basic.py` at `b9105ccc2237f57acb1060202cd77f6dd264fb34` | Port: zero-mean, complement and canonical integer inverse regressions; Rust requires an explicit integer count | `LICENSE-BSD-3-Clause-scipy` |
 | `tsci-specials` | Poisson upstream fixtures | scipy/xsref `tables/scipy_special_tests/{pdtr,pdtrc,pdtri}` at `c5fde949accb98bcad515b19af1cd64bed8cb19d` | Derived (license): all 69 inputs, values and GCC/Darwin bounds via `scripts/import_poisson_inputs.py` | `LICENSE-BSD-3-Clause-xsref` |
 | `tsci-specials` | Poisson mathematical fixtures | mpmath 1.3.0 via `scripts/gen_poisson_reference.py` | Generated (runtime): independent defining integrals/saddle-density expansion, inverse refinement and positive-sum self-checks; no runtime SciPy dependency | Two precisions at least 256/640 bits; extra bits reconstruct sparse inputs before inverse evaluation; SciPy 1.16.3 parity stored separately |
 | `tsci-specials` | Reference data (`tests/data/*.csv`) | SciPy 1.16.3 and mpmath 1.3.0 (numpy 2.3.5), run by `scripts/gen_specials_reference.py` and the other `scripts/gen_*` | Generated (runtime) | — |
+| `tsci-specials` Gauss quadrature references (`tests/data/gauss_roots.csv`) | Nodes, weights, moments and `mu` for all 15 public root families | `scripts/gen_gauss_roots_reference.py`: mpmath 1.3.0 at 256 and 640 bits, checked to `2^-150`, and SciPy 1.16.3 parity stored separately | Generated (runtime); includes orders 1–10 for each family, alternate valid parameters, and Hermite orders 150, 151 and 257 | — |
 
 **Not yet mapped (`tsci-specials`).** The per-function algorithm origins (which
 paper or book each Cephes, specfun, xsf or `few_special_functions` routine
@@ -169,8 +172,8 @@ its row in "Algorithm origins" as **not yet mapped**. Families to be mapped, as
 `src/xsf/` and `src/generic/` have them: gamma family (`gamma`, `beta`, `poch`,
 `lgam1p`, `psi`, `trigamma`, `digammainv`, `zeta`, `zetac`, `gen_harmonic`,
 `stirling2`, `binom`), elliptic integrals and Carlson forms, error-function
-family and the Faddeeva-based functions, `owens_t`, orthogonal polynomials
-and `hyp2f1`, Legendre functions and `specfun`, elementary helpers (`log`,
+family and the Faddeeva-based functions, `owens_t`, orthogonal-polynomial
+evaluation functions and `hyp2f1`, Legendre functions and `specfun`, elementary helpers (`log`,
 `log_exp`, `sindg`, `tandg`), and the families re-exported from
 `few_special_functions`.
 
@@ -196,4 +199,5 @@ are welcome. DOIs were checked against Crossref on 2026-11-29.
 | Spence's function | `tsci_specials::spence` | NIST Digital Library of Mathematical Functions, §25.12, [dlmf.nist.gov/25.12](https://dlmf.nist.gov/25.12) |
 | Real Lambert W branches | `tsci_specials::lambertw` | R. M. Corless, G. H. Gonnet, D. E. G. Hare, D. J. Jeffrey, and D. E. Knuth, “On the Lambert W function,” *Adv. Comput. Math.* 5, 329–359 (1996), [doi:10.1007/BF02124750](https://doi.org/10.1007/BF02124750); T. Fukushima, “Precise and fast computation of Lambert W function by piecewise minimax rational function approximation with variable transformation” (2020) |
 | Error-free two-word transformations | `tsci-specials` binary64 kernels | D. E. Knuth, *The Art of Computer Programming*, Vol. 2 (TwoSum); T. J. Dekker, “A floating-point technique for extending the available precision,” *Numer. Math.* 18(3), 224–242 (1971), [doi:10.1007/BF01397083](https://doi.org/10.1007/BF01397083) |
-| Per-function algorithms of every other `tsci-specials` family (gamma family, elliptic integrals, Carlson forms, error functions, `owens_t`, `stirling2`, `trigamma`, orthogonal polynomials, `hyp2f1`, Legendre, elementary helpers, `few_special_functions` families) | `tsci-specials` | **Not yet mapped** |
+| Gauss quadrature from orthogonal-polynomial recurrences; large-order Hermite asymptotics | `tsci_specials::roots_*` | G. H. Golub and J. H. Welsch, “Calculation of Gauss Quadrature Rules,” *Math. Comp.* 23(106), 221–230 (1969), [doi:10.1090/S0025-5718-69-99647-1](https://doi.org/10.1090/S0025-5718-69-99647-1); A. Townsend, T. Trogdon, and S. Olver, “Fast computation of Gauss quadrature nodes and weights on the whole real line,” *IMA J. Numer. Anal.* 36(1), 337–358 (2016), [doi:10.1093/imanum/drv002](https://doi.org/10.1093/imanum/drv002) |
+| Per-function algorithms of every other `tsci-specials` family (gamma family, elliptic integrals, Carlson forms, error functions, `owens_t`, `stirling2`, `trigamma`, orthogonal-polynomial evaluation functions, `hyp2f1`, Legendre, elementary helpers, `few_special_functions` families) | `tsci-specials` | **Not yet mapped** |

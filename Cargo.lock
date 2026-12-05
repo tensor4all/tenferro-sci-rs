@@ -687,8 +687,10 @@ dependencies = [
 name = "tsci-specials"
 version = "0.1.0"
 dependencies = [
+ "colmat",
  "few_special_functions",
  "num-traits",
+ "thiserror 2.0.21",
  "xprec",
 ]
 
