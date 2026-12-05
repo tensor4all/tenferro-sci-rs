@@ -21,7 +21,7 @@ This file only records what is specific to `tenferro-sci-rs`. The repository's o
   `cargo test --profile ci --workspace`, `cargo clippy -p specials --features xprec --all-targets -- -D warnings`,
   `cargo test --profile ci -p specials --features xprec`, and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`.
 
-## Anything here that departs from the shared rules
+## CI status
 
-The repository has no crate yet, so the `fmt`, `clippy`, `test`, `msrv` and `docs` jobs skip until the first PR adds
-the root `Cargo.toml`. That PR makes them run.
+The workspace is present, so the `fmt`, `clippy`, `test`, `msrv` and `docs` jobs run. The required checks workflow also
+compares the committed minimize and interpolate reference data with their generator scripts.
