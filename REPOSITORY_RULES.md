@@ -21,9 +21,11 @@ Where this file and the code disagree, the code wins and this file is fixed.
   `Vector`/`LinearMap`-style implementations for tenferro tensors, autodiff
   rules, batching, traced use and GPU execution. A user depends on one
   `tenferro-<module>` crate; it re-exports the core it wraps.
-- Crate names follow SciPy's module names: `tenferro-krylov`,
-  `tenferro-optimize`, `tenferro-special`, `tenferro-integrate`,
-  `tenferro-interpolate`. There is no facade crate.
+- Tensor-facing crate names follow SciPy's module names:
+  `tenferro-krylov`, `tenferro-optimize`, `tenferro-special`,
+  `tenferro-integrate` and `tenferro-interpolate`. Independent core crates use
+  the `tsci-<module>` package names and `tsci_<module>` Rust identifiers (for
+  example, `tsci-specials` / `tsci_specials`). There is no facade crate.
 - Matrix functions (`expm`, `logm`, `sqrtm`), Schur and polar decompositions
   belong in `tenferro-linalg` in tenferro-rs, and FFT variants in
   `tenferro-fft`, not here.

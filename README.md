@@ -5,7 +5,8 @@ in the role SciPy plays for NumPy: Krylov solvers, optimizers, special
 functions, integrators and interpolation. CPU first, autodiff wherever
 possible, GPU where it pays.
 
-**Status:** just started. No crate is published yet. The design is in
+**Status:** Three independent core crates are implemented; none is published
+yet. The tensor-facing `tenferro-*` crates remain planned. The design is in
 [tensor4all-meta · docs/design/tenferro-sci.md](https://github.com/tensor4all/tensor4all-meta/blob/main/docs/design/tenferro-sci.md).
 
 ![tenferro-sci-rs crates sit on tenferro and on pure Rust algorithm cores that any Rust code can use](https://raw.githubusercontent.com/tensor4all/tensor4all-meta/main/docs/design/figures/sci_layers.svg)
