@@ -81,7 +81,20 @@ TOLERANCES = {
 }
 
 
-def _case(case_id, function, args, *, weights=None, option="", kind="scalar", status="value"):
+def _case(
+    case_id,
+    function,
+    args,
+    *,
+    weights=None,
+    option="",
+    kind="scalar",
+    status="value",
+    math_rtol=None,
+    math_atol=None,
+    scipy_rtol=None,
+    scipy_atol=None,
+):
     rtol, atol = TOLERANCES[function]
     return {
         "id": case_id,
@@ -92,10 +105,10 @@ def _case(case_id, function, args, *, weights=None, option="", kind="scalar", st
         "kind": kind,
         "scipy": None,
         "mpmath": None,
-        "math_rtol": rtol,
-        "math_atol": atol,
-        "scipy_rtol": rtol,
-        "scipy_atol": atol,
+        "math_rtol": rtol if math_rtol is None else math_rtol,
+        "math_atol": atol if math_atol is None else math_atol,
+        "scipy_rtol": rtol if scipy_rtol is None else scipy_rtol,
+        "scipy_atol": atol if scipy_atol is None else scipy_atol,
         "rust_status": status,
     }
 
@@ -285,6 +298,24 @@ def _cases():
         (math.nan, 1.0),
     ):
         cases.append(_case(f"kl_div_{len(cases)}", "kl_div", [x, y]))
+    for case_id, delta in (
+        ("kl_div_close_1e-8", 1e-8),
+        ("kl_div_close_1e-10", 1e-10),
+        ("kl_div_close_1e-12", 1e-12),
+        ("kl_div_close_1e-14", 1e-14),
+    ):
+        cases.append(
+            _case(
+                case_id,
+                "kl_div",
+                [1.0 + delta, 1.0],
+                kind="parity_divergence",
+                math_rtol=8e-15,
+                math_atol=0.0,
+                scipy_rtol=8e-15,
+                scipy_atol=0.0,
+            )
+        )
     for delta, residual in ((1.0, 0.5), (1.0, 2.0), (0.0, 2.0), (-1.0, 1.0), (1.0, math.inf), (1.0, math.nan)):
         cases.append(_case(f"huber_{len(cases)}", "huber", [delta, residual]))
     for delta, residual in (
@@ -312,25 +343,43 @@ def _cases():
         (math.nan, 0.0),
     ):
         cases.append(_case(f"powm1_{len(cases)}", "powm1", [x, y]))
-
-    for x, n in (
-        (0.0, 1),
-        (math.pi, 4),
-        (2 * math.pi, 2),
-        (2 * math.pi, 3),
-        (4 * math.pi, 2),
-        (-2 * math.pi, 2),
-        (math.pi / 2, 4),
-        (2 * math.pi + 1e-9, 4),
-        (2 * math.pi - 1e-9, 4),
-        (math.inf, 4),
-        (math.nan, 4),
-        (0.3, 0),
-        (0.3, -2),
-        (0.3, 2.5),
-        (0.3, math.inf),
+    for case_id, x, y in (
+        ("powm1_negative_even_above_minus_one", -0.9999999999, 4.0),
+        ("powm1_negative_even_below_minus_one", -1.000000000001, 2.0),
     ):
-        cases.append(_case(f"diric_{len(cases)}", "diric", [x, n]))
+        cases.append(
+            _case(
+                case_id,
+                "powm1",
+                [x, y],
+                math_rtol=8e-15,
+                math_atol=0.0,
+                scipy_rtol=8e-15,
+                scipy_atol=0.0,
+            )
+        )
+
+    for case_id, x, n in (
+        ("diric_zero", 0.0, 1),
+        ("diric_pi", math.pi, 4),
+        ("diric_two_pi_even", 2 * math.pi, 2),
+        ("diric_two_pi_odd", 2 * math.pi, 3),
+        ("diric_four_pi", 4 * math.pi, 2),
+        ("diric_negative_two_pi", -2 * math.pi, 2),
+        ("diric_half_pi", math.pi / 2, 4),
+        ("diric_above_two_pi", 2 * math.pi + 1e-9, 4),
+        ("diric_below_two_pi", 2 * math.pi - 1e-9, 4),
+        ("diric_small_x_large_order_1", 2e-14, 1e14),
+        ("diric_small_x_large_order_2", 1e-15, 1e16),
+        ("diric_infinity", math.inf, 4),
+        ("diric_nan", math.nan, 4),
+        ("diric_zero_order", 0.3, 0),
+        ("diric_negative_order", 0.3, -2),
+        ("diric_noninteger_order", 0.3, 2.5),
+        ("diric_infinite_order", 0.3, math.inf),
+    ):
+        kind = "parity_divergence" if case_id.startswith("diric_small_x_large_order") else "scalar"
+        cases.append(_case(case_id, "diric", [x, n], kind=kind))
 
     return cases
 

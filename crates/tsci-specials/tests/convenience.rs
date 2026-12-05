@@ -267,6 +267,19 @@ fn convenience_functions_match_mpmath_and_scipy_references() {
                 row.math_atol,
             );
         }
+        if row.kind == "parity_divergence" {
+            let scipy_value = match row.function.as_str() {
+                "diric" => "1.0",
+                "kl_div" => "0.0",
+                _ => panic!("{}: unexpected SciPy parity divergence", row.id),
+            };
+            assert_eq!(
+                row.scipy, scipy_value,
+                "{}: recorded SciPy divergence",
+                row.id
+            );
+            continue;
+        }
         if row.kind == "sign_divergence" {
             let math = floats(&row.mpmath);
             assert_close(
