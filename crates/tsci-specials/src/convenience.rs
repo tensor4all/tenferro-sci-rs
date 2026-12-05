@@ -967,8 +967,10 @@ pub fn pseudo_huber(delta: f64, r: f64) -> f64 {
         return f64::INFINITY;
     }
     // delta (hypot(delta, r) - delta) = delta r² / (hypot(delta, r) + delta),
-    // arranged with the smaller of delta and |r| as the ratio so that no
-    // intermediate under- or overflows when the result is representable.
+    // arranged with the smaller of delta and |r| as the ratio. For |r| <= delta
+    // the result is (|r| / (1 + hypot(1, ratio))) * |r| ~ r²/2: no intermediate
+    // underflows before the final product, which is subnormal or zero only when
+    // the true r²/2 is. For |r| > delta, delta/|r| is the ratio.
     if magnitude <= delta {
         let ratio = magnitude / delta;
         (magnitude / (1.0 + 1.0_f64.hypot(ratio))) * magnitude
