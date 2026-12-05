@@ -62,6 +62,10 @@ fn issue_125_pseudo_huber_ratio_below_subnormal() {
     );
     assert_rel("large residual", pseudo_huber(1e200, 1e-100), 5e-201, 2e-10);
     assert_rel("tiny delta", pseudo_huber(1e-200, 1e200), 1.0, 2e-10);
+    // |r| <= delta with r² ~ 1e-306 and a subnormal r²/2 = 5e-321: still
+    // representable, so it must not flush to zero (0.5% for the subnormal).
+    assert_rel("r² normal", pseudo_huber(1e-100, 1e-153), 5e-307, 2e-10);
+    assert_rel("r² subnormal", pseudo_huber(1e-100, 1e-160), 5e-321, 5e-3);
 }
 
 #[test]
