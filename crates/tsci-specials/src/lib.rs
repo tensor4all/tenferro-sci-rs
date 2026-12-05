@@ -34,7 +34,7 @@
 //!
 //! # SciPy mapping
 //!
-//! | `scipy.special` | `tsci-specials` | Checked accuracy or scalar support |
+//! | `scipy.special` | `tsci-specials` | Checked accuracy against mpmath/SciPy or scalar support |
 //! | --- | --- | --- |
 //! | `gamma(x)` | [`gamma`] | 1e-29 |
 //! | `gammaln(x)` | [`lgamma`] | 1e-29 |
@@ -143,6 +143,12 @@
 //! | `legendre_p(n, z)` | [`legendre_p`] | 2e-29 |
 //! | `assoc_legendre_p(n, m, z)` (`branch_cut` 2 and 3, `norm`) | [`assoc_legendre_p`], [`assoc_legendre_p_norm`] | 1e-29 |
 //! | `sph_legendre_p(n, m, θ)` | [`sph_legendre_p`] | 1e-29 (relative accuracy of `sin θ`, an absolute 1e-32, next to multiples of `π` for `m != 0`) |
+//! | `legendre_p_all(n, z, diff_n)` | [`legendre_p_all`] | `f64` only; `8e-13` absolute + `8e-13` relative to the larger magnitude against mpmath, and separately against SciPy all/single outputs |
+//! | `assoc_legendre_p_all(n, m, z, branch_cut, norm, diff_n)` | [`assoc_legendre_p_all`] | `f64` only; `8e-13` absolute + `8e-13` relative to the larger magnitude against mpmath, and separately against SciPy all/single outputs |
+//! | `sph_legendre_p_all(n, m, θ, diff_n)` | [`sph_legendre_p_all`] | `f64` only; `8e-13` absolute + `8e-13` relative to the larger magnitude against mpmath, and separately against SciPy all/single outputs |
+//! | `sph_harm_y(n, m, θ, φ, diff_n)` | [`sph_harm_y`] | `f64` only; complex value, gradient and Hessian checked to `8e-13` absolute + `8e-13` relative against mpmath and SciPy |
+//! | `sph_harm_y_all(n, m, θ, φ, diff_n)` | [`sph_harm_y_all`] | `f64` only; complex value, gradient and Hessian checked to `8e-13` absolute + `8e-13` relative against mpmath and SciPy all/single outputs |
+//! | `assoc_laguerre(x, n, k)` | [`assoc_laguerre`] | `f64` only; `8e-13` absolute + `8e-13` relative against mpmath and SciPy 1.16.3 |
 //! | `lqn(n, x)` | [`lqn`] | 2e-29 for `Q_n`; the derivative loses a factor `1/abs(1 - x^2)`; at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `lqmn(m, n, x)` | [`lqmn`] | 2e-29, with a factor `1/abs(1 - x^2)^m` (`m + 1` for the derivative); at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `j0(x)`, `j1(x)` (`cyl_bessel_j0`, `cyl_bessel_j1`) | [`j0`], [`j1`] | `Df64`: 2e-29 for `abs(x)` up to 1e308; `f64`: on the Arb audit grid, at most 3.14/3.96 ulp of `max(abs(J), M)`, `M = sqrt(J^2 + Y^2)`, and at most 1.2/1.5 relative ulp around the first 11/10 zeros below `11 π`; absolute at larger zeros (see [`j0`]) |
@@ -163,11 +169,11 @@
 //! degree (work linear in `n`; Miller's backward recurrence for `lqn`, `lqmn` at `abs(x) > 1`), and
 //! the `_int` suffix marks SciPy's integer-degree loop where the real-degree one has the same name.
 //! The work and the limits of each function are in its documentation; the limits of the `f64`
-//! kernels (xsf's, with its overflow and cancellation) are in `docs/upstream-issues.md`. Not
-//! provided: the derivatives of the Legendre functions with respect to the argument (xsf's `dual`
-//! numbers; `lqn` and `lqmn` return the first derivative), the complex-argument overloads,
-//! `sph_harm` (complex result), and SciPy's `kelvin` (the four complex Kelvin values at once) and
-//! the Kelvin zeros (`ber_zeros`, ...). The Kelvin functions cost a fixed number of terms in
+//! kernels (xsf's, with its overflow and cancellation) are in `docs/upstream-issues.md`. The
+//! scalar Legendre entrypoints remain value-only; the `_all` entrypoints return derivatives through
+//! second order. Not provided: complex-argument Legendre overloads, the older `sph_harm` spelling,
+//! SciPy's `kelvin` (the four complex Kelvin values at once), or the Kelvin zeros (`ber_zeros`, ...).
+//! The Kelvin functions cost a fixed number of terms in
 //! `f64` (at most 60 per series, 18 asymptotic terms); in `Df64` at most 20 series terms, 75
 //! (first kind) or 92 (second kind) quadrature nodes, or at most 42 Hankel terms (13 at x = 1100).
 //!
@@ -284,6 +290,7 @@ mod extra_specials;
 
 mod gauss_roots;
 mod generic;
+mod legendre_derivatives;
 mod poisson;
 mod real;
 mod wrightomega;
@@ -301,6 +308,10 @@ pub use gauss_roots::{
     roots_sh_chebyt, roots_sh_chebyu, roots_sh_jacobi, roots_sh_legendre,
 };
 pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
+pub use legendre_derivatives::{
+    assoc_laguerre, assoc_legendre_p_all, legendre_p_all, sph_harm_y, sph_harm_y_all,
+    sph_legendre_p_all, LegendreAllError,
+};
 pub use poisson::{pdtr, pdtrc, pdtri};
 pub use real::{Real, Strategy};
 pub use wrightomega::wrightomega;
