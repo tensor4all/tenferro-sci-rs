@@ -6,7 +6,8 @@
 
 Usage: uv run scripts/import_bessel_ratio_inputs.py /path/to/xsref
 Source: scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d,
-tables/scipy_special_tests/{iv_ratio,iv_ratio_c}. See specials/LICENSE-BSD-3-Clause-xsref.
+tables/scipy_special_tests/{iv_ratio,iv_ratio_c}. See
+crates/tsci-specials/LICENSE-BSD-3-Clause-xsref.
 """
 from pathlib import Path
 import subprocess
