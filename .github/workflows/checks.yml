@@ -89,6 +89,44 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc $LOCKED --workspace --no-deps
 
+  wasm32-unknown-unknown:
+    name: core crates (wasm32-unknown-unknown)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Detect the workspace
+        id: ws
+        run: |
+          if [ -f Cargo.toml ]; then echo "present=true" >> "$GITHUB_OUTPUT"
+          else echo "present=false" >> "$GITHUB_OUTPUT"; echo "No Cargo.toml yet; skipping the Rust gates."; fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.ws.outputs.present == 'true'
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.ws.outputs.present == 'true'
+        with:
+          key: tenferro-${{ inputs.tenferro }}-wasm32-unknown-unknown
+
+      - name: cargo build specials (default features)
+        if: steps.ws.outputs.present == 'true'
+        run: cargo build --locked --target wasm32-unknown-unknown -p specials
+
+      - name: cargo build specials --features xprec
+        if: steps.ws.outputs.present == 'true'
+        run: cargo build --locked --target wasm32-unknown-unknown -p specials --features xprec
+
+      - name: cargo build minimize
+        if: steps.ws.outputs.present == 'true'
+        run: cargo build --locked --target wasm32-unknown-unknown -p minimize
+
+      - name: cargo build interpolate
+        if: steps.ws.outputs.present == 'true'
+        run: cargo build --locked --target wasm32-unknown-unknown -p interpolate
+
   # Default features of `specials` are empty. A suite gated as a whole file behind `xprec` would compile to an empty binary and
   # pass with `0 tests`, so the log is checked: every suite under crates/specials/tests must run >= 1 test.
   specials-default:
