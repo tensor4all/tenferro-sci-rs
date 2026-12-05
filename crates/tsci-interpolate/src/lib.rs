@@ -1,6 +1,6 @@
-//! Rational approximation in pure Rust: [`Aaa`], a port of SciPy's `scipy.interpolate.AAA`, and the barycentric rational
-//! function [`BarycentricRational`] it is built on (`_BarycentricRational` in SciPy), which `FloaterHormannInterpolator` will
-//! reuse.
+//! Interpolation algorithms in pure Rust: [`Aaa`], a port of SciPy's `scipy.interpolate.AAA`; the barycentric rational
+//! function [`BarycentricRational`] it is built on (`_BarycentricRational` in SciPy); and rectilinear-grid interpolation
+//! through [`RegularGridInterpolator`] and [`interpn`].
 //!
 //! The crate is an independent core: it depends on no tenferro crate, takes plain slices (`&[f64]` or `&[Complex<f64>]`) and
 //! returns `Vec`s. The tensor, autodiff and batching layer is `tenferro-interpolate`'s job. The linear algebra (the SVD that
@@ -31,9 +31,10 @@
 //!
 //! # SciPy mapping
 //!
-//! The reference is SciPy 1.16.3 (commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`), `scipy/interpolate/_bary_rational.py`.
-//! The goal is mathematical parity, not bit-for-bit agreement: the tests replay SciPy's recorded runs
-//! (`tests/data/aaa/README.md` states the comparison and the tolerance of every quantity).
+//! The SciPy reference is version 1.16.3 (commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`). AAA follows
+//! `scipy/interpolate/_bary_rational.py`; regular-grid interpolation follows the API and boundary behavior of
+//! `scipy/interpolate/_rgi.py` and `_rgi_cython.pyx`. The goal is mathematical parity, not bit-for-bit agreement. Reference
+//! tests and tolerances are documented in `tests/data/aaa/README.md` and `tests/data/regular_grid/README.md`.
 //!
 //! | `scipy.interpolate` | `tsci-interpolate` | Agreement |
 //! |---|---|---|
@@ -46,9 +47,13 @@
 //! | `AAA.clean_up(cleanup_tol)` | [`Aaa::clean_up`] | The same doublets and support points; the new weights are optimal for the least-squares problem |
 //! | `_BarycentricRational.__call__`, `.poles`, `.residues`, `.roots` | [`BarycentricRational`] | As above; evaluation also for a batch shape, see below |
 //! | the `RuntimeWarning` "failed to converge" | [`Aaa::fit`] returns [`AaaError::NotConverged`]; [`Aaa::fit_best_effort`] returns the fit and [`AaaReport::converged`]` == false` | Deliberate: see below |
+//! | `RegularGridInterpolator(points, values, method, bounds_error, fill_value)` | [`RegularGridInterpolator::new`], [`GridInterpolationOptions`], [`GridInterpolationMethod`] | Linear and slinear agree with SciPy and independent mpmath references within `2e-13` relative to `max(1, abs(reference))`; nearest agrees exactly on the recorded grid and midpoint cases |
+//! | `RegularGridInterpolator.__call__(xi)` | [`RegularGridInterpolator::evaluate`] | Same values and boundary behavior on the 13 recorded 1-D to 4-D cases; this API returns a flat point-major row-major buffer |
+//! | `interpn(points, values, xi, method, bounds_error, fill_value)` | [`interpn`] | Same contract and case-specific tolerances as `RegularGridInterpolator::evaluate` |
 //!
-//! Not provided in this PR: `FloaterHormannInterpolator` (next), `pade`, and the multivariate case (AAA approximates a
-//! function of one variable).
+//! Grid interpolation currently supports `linear`, `nearest`, and `slinear`. Higher-order `cubic`, `quintic`, and `pchip`
+//! methods are not implemented. AAA remains a one-variable rational approximation; its planned Floater-Hormann and Pade
+//! counterparts are not provided.
 //!
 //! # How a caller learns that the fit did not converge
 //!
@@ -72,6 +77,12 @@
 //! - [`Scalar`] is sealed (`f64` and `Complex<f64>`), where the cores that need only vector operations are generic over a
 //!   caller-defined scalar: AAA is built on colmat's SVD, generalized eigenvalue solver and product, which exist for those two
 //!   types only (see [`Scalar`]).
+//! - [`RegularGridInterpolator`] and [`interpn`] take f64 axes and f64 or complex values. `values_shape` is explicit and the
+//!   values buffer and returned components use row-major order. Query batches have one leading point dimension and are passed
+//!   as one coordinate slice per point; SciPy also accepts arbitrary-rank `xi` leading dimensions.
+//! - Degree-one `slinear` is computed by the same multilinear corner blend as `linear`, without a spline solve. It requires
+//!   at least two finite knots on each axis. `linear` and `nearest` also accept singleton axes and strictly monotone axes
+//!   containing infinities; NaN knots are rejected.
 //! - Real data are real: `f64` input runs in real arithmetic like SciPy's `float64` path. SciPy's `x` and `y` may differ in
 //!   dtype (real `x`, complex `y`); here they are one type, so convert `x` to `Complex<f64>`.
 //! - SciPy's `y` must be one-dimensional for `AAA`; the batch shape lives in [`BarycentricRational`] only (for
@@ -84,9 +95,14 @@ extern crate self as tsci_interpolate;
 mod aaa;
 mod barycentric;
 mod linalg;
+mod regular_grid;
 mod scalar;
 
 pub use aaa::{Aaa, AaaConfig, AaaError, AaaReport};
 pub use barycentric::{BarycentricError, BarycentricRational};
 pub use linalg::LinalgError;
+pub use regular_grid::{
+    interpn, GridInterpolationError, GridInterpolationMethod, GridInterpolationOptions,
+    RegularGridInterpolator,
+};
 pub use scalar::{c64, Complex, Scalar};
