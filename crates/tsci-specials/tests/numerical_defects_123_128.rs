@@ -1,8 +1,10 @@
 //! Fixed-input regressions for tensor4all/tenferro-sci-rs#123-#128.
 //!
-//! The expected constants are the mpmath values (80 and 140 decimal digits,
-//! evaluated from the exact binary64 inputs) quoted in the issues, or closed
-//! forms stated next to each test. Nothing here is random or downloaded.
+//! The expected constants are printed by `scripts/gen_specials_defects_reference.py`
+//! (`uv run scripts/gen_specials_defects_reference.py`): mpmath 1.3.0 evaluated
+//! from the exact binary64 inputs at 300 and 500 bits, which must agree to
+//! 1e-60 relative. Closed forms are stated next to each test. Nothing here is
+//! random or downloaded.
 
 use tsci_specials::{
     diric, kl_div, logsumexp_with_sign, polygamma, pseudo_huber, roots_gegenbauer,
@@ -47,7 +49,7 @@ fn issue_124_kl_div_finite_result_near_overflow() {
         2e-10,
     );
     // x ln(x/y) - x + y for (2, 1): 2 ln 2 - 1.
-    assert_rel("ordinary", kl_div(2.0, 1.0), 0.3862943611198906, 2e-15);
+    assert_rel("ordinary", kl_div(2.0, 1.0), 0.38629436111989063, 2e-15);
 }
 
 #[test]
