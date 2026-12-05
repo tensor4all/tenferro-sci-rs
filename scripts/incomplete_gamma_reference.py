@@ -270,7 +270,7 @@ def record_cases(source, name, cases):
 
     path = (
         Path(__file__).resolve().parents[1]
-        / "crates/specials/tests/data/incomplete_gamma_cases.csv"
+        / "crates/tsci-specials/tests/data/incomplete_gamma_cases.csv"
     )
     records = {}
     if path.exists():

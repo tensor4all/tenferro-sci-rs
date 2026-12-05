@@ -2,7 +2,7 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["scipy==1.16.3", "numpy==2.3.5", "pytest==9.2.0"]
 # ///
-"""Generate the SciPy reference data for `minimize::linesearch` (Moré-Thuente / DCSRCH).
+"""Generate the SciPy reference data for `tsci_optimize::linesearch` (Moré-Thuente / DCSRCH).
 
 Run from the repository root:
 
@@ -16,13 +16,13 @@ must be identical, every float must agree within 1e-12 relative (or be exactly e
 both zero, both inf, both nan), except phi' (trials.csv `dphi`), which is bounded by the
 dot-product error bound 4 n eps dphi_scale (Higham, section 3.1) with the committed scale: phi'
 of a run that converges at its first trial is cancellation noise of a BLAS dot product. The
-contract is in crates/minimize/tests/data/linesearch/README.md. The closed-form runs use libm ``exp``/``sin``/``cos``/``pow``,
+contract is in crates/tsci-optimize/tests/data/linesearch/README.md. The closed-form runs use libm ``exp``/``sin``/``cos``/``pow``,
 which Linux glibc and macOS libm may round one ulp apart, and that ulp is invisible to the
 Rust tests' tolerance but not to a byte compare. The ``#`` header lines (date, versions) are
 ignored.
 
 Outputs (committed; regenerating them is a separate commit), all in
-crates/minimize/tests/data/linesearch/:
+crates/tsci-optimize/tests/data/linesearch/:
 
 * cases.csv       -- one row per run: inputs, options, SciPy's final task and step, counts
 * trials.csv      -- every trial (alpha, phi, phi') SciPy evaluated, in order
@@ -65,7 +65,7 @@ from scipy.optimize._dcsrch import DCSRCH
 from scipy.optimize.tests.test_linesearch import TestLineSearch
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "crates" / "minimize" / "tests" / "data" / "linesearch"
+DATA = ROOT / "crates" / "tsci-optimize" / "tests" / "data" / "linesearch"
 
 HEADER = reference_data.header(
     "scripts/gen_minimize_linesearch_reference.py",

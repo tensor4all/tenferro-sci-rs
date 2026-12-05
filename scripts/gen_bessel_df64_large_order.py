@@ -42,8 +42,8 @@ import mpmath as mp
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TABLES = ROOT / "crates/specials/src/generic/bessel/large_order.rs"
-DATA = ROOT / "crates/specials/tests/data/bessel_large_order_df64.csv"
+TABLES = ROOT / "crates/tsci-specials/src/generic/bessel/large_order.rs"
+DATA = ROOT / "crates/tsci-specials/tests/data/bessel_large_order_df64.csv"
 # Debye terms U_1 .. U_DEBYE_TERMS (23 are needed at |t| = 30, 15 for K_n from n = 500).
 DEBYE_TERMS = 26
 # Taylor coefficients e_2 .. e_(ETA_TERMS + 1) of eta about each centre.

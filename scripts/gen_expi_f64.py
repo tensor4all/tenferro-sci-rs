@@ -27,10 +27,10 @@ import mpmath as mp
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "crates/specials/tests/data/expi_f64.csv"
-ZERO_DATA = ROOT / "crates/specials/tests/data/expi_zero_f64.csv"
-LOW_DATA = ROOT / "crates/specials/tests/data/expi_low_f64.csv"
-COEFFICIENTS = ROOT / "crates/specials/src/xsf/expint/expi_coefficients.rs"
+DATA = ROOT / "crates/tsci-specials/tests/data/expi_f64.csv"
+ZERO_DATA = ROOT / "crates/tsci-specials/tests/data/expi_zero_f64.csv"
+LOW_DATA = ROOT / "crates/tsci-specials/tests/data/expi_low_f64.csv"
+COEFFICIENTS = ROOT / "crates/tsci-specials/src/xsf/expint/expi_coefficients.rs"
 GENERATED = "2026-12-01"
 ZERO_INTERVAL = (0.3125, 0.4375)
 SMALL_TERMS = 11

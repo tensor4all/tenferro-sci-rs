@@ -6,7 +6,7 @@
 
 Usage: uv run scripts/import_poisson_inputs.py /path/to/xsref
 Derived from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d,
-BSD-3-Clause; see crates/specials/LICENSE-BSD-3-Clause-xsref.
+BSD-3-Clause; see crates/tsci-specials/LICENSE-BSD-3-Clause-xsref.
 The separate generator recomputes mathematical truth at every input.
 """
 
@@ -40,5 +40,5 @@ for name in ("pdtr", "pdtrc", "pdtri"):
             f"{int(out['fallback'])},{linux['err0']!r},{mac['err0']!r}\n"
         )
     print(name, len(inputs), "inputs")
-target = Path(__file__).resolve().parents[1] / "crates/specials/tests/data"
+target = Path(__file__).resolve().parents[1] / "crates/tsci-specials/tests/data"
 (target / "poisson_xsref_inputs.csv").write_text("".join(rows))

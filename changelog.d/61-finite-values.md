@@ -1,6 +1,6 @@
 ### Fixed
 
-- `specials`: inputs for which xsf returns NaN or an infinity although a finite
+- `tsci-specials`: inputs for which xsf returns NaN or an infinity although a finite
   `f64` value exists now return it; the NaN of a genuine domain error or pole
   is unchanged. Overflow in an intermediate: `lbeta`/`beta` at `a, b` near
   `f64::MAX` (`lbeta(1e308, 1e308) = -1.386e308`), `radian(0, MAX, 0)`
