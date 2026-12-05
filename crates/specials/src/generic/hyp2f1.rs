@@ -325,6 +325,38 @@ pub(crate) fn pow_sc<T: Real>(w: T, p: T) -> Sc<T> {
     if p == T::zero() {
         return Sc::new(T::one());
     }
+    // `powf` of `f64` (libm: under one ulp); in double-double `exp(p ln w)` keeps `|p ln w|` ulps of
+    // 2^-104, below the `powf` of `xprec`.
+    if T::epsilon() < k(1e-20) {
+        return exp_sc(mul(p, ln(w)));
+    }
+    let v = w.powf(p);
+    if v.is_finite() && v.abs() >= k(1e-300) {
+        return Sc::new(v);
+    }
+    // Out of range: `w^n w^f` with `n = floor(p)` by squaring (about `2 log2 |n|` roundings) and the
+    // fraction `0 <= f < 1` by `powf`; `exp(p ln w)` would lose `|p ln w|` ulps.
+    let n = p.floor();
+    if w > T::zero() && w.is_finite() && n.abs() <= k(1_048_576.0) {
+        let mut e = n.abs().approx_f64() as u64;
+        let mut result = Sc::new(T::one());
+        let mut base = Sc::new(w);
+        while e > 0 {
+            if e & 1 == 1 {
+                result = result.mul(base);
+            }
+            base = base.mul(base);
+            e >>= 1;
+        }
+        if n < T::zero() {
+            result = Sc {
+                m: result.m.recip(),
+                e: -result.e,
+            }
+            .norm();
+        }
+        return result.mul(Sc::new(w.powf(p - n)));
+    }
     exp_sc(mul(p, ln(w)))
 }
 

@@ -61,43 +61,6 @@ pub(crate) fn laguerre_recurrence<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>
     Some(Sc { m: f1, e }.norm())
 }
 
-/// `Σ (a)_k X^k / ((b)_k k!)`: `(sum, sum of |terms|)`; `None` if not converged in `MAX_TERMS` terms or overflowed.
-pub(crate) fn kummer_series<T: Real>(a: T, b: T, x: T) -> Option<(T, T)> {
-    let eps = T::epsilon();
-    let one = T::one();
-    let mut t = one;
-    let mut sum = one;
-    let mut abs = one;
-    let past = (-a).max(-b).approx_f64().max(0.0) + 2.0;
-    let tiny = eps * k(1.0 / 256.0);
-    for n in 0..MAX_TERMS {
-        let nf = k::<T>(n as f64);
-        let num = a + nf;
-        if num == T::zero() {
-            return Some((sum, abs));
-        }
-        let ratio = num / ((b + nf) * (nf + one)) * x;
-        t = t * ratio;
-        sum = sum + t;
-        abs = abs + t.abs();
-        if !sum.is_finite() || !t.is_finite() {
-            return None;
-        }
-        let guard = if (n as f64) > past {
-            T::one()
-        } else {
-            k(1e-50)
-        };
-        if ratio.abs() <= k(0.6) && t.abs() <= tiny * guard * sum.abs() {
-            return Some((sum, abs));
-        }
-        if t == T::zero() {
-            return Some((sum, abs));
-        }
-    }
-    None
-}
-
 /// The sums `Σ (a1)_s (a2)_s / (s! y^s)` of the asymptotic expansions: `Some(sum)` when the terms reach
 /// `eps |sum|` before they grow (`strict`) or, for the subdominant sum, whenever they stop decreasing.
 fn asymptotic_sum<T: Real>(a1: T, a2: T, y: T, strict: bool) -> Option<(T, T)> {
@@ -190,7 +153,11 @@ pub(crate) fn series_sc<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
             te += i64::from(ex);
         }
         let d = te - e;
-        let contrib = if d < -1100 { T::zero() } else { ldexp(t, d.min(1100) as i32) };
+        let contrib = if d < -1100 {
+            T::zero()
+        } else {
+            ldexp(t, d.min(1100) as i32)
+        };
         sum = sum + contrib;
         abs = abs + contrib.abs();
         if !abs.is_finite() {
@@ -227,7 +194,11 @@ fn common<T: Real>(f0: Sc<T>, f1: Sc<T>) -> (T, T, i64) {
     };
     let sh = |f: Sc<T>| {
         let d = e - f.e;
-        if d > 2000 { T::zero() } else { ldexp(f.m, -(d as i32)) }
+        if d > 2000 {
+            T::zero()
+        } else {
+            ldexp(f.m, -(d as i32))
+        }
     };
     (sh(f0), sh(f1), e)
 }
@@ -383,7 +354,15 @@ fn negative_b_wronskian<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
         return None;
     }
     let num = exp_sc(x).scale(one - b);
-    Some(num.mul(Sc { m: one / den.m, e: -den.e }.norm()))
+    Some(
+        num.mul(
+            Sc {
+                m: one / den.m,
+                e: -den.e,
+            }
+            .norm(),
+        ),
+    )
 }
 
 /// `M(a, b, X)` for `a < -1` and `X >= b` by recurrences run backwards from two values with positive
@@ -400,7 +379,7 @@ fn negative_b_wronskian<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
 fn negative_a_recursion<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     let one = T::one();
     let (af, bf, xf) = (a.approx_f64(), b.approx_f64(), x.approx_f64());
-    if !(af < -1.0) || xf < bf {
+    if af >= -1.0 || af.is_nan() || xf < bf {
         return None;
     }
     let b_shift = (xf - bf).trunc() + 2.0;
@@ -412,7 +391,11 @@ fn negative_a_recursion<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
         return None;
     }
     let (b_shift, a_shift) = (b_shift as i64, a_shift as i64);
-    let mut ab = if bf < 0.0 { (bf + b_shift as f64).trunc() as i64 } else { b_shift };
+    let mut ab = if bf < 0.0 {
+        (bf + b_shift as f64).trunc() as i64
+    } else {
+        b_shift
+    };
     let mut lead = a_shift.min(3);
     if ab > a_shift - 3 {
         ab = (a_shift - 3).max(0);
@@ -541,7 +524,7 @@ const ODE_MAX_STEPS: usize = 100_000;
 fn ode<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     let one = T::one();
     let z0 = k::<T>(ODE_START);
-    if !(x > z0) || b + one == T::zero() {
+    if x <= z0 || x.is_nan() || b + one == T::zero() {
         return None;
     }
     let y0 = positive_argument_inner(a, b, z0, false, true)?;
@@ -576,7 +559,9 @@ fn ode<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
             c1 = c2;
             hp = hp * h;
             let scale = sy.abs().max(sd.abs() * h);
-            if t.abs() <= eps * k(1.0 / 16.0) * scale && (c2 * hp).abs() <= eps * k(1.0 / 16.0) * scale {
+            if t.abs() <= eps * k(1.0 / 16.0) * scale
+                && (c2 * hp).abs() <= eps * k(1.0 / 16.0) * scale
+            {
                 small += 1;
                 if small >= 2 {
                     break;
@@ -605,9 +590,23 @@ fn positive_argument<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
 /// [`positive_argument`] without [`ode`] (`allow_ode`) or without the asymptotic expansion
 /// (`allow_asymptotic`: its truncation error is relative to `e^X P`, too large where the caller
 /// multiplies by `e^(-X)`).
-fn positive_argument_inner<T: Real>(a: T, b: T, x: T, allow_ode: bool, allow_asymptotic: bool) -> Option<Sc<T>> {
-    if allow_asymptotic && x >= k(20.0) && let Some((p, q, _)) = asymptotic(a, b, x) {
-        return Some(p.mul(exp_sc(x)).add(q));
+fn positive_argument_inner<T: Real>(
+    a: T,
+    b: T,
+    x: T,
+    allow_ode: bool,
+    allow_asymptotic: bool,
+) -> Option<Sc<T>> {
+    if allow_asymptotic
+        && x >= k(20.0)
+        && let Some((p, q, qerr)) = asymptotic(a, b, x)
+    {
+        // The second sum is truncated at its smallest term, which is not always below `eps` of the
+        // total (`M(2, 0.5, 25)` in double-double: 1e-23).
+        let total = p.mul(exp_sc(x)).add(q);
+        if qerr.value_rel(total) <= T::epsilon().approx_f64() {
+            return Some(total);
+        }
     }
     if is_nonpos_int(a) {
         // A polynomial: the exact recurrence in the degree.
@@ -622,7 +621,9 @@ fn positive_argument_inner<T: Real>(a: T, b: T, x: T, allow_ode: bool, allow_asy
     let recurrence = if b > T::zero() {
         if a >= T::zero() {
             None
-        } else if x >= b && let Some(v) = negative_a_recursion(a, b, x) {
+        } else if x >= b
+            && let Some(v) = negative_a_recursion(a, b, x)
+        {
             Some(v)
         } else if allow_ode && x >= k(ODE_FROM) {
             ode(a, b, x).or_else(|| downward_recurrence(a, b, x))
@@ -640,11 +641,27 @@ fn positive_argument_inner<T: Real>(a: T, b: T, x: T, allow_ode: bool, allow_asy
             // a recurrence value outside it is unstable, and the series answers.
             let bound = cancellation * T::epsilon().approx_f64() * 64.0;
             let diff = r.add(Sc { m: -s.m, e: s.e }).value_rel(s);
-            if bound < 1e-2 && !(diff <= bound) { Some(s) } else { Some(r) }
+            if bound < 1e-2 && (diff.is_nan() || diff > bound) {
+                Some(s)
+            } else {
+                Some(r)
+            }
         }
         (Some(r), None) => Some(r),
         (None, s) => s.map(|(s, _)| s),
     }
+}
+
+/// `M(a, b, X)` for `X > 0` as a scaled number (for [`super::hyperu`]); `None` where no algorithm
+/// applies.
+pub(crate) fn hyp1f1_positive_sc<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
+    if is_nonpos_int(b) || x.is_nan() || x <= T::zero() {
+        return None;
+    }
+    if a == T::zero() {
+        return Some(Sc::new(T::one()));
+    }
+    positive_argument(a, b, x)
 }
 
 /// `M(a, b, x)` as a scaled number, or `None`.
@@ -652,9 +669,13 @@ fn kummer<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     let neg = x < T::zero();
     let xx = x.abs();
     let ap = if neg { b - a } else { a };
-    if neg && xx >= k(20.0) && let Some((p, q, qerr)) = asymptotic(ap, b, xx) {
+    if neg
+        && xx >= k(20.0)
+        && let Some((p, q, qerr)) = asymptotic(ap, b, xx)
+    {
         // M(a, b, -X) = P' + e^(-X) Q', where `e^(-X) Q` must be accurate to `eps |P|`.
-        let accurate = qerr.mul(exp_sc(-xx)).value().abs() <= T::epsilon() * k(1.0 / 8.0) * p.value().abs()
+        let accurate = qerr.mul(exp_sc(-xx)).value().abs()
+            <= T::epsilon() * k(1.0 / 8.0) * p.value().abs()
             || p.value() == T::zero() && qerr.mul(exp_sc(-xx)).value() == T::zero();
         if accurate {
             return Some(p.add(q.mul(exp_sc(-xx))));

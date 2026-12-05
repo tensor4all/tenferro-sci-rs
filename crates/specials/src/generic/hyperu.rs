@@ -28,8 +28,8 @@
 
 use super::digamma::digamma;
 use super::gamma::rgamma;
-use super::hyp1f1::{kummer_series, laguerre_recurrence};
-use super::hyp2f1::{gamma_quotient, is_nonpos_int, pow_sc, Sc, MAX_TERMS};
+use super::hyp1f1::{hyp1f1_positive_sc, laguerre_recurrence};
+use super::hyp2f1::{exp_sc, gamma_quotient, is_nonpos_int, pow_sc, Sc, MAX_TERMS};
 use super::tables::EULER_GAMMA;
 use super::{div, ldexp, ln, mul};
 use crate::real::{c, k, Real};
@@ -53,20 +53,35 @@ fn max_loss<T: Real>() -> f64 {
 /// The cancellation accepted for `abs(a) < 1e-3`, where nothing better exists.
 const TINY_A_LOSS: f64 = 1e9;
 
-/// The magnitude of a scaled number, as a double (infinite if it exceeds the range).
-fn mag<T: Real>(s: Sc<T>) -> f64 {
-    let m = s.m.approx_f64().abs();
-    if m == 0.0 {
-        0.0
-    } else {
-        m * 2.0_f64.powi(s.e.clamp(-2000, 2000) as i32)
-    }
+/// Whether `a - b + 1` was computed without rounding (TwoSum error terms of both operations zero):
+/// a rounded `a - b + 1` can be an integer when the exact one is not (`hyperu(-0.5 - 2^-54, 1.5, x)`).
+fn exact_difference<T: Real>(a: T, b: T) -> bool {
+    let two_sum_exact = |p: T, q: T| {
+        let s = p + q;
+        let bb = s - p;
+        (p - (s - bb)) + (q - bb) == T::zero()
+    };
+    two_sum_exact(a, -b) && two_sum_exact(a - b, T::one())
+}
+
+/// Whether `|x| + |y|` is below half the smallest subnormal `f64` (`2^-1075`; the double-double
+/// type has the same range), so that `x + y` rounds to zero whatever its cancellation.
+fn below_range<T: Real>(x: Sc<T>, y: Sc<T>) -> bool {
+    let small = |s: Sc<T>| s.m == T::zero() || (s.m.approx_f64().abs() < 2.0 && s.e < -1077);
+    let (x, y) = (x.norm(), y.norm());
+    small(x) && small(y)
+}
+
+/// `|x / y|` of two scaled numbers, as a double (whatever their own range).
+fn ratio_mag<T: Real>(x: Sc<T>, y: Sc<T>) -> f64 {
+    let m = (x.m / y.m).approx_f64().abs();
+    m * 2.0_f64.powi((x.e - y.e).clamp(-2000, 2000) as i32)
 }
 
 /// `|a| + |b|` over `|a + b|` of two scaled numbers.
 fn loss<T: Real>(x: Sc<T>, y: Sc<T>, total: Sc<T>) -> f64 {
-    let t = mag(total);
-    if t == 0.0 {
+    // Relative to the larger part, so that a total outside the range of `f64` is measured too.
+    if total.m == T::zero() {
         return f64::INFINITY;
     }
     let hi = if x.e >= y.e { x } else { y };
@@ -175,13 +190,16 @@ fn large_x<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
 /// 13.2.42 for a non-integer `b`.
 fn non_integer_b<T: Real>(a: T, b: T, x: T, max_loss: f64) -> Option<Sc<T>> {
     let one = T::one();
-    let (s1, _) = kummer_series(a, b, x)?;
-    let (s2, _) = kummer_series(a - b + one, T::from_dd(2.0, 0.0) - b, x)?;
-    let t1 = gamma_quotient(&[one - b], &[a - b + one]).scale(s1);
+    let s1 = hyp1f1_positive_sc(a, b, x)?;
+    let s2 = hyp1f1_positive_sc(a - b + one, T::from_dd(2.0, 0.0) - b, x)?;
+    let t1 = gamma_quotient(&[one - b], &[a - b + one]).mul(s1);
     let t2 = gamma_quotient(&[b - one], &[a])
         .mul(pow_sc(x, one - b))
-        .scale(s2);
+        .mul(s2);
     let total = t1.add(t2);
+    if below_range(t1, t2) {
+        return Some(Sc::zero());
+    }
     if loss(t1, t2, total) > max_loss {
         return None;
     }
@@ -239,7 +257,17 @@ fn integer_b<T: Real>(a: T, n: usize, x: T, max_loss: f64) -> Option<Sc<T>> {
         nfact = mul(nfact, k::<T>(j as f64));
     }
     let sign = if (n + 1).is_multiple_of(2) { one } else { -one };
-    let first = Sc::new(mul(sign, mul(div(one, nfact), mul(rgamma(a - nn), sum))));
+    // 1/Γ(a - n) = Π_{j=1..n} (a - j) / Γ(a): `a - n` would round a small `a` away.
+    let rg = if a.abs() < one {
+        let mut r = rgamma(a);
+        for j in 1..=n {
+            r = mul(r, a - k::<T>(j as f64));
+        }
+        r
+    } else {
+        rgamma(a - nn)
+    };
+    let first = Sc::new(mul(sign, mul(div(one, nfact), mul(rg, sum))));
     // Σ_{k=1}^n (k-1)! (1-a+k)_(n-k) / (n-k)! x^(-k), times 1/Γ(a)
     let mut second = Sc::zero();
     let xinv = div(one, x);
@@ -258,12 +286,138 @@ fn integer_b<T: Real>(a: T, n: usize, x: T, max_loss: f64) -> Option<Sc<T>> {
     }
     let second = second.scale(rgamma(a));
     let total = first.add(second);
+    if below_range(first, second) {
+        return Some(Sc::zero());
+    }
     // The loss: the log series' own cancellation and the two parts.
-    let own = (abs_sum / sum.abs()).approx_f64().abs() * mag(first) / mag(total);
+    let own = (abs_sum / sum.abs()).approx_f64().abs() * ratio_mag(first, total);
     if loss(first, second, total) > max_loss || own > max_loss {
         return None;
     }
     Some(total)
+}
+
+/// Largest cancellation accepted in the last step of [`ratio_in_a`].
+const MAX_LAST_CANCELLATION: f64 = 64.0;
+/// Largest [`miller_start`] for which [`wronskian`] is tried before the series at the origin (it is
+/// tried after them up to [`MAX_MILLER`]).
+const CHEAP_MILLER: f64 = 4096.0;
+/// `x` below which [`ode_down`] is not tried (it returns `None` there).
+const ODE_FROM: f64 = 1e-3;
+/// The cancellation of the series at the origin accepted where no other algorithm applies.
+const LAST_LOSS: f64 = 1e6;
+/// Longest backward recurrence of [`wronskian`].
+const MAX_MILLER: f64 = 8_192.0;
+
+/// Whether [`ratio_in_a`] converges to `U(a + 1, b, x) / U(a, b, x)`: the backward recurrence follows
+/// the solution that dominates downwards, which is `U` unless the two roots of the characteristic
+/// equation of 13.3.7, `t^2 + (b - 2a' - x) t + a' (a' - b + 1) = 0`, change roles between `a' = a`
+/// and infinity. They do where their product `a' (a' - b + 1)` is negative and their sum vanishes,
+/// at `a' = (b - x) / 2` inside `(min(0, b - 1), max(0, b - 1))`. There the recurrence converges,
+/// stably, to another solution (`hyperu(0.65, 84.7, 0.0256)`: wrong by 100%). Checked against mpmath
+/// on 800 random representations: every one this accepts was right.
+fn miller_valid(a: f64, b: f64, x: f64) -> bool {
+    let p = (b - x) / 2.0;
+    a >= p || !(p > b.min(1.0) - 1.0 && p < b.max(1.0) - 1.0)
+}
+
+/// Starting index of [`ratio_in_a`] for the precision of `T`: past `-a`, and far enough that the other
+/// solutions have outgrown `U` by `e^4 / epsilon` (their ratio to `U` grows like `e^(4 sqrt(a x))`).
+fn miller_start<T: Real>(a: f64, x: f64) -> f64 {
+    let margin = 1.0 - T::epsilon().approx_f64().ln() / 4.0;
+    let ap = a.max(0.0);
+    let top = ((ap * x).sqrt() + margin).powi(2) / x;
+    64.0 + (-a).max(0.0) + (top - ap).max(0.0)
+}
+
+/// `U(a + 1, b, x) / U(a, b, x)` by the recurrence in `a` (DLMF 13.3.7,
+/// `U(a - 1) + (b - 2a - x) U(a) + a (a - b + 1) U(a + 1) = 0`) run backwards from `a + N`
+/// (Miller's algorithm): `U` is its minimal solution as `a` grows (it decays like
+/// `e^(-2 sqrt(a x))`, the other solutions grow like `M`), so the ratio converges as `N` grows.
+/// `N` starts at [`miller_start`] and is doubled until the ratio repeats to `8 eps` (once, twice
+/// for a start below [`CHEAP_MILLER`]); a difference up to `1e6 eps` is the rounding noise of the
+/// recurrence and accepted. Valid where [`miller_valid`] holds.
+fn ratio_in_a<T: Real>(a: T, b: T, x: T) -> Option<T> {
+    let one = T::one();
+    let run = |n_top: usize| -> Option<T> {
+        let (mut u1, mut u0) = (T::zero(), one);
+        for n in (1..=n_top).rev() {
+            let an = a + k::<T>(n as f64);
+            let (t0, t1) = (mul(b - an - an - x, u0), mul(an * (an - b + one), u1));
+            let um = -(t0 + t1);
+            // The last step gives `U(a)` itself: where it cancels (`U(a) ~ 1` for a tiny `a`, while
+            // `U(a + 1)` is large) its rounding error is that cancellation, which the Miller
+            // normalisation does not remove.
+            if n == 1 && (t0.abs() + t1.abs()) > k::<T>(MAX_LAST_CANCELLATION) * um.abs() {
+                return None;
+            }
+            u1 = u0;
+            u0 = um;
+            let h = u0.approx_f64().abs();
+            if !h.is_finite() || h == 0.0 {
+                return None;
+            }
+            if !(1e-150..=1e150).contains(&h) {
+                let ex = h.log2().floor() as i32;
+                u0 = ldexp(u0, -ex);
+                u1 = ldexp(u1, -ex);
+            }
+        }
+        Some(u1 / u0)
+    };
+    let n0 = miller_start::<T>(a.approx_f64(), x.approx_f64());
+    if n0.is_nan() || n0 > MAX_MILLER {
+        return None;
+    }
+    let mut n = n0 as usize;
+    let mut prev = run(n)?;
+    let eps = T::epsilon().approx_f64();
+    let mut diff = f64::INFINITY;
+    // The start has the margin of [`miller_start`]: one doubling checks it, a second one is
+    // allowed for a cheap start.
+    let doublings = if n0 <= CHEAP_MILLER { 2 } else { 1 };
+    for _ in 0..doublings {
+        n *= 2;
+        let cur = run(n)?;
+        diff = ((cur - prev) / cur).abs().approx_f64();
+        prev = cur;
+        if diff <= 8.0 * eps {
+            return Some(cur);
+        }
+    }
+    (diff <= 1e6 * eps).then_some(prev)
+}
+
+/// `U(a, b, x)` for `x > 0`, `b` and `a` not non-positive integers, from the Wronskian
+/// `W{M(a, b, x), U(a, b, x)} = -Γ(b) / Γ(a) x^(-b) e^x` (DLMF 13.2.34). With `M' = (a/b) M(a+1, b+1)`
+/// (13.3.15), `U' = (a/x) [(a - b + 1) U(a + 1, b) - U(a, b)]` (from 13.3.7, 13.3.10 and
+/// `U' = U(a, b) - U(a, b + 1)`) and `r = U(a + 1, b) / U(a, b)` ([`ratio_in_a`]):
+/// `U = -Γ(b) x^(-b) e^x / (Γ(a + 1) [M ((a - b + 1) r - 1) / x - M(a + 1, b + 1) / b])`. The two terms
+/// of the bracket have one sign for `a > 0` (no cancellation); elsewhere the cancellation is
+/// checked. Work `O(|a| + 1/x)`.
+fn wronskian<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
+    let one = T::one();
+    let r = ratio_in_a(a, b, x)?;
+    let m = hyp1f1_positive_sc(a, b, x)?;
+    let m1 = hyp1f1_positive_sc(a + one, b + one, x)?;
+    let p1 = m.scale(((a - b + one) * r - one) / x);
+    let p2 = m1.scale(-(one / b));
+    let br = p1.add(p2);
+    if loss(p1, p2, br) > 1e3 || br.m == T::zero() || !br.m.is_finite() {
+        return None;
+    }
+    let num = gamma_quotient(&[b], &[a + one])
+        .mul(pow_sc(x, -b))
+        .mul(exp_sc(x));
+    Some(
+        num.mul(
+            Sc {
+                m: -(one / br.m),
+                e: -br.e,
+            }
+            .norm(),
+        ),
+    )
 }
 
 /// `U(a, b, x)` for `x > 0`, finite `a` and `b`; `None` outside the double-double algorithms.
@@ -274,7 +428,7 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
         return polynomial((-a).approx_f64() as usize, b, x);
     }
     let a2 = a - b + one;
-    if is_nonpos_int(a2) && -a2.approx_f64() <= MAX_TERMS as f64 {
+    if is_nonpos_int(a2) && exact_difference(a, b) && -a2.approx_f64() <= MAX_TERMS as f64 {
         // 13.2.40: U(a, b, x) = x^(1-b) U(a - b + 1, 2 - b, x)
         let p = polynomial((-a2).approx_f64() as usize, T::from_dd(2.0, 0.0) - b, x)?;
         return Some(p.mul(pow_sc(x, one - b)));
@@ -283,6 +437,37 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
         && let Some(v) = large_x(a, b, x)
     {
         return Some(v);
+    }
+    // The representation of [`wronskian`]: `(a, b)` or, by U(a, b, x) = x^(1-b) U(a - b + 1, 2 - b, x)
+    // (DLMF 13.2.40), `(a - b + 1, 2 - b)`; the one where [`ratio_in_a`] applies, and the cheaper.
+    let two = T::from_dd(2.0, 0.0);
+    let usable = |p: T, q: T| {
+        !is_nonpos_int(q) && miller_valid(p.approx_f64(), q.approx_f64(), x.approx_f64())
+    };
+    let start = |p: T| miller_start::<T>(p.approx_f64(), x.approx_f64());
+    let rep = match (usable(a, b), usable(a2, two - b)) {
+        (true, true) => Some(start(a) > start(a2)),
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        (false, false) => None,
+    };
+    let (wa, wb) = if rep == Some(true) {
+        (a2, two - b)
+    } else {
+        (a, b)
+    };
+    let by_wronskian = || {
+        let transformed = rep?;
+        let u = wronskian(wa, wb, x)?;
+        Some(if transformed {
+            u.mul(pow_sc(x, one - b))
+        } else {
+            u
+        })
+    };
+    let cheap = start(wa) <= CHEAP_MILLER;
+    if cheap && let Some(w) = by_wronskian() {
+        return Some(w);
     }
     // The expansion at the origin where its parts do not cancel (loss below [`MAX_LOSS`]).
     // For tiny |a| the differential equation cannot be used (its starting value is U = 1 up to
@@ -305,11 +490,24 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     } else {
         non_integer_b(a, b, x, max_loss)
     };
-    if series.is_some() || max_loss > base_loss {
+    if series.is_some() {
         return series;
     }
-    // ... else the differential equation, integrated from the asymptotic expansion.
-    ode_down(a, b, x)
+    if !cheap && let Some(w) = by_wronskian() {
+        return Some(w);
+    }
+    if max_loss > base_loss {
+        return None;
+    }
+    // ... else the differential equation, integrated from the asymptotic expansion; where it does
+    // not apply either, the series with its cancellation (at most [`LAST_LOSS`]) as its error factor.
+    ode_down(a, b, x).or_else(|| {
+        if b == b.floor() {
+            None
+        } else {
+            non_integer_b(a, b, x, LAST_LOSS)
+        }
+    })
 }
 
 /// Starting points `x0` of [`ode_down`]: the asymptotic expansion reaches `epsilon` there for moderate
@@ -327,7 +525,7 @@ const ODE_STARTS: [f64; 7] = [80.0, 160.0, 320.0, 640.0, 1280.0, 2560.0, 5120.0]
 fn ode_down<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     let one = T::one();
     let xf = x.approx_f64();
-    if xf < 1e-3 {
+    if xf < ODE_FROM {
         return None;
     }
     let mut start = None;

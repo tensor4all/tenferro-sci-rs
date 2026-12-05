@@ -796,7 +796,8 @@ fn scipy_differs(name: &str, a: &[f64]) -> bool {
     })
 }
 
-/// SciPy 1.16.3 parity of the `f64` rows: the same value to 1e-9 relative, or a listed difference.
+/// SciPy 1.16.3 parity of the `f64` rows: the same value to 1e-9 relative, a listed difference, or a
+/// row where SciPy is off the mpmath value by more than 1e-9 and this crate is 16 times closer.
 #[test]
 fn f64_matches_scipy() {
     let mut report = Report::default();
@@ -813,8 +814,18 @@ fn f64_matches_scipy() {
                 Ok(0.0)
             } else if got.is_finite() && s.is_finite() {
                 let rel = ((got - s) / s).abs();
+                // Against mpmath, where SciPy is the one off by more than 1e-9 (xsf's `chgu` and
+                // `chgm` are replaced by the algorithms of `generic`, see the mapping table).
+                let exact = row.reference.0 + row.reference.1;
+                let err = |v: f64| ((v - exact) / exact).abs();
                 if rel <= 1e-9 {
                     Ok(rel / 1e-9)
+                } else if exact.is_finite()
+                    && exact != 0.0
+                    && err(s) > 1e-9
+                    && err(got) < err(s) / 16.0
+                {
+                    Ok(0.0)
                 } else {
                     Err(format!("got {got:e}, scipy {s:e}, relative {rel:e} > 1e-9"))
                 }

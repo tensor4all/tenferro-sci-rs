@@ -71,66 +71,13 @@ pub(crate) fn hyp1f1_f64(a: f64, b: f64, x: f64) -> f64 {
     generic::hyp1f1::hyp1f1::<f64>(a, b, x)
 }
 
-/// `abs(a)` below which `hyperu` uses the first-order expansion in `a`.
-const TINY_A: f64 = 1e-8;
-/// Node spacing of its stencil.
-const H: f64 = 2e-4;
-
-/// `U(a, b, x)` is evaluated by xsf's `chgu` for an integer `b` other than 0 and, for a
-/// non-integer `b`, where xsf is accurate (relative error up to 1e-6, measured 5.2e-7) and not
-/// slower than `generic`; elsewhere by `generic` (evaluated in `f64`):
-///
-/// * `b = 0`, and `b` within 2e-2 of an integer: `chgu` loses `1/dist` digits to its two-term
-///   formula (relative errors up to 1e12);
-/// * `a < -5` (cancellation in its series: wrong sign and 1e100 errors at `a = -60`);
-/// * `a >= 50` (non-finite results);
-/// * `x >= 40`, and `a >= 10` with `x >= 1`: where `generic` is correct and faster (`chgu` costs
-///   1 us at `x = 50` and 93 us at `a = 15.3`, `x >= 2`; `generic` 0.05-0.2 us and 9-21 us).
-///
-/// Measured against the double-double algorithm on a grid of 17,000 points (non-integer `b`,
-/// `-60 <= a <= 100`, `1e-5 <= x <= 200`), the value of xsf is kept only on the complement of
-/// these regions. Wherever xsf returns a non-finite value, `generic` is used as well. Details and
-/// the reproducers are in `docs/upstream-issues.md`.
+/// `U(a, b, x)`: the algorithms of `generic` evaluated in `f64` (xsf's `chgu` is wrong or
+/// non-finite for large parameters and costs up to 300 us, see `docs/upstream-issues.md`); xsf's
+/// wrapper answers for `x <= 0`, non-finite arguments and where `generic` has no algorithm (the
+/// fallbacks of the mapping table).
 pub(crate) fn hyperu_f64(a: f64, b: f64, x: f64) -> f64 {
     if !(finite(a) && finite(b) && finite(x)) || x <= 0.0 {
         return hyperu::hyperu(a, b, x);
     }
-    if a.abs() < TINY_A && a != 0.0 {
-        // The origin expansions lose everything to the 1/a of psi(a) here, and the differential
-        // equation to the start value U = 1 + O(a). U is analytic in a, so take
-        // U(a) = U(0) + a U'(0) + O(a^2) with U(0) = 1 and U'(0) from the five-point stencil at
-        // the nodes +-h, +-2h, where the algorithms are accurate (relative error 1e-12).
-        let u = |t: f64| generic::hyperu::hyperu::<f64>(t, b, x);
-        let d = (8.0 * (u(H) - u(-H)) - (u(2.0 * H) - u(-2.0 * H))) / (12.0 * H);
-        let g = 1.0 + a * d;
-        if finite(g) {
-            return g;
-        }
-    }
-    let exact_integer = b == b.round();
-    let generic_region = if exact_integer {
-        b == 0.0
-    } else {
-        (b - b.round()).abs() <= HYPERU_B_DIST
-            || a < -5.0
-            || a >= 50.0
-            || x >= 40.0
-            || (a >= 10.0 && x >= 1.0)
-    };
-    if generic_region {
-        return generic::hyperu::hyperu::<f64>(a, b, x);
-    }
-    let v = hyperu::hyperu(a, b, x);
-    if finite(v) {
-        return v;
-    }
-    let g = generic::hyperu::hyperu::<f64>(a, b, x);
-    if finite(g) {
-        g
-    } else {
-        v
-    }
+    generic::hyperu::hyperu::<f64>(a, b, x)
 }
-
-/// Distance of a non-integer `b` from an integer below which `hyperu` uses `generic`.
-const HYPERU_B_DIST: f64 = 2e-2;
