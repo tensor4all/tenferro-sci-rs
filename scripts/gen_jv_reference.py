@@ -15,7 +15,7 @@ from mpmath.libmp.libhyper import NoConvergence
 import scipy
 from scipy.special import jv as sc_jv
 
-DATA = Path(__file__).resolve().parents[1] / "crates/specials/tests/data"
+DATA = Path(__file__).resolve().parents[1] / "crates/tsci-specials/tests/data"
 mp.mp.prec = 256
 
 

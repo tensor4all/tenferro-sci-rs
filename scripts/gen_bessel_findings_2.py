@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["mpmath==1.3.0", "python-flint==0.9.0"]
 # ///
-"""Print the reference table of `crates/specials/tests/bessel_findings_2.rs`: the integer-order
+"""Print the reference table of `crates/tsci-specials/tests/bessel_findings_2.rs`: the integer-order
 Bessel functions (tensor4all/tenferro-sci-rs#12) at the inputs of the second round of
 tenferro-sci-benchmark findings (2026-11-29, workstream E), and at the defect found while checking
 them (the `kn` unscaling at large order).

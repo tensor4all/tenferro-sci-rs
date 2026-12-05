@@ -36,8 +36,8 @@ import mpmath as mp
 
 
 ROOT = Path(__file__).resolve().parents[1]
-COEFFICIENTS = ROOT / "crates/specials/src/xsf/kn/debye_coefficients.rs"
-DATA = ROOT / "crates/specials/tests/data/kn_large_f64.csv"
+COEFFICIENTS = ROOT / "crates/tsci-specials/src/xsf/kn/debye_coefficients.rs"
+DATA = ROOT / "crates/tsci-specials/tests/data/kn_large_f64.csv"
 # Orders of the fixture: the recurrence (x > 2) and the series (x <= 2) up to 31, Debye's
 # expansion from 32.
 ORDERS = (3, 5, 10, 20, 31, 32, 40, 64, 100, 200, 500, 1000, 2000, 5000, 10000, 100000)

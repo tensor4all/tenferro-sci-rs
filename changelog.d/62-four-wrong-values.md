@@ -1,6 +1,6 @@
 ### Fixed
 
-- `specials`: four xsf-port cases that returned `0`, `-0` or NaN where the
+- `tsci-specials`: four xsf-port cases that returned `0`, `-0` or NaN where the
   true value is representable. `gamma`/`rgamma` dropped subnormal reciprocals
   at the overflow boundary (`rgamma(172) = 8.06e-310`, `gamma(-171.5) =
   1.93e-310`), and `beta` follows (`beta(-171.5, 1) = -5.83e-3`); `ellipj`

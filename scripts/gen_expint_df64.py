@@ -33,8 +33,8 @@ import struct
 import mpmath as mp
 
 ROOT = Path(__file__).resolve().parents[1]
-TABLES = ROOT / "crates/specials/src/generic/expint/tables.rs"
-DATA = ROOT / "crates/specials/tests/data/expint_df64.csv"
+TABLES = ROOT / "crates/tsci-specials/src/generic/expint/tables.rs"
+DATA = ROOT / "crates/tsci-specials/tests/data/expint_df64.csv"
 GENERATED = "2026-12-02"
 FIT_BOUND = mp.mpf(2) ** -106
 SERIES_TERMS = 40

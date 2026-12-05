@@ -61,27 +61,27 @@ jobs:
         run: cargo test --profile ci $LOCKED --workspace
 
       # `xprec` (double-double `Df64`) is opt-in, so the steps above do not build it. These keep the optional path from rotting, inside
-      # this (required) job so that a broken `--features xprec` blocks the merge; cost: one more build and test run of `specials`.
-      - name: cargo clippy specials --features xprec
+      # this (required) job so that a broken `--features xprec` blocks the merge; cost: one more build and test run of `tsci-specials`.
+      - name: cargo clippy tsci-specials --features xprec
         if: steps.ws.outputs.present == 'true'
-        run: cargo clippy $LOCKED -p specials --features xprec --all-targets -- -D warnings
+        run: cargo clippy $LOCKED -p tsci-specials --features xprec --all-targets -- -D warnings
 
-      - name: cargo test specials --features xprec
+      - name: cargo test tsci-specials --features xprec
         if: steps.ws.outputs.present == 'true'
         shell: bash
         run: |
           set -o pipefail
-          cargo test --profile ci $LOCKED -p specials --features xprec 2>&1 | tee xprec-test.log
+          cargo test --profile ci $LOCKED -p tsci-specials --features xprec 2>&1 | tee xprec-test.log
 
       - name: Require that every suite ran tests (xprec)
         if: steps.ws.outputs.present == 'true'
-        run: python3 scripts/assert_tests_ran.py xprec-test.log crates/specials/tests
+        run: python3 scripts/assert_tests_ran.py xprec-test.log crates/tsci-specials/tests
 
-      - name: cargo doc specials --features xprec
+      - name: cargo doc tsci-specials --features xprec
         if: steps.ws.outputs.present == 'true'
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc $LOCKED -p specials --features xprec --no-deps
+        run: cargo doc $LOCKED -p tsci-specials --features xprec --no-deps
 
       - name: cargo doc
         if: steps.ws.outputs.present == 'true'
@@ -89,10 +89,110 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc $LOCKED --workspace --no-deps
 
-  # Default features of `specials` are empty. A suite gated as a whole file behind `xprec` would compile to an empty binary and
-  # pass with `0 tests`, so the log is checked: every suite under crates/specials/tests must run >= 1 test.
-  specials-default:
-    name: specials default features (f64 only)
+  wasm32-unknown-unknown:
+    name: core crates (wasm32-unknown-unknown)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Detect the workspace
+        id: ws
+        run: |
+          if [ -f Cargo.toml ]; then echo "present=true" >> "$GITHUB_OUTPUT"
+          else echo "present=false" >> "$GITHUB_OUTPUT"; echo "No Cargo.toml yet; skipping the Rust gates."; fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.ws.outputs.present == 'true'
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.ws.outputs.present == 'true'
+        with:
+          key: tenferro-${{ inputs.tenferro }}-wasm32-unknown-unknown
+
+      - name: cargo build tsci-specials (default features)
+        if: steps.ws.outputs.present == 'true'
+        run: cargo build --locked --target wasm32-unknown-unknown -p tsci-specials
+
+      - name: cargo build tsci-specials --features xprec
+        if: steps.ws.outputs.present == 'true'
+        run: cargo build --locked --target wasm32-unknown-unknown -p tsci-specials --features xprec
+
+      - name: cargo build tsci-optimize
+        if: steps.ws.outputs.present == 'true'
+        run: cargo build --locked --target wasm32-unknown-unknown -p tsci-optimize
+
+      - name: cargo build tsci-interpolate
+        if: steps.ws.outputs.present == 'true'
+        run: cargo build --locked --target wasm32-unknown-unknown -p tsci-interpolate
+
+  package:
+    name: package independent cores
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-independent-cores
+
+      - name: Check package-index metadata
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo metadata --locked --format-version 1 --no-deps | python3 scripts/check_package_metadata.py
+
+      - name: cargo package workspace without verification
+        run: cargo package --locked --workspace --no-verify
+
+      - name: Verify each core package
+        run: |
+          set -euo pipefail
+          for package in tsci-specials tsci-optimize tsci-interpolate; do
+            cargo package --locked -p "$package"
+          done
+
+      - name: List packaged files and record archive sizes
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for package in tsci-specials tsci-optimize tsci-interpolate; do
+            echo "## $package packaged files"
+            files="target/package/${package}-files.txt"
+            cargo package --locked -p "$package" --list | tee "$files"
+            case "$package" in
+              tsci-specials)
+                if grep -q '^tests/' "$files"; then
+                  echo "tsci-specials test fixtures must stay out of the package archive"
+                  exit 1
+                fi
+                ;;
+              tsci-optimize|tsci-interpolate)
+                if ! grep -q '^tests/data/' "$files"; then
+                  echo "$package reference data is missing from the package archive"
+                  exit 1
+                fi
+                ;;
+            esac
+            archives=("target/package/${package}-"*.crate)
+            if [ "${#archives[@]}" -ne 1 ]; then
+              echo "expected one package archive for $package, found ${#archives[@]}"
+              exit 1
+            fi
+            stat --printf='%n: %s bytes\n' "${archives[0]}"
+            gzip -l "${archives[0]}"
+          done
+
+  # Default features of `tsci-specials` are empty. A suite gated as a whole file behind `xprec` would compile to an empty binary and
+  # pass with `0 tests`, so the log is checked: every suite under crates/tsci-specials/tests must run >= 1 test.
+  tsci-specials-default:
+    name: tsci-specials default features (f64 only)
     if: inputs.tenferro == 'release'
     runs-on: ubuntu-24.04
     steps:
@@ -106,28 +206,72 @@ jobs:
 
       - name: No xprec in the default dependency tree
         run: |
-          cargo tree --locked -p specials -e normal --prefix none > tree.txt
+          cargo tree --locked -p tsci-specials -e normal --prefix none > tree.txt
           if grep -q '^xprec ' tree.txt; then
-            echo "xprec is in the default build of specials"; exit 1
+            echo "xprec is in the default build of tsci-specials"; exit 1
           fi
 
       - name: cargo test --no-default-features
         shell: bash
         run: |
           set -o pipefail
-          cargo test --profile ci --locked -p specials --no-default-features 2>&1 | tee test.log
+          cargo test --profile ci --locked -p tsci-specials --no-default-features 2>&1 | tee test.log
 
       - name: Require that every suite ran tests
-        run: python3 scripts/assert_tests_ran.py test.log crates/specials/tests
+        run: python3 scripts/assert_tests_ran.py test.log crates/tsci-specials/tests
 
-  # The committed SciPy reference data of crates/minimize is regenerated with the versions pinned in each script's inline
+  chi-square-reference:
+    name: chi-square reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical fixtures and separate SciPy parity
+        run: uv run scripts/gen_chi_square_reference.py --check
+      - name: Check the oracle against independent integral and Poisson identities
+        run: uv run scripts/gen_chi_square_reference.py --self-test
+
+  extra-specials-reference:
+    name: polygamma and extra-special reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical references and separate SciPy parity
+        run: uv run scripts/gen_extra_specials_reference.py --check
+
+  tsci-specials-legendre-reference:
+    name: tsci-specials Legendre and spherical reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mpmath values and SciPy all/single parity
+        run: uv run scripts/gen_legendre_spherical_reference.py --check
+
+  gauss-roots-reference:
+    name: Gauss quadrature references (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mpmath roots, exact moments and separate SciPy parity
+        run: uv run scripts/gen_gauss_roots_reference.py --check
+      - name: Verify the comparison helper rejects wrong values
+        run: uv run scripts/gen_gauss_roots_reference.py --self-test
+
+  # The committed SciPy reference data of crates/tsci-optimize is regenerated with the versions pinned in each script's inline
   # metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12; mpmath 1.3.0 for the L-BFGS and BFGS data) and compared; nothing is written.
   # Every check compares counts, termination and messages exactly and SciPy's float values within one calibrated constant per
   # script (the line search: 1e-12 relative; L-BFGS and BFGS: SCIPY_REPRO_RTOL = 1e-6 per component relative to the run's scale),
   # prints the observed maximum per column next to it, and lists the bounds that must hold on the running platform.
   # setup-uv publishes no floating major tag any more, hence the exact version.
-  minimize-reference:
-    name: minimize reference data (SciPy 1.16.3)
+  tsci-optimize-reference:
+    name: tsci-optimize reference data (SciPy 1.16.3)
     if: inputs.tenferro == 'release'
     runs-on: ubuntu-24.04
     steps:
@@ -160,12 +304,12 @@ jobs:
       - name: Compare the regenerated zoom line-search data with the committed CSVs
         run: uv run scripts/gen_minimize_zoom_reference.py --check
 
-  # minimize must stay pure Rust at build time (REPOSITORY_RULES: no C, C++ or Fortran build dependency). colmat is pinned with
+  # tsci-optimize must stay pure Rust at build time (REPOSITORY_RULES: no C, C++ or Fortran build dependency). colmat is pinned with
   # default-features = false because its default `npy` feature pulls npyz -> ... -> psm -> cc; Cargo unions features across the workspace, and
-  # `cargo tree -p minimize` does not see a sibling crate's features, so the tree is taken with --workspace: any member that enables colmat's defaults
-  # (here or via a feature) brings the native build back into minimize's build. Fail if a native-build crate is in that tree.
-  minimize-pure-rust:
-    name: minimize has no native build dependency
+  # `cargo tree -p tsci-optimize` does not see a sibling crate's features, so the tree is taken with --workspace: any member that enables colmat's defaults
+  # (here or via a feature) brings the native build back into a tsci-optimize build. Fail if a native-build crate is in that tree.
+  tsci-optimize-pure-rust:
+    name: tsci-optimize has no native build dependency
     if: inputs.tenferro == 'release'
     runs-on: ubuntu-24.04
     steps:
@@ -181,14 +325,28 @@ jobs:
           fi
           echo "no native-build crate among $(sort -u tree.txt | wc -l) unique packages"
 
-  # The committed SciPy reference data of crates/interpolate (scipy.interpolate.AAA) is regenerated with the versions pinned in the
+  # Unit tests of scripts/reference_data.py, the CSV, tolerance-exception and mpmath-stability helpers shared by the reference
+  # generators. The script pins its Python and mpmath versions in its inline metadata.
+  reference-data-tooling:
+    name: reference data tooling
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Test the shared reference-data helpers
+        run: uv run scripts/test_reference_data.py
+
+  # The committed SciPy reference data of crates/tsci-interpolate (scipy.interpolate.AAA) is regenerated with the versions pinned in the
   # script's inline metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12) and compared; nothing is written. The inputs, the options and
   # the structure of every outcome (counts, error messages, warnings; for the rounding-level rows only the input, options, status and
   # samples kept) must match exactly, SciPy's float values within 1e-6 relative
   # (1e-9 absolute), except 13 recorded items whose bound is measured across runners (CHECK_EXCEPTIONS, #58), and the weights not at
   # all: they are defined up to a scalar factor.
-  interpolate-reference:
-    name: interpolate reference data (SciPy 1.16.3)
+  tsci-interpolate-reference:
+    name: tsci-interpolate reference data (SciPy 1.16.3)
     if: inputs.tenferro == 'release'
     runs-on: ubuntu-24.04
     steps:
@@ -199,10 +357,10 @@ jobs:
       - name: Compare the regenerated AAA data with the committed CSV
         run: uv run scripts/gen_interpolate_aaa_reference.py --check
 
-  # interpolate must stay pure Rust at build time, like minimize (REPOSITORY_RULES: no C, C++ or Fortran build dependency); its only
+  # tsci-interpolate must stay pure Rust at build time, like tsci-optimize (REPOSITORY_RULES: no C, C++ or Fortran build dependency); its only
   # linear algebra is colmat, pinned with default-features = false. Fail if a native-build crate is in its tree.
-  interpolate-pure-rust:
-    name: interpolate has no native build dependency
+  tsci-interpolate-pure-rust:
+    name: tsci-interpolate has no native build dependency
     if: inputs.tenferro == 'release'
     runs-on: ubuntu-24.04
     steps:
@@ -212,9 +370,9 @@ jobs:
 
       - name: No cc, cmake, bindgen or *-sys crate in the normal and build tree
         run: |
-          cargo tree --locked -p interpolate -e normal,build --prefix none > tree.txt
+          cargo tree --locked -p tsci-interpolate -e normal,build --prefix none > tree.txt
           if grep -E '^(cc|cmake|bindgen|[A-Za-z0-9_-]+-sys) ' tree.txt; then
-            echo "::error::a native-build crate is in interpolate's dependency tree (see the lines above)"; exit 1
+            echo "::error::a native-build crate is in tsci-interpolate's dependency tree (see the lines above)"; exit 1
           fi
           echo "no native-build crate among $(sort -u tree.txt | wc -l) unique packages"
 
@@ -243,3 +401,27 @@ jobs:
       - name: cargo build at the MSRV
         if: steps.msrv.outputs.version != ''
         run: cargo build --profile ci --locked --workspace
+
+  poisson-reference:
+    name: Poisson reference data
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check independent Poisson oracle
+        run: uv run scripts/gen_poisson_reference.py --self-test
+      - name: Regenerate Poisson mathematical and parity data
+        run: uv run scripts/gen_poisson_reference.py --check
+
+  bessel-ratio-reference:
+    name: Real-order Bessel ratio reference data
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check independent Bessel-ratio oracles
+        run: uv run scripts/gen_bessel_ratio_reference.py --self-test
+      - name: Regenerate Bessel-ratio references
+        run: uv run scripts/gen_bessel_ratio_reference.py --check

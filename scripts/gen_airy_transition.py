@@ -75,8 +75,8 @@ def generate():
             + "\n"
         )
     return {
-        ROOT / "crates/specials/src/generic/airy/tables.rs": text,
-        ROOT / "crates/specials/tests/data/airy_transition.csv": "".join(rows),
+        ROOT / "crates/tsci-specials/src/generic/airy/tables.rs": text,
+        ROOT / "crates/tsci-specials/tests/data/airy_transition.csv": "".join(rows),
     }
 
 

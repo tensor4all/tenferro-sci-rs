@@ -49,5 +49,5 @@ for row in rows:
 out.append("];\n")
 (
     Path(__file__).resolve().parents[1]
-    / "crates/specials/src/generic/incomplete_gamma_coefficients.rs"
+    / "crates/tsci-specials/src/generic/incomplete_gamma_coefficients.rs"
 ).write_text("".join(out))

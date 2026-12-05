@@ -5,8 +5,12 @@ in the role SciPy plays for NumPy: Krylov solvers, optimizers, special
 functions, integrators and interpolation. CPU first, autodiff wherever
 possible, GPU where it pays.
 
-**Status:** just started. No crate is published yet. The design is in
+**Status:** Three independent core crates are implemented; none is published
+yet. The tensor-facing `tenferro-*` crates remain planned. The design is in
 [tensor4all-meta · docs/design/tenferro-sci.md](https://github.com/tensor4all/tensor4all-meta/blob/main/docs/design/tenferro-sci.md).
+
+Coding agents choosing or calling a core should load the bundled
+[downstream-usage skill](.agents/skills/tenferro-sci-rs-usage/SKILL.md).
 
 ![tenferro-sci-rs crates sit on tenferro and on pure Rust algorithm cores that any Rust code can use](https://raw.githubusercontent.com/tensor4all/tensor4all-meta/main/docs/design/figures/sci_layers.svg)
 
@@ -18,10 +22,10 @@ The figure is maintained with the design document in tensor4all-meta
 | Crate | SciPy counterpart | Contents | Core |
 | --- | --- | --- | --- |
 | `tenferro-krylov` | `sparse.linalg` (iterative part) | eigsolve, linsolve, exponentiate, svdsolve, Davidson | [`krylov`](https://github.com/Ryo-wtnb11/krylov-rs) |
-| `tenferro-optimize` | `optimize` | L-BFGS, Levenberg–Marquardt, trust region, root finding | own |
-| `tenferro-special` | `special` | gamma, Bessel, error functions, orthogonal polynomials | [`specials`](crates/specials) (in this workspace) |
-| `tenferro-integrate` | `integrate` | adaptive quadrature, ODE solvers with adjoints | own |
-| `tenferro-interpolate` | `interpolate` | splines, grid interpolation, Chebyshev | own |
+| `tenferro-optimize` | `optimize` | L-BFGS, Levenberg–Marquardt, trust region, root finding | [`tsci-optimize`](crates/tsci-optimize) |
+| `tenferro-special` | `special` | gamma, Bessel, error functions, orthogonal polynomials | [`tsci-specials`](crates/tsci-specials) |
+| `tenferro-integrate` | `integrate` | adaptive quadrature, ODE solvers with adjoints | `tsci-integrate` (planned) |
+| `tenferro-interpolate` | `interpolate` | splines, grid interpolation, Chebyshev | [`tsci-interpolate`](crates/tsci-interpolate) |
 
 All crates live in this one workspace and are released together at one
 version. Algorithms that need only vector operations sit in independent,
@@ -33,15 +37,15 @@ batching and traced use on top.
 
 | Crate | Contents | Status |
 | --- | --- | --- |
-| [`specials`](crates/specials) | Special functions, a port of SciPy's [xsf](https://github.com/scipy/xsf): `f64` today; `Df64` (xprec) behind the `xprec` feature, added on request. Gamma family (gamma, beta, polygamma, zeta, Stirling numbers, ...), complete and incomplete elliptic integrals, Jacobi elliptic functions and Carlson forms, elementary helpers (`cosm1`, `xlogy`, `sinpi`, `exp10`, ...), classical orthogonal polynomials of integer and real degree, Legendre functions (`pmv`, associated, spherical, second kind), and the error-function family (`erf`, `erfcx`, `erfi`, `dawsn`, `ndtr`, `ndtri`, inverses, `fresnel`, `owens_t`, `voigt_profile`; the last two have no `Df64` version), and the real Kelvin functions (`ber`, `bei`, `ker`, `kei` and their derivatives) so far. | not published |
-| [`minimize`](crates/minimize) | Unconstrained L-BFGS (the `bounds=None` path of SciPy's `L-BFGS-B`) as an ask/tell state machine on a caller-defined `Vector` (`f64`, with a closure driver `minimize`), built on a port of SciPy's Moré–Thuente strong-Wolfe search (MINPACK-2 `dcsrch`/`dcstep`, `scipy.optimize._dcsrch`) with the semantics of `scalar_search_wolfe1`. Unconstrained BFGS (SciPy's `minimize(method="BFGS")`, `wolfe1` branch) with a dense inverse Hessian (host memory) as an ask/tell state machine on the same search. Checked against recorded SciPy 1.16.3 runs (requested points, evaluation counts and terminations; BFGS also step by step against exact mpmath results, and as a trajectory only where SciPy's `wolfe2` fallback never fires) and the paper's Tables I–VI; bounds and the zoom search come later. | not published |
-| [`interpolate`](crates/interpolate) | AAA rational approximation (a port of SciPy's `scipy.interpolate.AAA`, SciPy 1.16.3 `_bary_rational.py`) for `f64` and `Complex<f64>` on plain slices, with the barycentric evaluation (also for a batch shape), `support_points`, `support_values`, `poles()`, `residues()`, `roots()` and `clean_up()`. A fit that does not converge is an error (`Aaa::fit`) or a report field (`Aaa::fit_best_effort`), not a warning. The SVD, the generalized eigenvalue problem and the products are colmat's. Checked against recorded SciPy runs (selection exactly, the function, poles, residues and roots with a stated tolerance each) and against closed-form poles and residues. `FloaterHormannInterpolator` is next. | not published |
+| [`tsci-specials`](crates/tsci-specials) | Special functions, a port of SciPy's [xsf](https://github.com/scipy/xsf): `f64` today; `Df64` (xprec) behind the `xprec` feature, added on request. Gamma family (gamma, beta, polygamma, zeta, Stirling numbers, ...), incomplete gamma ratios/inverses and chi-square probabilities/inverse, real-order modified Bessel ratios (`iv_ratio`, `iv_ratio_c`), complete and incomplete elliptic integrals, Jacobi elliptic functions and Carlson forms, elementary helpers (`cosm1`, `xlogy`, `sinpi`, `exp10`, ...), classical orthogonal polynomials of integer and real degree, Legendre functions (`pmv`, associated, spherical, second kind), and the error-function family (`erf`, `erfcx`, `erfi`, `dawsn`, `ndtr`, `ndtri`, inverses, `fresnel`, `owens_t`, `voigt_profile`; the last two have no `Df64` version), Poisson probabilities (`pdtr`, `pdtrc`, `pdtri`), and the real Kelvin functions (`ber`, `bei`, `ker`, `kei` and their derivatives) so far. | not published |
+| [`tsci-optimize`](crates/tsci-optimize) | Unconstrained L-BFGS (the `bounds=None` path of SciPy's `L-BFGS-B`) as an ask/tell state machine on a caller-defined `Vector` (`f64`, with a closure driver `minimize`), built on a port of SciPy's Moré–Thuente strong-Wolfe search (MINPACK-2 `dcsrch`/`dcstep`, `scipy.optimize._dcsrch`) with the semantics of `scalar_search_wolfe1`. Unconstrained BFGS (SciPy's `minimize(method="BFGS")`, `wolfe1` branch) with a dense inverse Hessian (host memory) as an ask/tell state machine on the same search. Checked against recorded SciPy 1.16.3 runs (requested points, evaluation counts and terminations; BFGS also step by step against exact mpmath results, and as a trajectory only where SciPy's `wolfe2` fallback never fires) and the paper's Tables I–VI; bounds and the zoom search come later. | not published |
+| [`tsci-interpolate`](crates/tsci-interpolate) | AAA rational approximation (a port of SciPy's `scipy.interpolate.AAA`, SciPy 1.16.3 `_bary_rational.py`) for `f64` and `Complex<f64>` on plain slices, with the barycentric evaluation (also for a batch shape), `support_points`, `support_values`, `poles()`, `residues()`, `roots()` and `clean_up()`. A fit that does not converge is an error (`Aaa::fit`) or a report field (`Aaa::fit_best_effort`), not a warning. The SVD, the generalized eigenvalue problem and the products are colmat's. Checked against recorded SciPy runs (selection exactly, the function, poles, residues and roots with a stated tolerance each) and against closed-form poles and residues. `FloaterHormannInterpolator` is next. | not published |
 
-## Using `specials`: `f64` by default, double-double opt-in
+## Using `tsci-specials`: `f64` by default, double-double opt-in
 
 ```toml
-specials = { git = "https://github.com/tensor4all/tenferro-sci-rs" }                        # f64 only
-specials = { git = "https://github.com/tensor4all/tenferro-sci-rs", features = ["xprec"] }  # f64 and Df64
+tsci-specials = { git = "https://github.com/tensor4all/tenferro-sci-rs" }                        # f64 only
+tsci-specials = { git = "https://github.com/tensor4all/tenferro-sci-rs", features = ["xprec"] }  # f64 and Df64
 ```
 
 The port is scoped to `f64` for now; `Df64` versions are added when someone asks for them. The `Df64` code that exists is kept as it is behind the feature, not extended, and may be incomplete. The default build is `f64` only and does not depend on `xprec`. The `xprec` feature adds a
@@ -63,7 +67,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents start from
 
 ### Contributions we are looking for
 
-- **Special functions in [`specials`](crates/specials).** More families ported
+- **Special functions in [`tsci-specials`](crates/tsci-specials).** More families ported
   from SciPy's xsf, tests and reference values first; physics functions beyond
   SciPy (Fermi–Dirac and Bose–Einstein integrals, Debye, Coulomb wave and
   others, see [#2](https://github.com/tensor4all/tenferro-sci-rs/issues/2));
@@ -101,7 +105,7 @@ Which external projects each crate builds on, the algorithm-origin references
 and how to cite them are in the
 [Provenance and Citation Policy](docs/PROVENANCE_AND_CITATION_POLICY.md).
 
-The `specials` real-order Bessel `jv(v, x)` and `jve(v, x)` support `f64` and optional
+The `tsci-specials` real-order Bessel `jv(v, x)` and `jve(v, x)` support `f64` and optional
 `xprec::Df64`; see its API documentation for domains and accuracy. The
 [implementation and validation record](docs/worklogs/2026-12-04-real-bessel-j.md)
 tracks this slice of #13.
