@@ -127,3 +127,24 @@ fn issue_128_gegenbauer_small_nonzero_alpha() {
         }
     }
 }
+
+// alpha -> 0 limit is Gauss-Chebyshev (first kind). For k >= 2 the alpha
+// dependence is O(alpha), far below one ulp at alpha = 1e-20, so the nodes
+// must equal roots_chebyt(6) (constants from the generator script) to rounding.
+#[test]
+fn issue_128_gegenbauer_tiny_alpha_matches_chebyshev_n6() {
+    let expected = [
+        -0.9659258262890683,
+        -0.7071067811865476,
+        -0.25881904510252074,
+        0.25881904510252074,
+        0.7071067811865476,
+        0.9659258262890683,
+    ];
+    let nodes = roots_gegenbauer(6, 1e-20).unwrap();
+    let chebyshev = tsci_specials::roots_chebyt(6).unwrap();
+    for ((got, cheb), want) in nodes.nodes().iter().zip(chebyshev.nodes()).zip(expected) {
+        assert_rel("vs closed form", *got, want, 4e-15);
+        assert_rel("vs roots_chebyt", *got, *cheb, 4e-15);
+    }
+}

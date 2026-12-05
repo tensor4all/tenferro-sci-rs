@@ -9,5 +9,8 @@
   an unbounded exponent, so `[1e16, 1e16]` with weights `[1, -2]` gives
   `(1e16, -1)` and a survivor of cancellation is kept; `polygamma` sums the
   reflected difference around a negative half-integer from its Taylor series
-  (`5e-13` at `-0.5` and its neighbours); `roots_gegenbauer` keeps small
-  nonzero `alpha`.
+  (`5e-13` at `-0.5` and its neighbours); `roots_gegenbauer` keeps a small
+  nonzero `alpha` in the first off-diagonal (`sqrt(1/(2(1+alpha)))`); for
+  `k >= 2` the formula still drops `2 alpha` below the ulp of `k - 1`, which is
+  harmless because the effect on the nodes is O(alpha) (`alpha = 1e-20`, `n = 6`
+  agrees with `roots_chebyt(6)` to rounding).
