@@ -783,7 +783,8 @@ fn scipy_differs(name: &str, a: &[f64]) -> bool {
 }
 
 /// SciPy 1.16.3 parity of the `f64` rows: the same value to 1e-9 relative, a listed difference, or a
-/// row where SciPy is off the mpmath value by more than 1e-9 and this crate is 16 times closer.
+/// row where SciPy is off the mpmath value by more than 1e-9 and this crate is 16 times closer, or
+/// where SciPy is non-finite for a finite mpmath value and this crate is within 1e-9 of it.
 #[test]
 fn f64_matches_scipy() {
     let mut report = Report::default();
@@ -796,25 +797,25 @@ fn f64_matches_scipy() {
             }
             let got = eval::<f64>(name, &row.hi());
             compared += 1;
+            // Against mpmath, where SciPy is the one off by more than 1e-9 or non-finite for a
+            // finite value (xsf's `chgu` and `chgm`, and its `hyp2f1` for large parameters, are
+            // replaced by the algorithms of `generic`, see the mapping table).
+            let exact = row.reference.0 + row.reference.1;
+            let err = |v: f64| ((v - exact) / exact).abs();
+            let arbitrated = exact.is_finite() && exact != 0.0 && got.is_finite();
             let r = if got == s || (got.is_nan() && s.is_nan()) {
                 Ok(0.0)
             } else if got.is_finite() && s.is_finite() {
                 let rel = ((got - s) / s).abs();
-                // Against mpmath, where SciPy is the one off by more than 1e-9 (xsf's `chgu` and
-                // `chgm` are replaced by the algorithms of `generic`, see the mapping table).
-                let exact = row.reference.0 + row.reference.1;
-                let err = |v: f64| ((v - exact) / exact).abs();
                 if rel <= 1e-9 {
                     Ok(rel / 1e-9)
-                } else if exact.is_finite()
-                    && exact != 0.0
-                    && err(s) > 1e-9
-                    && err(got) < err(s) / 16.0
-                {
+                } else if arbitrated && err(s) > 1e-9 && err(got) < err(s) / 16.0 {
                     Ok(0.0)
                 } else {
                     Err(format!("got {got:e}, scipy {s:e}, relative {rel:e} > 1e-9"))
                 }
+            } else if arbitrated && !s.is_finite() && err(got) <= 1e-9 {
+                Ok(0.0)
             } else {
                 Err(format!("got {got:e}, scipy {s:e}"))
             };
