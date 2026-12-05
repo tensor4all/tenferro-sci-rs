@@ -91,6 +91,7 @@ jobs:
 
   wasm32-unknown-unknown:
     name: core crates (wasm32-unknown-unknown)
+    if: inputs.tenferro == 'release'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
