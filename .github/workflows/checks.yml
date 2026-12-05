@@ -171,6 +171,16 @@ jobs:
       - name: Check the oracle against independent integral and Poisson identities
         run: uv run scripts/gen_chi_square_reference.py --self-test
 
+  tsci-specials-convenience-reference:
+    name: tsci-specials convenience references (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mathematical fixtures and SciPy parity
+        run: uv run scripts/gen_specials_convenience_reference.py --check
+
   # The committed SciPy reference data of crates/tsci-optimize is regenerated with the versions pinned in each script's inline
   # metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12; mpmath 1.3.0 for the L-BFGS and BFGS data) and compared; nothing is written.
   # Every check compares counts, termination and messages exactly and SciPy's float values within one calibrated constant per
