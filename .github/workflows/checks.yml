@@ -128,6 +128,67 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: cargo build --locked --target wasm32-unknown-unknown -p tsci-interpolate
 
+  package:
+    name: package independent cores
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-independent-cores
+
+      - name: Check package-index metadata
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo metadata --locked --format-version 1 --no-deps | python3 scripts/check_package_metadata.py
+
+      - name: cargo package workspace without verification
+        run: cargo package --locked --workspace --no-verify
+
+      - name: Verify each core package
+        run: |
+          set -euo pipefail
+          for package in tsci-specials tsci-optimize tsci-interpolate; do
+            cargo package --locked -p "$package"
+          done
+
+      - name: List packaged files and record archive sizes
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for package in tsci-specials tsci-optimize tsci-interpolate; do
+            echo "## $package packaged files"
+            files="target/package/${package}-files.txt"
+            cargo package --locked -p "$package" --list | tee "$files"
+            case "$package" in
+              tsci-specials)
+                if grep -q '^tests/' "$files"; then
+                  echo "tsci-specials test fixtures must stay out of the package archive"
+                  exit 1
+                fi
+                ;;
+              tsci-optimize|tsci-interpolate)
+                if ! grep -q '^tests/data/' "$files"; then
+                  echo "$package reference data is missing from the package archive"
+                  exit 1
+                fi
+                ;;
+            esac
+            archives=("target/package/${package}-"*.crate)
+            if [ "${#archives[@]}" -ne 1 ]; then
+              echo "expected one package archive for $package, found ${#archives[@]}"
+              exit 1
+            fi
+            stat --printf='%n: %s bytes\n' "${archives[0]}"
+            gzip -l "${archives[0]}"
+          done
+
   # Default features of `tsci-specials` are empty. A suite gated as a whole file behind `xprec` would compile to an empty binary and
   # pass with `0 tests`, so the log is checked: every suite under crates/tsci-specials/tests must run >= 1 test.
   tsci-specials-default:

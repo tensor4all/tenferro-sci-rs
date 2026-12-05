@@ -6,9 +6,16 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 license = "(MIT OR Apache-2.0) AND BSD-3-Clause AND BSL-1.0 AND MIT"
+readme = "README.md"
+documentation = "https://docs.rs/tsci-specials"
 keywords = ["special-functions", "gamma", "scipy", "xsf", "math"]
 categories = ["mathematics", "science"]
+# Its reference fixtures under tests/data total 16 MiB; keep the tests out of the package archive.
+exclude = ["tests/**"]
 publish = false
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = []
