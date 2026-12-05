@@ -1,0 +1,213 @@
+use std::ops::Deref;
+
+use super::{
+    expected_samples, hermite_coefficients, validate_knots, Extrapolate, PPoly, PiecewiseError,
+};
+
+/// Local slope weighting used by [`Akima1DInterpolator`].
+///
+/// ```
+/// use tsci_interpolate::AkimaMethod;
+///
+/// let method = AkimaMethod::Makima;
+/// assert_eq!(method, AkimaMethod::Makima);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AkimaMethod {
+    /// Akima's original absolute-slope-difference weights.
+    #[default]
+    Akima,
+    /// Modified Akima weights, adding half the absolute slope sum.
+    Makima,
+}
+
+/// A piecewise cubic Akima or modified Akima interpolator for real ordinates.
+///
+/// The two slopes on each knot are extended by linear extrapolation at the
+/// edges. Akima defaults to no extrapolation, matching SciPy. Two samples form
+/// the line through those points.
+///
+/// ```
+/// use tsci_interpolate::{Akima1DInterpolator, AkimaMethod};
+///
+/// let p = Akima1DInterpolator::with_method(&[0.0, 1.0, 2.0], &[0.0, 1.0, 1.5], AkimaMethod::Makima).unwrap();
+/// assert_eq!(p.eval(&[0.0, 2.0]), vec![0.0, 1.5]);
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Akima1DInterpolator {
+    ppoly: PPoly<f64>,
+}
+
+impl Akima1DInterpolator {
+    /// Builds a scalar-valued Akima interpolator with the default method and no extrapolation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PiecewiseError::TooFewKnots`], [`PiecewiseError::NonFiniteKnot`],
+    /// [`PiecewiseError::NotStrictlyIncreasing`], [`PiecewiseError::BatchShapeTooLarge`],
+    /// [`PiecewiseError::SampleLength`] or [`PiecewiseError::SizeOverflow`] for invalid input shapes.
+    ///
+    /// ```
+    /// use tsci_interpolate::Akima1DInterpolator;
+    ///
+    /// let p = Akima1DInterpolator::new(&[0.0, 2.0], &[1.0, 5.0]).unwrap();
+    /// assert_eq!(p.eval(&[0.0, 1.0, 2.0]), vec![1.0, 3.0, 5.0]);
+    /// assert!(p.eval(&[-1.0])[0].is_nan());
+    /// ```
+    pub fn new(x: &[f64], y: &[f64]) -> Result<Self, PiecewiseError> {
+        Self::with_options(x, y, &[], AkimaMethod::Akima, false)
+    }
+
+    /// Builds scalar-valued Akima or Makima with no extrapolation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PiecewiseError::TooFewKnots`], [`PiecewiseError::NonFiniteKnot`],
+    /// [`PiecewiseError::NotStrictlyIncreasing`], [`PiecewiseError::BatchShapeTooLarge`],
+    /// [`PiecewiseError::SampleLength`] or [`PiecewiseError::SizeOverflow`] for invalid input shapes.
+    ///
+    /// ```
+    /// use tsci_interpolate::{Akima1DInterpolator, AkimaMethod};
+    ///
+    /// let p = Akima1DInterpolator::with_method(&[0.0, 1.0, 2.0], &[0.0, 1.0, 1.5], AkimaMethod::Akima).unwrap();
+    /// assert!((p.eval(&[1.0])[0] - 1.0).abs() < 1e-14);
+    /// ```
+    pub fn with_method(x: &[f64], y: &[f64], method: AkimaMethod) -> Result<Self, PiecewiseError> {
+        Self::with_options(x, y, &[], method, false)
+    }
+
+    /// Builds Akima or Makima from flattened `[sample, batch...]` real ordinates.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PiecewiseError::TooFewKnots`], [`PiecewiseError::NonFiniteKnot`],
+    /// [`PiecewiseError::NotStrictlyIncreasing`], [`PiecewiseError::BatchShapeTooLarge`],
+    /// [`PiecewiseError::SampleLength`] or [`PiecewiseError::SizeOverflow`] for invalid input shapes.
+    ///
+    /// ```
+    /// use tsci_interpolate::{Akima1DInterpolator, AkimaMethod};
+    ///
+    /// let p = Akima1DInterpolator::with_options(
+    ///     &[0.0, 1.0], &[1.0, 2.0, 3.0, 5.0], &[2], AkimaMethod::Makima, true,
+    /// ).unwrap();
+    /// assert_eq!(p.eval(&[0.0, 1.0]), vec![1.0, 2.0, 3.0, 5.0]);
+    /// ```
+    pub fn with_options(
+        x: &[f64],
+        y: &[f64],
+        batch_shape: &[usize],
+        method: AkimaMethod,
+        extrapolate: bool,
+    ) -> Result<Self, PiecewiseError> {
+        validate_knots(x, true)?;
+        let batch = expected_samples(x, batch_shape, "y", y.len())?;
+        let intervals = x.len() - 1;
+        let stride = intervals
+            .checked_mul(batch)
+            .ok_or(PiecewiseError::SizeOverflow("Akima coefficient"))?;
+        let size = 4usize
+            .checked_mul(stride)
+            .ok_or(PiecewiseError::SizeOverflow("Akima coefficient"))?;
+        let mut coefficients = vec![0.0; size];
+        let tangents = akima_tangents(x, y, batch, method);
+        for interval in 0..intervals {
+            for entry in 0..batch {
+                let c = hermite_coefficients(
+                    x[interval],
+                    x[interval + 1],
+                    y[interval * batch + entry],
+                    y[(interval + 1) * batch + entry],
+                    tangents[interval * batch + entry],
+                    tangents[(interval + 1) * batch + entry],
+                );
+                for power in 0..4 {
+                    coefficients[power * stride + interval * batch + entry] = c[power];
+                }
+            }
+        }
+        Ok(Self {
+            ppoly: PPoly::new(
+                coefficients,
+                3,
+                x.to_vec(),
+                batch_shape,
+                if extrapolate {
+                    Extrapolate::Enabled
+                } else {
+                    Extrapolate::Disabled
+                },
+            )?,
+        })
+    }
+
+    /// Borrows the shared piecewise-polynomial representation.
+    ///
+    /// ```
+    /// use tsci_interpolate::Akima1DInterpolator;
+    ///
+    /// let p = Akima1DInterpolator::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+    /// assert_eq!(p.as_ppoly().degree(), 3);
+    /// ```
+    pub fn as_ppoly(&self) -> &PPoly<f64> {
+        &self.ppoly
+    }
+
+    /// Consumes the interpolator and returns its [`PPoly`].
+    ///
+    /// ```
+    /// use tsci_interpolate::Akima1DInterpolator;
+    ///
+    /// let p = Akima1DInterpolator::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+    /// assert_eq!(p.into_ppoly().eval(&[0.5]), vec![0.5]);
+    /// ```
+    pub fn into_ppoly(self) -> PPoly<f64> {
+        self.ppoly
+    }
+}
+
+impl Deref for Akima1DInterpolator {
+    type Target = PPoly<f64>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.ppoly
+    }
+}
+
+fn akima_tangents(x: &[f64], y: &[f64], batch: usize, method: AkimaMethod) -> Vec<f64> {
+    let samples = x.len();
+    let mut tangents = vec![0.0; samples * batch];
+    let h: Vec<f64> = x.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    for entry in 0..batch {
+        let slopes: Vec<f64> = (0..samples - 1)
+            .map(|i| (y[(i + 1) * batch + entry] - y[i * batch + entry]) / h[i])
+            .collect();
+        if samples == 2 {
+            tangents[entry] = slopes[0];
+            tangents[batch + entry] = slopes[0];
+            continue;
+        }
+        let mut extended = vec![0.0; samples + 3];
+        extended[2..2 + slopes.len()].copy_from_slice(&slopes);
+        extended[1] = 2.0 * extended[2] - extended[3];
+        extended[0] = 2.0 * extended[1] - extended[2];
+        extended[samples + 1] = 2.0 * extended[samples] - extended[samples - 1];
+        extended[samples + 2] = 2.0 * extended[samples + 1] - extended[samples];
+        for i in 0..samples {
+            let (left_slope, right_slope) = (extended[i + 1], extended[i + 2]);
+            let mut w1 = (extended[i + 3] - extended[i + 2]).abs();
+            let mut w2 = (extended[i + 1] - extended[i]).abs();
+            if method == AkimaMethod::Makima {
+                w1 += 0.5 * (extended[i + 3] + extended[i + 2]).abs();
+                w2 += 0.5 * (extended[i + 1] + extended[i]).abs();
+            }
+            let denominator = w1 + w2;
+            tangents[i * batch + entry] = if denominator == 0.0 {
+                0.5 * (left_slope + right_slope)
+            } else {
+                (w1 * left_slope + w2 * right_slope) / denominator
+            };
+        }
+    }
+    tangents
+}

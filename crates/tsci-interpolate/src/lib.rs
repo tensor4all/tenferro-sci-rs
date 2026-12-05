@@ -1,6 +1,7 @@
 //! Rational approximation in pure Rust: [`Aaa`], a port of SciPy's `scipy.interpolate.AAA`, and the barycentric rational
 //! function [`BarycentricRational`] it is built on (`_BarycentricRational` in SciPy), which `FloaterHormannInterpolator` will
-//! reuse.
+//! reuse. Local piecewise-polynomial interpolation is available through [`PPoly`], [`CubicHermiteSpline`],
+//! [`PchipInterpolator`], [`Akima1DInterpolator`] and [`pchip_interpolate`].
 //!
 //! The crate is an independent core: it depends on no tenferro crate, takes plain slices (`&[f64]` or `&[Complex<f64>]`) and
 //! returns `Vec`s. The tensor, autodiff and batching layer is `tenferro-interpolate`'s job. The linear algebra (the SVD that
@@ -46,6 +47,10 @@
 //! | `AAA.clean_up(cleanup_tol)` | [`Aaa::clean_up`] | The same doublets and support points; the new weights are optimal for the least-squares problem |
 //! | `_BarycentricRational.__call__`, `.poles`, `.residues`, `.roots` | [`BarycentricRational`] | As above; evaluation also for a batch shape, see below |
 //! | the `RuntimeWarning` "failed to converge" | [`Aaa::fit`] returns [`AaaError::NotConverged`]; [`Aaa::fit_best_effort`] returns the fit and [`AaaReport::converged`]` == false` | Deliberate: see below |
+//! | `PPoly` (`__call__`, `derivative`, `antiderivative`, `integrate`, `roots`) | [`PPoly`] | Values and derivatives checked to `2e-13` absolute + `2e-12` relative; direct roots through degree two to `2e-12` absolute + relative, with a cubic companion-root residual checked separately |
+//! | `CubicHermiteSpline` | [`CubicHermiteSpline`] | Coefficients to `2e-14` absolute + `2e-13` relative; values, derivatives, antiderivative and integration to `2e-13` absolute + `2e-12` relative, including complex batch values |
+//! | `PchipInterpolator`, `pchip_interpolate` | [`PchipInterpolator`], [`pchip_interpolate`], [`pchip_interpolate_batched`] | Coefficients to `2e-14` absolute + `2e-13` relative; values, derivatives, antiderivative and integration to `2e-13` absolute + `2e-12` relative; monotonicity checked on monotone samples |
+//! | `Akima1DInterpolator` (`method="akima"` or `method="makima"`) | [`Akima1DInterpolator`], [`AkimaMethod`] | Coefficients to `2e-14` absolute + `2e-13` relative; values, derivatives, antiderivative and integration to `2e-13` absolute + `2e-12` relative, including two-point data and disabled extrapolation |
 //!
 //! Not provided in this PR: `FloaterHormannInterpolator` (next), `pade`, and the multivariate case (AAA approximates a
 //! function of one variable).
@@ -84,9 +89,14 @@ extern crate self as tsci_interpolate;
 mod aaa;
 mod barycentric;
 mod linalg;
+mod piecewise;
 mod scalar;
 
 pub use aaa::{Aaa, AaaConfig, AaaError, AaaReport};
 pub use barycentric::{BarycentricError, BarycentricRational};
 pub use linalg::LinalgError;
+pub use piecewise::{
+    pchip_interpolate, pchip_interpolate_batched, Akima1DInterpolator, AkimaMethod,
+    CubicHermiteSpline, Extrapolate, PPoly, PchipInterpolator, PiecewiseError,
+};
 pub use scalar::{c64, Complex, Scalar};
