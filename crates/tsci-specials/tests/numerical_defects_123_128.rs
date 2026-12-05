@@ -74,6 +74,10 @@ fn issue_126_signed_logsumexp_scaling_and_cancellation() {
     let (log, sign) = logsumexp_with_sign(&[1000.0, 0.0, 1000.0], Some(&[1.0, 1.0, -1.0])).unwrap();
     assert!(log.abs() <= 1e-12, "log = {log:e}");
     assert_eq!(sign, 1.0);
+    // A tiny weight on the largest value: 1e-300 + e^-40 = e^-40 (+1), finite.
+    let (log, sign) = logsumexp_with_sign(&[0.0, -40.0], Some(&[1e-300, 1.0])).unwrap();
+    assert!((log + 40.0).abs() <= 1e-14, "log = {log:e}");
+    assert_eq!(sign, 1.0);
     // Control: e^5 (1 - 2) = -e^5.
     let (log, sign) = logsumexp_with_sign(&[5.0, 5.0], Some(&[1.0, -2.0])).unwrap();
     assert!((log - 5.0).abs() <= 1e-15);
