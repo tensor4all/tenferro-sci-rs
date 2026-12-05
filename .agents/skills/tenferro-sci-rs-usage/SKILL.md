@@ -1,0 +1,50 @@
+---
+name: tenferro-sci-rs-usage
+description: Choose and call the independent Rust scientific-algorithm cores in tenferro-sci-rs.
+---
+
+# Use the tenferro-sci Rust cores
+
+Use this skill when choosing or calling a core crate from `tenferro-sci-rs`.
+For detailed package boundaries and numerical contracts, read
+[`references/core-selection.md`](references/core-selection.md) and
+[`references/accuracy.md`](references/accuracy.md).
+
+## Choose a crate
+
+- Use `tsci-specials` for scalar functions corresponding to `scipy.special`.
+- Use `tsci-optimize` for the currently supported unconstrained optimizers and
+  scalar line searches corresponding to `scipy.optimize`.
+- Use `tsci-interpolate` for AAA rational approximation on one-dimensional
+  real or complex samples corresponding to `scipy.interpolate`.
+- The tensor-facing `tenferro-*` wrappers are planned; the current crates are
+  independent cores and do not accept tenferro tensors.
+
+Cargo package names use hyphens; Rust crate identifiers use underscores:
+`tsci-specials` becomes `tsci_specials`, `tsci-optimize` becomes
+`tsci_optimize`, and `tsci-interpolate` becomes `tsci_interpolate`.
+
+## Check the limits before calling
+
+- `tsci-specials` uses `f64` by default. Add the `xprec` feature to use
+  `xprec::Df64`; without it, `Df64` does not implement the crate's `Real`
+  trait.
+- `tsci-optimize` currently covers unconstrained L-BFGS and BFGS. It does not
+  implement bounded L-BFGS-B. `Vec<f64>` implements its `Vector` trait.
+- `tsci-interpolate` supports `f64` and `Complex<f64>` samples. `x` and `y`
+  must use the same scalar type; convert real `x` values when fitting complex
+  data. Its `Scalar` trait is sealed to those supported types.
+- `Aaa::fit` reports non-convergence as `AaaError::NotConverged`; use
+  `Aaa::fit_best_effort` only when the caller can inspect and accept a
+  non-converged report.
+
+## Use the documented numerical contract
+
+Each crate's rustdoc has a SciPy mapping table with its tested agreement and
+tolerances. Treat those tolerances as case-specific evidence, not a uniform
+error guarantee for every input. For special functions, mathematical accuracy
+against reference values and SciPy parity are checked separately.
+
+For repeated interpolation queries, fit once and reuse the resulting `Aaa` or
+`BarycentricRational`. For optimization loops that need caller-controlled
+evaluation, use the ask/tell state APIs; `minimize` is the convenience driver.

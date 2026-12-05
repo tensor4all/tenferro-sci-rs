@@ -2,8 +2,8 @@
 # requires-python = ">=3.11"
 # dependencies = ["mpmath==1.3.0", "scipy==1.16.3", "numpy==2.3.5"]
 # ///
-"""Generate `crates/specials/tests/data/carlson_ratchet.csv`, the reference
-table of `crates/specials/tests/carlson_ratchet.rs`
+"""Generate `crates/tsci-specials/tests/data/carlson_ratchet.csv`, the reference
+table of `crates/tsci-specials/tests/carlson_ratchet.rs`
 (tensor4all/tenferro-sci-rs#27): Carlson's R_C, R_D, R_F, R_G and R_J in the
 regimes that the scaling of #25/#26 touched.
 
@@ -77,7 +77,7 @@ import scipy
 import scipy.special as sc
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "crates" / "specials" / "tests" / "data" / "carlson_ratchet.csv"
+OUT = ROOT / "crates" / "tsci-specials" / "tests" / "data" / "carlson_ratchet.csv"
 
 PRECS = (256, 512)
 AGREE = mp.mpf(10) ** -40

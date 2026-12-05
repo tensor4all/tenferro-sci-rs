@@ -1,0 +1,154 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["mpmath==1.3.0", "python-flint==0.9.0"]
+# ///
+"""Print the reference table of `crates/tsci-specials/tests/bessel_findings.rs`: the
+integer-order Bessel functions (tensor4all/tenferro-sci-rs#12) at the inputs where
+the tenferro-sci-benchmark campaign of 2026-11-28 found wrong results.
+
+Run from the repository root:
+
+    uv run scripts/gen_bessel_findings.py > /tmp/rows.rs
+
+Every value is computed with Arb (python-flint 0.9.0, FLINT 3.6.0) at 320 bits,
+whose ball radius must be below 2^-200 of the midpoint, and with mpmath 1.3.0 at
+300 bits; the two must agree to 1e-60 relative. (Arb is the primary oracle: its
+balls are rigorous, and it stays fast at the large orders `n = 1000`.) Each value
+is printed as a double-double pair `(hi, lo)` with `hi = fl(v)` and
+`lo = fl(v - hi)`; a value outside the `f64` range is printed as `inf`.
+"""
+
+from __future__ import annotations
+
+import datetime
+import math
+import platform
+import struct
+
+import flint
+import mpmath as mp
+from flint import arb, ctx
+
+S = 2.0**-1074  # the smallest subnormal
+MAX = 1.7976931348623157e308
+
+
+def arb_value(f: str, n: int, x: float):
+    ctx.prec = 320
+    a = arb(x)
+    if f in ("k0", "k1"):
+        v = a.bessel_k(int(f[1]))
+    elif f in ("k0e", "k1e"):
+        v = a.bessel_k(int(f[1]), scaled=True)
+    elif f == "kn":
+        v = a.bessel_k(abs(n))
+    elif f in ("y0", "y1"):
+        v = a.bessel_y(int(f[1]))
+    elif f == "yn":
+        v = a.bessel_y(abs(n))
+        if n < 0 and n % 2:
+            v = -v
+    else:
+        raise ValueError(f)
+    assert v.is_finite() and v.rad() < abs(v.mid()) * arb(2) ** -200, (f, n, x, v)
+    return v
+
+
+def mpmath_value(f: str, n: int, x: float):
+    mp.mp.prec = 300
+    a = mp.mpf(x)
+    if f in ("k0", "k1"):
+        return mp.besselk(int(f[1]), a)
+    if f in ("k0e", "k1e"):
+        return mp.besselk(int(f[1]), a) * mp.exp(a)
+    if f == "kn":
+        return mp.besselk(abs(n), a)
+    if f in ("y0", "y1"):
+        return mp.bessely(int(f[1]), a)
+    if f == "yn":
+        v = mp.bessely(abs(n), a)
+        return -v if n < 0 and n % 2 else v
+    raise ValueError(f)
+
+
+def dd(v) -> tuple[str, str]:
+    """`(hi, lo)` of an Arb ball midpoint, as Rust literals."""
+    mp.mp.prec = 600
+    m = mp.mpf(v.mid().str(200, radius=False))
+    hi = float(m)
+    if math.isinf(hi):
+        return ("f64::INFINITY" if hi > 0 else "f64::NEG_INFINITY", "0.0")
+    lo = float(m - mp.mpf(hi))
+    return (repr(hi), repr(lo))
+
+
+def struct_bits(x: float) -> int:
+    """The bits of `x`, so that subnormal and boundary inputs are written exactly."""
+    return struct.unpack("<Q", struct.pack("<d", x))[0]
+
+
+CASES: list[tuple[str, int, float, str]] = []
+
+
+def add(fs, ns, xs, why):
+    for f in fs:
+        for n in ns:
+            for x in xs:
+                CASES.append((f, n, x, why))
+
+
+# 1, 4: K0, K0e, kn(0, .), Y0, yn(0, .) where `0.5 * x` is inexact (odd subnormals), with the
+# exact neighbours 2S and 2^-1022 that must keep xsf's bits.
+odd = [S, 3 * S, 1001 * S, 0x0001DBF304D20 * S, 2.0**-1023 + S, 2.0**-1022 - S]
+even = [2 * S, 2.0**-1022, 2.0**-1021 + 2.0**-1073]
+add(["k0", "k0e", "y0"], [0], odd + even, "half")
+add(["kn", "yn"], [0], odd + even, "half")
+# 2: K1, K1e, kn(1, .) at the smallest subnormal (log(0) * I1 = -inf * 0), and the
+# neighbours.
+add(["k1", "k1e"], [0], [S, 2 * S, 3 * S, 1 / MAX * 1.0000001, 2.0**-1022], "k1")
+add(["kn"], [1], [S, 2 * S, 3 * S, 1 / MAX * 1.0000001, 2.0**-1022], "k1")
+# 3: Y1 and yn(+-1, .) where 1/x overflows but 2/(pi x) does not; Y0 and yn(2, .) there.
+def y1_threshold() -> float:
+    """The smallest `x` with `2/(pi x)` below the overflow threshold `MAX + ulp(MAX)/2`."""
+    mp.mp.prec = 300
+    t = float(2 / (mp.pi * (mp.mpf(MAX) + mp.mpf(2) ** 970)))
+    while float(2 / (mp.pi * mp.mpf(t))) == math.inf:
+        t = math.nextafter(t, 1.0)
+    while float(2 / (mp.pi * mp.mpf(math.nextafter(t, 0.0)))) != math.inf:
+        t = math.nextafter(t, 0.0)
+    return t
+
+
+T = y1_threshold()
+ylow = [math.nextafter(T, 0.0), T, 4e-309, 5e-309, math.nextafter(1 / MAX, 0.0), 1 / MAX, 2.0**-1022]
+add(["y0", "y1"], [0], ylow, "y1")
+add(["yn"], [0, 1, -1, 2], ylow, "y1")
+# 5: kn where the scaled recurrence overflows (or, in Df64, the result is unscaled with
+# exp(-x) past x = 760) although K_n(x) is finite; and the window of xsf's series at n = 2.
+add(["kn"], [1000], [527.5077850690734, 352.2637626754809, 599.7134736716688, 760.2731814662988, 999.0522023143122], "kn")
+add(["kn"], [500], [89.09437923274602, 106.69122543799827, 760.093453683642, 878.8275771202768], "kn")
+add(["kn"], [200], [760.1194589666104, 766.1940007258835], "kn")
+add(["kn"], [32], [5.230068503824813e-09], "kn")
+add(["kn"], [40], [5.557455369728121e-07], "kn")
+add(["kn"], [2], [1.0653163481011463e-154, 1.1602455276349119e-154, 1.26572239378354e-154], "kn")
+
+
+def main() -> None:
+    print(
+        f"// Generated by scripts/gen_bessel_findings.py on {datetime.date.today()}: "
+        f"python-flint {flint.__version__} (FLINT {flint.__FLINT_VERSION__}), "
+        f"mpmath {mp.__version__}, Python {platform.python_version()}."
+    )
+    print("// (function, n, x, reference (hi, lo), finding)")
+    for f, n, x, why in CASES:
+        v = arb_value(f, n, x)
+        w = mpmath_value(f, n, x)
+        mp.mp.prec = 600
+        m = mp.mpf(v.mid().str(200, radius=False))
+        assert abs(m - w) <= abs(m) * mp.mpf(10) ** -60, (f, n, x, m, w)
+        hi, lo = dd(v)
+        print(f'    ("{f}", {n}, f64::from_bits({hex(struct_bits(x))}), ({hi}, {lo}), "{why}"), // x = {x!r}')
+
+
+if __name__ == "__main__":
+    main()

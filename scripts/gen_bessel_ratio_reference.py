@@ -21,7 +21,7 @@ import mpmath as mp
 import scipy
 from scipy.special import _ufuncs as sc
 
-DATA = Path(__file__).resolve().parents[1] / "crates/specials/tests/data"
+DATA = Path(__file__).resolve().parents[1] / "crates/tsci-specials/tests/data"
 NAMES = ("iv_ratio", "iv_ratio_c")
 mp.mp.prec = 256
 

@@ -1,5 +1,5 @@
 """Convert the Chebyshev tables `erfcx_y100` and `w_im_y100` of xsf's faddeeva.h to the
-Rust match arms of `crates/specials/src/xsf/faddeeva.rs` (#9).
+Rust match arms of `crates/tsci-specials/src/xsf/faddeeva.rs` (#9).
 
 Mechanical: each `case k: { double t = A; return EXPR; }` becomes `k => { let t = A; EXPR }`;
 integer literals become f64 literals; coefficient digits are copied verbatim. Run with the

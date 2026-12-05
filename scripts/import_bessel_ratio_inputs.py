@@ -41,5 +41,5 @@ for name in ("iv_ratio", "iv_ratio_c"):
     print(name, len(inputs), "inputs")
 (
     Path(__file__).resolve().parents[1]
-    / "crates/specials/tests/data/bessel_ratio_xsref_inputs.csv"
+    / "crates/tsci-specials/tests/data/bessel_ratio_xsref_inputs.csv"
 ).write_text("".join(rows))

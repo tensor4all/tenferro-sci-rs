@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["mpmath==1.3.0", "pyarrow==22.0.0", "scipy==1.16.3"]
 # ///
-"""Import SciPy's xsref reference tables for the `specials` crate.
+"""Import SciPy's xsref reference tables for the `tsci-specials` crate.
 
 xsref (https://github.com/scipy/xsref, BSD-3-Clause) holds the reference
 tables that xsf's own test suite runs against: inputs, an mpmath reference
@@ -18,7 +18,7 @@ Run from the repository root with a checkout of xsref:
     git clone https://github.com/scipy/xsref /path/to/xsref
     uv run scripts/import_xsref.py /path/to/xsref
 
-Output: crates/specials/tests/data/xsref/<function>.csv (committed;
+Output: crates/tsci-specials/tests/data/xsref/<function>.csv (committed;
 regenerating it is a separate commit).
 """
 
@@ -41,7 +41,7 @@ import pyarrow.parquet as pq
 BASE_PREC = 256
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "crates" / "specials" / "tests" / "data" / "xsref"
+OUT = ROOT / "crates" / "tsci-specials" / "tests" / "data" / "xsref"
 
 PLATFORMS = ["clang-darwin-aarch64", "gcc-linux-x86_64", "other"]
 
@@ -428,6 +428,156 @@ def ref_pmv(m, v, x):
     return mp.legenp(mp.mpf(v), int(m), mp.mpf(x), type=2)
 
 
+# Bessel functions of integer order (#12). x < 0 is outside the domain of y and k
+# (SciPy: NaN), x = 0 is their pole, and non-finite x has no mpmath value: those
+# rows are checked through xsref (`dd` empty).
+
+
+def ref_j0(x):
+    return mp.besselj(0, x)
+
+
+def ref_j1(x):
+    return mp.besselj(1, x)
+
+
+def ref_y0(x):
+    return mp.bessely(0, x) if x > 0 else None
+
+
+def ref_y1(x):
+    return mp.bessely(1, x) if x > 0 else None
+
+
+def ref_i0(x):
+    return mp.besseli(0, x)
+
+
+def ref_i1(x):
+    return mp.besseli(1, x)
+
+
+def ref_i0e(x):
+    return mp.besseli(0, x) * mp.exp(-abs(mp.mpf(x)))
+
+
+def ref_i1e(x):
+    return mp.besseli(1, x) * mp.exp(-abs(mp.mpf(x)))
+
+
+def ref_k0(x):
+    return mp.besselk(0, x) if x > 0 else None
+
+
+def ref_k1(x):
+    return mp.besselk(1, x) if x > 0 else None
+
+
+def ref_k0e(x):
+    return mp.besselk(0, x) * mp.exp(mp.mpf(x)) if x > 0 else None
+
+
+def ref_k1e(x):
+    return mp.besselk(1, x) * mp.exp(mp.mpf(x)) if x > 0 else None
+# Exponential and trigonometric integrals, spence, exprel, lambertw (#10).
+
+
+def ref_exp1(x):
+    if x < 0:
+        return None  # E1 is complex; SciPy and xsf give NaN
+    return mp.inf if x == 0 else mp.e1(x)
+
+
+def ref_expi(x):
+    return -mp.inf if x == 0 else mp.ei(x)
+
+
+def ref_scaled_exp1(x):
+    if x < 0:
+        return None
+    if x == 0:
+        return mp.mpf(0)
+    x = mp.mpf(x)
+    return x * mp.exp(x) * mp.e1(x)
+
+
+def ref_exprel(x):
+    if x == 0:
+        return mp.mpf(1)
+    return mp.expm1(x) / mp.mpf(x)
+
+
+def ref_expn(n, x):
+    if x < 0 or n < 0 or n != math.floor(n):
+        return None
+    n = int(n)
+    if x == 0:
+        return mp.inf if n < 2 else mp.mpf(1) / (n - 1)
+    x = mp.mpf(x)
+    if n == 0:
+        return mp.exp(-x) / x
+    if n == 1:
+        return mp.e1(x)
+    # mpmath's expint(n, x) is unreliable for large n x (docs/upstream-issues.md); the integral
+    # E_n(x) = e^-x int_0^inf e^(-x u) (1 + u)^-n du agrees with it on every committed row.
+    s = x + n
+    return mp.exp(-x) * mp.quad(lambda u: mp.exp(-x * u) / (1 + u) ** n, [0, 1 / s, 4 / s, 16 / s, 64 / s, 256 / s, mp.inf])
+
+
+def ref_si(x):
+    return mp.si(x)
+
+
+def ref_ci(x):
+    if x < 0:
+        return None  # complex; SciPy gives NaN
+    return -mp.inf if x == 0 else mp.ci(x)
+
+
+def ref_shi(x):
+    return mp.shi(x)
+
+
+def ref_chi(x):
+    if x < 0:
+        return None
+    return -mp.inf if x == 0 else mp.chi(x)
+
+
+def ref_spence(x):
+    """Li2(1 - x) for x >= 0; x > 2 through Li2(1 - x) + Li2(1 - 1/x) = -ln(x)^2 / 2."""
+    if x < 0:
+        return None
+    x = mp.mpf(x)
+    if x == 0:
+        return mp.pi**2 / 6
+    if x > 2:
+        return -mp.polylog(2, 1 - 1 / x) - mp.log(x) ** 2 / 2
+    return mp.polylog(2, 1 - x)
+
+
+def ref_lambertw(z, k):
+    return mp.re(mp.lambertw(mp.mpf(z), int(k)))
+
+
+def read_lambertw(d, sig, platform_names):
+    """The rows of xsref's complex table with a real argument, k = 0 or -1 and a real value.
+
+    Returns lists shaped like the real tables' columns: inputs (in0 = z, in1 = k),
+    outputs (out0, fallback) and one error list per platform (err0).
+    """
+    inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+    out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+    errs = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in platform_names]
+    keep = [
+        i
+        for i, (a, o) in enumerate(zip(inp, out))
+        if a["in0_imag"] == 0 and a["in1"] in (0, -1) and o["out0_imag"] == 0
+    ]
+    inp2 = [{"in0": inp[i]["in0_real"], "in1": float(inp[i]["in1"])} for i in keep]
+    out2 = [{"out0": out[i]["out0_real"], "fallback": out[i]["fallback"]} for i in keep]
+    errs2 = [[e[i] for i in keep] for e in errs]
+    return inp2, out2, errs2
 # Error-function family (#9).
 
 
@@ -694,6 +844,32 @@ FUNCS = [
     ("log1p", "log1p", "d-d", ref_log1p, 0),
     # Associated Legendre function (#16).
     ("pmv", "pmv", "d_d_d-d", ref_pmv, 0),
+    # Bessel functions of integer order (#12).
+    ("j0", "cyl_bessel_j0", "d-d", ref_j0, 0),
+    ("j1", "cyl_bessel_j1", "d-d", ref_j1, 0),
+    ("y0", "cyl_bessel_y0", "d-d", ref_y0, 0),
+    ("y1", "cyl_bessel_y1", "d-d", ref_y1, 0),
+    ("i0", "cyl_bessel_i0", "d-d", ref_i0, 0),
+    ("i0e", "cyl_bessel_i0e", "d-d", ref_i0e, 0),
+    ("i1", "cyl_bessel_i1", "d-d", ref_i1, 0),
+    ("i1e", "cyl_bessel_i1e", "d-d", ref_i1e, 0),
+    ("k0", "cyl_bessel_k0", "d-d", ref_k0, 0),
+    ("k0e", "cyl_bessel_k0e", "d-d", ref_k0e, 0),
+    ("k1", "cyl_bessel_k1", "d-d", ref_k1, 0),
+    ("k1e", "cyl_bessel_k1e", "d-d", ref_k1e, 0),
+    # Exponential and trigonometric integrals (#10).
+    ("exp1", "exp1", "d-d", ref_exp1, 0),
+    ("expi", "expi", "d-d", ref_expi, 0),
+    ("scaled_exp1", "scaled_exp1", "d-d", ref_scaled_exp1, 0),
+    ("exprel", "exprel", "d-d", ref_exprel, 0),
+    ("expn", "expn", "d_d-d", ref_expn, 0),
+    ("expn_p", "expn", "p_d-d", ref_expn, 0),
+    ("sici_si", "sici", "d-d_d", ref_si, 0),
+    ("sici_ci", "sici", "d-d_d", ref_ci, 1),
+    ("shichi_shi", "shichi", "d-d_d", ref_shi, 0),
+    ("shichi_chi", "shichi", "d-d_d", ref_chi, 1),
+    ("spence", "spence", "d-d", ref_spence, 0),
+    ("lambertw", "lambertw", "cd_p_d-cd", ref_lambertw, 0),
     # Error-function family (#9). fresnel returns (S, C); each gets its own table.
     ("erf", "erf", "d-d", ref_erf, 0),
     ("erfc", "erfc", "d-d", ref_erfc, 0),
@@ -754,13 +930,24 @@ def main(xsref: Path, only: list[str] | None = None):
         if only and name not in only:
             continue
         d = tables / xname
-        inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
-        out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
-        tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+        note = ""
+        if name == "lambertw":
+            inp, out, tols = read_lambertw(d, sig, PLATFORMS)
+            note = " (only the rows with a real argument, k = 0 or -1 and a real value)"
+        else:
+            inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+            out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+            tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+        if name == "expn":
+            # SciPy's d_d loop truncates a non-integer n; xsref's one such row has no integer-order reference.
+            keep = [i for i, r in enumerate(inp) if r["in0"] == math.floor(r["in0"])]
+            note = f" ({len(inp) - len(keep)} row with a non-integer n dropped)" if len(keep) < len(inp) else ""
+            inp, out, tols = [inp[i] for i in keep], [out[i] for i in keep], [[t[i] for i in keep] for t in tols]
         nargs = len(inp[0])
         if name.startswith("gammainc"):
             record_cases("xsref",name,[[(row[f"in{j}"],0.) for j in range(nargs)] for row in inp])
-        which = f" (output out{col})" if name.startswith(("ellipj_", "fresnel_")) else ""
+        which = f" (output out{col})" if name.startswith(("ellipj_", "fresnel_", "sici_", "shichi_")) else ""
+        which += note
         lines = [
             f"# imported from scipy/xsref {commit} tables/scipy_special_tests/{xname}/*_{sig}.parquet{which}\n",
             f"# by scripts/import_xsref.py on {datetime.date.today().isoformat()}; xsref is BSD-3-Clause.\n",

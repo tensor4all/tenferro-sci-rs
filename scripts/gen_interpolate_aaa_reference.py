@@ -2,7 +2,7 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["scipy==1.16.3", "numpy==2.3.5"]
 # ///
-"""Generate the SciPy reference data for `interpolate::aaa` (SciPy's `scipy.interpolate.AAA`).
+"""Generate the SciPy reference data for `tsci_interpolate::aaa` (SciPy's `scipy.interpolate.AAA`).
 
 Run from the repository root:
 
@@ -52,15 +52,15 @@ import re
 import sys
 import warnings
 from pathlib import Path
-from typing import NamedTuple
 
 import numpy as np
+import reference_data
 import scipy
 import scipy.interpolate._bary_rational as br
 from scipy.interpolate import AAA
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "crates" / "interpolate" / "tests" / "data" / "aaa"
+DATA_DIR = ROOT / "crates" / "tsci-interpolate" / "tests" / "data" / "aaa"
 DATA = DATA_DIR / "cases.csv"
 INPUTS = DATA_DIR / "inputs.csv"
 
@@ -71,11 +71,6 @@ BARY_SHA256 = "5fbaad29bf2fc497d71d0d105e7bb026f58a720a6963df1c1a2c01e55ac70f02"
 # for the entries that are rounding noise (the last errors, the zero entries of a vector).
 CHECK_REL = 1e-6
 CHECK_ABS = 1e-9
-
-
-class CheckException(NamedTuple):
-    bound: float  # the relative tolerance that replaces CHECK_REL for this item (CHECK_ABS stays)
-    reason: str
 
 
 # The items of --check that do not reproduce within CHECK_REL across runners (#58), keyed by (row id, quantity): an eigenvalue
@@ -89,23 +84,23 @@ class CheckException(NamedTuple):
 # Haswell, 1 and 4 threads: identical). Each bound is about 3x that, rounded up to 1, 2 or 5 times a power of ten. OpenBLAS's pre-AVX2 kernels (Sandybridge, Nehalem, Prescott)
 # move these items up to 200x further and two more rows past CHECK_REL; no CI runner uses them, and --check does not claim them.
 _SVD = "AAA weights come from an SVD; the pole set is not reproducible at CHECK_REL across LAPACK/BLAS builds"
-CHECK_EXCEPTIONS: dict[tuple[str, str], CheckException] = {
+CHECK_EXCEPTIONS: dict[tuple[str, str], reference_data.ToleranceException] = {
     # a pole inside the interval: r is evaluated next to it, the residue is that of a pole the fit only approximates
-    ("pole_on_interval", "residues"): CheckException(5e-6, _SVD),  # 1.5e-6
-    ("pole_on_interval", "val_re"): CheckException(5e-6, _SVD),  # 1.5e-6
+    ("pole_on_interval", "residues"): reference_data.ToleranceException(5e-6, _SVD),  # 1.5e-6
+    ("pole_on_interval", "val_re"): reference_data.ToleranceException(5e-6, _SVD),  # 1.5e-6
     # rtol = 1e-13 on tan: the smallest singular values are ~1e-13, so the weights carry few significant digits
-    ("tan_spiral", "poles"): CheckException(1e-2, _SVD),  # 2.3e-3
-    ("tan_spiral", "residues"): CheckException(2e-2, _SVD),  # 4.5e-3
-    ("tan_spiral", "roots"): CheckException(1e-3, _SVD),  # 2.9e-4
-    ("tan_spiral", "val_re"): CheckException(1e-1, _SVD),  # 2.5e-2
-    ("tan_spiral", "val_im"): CheckException(2e-3, _SVD),  # 4.3e-4
+    ("tan_spiral", "poles"): reference_data.ToleranceException(1e-2, _SVD),  # 2.3e-3
+    ("tan_spiral", "residues"): reference_data.ToleranceException(2e-2, _SVD),  # 4.5e-3
+    ("tan_spiral", "roots"): reference_data.ToleranceException(1e-3, _SVD),  # 2.9e-4
+    ("tan_spiral", "val_re"): reference_data.ToleranceException(1e-1, _SVD),  # 2.5e-2
+    ("tan_spiral", "val_im"): reference_data.ToleranceException(2e-3, _SVD),  # 4.3e-4
     # the saturated fit (rtol = 0, 30 terms): every residual is rounding; the .after row is the same state (no doublet found)
-    ("froissart_30_none_found", "poles"): CheckException(1e-5, _SVD),  # 2.8e-6
-    ("froissart_30_none_found", "residues"): CheckException(1e-4, _SVD),  # 1.8e-5
-    ("froissart_30_none_found", "roots"): CheckException(1e-5, _SVD),  # 3.2e-6
-    ("froissart_30_none_found.after", "poles"): CheckException(1e-5, _SVD),  # 2.8e-6
-    ("froissart_30_none_found.after", "residues"): CheckException(1e-4, _SVD),  # 1.8e-5
-    ("froissart_30_none_found.after", "roots"): CheckException(1e-5, _SVD),  # 3.2e-6
+    ("froissart_30_none_found", "poles"): reference_data.ToleranceException(1e-5, _SVD),  # 2.8e-6
+    ("froissart_30_none_found", "residues"): reference_data.ToleranceException(1e-4, _SVD),  # 1.8e-5
+    ("froissart_30_none_found", "roots"): reference_data.ToleranceException(1e-5, _SVD),  # 3.2e-6
+    ("froissart_30_none_found.after", "poles"): reference_data.ToleranceException(1e-5, _SVD),  # 2.8e-6
+    ("froissart_30_none_found.after", "residues"): reference_data.ToleranceException(1e-4, _SVD),  # 1.8e-5
+    ("froissart_30_none_found.after", "roots"): reference_data.ToleranceException(1e-5, _SVD),  # 3.2e-6
 }
 
 COLUMNS = [
@@ -128,11 +123,11 @@ class InputsError(Exception):
 
 
 def fl(x) -> str:
-    return repr(float(x))
+    return reference_data.float_cell(x)
 
 
 def vec(a) -> str:
-    return ";".join(fl(v) for v in np.ravel(np.asarray(a, dtype=float)))
+    return reference_data.vector_cell(np.ravel(np.asarray(a, dtype=float)))
 
 
 def cvec(a) -> tuple[str, str]:
@@ -430,17 +425,19 @@ def build(inputs: Inputs):
 
 def to_csv(rows) -> str:
     head = [
-        "# Reference data of `interpolate::aaa`: SciPy 1.16.3 runs of `scipy.interpolate.AAA`.",
-        f"# SciPy {scipy.__version__} (commit {SCIPY_COMMIT}), file scipy/interpolate/_bary_rational.py, sha256 {BARY_SHA256}",
-        f"# NumPy {np.__version__}, Python {platform.python_version()}, {platform.system()} {platform.machine()}",
-        f"# generated {datetime.date.today().isoformat()} by scripts/gen_interpolate_aaa_reference.py; "
-        "regenerating is a separate commit",
-        ",".join(COLUMNS),
+        "# Reference data of `tsci_interpolate::aaa`: SciPy 1.16.3 runs of `scipy.interpolate.AAA`.",
+        *reference_data.header(
+            "scripts/gen_interpolate_aaa_reference.py",
+            scipy=(f"{scipy.__version__} (commit {SCIPY_COMMIT}; file scipy/interpolate/_bary_rational.py; "
+                   f"sha256 {BARY_SHA256})"),
+            numpy=f"{np.__version__} ({platform.system()} {platform.machine()})",
+            python=platform.python_version(),
+        ).splitlines(),
+        "# Regenerating is a separate commit.",
     ]
-    body = [",".join(r[c] for c in COLUMNS) for r in rows]
-    for line in body:
-        assert '"' not in line
-    return "\n".join(head + body) + "\n"
+    for row in rows:
+        assert all('"' not in row[c] for c in COLUMNS)
+    return reference_data.write_csv(None, COLUMNS, rows, preamble="\n".join(head) + "\n")
 
 
 def needed_rel(a: complex, b: complex, floor: float = 0.0) -> float:
@@ -576,52 +573,70 @@ def runner() -> str:
 
 
 def check(path: Path, frozen: dict[str, dict[str, str]]) -> int:
-    print("runner:", runner())
-    old =[ln for ln in path.read_text().splitlines() if not ln.startswith("#")]
-    assert_cases_inputs(old, frozen, str(path))
-    new = [ln for ln in to_csv(build(Inputs(frozen))).splitlines() if not ln.startswith("#")]
-    if len(old) != len(new):
-        print(f"row count differs: committed {len(old) - 1}, regenerated {len(new) - 1}")
+    old_text = path.read_text()
+    old_columns, old_rows = reference_data.parse_csv(old_text)
+    old_lines = [ln for ln in old_text.splitlines() if not ln.startswith("#")]
+    assert_cases_inputs(old_lines, frozen, str(path))
+    new_text = to_csv(build(Inputs(frozen)))
+    _, new_rows = reference_data.parse_csv(new_text)
+    if len(old_rows) != len(new_rows):
+        print(f"runner:", runner())
+        print(f"row count differs: committed {len(old_rows)}, regenerated {len(new_rows)}")
         return 1
-    bad = 0
-    used = set()
-    names = old[0].split(",")
-    for lo, ln in zip(old[1:], new[1:]):
-        fo, fn = lo.split(","), ln.split(",")
-        old_row, new_row = dict(zip(names, fo)), dict(zip(names, fn))
+
+    eigen_cache: dict[str, dict[str, float]] = {}
+
+    def eigen(old_row: dict[str, str], new_row: dict[str, str]) -> dict[str, float]:
+        """eigen_rels of a row pair, computed once for its three quantities."""
         rid = old_row["id"]
+        if rid not in eigen_cache:
+            eigen_cache[rid] = eigen_rels(old_row, new_row)
+        return eigen_cache[rid]
+
+    comparators = {
+        quantity: (lambda old_row, new_row, q=quantity: None if is_noise(old_row["id"], old_row["input_of"])
+                   else eigen(old_row, new_row).get(q))
+        for quantity in ("poles", "residues", "roots")
+    }
+    for column in old_columns:
+        if column in EXACT or column in EIGEN_COLUMNS or column in INPUT_COLUMNS or column in ("w_re", "w_im"):
+            continue
+        comparators[column] = lambda old_row, new_row, c=column: (
+            None if is_noise(old_row["id"], old_row["input_of"]) else column_rel(old_row[c], new_row[c])
+        )
+    labels = {column: f"column {column}" for column in old_columns}
+    bad = reference_data.check(
+        old_rows,
+        new_rows,
+        comparators,
+        {"*": CHECK_REL},
+        CHECK_EXCEPTIONS,
+        runner_line=runner(),
+        labels=labels,
+    )
+
+    # Rows are matched by id, as in reference_data.check, which reports ids present on one side only.
+    new_by_id = {row["id"]: row for row in new_rows}
+    for old_row in old_rows:
+        rid = old_row["id"]
+        new_row = new_by_id.get(rid)
+        if new_row is None:
+            continue
         noise = is_noise(rid, old_row["input_of"])
-        # (quantity, label, needed relative tolerance) of every float quantity compared within a tolerance
-        rels = [] if noise else [(q, q, rel) for q, rel in eigen_rels(old_row, new_row).items()]
-        for c, a, b in zip(names, fo, fn):
-            if (noise and (c not in EXACT or c in NOISE_STATE_COUNTS)) or c in EIGEN_COLUMNS or c in INPUT_COLUMNS:
+        for column in old_columns:
+            if (noise and (column not in EXACT or column in NOISE_STATE_COUNTS)) or column in EIGEN_COLUMNS or column in INPUT_COLUMNS:
                 continue
-            if c in ("w_re", "w_im"):  # defined up to a scalar: only the length (the Rust tests fit the factor)
+            a, b = old_row[column], new_row[column]
+            if column in ("w_re", "w_im"):  # defined up to a scalar: only the length (the Rust tests fit the factor)
                 ok = len(a.split(";")) == len(b.split(";"))
-            elif c in EXACT:
+            elif column in EXACT:
                 ok = a == b
             else:
-                rels.append((c, f"column {c}", column_rel(a, b)))
                 continue
             if not ok:
                 bad += 1
-                print(f"{rid}: column {c} differs")
-        for q, label, rel in rels:
-            exception = CHECK_EXCEPTIONS.get((rid, q))
-            if exception is None:
-                if rel > CHECK_REL:
-                    bad += 1
-                    print(f"{rid}: {label} differs: needs rel {rel:.1e} > {CHECK_REL:g}")
-                continue
-            used.add((rid, q))
-            over = rel > exception.bound
-            bad += over
-            print(f"{rid}: {label}: recorded exception, observed rel {rel:.1e}, bound {exception.bound:g}"
-                  + (" EXCEEDED" if over else ""))
-    for key in CHECK_EXCEPTIONS.keys() - used:
-        bad += 1
-        print(f"stale exception {key}: no such quantity is compared within a tolerance")
-    print("check:", "FAILED" if bad else "ok", f"({len(old) - 1} rows)")
+                print(f"{rid}: column {column} differs")
+    print("check:", "FAILED" if bad else "ok", f"({len(old_rows)} rows)")
     return 1 if bad else 0
 
 

@@ -2,7 +2,7 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["scipy==1.16.3", "numpy==2.3.5", "pytest==9.2.0", "mpmath==1.3.0"]
 # ///
-"""Generate the SciPy reference data for `minimize::linesearch::zoom` (`scalar_search_wolfe2`).
+"""Generate the SciPy reference data for `tsci_optimize::linesearch::zoom` (`scalar_search_wolfe2`).
 
 Run from the repository root:
 
@@ -31,7 +31,7 @@ exhaustion count of 11, that each safeguard case exercises its safeguard, that S
 branch never fires for `amax >= 0`, and that the rule of the Rust `cubicmin`/`quadmin` (`port_cubicmin`/`port_quadmin`)
 agrees with SciPy on every recorded and edge call (`rule_differs` = 0).
 
-Outputs (committed; regenerating them is a separate commit), all in crates/minimize/tests/data/zoom/:
+Outputs (committed; regenerating them is a separate commit), all in crates/tsci-optimize/tests/data/zoom/:
 
 * cases.csv         -- one row per run
 * requests.csv      -- every boundary call of every run, in order
@@ -44,7 +44,7 @@ mpmath is imported only through #42's problem module (gen_minimize_bfgs_referenc
 
 Floats are written with ``repr(float(x))`` (shortest round-trip); ``none``/``inf``/``-inf``/``nan`` are
 spelled out. The contract (what `--check` compares, tolerances) is in
-crates/minimize/tests/data/zoom/README.md.
+crates/tsci-optimize/tests/data/zoom/README.md.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ import scipy.optimize._linesearch as ls
 from scipy.optimize.tests.test_linesearch import TestLineSearch
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "crates" / "minimize" / "tests" / "data" / "zoom"
+DATA = ROOT / "crates" / "tsci-optimize" / "tests" / "data" / "zoom"
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
 
 # #42's problem definitions are imported, not copied. That module imports mpmath at module level, which is why mpmath is

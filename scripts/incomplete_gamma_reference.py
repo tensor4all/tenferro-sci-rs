@@ -42,7 +42,9 @@ def density_coefficients():
 
 def density_integral(a, x, upper):
     z = (x - a) / mp.sqrt(a)
-    if abs(z) > 10:
+    # At a>=1e9 the 60-term density expansion also resolves the far tails
+    # through |z|=40; checked against positive Poisson sums in gen_poisson_reference.py.
+    if abs(z) > (40 if a >= 1e9 else 10):
         return None
     u = abs(z)
     moments = [mp.erfc(u / mp.sqrt(2)) / 2, mp.exp(-u * u / 2) / mp.sqrt(2 * mp.pi)]
@@ -134,7 +136,7 @@ def gamma_ratio(a, x, upper=False):
     )
 
 
-def gamma_inverse(a, p, upper=False):
+def gamma_inverse(a, p, upper=False, *, target_bits=None):
     if a < 0 or not 0 <= p <= 1:
         return mp.nan
     if p == 0:
@@ -144,7 +146,7 @@ def gamma_inverse(a, p, upper=False):
     if a == 0:
         return mp.nan
     if p > mp.mpf(".5"):
-        return gamma_inverse(a, 1 - p, not upper)
+        return gamma_inverse(a, 1 - p, not upper, target_bits=target_bits)
     seed = float((sc.gammainccinv if upper else sc.gammaincinv)(float(a), float(p)))
     if not seed > 0 or not mp.isfinite(seed):
         # In a tiny lower tail x^a/Gamma(a+1) gives a logarithmic seed.
@@ -172,7 +174,9 @@ def gamma_inverse(a, p, upper=False):
             step = -step
         step = max(mp.mpf(-2), min(mp.mpf(2), step))
         z -= step
-        if abs(step) < mp.mpf(2) ** (-mp.mp.prec + 20):
+        if abs(step) < mp.mpf(2) ** (
+            -min(target_bits or mp.mp.prec - 20, mp.mp.prec - 20)
+        ):
             return mp.exp(z)
     raise RuntimeError(f"gamma inverse failed: {a}, {p}, {upper}")
 
@@ -266,7 +270,7 @@ def record_cases(source, name, cases):
 
     path = (
         Path(__file__).resolve().parents[1]
-        / "crates/specials/tests/data/incomplete_gamma_cases.csv"
+        / "crates/tsci-specials/tests/data/incomplete_gamma_cases.csv"
     )
     records = {}
     if path.exists():
