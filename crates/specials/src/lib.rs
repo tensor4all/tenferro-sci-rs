@@ -134,6 +134,10 @@
 //! | `k0(x)`, `k1(x)`, `k0e(x)`, `k1e(x)` | [`k0`], [`k1`], [`k0e`], [`k1e`] | 1e-30 (measured within `6 2^-106`, 7.4e-32, against Arb; results below 1e-292 have a subnormal low word: `f64` accuracy there) |
 //! | `kn(n, x)` | [`kn`] | `(3.5 abs(n) + 40) 2^-106`, about `4.3e-32 abs(n) + 4.9e-31` (linear cost below `abs(n) = 1000`, then constant-work Debye; results below about 1e-292 have a subnormal low word); `f64` is xsf's series for `x <= 2`, `abs(n) <= 31`, a stable recurrence for `x > 2`, within `abs(n)/2 + 4` ulp, and Debye's expansion for `abs(n) >= 32`, within 4 ulp at a cost independent of `n` (`docs/upstream-issues.md`) |
 //! | `yn(n, x)` | [`yn`] | `Df64`: `(4 abs(n) + 128) 2^-106`, about `4.9e-32 abs(n) + 1.6e-30`, times the modulus `M_n(x) = sqrt(J_n(x)^2 + Y_n(x)^2)` for `abs(n) >= 2`: relative for `x <= n` (`M_n` within 16 % of `abs(Y_n)` there), absolute in units of the amplitude `M_n >= sqrt(2/(π x))` next to the zeros (see [`yn`]); linear below `abs(n) = 1000`, bounded transition recurrence up to `abs(n) < 16384`, then constant-work Debye/Airy; `f64`: at most 66 ULP of `M_n` on 9,637 Arb points for `2 <= n <= 1000` (xsf: 98), no sign or class failures, and no per-order maximum above xsf's (see [`yn`]); `n = 0`, `±1` as `y0`, `y1` |
+//! | `hyp2f1(a, b, c, x)` | [`hyp2f1`] | **`Df64`**, a priori (independent of the measured result): `C 2^-104 (scale + (m + 1/dist) abs(f))`, `C = 256`, `scale = abs(f) + sum abs(p df/dp)` over the arguments that are not exact integers (the condition number times `abs(f)`, `tests/data`), `m` the length of the recurrence (the most negative of `a`, `b`, `c - a`, `c - b`) and `dist` the distance of `c - a - b` (`1/2 < x < 1`) or `b - a` (`x < -1`) from an integer where it is not zero (the two terms of DLMF 15.8.4 and 15.8.2 carry `1/sin(π dist)` and cancel); relative `5e-24` where the series cancels by up to `1e8`: `c` a negative non-integer with `x < 0`, or `a`/`b` a non-integer below `-1` with `x < 1`. Algorithms: DLMF 15.2.1 for `x <= 1/2` and (all parameters positive up to `x = 0.92`, or `c - a - b` within 0.1 of an integer up to `x = 0.99`), 15.8.4 and the logarithmic case 15.8.10 above, Euler 15.8.1 for a negative integer `c - a - b`, Pfaff 15.8.1 for `x < 0` (the form with positive parameters), the polynomial recurrence in the degree (15.5.11) for `a` or `b` a non-positive integer (`c > 0` or degree above `abs(c)`), the same recurrence in a negative non-integer `a` or `b` (`negative_parameter_recurrence`), 15.8.7 and Chu-Vandermonde at `x = 1`. **Declared `Df64` fallbacks (the `f64` kernel, tested bit for bit):** `a` and `b` both non-integers below `-5` with `x < 0` where the recurrence in `a` passes through values more than `2^48` times the result (the tests accept the kernel's value or the recurrence's value within `1e-16`; with a growth of `2^26` to `2^48` the recurrence keeps `1e-23` to `1e-16`, better than the kernel's `1e-12` there; the three rows of the data with `a`, `b` near `-24` and `x` near `-2` lose `2^39` to `2^58`), a series that cancels by more than `1e8`, more than 20,000 series terms, an integer `c - a - b` above 2,000, `x > 1` other than `(1 - x)^(-n)` (NaN and `±∞` as xsf), `c = 0` with `a = 0` or `b = 0`, non-finite arguments. **`f64`:** xsf's `cephes::hyp2f1` with the `a priori` bound `64 2^-52 (scale + m abs(f))`; where xsf is wrong it is routed to the adaptive algorithms (evaluated in `f64`): a non-finite value, `x >= 0.99` with `c - a - b` within 0.05 of an integer but not one (xsf: 212 for 8.56, `∞` for 8.7), and a NaN for a polynomial that ends before the pole of `c` (`hyp2f1(10, -1, -10, -1) = 0`); for `a` and `b` non-integers below `-5` with `x < 0` (the oscillating region: xsf is wrong by up to 48% at `hyp2f1(-30.5, -5.5, 40.5, -1.25)` and `1e-10` elsewhere) the adaptive recurrence is used when it grows less than `2^16` over its result, else xsf's value (tolerance `1e-9 scale`); xsf's algorithm is kept, with these relative tolerances, for `1/2 < x < 1` with `c - a - b` near an integer (`2^-52/dist`, at most `1e-6`), `x < -1` with `b - a` near an integer (`2^-52/dist`, at most `1e-6`, `1e-7` at an integer), and `0.9 < x < 1` (`1e-12`) |
+//! | `hyp1f1(a, b, x)` | [`hyp1f1`] | **`Df64`**, a priori: `C 2^-104 (scale + m abs(f))`, `C = 256`, `m = -a` for `x >= 0` and `-(b - a)` for `x < 0` where negative (the recurrence length). Algorithms: Kummer's transformation 13.2.39 for `x < 0`; the asymptotic expansion 13.7.2 for `abs(x) >= 20` where the first sum reaches `ε` (and, for `x < 0`, the second sum's truncation error times `e^(-abs(x))` is below `ε abs(f)`); otherwise the series, and for a negative parameter where it cancels by more than 2 the recurrence in `a` downwards from `a0` in `(0, 1)` (13.3.1; `downward_recurrence`) or, for an integer, the Laguerre recurrence in the degree (18.9.1, up to 4,194,304). **Declared `Df64` fallbacks:** a pole of `b` before the series terminates, non-finite arguments, and where neither the expansion, the series (20,000 terms) nor the recurrence applies (`b <= 0` with a cancelling series, `abs(a)` above 4,194,304, `abs(x)` beyond 709 without the expansion). **`f64`:** xsf's `chgm` for `abs(x) < 30` with `a` (`x >= 0`) or `b - a` (`x < 0`) non-negative; the adaptive algorithms (in `f64`) for `x >= 30` (xsf: relative error 1e-11 at `hyp1f1(0.5, 1.5, 60)`), for a negative such parameter (xsf: NaN at `hyp1f1(100000.5, 1.5, -3)`, wrong sign at `hyp1f1(50.5, 10.25, -20)`), for `a` a non-positive integer and where xsf is not finite |
+//! | `hyperu(a, b, x)` | [`hyperu`] | **`Df64`**, a priori: `C 2^-104 (scale + m abs(f))`, `C = 256`, `m` the larger of `-a` and `-(a - b + 1)` where negative. Algorithms: the polynomials `a = -m` and `a - b + 1 = -m` (13.2.7, 13.2.40) by the Laguerre recurrence (`U(-m, b, x) = (-1)^m (b)_m M(-m, b, x)`) up to 20,000; the asymptotic expansion 13.7.3 for `x >= 40` where it reaches `ε`; the Kummer series 13.2.42 (non-integer `b`) or the logarithmic series 13.2.9 (integer `b`) where their cancellation is below 64; and, where it is not, the differential equation `x u'' + (b - x) u' - a u = 0` integrated downwards in Taylor steps (at most 8 long) from the expansion at `x0` in `80, 160, ..., 5120` (U is the dominant solution going down, so the integration is stable); for `abs(a) < 1e-3` the origin series with a cancellation up to `1e9`. **Declared `Df64` fallbacks:** `x < 1e-3` for the non-polynomial values the origin series cannot give (cancellation above 2), integer `abs(b)` above 200, `abs(a)` or `abs(a - b + 1)` so large that the expansion does not start by `x0 = 5120`, non-finite arguments, `x = 0` with `b` other than the xsf conventions, `x < 0` (NaN). **`f64`:** xsf's `chgu` where it is accurate, tested at relative `5e-6` (measured at most `1.8e-6` on 6,700 random points and `5.2e-7` on a grid of 17,000): `b` a non-integer more than `2e-2` from an integer, `-5 <= a < 50`, `x < 40`, and not (`a >= 10` with `x >= 1`, where `generic` is correct and 5x faster than `chgu`'s 93 us); for the other non-integer `b` and for `b = 0` the adaptive algorithms (in `f64`), because `chgu` is wrong or inaccurate there (NaN at `hyperu(-0.5, 0, 0.01)`, errors of `3e-5` at `hyperu(1.5, 0, 0.01)`, up to `1e12` within `2e-3` of an integer, the wrong sign at `hyperu(-60, 1.5, 50)`, `1e113` at `a = -60`, non-finite at `a = 100.3`); wherever xsf is not finite `generic` replaces it; the first-order expansion `1 + a U'(0)` (five-point stencil) for `abs(a) < 1e-8`; xsf's limit-form algorithm (`chgubi`) for the other integers `b`, relative tolerance `1e-7` (measured at most `2.1e-8`; it is exact on the xsref table); the full xsref hyperu table (250,639 rows) passes xsf's criterion |
+//! | `hyp0f1(v, x)` | not provided: xsf computes it through the real-order `cyl_bessel_i` and `cyl_bessel_j`, which this crate does not have yet (real-order `J_v` is open under #13) | - |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
 //!
@@ -3571,6 +3575,97 @@ pub fn yn<T: Real>(n: i64, x: T) -> T {
         |a| xsf::yn::yn(n, a[0]),
         |a| generic::bessel::yn(n, a[0]),
     )
+}
+
+/// Gauss hypergeometric function `2F1(a, b; c; x)` for real arguments
+/// (`scipy.special.hyp2f1` with a real `x`, DLMF 15.2.1).
+///
+/// The series is `Σ (a)ₙ (b)ₙ / ((c)ₙ n!) xⁿ`, continued to `x < 1` by the transformations of
+/// DLMF 15.8. `f64` is xsf's: `+∞` for `x > 1` (the real `(1 - x)^(-n)` where `b = c` or `a = c` and the other
+/// parameter is an integer `n`) and for the poles `c = 0, -1, ...` that are
+/// reached before `a` or `b` terminates the series, `1` for `x = 0` or `a = 0` or `b = 0`
+/// (with `c != 0`). Where xsf returns an infinity, NaN or a grossly wrong value for a finite
+/// result, `f64` evaluates the precision-adaptive algorithm in `f64` instead (the regions, with
+/// their reproducers, are in the SciPy mapping table above and in `docs/upstream-issues.md`).
+/// `Df64` has the a priori accuracy of that table; its fallbacks to the `f64` kernel are listed
+/// there.
+///
+/// # Examples
+///
+/// ```
+/// use specials::hyp2f1;
+///
+/// // 2F1(1, 1; 2; x) = -ln(1 - x) / x
+/// assert!((hyp2f1(1.0_f64, 1.0, 2.0, 0.5) - 1.3862943611198906).abs() < 1e-15);
+/// // A polynomial: 2F1(-2, b; c; x)
+/// assert!((hyp2f1(-2.0_f64, 1.0, 2.0, 1.0) - 1.0 / 3.0).abs() < 1e-15);
+/// assert_eq!(hyp2f1(1.0_f64, 1.0, 1.0, 0.0), 1.0);
+/// assert_eq!(hyp2f1(1.0_f64, 1.0, 1.0, 1.0), f64::INFINITY);
+/// ```
+pub fn hyp2f1<T: Real>(a: T, b: T, c: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::hyp_f64::hyp2f1_f64(
+            a.approx_f64(),
+            b.approx_f64(),
+            c.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::hyp2f1::hyp2f1(a, b, c, x),
+    }
+}
+
+/// Kummer's confluent hypergeometric function `M(a, b, x) = 1F1(a; b; x)` for real arguments
+/// (`scipy.special.hyp1f1` with a real `x`, DLMF 13.2.2).
+///
+/// `f64` is xsf's `chgm` for moderate `x` and non-negative parameters; the adaptive algorithm
+/// takes over for `x >= 30`, a negative parameter after Kummer's transformation (`b - a` for
+/// `x < 0`), a non-positive integer `a` and where xsf is not finite. `Df64` has the a priori
+/// accuracy and fallbacks of the SciPy mapping table above.
+///
+/// # Examples
+///
+/// ```
+/// use specials::hyp1f1;
+///
+/// // 1F1(1; 2; x) = (e^x - 1) / x
+/// assert!((hyp1f1(1.0_f64, 2.0, 1.0) - 1.718281828459045).abs() < 1e-15);
+/// ```
+pub fn hyp1f1<T: Real>(a: T, b: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::hyp_f64::hyp1f1_f64(
+            a.approx_f64(),
+            b.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::hyp1f1::hyp1f1(a, b, x),
+    }
+}
+
+/// Tricomi's confluent hypergeometric function `U(a, b, x)` for real `x >= 0`
+/// (`scipy.special.hyperu`, DLMF 13.2.6).
+///
+/// `f64` is the adaptive algorithm for every non-integer `b` and for `b = 0` (xsf's `chgu` is
+/// wrong or inaccurate there) and xsf's `chgubi` for the other integers `b`; `Df64` has the a
+/// priori accuracy and fallbacks of the SciPy mapping table above.
+///
+/// # Examples
+///
+/// ```
+/// use specials::hyperu;
+///
+/// // U(1, 1, x) = e^x E1(x)
+/// assert!((hyperu(1.0_f64, 1.0, 1.0) - 0.5963473623231941).abs() < 1e-14);
+/// assert!(hyperu(1.0_f64, 1.0, -1.0).is_nan());
+/// ```
+pub fn hyperu<T: Real>(a: T, b: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::hyp_f64::hyperu_f64(
+            a.approx_f64(),
+            b.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::hyperu::hyperu(a, b, x),
+    }
 }
 
 #[inline]

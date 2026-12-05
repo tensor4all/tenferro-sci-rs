@@ -25,6 +25,8 @@
 //! `tolerance_is_the_gcc_column_on_every_platform` run in every configuration;
 //! the two `Df64` tests need the `xprec` feature (opt-in, off by default).
 
+#[path = "common_hyp/mod.rs"]
+mod common_hyp;
 #[path = "../src/refdata.rs"]
 mod refdata;
 
@@ -83,6 +85,8 @@ fn eval<T: Real>(name: &str, a: &[T]) -> T {
         "k0e" => specials::k0e(a[0]),
         "k1" => specials::k1(a[0]),
         "k1e" => specials::k1e(a[0]),
+        "hyp2f1" | "hyp2f1_cancel" => specials::hyp2f1(a[0], a[1], a[2], a[3]),
+        "hyperu" => specials::hyperu(a[0], a[1], a[2]),
         _ => unreachable!("{name}"),
     }
 }
@@ -103,9 +107,37 @@ const EXPINT_NAMES: [&str; 12] = [
     "lambertw",
 ];
 
-/// Every table: the older families and the exponential integrals.
+/// The hypergeometric tables (#15): hyp2f1 from `scipy_special_tests` and from
+/// `transform_cancellation`, and the subset of the hyperu table (see its CSV header).
+const HYP_NAMES: [&str; 3] = ["hyp2f1", "hyp2f1_cancel", "hyperu"];
+
+/// Every table: the older families, the exponential integrals and the hypergeometric functions.
 fn all_names() -> Vec<&'static str> {
-    NAMES.into_iter().chain(EXPINT_NAMES).collect()
+    NAMES
+        .into_iter()
+        .chain(EXPINT_NAMES)
+        .chain(HYP_NAMES)
+        .collect()
+}
+
+/// `c` a non-positive integer with `a` or `b` a non-positive integer not below it (a polynomial).
+fn strict_polynomial_before_pole(a: &[f64]) -> bool {
+    let nonpos = |v: f64| v <= 0.0 && v == v.floor();
+    nonpos(a[2]) && ((nonpos(a[0]) && a[0] >= a[2]) || (nonpos(a[1]) && a[1] >= a[2]))
+}
+
+/// xsf's test skips the rows of the hyp2f1 table whose reference is a SciPy fallback value with
+/// `a == -1` and `c != 0` (gh-4446: SciPy's old `hyp2f1(-1, b, c, x)` was wrong there). The
+/// mathematical value is `1 - b x / c`, checked by `tests/xsf_hypergeometric.rs`.
+fn xsf_skips(name: &str, r: &refdata::XsrefRow) -> bool {
+    (name.starts_with("hyp2f1") && r.fallback && r.args[0] == -1.0 && r.args[2] != 0.0)
+        // xsref's hyperu(a, b > 1, 0) rows hold SciPy's pre-gh-542 value (infinity, also for the
+        // finite polynomial of a negative integer a); xsf fixed it, see xsf_hypergeometric.rs.
+        || (name == "hyperu" && r.args[2] == 0.0 && r.args[1] > 1.0)
+        // xsf returns NaN for 2F1(a, b; c; x) with c a non-positive integer even where a or b is a
+        // non-positive integer not below c (a polynomial that ends before the pole of c); the `f64`
+        // kernel returns the polynomial (`f64_returns_the_polynomial_before_a_pole_of_c`).
+        || (name.starts_with("hyp2f1") && r.desired.is_nan() && strict_polynomial_before_pole(&r.args))
 }
 
 const NAMES: [&str; 34] = [
@@ -246,6 +278,9 @@ fn f64_matches_xsref() {
     for name in all_names() {
         let mut fails = vec![];
         for r in xsref_rows(name) {
+            if xsf_skips(name, &r) {
+                continue;
+            }
             let got = eval::<f64>(name, &r.args);
             let e = extended_relative_error(got, r.desired);
             let tol = f64_tolerance(name, r.line, r.tol);
@@ -305,6 +340,8 @@ fn dd_tolerance(name: &str, args: &[f64]) -> f64 {
         // `bessel_scale` next to their zeros), i and k at most 4.2e-32.
         "j0" | "j1" | "y0" | "y1" => 1e-29,
         "i0" | "i0e" | "i1" | "i1e" | "k0" | "k0e" | "k1" | "k1e" => 1e-30,
+        // The hypergeometric functions (#15) have their own a priori tolerance
+        // (`df64_matches_mpmath_on_hyp_xsref_points`).
         _ => unreachable!("{name}"),
     }
 }
@@ -321,10 +358,16 @@ fn bessel_scale(x: f64) -> f64 {
 fn df64_matches_mpmath_on_xsref_points() {
     let mut report = Report::default();
     // gammasgn has no double-double values.
-    for name in all_names().into_iter().filter(|&n| n != "gammasgn") {
+    for name in all_names()
+        .into_iter()
+        .filter(|&n| n != "gammasgn" && !HYP_NAMES.contains(&n))
+    {
         let mut fails = vec![];
         for r in xsref_rows(name) {
             let Some(d) = r.dd else { continue };
+            if xsf_skips(name, &r) {
+                continue;
+            }
             let a: Vec<Df64> = r.args.iter().map(|&x| Df64::from(x)).collect();
             let got = eval::<Df64>(name, &a);
             let tol = dd_tolerance(name, &r.args);
@@ -356,6 +399,74 @@ fn df64_matches_mpmath_on_xsref_points() {
     report.assert_empty("Df64 against mpmath");
 }
 
+/// `Df64` hypergeometric functions on the xsref points against the double-double mpmath value, with
+/// the a priori tolerance of `common_hyp::df64_tolerance` (`C 2^-104 (scale + ...)`, the `dd_scale`
+/// column holds the condition scale). A row in a declared fallback region must be the `f64` kernel's
+/// value bit for bit (which `f64_matches_xsref` holds to xsf's criterion).
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_matches_mpmath_on_hyp_xsref_points() {
+    let mut report = Report::default();
+    for name in HYP_NAMES {
+        let function = if name == "hyperu" { "hyperu" } else { "hyp2f1" };
+        let mut fails = vec![];
+        let (mut worst, mut fallbacks) = (0.0_f64, 0);
+        for r in xsref_rows(name) {
+            let (Some(d), Some(scale)) = (r.dd, r.dd_scale) else {
+                continue;
+            };
+            if xsf_skips(name, &r) {
+                continue;
+            }
+            let a: Vec<Df64> = r.args.iter().map(|&x| Df64::from(x)).collect();
+            let got = eval::<Df64>(name, &a);
+            let tol = common_hyp::df64_tolerance(function, &r.args, d.0, scale);
+            let e = {
+                let diff = (got - Df64::from_dd(d.0, d.1)).abs().approx_f64();
+                if got.is_nan() || !diff.is_finite() {
+                    f64::INFINITY
+                } else {
+                    diff
+                }
+            };
+            let fail = |fails: &mut Vec<Failure>, error: f64| {
+                fails.push(Failure {
+                    line: r.line,
+                    args: r.args.clone(),
+                    got: got.approx_f64(),
+                    desired: d.0,
+                    error,
+                    tol,
+                });
+            };
+            if common_hyp::df64_fallback(function, &r.args).is_some() {
+                fallbacks += 1;
+                let k = eval::<f64>(name, &r.args);
+                let same = got.lo() == 0.0
+                    && (got.approx_f64().to_bits() == k.to_bits() || (got.is_nan() && k.is_nan()));
+                if !same {
+                    fail(&mut fails, f64::INFINITY);
+                }
+                continue;
+            }
+            // A subnormal reference has no double-double low word: compare relatively at 1e-15.
+            let tol = if d.0.abs() < 1e-292 {
+                tol.max(1e-15 * d.0.abs())
+            } else {
+                tol
+            };
+            if e > tol {
+                fail(&mut fails, e);
+            } else if tol > 0.0 {
+                worst = worst.max(e / tol);
+            }
+        }
+        println!("{name}: Df64 worst error / tolerance {worst:.3}, {fallbacks} fallback rows");
+        report.add(name, &fails);
+    }
+    report.assert_empty("Df64 hypergeometric against mpmath");
+}
+
 #[cfg(feature = "xprec")]
 #[test]
 fn df64_matches_xsref_where_mpmath_is_undefined() {
@@ -365,7 +476,7 @@ fn df64_matches_xsref_where_mpmath_is_undefined() {
         for r in xsref_rows(name) {
             // Rows with an infinite tolerance are known disagreements with
             // SciPy marked by xsref.
-            if r.dd.is_some() || r.tol.is_infinite() {
+            if r.dd.is_some() || r.tol.is_infinite() || xsf_skips(name, &r) {
                 continue;
             }
             let a: Vec<Df64> = r.args.iter().map(|&x| Df64::from(x)).collect();
@@ -399,4 +510,85 @@ fn tolerance_is_the_gcc_column_on_every_platform() {
         .expect("binom.csv line 2030");
     // Columns: clang-darwin-aarch64 4.3956158062363253e-13, gcc-linux-x86_64 1.5231444905425505e-14.
     assert_eq!(row.tol, 1.5231444905425505e-14);
+}
+
+/// xsf's criterion on every row of the xsref hyperu table (250,814 rows), `f64` only.
+///
+/// The committed `tests/data/xsref/hyperu.csv` holds a deterministic subset (the rule is in its
+/// header and in `scripts/import_xsref.py`). This test reads the full table from the CSV that
+/// `uv run scripts/import_xsref.py --full-hyperu PATH /path/to/xsref` writes (`a,b,x,desired,tol`
+/// per row, `tol` the `gcc-linux-x86_64` column); run it with
+///
+/// ```text
+/// XSREF_HYPERU_FULL_CSV=PATH cargo test -p specials --release --test xsref -- --ignored hyperu_f64_matches_the_full_xsref_table --nocapture
+/// ```
+#[test]
+#[ignore = "needs the full hyperu table: XSREF_HYPERU_FULL_CSV (see the doc comment)"]
+fn hyperu_f64_matches_the_full_xsref_table() {
+    let path = std::env::var("XSREF_HYPERU_FULL_CSV")
+        .expect("set XSREF_HYPERU_FULL_CSV to the file written by import_xsref.py --full-hyperu");
+    let text = std::fs::read_to_string(&path).expect("read the full table");
+    let mut rows = 0usize;
+    let mut skipped = 0usize;
+    let mut fails = vec![];
+    let mut worst = 0.0f64;
+    for (i, l) in text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
+    {
+        let f: Vec<f64> = l
+            .split(',')
+            .map(|s| s.trim().parse().expect("number"))
+            .collect();
+        let (a, b, x, desired, tol) = (f[0], f[1], f[2], f[3], f[4]);
+        if x == 0.0 && b > 1.0 {
+            // xsref holds SciPy's pre-gh-542 infinity (see `xsf_skips`)
+            skipped += 1;
+            continue;
+        }
+        let got = specials::hyperu(a, b, x);
+        let e = extended_relative_error(got, desired);
+        let t = adjust_tolerance(tol);
+        rows += 1;
+        if e.is_nan() || e > t {
+            fails.push(format!("line {}: hyperu({a:e}, {b:e}, {x:e}) = {got:e}, desired {desired:e}, error {e:e}, tolerance {t:e}", i + 1));
+        } else {
+            worst = worst.max(e / t);
+        }
+    }
+    println!("hyperu full table: {rows} rows compared, {skipped} skipped (x = 0, b > 1), {} failures, worst error / tolerance among passing rows {worst:.3}", fails.len());
+    for f in fails.iter().take(20) {
+        println!("{f}");
+    }
+    if std::env::var("HYP_REPORT").is_ok() {
+        let nonpos = |v: f64| v <= 0.0 && v == v.floor();
+        let (mut poly, mut near, mut tiny) = (0, 0, 0);
+        for f in &fails {
+            let nums: Vec<f64> = f
+                .split(['(', ')', ','])
+                .skip(1)
+                .take(3)
+                .map(|t| t.trim().parse().unwrap_or(f64::NAN))
+                .collect();
+            let (a, b) = (nums[0], nums[1]);
+            if nonpos(a) || nonpos(a - b + 1.0) {
+                poly += 1;
+            } else if (b - b.round()).abs() < 1e-3 {
+                near += 1;
+            } else if a.abs() < 1e-8 {
+                tiny += 1;
+            }
+        }
+        println!(
+            "failures by region: polynomial {poly}, near-integer b {near}, tiny a {tiny}, other {}",
+            fails.len() - poly - near - tiny
+        );
+    }
+    assert_eq!(rows + skipped, 250_814, "the full table has 250,814 rows");
+    assert!(
+        fails.is_empty(),
+        "{} of {rows} rows fail xsf's criterion",
+        fails.len()
+    );
 }

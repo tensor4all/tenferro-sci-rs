@@ -19,6 +19,8 @@ use super::psi::psi;
 const EPS: f64 = 1.0e-13;
 const ETHRESH: f64 = 1.0e-12;
 const MAXITER: u64 = 10000;
+/// Longest explicit recurrence before NaN (xsf: unbounded).
+const MAX_STEPS: i32 = 1 << 20;
 
 /// Power series of the Gauss hypergeometric function. Returns the value and
 /// the estimated loss of significance.
@@ -30,9 +32,13 @@ fn hys2f1(mut a: f64, mut b: f64, c: f64, x: f64) -> (f64, f64) {
         core::mem::swap(&mut a, &mut b);
     }
 
-    let ib = b.round();
+    // `int ib = round(b)` in C: an out-of-range value converts to INT_MIN, so a huge `b` is
+    // never "an integer within EPS" here (Rust's saturating cast gives the same difference).
+    let ib = b.round() as i32;
 
-    if (b - ib).abs() < EPS && ib <= 0.0 && (b.abs() < a.abs() || (b == -a && a <= MAXITER as f64))
+    if (b - f64::from(ib)).abs() < EPS
+        && ib <= 0
+        && (b.abs() < a.abs() || (b == -a && a <= MAXITER as f64))
     {
         // ... except when `b` is a negative integer with |b| <= |a|
         core::mem::swap(&mut a, &mut b);
@@ -82,11 +88,13 @@ fn hys2f1(mut a: f64, mut b: f64, c: f64, x: f64) -> (f64, f64) {
 
 /// Transformations for `|x|` near 1, then the power series.
 fn hyt2f1(a: f64, b: f64, c: f64, x: f64) -> (f64, f64) {
-    let ia = a.round();
-    let ib = b.round();
+    // `int ia, ib` in C: out-of-range values convert to INT_MIN (a huge negative `a` is not
+    // a negative integer here, although it is in `hyp2f1`, where `ia` is a double).
+    let ia = a.round() as i32;
+    let ib = b.round() as i32;
 
-    let neg_int_a = a <= 0.0 && (a - ia).abs() < EPS; // a is a negative integer
-    let neg_int_b = b <= 0.0 && (b - ib).abs() < EPS; // b is a negative integer
+    let neg_int_a = a <= 0.0 && (a - f64::from(ia)).abs() < EPS; // a is a negative integer
+    let neg_int_b = b <= 0.0 && (b - f64::from(ib)).abs() < EPS; // b is a negative integer
 
     let s = 1.0 - x;
     if x < -0.5 && !(neg_int_a || neg_int_b) {
@@ -197,6 +205,10 @@ fn hyt2f1(a: f64, b: f64, c: f64, x: f64) -> (f64, f64) {
 
         let mut y1 = 1.0;
 
+        // Deviation: xsf loops `aid` times, up to 2^31 (minutes); NaN beyond MAX_STEPS (docs/upstream-issues.md).
+        if aid > MAX_STEPS {
+            return (f64::NAN, 1.0);
+        }
         if aid != 1 {
             let mut t = 0.0;
             let mut p = 1.0;
@@ -481,6 +493,9 @@ pub(crate) fn hyp2f1(a: f64, b: f64, c: f64, x: f64) -> f64 {
             }
             // Apply the recurrence if power series fails
             let aid = (2.0 - id) as i32;
+            if aid > MAX_STEPS {
+                break 'exit Exit::Done(f64::NAN);
+            }
             let mut e = c + f64::from(aid);
             let mut d2 = hyp2f1(a, b, e, x);
             let mut d1 = hyp2f1(a, b, e + 1.0, x);
