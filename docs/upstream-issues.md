@@ -1712,33 +1712,31 @@ calling the slow generic routine. Upstream: not reported.
       print(args, f(*args), g(*args))
   ```
 
-- **Here:** `f64` is a port of the pinned xsf kernels (`src/xsf/{hyp2f1,hyperu,specfun}.rs`);
-  `src/xsf/hyp_f64.rs` routes the regions where xsf is non-finite or grossly wrong (relative error
-  1e-6 or more) to the precision-adaptive algorithms evaluated in `f64`, each by a predicate on the
-  arguments (the regions and their tolerances are in the SciPy mapping table of `lib.rs`):
-  - `hyp2f1`: a non-finite xsf value for finite arguments (`hyp2f1(2, 2, 3.5, -1e100)`,
-    `hyp2f1(.7, 1.3, -1e-300, .3)`); `x >= 0.99` with `c - a - b` within 0.05 of an integer but not
-    one (`hyp2f1(.3125, .4375, .75, 1 - 2**-53)`, `.751`); a NaN for a polynomial `a` or `b >= c`
-    with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`).
-  - `hyp1f1`: `x >= 30`; `b - a < 0` for `x < 0` and `a < 0` otherwise, and a non-positive integer
-    `a` (`hyp1f1(100000.5, 1.5, -3)`, `hyp1f1(50.5, 10.25, -20)`, `hyp1f1(-2, -5, -2) = 0.4`);
-    `hyp1f1(-60, 1.5, 50)`, `hyp1f1(-.5, 3.5, 700)`.
-  - `hyperu`: `b = 0` and `b` within `2e-2` of an integer (up to `1e12` relative error within
-    `2e-3`: `hyperu(.75, 1.000001, 2)`), `a < -5` (`hyperu(-60, 1.5, 50)`: wrong sign, `1e113`
-    at `a = -60`), `a >= 50` (non-finite), `x >= 40` and `a >= 10` with `x >= 1` (where the adaptive
-    algorithm is correct and faster: `chgu` costs 1 us at `x = 50`, 93 us at `a = 15.3`, `x >= 2`),
-    and wherever xsf is not finite (`hyperu(-.5, 0, .01)`, `hyperu(1.5, 12, .01)`); for
-    `abs(a) < 1e-8` the first-order expansion `1 + a U'(0)` (the origin series cancel next to
-    `a = 0`; xsf is right for `b = 10`). xsf's `chgu` is kept for a non-integer `b` elsewhere
-    (relative error up to `1.8e-6` on 6,700 random points, the stated region tolerance `5e-6`; the
-    grid and the random points are in the commit message of the routing). The integers `b` other
-    than 0 keep xsf's limit form (relative error up to 2.1e-8, the stated region tolerance `1e-7`;
-    the full xsref table of 250,639 rows passes xsf's criterion).
+- **Large parameters** (the mid-size benchmark of #15, random points with `abs(a)`, `abs(b)`,
+  `abs(c)` log-uniform up to `1e3`, against Arb): xsf returns NaN, an infinity or a value wrong by
+  more than `1e-2` on 8% of the `hyp2f1` points (`hyp2f1(-49.54, 0.049, -908.1, 0.379)` is
+  `-5.6e280` where the value is 1.001; SciPy the same), 10% of the `hyp1f1` points (`chgm`; SciPy's
+  Boost-based `hyp1f1` is right on most of them) and 2.5% of the `hyperu` points (`chgu`, which also
+  costs up to 300 us; `hyperu(1.348, -494.6, 6.46e-5)` is `3.6e-119` where the value is
+  `2.3e-4`).
+- **Here:** `f64` keeps a port of the pinned xsf kernels (`src/xsf/{hyp2f1,hyperu,specfun}.rs`)
+  as the fallback; `src/xsf/hyp_f64.rs` routes by predicates on the arguments (the regions and
+  their tolerances are in the SciPy mapping table of `lib.rs`):
+  - `hyp1f1` and `hyperu`: the precision-adaptive algorithms evaluated in `f64` for every finite
+    argument (`x > 0` for `hyperu`); xsf only for non-finite arguments and where the adaptive
+    algorithms have none (the declared fallbacks).
+  - `hyp2f1`: the adaptive algorithms for `max(abs(a), abs(b), abs(c)) > 20`; below that xsf, with a
+    non-finite xsf value for finite arguments (`hyp2f1(2, 2, 3.5, -1e100)`,
+    `hyp2f1(.7, 1.3, -1e-300, .3)`), `x >= 0.99` with `c - a - b` within 0.05 of an integer but not
+    one (`hyp2f1(.3125, .4375, .75, 1 - 2**-53)`, `.751`), a NaN for a polynomial `a` or `b >= c`
+    with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`) and the oscillating region
+    (`a`, `b` non-integers below `-5`, `x < 0`) routed to them. On the benchmark points they are
+    still wrong on 2% (large `a` and `b` of opposite signs with `1/2 < x < 0.9`, and `x < -1`):
+    stated in the mapping table, a follow-up after this PR.
   Each is a regression test in `tests/xsf_hypergeometric.rs`
   (`f64_returns_the_correct_value_where_xsf_is_wrong`; the unmodified kernel returns the values listed
   above, which the SciPy column of the data files shows) and a row of `tests/hypergeometric.rs`. The
-  regions where xsf is only inaccurate keep its algorithm with the tolerance in the mapping table
-  (`f64_region` in the test). The mathematical value is asserted for every row, including those in
+  `hyp2f1` regions with a stated tolerance are `f64_region` in that test. The mathematical value is asserted for every row, including those in
   `SCIPY_DIFFERS`, which qualify only the SciPy parity check. `Df64` is written independently
   from DLMF chapters 13 and 15 and returns the `f64` kernel's value, bit for bit, only in the
   fallback regions of the mapping table. Not reported upstream.

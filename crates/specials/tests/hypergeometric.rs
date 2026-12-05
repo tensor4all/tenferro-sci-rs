@@ -105,7 +105,9 @@ fn f64_tol(name: &str, row: &Row) -> f64 {
     a.max(r)
 }
 
-/// The regions of the `f64` kernels where xsf is only inaccurate and its algorithm is kept:
+/// The regions of `f64` `hyp2f1` with a stated relative tolerance (xsf's kernel for
+/// `max(|a|, |b|, |c|) <= 20`, the adaptive algorithms in `f64` above, both within it; `f64`
+/// `hyp1f1` and `hyperu` have no such region):
 /// `(name of the region, relative tolerance)`, defined by predicates on the arguments. The same
 /// regions and tolerances are in the SciPy mapping table of `lib.rs`.
 fn f64_region(name: &str, a: &[f64]) -> Option<(&'static str, f64, bool)> {
@@ -145,22 +147,6 @@ fn f64_region(name: &str, a: &[f64]) -> Option<(&'static str, f64, bool)> {
             } else {
                 None
             }
-        }
-        // xsf's limit-form algorithm for an integer b other than 0.
-        "hyperu" if a[1] == a[1].round() && a[1] != 0.0 => Some(("integer b", 1e-7, false)),
-        // xsf's `chgu` for a non-integer b where it is accurate (measured 1.8e-6 on 6,700 random
-        // points, 5.2e-7 on the grid) and not slower than the adaptive algorithms: `b` at least
-        // 2e-2 from an integer, `-5 <= a < 50`, `x < 40`, and not (`a >= 10` with `x >= 1`).
-        "hyperu"
-            if a[2] > 0.0
-                && a[0].abs() >= 1e-8
-                && a[1] != 0.0
-                && (a[1] - a[1].round()).abs() > 2e-2
-                && (-5.0..50.0).contains(&a[0])
-                && a[2] < 40.0
-                && !(a[0] >= 10.0 && a[2] >= 1.0) =>
-        {
-            Some(("non-integer b, xsf's chgu", 5e-6, false))
         }
         _ => None,
     }
