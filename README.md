@@ -9,6 +9,9 @@ possible, GPU where it pays.
 yet. The tensor-facing `tenferro-*` crates remain planned. The design is in
 [tensor4all-meta · docs/design/tenferro-sci.md](https://github.com/tensor4all/tensor4all-meta/blob/main/docs/design/tenferro-sci.md).
 
+Coding agents choosing or calling a core should load the bundled
+[downstream-usage skill](.agents/skills/tenferro-sci-rs-usage/SKILL.md).
+
 ![tenferro-sci-rs crates sit on tenferro and on pure Rust algorithm cores that any Rust code can use](https://raw.githubusercontent.com/tensor4all/tensor4all-meta/main/docs/design/figures/sci_layers.svg)
 
 The figure is maintained with the design document in tensor4all-meta
@@ -21,7 +24,7 @@ The figure is maintained with the design document in tensor4all-meta
 | `tenferro-krylov` | `sparse.linalg` (iterative part) | eigsolve, linsolve, exponentiate, svdsolve, Davidson | [`krylov`](https://github.com/Ryo-wtnb11/krylov-rs) |
 | `tenferro-optimize` | `optimize` | L-BFGS, Levenberg–Marquardt, trust region, root finding | [`tsci-optimize`](crates/tsci-optimize) |
 | `tenferro-special` | `special` | gamma, Bessel, error functions, orthogonal polynomials | [`tsci-specials`](crates/tsci-specials) |
-| `tenferro-integrate` | `integrate` | adaptive quadrature, ODE solvers with adjoints | own |
+| `tenferro-integrate` | `integrate` | adaptive quadrature, ODE solvers with adjoints | `tsci-integrate` (planned) |
 | `tenferro-interpolate` | `interpolate` | splines, grid interpolation, Chebyshev | [`tsci-interpolate`](crates/tsci-interpolate) |
 
 All crates live in this one workspace and are released together at one

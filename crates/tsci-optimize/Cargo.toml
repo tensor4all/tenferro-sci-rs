@@ -12,6 +12,9 @@ keywords = ["optimization", "lbfgs", "line-search", "wolfe", "scipy"]
 categories = ["mathematics", "science"]
 publish = false
 
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 colmat.workspace = true
 thiserror.workspace = true

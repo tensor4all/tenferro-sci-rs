@@ -24,8 +24,9 @@ Where this file and the code disagree, the code wins and this file is fixed.
 - Tensor-facing crate names follow SciPy's module names:
   `tenferro-krylov`, `tenferro-optimize`, `tenferro-special`,
   `tenferro-integrate` and `tenferro-interpolate`. Independent core crates use
-  the `tsci-<module>` package names and `tsci_<module>` Rust identifiers (for
-  example, `tsci-specials` / `tsci_specials`). There is no facade crate.
+  the `tsci-<module>` package names and `tsci_<module>` Rust identifiers:
+  `tsci-specials`, `tsci-optimize`, `tsci-interpolate` and the planned
+  `tsci-integrate`. There is no facade crate.
 - Matrix functions (`expm`, `logm`, `sqrtm`), Schur and polar decompositions
   belong in `tenferro-linalg` in tenferro-rs, and FFT variants in
   `tenferro-fft`, not here.

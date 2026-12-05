@@ -14,6 +14,9 @@ categories = ["mathematics", "science"]
 exclude = ["tests/**"]
 publish = false
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = []
 ## Opt in to double-double: implements `Real` for `xprec::Df64` (~32 significant digits), which adds the

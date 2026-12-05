@@ -28,6 +28,7 @@ This file only records what is specific to `tenferro-sci-rs`. The repository's o
 ## CI
 
 The release workflow checks formatting, clippy, tests and documentation for
-the workspace. It also packages each independent core and records its file
-list and archive size. The `upstream-main` workflow checks compatibility with
-tenferro-rs `main`; it does not publish packages.
+the workspace. It also validates package-index metadata, packages each
+independent core and records its file list and archive size. The
+`upstream-main` workflow checks compatibility with tenferro-rs `main`; it does
+not publish packages.

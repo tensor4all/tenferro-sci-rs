@@ -12,6 +12,9 @@ keywords = ["interpolation", "rational-approximation", "aaa", "barycentric", "sc
 categories = ["mathematics", "science"]
 publish = false
 
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 colmat.workspace = true
 num-complex.workspace = true
