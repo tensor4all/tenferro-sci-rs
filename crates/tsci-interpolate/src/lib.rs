@@ -1,10 +1,12 @@
-//! Interpolation and rational approximation in pure Rust. [`Aaa`] ports SciPy's `scipy.interpolate.AAA` and uses
-//! [`BarycentricRational`] for barycentric rational evaluation. Local piecewise-polynomial interpolation uses [`PPoly`],
-//! [`CubicHermiteSpline`], [`PchipInterpolator`] and [`Akima1DInterpolator`]. Rectilinear-grid interpolation is available
-//! through [`RegularGridInterpolator`] and [`interpn`].
+//! Interpolation and rational approximation in pure Rust: [`Aaa`], the
+//! [`FloaterHormannInterpolator`] rational interpolant, and polynomial
+//! [`BarycentricInterpolator`] with [`barycentric_interpolate`]. The rational
+//! interpolants share [`BarycentricRational`].
+//! Local piecewise-polynomial interpolation uses [`PPoly`], [`CubicHermiteSpline`], [`PchipInterpolator`] and
+//! [`Akima1DInterpolator`]. Rectilinear-grid interpolation uses [`RegularGridInterpolator`] and [`interpn`].
 //!
 //! The crate is an independent core: it depends on no tenferro crate, takes plain slices (`&[f64]` or `&[Complex<f64>]`) and
-//! returns `Vec`s. The tensor, autodiff and batching layer is `tenferro-interpolate`'s job. The linear algebra (the SVD that
+//! returns `Vec`s. The planned `tenferro-interpolate` layer adds tensor, autodiff and device integration. The linear algebra (the SVD that
 //! gives the weights, the generalized eigenvalue problem for poles and roots, the Cauchy-matrix products) is
 //! [colmat](https://crates.io/crates/colmat)'s; nothing else is used besides `num-complex` (the public complex type) and
 //! `thiserror`.
@@ -32,10 +34,8 @@
 //!
 //! # SciPy mapping
 //!
-//! The SciPy reference is version 1.16.3 (commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`). AAA follows
-//! `scipy/interpolate/_bary_rational.py`; regular-grid interpolation follows the API and boundary behavior of
-//! `scipy/interpolate/_rgi.py` and `_rgi_cython.pyx`. The goal is mathematical parity, not bit-for-bit agreement. Reference
-//! tests and tolerances are documented in `tests/data/aaa/README.md` and `tests/data/regular_grid/README.md`.
+//! The reference is SciPy 1.16.3 (commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`). The mapping below summarizes
+//! tolerances for the recorded cases. The fixture data and its provenance are in `tests/data`.
 //!
 //! | `scipy.interpolate` | `tsci-interpolate` | Agreement |
 //! |---|---|---|
@@ -46,7 +46,16 @@
 //! | `AAA.__call__` | [`Aaa::eval`], [`Aaa::eval_one`] | `1e-11` at finite points, `1e-12` at infinity, SciPy's weights in |
 //! | `AAA.poles()`, `.residues()`, `.roots()` | [`Aaa::poles`], [`Aaa::residues`], [`Aaa::roots`] | `1e-6`, `1e-5`, `1e-5`, SciPy's weights in |
 //! | `AAA.clean_up(cleanup_tol)` | [`Aaa::clean_up`] | The same doublets and support points; the new weights are optimal for the least-squares problem |
+//! | `FloaterHormannInterpolator(x, f, d=3)` | [`FloaterHormannInterpolator::new`], [`FloaterHormannInterpolator::with_degree`] | Values and weights agree for finite real nodes after dropping non-finite value rows, sorting and retaining the first surviving duplicate; weights are compared up to scale |
+//! | `FloaterHormannInterpolator.__call__` | [`FloaterHormannInterpolator::eval`] | `2e-13` relative or `2e-14` absolute for the recorded SciPy values |
 //! | `_BarycentricRational.__call__`, `.poles`, `.residues`, `.roots` | [`BarycentricRational`] | As above; evaluation also for a batch shape, see below |
+//! | `BarycentricInterpolator(xi, yi=None)` | [`BarycentricInterpolator::new`], [`BarycentricInterpolator::with_weights`] | Finite distinct nodes; supplied weights are normalized by a common scale |
+//! | `BarycentricInterpolator.xi`, `.yi`, `.wi` | [`BarycentricInterpolator::points`], [`BarycentricInterpolator::values`], [`BarycentricInterpolator::weights`] | The node, sample-value, and normalized-weight slices |
+//! | `BarycentricInterpolator.set_yi(yi)` | [`BarycentricInterpolator::set_yi`] | Same values and atomic validation |
+//! | `BarycentricInterpolator.add_xi(xi, yi)` | [`BarycentricInterpolator::add_xi`] | Recomputes weights from all nodes; SciPy 1.16.3's incremental update has a sign defect (recorded below and in `docs/upstream-issues.md`) |
+//! | `BarycentricInterpolator.__call__` | [`BarycentricInterpolator::eval`] | `2e-13` relative or `2e-14` absolute for the recorded values |
+//! | `BarycentricInterpolator.derivative(x, der)` | [`BarycentricInterpolator::derivative`], [`BarycentricInterpolator::derivatives`] | Checked on nodes and away from nodes through degree plus one |
+//! | `barycentric_interpolate(xi, yi, x, der=0)` | [`barycentric_interpolate`] | Evaluates the requested derivative from computed polynomial weights |
 //! | the `RuntimeWarning` "failed to converge" | [`Aaa::fit`] returns [`AaaError::NotConverged`]; [`Aaa::fit_best_effort`] returns the fit and [`AaaReport::converged`]` == false` | Deliberate: see below |
 //! | `PPoly` (`__call__`, `derivative`, `antiderivative`, `integrate`, `roots`) | [`PPoly`] | Values and derivatives checked to `2e-13` absolute + `2e-12` relative; direct roots through degree two to `2e-12` absolute + relative, with a cubic companion-root residual checked separately |
 //! | `CubicHermiteSpline` | [`CubicHermiteSpline`] | Coefficients to `2e-14` absolute + `2e-13` relative; values, derivatives, antiderivative and integration to `2e-13` absolute + `2e-12` relative, including complex batch values |
@@ -56,9 +65,6 @@
 //! | `RegularGridInterpolator.__call__(xi)` | [`RegularGridInterpolator::evaluate`] | Same values and boundary behavior on the 13 recorded 1-D to 4-D cases; this API returns a flat point-major row-major buffer |
 //! | `interpn(points, values, xi, method, bounds_error, fill_value)` | [`interpn`] | Same contract and case-specific tolerances as `RegularGridInterpolator::evaluate` |
 //!
-//! Grid interpolation currently supports `linear`, `nearest`, and `slinear`. Higher-order `cubic`, `quintic`, and `pchip`
-//! methods are not implemented. AAA remains a one-variable rational approximation; its planned Floater-Hormann and Pade
-//! counterparts are not provided.
 //!
 //! # How a caller learns that the fit did not converge
 //!
@@ -88,29 +94,37 @@
 //! - Degree-one `slinear` is computed by the same multilinear corner blend as `linear`, without a spline solve. It requires
 //!   at least two finite knots on each axis. `linear` and `nearest` also accept singleton axes and strictly monotone axes
 //!   containing infinities; NaN knots are rejected.
-//! - Real data are real: `f64` input runs in real arithmetic like SciPy's `float64` path. SciPy's `x` and `y` may differ in
-//!   dtype (real `x`, complex `y`); here they are one type, so convert `x` to `Complex<f64>`.
-//! - SciPy's `y` must be one-dimensional for `AAA`; the batch shape lives in [`BarycentricRational`] only (for
-//!   `FloaterHormannInterpolator`), and its `eval` gives each batch entry its own limit at infinity (SciPy 1.16.3 sums over
-//!   the batch axis there).
+//! - AAA and the barycentric interpolators use one scalar type for nodes and values. Use `Complex<f64>` for both when
+//!   values are complex.
+//! - SciPy's `y` must be one-dimensional for `AAA`. The Floater-Hormann and polynomial interpolators accept trailing batch
+//!   axes; Floater-Hormann evaluation gives each batch entry its own limit at infinity (SciPy 1.16.3 sums over the batch axis).
+//! - Polynomial `add_xi` recomputes all weights after validation. SciPy 1.16.3 updates prior weights with the wrong sign,
+//!   producing incorrect values and derivatives after an append; see `docs/upstream-issues.md`.
+//! - Barycentric sample values use the layout `values[node * batch_len + batch]`.
 
 #[cfg(test)]
 extern crate self as tsci_interpolate;
 
 mod aaa;
 mod barycentric;
+mod floater_hormann;
+mod interpolation;
 mod linalg;
 mod piecewise;
+mod polynomial;
 mod regular_grid;
 mod scalar;
 
 pub use aaa::{Aaa, AaaConfig, AaaError, AaaReport};
 pub use barycentric::{BarycentricError, BarycentricRational};
+pub use floater_hormann::FloaterHormannInterpolator;
+pub use interpolation::InterpolationError;
 pub use linalg::LinalgError;
 pub use piecewise::{
     pchip_interpolate, pchip_interpolate_batched, Akima1DInterpolator, AkimaMethod,
     CubicHermiteSpline, Extrapolate, PPoly, PchipInterpolator, PiecewiseError,
 };
+pub use polynomial::{barycentric_interpolate, BarycentricInterpolator};
 pub use regular_grid::{
     interpn, GridInterpolationError, GridInterpolationMethod, GridInterpolationOptions,
     RegularGridInterpolator,

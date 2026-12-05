@@ -1,8 +1,9 @@
 //! The barycentric rational function shared by every method of SciPy's `_bary_rational.py`.
 //!
 //! Source: SciPy v1.16.3 (commit b9105ccc2237f57acb1060202cd77f6dd264fb34), `scipy/interpolate/_bary_rational.py`, class
-//! `_BarycentricRational` (`__call__`, `poles`, `residues`, `roots`). `AAA` and, in a later PR,
-//! `FloaterHormannInterpolator` are built on it.
+//! `_BarycentricRational` (`__call__`, `poles`, `residues`, `roots`). `AAA` and
+//! `FloaterHormannInterpolator` use it for rational evaluation; the polynomial
+//! interpolator also reuses its Cauchy-matrix evaluation kernel.
 //!
 //! `r(z) = (sum_k w_k f_k / (z - z_k)) / (sum_k w_k / (z - z_k))` with support points `z_k`, support values `f_k` and weights
 //! `w_k`.
@@ -60,7 +61,8 @@ pub enum BarycentricError {
 /// `batch_len` (an empty shape: one scalar function, `batch_len == 1`). [`eval`](Self::eval) returns `z.len() * batch_len`
 /// values, `out[i * batch_len + b]` for the point `i` and the batch entry `b`; to restore the shape, read it as
 /// `z.shape + batch_shape` in row-major order. `AAA` is scalar-valued (SciPy's `AAA` refuses `y.ndim != 1`), so its
-/// `batch_shape` is empty; the batch axes exist for `FloaterHormannInterpolator`.
+/// `batch_shape` is empty; the rational and polynomial interpolation wrappers
+/// accept trailing batch axes.
 ///
 /// ```
 /// use tsci_interpolate::BarycentricRational;
@@ -164,6 +166,11 @@ impl<T: Scalar> BarycentricRational<T> {
         self.weights = weights;
     }
 
+    pub(crate) fn set_support_values(&mut self, support_values: Vec<T>) {
+        debug_assert_eq!(support_values.len(), self.support_values.len());
+        self.support_values = support_values;
+    }
+
     /// Evaluates the function at every point of `z`; the result has `z.len() * batch_len` entries, `out[i * batch_len + b]`.
     ///
     /// At a support point the value is the support value (the `inf / inf` of the formula is replaced, as in SciPy); at an
@@ -179,6 +186,11 @@ impl<T: Scalar> BarycentricRational<T> {
     /// assert!((v[0] - 0.25).abs() < 1e-15 && (v[1] - 0.5).abs() < 1e-15);
     /// ```
     pub fn eval(&self, z: &[T]) -> Vec<T> {
+        self.eval_with_values(z, &self.support_values)
+    }
+
+    pub(crate) fn eval_with_values(&self, z: &[T], support_values: &[T]) -> Vec<T> {
+        debug_assert_eq!(support_values.len(), self.support_values.len());
         let n = self.support_points.len();
         let bl = self.batch_len;
         let nz = z.len();
@@ -193,7 +205,7 @@ impl<T: Scalar> BarycentricRational<T> {
         let mut rhs = Vec::with_capacity(n * (bl + 1));
         for b in 0..bl {
             for k in 0..n {
-                rhs.push(self.weights[k] * self.support_values[k * bl + b]);
+                rhs.push(self.weights[k] * support_values[k * bl + b]);
             }
         }
         rhs.extend_from_slice(&self.weights);
@@ -203,7 +215,7 @@ impl<T: Scalar> BarycentricRational<T> {
         let limit: Vec<T> = (0..bl)
             .map(|b| {
                 let swf = (0..n).fold(T::zero(), |a, k| {
-                    a + self.weights[k] * self.support_values[k * bl + b]
+                    a + self.weights[k] * support_values[k * bl + b]
                 });
                 swf.fdiv(sum_w)
             })
@@ -222,7 +234,7 @@ impl<T: Scalar> BarycentricRational<T> {
                     let r = prod[b * nz + i].fdiv(prod[bl * nz + i]);
                     match hit {
                         // `inf / inf` at a support point: the value is the support value
-                        Some(k) if r.is_nan() => self.support_values[k * bl + b],
+                        Some(k) if r.is_nan() => support_values[k * bl + b],
                         _ => r,
                     }
                 };
