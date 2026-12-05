@@ -3194,6 +3194,16 @@ HYP_BENCH2_H2 = [
     (-0.5, 3000.5, 1.5, -0.999999),
 ]
 
+# Points of the third rerun (`00a900f`, specials at e98428a) where f64 `hyp2f1` was wrong by about
+# 1e200 ulps (the f64 kernel's value, as SciPy's): a large negative `a` and a positive `b` with
+# `0.5 < x < 0.9`. In Euler's form the term ratio of the Gauss series dips near `n = c - b` and then
+# rises above 1 again; the f64 sum ended in the dip without the dominant tail, looked cancelled, and
+# every algorithm was rejected.
+HYP_BENCH3_H2 = [
+    (-914.1018763092108, 217.49589072132093, -0.010037272790789592, 0.8884136754810963),
+    (-794.2653234782119, 234.6406635884343, 0.798955671598632, 0.8636350354464819),
+]
+
 HYP_BENCH_H1 = [
     (120.83344026501187, 0.04146116967083291, -156.38546966806902),
     (200.61678399987863, -0.08129421904598728, -864.2747554934557),
@@ -3311,6 +3321,7 @@ def _h2_points():
     pts += [("benchmark", *p) for p in HYP_BENCH_H2]
     pts += [("near-one", *p) for p in HYP_NEAR_ONE_H2]
     pts += [("benchmark", *p) for p in HYP_BENCH2_H2]
+    pts += [("benchmark", *p) for p in HYP_BENCH3_H2]
     return pts
 
 
