@@ -1881,7 +1881,7 @@ calling the slow generic routine. Upstream: not reported.
     `.751`, and the points above; the `near-one` rows of `hyp2f1.csv`), a NaN for a polynomial `a` or `b >= c`
     with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`) and the oscillating region
     (`a`, `b` non-integers below `-5`, `x < 0`) routed to them. On the benchmark's random points
-    they return the kernel's value, wrong by more than `1e-2` or not finite, on 0.26% (`Df64`
+    they return the kernel's value, wrong by more than `1e-2` or not finite, on 0.25% (`Df64`
     0.18%; 2.00% and 1.87% before the second-run check of the recurrences, Euler's forms, the
     recurrence in `c` and the integration of the equation): every range of `x` but `0.9 < x < 1`, most often `1/2 < x < 0.9` with large `a` and
     `b` of opposite signs and `-1 < x < -1/2` with `a` and `b` of the same sign, where every
