@@ -1448,6 +1448,12 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
   Floater–Hormann interpolators give infinity at `1e16`. Rust evaluates
   distant polynomial queries via divided differences and pairs the blending
   windows for distant real Floater–Hormann queries.
+- **Ill-conditioned polynomial weights:** for integer nodes `-32` through
+  `31` and samples `y = x^2`, SciPy 1.16.3 on Linux with `rng=0` returns
+  about `749.7142857142857` at `-31.5` and `-19968` for the derivative at
+  `-32`. The polynomial gives exactly `992.25` and `-64`. Rust switches to
+  a compensated Newton polynomial on real nodes with widely unequal
+  weights. The same polynomial supplies values and derivatives.
 - **Hermite coefficient overflow:** with knots `[0,2^-700]`, values
   `[0,1]` and zero slopes, SciPy constructs infinite coefficients and returns
   NaN at the midpoint. The mathematical value there is exactly `0.5`.
