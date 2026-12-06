@@ -188,7 +188,7 @@ fn akima_tangents(x: &[f64], y: &[f64], batch: usize, method: AkimaMethod) -> Ve
     }
 
     let mut extended = vec![0.0; samples + 3];
-    let mut fallback = vec![(0.0, 0.0); tangents.len()];
+    let mut fallback = Vec::with_capacity(tangents.len());
     let mut max_weight: f64 = 0.0;
     for entry in 0..batch {
         for (i, &width) in h.iter().enumerate() {
@@ -202,17 +202,24 @@ fn akima_tangents(x: &[f64], y: &[f64], batch: usize, method: AkimaMethod) -> Ve
             let (w1, w2) = akima_weights(window, method);
             let denominator = w1 + w2;
             let index = i * batch + entry;
-            max_weight = max_weight.max(denominator);
-            fallback[index] = (denominator, 0.5 * (window[0] + window[3]));
-            tangents[index] = (w1 * window[1] + w2 * window[2]) / denominator;
+            let outer_mean = 0.5 * (window[0] + window[3]);
+            if denominator > 0.0 {
+                max_weight = max_weight.max(denominator);
+                fallback.push((index, denominator, outer_mean));
+                tangents[index] = (w1 * window[1] + w2 * window[2]) / denominator;
+            } else {
+                // A zero-weight node will take the fallback regardless of
+                // the maximum over the rest of the samples.
+                tangents[index] = outer_mean;
+            }
         }
     }
 
     // SciPy's _cubic.py uses one threshold across every node and batch entry.
     let threshold = 1e-9 * max_weight;
-    for (tangent, (weight, outer_mean)) in tangents.iter_mut().zip(fallback) {
-        if weight <= threshold || weight.is_nan() {
-            *tangent = outer_mean;
+    for (index, weight, outer_mean) in fallback {
+        if weight <= threshold {
+            tangents[index] = outer_mean;
         }
     }
     tangents
