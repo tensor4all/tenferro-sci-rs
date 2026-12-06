@@ -7,6 +7,25 @@
 //! `colmat`. The six Chebyshev constructors use direct formulas from DLMF
 //! 3.5.23–24 and interval transformations. The SciPy BSD-3-Clause license
 //! covers the ported portions of this module.
+//!
+//! # Order limits
+//!
+//! The limit on the order `n` is per family. The nine eigensolve-backed
+//! constructors (`roots_legendre`, `roots_jacobi`, `roots_laguerre`,
+//! `roots_genlaguerre`, `roots_hermite`, `roots_hermitenorm`,
+//! `roots_gegenbauer`, `roots_sh_legendre`, `roots_sh_jacobi`) accept
+//! `1..=4096`: the Golub–Welsch path costs superlinear time and memory in `n`,
+//! and the validated accuracy range ends there. The six Chebyshev constructors
+//! (`roots_chebyt`, `roots_chebyu`, `roots_chebyc`, `roots_chebys`,
+//! `roots_sh_chebyt`, `roots_sh_chebyu`) use the closed form of DLMF
+//! 3.5.23–24, whose cost is linear in `n`, and accept every `n >= 1` whose
+//! two output vectors can be allocated. Zero, and an order whose vectors
+//! cannot be allocated, return [`GaussRuleErrorKind::InvalidOrder`].
+//!
+//! Passing the order check does not guarantee a rule. `roots_laguerre` and
+//! `roots_genlaguerre` already return [`GaussRuleErrorKind::NumericalFailure`]
+//! at `n = 512` (checked for `alpha = 0` and `0.5`): the Newton polishing
+//! step overflows. Orders up to 256 succeed.
 
 use colmat::diag::Diag;
 use colmat::dyn_stack::{MemBuffer, MemStack};
@@ -108,7 +127,9 @@ impl GaussRule {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum GaussRuleErrorKind {
-    /// The order is zero or greater than the supported maximum of 4096.
+    /// The order is zero or unsupported for the family: above 4096 for the
+    /// eigensolve-backed constructors, or too large to allocate for the
+    /// closed-form Chebyshev constructors.
     ///
     /// # Examples
     ///
@@ -373,6 +394,16 @@ fn invalid_parameter(name: &str, value: f64, requirement: &str) -> GaussRuleErro
 
 fn numerical_failure(message: &str) -> GaussRuleError {
     GaussRuleError::new(GaussRuleErrorKind::NumericalFailure, message)
+}
+
+fn validate_chebyshev_order(n: usize) -> Result<(), GaussRuleError> {
+    if n == 0 {
+        return Err(GaussRuleError::new(
+            GaussRuleErrorKind::InvalidOrder,
+            "quadrature order must be at least 1; received 0",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_order(n: usize) -> Result<i64, GaussRuleError> {
@@ -711,7 +742,8 @@ fn _roots_hermite_asy(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is outside `1..=4096`,
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is outside `1..=4096`
+/// (the eigensolve limit),
 /// or [`GaussRuleErrorKind::NumericalFailure`]
 /// if the eigensolver or weight calculation fails.
 ///
@@ -737,7 +769,7 @@ pub fn roots_legendre(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order,
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit),
 /// [`GaussRuleErrorKind::InvalidParameter`] unless both parameters are finite
 /// and greater than `-1`, or [`GaussRuleErrorKind::NumericalFailure`] if the
 /// eigensolver or weight calculation fails.
@@ -778,7 +810,7 @@ pub fn roots_jacobi(n: usize, alpha: f64, beta: f64) -> Result<GaussRule, GaussR
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit) or
 /// [`GaussRuleErrorKind::NumericalFailure`] if the eigensolver or weights fail.
 ///
 /// # Examples
@@ -801,7 +833,7 @@ pub fn roots_laguerre(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order,
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit),
 /// [`GaussRuleErrorKind::InvalidParameter`] unless `alpha` is finite and greater
 /// than `-1`, or [`GaussRuleErrorKind::NumericalFailure`] if the mass, EVD or
 /// weights are not representable.
@@ -830,7 +862,7 @@ pub fn roots_genlaguerre(n: usize, alpha: f64) -> Result<GaussRule, GaussRuleErr
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit) or
 /// [`GaussRuleErrorKind::NumericalFailure`] if node polishing or weight
 /// normalization fails.
 ///
@@ -861,7 +893,7 @@ pub fn roots_hermite(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit) or
 /// [`GaussRuleErrorKind::NumericalFailure`] if node polishing or weights fail.
 ///
 /// # Examples
@@ -900,7 +932,7 @@ pub fn roots_hermitenorm(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order,
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit),
 /// [`GaussRuleErrorKind::InvalidParameter`] unless `alpha` is finite and above
 /// `-1/2`, or [`GaussRuleErrorKind::NumericalFailure`] if the EVD or weights
 /// fail.
@@ -948,11 +980,11 @@ fn chebyshev_rule(
     kind: ChebyshevKind,
     interval: ChebyshevInterval,
 ) -> Result<GaussRule, GaussRuleError> {
-    validate_order(n)?;
+    validate_chebyshev_order(n)?;
     use std::f64::consts::PI;
     let (shift, divisor, base_mass) = match kind {
         ChebyshevKind::First => (0.5, n as f64, PI),
-        ChebyshevKind::Second => (1.0, (n + 1) as f64, PI / 2.0),
+        ChebyshevKind::Second => (1.0, n as f64 + 1.0, PI / 2.0),
     };
     let mu = match (interval, kind) {
         (ChebyshevInterval::Unit, _) | (ChebyshevInterval::Shifted, ChebyshevKind::First) => {
@@ -961,8 +993,17 @@ fn chebyshev_rule(
         (ChebyshevInterval::Doubled, _) => 2.0 * base_mass,
         (ChebyshevInterval::Shifted, ChebyshevKind::Second) => base_mass / 4.0,
     };
-    let mut nodes = vec![0.0; n];
-    let mut weights = vec![0.0; n];
+    let mut nodes = Vec::new();
+    let mut weights = Vec::new();
+    for buffer in [&mut nodes, &mut weights] {
+        buffer.try_reserve_exact(n).map_err(|_| {
+            GaussRuleError::new(
+                GaussRuleErrorKind::InvalidOrder,
+                format!("quadrature order {n} is too large to allocate the rule"),
+            )
+        })?;
+        buffer.resize(n, 0.0);
+    }
     for i in 0..n.div_ceil(2) {
         let j = n - 1 - i;
         let theta = PI * ((i as f64 + shift) / divisor);
@@ -1006,7 +1047,8 @@ fn chebyshev_rule(
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order.
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is zero or too large
+/// to allocate; there is no fixed upper bound (closed form, cost linear in `n`).
 ///
 /// # Examples
 ///
@@ -1028,7 +1070,8 @@ pub fn roots_chebyt(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order.
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is zero or too large
+/// to allocate; there is no fixed upper bound (closed form, cost linear in `n`).
 ///
 /// # Examples
 ///
@@ -1050,7 +1093,8 @@ pub fn roots_chebyu(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order.
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is zero or too large
+/// to allocate; there is no fixed upper bound (closed form, cost linear in `n`).
 ///
 /// # Examples
 ///
@@ -1072,7 +1116,8 @@ pub fn roots_chebyc(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order.
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is zero or too large
+/// to allocate; there is no fixed upper bound (closed form, cost linear in `n`).
 ///
 /// # Examples
 ///
@@ -1094,7 +1139,7 @@ pub fn roots_chebys(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit) or
 /// [`GaussRuleErrorKind::NumericalFailure`] if the eigensolver or weights fail.
 ///
 /// # Examples
@@ -1118,7 +1163,7 @@ pub fn roots_sh_legendre(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order,
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit),
 /// [`GaussRuleErrorKind::InvalidParameter`] unless both parameters are finite,
 /// `p-q > -1` and `q > 0`, or [`GaussRuleErrorKind::NumericalFailure`] if the
 /// mass, EVD or weights fail.
@@ -1157,7 +1202,8 @@ pub fn roots_sh_jacobi(n: usize, p: f64, q: f64) -> Result<GaussRule, GaussRuleE
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order.
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is zero or too large
+/// to allocate; there is no fixed upper bound (closed form, cost linear in `n`).
 ///
 /// # Examples
 ///
@@ -1179,7 +1225,8 @@ pub fn roots_sh_chebyt(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order.
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is zero or too large
+/// to allocate; there is no fixed upper bound (closed form, cost linear in `n`).
 ///
 /// # Examples
 ///

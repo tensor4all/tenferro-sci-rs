@@ -177,8 +177,12 @@
 //!
 //! The `roots_*` Gauss quadrature constructors always use `f64`, including when
 //! the `xprec` feature is enabled. Each [`GaussRule`] includes its nodes,
-//! weights, and the weight-function integral `mu`. Their supported order range
-//! is `1..=4096`.
+//! weights, and the weight-function integral `mu`. The order limit is per family:
+//! the nine eigensolve-backed constructors (Legendre, Jacobi, Laguerre, generalized
+//! Laguerre, Hermite, normalized Hermite, Gegenbauer, shifted Legendre, shifted Jacobi)
+//! accept `1..=4096`; the six Chebyshev constructors use a closed form with cost linear in
+//! `n` and accept any `n >= 1` whose output can be allocated (SciPy has no cap either). Both
+//! return `InvalidOrder` outside their range.
 //!
 //! The polynomials and Legendre functions of integer degree evaluate a forward recurrence in the
 //! degree (work linear in `n`; Miller's backward recurrence for `lqn`, `lqmn` at `abs(x) > 1`), and
