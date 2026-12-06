@@ -12,13 +12,13 @@
 //!
 //! | `scipy.optimize` | `tsci_optimize::root` | Agreement |
 //! |---|---|---|
-//! | `fsolve` | [`fsolve`], [`fsolve_with_jacobian`] | SciPy 1.16.3 `hybrd`/`hybrj` status and analytic `njev` are checked on committed pressure-network and Rosenbrock cases; reported `nfev` includes this crate's initial shape-validation callback |
-//! | `root(method="hybr")` | [`root`], [`root_with_jacobian`] with [`Method::Hybrid`] | Reported `nfev` includes this crate's initial shape-validation callback; hybrid termination codes and analytic `njev` are checked on committed pressure-network, Rosenbrock, and max-evaluation cases |
+//! | `fsolve` | [`fsolve`], [`fsolve_with_jacobian`] | SciPy 1.16.3 `hybrd`/`hybrj` status and analytic `njev` are checked on committed pressure-network and Rosenbrock cases; `nfev` counts both wrapper startup calls and kernel evaluations |
+//! | `root(method="hybr")` | [`root`], [`root_with_jacobian`] with [`Method::Hybrid`] | `nfev` counts both wrapper startup calls and kernel evaluations; hybrid termination codes and analytic `njev` are checked on committed pressure-network, Rosenbrock, and max-evaluation cases |
 //! | `root(method="lm")` | [`root`], [`root_with_jacobian`] with [`Method::LevenbergMarquardt`] | Reuses the #83 MINPACK LM kernels; `nfev` includes this crate's wrapper and leastsq validation calls, analytic `njev` is reported, and overdetermined residuals are supported |
 //!
 //! [`Report::nfev`] and [`Report::function_evaluations`] both count the actual
-//! residual callbacks made by this crate, including the initial validation
-//! callback. SciPy's `pressure_network` analytic callback has a zero pressure block; it is kept
+//! residual callbacks made by this crate, including both hybrid wrapper checks
+//! and the kernel's initial evaluation. SciPy's `pressure_network` analytic callback has a zero pressure block; it is kept
 //! as published in `test_minpack.py` to check the hybrid method's rank-deficient
 //! recovery and Broyden updates.
 //!
@@ -158,11 +158,11 @@ pub struct Report {
     pub status: Status,
     /// SciPy-compatible success flag (`fsolve` accepts only code 1; `root(lm)` accepts 1–4).
     pub success: bool,
-    /// Actual residual callback count, including this crate's initial validation callback.
+    /// Actual residual callback count, including wrapper checks and kernel startup.
     pub nfev: usize,
     /// Analytic Jacobian evaluation count, when the selected method provides one.
     pub njev: Option<usize>,
-    /// Actual residual callback calls made by this crate, including all wrapper validation calls.
+    /// Actual residual callback calls made by this crate, including wrapper checks and kernel startup.
     pub function_evaluations: usize,
 }
 
@@ -177,8 +177,8 @@ pub enum Error {
 /// Solves a square nonlinear system with MINPACK `hybrd` finite differences.
 ///
 /// The function must return `x0.len()` finite residuals. `nfev` counts actual
-/// residual callback calls, including the initial shape-validation
-/// callback, as does [`Report::function_evaluations`].
+/// residual callback calls, including the two wrapper startup calls and the
+/// kernel's initial evaluation, as does [`Report::function_evaluations`].
 pub fn fsolve<F>(fun: F, x0: &[f64], options: &Options) -> Result<Report, Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
@@ -204,7 +204,8 @@ where
 
 /// Solves nonlinear equations with SciPy's `root` methods `hybr` or `lm`.
 ///
-/// `nfev` includes SciPy's initial shape-validation callback. Use
+/// `nfev` counts all actual residual callbacks, including wrapper startup
+/// checks and the kernel's initial evaluation. Use
 /// [`Method::Hybrid`] for square systems or [`Method::LevenbergMarquardt`] for
 /// square and overdetermined systems.
 pub fn root<F>(fun: F, x0: &[f64], method: Method, options: &Options) -> Result<Report, Error>
@@ -257,6 +258,13 @@ where
 
     match method {
         Method::Hybrid => {
+            // SciPy's MINPACK C wrapper evaluates the callback once before
+            // entering HYBRD/HYBRJ, after the Python wrapper's shape check.
+            // Keep this as a real callback so stateful functions and the
+            // reported actual call count follow that public call sequence.
+            let preflight_residual = fun(x0);
+            validate_callback_residual(preflight_residual, n, method)?;
+            let wrapper_calls = validation_calls + 1;
             let diag = options.diag.as_deref();
             let kernel = match jac {
                 Some(mut jac_fn) => minpack::hybrid(
@@ -291,9 +299,9 @@ where
                 fun: kernel.fun,
                 status,
                 success: status == Status::Converged,
-                nfev: kernel.nfev + validation_calls,
+                nfev: kernel.nfev + wrapper_calls,
                 njev: (kernel.njev > 0).then_some(kernel.njev),
-                function_evaluations: kernel.function_evaluations + validation_calls,
+                function_evaluations: kernel.function_evaluations + wrapper_calls,
             })
         }
         Method::LevenbergMarquardt => {
