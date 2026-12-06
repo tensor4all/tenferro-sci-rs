@@ -186,8 +186,10 @@ impl<T: Scalar> BarycentricInterpolator<T> {
     /// ```
     /// use tsci_interpolate::BarycentricInterpolator;
     ///
-    /// let p = BarycentricInterpolator::new(vec![0.0, 1.0], Some(vec![0.0, 1.0]), &[])?;
-    /// assert!(p.weights().iter().all(|w| w.is_finite()));
+    /// let p = BarycentricInterpolator::<f64>::new(vec![0.0, 1.0, 2.0], None, &[])?;
+    /// for (&weight, expected) in p.weights().iter().zip([0.5, -1.0, 0.5]) {
+    ///     assert!((weight / p.weights()[1] + expected).abs() < 1e-14);
+    /// }
     /// # Ok::<(), tsci_interpolate::InterpolationError>(())
     /// ```
     pub fn weights(&self) -> &[T] {
@@ -363,13 +365,13 @@ impl<T: Scalar> BarycentricInterpolator<T> {
     /// Newton evaluation at finite real queries outside the node hull, where
     /// the barycentric denominator cancels, and at every finite real query
     /// when their weights are widely unequal. Other distant extrapolation
-    /// uses Newton divided differences.
+    /// uses Newton divided differences. For real nodes, queries at real-axis
+    /// infinity use the sign and degree of each polynomial component.
     ///
     /// # Errors
     ///
-    /// Returns ValuesUnset before set_yi, ShapeTooLarge for overflowing query
-    /// or Cauchy-matrix storage, or Barycentric if the shared evaluator rejects
-    /// its internally validated state.
+    /// Returns ValuesUnset before set_yi or ShapeTooLarge for overflowing
+    /// query or Cauchy-matrix storage.
     ///
     /// # Examples
     ///
@@ -403,8 +405,7 @@ impl<T: Scalar> BarycentricInterpolator<T> {
     ///
     /// Returns ValuesUnset before set_yi, ShapeTooLarge for overflowing output,
     /// matrix, or Cauchy storage, UnrepresentableDerivativeMatrix if a
-    /// differentiation coefficient is not representable, or Barycentric if the
-    /// shared evaluator rejects its internally validated state.
+    /// differentiation coefficient is not representable.
     ///
     /// # Examples
     ///
@@ -460,8 +461,7 @@ impl<T: Scalar> BarycentricInterpolator<T> {
     ///
     /// Returns ValuesUnset before set_yi, ShapeTooLarge for an overflowing
     /// output or matrix, UnrepresentableDerivativeMatrix if a differentiation
-    /// coefficient is not representable, or Barycentric if the shared evaluator
-    /// rejects its internally validated state.
+    /// coefficient is not representable.
     ///
     /// # Examples
     ///
@@ -559,9 +559,19 @@ fn differentiation_matrix<T: Scalar>(
             if row == column {
                 continue;
             }
-            let value = weights[column]
-                .fdiv(weights[row])
-                .fdiv(points[row] - points[column]);
+            let difference = points[row] - points[column];
+            let ratio = weights[column].fdiv(weights[row]);
+            let mut value = ratio.fdiv(difference);
+            if !value.is_finite() || (value == T::zero() && !difference.is_finite()) {
+                value = scaled_differentiation_entry(
+                    points[row],
+                    points[column],
+                    weights[row],
+                    weights[column],
+                    difference,
+                    ratio,
+                );
+            }
             if !value.is_finite() {
                 return Err(InterpolationError::UnrepresentableDerivativeMatrix { row, column });
             }
@@ -584,6 +594,33 @@ fn differentiation_matrix<T: Scalar>(
         matrix[row + row * n] = diagonal;
     }
     Ok(matrix)
+}
+
+#[cold]
+#[inline(never)]
+fn scaled_differentiation_entry<T: Scalar>(
+    x: T,
+    y: T,
+    row_weight: T,
+    column_weight: T,
+    mut difference: T,
+    mut ratio: T,
+) -> T {
+    let scale = if difference.is_finite() {
+        1.0
+    } else {
+        let half = T::from_real(if T::IS_COMPLEX { 0.25 } else { 0.5 });
+        difference = x * half - y * half;
+        half.re()
+    };
+    if !ratio.is_finite() {
+        // Shift a power of two from the interval width into the small
+        // row weight so the intermediate quotient fits before division.
+        let shift = T::from_real(crate::scalar::power_of_two(512));
+        ratio = column_weight.fdiv(row_weight * shift);
+        difference = difference * T::from_real(crate::scalar::power_of_two(-512));
+    }
+    (ratio * T::from_real(scale)).fdiv(difference)
 }
 
 /// Interpolate values or one requested derivative using computed polynomial

@@ -105,18 +105,34 @@ fn rows() -> Vec<Row> {
 fn close_values<T: Scalar>(id: &str, name: &str, got: &[T], want: &[C64], atol: f64, rtol: f64) {
     assert_eq!(got.len(), want.len(), "{id}: {name} length");
     for (index, (&actual, &expected)) in got.iter().zip(want).enumerate() {
-        let actual = actual.to_c64();
-        if actual.re.is_nan() || actual.im.is_nan() || expected.re.is_nan() || expected.im.is_nan()
-        {
-            assert!(
-                actual.re.is_nan() == expected.re.is_nan()
-                    && actual.im.is_nan() == expected.im.is_nan(),
-                "{id}: {name}[{index}] = {actual:?}, expected {expected:?}"
-            );
-            continue;
+        let mut actual = actual.to_c64();
+        let mut expected = expected;
+        for (a, e) in [
+            (&mut actual.re, &mut expected.re),
+            (&mut actual.im, &mut expected.im),
+        ] {
+            if !a.is_finite() || !e.is_finite() {
+                assert!(
+                    *a == *e || (a.is_nan() && e.is_nan()),
+                    "{id}: {name}[{index}] component {a:?} mismatches non-finite or finite reference {e:?}"
+                );
+                *a = 0.0;
+                *e = 0.0;
+            }
         }
-        let error = (actual - expected).norm();
-        let bound = atol + rtol * actual.norm().max(expected.norm());
+        // Normalize the norm calculation so finite components near MAX
+        // cannot turn the acceptance bound into infinity.
+        let scale = actual
+            .re
+            .abs()
+            .max(actual.im.abs())
+            .max(expected.re.abs())
+            .max(expected.im.abs())
+            .max(1.0);
+        let a = C64::new(actual.re / scale, actual.im / scale);
+        let e = C64::new(expected.re / scale, expected.im / scale);
+        let error = (a - e).norm();
+        let bound = atol / scale + rtol * a.norm().max(e.norm());
         assert!(error <= bound, "{id}: {name}[{index}] = {actual:?}, expected {expected:?}; error {error:e} > {bound:e}");
     }
 }
@@ -126,6 +142,19 @@ fn real_expected(r: &Row, key: &str) -> Vec<C64> {
         .into_iter()
         .map(|value| C64::new(value, 0.0))
         .collect()
+}
+
+#[test]
+#[should_panic(expected = "finite reference")]
+fn close_values_rejects_infinity_in_place_of_a_finite_reference() {
+    close_values(
+        "guard",
+        "value",
+        &[f64::INFINITY],
+        &[C64::new(1.0, 0.0)],
+        2e-13,
+        2e-12,
+    );
 }
 
 fn check_poly<T: Scalar>(id: &str, p: &PPoly<T>, r: &Row) {
@@ -273,10 +302,13 @@ fn scipy_piecewise_reference_cases() {
                 )
                 .unwrap_or_else(|error| panic!("{id}: {error}"));
                 check_poly(id, spline.as_ppoly(), &r);
-                assert_eq!(
-                    spline.eval(&query).len(),
-                    r.values("eval_re").len(),
-                    "{id}: delegated eval"
+                close_values(
+                    id,
+                    "delegated eval",
+                    &spline.eval(&query),
+                    &r.complex_values("eval"),
+                    2e-13,
+                    2e-12,
                 );
             }
             "hermite" => {

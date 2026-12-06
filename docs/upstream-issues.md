@@ -1464,6 +1464,21 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
   polynomial, returns `-inf` at `-3` and `1` at `1.2`. Rust uses the compensated Newton
   polynomial at every finite real query outside the hull of real nodes, for
   both, ordering the nodes from the side of the query.
+- **Complex Floater–Hormann nodes:** with nodes and values `[0,1,i]` and
+  degree 2, SciPy 1.16.3 on Linux returns about `0.5690+0.0976i` at
+  `0.5+0.5i`. The unique degree-two interpolating polynomial is `p(z)=z`.
+  Rust keeps the complex phase of each window product for non-real nodes.
+- **Piecewise roots:** SciPy 1.16.3 on Linux returns `[1,1.5,0.5,1]` for
+  `(x-1.5)(x-1)` and `(x-1)(x-0.5)` over descending knots `[2,1,0]`.
+  It reports only zero for `17x²-10^200 x+1` on `[0,10^200]`, whereas the
+  two roots round to `10^-200` and approximately `5.88235e198`. Rust sorts
+  in traversal order and preserves the roots from the scaled quadratic formula.
+- **Akima slope range:** scaling the ordinates `[0,1,4,10,19]` on knots
+  `[0,1,2,3,4]` by `s=1e-170` gives a zero derivative at 2 in SciPy
+  1.16.3 on Linux. For `s=1e160` construction raises a non-finite slope
+  error. The weights at 2 are `3s` and `2s`, yielding derivative `4.2s`.
+  Rust normalizes the weights before multiplying when the intermediate
+  weighted sum leaves the normal range.
 - **Hermite coefficient overflow:** with knots `[0,2^-700]`, values
   `[0,1]` and zero slopes, SciPy constructs infinite coefficients and returns
   NaN at the midpoint. The mathematical value there is exactly `0.5`.

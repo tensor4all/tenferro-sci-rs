@@ -53,7 +53,8 @@ impl<T: Scalar> FloaterHormannInterpolator<T> {
     ///
     /// # Errors
     ///
-    /// Returns EmptyNodes if no value row survives filtering, ValueLengthMismatch
+    /// Returns EmptyNodes if no value row survives filtering, NonFiniteNode
+    /// for a non-finite point, ValueLengthMismatch
     /// for an incorrectly sized values slice, ShapeTooLarge for overflowing
     /// storage, InvalidDegree if 3 is not less than the surviving node count,
     /// UnrepresentableWeight if a weight cannot be represented, or Barycentric
@@ -176,10 +177,12 @@ impl<T: Scalar> FloaterHormannInterpolator<T> {
     /// ```
     /// use tsci_interpolate::FloaterHormannInterpolator;
     ///
-    /// let r = FloaterHormannInterpolator::with_degree(
+    /// let r = FloaterHormannInterpolator::<f64>::with_degree(
     ///     vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 2.0], 1, &[]
     /// )?;
-    /// assert!(r.weights().iter().all(|w| w.is_finite()));
+    /// for (&weight, expected) in r.weights().iter().zip([0.5, -1.0, 0.5]) {
+    ///     assert!((weight / r.weights()[1] + expected).abs() < 1e-14);
+    /// }
     /// # Ok::<(), tsci_interpolate::InterpolationError>(())
     /// ```
     pub fn weights(&self) -> &[T] {

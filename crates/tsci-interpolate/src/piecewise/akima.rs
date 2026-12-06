@@ -1,3 +1,6 @@
+//! Akima's local slope weighting and SciPy's modified Akima convention.
+//! See the parent module for the algorithm and reference revision.
+
 use std::ops::Deref;
 
 use super::{
@@ -23,6 +26,7 @@ pub enum AkimaMethod {
 }
 
 /// A piecewise cubic Akima or modified Akima interpolator for real ordinates.
+/// Non-finite values propagate through the coefficient arithmetic.
 ///
 /// The two slopes on each knot are extended by linear extrapolation at the
 /// edges. Akima defaults to no extrapolation, matching SciPy. Two samples form
@@ -206,7 +210,14 @@ fn akima_tangents(x: &[f64], y: &[f64], batch: usize, method: AkimaMethod) -> Ve
             if denominator > 0.0 {
                 max_weight = max_weight.max(denominator);
                 fallback.push((index, denominator, outer_mean));
-                tangents[index] = (w1 * window[1] + w2 * window[2]) / denominator;
+                let numerator = w1 * window[1] + w2 * window[2];
+                tangents[index] = if numerator.is_normal() {
+                    numerator / denominator
+                } else {
+                    // Normalize before multiplying when the intermediate
+                    // slope products overflow or underflow.
+                    (w1 / denominator) * window[1] + (w2 / denominator) * window[2]
+                };
             } else {
                 // A zero-weight node will take the fallback regardless of
                 // the maximum over the rest of the samples.

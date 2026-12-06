@@ -15,8 +15,8 @@ For detailed package boundaries and numerical contracts, read
 - Use `tsci-specials` for scalar functions corresponding to `scipy.special`.
 - Use `tsci-optimize` for the currently supported unconstrained optimizers and
   scalar line searches corresponding to `scipy.optimize`.
-- Use `tsci-interpolate` for AAA rational approximation on one-dimensional
-  real or complex samples, and for `RegularGridInterpolator` or `interpn` on
+- Use `tsci-interpolate` for AAA rational approximation, one-dimensional
+  polynomial, rational and piecewise interpolation, and interpolation on
   rectilinear grids corresponding to `scipy.interpolate`.
 - The tensor-facing `tenferro-*` wrappers are planned; the current crates are
   independent cores and do not accept tenferro tensors.
@@ -32,9 +32,15 @@ Cargo package names use hyphens; Rust crate identifiers use underscores:
   trait.
 - `tsci-optimize` currently covers unconstrained L-BFGS and BFGS. It does not
   implement bounded L-BFGS-B. `Vec<f64>` implements its `Vector` trait.
-- `tsci-interpolate` supports `f64` and `Complex<f64>` samples. `x` and `y`
-  must use the same scalar type; convert real `x` values when fitting complex
-  data. Its `Scalar` trait is sealed to those supported types.
+- AAA, `BarycentricInterpolator`, and `FloaterHormannInterpolator` use the
+  same scalar type for nodes and values, either `f64` or `Complex<f64>`.
+  Convert real nodes to complex when the values are complex. Use
+  `barycentric_interpolate` for a one-shot value or derivative.
+- `PPoly` and `CubicHermiteSpline` take real knots and real or complex
+  coefficients or samples, respectively. Hermite requires sample slopes.
+  `PchipInterpolator` and `Akima1DInterpolator` take real samples and
+  estimate slopes. Use `AkimaMethod::Makima` for modified Akima. The
+  spline wrappers expose the shared `PPoly` representation.
 - Grid interpolation uses `f64` axes and `f64` or `Complex<f64>` values. Pass
   the full `values_shape`; the leading dimensions match the axes and trailing
   dimensions are value components. Both the input buffer and returned values
@@ -56,7 +62,8 @@ tolerances. Treat those tolerances as case-specific evidence, not a uniform
 error guarantee for every input. For special functions, mathematical accuracy
 against reference values and SciPy parity are checked separately.
 
-For repeated AAA queries, fit once and reuse `Aaa` or `BarycentricRational`.
+For repeated one-dimensional queries, construct the fit or interpolator
+once and reuse it.
 For repeated grid queries, construct one `RegularGridInterpolator`; use
 `interpn` for one-shot evaluation. For optimization loops that need
 caller-controlled evaluation, use the ask/tell state APIs; `minimize` is the

@@ -297,6 +297,17 @@ impl<T: Scalar> RegularGridInterpolator<T> {
             }
         }
 
+        let corner_count = if options.method == GridInterpolationMethod::Nearest {
+            1
+        } else {
+            let active = active_axes.len();
+            if active >= usize::BITS as usize {
+                return Err(GridInterpolationError::TooManyInterpolationCorners {
+                    active_axes: active,
+                });
+            }
+            1usize << active
+        };
         let values_len = checked_product(values_shape, "values shape")?;
         if values_len != values.len() {
             return Err(GridInterpolationError::ValuesLengthMismatch {
@@ -306,17 +317,6 @@ impl<T: Scalar> RegularGridInterpolator<T> {
         }
         let component_shape = values_shape[points.len()..].to_vec();
         let component_count = checked_product(&component_shape, "component shape")?;
-
-        let active_shift = u32::try_from(active_axes.len()).map_err(|_| {
-            GridInterpolationError::TooManyInterpolationCorners {
-                active_axes: active_axes.len(),
-            }
-        })?;
-        let corner_count = 1usize.checked_shl(active_shift).ok_or(
-            GridInterpolationError::TooManyInterpolationCorners {
-                active_axes: active_axes.len(),
-            },
-        )?;
 
         let mut strides = vec![0; points.len()];
         let mut stride = component_count;
@@ -688,6 +688,13 @@ fn nearest_index(axis: &[f64], coordinate: f64) -> usize {
     let lower_is_nearest = if lo.is_finite() && hi.is_finite() {
         let midpoint = lo.midpoint(hi);
         if coordinate == midpoint {
+            // The error-free subtraction needs headroom to reconstruct
+            // the subtrahend. Halving preserves the distance comparison.
+            let (coordinate, lo, hi) = if coordinate - lo > f64::MAX * 0.5 {
+                (coordinate * 0.5, lo * 0.5, hi * 0.5)
+            } else {
+                (coordinate, lo, hi)
+            };
             let left = coordinate - lo;
             let right = hi - coordinate;
             // An exact tie chooses the lower coordinate. If the rounded

@@ -70,16 +70,24 @@ fn assert_near(got: &[C], want: &[C], name: &str) {
 fn assert_weights_up_to_scale<T: Scalar>(got: &[T], want: &[C], name: &str) {
     assert_eq!(got.len(), want.len(), "{name}: weight length");
     let got: Vec<C> = got.iter().map(|value| value.to_c64()).collect();
+    assert!(
+        got.iter().chain(want).all(|value| value.is_finite()),
+        "{name}: non-finite weight"
+    );
     let numerator: C = want.iter().zip(&got).map(|(&w, &g)| w.conj() * g).sum();
     let denominator: f64 = want.iter().map(|w| w.norm_sqr()).sum();
     let factor = numerator / denominator;
     let scale = got.iter().map(|value| value.norm()).fold(0.0, f64::max);
+    assert!(
+        scale > 0.0 && scale.is_finite() && factor.is_finite() && factor != C::new(0.0, 0.0),
+        "{name}: the weights have no nonzero finite scale"
+    );
     let deviation = got
         .iter()
         .zip(want)
         .map(|(&value, &reference)| (value - factor * reference).norm())
         .fold(0.0, f64::max)
-        / scale.max(f64::MIN_POSITIVE);
+        / scale;
     assert!(
         deviation <= REL_TOL,
         "{name}: weight deviation {deviation:e}"
@@ -92,6 +100,26 @@ fn batch_shape(batch_len: usize) -> Vec<usize> {
     } else {
         vec![batch_len]
     }
+}
+
+#[test]
+#[should_panic(expected = "weight")]
+fn scale_comparison_rejects_all_zero_weights() {
+    assert_weights_up_to_scale(
+        &[0.0, 0.0],
+        &[C::new(1.0, 0.0), C::new(-1.0, 0.0)],
+        "zero weights",
+    );
+}
+
+#[test]
+#[should_panic(expected = "weight")]
+fn scale_comparison_rejects_nan_weights() {
+    assert_weights_up_to_scale(
+        &[f64::NAN, -1.0],
+        &[C::new(1.0, 0.0), C::new(-1.0, 0.0)],
+        "NaN weights",
+    );
 }
 
 #[test]

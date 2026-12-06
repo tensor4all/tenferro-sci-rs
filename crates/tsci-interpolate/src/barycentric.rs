@@ -9,7 +9,7 @@
 //! `w_k`.
 
 use crate::linalg::LinalgError;
-use crate::scalar::{c64, cdiv, Scalar};
+use crate::scalar::{c64, cdiv, power_of_two, Scalar};
 use num_complex::Complex;
 
 /// Errors of [`BarycentricRational`].
@@ -305,7 +305,8 @@ impl<T: Scalar> BarycentricRational<T> {
                         output.extend_from_slice(&values[node * batch..(node + 1) * batch]);
                         continue;
                     }
-                    if self.repair_near_node(query, &rhs, &mut output) {
+                    if let Some(recovered) = self.rescaled_interpolant_row(query, &rhs) {
+                        output.extend(recovered);
                         continue;
                     }
                 }
@@ -316,7 +317,17 @@ impl<T: Scalar> BarycentricRational<T> {
                     continue;
                 }
                 for b in 0..batch {
-                    let result = prod[b * rows + row].fdiv(denominator);
+                    let numerator = prod[b * rows + row];
+                    if !numerator.is_finite()
+                        && query.is_finite()
+                        && denominator.is_finite()
+                        && let Some(recovered) = self.rescaled_interpolant_row(query, &rhs)
+                    {
+                        output.truncate(output.len() - b);
+                        output.extend(recovered);
+                        break;
+                    }
+                    let result = numerator.fdiv(denominator);
                     if denominator == T::zero()
                         && first[b].is_finite()
                         && values
@@ -333,34 +344,59 @@ impl<T: Scalar> BarycentricRational<T> {
         output
     }
 
-    fn repair_near_node(&self, query: T, rhs: &[T], output: &mut Vec<T>) -> bool {
+    #[cold]
+    #[inline(never)]
+    fn rescaled_interpolant_row(&self, query: T, rhs: &[T]) -> Option<Vec<T>> {
         let n = self.support_points.len();
         let batch = self.batch_len;
         let anchor = self
             .support_points
             .iter()
             .map(|&node| query - node)
-            .min_by(|a, b| a.abs().total_cmp(&b.abs()));
-        let Some(anchor) = anchor else { return false };
-        if anchor.abs() > f64::MIN_POSITIVE || anchor == T::zero() {
-            return false;
+            .min_by(|a, b| a.abs().total_cmp(&b.abs()))?;
+        if !anchor.is_finite() || anchor == T::zero() {
+            return None;
         }
         let scaled_row: Vec<T> = self
             .support_points
             .iter()
             .map(|&node| {
                 let distance = query - node;
-                if distance.abs() < f64::MIN_POSITIVE {
-                    let scale = T::from_real(f64::from_bits(1535_u64 << 52));
+                if !distance.is_finite() {
+                    let half = T::from_real(0.5);
+                    (anchor * half).fdiv(query * half - node * half)
+                } else if distance.abs() < f64::MIN_POSITIVE {
+                    let scale = T::from_real(power_of_two(512));
                     (anchor * scale).fdiv(distance * scale)
                 } else {
                     anchor.fdiv(distance)
                 }
             })
             .collect();
+        let (numerators, weights) = rhs.split_at(n * batch);
+        let magnitude = numerators
+            .iter()
+            .map(|v| v.re().abs().max(v.im().abs()))
+            .fold(1.0, f64::max);
+        let exponent = (((magnitude.to_bits() >> 52) & 0x7ff) as i32 - 1023).min(1023);
+        let mut scaled_rhs = Vec::new();
+        let rhs = if exponent > 0 {
+            // Scale the ordinate columns independently of the denominator.
+            let scale = T::from_real(power_of_two(-exponent));
+            scaled_rhs.extend(numerators.iter().map(|&v| v * scale));
+            scaled_rhs.extend_from_slice(weights);
+            &scaled_rhs
+        } else {
+            rhs
+        };
         let prod = T::matmul(&scaled_row, 1, n, rhs, batch + 1);
-        output.extend(prod[..batch].iter().map(|&v| v.fdiv(prod[batch])));
-        true
+        let scale = T::from_real(power_of_two(exponent));
+        Some(
+            prod[..batch]
+                .iter()
+                .map(|&v| v.fdiv(prod[batch]) * scale)
+                .collect(),
+        )
     }
 
     /// The poles, repeated according to multiplicity, in no particular order: the finite generalized eigenvalues of the pencil

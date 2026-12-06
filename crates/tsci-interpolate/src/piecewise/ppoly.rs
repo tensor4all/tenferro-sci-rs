@@ -1,3 +1,6 @@
+//! Local power bases, with the interval conventions of SciPy's `PPoly`.
+//! See the parent module for the reference revision and eigenvalue backend.
+
 use num_complex::Complex;
 
 use super::{batch_len, validate_knots, Extrapolate, PiecewiseError};
@@ -512,11 +515,13 @@ impl<T: Scalar> PPoly<T> {
         if period == 0.0 || !period.is_finite() || !length.is_finite() {
             return std::iter::repeat_n(T::from_real(f64::NAN), self.batch_len).collect();
         }
-        let cycles = (length / period).floor();
-        let remainder = length.rem_euclid(period);
+        let remainder = length % period;
+        // Division can round up to an integer even when the exact remainder
+        // is nearly a full period. Derive both parts from the same remainder.
+        let whole_length = length - remainder;
+        let cycles = (whole_length / period).round();
         let lower = self.knots[0].min(self.knots[self.knots.len() - 1]);
         let upper = self.knots[0].max(self.knots[self.knots.len() - 1]);
-        let period_integral = self.integrate_nonperiodic(lower, upper);
         let start = self.prepare_query(a);
         let distance_to_upper = upper - start;
         let partial = if remainder <= distance_to_upper {
@@ -529,10 +534,19 @@ impl<T: Scalar> PPoly<T> {
             }
             first
         };
-        period_integral
+        if cycles == 0.0 {
+            return partial;
+        }
+        self.integrate_nonperiodic(lower, upper)
             .into_iter()
             .zip(partial)
-            .map(|(whole, part)| T::from_real(cycles) * whole + part)
+            .map(|(whole, part)| {
+                if cycles.is_finite() {
+                    T::from_real(cycles) * whole + part
+                } else {
+                    (whole.fdiv(T::from_real(period))) * T::from_real(whole_length) + part
+                }
+            })
             .collect()
     }
 }
@@ -609,7 +623,10 @@ impl PPoly<f64> {
             let width = self.knots[interval + 1] - self.knots[interval];
             let first_nonzero = coefficients.iter().position(|&value| value != 0.0);
             if first_nonzero.is_none() {
-                roots.push(self.knots[interval]);
+                let start = self.knots[interval];
+                if roots.last() != Some(&start) {
+                    roots.push(start);
+                }
                 if width != 0.0 {
                     roots.push(f64::NAN);
                 }
@@ -656,7 +673,13 @@ impl PPoly<f64> {
                             }
                         }),
                 );
-                in_interval.sort_by(f64::total_cmp);
+                in_interval.sort_by(|a, b| {
+                    if self.ascending {
+                        a.total_cmp(b)
+                    } else {
+                        b.total_cmp(a)
+                    }
+                });
                 for &root in &in_interval {
                     if roots
                         .last()
@@ -720,13 +743,19 @@ fn polynomial_roots(
             solver
                 .get_or_insert_with(|| RealEigenvalues::new(degree))
                 .compute(companion, roots)?;
-        }
-    }
-    for root in roots {
-        let value = evaluate_complex(descending, *root);
-        let derivative = evaluate_derivative_complex(descending, *root);
-        if derivative != Complex::new(0.0, 0.0) && derivative.norm().is_finite() {
-            *root -= cdiv(value, derivative);
+            for root in roots {
+                let value = evaluate_complex(descending, *root);
+                let derivative = evaluate_derivative_complex(descending, *root);
+                if value.is_finite()
+                    && derivative.is_finite()
+                    && derivative != Complex::new(0.0, 0.0)
+                {
+                    let polished = *root - cdiv(value, derivative);
+                    if polished.is_finite() {
+                        *root = polished;
+                    }
+                }
+            }
         }
     }
     Ok(())

@@ -1,3 +1,6 @@
+//! Shape-preserving Hermite interpolation with Fritsch–Butland slopes.
+//! See the parent module for the algorithm and SciPy reference revision.
+
 use std::ops::Deref;
 
 use super::{
@@ -9,6 +12,7 @@ use super::{
 /// The derivative at an interior knot is zero when adjacent secants have
 /// different signs or either is zero; otherwise it is their interval-weighted
 /// harmonic mean. Endpoint slopes use the one-sided shape-preserving limiter.
+/// Non-finite sample values are allowed and can propagate through the coefficients.
 ///
 /// ```
 /// use tsci_interpolate::PchipInterpolator;

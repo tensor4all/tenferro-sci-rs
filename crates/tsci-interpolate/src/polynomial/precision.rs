@@ -157,6 +157,7 @@ struct Newton {
     scaled: Vec<Df64>,
     coefficients: Vec<Df64>,
     scale: f64,
+    restore_ordinates: f64,
 }
 
 impl Newton {
@@ -184,12 +185,27 @@ impl Newton {
         }
         let components = if T::IS_COMPLEX { 2 } else { 1 };
         let width = batch.checked_mul(components)?;
+        // Opposite ordinates near MAX can overflow before their divided
+        // difference is formed. A binary rescale leaves headroom there.
+        let ordinate_scale = if values
+            .iter()
+            .any(|value| value.re().abs().max(value.im().abs()) > f64::MAX * 0.5)
+        {
+            0.125
+        } else {
+            1.0
+        };
+        let restore_ordinates = ordinate_scale.recip();
+        let convert = |value: f64| {
+            let scaled = value * ordinate_scale;
+            (scaled * restore_ordinates == value).then(|| Df64::new(scaled))
+        };
         let mut coefficients = Vec::with_capacity(nodes.len().checked_mul(width)?);
         for &(_, i) in &knots {
             for value in &values[i * batch..(i + 1) * batch] {
-                coefficients.push(Df64::new(value.re()));
+                coefficients.push(convert(value.re())?);
                 if T::IS_COMPLEX {
-                    coefficients.push(Df64::new(value.im()));
+                    coefficients.push(convert(value.im())?);
                 }
             }
         }
@@ -220,6 +236,7 @@ impl Newton {
             scaled,
             coefficients,
             scale,
+            restore_ordinates,
         })
     }
 
@@ -251,6 +268,23 @@ impl Newton {
         let mut scratch = vec![zero; orders * parts];
         for (row, &query) in queries.iter().enumerate() {
             let x = query.re();
+            if query.im() == 0.0 && x.is_infinite() && selected(&query) {
+                for k in first..orders {
+                    let base = (k - first) * size + row * batch;
+                    for (b, value) in output[base..base + batch].iter_mut().enumerate() {
+                        let limit = |channel| self.limit(channel, width, k, x.is_sign_negative());
+                        *value = T::from_parts(
+                            limit(b * parts),
+                            if T::IS_COMPLEX {
+                                limit(b * parts + 1)
+                            } else {
+                                0.0
+                            },
+                        );
+                    }
+                }
+                continue;
+            }
             let scaled_query = x * self.scale;
             if !query.is_finite()
                 || !selected(&query)
@@ -302,13 +336,17 @@ impl Newton {
                         continue;
                     }
                     let factor = factors[k];
-                    let real = (scratch[k] * factor).hi();
+                    let real = (scratch[k] * factor).hi() * self.restore_ordinates;
                     let imaginary = if T::IS_COMPLEX {
-                        (scratch[orders + k] * factor).hi()
+                        (scratch[orders + k] * factor).hi() * self.restore_ordinates
                     } else {
                         0.0
                     };
-                    if real.is_finite() && imaginary.is_finite() && factor.hi().is_normal() {
+                    if real.is_finite()
+                        && imaginary.is_finite()
+                        && factor.is_finite()
+                        && factor.hi() != 0.0
+                    {
                         output[(k - first) * size + base + b] = T::from_parts(real, imaginary);
                     } else {
                         complete = false;
@@ -317,5 +355,31 @@ impl Newton {
             }
         }
         (output, complete)
+    }
+
+    fn limit(&self, channel: usize, width: usize, order: usize, negative: bool) -> f64 {
+        let coefficients = self.coefficients.chunks_exact(width);
+        let Some((degree, leading)) = coefficients
+            .enumerate()
+            .rev()
+            .map(|(degree, row)| (degree, row[channel]))
+            .find(|&(_, coefficient)| coefficient.hi() != 0.0)
+        else {
+            return 0.0;
+        };
+        match degree.cmp(&order) {
+            std::cmp::Ordering::Less => 0.0,
+            std::cmp::Ordering::Equal => {
+                (1..=order)
+                    .fold(leading, |value, k| (value * self.scale) * k as f64)
+                    .hi()
+                    * self.restore_ordinates
+            }
+            std::cmp::Ordering::Greater => {
+                let negative =
+                    leading.hi().is_sign_negative() ^ (negative && (degree - order) % 2 != 0);
+                f64::INFINITY.copysign(if negative { -1.0 } else { 1.0 })
+            }
+        }
     }
 }

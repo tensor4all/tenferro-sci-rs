@@ -1,4 +1,9 @@
 //! Shared validation and barycentric-weight routines.
+//!
+//! Input filtering follows SciPy 1.16.3, `scipy/interpolate/_bary_rational.py`
+//! at `b9105ccc2237f57acb1060202cd77f6dd264fb34`. The polynomial weights
+//! use the defining barycentric products. The rational weights use the
+//! blending identity of Floater and Hormann (2007).
 
 use std::cmp::Ordering;
 
@@ -182,10 +187,15 @@ pub(crate) fn validate_distinct_nodes<T: Scalar>(nodes: &[T]) -> Result<(), Inte
     if points_are_ordered(nodes) {
         return Ok(());
     }
-    for index in 0..nodes.len() {
-        if let Some(first_index) = nodes[..index].iter().position(|&node| node == nodes[index]) {
-            return Err(InterpolationError::DuplicateNode { index, first_index });
-        }
+    let mut order: Vec<_> = (0..nodes.len()).collect();
+    order.sort_unstable_by(|&a, &b| point_cmp(nodes[a], nodes[b]).then_with(|| a.cmp(&b)));
+    if let Some((index, first_index)) = order
+        .windows(2)
+        .filter(|pair| nodes[pair[0]] == nodes[pair[1]])
+        .map(|pair| (pair[1], pair[0]))
+        .min()
+    {
+        return Err(InterpolationError::DuplicateNode { index, first_index });
     }
     Ok(())
 }
@@ -271,6 +281,9 @@ pub(crate) fn floater_hormann_weights<T: Scalar>(
     degree: usize,
 ) -> Result<Vec<T>, InterpolationError> {
     let n = points.len();
+    if T::IS_COMPLEX && points.iter().any(|point| point.im() != 0.0) {
+        return complex_floater_hormann_weights(points, degree);
+    }
     let mut log_weights = Vec::with_capacity(n);
     for k in 0..n {
         let mut term_logs = Vec::with_capacity(degree.saturating_add(1));
@@ -282,11 +295,13 @@ pub(crate) fn floater_hormann_weights<T: Scalar>(
                 if j == k {
                     continue;
                 }
-                let distance = (points[k] - points[j]).abs();
-                if distance == 0.0 || !distance.is_finite() {
-                    return Err(InterpolationError::UnrepresentableWeight { index: k });
-                }
-                log_term -= distance.ln();
+                let distance = points[k].re() - points[j].re();
+                log_term -= if distance.is_finite() {
+                    distance.abs().ln()
+                } else {
+                    (points[k].re() * 0.5 - points[j].re() * 0.5).abs().ln()
+                        + std::f64::consts::LN_2
+                };
             }
             if !log_term.is_finite() {
                 return Err(InterpolationError::UnrepresentableWeight { index: k });
@@ -319,6 +334,86 @@ pub(crate) fn floater_hormann_weights<T: Scalar>(
             Ok(T::from_real(sign * magnitude))
         })
         .collect()
+}
+
+fn complex_floater_hormann_weights<T: Scalar>(
+    points: &[T],
+    degree: usize,
+) -> Result<Vec<T>, InterpolationError> {
+    if degree + 1 == points.len() {
+        return polynomial_weights(points);
+    }
+    let mut weights = Vec::with_capacity(points.len());
+    let mut terms = Vec::with_capacity(degree + 1);
+    for (k, &point) in points.iter().enumerate() {
+        let error = InterpolationError::UnrepresentableWeight { index: k };
+        let first = k.saturating_sub(degree);
+        let end = (k + 1).min(points.len() - degree);
+        terms.clear();
+        // In the blending identity each window contributes the inverse
+        // product of its complex differences times the window sign.
+        for i in first..end {
+            let mut log = 0.0;
+            let mut phase = T::from_real(if i % 2 == 0 { 1.0 } else { -1.0 });
+            for (offset, &other) in points[i..=i + degree].iter().enumerate() {
+                if i + offset != k {
+                    let (distance, direction) = log_polar_difference(point, other);
+                    log -= distance;
+                    phase = phase * direction.conj();
+                }
+            }
+            terms.push((log, phase));
+        }
+        let anchor = terms
+            .iter()
+            .map(|(log, _)| *log)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let sum = terms.iter().fold(T::zero(), |sum, &(log, phase)| {
+            sum + phase * T::from_real((log - anchor).exp())
+        });
+        let magnitude = sum.abs();
+        if magnitude == 0.0 || !magnitude.is_finite() {
+            return Err(error);
+        }
+        weights.push((anchor + magnitude.ln(), sum.fdiv(T::from_real(magnitude))));
+    }
+    let anchor = weights
+        .iter()
+        .map(|(log, _)| *log)
+        .fold(f64::NEG_INFINITY, f64::max);
+    weights
+        .into_iter()
+        .enumerate()
+        .map(|(index, (log, phase))| Ok(phase * T::from_real(scaled_exp(log, anchor, index)?)))
+        .collect()
+}
+
+/// Log magnitude and unit direction without overflowing the subtraction or
+/// the norm. Rescale subnormal differences before recovering their direction.
+fn log_polar_difference<T: Scalar>(left: T, right: T) -> (f64, T) {
+    let difference = left - right;
+    let magnitude = difference.abs();
+    if magnitude.is_normal() {
+        return (magnitude.ln(), difference.fdiv(T::from_real(magnitude)));
+    }
+    let (difference, shift) = if !magnitude.is_finite() {
+        let half = T::from_real(0.5);
+        (left * half - right * half, 1.0)
+    } else {
+        (difference * T::from_real(power_of_two(512)), -512.0)
+    };
+    // Two complex components can still overflow the norm after halving
+    // opposite extrema. Halve once more in that case.
+    let (difference, shift) = if difference.abs().is_infinite() {
+        (difference * T::from_real(0.5), shift + 1.0)
+    } else {
+        (difference, shift)
+    };
+    let magnitude = difference.abs();
+    (
+        magnitude.ln() + shift * std::f64::consts::LN_2,
+        difference.fdiv(T::from_real(magnitude)),
+    )
 }
 
 /// Real barycentric weights use compensated products with a separate binary
@@ -423,13 +518,12 @@ pub(crate) fn polynomial_weights<T: Scalar>(points: &[T]) -> Result<Vec<T>, Inte
             if other_index == index {
                 continue;
             }
-            let difference = point - other;
-            let magnitude = difference.abs();
-            if magnitude == 0.0 || !magnitude.is_finite() {
+            let (log_distance, direction) = log_polar_difference(point, other);
+            if !log_distance.is_finite() || !direction.is_finite() {
                 return Err(InterpolationError::UnrepresentableWeight { index });
             }
-            log_magnitude -= magnitude.ln();
-            phase = phase * difference.fdiv(T::from_real(magnitude));
+            log_magnitude -= log_distance;
+            phase = phase * direction;
         }
         let phase_magnitude = phase.abs();
         if phase_magnitude == 0.0 || !phase_magnitude.is_finite() || !log_magnitude.is_finite() {
@@ -474,11 +568,21 @@ pub(crate) fn normalize_weights<T: Scalar>(
         .iter()
         .map(|weight| weight.abs())
         .fold(0.0, f64::max);
+    let scale = if maximum.is_infinite() { 0.5 } else { 1.0 };
+    let maximum = if maximum.is_infinite() {
+        weights
+            .iter()
+            .map(|&w| (w * T::from_real(scale)).abs())
+            .fold(0.0, f64::max)
+    } else {
+        maximum
+    };
     weights
         .iter()
         .enumerate()
         .map(|(index, &weight)| {
-            let normalized = weight.fdiv(T::from_real(maximum));
+            let normalized =
+                T::from_parts(weight.re() * scale / maximum, weight.im() * scale / maximum);
             if normalized.is_finite() && normalized.abs() != 0.0 {
                 Ok(normalized)
             } else {

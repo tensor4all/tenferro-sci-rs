@@ -175,12 +175,56 @@ fn complex_values_keep_both_components() {
 }
 
 #[test]
+fn complex_grid_nearest_fill_and_linear_extrapolation_in_two_dimensions() {
+    use tsci_interpolate::c64;
+
+    let points = [&[0.0, 2.0][..], &[3.0, 1.0][..]];
+    let f = |x, y| c64::new(x + y, x - 2.0 * y);
+    let values = [f(0.0, 3.0), f(0.0, 1.0), f(2.0, 3.0), f(2.0, 1.0)];
+    let fill = c64::new(9.0, -10.0);
+    let nearest = GridInterpolationOptions {
+        method: GridInterpolationMethod::Nearest,
+        bounds_error: false,
+        fill_value: Some(fill),
+    };
+    let grid = RegularGridInterpolator::new(&points, &values, &[2, 2], nearest).unwrap();
+    assert_eq!(
+        grid.evaluate(&[&[1.0, 2.0], &[3.0, 2.0]]).unwrap(),
+        [f(0.0, 1.0), fill]
+    );
+    let extrapolating = GridInterpolationOptions {
+        method: GridInterpolationMethod::Linear,
+        fill_value: None,
+        ..nearest
+    };
+    let grid = RegularGridInterpolator::new(&points, &values, &[2, 2], extrapolating).unwrap();
+    assert_eq!(
+        grid.evaluate(&[&[1.0, 2.0], &[3.0, 0.0]]).unwrap(),
+        [f(1.0, 2.0), f(3.0, 0.0)]
+    );
+}
+
+#[test]
 fn validation_errors_cover_shapes_axes_bounds_and_slinear_minimum() {
     use tsci_interpolate::GridInterpolationError;
 
     let x = [0.0, 1.0];
     let points = [&x[..]];
     let opts = GridInterpolationOptions::<f64>::default();
+    assert!(matches!(
+        RegularGridInterpolator::new(&[], &[], &[], opts),
+        Err(GridInterpolationError::EmptyGrid)
+    ));
+    assert!(matches!(
+        RegularGridInterpolator::new(&[&[]], &[], &[0], opts),
+        Err(GridInterpolationError::EmptyAxis { axis: 0 })
+    ));
+    for axis in [[0.0, 1.0, f64::NAN], [0.0, 2.0, 1.0]] {
+        assert!(matches!(
+            RegularGridInterpolator::new(&[&axis], &[0.0, 1.0, 2.0], &[3], opts),
+            Err(GridInterpolationError::NonMonotoneAxis { axis: 0, .. })
+        ));
+    }
     assert!(matches!(
         RegularGridInterpolator::new(&points, &[0.0, 1.0], &[], opts),
         Err(GridInterpolationError::ValuesRankMismatch { .. })
@@ -254,6 +298,19 @@ fn validation_errors_cover_shapes_axes_bounds_and_slinear_minimum() {
             axis: 0,
             ..
         })
+    ));
+}
+
+#[test]
+fn corner_mask_overflow_is_reported_before_the_value_shape_product() {
+    use tsci_interpolate::GridInterpolationError;
+    let axis = [0.0, 1.0];
+    let n = usize::BITS as usize;
+    let points = vec![axis.as_slice(); n];
+    let dimensions = vec![2; n];
+    assert!(matches!(
+        RegularGridInterpolator::<f64>::new(&points, &[], &dimensions, GridInterpolationOptions::default()),
+        Err(GridInterpolationError::TooManyInterpolationCorners { active_axes }) if active_axes == n
     ));
 }
 

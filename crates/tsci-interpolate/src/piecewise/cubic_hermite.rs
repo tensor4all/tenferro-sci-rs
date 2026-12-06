@@ -1,3 +1,6 @@
+//! Cubic Hermite coefficients from the endpoint value and slope conditions.
+//! See the parent module for SciPy API conventions and provenance.
+
 use std::ops::Deref;
 
 use super::{
@@ -13,6 +16,7 @@ use crate::Scalar;
 /// interpolators. Methods on the wrapper dereference to that polynomial; use
 /// [`as_ppoly`](Self::as_ppoly) to borrow it or [`into_ppoly`](Self::into_ppoly)
 /// to take ownership.
+/// Non-finite values and slopes propagate through coefficient arithmetic.
 ///
 /// ```
 /// use tsci_interpolate::CubicHermiteSpline;
