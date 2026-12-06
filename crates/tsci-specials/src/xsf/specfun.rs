@@ -15,10 +15,12 @@
 //! Deviations from upstream, in the code for `U(a, b, x)` and the `gamma2` and `psi_spec` it
 //! calls: the C `(int)` casts of out-of-range values (undefined behaviour; the x86-64 result
 //! is `INT_MIN`) are [`c_int`], and the loops whose length is an integer argument stop where
-//! the result is already decided or are bounded (`gamma2`: when the product overflows;
-//! `psi_spec` beyond `2^20`: the asymptotic series; `chgubi`: `|b| - 1` above
-//! [`MAX_INTEGER_B`] gives NaN; `chgul`: the terminating series stops at an overflow and is
-//! limited to [`MAX_TERMINATING`] terms). See `docs/upstream-issues.md`.
+//! the result is already decided or are bounded (`gamma2`: when the product overflows, and its
+//! limits directly from `|x| = 2^20` on; `psi_spec` beyond `2^20`: the asymptotic series;
+//! `chgubi`: `|b| - 1` above [`MAX_INTEGER_B`] gives NaN; `chgul`: the terminating series stops at
+//! an overflow and is limited to [`MAX_TERMINATING`] terms; `chgm`: a recurrence beyond
+//! [`MAX_RECURRENCE`] steps gives NaN). Every cap also rejects the `INT_MIN` that [`c_int`] gives
+//! from `2^31` on, which would otherwise pass it. See `docs/upstream-issues.md`.
 //!
 //! Other deviations from upstream: the integer arguments of the C code are `i32`
 //! (the C signed overflow of `j * j` for orders above 46340 is computed in
@@ -155,7 +157,9 @@ fn chgm(mut x: f64, mut a: f64, b: f64) -> f64 {
         la = c_int(a);
         // Deviation: xsf runs the DLMF 13.3.1 recurrence `la` times, up to 2^31 steps (minutes); the
         // result of such a recurrence has no digits left, so NaN (docs/upstream-issues.md).
-        if la > MAX_RECURRENCE {
+        // `la < 0`: a finite `a >= 2^31`, where `c_int` gives `INT_MIN` (it would pass the cap). An
+        // infinite `a` keeps xsf's path (no recurrence steps; `M(inf, 2, 1) = inf`).
+        if a.is_finite() && !(0..=MAX_RECURRENCE).contains(&la) {
             return f64::NAN;
         }
         a -= f64::from(la.wrapping_add(1));
@@ -301,7 +305,8 @@ fn chgubi(x: f64, a: f64, b: f64) -> (f64, i32) {
     const EL: f64 = 0.5772156649015329;
     let mut id = -100;
     let n = c_int((b - 1.0).abs());
-    if n > MAX_INTEGER_B {
+    // `n < 0`: `|b - 1| >= 2^31` (`c_int` gives `INT_MIN`, and `n - 1` below would overflow).
+    if !(0..=MAX_INTEGER_B).contains(&n) {
         // O(150 n) work, and the result has long overflowed (infinite or NaN in xsf).
         return (f64::NAN, id);
     }
@@ -608,7 +613,8 @@ fn chgul(x: f64, a: f64, b: f64) -> (f64, i32) {
     let mut hu;
     let id;
     if il1 || il2 {
-        if nm > MAX_TERMINATING {
+        // `nm < 0`: `2^31` terms (`c_int` gives `INT_MIN`, and the loop would not run).
+        if !(0..=MAX_TERMINATING).contains(&nm) {
             return (f64::NAN, -100);
         }
         hu = 1.0;
@@ -742,6 +748,19 @@ const GAMMA2_G: [f64; 26] = [
 
 /// `Γ(x)` for `x` not a non-positive integer (`gamma2`); `1e300` there.
 fn gamma2(x: f64) -> f64 {
+    // Deviation: from `|x| = 2^20` on, the product below has overflowed long before its end (at
+    // `|x| > 171.6`), and `c_int` of `|x| >= 2^31` is `INT_MIN` (the loop would not run, and
+    // `m + 1` overflows at `2^31 - 1`): the limits directly. `1e300` at the poles, as below.
+    if x.abs() >= 1_048_576.0 {
+        if x > 0.0 {
+            return f64::INFINITY;
+        }
+        if x == x.floor() {
+            return 1e300;
+        }
+        // Γ(x) for x in (n - 1, n), n <= 0, has the sign (-1)^n: `floor(x)` odd is negative.
+        return if x.floor() % 2.0 == 0.0 { 0.0 } else { -0.0 };
+    }
     if is_c_int(x) {
         if x > 0.0 {
             let mut ga = 1.0;
