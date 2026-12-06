@@ -9,7 +9,7 @@
 //! `f64` slices and the compact Hessian solves through `colmat`. [`bfgs`] is SciPy's `minimize(method="BFGS")` with a dense
 //! inverse Hessian ([`bfgs::InverseHessian`], host memory); [`minimize`] selects the algorithm by the type of its
 //! configuration ([`Optimizer`]), there is no method enum.
-//! The crate depends on no other crate beyond `thiserror` and `colmat` (pure Rust, `std` feature only).
+//! The crate depends on `thiserror`, `colmat`, and `num-complex` (pure Rust, `std` feature only).
 //!
 //! # SciPy mapping
 //!
@@ -28,6 +28,9 @@
 //! | `minimize(method="L-BFGS-B", bounds!=None)` (`_lbfgsb_py._minimize_lbfgsb`, `__lbfgsb.c`) | [`lbfgsb::minimize`], [`lbfgsb::LbfgsbState`], [`lbfgsb::LbfgsbConfig`] | The five recorded runs match SciPy's request and accepted-iterate counts exactly; points, objectives, and gradients compare within the per-component scaled `1e-8` bound in `tests/data/lbfgsb/README.md` |
 //! | `minimize(method="BFGS")` (`_optimize._minimize_bfgs`, `_line_search_wolfe12`, `wolfe1` branch) | [`bfgs::BfgsState`], [`bfgs::minimize`], [`bfgs::BfgsConfig::scipy_default`] | Evaluation and iteration counts and termination equal and requested points within the tolerance of `tests/data/bfgs/README.md` on the runs where `wolfe2` never fires; on the recorded fallback runs per run, as `tests/data/bfgs/README.md` states (`exact`, `outcome` or `divergence`) |
 //! | `optimize.bracket`, `minimize_scalar` (`brent`, `golden`, `bounded`) and `fminbound` | [`minimize_scalar`] | Recorded requests and results replay within the tolerances documented in `tests/data/minimize_scalar/README.md`; counts and statuses match on those runs. Explicit method selection is used, and `fminbound` returns a report rather than only `x`. |
+//! | `scipy.optimize._numdiff.approx_derivative` (`_compute_absolute_step`, `_adjust_scheme_to_bounds`) | [`finite_diff::approx_derivative`] | 2-point, 3-point, and complex-step values and evaluation traces match recorded SciPy runs within `2e-8` scaled componentwise; bounds and actual rounded steps are covered |
+//! | `scipy.optimize._optimize.approx_fprime` | [`finite_diff::approx_fprime`] | Scalar and vector outputs, signed absolute steps, rounded displacement, and objective call order match recorded SciPy runs within `2e-8` scaled componentwise |
+//! | `scipy.optimize._optimize.check_grad` | [`finite_diff::check_grad`] | Full-gradient norm and caller-supplied direction match recorded SciPy runs within `2e-8` scaled componentwise; the explicit direction makes the random-direction case reproducible |
 //!
 //! `maxcor`, `gtol`, `ftol`, `maxiter`, `maxfun` and `maxls` are the fields of [`lbfgs::LbfgsConfig`] of the same
 //! meaning; `LbfgsConfig::scipy_default()` has SciPy's defaults. SciPy's `ftol` is the relative tolerance of the
@@ -130,6 +133,7 @@
 //! ```
 
 pub mod bfgs;
+pub mod finite_diff;
 pub mod lbfgs;
 pub mod lbfgsb;
 pub mod least_squares;

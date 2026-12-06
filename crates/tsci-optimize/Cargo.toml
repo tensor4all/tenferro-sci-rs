@@ -1,6 +1,6 @@
 [package]
 name = "tsci-optimize"
-description = "Bounded and unconstrained L-BFGS, BFGS and Moré–Thuente line searches, in pure Rust"
+description = "Pure Rust optimization, root finding, least squares, and finite differences"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,4 +17,5 @@ all-features = true
 
 [dependencies]
 colmat.workspace = true
+num-complex.workspace = true
 thiserror.workspace = true
