@@ -101,16 +101,17 @@ fn loss<T: Real>(x: Sc<T>, y: Sc<T>, total: Sc<T>) -> f64 {
 fn polynomial_sum<T: Real>(m: usize, b: T, x: T) -> Sc<T> {
     let one = T::one();
     let mut total = Sc::zero();
-    // c_k = (-m)_k (b+k)_(m-k) / k!
+    // c_k = (-m)_k (b+k)_(m-k) / k!, scaled: its partial products leave the range of the type
+    // (`U(-200, -20, 1e-10)`: `inf - inf`, NaN; review of PR #115).
     for kk in 0..=m {
-        let mut ck = one;
+        let mut ck = Sc::new(one);
         for j in 0..kk {
-            ck = ck * (-k::<T>(m as f64) + k::<T>(j as f64)) / k::<T>((j + 1) as f64);
+            ck = ck.scale((-k::<T>(m as f64) + k::<T>(j as f64)) / k::<T>((j + 1) as f64));
         }
         for j in kk..m {
-            ck = mul(ck, b + k::<T>(j as f64));
+            ck = ck.scale(b + k::<T>(j as f64));
         }
-        let term = Sc::new(ck).mul(pow_int(x, kk));
+        let term = ck.mul(pow_int(x, kk));
         total = total.add(term);
     }
     if m % 2 == 1 {
@@ -178,7 +179,10 @@ fn large_x<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
         if !t.is_finite() || (at >= prev && s > 2) {
             return None;
         }
-        if at <= eps * k(1.0 / 8.0) * sum.abs() {
+        // Small only if the next term is smaller still: a tiny `a` makes the first term tiny while
+        // the next ones grow (`U(1e-20, 150.5, 40)` stopped at `1` for `3.1e17`; review of PR #115).
+        let next = ((a + sf + one) * (a2 + sf + one) / ((sf + k(2.0)) * x)).abs();
+        if at <= eps * k(1.0 / 8.0) * sum.abs() && next < one {
             return Some(pow_sc(x, -a).scale(sum + t));
         }
         sum = sum + t;
@@ -250,46 +254,57 @@ fn integer_b<T: Real>(a: T, n: usize, x: T, max_loss: f64) -> Option<Sc<T>> {
     if !converged {
         return None;
     }
-    let mut nfact = one;
+    // The factorials, `1/Γ(a - n)` and the coefficients below are scaled: `n!` overflows from
+    // `n = 171` (`b` up to 201 here), which made `first` NaN (review of PR #115).
+    let mut nfact = Sc::new(one);
     for j in 1..=n {
-        nfact = mul(nfact, k::<T>(j as f64));
+        nfact = nfact.scale(k::<T>(j as f64));
     }
+    let inv_nfact = Sc {
+        m: one / nfact.m,
+        e: -nfact.e,
+    }
+    .norm();
     let sign = if (n + 1).is_multiple_of(2) { one } else { -one };
     // 1/Γ(a - n) = Π_{j=1..n} (a - j) / Γ(a): `a - n` would round a small `a` away.
     let rg = if a.abs() < one {
-        let mut r = rgamma(a);
+        let mut r = Sc::new(rgamma(a));
         for j in 1..=n {
-            r = mul(r, a - k::<T>(j as f64));
+            r = r.scale(a - k::<T>(j as f64));
         }
         r
     } else {
-        rgamma(a - nn)
+        rgamma_sc(a - nn)
     };
-    let first = Sc::new(mul(sign, mul(div(one, nfact), mul(rg, sum))));
+    let first = rg.mul(inv_nfact).scale(mul(sign, sum));
     // Σ_{k=1}^n (k-1)! (1-a+k)_(n-k) / (n-k)! x^(-k), times 1/Γ(a)
     let mut second = Sc::zero();
     let xinv = div(one, x);
     for kk in 1..=n {
-        let mut ck = one;
+        let mut ck = Sc::new(one);
         for j in 1..kk {
-            ck = mul(ck, k::<T>(j as f64)); // (k-1)!
+            ck = ck.scale(k::<T>(j as f64)); // (k-1)!
         }
         for j in kk..n {
-            ck = mul(ck, one - a + k::<T>(j as f64));
+            ck = ck.scale(one - a + k::<T>(j as f64));
         }
         for j in 1..=(n - kk) {
-            ck = div(ck, k::<T>(j as f64));
+            ck = ck.scale(k::<T>(j as f64).recip());
         }
-        second = second.add(Sc::new(ck).mul(pow_int(xinv, kk)));
+        second = second.add(ck.mul(pow_int(xinv, kk)));
     }
-    let second = second.scale(rgamma(a));
+    // `1/Γ(a)` scaled: for `a > 171.6` it is subnormal, and its few bits were the result's
+    // (`U(0.5, -175, 1e-4)` through `a = 176.5`: `9e-6` relative, in both types).
+    let second = second.mul(rgamma_sc(a));
     let total = first.add(second);
     if below_range(first, second) {
         return Some(Sc::zero());
     }
-    // The loss: the log series' own cancellation and the two parts.
+    // The loss: the log series' own cancellation and the two parts. A NaN anywhere fails both
+    // tests (a NaN compares false, which accepted a NaN total).
     let own = (abs_sum / sum.abs()).approx_f64().abs() * ratio_mag(first, total);
-    if loss(first, second, total) > max_loss || own > max_loss {
+    let parts = loss(first, second, total);
+    if total.m.is_nan() || parts.is_nan() || parts > max_loss || own.is_nan() || own > max_loss {
         return None;
     }
     Some(total)
@@ -519,6 +534,26 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
 /// `a`, `a - b + 1`.
 const ODE_STARTS: [f64; 7] = [80.0, 160.0, 320.0, 640.0, 1280.0, 2560.0, 5120.0];
 
+/// `1/Γ(a)` as a scaled number: `rgamma` while its value is a normal number, above by
+/// `1/Γ(a) = 1/Γ(a - j) / ((a - 1) ... (a - j))` from `a - j <= 160` (`j/2` units of rounding,
+/// where `exp(-lnΓ(a))` of [`gamma_quotient`] loses `lnΓ(a)` units: `7e2` at `a = 176.5`), and by
+/// [`gamma_quotient`] past `a = 1000`.
+fn rgamma_sc<T: Real>(a: T) -> Sc<T> {
+    let limit = k::<T>(160.0);
+    if a <= limit {
+        return Sc::new(rgamma(a));
+    }
+    if a > k(1000.0) {
+        return gamma_quotient(&[], &[a]);
+    }
+    let j = (a - limit).approx_f64().ceil() as usize;
+    let mut r = Sc::new(rgamma(a - k::<T>(j as f64)));
+    for i in 1..=j {
+        r = r.scale((a - k::<T>(i as f64)).recip());
+    }
+    r
+}
+
 /// `U(a, b, x)` by integrating Kummer's equation `x u'' + (b - x) u' - a u = 0` from the
 /// asymptotic expansion (DLMF 13.7.3, `U` and `U' = -a U(a+1, b+1, x)`) at `x0 > x` down to `x`.
 ///
@@ -637,8 +672,10 @@ pub(crate) fn hyperu<T: Real>(a: T, b: T, x: T) -> T {
     let one = T::one();
     if x == T::zero() {
         if b < one {
-            // DLMF 13.2.16: U(a, b, 0) = Γ(1-b) / Γ(a-b+1)
-            return gamma_quotient(&[one - b], &[a - b + one]).value();
+            // DLMF 13.2.16: U(a, b, 0) = Γ(1-b) / Γ(a-b+1), with `a - b + 1` as `(1 - b) + a`
+            // (exact for `b` next to 1, where `a - b` rounds first).
+            let one_b = one - b;
+            return gamma_quotient(&[one_b], &[one_b + a]).value();
         }
         if b > one && is_nonpos_int(a) {
             // DLMF 13.2.7: (-1)^m (b)_m; xsf stops the product at 171 factors.
