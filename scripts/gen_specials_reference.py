@@ -3204,6 +3204,11 @@ HYP_BENCH3_H2 = [
     (-794.2653234782119, 234.6406635884343, 0.798955671598632, 0.8636350354464819),
 ]
 
+# `c` next to 0 (the full-run rehearsal of tenferro-sci-benchmark, #15, B set at the pin's
+# threshold 0): below `2^-1000` the series' first term `a b x / c` overflows; the values are near
+# the top of the range, finite.
+HYP_TINY_C_H2 = [(0.25, 0.75, c, x) for c in (1e-305, -1e-305, -(2.0**-1010), 2.0**-1020) for x in (0.5, -0.75)]
+
 HYP_BENCH_H1 = [
     (120.83344026501187, 0.04146116967083291, -156.38546966806902),
     (200.61678399987863, -0.08129421904598728, -864.2747554934557),
@@ -3322,6 +3327,7 @@ def _h2_points():
     pts += [("near-one", *p) for p in HYP_NEAR_ONE_H2]
     pts += [("benchmark", *p) for p in HYP_BENCH2_H2]
     pts += [("benchmark", *p) for p in HYP_BENCH3_H2]
+    pts += [("tiny-c", *p) for p in HYP_TINY_C_H2]
     return pts
 
 
@@ -3500,6 +3506,35 @@ def xsf_hyp_value(name, args, scipy_value):
     return scipy_value
 
 
+# Overflowing values where `specials` returns the limit and xsf does not (found by the full-run
+# rehearsal of tenferro-sci-benchmark, #15): `2F1(0.25, 0.75; -5e-324; 0.5)` is `a b x / c` and
+# beyond, `-inf` (xsf takes a `c` within `1e-13` of 0 for its pole, `+inf`); `M(0.25, 2.5, x)`
+# grows like `e^x` (the scaled sum of `specials` dropped the infinite `e^x` term and returned
+# `2.6e-38`). The generation checks each sign and overflow against mpmath.
+HYP_LIMITS = [
+    ("hyp2f1", (0.25, 0.75, -5e-324, 0.5), -1.0),
+    ("hyp2f1", (0.25, 0.75, 5e-324, 0.5), 1.0),
+    ("hyp2f1", (0.25, 0.75, -5e-324, -0.75), 1.0),
+    ("hyp1f1", (0.25, 2.5, 1e150), 1.0),
+    ("hyp1f1", (0.25, 2.5, 1e300), 1.0),
+    ("hyp1f1", (-0.25, 2.5, 1e150), -1.0),  # Gamma(b)/Gamma(a) e^x x^(a-b) with Gamma(-0.25) < 0
+]
+
+
+def hyp_limit(name, args, sign):
+    """The overflowing value of `name(args)` as `copysign(inf, sign)`, checked against mpmath.
+
+    mpmath's functions directly at 128 bits (the sign and the binary exponent are all that is
+    checked): the reference wrappers raise the working precision with the size of the argument,
+    which for `x = 1e300` does not finish."""
+    f = {"hyp2f1": mp.hyp2f1, "hyp1f1": mp.hyp1f1}[name]
+    with mp.workprec(128):
+        v = f(*[mp.mpf(a) for a in args])
+    if not (abs(v) > mp.mpf(1.7976931348623157e308) and mp.sign(v) == sign):
+        raise RuntimeError(f"{name}{args}: mpmath gives {mp.nstr(v, 8)}, not an overflow of sign {sign}")
+    return math.copysign(math.inf, sign)
+
+
 def write_hyp_special_values():
     lines = [HEADER, "# columns: function,a,b,c,x,expected,scipy  (expected: xsf at the pinned commit; hyp1f1 and hyperu leave unused arguments empty)\n"]
     for name, f, cases in HYP_SPECIAL:
@@ -3510,6 +3545,18 @@ def write_hyp_special_values():
             # hyp1f1 and hyperu keep the column layout: a, b, (c empty), x
             padded = [args[0], args[1], "", args[2]] if len(args) == 3 else list(args)
             lines.append(",".join([name] + [fmt(x) if x != "" else "" for x in padded] + [fmt(e), fmt(v)]) + "\n")
+    lines.append("# expected = the limit, checked against mpmath (HYP_LIMITS): xsf differs; scipy = nan where not\n")
+    lines.append("# evaluated (SciPy 1.16.3's hyp1f1 at x = 1e150 did not return within 60 s; at 1e8 it returns inf at once)\n")
+    for name, args, sign in HYP_LIMITS:
+        f = {"hyp2f1": sc.hyp2f1, "hyp1f1": sc.hyp1f1}[name]
+        if name == "hyp1f1" and abs(args[2]) > 1e100:
+            v = math.nan
+        else:
+            with np.errstate(all="ignore"):
+                v = float(f(*args))
+        e = hyp_limit(name, args, sign)
+        padded = [args[0], args[1], "", args[2]] if len(args) == 3 else list(args)
+        lines.append(",".join([name] + [fmt(x) if x != "" else "" for x in padded] + [fmt(e), fmt(v)]) + "\n")
     (DATA / "hypergeometric_special_values.csv").write_text("".join(lines))
 
 
