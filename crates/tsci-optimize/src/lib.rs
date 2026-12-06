@@ -6,7 +6,7 @@
 //! (MINPACK-2 `dcsrch`/`dcstep`, as translated in `scipy.optimize._dcsrch`) and of the thin driver
 //! `scipy.optimize.scalar_search_wolfe1` around it; it works on plain `f64` scalar functions φ(α) and φ'(α) and is the
 //! search both use. [`bfgs`] is SciPy's `minimize(method="BFGS")` with a dense inverse Hessian ([`bfgs::InverseHessian`], host memory); [`minimize`] selects the algorithm by the type of its configuration ([`Optimizer`]), there is no method enum.
-//! The crate depends on no other crate beyond `thiserror` and `colmat` (pure Rust, `std` feature only).
+//! The crate depends on `thiserror`, `colmat` and `num-complex` (pure Rust, `std` features only).
 //!
 //! # SciPy mapping
 //!
@@ -21,6 +21,9 @@
 //! | `optimize.line_search` (`_linesearch.line_search_wolfe2`) | the scalar driver and [`linesearch::zoom`]; the vector form comes with the `Vector` trait | The scalar part as above; the recorded line runs replay SciPy's own φ/φ' values |
 //! | `minimize(method="L-BFGS-B", bounds=None)` (`_lbfgsb_py._minimize_lbfgsb`, `__lbfgsb.c`) | [`minimize`], [`lbfgs::LbfgsState`], [`lbfgs::LbfgsConfig::scipy_default`] | On every recorded run: counts of evaluations, iterations, stored pairs and restarts and the termination equal; every requested point within `32 ε` times the absolute-value scale of its computation plus the measured deviation of SciPy's own direction from the exact one (`C_X · ε · x_scale + x_slack`; `tests/data/lbfgs/README.md` derives both; five long small-memory runs are cut at a recorded `maxiter`, because last-digit differences are amplified past that point). Live runs on closed-form problems: the same counts as SciPy on the committed problems |
 //! | `minimize(method="BFGS")` (`_optimize._minimize_bfgs`, `_line_search_wolfe12`, `wolfe1` branch) | [`bfgs::BfgsState`], [`bfgs::minimize`], [`bfgs::BfgsConfig::scipy_default`] | Evaluation and iteration counts and termination equal and requested points within the tolerance of `tests/data/bfgs/README.md` on the runs where `wolfe2` never fires; on the recorded fallback runs per run, as `tests/data/bfgs/README.md` states (`exact`, `outcome` or `divergence`) |
+//! | `scipy.optimize._numdiff.approx_derivative` (`_compute_absolute_step`, `_adjust_scheme_to_bounds`) | [`finite_diff::approx_derivative`] | 2-point, 3-point, and complex-step values and evaluation traces match recorded SciPy runs within `2e-8` scaled componentwise; bounds and actual rounded steps are covered |
+//! | `scipy.optimize._optimize.approx_fprime` | [`finite_diff::approx_fprime`] | Scalar and vector outputs, signed absolute steps, rounded displacement, and objective call order match recorded SciPy runs within `2e-8` scaled componentwise |
+//! | `scipy.optimize._optimize.check_grad` | [`finite_diff::check_grad`] | Full-gradient norm and caller-supplied direction match recorded SciPy runs within `2e-8` scaled componentwise; the explicit direction makes the random-direction case reproducible |
 //!
 //! `maxcor`, `gtol`, `ftol`, `maxiter`, `maxfun` and `maxls` are the fields of [`lbfgs::LbfgsConfig`] of the same
 //! meaning; `LbfgsConfig::scipy_default()` has SciPy's defaults. SciPy's `ftol` is the relative tolerance of the
@@ -74,7 +77,8 @@
 //!   at the last finite iterate; SciPy keeps iterating.
 //! - The dense state is host memory ([`bfgs::InverseHessian`], `V: AsRef<[f64]> + AsMut<[f64]>` on [`bfgs::BfgsState`] only).
 //!
-//! Not in this crate yet: bounds (the Cauchy point and subspace minimization of L-BFGS-B), Armijo and Hager–Zhang searches.
+//! Bound-constrained `minimize(method="L-BFGS-B")` (generalized Cauchy point, free set and subspace minimization),
+//! Armijo search, and Hager–Zhang search are not implemented yet.
 //!
 //! # Example
 //!
@@ -122,6 +126,7 @@
 //! ```
 
 pub mod bfgs;
+pub mod finite_diff;
 pub mod lbfgs;
 pub mod linesearch;
 mod optimizer;

@@ -291,7 +291,7 @@ jobs:
   # The committed SciPy reference data of crates/tsci-optimize is regenerated with the versions pinned in each script's inline
   # metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12; mpmath 1.3.0 for BFGS and L-BFGS) and compared; nothing is written.
   # Every check compares its exact metadata and SciPy's float values within its documented tolerance: line search 1e-12 relative;
-  # L-BFGS and BFGS 1e-6 per component relative to the run's scale; finite differences 1e-8 per component scaled by max(1, |a|, |b|).
+  # L-BFGS and BFGS 1e-6 per component relative to the run's scale; finite differences 2e-8 per component scaled by max(1, |a|, |b|).
   # setup-uv publishes no floating major tag any more, hence the exact version.
   tsci-optimize-reference:
     name: tsci-optimize reference data (SciPy 1.16.3)

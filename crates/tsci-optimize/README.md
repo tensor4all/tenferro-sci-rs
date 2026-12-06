@@ -1,8 +1,14 @@
 # tsci-optimize
 
-Pure Rust unconstrained optimization algorithms on caller-defined vectors:
-L-BFGS, BFGS and strong-Wolfe line searches. The crate implements the
+Pure Rust numerical optimization tools: finite-difference derivatives and gradient checks,
+unconstrained L-BFGS, BFGS and strong-Wolfe line searches. The crate implements the
 unconstrained `bounds=None` path of SciPy's L-BFGS-B and SciPy's BFGS method.
+
+`finite_diff::approx_fprime` and `finite_diff::approx_derivative` return a typed Jacobian with
+column-major storage. They support scalar and vector objectives, two-point and three-point
+differences, complex-step differences, coordinatewise bounds and configurable signed steps.
+`finite_diff::check_grad` compares an analytic gradient with forward differences and supports a
+caller-supplied direction for reproducible directional checks.
 
 See the [SciPy mapping table](https://docs.rs/tsci-optimize/latest/tsci_optimize/#scipy-mapping)
 for the function mapping and documented accuracy bounds.

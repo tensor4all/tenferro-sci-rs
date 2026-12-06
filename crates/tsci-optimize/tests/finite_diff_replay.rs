@@ -63,7 +63,7 @@ fn encoded_values_close(actual: &[f64], expected: &str, where_: &str) {
     let expected = number_list(expected);
     if actual.len() == 2 * expected.len() {
         let mut real_values = Vec::with_capacity(expected.len());
-        for pair in actual.chunks_exact(2) {
+        for pair in actual.as_chunks::<2>().0 {
             close(
                 pair[1],
                 0.0,
@@ -384,6 +384,15 @@ fn check_grad_all_matches_scipy_for_vector_objectives() {
 
 #[test]
 fn finite_difference_validation_errors_are_typed() {
+    assert_eq!(
+        Bounds::new(vec![0.0], vec![]),
+        Err(FiniteDifferenceError::BoundsLengthMismatch { lower: 1, upper: 0 })
+    );
+    assert_eq!(
+        Bounds::new(vec![f64::NAN], vec![1.0]),
+        Err(FiniteDifferenceError::NaNBound { index: 0 })
+    );
+
     let result = approx_derivative(
         &[1.0, 2.0],
         |x: &[f64]| x[0] + x[1],
@@ -404,6 +413,20 @@ fn finite_difference_validation_errors_are_typed() {
     assert_eq!(
         result,
         Err(FiniteDifferenceError::PointOutsideBounds { index: 0 })
+    );
+
+    let bounds = Bounds::unbounded(1);
+    let result = approx_derivative(
+        &[1.0, 2.0],
+        |x: &[f64]| x[0] + x[1],
+        &DiffOptions::new(DifferenceMethod::TwoPoint).with_bounds(&bounds),
+    );
+    assert_eq!(
+        result,
+        Err(FiniteDifferenceError::BoundsDimensionMismatch {
+            bounds: 1,
+            point: 2,
+        })
     );
 
     let result = approx_derivative(
