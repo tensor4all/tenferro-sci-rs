@@ -1427,6 +1427,105 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
   (`tests/aaa_properties.rs::batch_evaluation_matches_the_columns`). `AAA` has no batch axis; this concerns the
   `FloaterHormannInterpolator` that follows.
 
+## scipy: rounding and overflow in interpolation at extreme finite inputs
+
+- **Affects:** SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`).
+- **Barycentric evaluation:** `BarycentricInterpolator` and
+  `FloaterHormannInterpolator` return NaN at the smallest positive
+  binary64 number for samples of `1+x²` at `[0, 0.5, 1, 1.5]`. The
+  expected value rounds to 1. Rust rescales distances before dividing
+  if a reciprocal at a nearby node overflows.
+- **PCHIP:** for `x=[0,1,2]`, `y=[0,1e-310,2e-310]`, SciPy computes a zero
+  interior tangent and gives `6.25e-311` at `0.5`. The line's tangent is
+  `1e-310` and its midpoint is approximately `5e-311`. Rust scales the
+  harmonic mean when the direct evaluation underflows or overflows.
+- **Nearest regular grid:** for `[-1,1]`, SciPy chooses the lower point at
+  `1e-17`. The normalized position rounds to a midpoint even though the
+  higher point is closer. Rust compares coordinates at the midpoint and
+  resolves the exact tie separately.
+- **Distant extrapolation:** the samples `[0,1]` at nodes `[0,1]`
+  represent the line `p(x)=x`. SciPy's polynomial barycentric and degree-one
+  Floater–Hormann interpolators give infinity at `1e16`. Rust evaluates
+  distant polynomial queries via divided differences and pairs the blending
+  windows for distant real Floater–Hormann queries.
+- **Ill-conditioned polynomial weights:** for integer nodes `-32` through
+  `31` and samples `y = x^2`, SciPy 1.16.3 on Linux with `rng=0` returns
+  about `749.7142857142857` at `-31.5` and `-19968` for the derivative at
+  `-32`. The polynomial gives exactly `992.25` and `-64`. Rust switches to
+  a compensated Newton polynomial on real nodes with widely unequal
+  weights. The same polynomial supplies values and derivatives.
+- **Polynomial extrapolation near the nodes:** for the 64 Chebyshev
+  extreme points `x_j = -cos(pi j/63)` and samples `y = 2x`, SciPy 1.16.3
+  on Linux returns about `4.333` at `-3`, `0` at `1.2` and `-197.3` for
+  the derivative at `100`; the polynomial gives `-6`, `2.4` and `2`.
+  Outside the node hull the second barycentric form cancels even for
+  well-spread weights, and extrapolated nodal derivatives amplify their
+  rounding errors. SciPy's degree-63 Floater–Hormann interpolator, the same
+  polynomial, returns `-inf` at `-3` and `1` at `1.2`. Rust uses the compensated Newton
+  polynomial at every finite real query outside the hull of real nodes, for
+  both, ordering the nodes from the side of the query.
+- **Complex Floater–Hormann nodes:** with nodes and values `[0,1,i]` and
+  degree 2, SciPy 1.16.3 on Linux returns about `0.5690+0.0976i` at
+  `0.5+0.5i`. The unique degree-two interpolating polynomial is `p(z)=z`.
+  Rust keeps the complex phase of each window product for non-real nodes.
+- **Piecewise roots:** SciPy 1.16.3 on Linux returns `[1,1.5,0.5,1]` for
+  `(x-1.5)(x-1)` and `(x-1)(x-0.5)` over descending knots `[2,1,0]`.
+  It reports only zero for `17x²-10^200 x+1` on `[0,10^200]`, whereas the
+  two roots round to `10^-200` and approximately `5.88235e198`. Rust sorts
+  in traversal order and preserves the roots from the scaled quadratic formula.
+- **Akima slope range:** scaling the ordinates `[0,1,4,10,19]` on knots
+  `[0,1,2,3,4]` by `s=1e-170` gives a zero derivative at 2 in SciPy
+  1.16.3 on Linux. For `s=1e160` construction raises a non-finite slope
+  error. The weights at 2 are `3s` and `2s`, yielding derivative `4.2s`.
+  Rust normalizes the weights before multiplying when the intermediate
+  weighted sum leaves the normal range.
+- **Hermite coefficient overflow:** with knots `[0,2^-700]`, values
+  `[0,1]` and zero slopes, SciPy constructs infinite coefficients and returns
+  NaN at the midpoint. The mathematical value there is exactly `0.5`.
+  Rust returns `PiecewiseError::UnrepresentableCoefficients` when finite
+  Hermite data cannot be represented in the public power basis. With
+  `m = 2^1023`, knots `[0,4]`, values `[-m,m]` and slopes `[m/2,m/2]`,
+  SciPy 1.16.3 on Linux instead overflows the sample difference even though
+  the exact coefficients are `[0,0,m/2,-m]`. Rust scales the coefficient
+  calculation on retry and uses fused evaluation when the unrounded
+  product is too large but its sum with the constant term is finite.
+- **Hermite extrapolation precision:** for knots
+  `[-1,-0.9999993678504467]`, values `[-0.40625,-0.40624956539730706]`,
+  and slopes `[0.6875,0.6874996049066041]`, SciPy 1.16.3 on Linux returns
+  approximately `-0.5201945295265882` at `-1.06`. Evaluating the Hermite
+  basis with the exact binary64 inputs at 180 decimal digits gives
+  `-0.5201944352535215`. Rust retains the secant division residual at
+  boundary intervals to keep it from being amplified during extrapolation.
+- **Evidence:** the corresponding closed-form tests are in
+  `crates/tsci-interpolate/tests/audit_regressions.rs` and
+  `crates/tsci-interpolate/tests/extrapolation_regressions.rs`.
+
+## scipy: `BarycentricInterpolator.add_xi` updates prior weights with the wrong sign
+
+- **Affects:** SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),
+  `scipy/interpolate/_polyint.py`, `BarycentricInterpolator.add_xi`.
+- **Evidence:** the source multiplies each prior denominator by
+  `(x_new - x_prior)`, while the constructor's denominator uses
+  `(x_prior - x_new)`. This reverses the sign of every prior weight when a node
+  is appended. With `BarycentricInterpolator([0., 1.], [0., 1.], rng=0)` and
+  `add_xi([2.], [4.])`, SciPy returns `p(0.5) = 0.9999999999999999` and
+  `p'(0.5) = 0.2`. A fresh SciPy interpolator with all three samples returns
+  `0.25000000000000006` and `1.0000000000000002`; the independent polynomial
+  `x²` gives exactly `0.25` and `1`. SciPy's second derivative after append is
+  `-4.6`, versus the exact `2`. The pinned reproducer is the
+  `bary_x2_add_xi_scipy_bug` row in
+  `crates/tsci-interpolate/tests/data/barycentric/cases.csv`; its generator
+  verifies the SciPy source hashes
+  `5fbaad29bf2fc497d71d0d105e7bb026f58a720a6963df1c1a2c01e55ac70f02`
+  (`_bary_rational.py`) and
+  `2b4a3c15c45e1de662da82144e781864356e81f9be89559367973e15dbf3b83c`
+  (`_polyint.py`).
+- **Upstream:** not reported.
+- **Here:** `BarycentricInterpolator::add_xi` validates the complete appended
+  state, recomputes polynomial weights from every node, and commits the new
+  state atomically. The regression test compares values and first and second
+  derivatives against the independent `x²` polynomial.
+
 ## scipy: `AAA` warns "failed to converge" also when it converged at the last allowed iteration
 
 - **Affects:** SciPy v1.16.3, `AAA._compute_weights`, lines 511-516: the loop `break`s when `max_error <= atol`, and the

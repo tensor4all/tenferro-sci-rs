@@ -4,7 +4,7 @@
 | --- | --- | --- | --- |
 | Scalar special functions | `tsci-specials` | `tsci_specials` | `scipy.special` mapping table in [rustdoc](https://docs.rs/tsci-specials/latest/tsci_specials/#scipy-mapping); default `f64`, optional `Df64` with `xprec` |
 | Unconstrained optimization and line search | `tsci-optimize` | `tsci_optimize` | Unconstrained L-BFGS, BFGS and Moré–Thuente searches; `Vec<f64>` implements `Vector` |
-| AAA rational approximation | `tsci-interpolate` | `tsci_interpolate` | `f64` and `Complex<f64>` one-dimensional samples; colmat supplies the linear algebra |
+| AAA and interpolation | `tsci-interpolate` | `tsci_interpolate` | AAA, `BarycentricInterpolator` and `FloaterHormannInterpolator` for real or complex samples. `PPoly`, `CubicHermiteSpline`, `PchipInterpolator` and `Akima1DInterpolator` for piecewise interpolation. `RegularGridInterpolator` and `interpn` for rectilinear grids with flat row-major values |
 
 The names with `tenferro-` are intended for tensor-facing wrappers, which are
 not yet workspace members. The planned quadrature core is `tsci-integrate`; it

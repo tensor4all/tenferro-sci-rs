@@ -1,6 +1,6 @@
 [package]
 name = "tsci-interpolate"
-description = "AAA rational approximation (a port of scipy.interpolate.AAA) and its barycentric evaluation, in pure Rust"
+description = "Rational approximation, piecewise polynomials, and regular-grid interpolation in pure Rust"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,3 +19,4 @@ all-features = true
 colmat.workspace = true
 num-complex.workspace = true
 thiserror.workspace = true
+xprec.workspace = true
