@@ -3,7 +3,7 @@
 Pure Rust optimization algorithms on caller-defined vectors and scalar
 functions. The crate provides bounded and unconstrained L-BFGS, BFGS,
 strong-Wolfe line searches, MINPACK Levenberg–Marquardt least squares,
-scalar root finding, and fixed-point iteration.
+nonlinear systems, scalar root finding, and fixed-point iteration.
 
 See the [SciPy mapping table](https://docs.rs/tsci-optimize/latest/tsci_optimize/#scipy-mapping)
 for the function mapping and documented accuracy bounds.
