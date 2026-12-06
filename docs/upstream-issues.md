@@ -5,6 +5,73 @@ against. Each entry records the evidence, what this repository does about it,
 and whether it has been reported upstream. Not reporting is a valid state:
 SciPy's AI policy asks that issues there be written by a human.
 
+## SciPy 1.16.3: numerical edge cases in optimize
+
+The optimizer acceptance compared SciPy against analytic results and mpmath
+1.3.0 at 90 decimal digits. The cases below start from finite IEEE-754 binary64 inputs and analytic objectives.
+The findings have been recorded locally.
+
+### Bounded numerical differentiation can lose the derivative
+
+- **Affects:** `scipy.optimize._numdiff.approx_derivative` in SciPy 1.16.3.
+- **Evidence:** On the constant `f(x)=1e308`, a three-point stencil at the
+  lower endpoint of `[0, 1]` produced NaN where the derivative is 0.
+  Two-point differentiation of `f(x)=1e308*x` at −1 with absolute step 2
+  produced Inf where the derivative is `1e308`. For `f(x)=x`, three-point
+  differentiation in `[1, next_up(1)]` at 1 produced −1 where the derivative is
+  +1.
+- **Cause:** The first two cases overflow in the numerator. In the last case
+  rounding merges the first probe into the base point, and the equally spaced
+  three-point weights still apply.
+- **Here:** The regressions assert the mathematical derivatives. The
+  one-ULP interval only supplies two distinct representable points.
+
+### Scalar minimization can overflow a midpoint or stopping scale
+
+- **Affects:** `scipy.optimize.minimize_scalar` with methods `brent`, `golden`
+  and `bounded` in SciPy 1.16.3.
+- **Evidence:** The objective `((x - 1e308) / 1e307)**2` has its minimum
+  exactly at `1e308` with value 0. Using the triple
+  `(8e307, 1.03e308, 1.3e308)`, Golden reported success after five objective
+  calls and zero iterations with value 0.09. Brent used the full 500
+  iterations on the same triple. Bounded reached its 500-call limit on the
+  outer pair.
+- **Cause:** Summing two large endpoints can overflow before multiplication
+  by one half. Golden's absolute coordinate sum can overflow before
+  multiplication by the relative tolerance.
+- **Here:** Tests use a normalized coordinate error against the known
+  minimizer, with a threshold that exceeds representable spacing.
+
+### Ridder can overflow its correction or use a negative stopping tolerance
+
+- **Affects:** `scipy.optimize.root_scalar(method="ridder")` in SciPy 1.16.3.
+- **Evidence:** For `f(x)=x-0.25` in `[-1.7e308, 1.7e308]`, SciPy reached a
+  NaN at a trial point, while SciPy's TOMS 748 returned 0.25. For the equation
+  `(x/1e100)**2-2=0`, Ridder converged in 5 iterations on `[1e100, 2e100]`.
+  On `[-2e100, -1e100]` it reached the 100-iteration limit even though its
+  returned point was accurate to the relative tolerance.
+- **Cause:** Ridder forms a product on the residual scale and a product in
+  the correction. The stopping tolerance uses the signed iterate in its
+  relative term.
+- **Here:** The finite bracket regression requires the analytic root and a
+  converged report. A mirrored bracket test checks convergence independently
+  of the returned coordinate.
+
+### Nelder–Mead can return a vertex paired with an old objective in a shrink
+
+- **Affects:** `scipy.optimize.minimize(method="Nelder-Mead")` in SciPy 1.16.3
+  when the evaluation budget ends during shrink.
+- **Evidence:** Start with simplex `[[0,0],[2,0],[0,2]]` and objective values
+  `[0,4,5]`. Give reflection at `[2,-2]` and contraction at `[0.5,1]` a
+  value of 9. Give the shrink candidates `[1,0]` and `[0,1]` values 1 and 2.
+  At `maxfev=5`, SciPy returned `([1,0],4)` in `final_simplex`. At
+  `maxfev=6` it returned `([0,1],5)`. Both mismatches are absent at
+  `maxfev=7`.
+- **Cause:** The shrink loop updates the vertex coordinates before the
+  evaluation-budget check can prevent obtaining the objective there.
+- **Here:** The regression checks every reported vertex against its
+  objective while preserving the evaluation limit and status.
+
 ## scipy: `kl_div` cancels near equality and `diric` mishandles small x with large n
 
 - **Affects:** SciPy 1.16.3, `scipy.special.kl_div(x, y)` for positive `x` near

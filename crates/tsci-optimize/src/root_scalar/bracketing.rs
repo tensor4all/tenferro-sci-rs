@@ -373,41 +373,93 @@ impl RidderState {
         match self.phase {
             RidderPhase::Midpoint => {
                 self.fm = value;
-                let denominator = (value * value - self.fa * self.fb).sqrt();
-                let dn = sign_c(self.fb - self.fa) * self.dm * value / denominator;
+                let dn = ridder_correction(self.dm, self.fa, self.fb, value);
                 self.xn =
                     self.midpoint - sign_c(dn) * dn.abs().min(self.dm.abs() - 0.5 * self.tolerance);
                 if !self.xn.is_finite() {
                     return done(self.xn, None, RootTermination::NonFiniteValue);
                 }
+                let bracket_lo = self.a.min(self.b);
+                let bracket_hi = self.a.max(self.b);
+                if self.xn <= bracket_lo || self.xn >= bracket_hi {
+                    // The correction rounded onto a point already represented by
+                    // this bracket. Use the evaluated midpoint to shrink it; do
+                    // not manufacture a zero-width bracket from an unverified
+                    // rounded candidate.
+                    self.xn = self.midpoint;
+                    if self.midpoint <= bracket_lo || self.midpoint >= bracket_hi {
+                        return done(self.midpoint, Some(self.fm), RootTermination::Converged);
+                    }
+                    return self.finish_ridder_point(config, self.fm, iterations);
+                }
                 self.phase = RidderPhase::RidderPoint;
                 request(self.xn, EvaluationKind::Function)
             }
-            RidderPhase::RidderPoint => {
-                let fn_value = value;
-                if fn_value.is_sign_negative() != self.fm.is_sign_negative() {
-                    self.a = self.xn;
-                    self.fa = fn_value;
-                    self.b = self.midpoint;
-                    self.fb = self.fm;
-                } else if fn_value.is_sign_negative() != self.fa.is_sign_negative() {
-                    self.b = self.xn;
-                    self.fb = fn_value;
-                } else {
-                    self.a = self.xn;
-                    self.fa = fn_value;
-                }
-                self.tolerance = config.xtol() + config.rtol() * self.xn;
-                if fn_value == 0.0 || (self.b - self.a).abs() < self.tolerance {
-                    return done(self.xn, Some(fn_value), RootTermination::Converged);
-                }
-                if *iterations >= config.maxiter() {
-                    return done(self.xn, Some(fn_value), RootTermination::MaxIter);
-                }
-                self.next(config, iterations)
-            }
+            RidderPhase::RidderPoint => self.finish_ridder_point(config, value, iterations),
         }
     }
+
+    fn finish_ridder_point(
+        &mut self,
+        config: &RootScalarConfig,
+        fn_value: f64,
+        iterations: &mut usize,
+    ) -> Action {
+        if fn_value.is_sign_negative() != self.fm.is_sign_negative() {
+            self.a = self.xn;
+            self.fa = fn_value;
+            self.b = self.midpoint;
+            self.fb = self.fm;
+        } else if fn_value.is_sign_negative() != self.fa.is_sign_negative() {
+            self.b = self.xn;
+            self.fb = fn_value;
+        } else {
+            self.a = self.xn;
+            self.fa = fn_value;
+        }
+        self.tolerance = config.xtol() + config.rtol() * self.xn.abs();
+        if fn_value == 0.0 || (self.b - self.a).abs() < self.tolerance {
+            return done(self.xn, Some(fn_value), RootTermination::Converged);
+        }
+        if *iterations >= config.maxiter() {
+            return done(self.xn, Some(fn_value), RootTermination::MaxIter);
+        }
+        self.next(config, iterations)
+    }
+}
+
+fn ridder_correction(dm: f64, fa: f64, fb: f64, fm: f64) -> f64 {
+    let residual_scale = fa.abs().max(fb.abs()).max(fm.abs());
+    let denominator = (fm * fm - fa * fb).sqrt();
+    let numerator = sign_c(fb - fa) * dm * fm;
+    let correction = numerator / denominator;
+
+    // Keep SciPy's operation order in its well-scaled range so ordinary
+    // request replays remain bit-for-bit stable. Outside that range, the
+    // geometric mean and `hypot` form the denominator without squaring or
+    // multiplying the endpoint residuals directly.
+    if residual_scale >= f64::MIN_POSITIVE.sqrt()
+        && residual_scale <= f64::MAX.sqrt()
+        && denominator.is_finite()
+        && denominator > 0.0
+        && numerator.is_finite()
+        && correction.is_finite()
+    {
+        return correction;
+    }
+
+    let cross_term = fa.abs().sqrt() * fb.abs().sqrt();
+    let denominator = fm.hypot(cross_term);
+    let ratio = if denominator.is_finite() {
+        fm / denominator
+    } else {
+        let scale = fm.abs().max(cross_term);
+        let scaled_fm = fm / scale;
+        let scaled_cross_term = cross_term / scale;
+        scaled_fm / scaled_fm.hypot(scaled_cross_term)
+    };
+    let sign = if fb > fa { 1.0 } else { -1.0 };
+    dm * (sign * ratio)
 }
 
 fn sign_c(value: f64) -> f64 {

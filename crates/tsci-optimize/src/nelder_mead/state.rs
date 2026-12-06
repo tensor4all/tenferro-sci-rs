@@ -6,6 +6,10 @@
 //! `b9105ccc2237f57acb1060202cd77f6dd264fb34`. The vector arithmetic is
 //! expressed through this crate's `Vector` trait. SciPy is BSD-3-Clause; its
 //! license text is shipped as `LICENSE-BSD-3-Clause-scipy`.
+//!
+//! Each stored simplex vertex keeps the objective value evaluated at that same
+//! coordinate. Shrink candidates remain in the work vector until `tell`
+//! accepts their objective values, so a call limit cannot expose stale pairs.
 
 use super::config::NelderMeadConfig;
 use crate::Vector;
@@ -307,9 +311,7 @@ where
                 x: &self.simplex[index].x,
             },
             Some(Pending::Trial(_)) => Step::Evaluate { x: &self.candidate },
-            Some(Pending::Shrink { index }) => Step::Evaluate {
-                x: &self.simplex[index].x,
-            },
+            Some(Pending::Shrink { .. }) => Step::Evaluate { x: &self.candidate },
             None => Step::Converged(Termination::Converged),
         }
     }
@@ -384,17 +386,16 @@ where
                 }
             }
             Pending::Shrink { index } => {
+                self.simplex[index].x.clone_from(&self.candidate);
                 self.simplex[index].f = f;
                 if index == self.dimension {
                     self.complete_iteration(config, ctx);
+                } else if self.evaluations >= self.maxfev {
+                    self.finish_partial_iteration(Termination::MaxEvaluations);
                 } else {
                     let next = index + 1;
                     self.prepare_shrink_vertex(ctx, config, next);
-                    if self.evaluations >= self.maxfev {
-                        self.finish_partial_iteration(Termination::MaxEvaluations);
-                    } else {
-                        self.pending = Some(Pending::Shrink { index: next });
-                    }
+                    self.pending = Some(Pending::Shrink { index: next });
                 }
             }
         }
@@ -558,12 +559,10 @@ where
     }
 
     fn begin_shrink(&mut self, config: &NelderMeadConfig, ctx: &mut V::Ctx) {
-        self.prepare_shrink_vertex(ctx, config, 1);
         if self.evaluations >= self.maxfev {
-            // SciPy updates the next shrink vertex before its maxfev wrapper
-            // refuses the corresponding objective call.
             self.finish_partial_iteration(Termination::MaxEvaluations);
         } else {
+            self.prepare_shrink_vertex(ctx, config, 1);
             self.pending = Some(Pending::Shrink { index: 1 });
         }
     }
@@ -613,7 +612,6 @@ where
         self.candidate.scale(ctx, sigma);
         self.candidate.axpy(ctx, 1.0, &self.simplex[0].x);
         self.clip_candidate();
-        self.simplex[index].x.clone_from(&self.candidate);
     }
 
     fn clip_candidate(&mut self) {

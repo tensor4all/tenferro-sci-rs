@@ -6,9 +6,141 @@
 
 use super::config::Bounds;
 use crate::lbfgs::memory::Memory;
+use crate::lbfgs::H0;
 use crate::vector::Vector;
 use colmat::linalg::solvers::{PartialPivLu, Solve};
 use colmat::{Mat, Par, Scale};
+
+/// Cached pair products in the same oldest-first ring order as `Memory`.
+///
+/// A stored pair adds one row and one column to SᵀS and a lower-triangular
+/// row to SᵀY, including the diagonal entry. Eviction advances `head` in
+/// lockstep with `Memory`. Skipped pairs leave the cache unchanged. Updating
+/// the cache needs O(m) vector dot products per stored pair.
+#[derive(Clone, Debug)]
+pub(crate) struct PairProducts {
+    capacity: usize,
+    stride: usize,
+    head: usize,
+    len: usize,
+    sy: Vec<f64>,
+    ss: Vec<f64>,
+}
+
+impl PairProducts {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            stride: 0,
+            head: 0,
+            len: 0,
+            sy: Vec::new(),
+            ss: Vec::new(),
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.head = 0;
+        self.len = 0;
+    }
+
+    pub(crate) fn push<V: Vector>(&mut self, memory: &Memory<V>, ctx: &mut V::Ctx) -> bool {
+        if self.capacity == 0 || memory.capacity() != self.capacity {
+            return false;
+        }
+        let expected_len = if self.len < self.capacity {
+            self.len + 1
+        } else {
+            self.len
+        };
+        if memory.len() != expected_len {
+            return false;
+        }
+
+        if self.len < self.capacity {
+            if !self.grow_for(self.len + 1) {
+                return false;
+            }
+            self.len += 1;
+        } else {
+            self.head = (self.head + 1) % self.capacity;
+        }
+
+        let newest = self.len - 1;
+        let newest_slot = self.slot(newest);
+        let Some((new_s, new_y)) = memory.pair(newest) else {
+            self.clear();
+            return false;
+        };
+        for logical in 0..newest {
+            let Some((old_s, old_y)) = memory.pair(logical) else {
+                self.clear();
+                return false;
+            };
+            let old_slot = self.slot(logical);
+            self.ss[old_slot * self.stride + newest_slot] = old_s.dot(ctx, new_s);
+            self.ss[newest_slot * self.stride + old_slot] = new_s.dot(ctx, old_s);
+            // Q uses only the diagonal and lower triangle of SᵀY.
+            self.sy[newest_slot * self.stride + old_slot] = new_s.dot(ctx, old_y);
+        }
+        self.ss[newest_slot * self.stride + newest_slot] = new_s.dot(ctx, new_s);
+        self.sy[newest_slot * self.stride + newest_slot] = new_s.dot(ctx, new_y);
+        true
+    }
+
+    fn grow_for(&mut self, needed: usize) -> bool {
+        if needed <= self.stride {
+            return true;
+        }
+        // History is stored in a ring only after it reaches the configured
+        // capacity, so warm-up rows occupy slots 0..len without a wrapped head.
+        debug_assert_eq!(self.head, 0);
+        let doubled = self.stride.saturating_mul(2).max(1);
+        let new_stride = doubled.min(self.capacity).max(needed);
+        let Some(new_len) = new_stride.checked_mul(new_stride) else {
+            return false;
+        };
+        let mut sy = vec![0.0; new_len];
+        let mut ss = vec![0.0; new_len];
+        for row in 0..self.len {
+            for col in 0..self.len {
+                sy[row * new_stride + col] = self.sy[row * self.stride + col];
+                ss[row * new_stride + col] = self.ss[row * self.stride + col];
+            }
+        }
+        self.stride = new_stride;
+        self.sy = sy;
+        self.ss = ss;
+        true
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn slot(&self, logical: usize) -> usize {
+        // INVARIANT: callers use live logical indices (`logical < len <= capacity`),
+        // and `head < capacity`; this cutoff wraps the ring without modulo in the Q assembly.
+        let until_wrap = self.capacity - self.head;
+        if logical < until_wrap {
+            self.head + logical
+        } else {
+            logical - until_wrap
+        }
+    }
+
+    fn ss(&self, row: usize, col: usize) -> f64 {
+        self.ss[self.slot(row) * self.stride + self.slot(col)]
+    }
+
+    fn sy(&self, row: usize, col: usize) -> f64 {
+        debug_assert!(
+            row >= col,
+            "only the diagonal and lower triangle are cached"
+        );
+        self.sy[self.slot(row) * self.stride + self.slot(col)]
+    }
+}
 
 /// `B = θI − W Q⁻¹ Wᵀ`, with `W = [Y, θS]` and the small `2m × 2m` matrix `Q`.
 pub(crate) struct Compact {
@@ -21,12 +153,19 @@ pub(crate) struct Compact {
 impl Compact {
     pub(crate) fn new<V: Vector + AsRef<[f64]>>(
         memory: &Memory<V>,
-        ctx: &mut V::Ctx,
+        products: &PairProducts,
         n: usize,
+        h0: H0,
     ) -> Option<Self> {
-        let pairs: Vec<_> = (0..memory.len()).filter_map(|i| memory.pair(i)).collect();
-        let m = pairs.len();
-        let theta = 1.0 / memory.gamma();
+        let m = memory.len();
+        if products.len() != m {
+            return None;
+        }
+        let pairs: Vec<_> = (0..m).map(|i| memory.pair(i)).collect::<Option<_>>()?;
+        let theta = match h0 {
+            H0::ScaledGamma => 1.0 / memory.gamma(),
+            H0::FixedIdentity => 1.0,
+        };
         if m == 0 {
             return Some(Self {
                 theta,
@@ -36,25 +175,13 @@ impl Compact {
             });
         }
 
-        // Pair products use the vector contract; the compact matrix assembly and products use colmat.
-        let mut sy = vec![0.0; m * m];
-        let mut ss = vec![0.0; m * m];
-        for i in 0..m {
-            let (si, _) = pairs[i];
-            for j in 0..m {
-                let (sj, yj) = pairs[j];
-                sy[i * m + j] = si.dot(ctx, yj);
-                ss[i * m + j] = si.dot(ctx, sj);
-            }
-        }
-
         let q = Mat::from_fn(2 * m, 2 * m, |row, col| {
             let i = row;
             let j = col;
             match (i < m, j < m) {
                 (true, true) => {
                     if i == j {
-                        -sy[i * m + i]
+                        -products.sy(i, i)
                     } else {
                         0.0
                     }
@@ -63,7 +190,7 @@ impl Compact {
                     // Lᵀ, where Lᵢⱼ = sᵢᵀ yⱼ for i > j.
                     let jj = j - m;
                     if jj > i {
-                        sy[jj * m + i]
+                        products.sy(jj, i)
                     } else {
                         0.0
                     }
@@ -72,12 +199,12 @@ impl Compact {
                     // L.
                     let ii = i - m;
                     if ii > j {
-                        sy[ii * m + j]
+                        products.sy(ii, j)
                     } else {
                         0.0
                     }
                 }
-                (false, false) => theta * ss[(i - m) * m + (j - m)],
+                (false, false) => theta * products.ss(i - m, j - m),
             }
         });
         let w = Mat::from_fn(n, 2 * m, |row, col| {
@@ -425,36 +552,4 @@ fn lu_is_nonsingular(lu: &PartialPivLu<f64>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::lbfgs::memory::Push;
-
-    #[test]
-    fn projected_full_newton_point_keeps_unclipped_coordinates() {
-        // This valid one-pair compact Hessian is [[2, 1], [1, 3]]. With g=[1, 0.1],
-        // the generalized Cauchy point is interior at x≈[-0.4529, -0.0453], while
-        // the full Newton point is [-0.58, 0.16]. The first coordinate clips at -0.5;
-        // SciPy's subsm keeps the second coordinate at its full Newton value because
-        // the projected displacement remains a descent direction.
-        let template = vec![0.0, 0.0];
-        let mut memory = Memory::new(3, &template);
-        assert_eq!(
-            memory.push(&vec![1.0, 0.0], &vec![2.0, 1.0], 2.0, 0.0, 5.0),
-            Push::Stored
-        );
-        let compact = Compact::new(&memory, &mut (), 2).unwrap();
-        let bounds = Bounds::new(vec![(Some(-0.5), None), (None, None)]).unwrap();
-        let x = vec![0.0, 0.0];
-        let gradient = vec![1.0, 0.1];
-        let (cauchy, free) = compact
-            .generalized_cauchy(&x, &gradient, &bounds, &mut ())
-            .unwrap();
-        assert!(free.iter().all(|is_free| *is_free));
-        let point = compact
-            .subspace(&x, &gradient, &cauchy, &free, &bounds, &mut ())
-            .unwrap();
-        assert!((cauchy[0] + 0.4529147982).abs() < 1e-9);
-        assert!((point[0] + 0.5).abs() < 1e-12);
-        assert!((point[1] - 0.16).abs() < 1e-12);
-    }
-}
+mod tests;

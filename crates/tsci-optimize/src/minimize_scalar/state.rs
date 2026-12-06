@@ -15,6 +15,71 @@ const BOUNDED_GOLDEN: f64 = 0.381_966_011_250_105_1;
 const BOUNDED_SQRT_EPS: f64 = 1.483_239_697_419_132_6e-8;
 const BRENT_MIN_TOL: f64 = 1e-11;
 
+fn midpoint(a: f64, b: f64) -> f64 {
+    let sum = a + b;
+    if sum.is_finite() {
+        0.5 * sum
+    } else {
+        0.5 * a + 0.5 * b
+    }
+}
+
+fn half_width(a: f64, b: f64) -> f64 {
+    let width = b - a;
+    if width.is_finite() {
+        0.5 * width
+    } else {
+        0.5 * b - 0.5 * a
+    }
+}
+
+fn within_golden_tolerance(x0: f64, x3: f64, x1: f64, x2: f64, xtol: f64) -> bool {
+    let width = x3 - x0;
+    let position_sum = x1.abs() + x2.abs();
+    if width.is_finite() && position_sum.is_finite() {
+        return width.abs() <= xtol * position_sum;
+    }
+
+    let scale = x0.abs().max(x3.abs()).max(x1.abs()).max(x2.abs());
+    if scale == 0.0 {
+        return true;
+    }
+    let scaled_width = (x3 / scale - x0 / scale).abs();
+    let scaled_position_sum = x1.abs() / scale + x2.abs() / scale;
+    scaled_width <= xtol * scaled_position_sum
+}
+
+fn interpolate(a: f64, b: f64, fraction: f64) -> f64 {
+    let width = b - a;
+    if width.is_finite() {
+        let candidate = a + fraction * width;
+        if candidate.is_finite() {
+            return candidate;
+        }
+    }
+
+    let scale = a.abs().max(b.abs());
+    if scale == 0.0 {
+        0.0
+    } else {
+        scale * ((1.0 - fraction) * (a / scale) + fraction * (b / scale))
+    }
+}
+
+fn convex_combination(a: f64, b: f64, weight_a: f64, weight_b: f64) -> f64 {
+    let candidate = weight_a * a + weight_b * b;
+    if candidate.is_finite() {
+        return candidate;
+    }
+
+    let scale = a.abs().max(b.abs());
+    if scale == 0.0 {
+        0.0
+    } else {
+        scale * (weight_a * (a / scale) + weight_b * (b / scale))
+    }
+}
+
 /// Why a scalar minimization stopped.
 ///
 /// # Examples
@@ -560,8 +625,8 @@ impl BrentState {
         }
         let tol1 = config.xtol() * self.x.abs() + BRENT_MIN_TOL;
         let tol2 = 2.0 * tol1;
-        let xmid = 0.5 * (self.a + self.b);
-        if (self.x - xmid).abs() < tol2 - 0.5 * (self.b - self.a) {
+        let xmid = midpoint(self.a, self.b);
+        if (self.x - xmid).abs() < tol2 - half_width(self.a, self.b) {
             return self.done(ScalarTermination::Converged);
         }
 
@@ -687,10 +752,10 @@ impl GoldenState {
         };
         if (xc - xb).abs() > (xb - xa).abs() {
             state.x1 = xb;
-            state.x2 = xb + GOLDEN_COMPLEMENT * (xc - xb);
+            state.x2 = interpolate(xb, xc, GOLDEN_COMPLEMENT);
         } else {
             state.x2 = xb;
-            state.x1 = xb - GOLDEN_COMPLEMENT * (xb - xa);
+            state.x1 = interpolate(xb, xa, GOLDEN_COMPLEMENT);
         }
         state
     }
@@ -728,20 +793,20 @@ impl GoldenState {
         if self.iterations >= config.maxiter() {
             return self.done(ScalarTermination::MaxIter);
         }
-        if (self.x3 - self.x0).abs() <= config.xtol() * (self.x1.abs() + self.x2.abs()) {
+        if within_golden_tolerance(self.x0, self.x3, self.x1, self.x2, config.xtol()) {
             return self.done(ScalarTermination::Converged);
         }
         if self.f2 < self.f1 {
             self.x0 = self.x1;
             self.x1 = self.x2;
-            self.x2 = GOLDEN_RATIO * self.x1 + GOLDEN_COMPLEMENT * self.x3;
+            self.x2 = convex_combination(self.x1, self.x3, GOLDEN_RATIO, GOLDEN_COMPLEMENT);
             self.f1 = self.f2;
             self.phase = GoldenPhase::Eval2;
             Action::Evaluate(self.x2)
         } else {
             self.x3 = self.x2;
             self.x2 = self.x1;
-            self.x1 = GOLDEN_RATIO * self.x2 + GOLDEN_COMPLEMENT * self.x0;
+            self.x1 = convex_combination(self.x2, self.x0, GOLDEN_RATIO, GOLDEN_COMPLEMENT);
             self.f2 = self.f1;
             self.phase = GoldenPhase::Eval1;
             Action::Evaluate(self.x1)
@@ -785,7 +850,7 @@ struct BoundedState {
 
 impl BoundedState {
     fn new(a: f64, b: f64) -> (Self, f64) {
-        let x = a + BOUNDED_GOLDEN * (b - a);
+        let x = interpolate(a, b, BOUNDED_GOLDEN);
         (
             Self {
                 a,
@@ -852,10 +917,10 @@ impl BoundedState {
     }
 
     fn next(&mut self, config: &MinimizeScalarConfig) -> Action {
-        let xm = 0.5 * (self.a + self.b);
+        let xm = midpoint(self.a, self.b);
         let tol1 = BOUNDED_SQRT_EPS * self.xf.abs() + config.xtol() / 3.0;
         let tol2 = 2.0 * tol1;
-        if (self.xf - xm).abs() <= tol2 - 0.5 * (self.b - self.a) {
+        if (self.xf - xm).abs() <= tol2 - half_width(self.a, self.b) {
             return self.done(ScalarTermination::Converged);
         }
 

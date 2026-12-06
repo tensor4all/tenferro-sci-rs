@@ -473,6 +473,65 @@ fn finite_extreme_brackets_can_reach_a_representable_root() {
 }
 
 #[test]
+fn ridder_is_stable_for_extreme_brackets_and_residual_scales() {
+    let extreme = RootScalarConfig::new(RootMethod::Ridder, RootInput::Bracket(-1.7e308, 1.7e308));
+    let mut requests = Vec::new();
+    let report = ridder(
+        |x| {
+            requests.push(x);
+            x - 0.25
+        },
+        &extreme,
+    )
+    .unwrap();
+    assert!(requests.iter().all(|x| x.is_finite()), "{requests:?}");
+    assert_eq!(report.termination, RootTermination::Converged);
+    assert!((report.root - 0.25).abs() <= 2e-12, "{report:?}");
+
+    for scale in [1e-250, 1e250] {
+        let config = RootScalarConfig::new(RootMethod::Ridder, RootInput::Bracket(-1.0, 1.0));
+        let mut requests = Vec::new();
+        let report = ridder(
+            |x| {
+                requests.push(x);
+                scale * (x - 0.123)
+            },
+            &config,
+        )
+        .unwrap();
+        assert!(
+            requests.iter().all(|x| x.is_finite()),
+            "{scale:e}: {requests:?}"
+        );
+        assert_eq!(report.termination, RootTermination::Converged, "{scale:e}");
+        assert!(
+            (report.root - 0.123).abs() <= 2e-12,
+            "{scale:e}: {report:?}"
+        );
+        assert!(report.function_calls <= 14, "{scale:e}: {report:?}");
+    }
+}
+
+#[test]
+fn ridder_uses_a_positive_relative_tolerance_for_negative_roots() {
+    let scale = 1e100;
+    for (a, b, sign) in [(-2.0 * scale, -scale, -1.0), (scale, 2.0 * scale, 1.0)] {
+        let config = RootScalarConfig::new(RootMethod::Ridder, RootInput::Bracket(a, b));
+        let function = |x: f64| (x / scale).powi(2) - 2.0;
+        let report = ridder(function, &config).unwrap();
+        assert_eq!(
+            report.termination,
+            RootTermination::Converged,
+            "{sign}: {report:?}"
+        );
+        assert!(
+            (report.root / scale - sign * 2.0_f64.sqrt()).abs() <= 2e-12,
+            "{sign}: {report:?}"
+        );
+    }
+}
+
+#[test]
 fn root_error_conditions_are_reported_without_panicking() {
     let no_root_cfg = RootScalarConfig::new(RootMethod::Brentq, RootInput::Bracket(-1.0, 1.0));
     let no_root = brentq(|x| x * x + 1.0, &no_root_cfg).unwrap();

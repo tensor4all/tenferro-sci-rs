@@ -239,6 +239,66 @@ fn closure_drivers_cover_minimize_scalar_brent_golden_bounded_and_fminbound() {
 }
 
 #[test]
+fn translated_scalar_minimizers_keep_finite_candidates_and_converge() {
+    let shift = 1e308;
+    for (case, scale) in [("narrow", 1e294), ("wide", 1e307)] {
+        let a = shift - 2.0 * scale;
+        let middle = shift + 0.3 * scale;
+        let b = shift + 3.0 * scale;
+
+        for method in [
+            ScalarMethod::Brent,
+            ScalarMethod::Golden,
+            ScalarMethod::Bounded,
+        ] {
+            let input = if method == ScalarMethod::Bounded {
+                ScalarInput::Bounds(a, b)
+            } else {
+                ScalarInput::Bracket3(a, middle, b)
+            };
+            let config = MinimizeScalarConfig::new(method, input).with_xtol(1e-9);
+            let mut requests = Vec::new();
+            let report = minimize_scalar(
+                |x| {
+                    requests.push(x);
+                    ((x - shift) / scale).powi(2)
+                },
+                &config,
+            )
+            .unwrap();
+            assert!(
+                requests.iter().all(|x| x.is_finite()),
+                "{case} {method:?}: {requests:?}"
+            );
+            assert_eq!(
+                report.termination,
+                ScalarTermination::Converged,
+                "{case} {method:?}: {report:?}"
+            );
+            assert!(
+                report.x.is_finite() && report.fun.is_finite(),
+                "{case} {method:?}: {report:?}"
+            );
+
+            if case == "narrow" {
+                // xtol is relative to the 1e308 coordinate, so this interval is
+                // already narrower than the method's absolute stopping tolerance.
+                let width_scaled = (b / shift - a / shift).abs();
+                let coordinate_scale = a.abs() / shift + b.abs() / shift;
+                assert!(width_scaled <= 1e-9 * coordinate_scale);
+            } else {
+                let normalized_error = (report.x - shift).abs() / scale;
+                assert!(
+                    normalized_error <= 2e-5,
+                    "{method:?}: x={:.17e}, normalized error={normalized_error:.3e}, report={report:?}",
+                    report.x
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn minimize_scalar_errors_and_statuses_are_reported() {
     let mismatch = MinimizeScalarConfig::new(ScalarMethod::Brent, ScalarInput::Bounds(0.0, 1.0));
     assert!(MinimizeScalarState::new(&mismatch).is_err());

@@ -504,7 +504,7 @@ impl LmFactor {
 }
 
 fn factor_jacobian(jac: &[f64], m: usize, n: usize, residual: &[f64]) -> LmFactor {
-    let a = MatRef::from_column_major_slice(jac, m, n).to_owned();
+    let a = MatRef::from_column_major_slice(jac, m, n);
     let qr = a.col_piv_qr(Par::Seq);
     let q = qr.compute_thin_Q(Par::Seq);
     let r = qr.thin_R().to_owned();
@@ -550,15 +550,10 @@ fn lmpar_step(
     let nsing = (0..n).find(|&j| r[(j, j)] == 0.0).unwrap_or(n);
     let mut pivoted_gn = vec![0.0; n];
     if nsing > 0 {
-        let upper = r.as_ref().submatrix(0, 0, nsing, nsing).to_owned();
-        let mut rhs = Mat::zeros(nsing, 1);
-        for i in 0..nsing {
-            rhs[(i, 0)] = factor.qtf[i];
-        }
+        pivoted_gn[..nsing].copy_from_slice(&factor.qtf[..nsing]);
+        let upper = r.as_ref().submatrix(0, 0, nsing, nsing);
+        let mut rhs = MatMut::from_column_major_slice_mut(&mut pivoted_gn[..nsing], nsing, 1);
         upper.solve_upper_triangular_in_place(&mut rhs, Par::Seq);
-        for i in 0..nsing {
-            pivoted_gn[i] = rhs[(i, 0)];
-        }
     }
     let mut gn = vec![0.0; n];
     for j in 0..n {
@@ -578,24 +573,24 @@ fn lmpar_step(
     }
 
     let mut parl = 0.0;
+    let mut scaled = vec![0.0; n];
     if nsing == n {
         // MINPACK's lower bound: ||R⁻ᵀ D² x / ||Dx||||⁻² * fp/delta.
-        let mut rhs = Mat::zeros(n, 1);
         for j in 0..n {
             let original = perm[j];
-            rhs[(j, 0)] = diag[original] * dx[original] / dxnorm;
+            scaled[j] = diag[original] * dx[original] / dxnorm;
         }
-        let rt = r.transpose().to_owned();
-        rt.solve_lower_triangular_in_place(&mut rhs, Par::Seq);
-        let temp: Vec<_> = (0..n).map(|j| rhs[(j, 0)]).collect();
-        let temp_norm = norm2(&temp);
+        let mut rhs = MatMut::from_column_major_slice_mut(&mut scaled, n, 1);
+        r.as_ref()
+            .transpose()
+            .solve_lower_triangular_in_place(&mut rhs, Par::Seq);
+        let temp_norm = norm2(&scaled);
         if temp_norm != 0.0 {
             parl = ((fp / delta) / temp_norm) / temp_norm;
         }
     }
 
     // MINPACK's upper bound ||Rᵀ qtf / D|| / delta.
-    let mut scaled = vec![0.0; n];
     for j in 0..n {
         scaled[j] = r_t_qtf[j] / diag[perm[j]];
     }
@@ -622,21 +617,16 @@ fn lmpar_step(
             }
             augmented[(n + j, j)] = sqrt_par * diag[perm[j]];
         }
-        let mut rhs = Mat::<f64>::zeros(2 * n, 1);
-        for i in 0..n {
-            rhs[(i, 0)] = factor.qtf[i];
-        }
+        let mut rhs = vec![0.0; 2 * n];
+        rhs[..n].copy_from_slice(&factor.qtf);
         let damped_qr = augmented.col_piv_qr(Par::Seq);
-        damped_qr.solve_lstsq_in_place(&mut rhs, Par::Seq);
+        let mut rhs_matrix = MatMut::from_column_major_slice_mut(&mut rhs, 2 * n, 1);
+        damped_qr.solve_lstsq_in_place(&mut rhs_matrix, Par::Seq);
         // `SolveLstsq` applies the inverse pivot internally, so rows are already in
         // the augmented matrix's original (MINPACK pivoted-Jacobian) variable order.
-        let mut pivoted = vec![0.0; n];
-        for j in 0..n {
-            pivoted[j] = rhs[(j, 0)];
-        }
         let mut gn_damped = vec![0.0; n];
         for j in 0..n {
-            gn_damped[perm[j]] = pivoted[j];
+            gn_damped[perm[j]] = rhs[j];
         }
         best_p = gn_damped.iter().map(|&x| -x).collect();
         for i in 0..n {
@@ -654,16 +644,16 @@ fn lmpar_step(
 
         // A QR of the augmented factor gives S such that SᵀS=RᵀR+par*D².
         let s_qr = augmented.qr(Par::Seq);
-        let s = s_qr.thin_R().to_owned();
-        let mut correction = Mat::zeros(n, 1);
+        let mut correction = vec![0.0; n];
         for j in 0..n {
             let original = perm[j];
-            correction[(j, 0)] = diag[original] * dx[original] / new_dxnorm;
+            correction[j] = diag[original] * dx[original] / new_dxnorm;
         }
-        let st = s.transpose().to_owned();
-        st.solve_lower_triangular_in_place(&mut correction, Par::Seq);
-        let temp: Vec<_> = (0..n).map(|j| correction[(j, 0)]).collect();
-        let temp_norm = norm2(&temp);
+        let mut correction_matrix = MatMut::from_column_major_slice_mut(&mut correction, n, 1);
+        s_qr.thin_R()
+            .transpose()
+            .solve_lower_triangular_in_place(&mut correction_matrix, Par::Seq);
+        let temp_norm = norm2(&correction);
         if temp_norm == 0.0 {
             return Ok(LmStep {
                 p: best_p,
@@ -717,17 +707,17 @@ fn column_norms(a: &[f64], rows: usize, cols: usize) -> Vec<f64> {
 }
 
 fn scaled_norm(x: &[f64], scale: &[f64]) -> f64 {
-    let mut values = Vec::with_capacity(x.len());
-    for (&xi, &di) in x.iter().zip(scale) {
-        values.push(xi * di);
-    }
-    norm2(&values)
+    norm2_iter(x.iter().zip(scale).map(|(&xi, &di)| xi * di))
 }
 
 fn norm2(x: &[f64]) -> f64 {
+    norm2_iter(x.iter().copied())
+}
+
+fn norm2_iter(values: impl IntoIterator<Item = f64>) -> f64 {
     let mut scale = 0.0;
     let mut sum = 1.0;
-    for &value in x {
+    for value in values {
         let a = value.abs();
         if a == 0.0 {
             continue;
@@ -818,7 +808,7 @@ struct HybridFactor {
 }
 
 fn factor_hybrid_jacobian(jac: &[f64], n: usize, residual: &[f64]) -> HybridFactor {
-    let a = MatRef::from_column_major_slice(jac, n, n).to_owned();
+    let a = MatRef::from_column_major_slice(jac, n, n);
     let qr = a.qr(Par::Seq);
     let q = qr.compute_thin_Q(Par::Seq);
     let r = qr.thin_R().to_owned();
@@ -1002,9 +992,10 @@ fn matref_vecmul(a: MatRef<'_, f64>, x: &[f64]) -> Vec<f64> {
 /// MINPACK's dogleg construction with colmat triangular solves and products.
 fn dogleg(factor: &HybridFactor, diag: &[f64], delta: f64) -> Vec<f64> {
     let n = diag.len();
-    let mut r = factor.r.clone();
+    let mut regularized_r = None;
     for j in 0..n {
-        if r[(j, j)] == 0.0 {
+        if factor.r[(j, j)] == 0.0 {
+            let r = regularized_r.get_or_insert_with(|| factor.r.clone());
             let mut largest = 0.0_f64;
             for i in 0..=j {
                 largest = largest.max(r[(i, j)].abs());
@@ -1013,12 +1004,11 @@ fn dogleg(factor: &HybridFactor, diag: &[f64], delta: f64) -> Vec<f64> {
             r[(j, j)] = if replacement == 0.0 { EPS } else { replacement };
         }
     }
-    let mut gn_rhs = Mat::zeros(n, 1);
-    for i in 0..n {
-        gn_rhs[(i, 0)] = factor.qtf[i];
-    }
-    r.solve_upper_triangular_in_place(&mut gn_rhs, Par::Seq);
-    let mut gn: Vec<f64> = (0..n).map(|i| gn_rhs[(i, 0)]).collect();
+    let mut gn = factor.qtf.clone();
+    let mut gn_rhs = MatMut::from_column_major_slice_mut(&mut gn, n, 1);
+    let r = regularized_r.as_ref().unwrap_or(&factor.r);
+    r.as_ref()
+        .solve_upper_triangular_in_place(&mut gn_rhs, Par::Seq);
     let qnorm = scaled_norm(&gn, diag);
     if qnorm <= delta {
         return gn;

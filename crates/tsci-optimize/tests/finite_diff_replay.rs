@@ -264,6 +264,87 @@ fn three_point_bounds_select_forward_and_backward_one_sided_formulas() {
 }
 
 #[test]
+fn bounded_three_point_constant_large_offset_returns_zero() {
+    let bounds = Bounds::new(vec![0.0], vec![1.0]).unwrap();
+    let jacobian = approx_derivative(
+        &[0.0],
+        |_: &[f64]| 1e308,
+        &DiffOptions::new(DifferenceMethod::ThreePoint)
+            .with_absolute_step(StepSize::Scalar(0.1))
+            .with_bounds(&bounds),
+    )
+    .unwrap();
+
+    assert_eq!(jacobian.get(0, 0), Some(0.0));
+}
+
+#[test]
+fn two_point_difference_avoids_overflow_for_representable_large_slope() {
+    let jacobian = approx_derivative(
+        &[-1.0],
+        |x: &[f64]| 1e308 * x[0],
+        &DiffOptions::new(DifferenceMethod::TwoPoint).with_absolute_step(StepSize::Scalar(2.0)),
+    )
+    .unwrap();
+
+    assert_eq!(jacobian.get(0, 0), Some(1e308));
+}
+
+#[test]
+fn bounded_three_point_falls_back_when_first_perturbation_rounds_to_base() {
+    let upper = f64::from_bits(1.0_f64.to_bits() + 1);
+    let bounds = Bounds::new(vec![1.0], vec![upper]).unwrap();
+    let mut trace = Vec::new();
+    let jacobian = approx_derivative(
+        &[1.0],
+        |x: &[f64]| {
+            trace.push(x[0]);
+            x[0]
+        },
+        &DiffOptions::new(DifferenceMethod::ThreePoint).with_bounds(&bounds),
+    )
+    .unwrap();
+
+    assert_eq!(jacobian.get(0, 0), Some(1.0));
+    assert_eq!(trace, vec![1.0, upper]);
+}
+
+#[test]
+fn two_point_reuses_one_probe_buffer_and_restores_unperturbed_coordinates() {
+    let x = [1.0, -2.0, 0.5];
+    let mut trace = Vec::new();
+    let mut pointers = Vec::new();
+    let jacobian = approx_fprime(
+        &x,
+        |point: &[f64]| {
+            pointers.push(point.as_ptr() as usize);
+            trace.push(point.to_vec());
+            point.iter().sum::<f64>()
+        },
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(trace.len(), x.len() + 1);
+    assert!(pointers.iter().all(|pointer| *pointer == pointers[0]));
+    assert_eq!(trace[0].as_slice(), x);
+    for (coordinate, evaluated) in trace.iter().skip(1).enumerate() {
+        for (index, (&actual, &base)) in evaluated.iter().zip(&x).enumerate() {
+            if coordinate != index {
+                assert_eq!(
+                    actual, base,
+                    "coordinate {index} changed during column {coordinate}"
+                );
+            }
+        }
+    }
+    assert!(jacobian
+        .as_column_major_slice()
+        .iter()
+        .all(|derivative| (derivative - 1.0).abs() < 1e-8));
+}
+
+#[test]
 fn bounded_three_point_keeps_a_central_step_when_one_step_fits_each_side() {
     let id = "bounded_three_point_central_threshold";
     let expected = run(id);

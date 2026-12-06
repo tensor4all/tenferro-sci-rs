@@ -395,6 +395,15 @@ pub enum FunctionValue<T> {
     Vector(Vec<T>),
 }
 
+impl<T> FunctionValue<T> {
+    pub(crate) fn as_slice(&self) -> &[T] {
+        match self {
+            Self::Scalar(value) => std::slice::from_ref(value),
+            Self::Vector(values) => values,
+        }
+    }
+}
+
 impl<T> From<T> for FunctionValue<T> {
     fn from(value: T) -> Self {
         Self::Scalar(value)
@@ -410,15 +419,6 @@ impl<T> From<Vec<T>> for FunctionValue<T> {
 impl<T, const N: usize> From<[T; N]> for FunctionValue<T> {
     fn from(value: [T; N]) -> Self {
         Self::Vector(value.into())
-    }
-}
-
-impl<T> FunctionValue<T> {
-    pub(crate) fn into_vec(self) -> Vec<T> {
-        match self {
-            Self::Scalar(value) => vec![value],
-            Self::Vector(values) => values,
-        }
     }
 }
 

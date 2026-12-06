@@ -136,73 +136,102 @@ where
         adjust_steps_to_bounds(x, &mut steps, method, options.bounds())?
     };
 
-    let x_base = real_input::<T>(x);
-    let f0 = evaluate(&mut function, &x_base, None)?;
-    let rows = f0.len();
+    let mut point = real_input::<T>(x);
+    let f0 = evaluate(&mut function, &point, None)?;
+    let rows = f0.as_slice().len();
     let mut values = Vec::with_capacity(rows.saturating_mul(x.len()));
 
     for index in 0..x.len() {
         let h = steps[index];
-        let column = match method {
+        match method {
             DifferenceMethod::TwoPoint => {
-                let mut x1 = x.to_vec();
-                x1[index] += h;
-                let dx = x1[index] - x[index];
-                if !x1[index].is_finite() || !dx.is_finite() || dx == 0.0 {
+                let x0 = x[index];
+                let x1 = x0 + h;
+                let dx = x1 - x0;
+                if !x1.is_finite() || !dx.is_finite() || dx == 0.0 {
                     return Err(FiniteDifferenceError::NoRepresentableStep { index });
                 }
-                let y1 = evaluate(&mut function, &real_input::<T>(&x1), Some(rows))?;
-                (0..rows)
-                    .map(|i| Ok((real_value(y1[i], i)? - real_value(f0[i], i)?) / dx))
-                    .collect::<Result<Vec<_>, FiniteDifferenceError>>()?
+                point[index] = T::from_real(x1);
+                let y1 = evaluate(&mut function, &point, Some(rows))?;
+                point[index] = T::from_real(x0);
+                append_difference_column(&mut values, &y1, &f0, dx)?;
             }
             DifferenceMethod::ThreePoint if one_sided[index] => {
-                let mut x1 = x.to_vec();
-                let mut x2 = x.to_vec();
-                x1[index] += h;
-                x2[index] += 2.0 * h;
-                let dx = x2[index] - x[index];
-                if !x1[index].is_finite() || !x2[index].is_finite() || !dx.is_finite() || dx == 0.0
+                let x0 = x[index];
+                let x1 = x0 + h;
+                let x2 = x0 + 2.0 * h;
+                let dx1 = x1 - x0;
+                let dx2 = x2 - x0;
+                if !x1.is_finite()
+                    || !x2.is_finite()
+                    || !dx1.is_finite()
+                    || !dx2.is_finite()
+                    || dx2 == 0.0
                 {
                     return Err(FiniteDifferenceError::NoRepresentableStep { index });
                 }
-                let y1 = evaluate(&mut function, &real_input::<T>(&x1), Some(rows))?;
-                let y2 = evaluate(&mut function, &real_input::<T>(&x2), Some(rows))?;
-                (0..rows)
-                    .map(|i| {
-                        Ok((-3.0 * real_value(f0[i], i)? + 4.0 * real_value(y1[i], i)?
-                            - real_value(y2[i], i)?)
-                            / dx)
-                    })
-                    .collect::<Result<Vec<_>, FiniteDifferenceError>>()?
+                // A bound can leave only one representable neighbor. In that case the planned
+                // first point can round back to x0, so use the distinct point with a first-order
+                // quotient instead of applying the equally-spaced three-point formula to it.
+                if dx1 == 0.0 || dx1 == dx2 {
+                    point[index] = T::from_real(x2);
+                    let y2 = evaluate(&mut function, &point, Some(rows))?;
+                    point[index] = T::from_real(x0);
+                    append_difference_column(&mut values, &y2, &f0, dx2)?;
+                } else {
+                    point[index] = T::from_real(x1);
+                    let y1 = evaluate(&mut function, &point, Some(rows))?;
+                    point[index] = T::from_real(x2);
+                    let y2 = evaluate(&mut function, &point, Some(rows))?;
+                    point[index] = T::from_real(x0);
+                    append_one_sided_column(&mut values, &f0, &y1, &y2, dx1, dx2, index)?;
+                }
             }
             DifferenceMethod::ThreePoint => {
-                let mut x1 = x.to_vec();
-                let mut x2 = x.to_vec();
-                x1[index] -= h;
-                x2[index] += h;
-                let dx = x2[index] - x1[index];
-                if !x1[index].is_finite() || !x2[index].is_finite() || !dx.is_finite() || dx == 0.0
-                {
+                let x0 = x[index];
+                let x1 = x0 - h;
+                let x2 = x0 + h;
+                let dx = x2 - x1;
+                if !x1.is_finite() || !x2.is_finite() || !dx.is_finite() || dx == 0.0 {
                     return Err(FiniteDifferenceError::NoRepresentableStep { index });
                 }
-                let y1 = evaluate(&mut function, &real_input::<T>(&x1), Some(rows))?;
-                let y2 = evaluate(&mut function, &real_input::<T>(&x2), Some(rows))?;
-                (0..rows)
-                    .map(|i| Ok((real_value(y2[i], i)? - real_value(y1[i], i)?) / dx))
-                    .collect::<Result<Vec<_>, FiniteDifferenceError>>()?
+                if x1 == x0 || x2 == x0 || x1 == x2 {
+                    let (x_eval, dx) =
+                        if x1 == x0 || (x2 != x0 && (x2 - x0).abs() >= (x1 - x0).abs()) {
+                            (x2, x2 - x0)
+                        } else {
+                            (x1, x1 - x0)
+                        };
+                    if dx == 0.0 || !dx.is_finite() {
+                        return Err(FiniteDifferenceError::NoRepresentableStep { index });
+                    }
+                    point[index] = T::from_real(x_eval);
+                    let y = evaluate(&mut function, &point, Some(rows))?;
+                    point[index] = T::from_real(x0);
+                    append_difference_column(&mut values, &y, &f0, dx)?;
+                } else {
+                    point[index] = T::from_real(x1);
+                    let y1 = evaluate(&mut function, &point, Some(rows))?;
+                    point[index] = T::from_real(x2);
+                    let y2 = evaluate(&mut function, &point, Some(rows))?;
+                    point[index] = T::from_real(x0);
+                    append_difference_column(&mut values, &y2, &y1, dx)?;
+                }
             }
             DifferenceMethod::ComplexStep => {
                 if h == 0.0 || h.is_nan() {
                     return Err(FiniteDifferenceError::NoRepresentableStep { index });
                 }
-                let mut x1 = x_base.clone();
-                x1[index] = x1[index].with_imaginary_delta(h);
-                let y1 = evaluate(&mut function, &x1, Some(rows))?;
-                (0..rows).map(|i| y1[i].imaginary_component() / h).collect()
+                point[index] = point[index].with_imaginary_delta(h);
+                let y1 = evaluate(&mut function, &point, Some(rows))?;
+                point[index] = T::from_real(x[index]);
+                values.extend(
+                    y1.as_slice()
+                        .iter()
+                        .map(|value| value.imaginary_component() / h),
+                );
             }
-        };
-        values.extend(column);
+        }
     }
 
     Ok(Jacobian::from_column_major(rows, x.len(), values))
@@ -212,22 +241,98 @@ fn evaluate<T, F, R>(
     function: &mut F,
     point: &[T],
     expected: Option<usize>,
-) -> Result<Vec<T>, FiniteDifferenceError>
+) -> Result<FunctionValue<T>, FiniteDifferenceError>
 where
     F: FnMut(&[T]) -> R,
     R: Into<FunctionValue<T>>,
 {
-    let value = function(point).into().into_vec();
-    match expected {
-        Some(expected) if value.len() != expected => {
-            return Err(FiniteDifferenceError::OutputDimensionMismatch {
-                expected,
-                actual: value.len(),
-            });
+    let value = function(point).into();
+    if let Some(expected) = expected {
+        let actual = value.as_slice().len();
+        if actual != expected {
+            return Err(FiniteDifferenceError::OutputDimensionMismatch { expected, actual });
         }
-        _ => {}
     }
     Ok(value)
+}
+
+fn append_difference_column<T: InputScalar>(
+    output: &mut Vec<f64>,
+    upper: &FunctionValue<T>,
+    lower: &FunctionValue<T>,
+    dx: f64,
+) -> Result<(), FiniteDifferenceError> {
+    let upper_values = upper.as_slice();
+    let lower_values = lower.as_slice();
+    for (index, (&upper, &lower)) in upper_values.iter().zip(lower_values).enumerate() {
+        let upper = real_value(upper, index)?;
+        let lower = real_value(lower, index)?;
+        output.push(difference_quotient(upper, lower, dx));
+    }
+    Ok(())
+}
+
+fn append_one_sided_column<T: InputScalar>(
+    output: &mut Vec<f64>,
+    base: &FunctionValue<T>,
+    first: &FunctionValue<T>,
+    second: &FunctionValue<T>,
+    dx1: f64,
+    dx2: f64,
+    index: usize,
+) -> Result<(), FiniteDifferenceError> {
+    let base_values = base.as_slice();
+    let first_values = first.as_slice();
+    let second_values = second.as_slice();
+    let gap = dx2 - dx1;
+    if gap == 0.0 || !gap.is_finite() {
+        return Err(FiniteDifferenceError::NoRepresentableStep { index });
+    }
+    let first_weight = dx2 / gap;
+    let second_weight = dx1 / gap;
+    for (index, ((&base, &first), &second)) in base_values
+        .iter()
+        .zip(first_values)
+        .zip(second_values)
+        .enumerate()
+    {
+        let base_value = real_value(base, index)?;
+        let first_slope = difference_quotient(real_value(first, index)?, base_value, dx1);
+        let second_slope = difference_quotient(real_value(second, index)?, base_value, dx2);
+        output.push(weighted_difference(
+            first_weight,
+            first_slope,
+            second_weight,
+            second_slope,
+        ));
+    }
+    Ok(())
+}
+
+fn difference_quotient(upper: f64, lower: f64, dx: f64) -> f64 {
+    let difference = upper - lower;
+    if difference.is_finite() {
+        difference / dx
+    } else {
+        // Opposite-sign finite values can overflow on subtraction even when the quotient fits.
+        upper / dx - lower / dx
+    }
+}
+
+fn weighted_difference(a: f64, x: f64, b: f64, y: f64) -> f64 {
+    let first = a * x;
+    let second = b * y;
+    let direct = first - second;
+    if first.is_finite() && second.is_finite() {
+        return direct;
+    }
+
+    // Scale before combining when two overflowing products have opposite signs.
+    let scale = x.abs().max(y.abs());
+    if scale == 0.0 {
+        return 0.0;
+    }
+    scale * (a * (x / scale) - b * (y / scale))
 }
 
 fn real_input<T: InputScalar>(x: &[f64]) -> Vec<T> {

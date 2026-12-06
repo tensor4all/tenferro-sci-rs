@@ -10,11 +10,13 @@
 //!
 //! | `scipy.optimize` | `tsci_optimize::nelder_mead` | Agreement |
 //! |---|---|---|
-//! | `minimize(method="Nelder-Mead")`, `fmin` (`_minimize_neldermead`) | [`NelderMeadState`], [`minimize`], [`fmin`] | Recorded requests, accepted best points, final simplex, status, iterations and evaluation counts match SciPy 1.16.3; values are within `2e-10 * max(1, abs(a), abs(b))` in `tests/nelder_mead_replay.rs`. |
+//! | `minimize(method="Nelder-Mead")`, `fmin` (`_minimize_neldermead`) | [`NelderMeadState`], [`minimize`], [`fmin`] | Recorded requests, accepted best points, status, iterations and evaluation counts match SciPy 1.16.3. On a maxfev-interrupted shrink, unevaluated vertices stay at their last evaluated coordinates so the final simplex keeps each coordinate/value pair coherent; SciPy 1.16.3 can report a newly shrunk coordinate with its old value. See `tests/nelder_mead_replay.rs` and `tests/nelder_mead_maxfev_coherence.rs`. |
 //!
 //! Supports classical and adaptive coefficients, an explicit initial simplex,
 //! and SciPy's coordinate clipping/reflection rules for bounds. Evaluation and
-//! iteration limits retain SciPy's status priority and partial-shrink behavior.
+//! iteration limits retain SciPy's status priority. A partial shrink reports
+//! each evaluated update and leaves later vertices at their last evaluated
+//! coordinates.
 //!
 //! # Example
 //!

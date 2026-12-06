@@ -1,6 +1,6 @@
 //! Bounded L-BFGS-B as an ask/tell iteration.
 
-use super::compact::Compact;
+use super::compact::{Compact, PairProducts};
 use super::config::LbfgsbConfig;
 use crate::lbfgs::memory::{Memory, Push};
 use crate::linesearch::{MoreThuente, MoreThuenteConfig, Reason, Step as LsStep};
@@ -77,6 +77,7 @@ pub struct LbfgsbState<V: Vector + AsRef<[f64]> + AsMut<[f64]>> {
     y: V,
     f: f64,
     memory: Memory<V>,
+    pair_products: PairProducts,
     ls: Option<MoreThuente>,
     ls_config: Option<MoreThuenteConfig>,
     gd0: f64,
@@ -117,6 +118,7 @@ impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> LbfgsbState<V> {
             y: x0.clone(),
             f: f64::NAN,
             memory: Memory::new(cfg.optimizer().m(), &x0),
+            pair_products: PairProducts::new(cfg.optimizer().m()),
             ls: None,
             ls_config: None,
             gd0: 0.0,
@@ -254,7 +256,12 @@ impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> LbfgsbState<V> {
     }
 
     fn start_search(&mut self, cfg: &LbfgsbConfig, ctx: &mut V::Ctx) {
-        let Some(compact) = Compact::new(&self.memory, ctx, self.x.as_ref().len()) else {
+        let Some(compact) = Compact::new(
+            &self.memory,
+            &self.pair_products,
+            self.x.as_ref().len(),
+            cfg.optimizer().h0(),
+        ) else {
             self.search_failed(cfg, ctx);
             return;
         };
@@ -384,8 +391,14 @@ impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> LbfgsbState<V> {
         let dr = (dphi - self.gd0) * alpha;
         let ddum = -self.gd0 * alpha;
         let rr = self.y.dot(ctx, &self.y);
-        if self.memory.push(&self.s, &self.y, dr, ddum, rr) == Push::Skipped {
-            self.skipped_pairs += 1;
+        match self.memory.push(&self.s, &self.y, dr, ddum, rr) {
+            Push::Stored => {
+                if !self.pair_products.push(&self.memory, ctx) {
+                    self.search_failed(cfg, ctx);
+                    return;
+                }
+            }
+            Push::Skipped => self.skipped_pairs += 1,
         }
         self.start_search(cfg, ctx);
     }
@@ -397,6 +410,7 @@ impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> LbfgsbState<V> {
             self.terminated = Some(Termination::LineSearchFailed);
         } else {
             self.memory.clear();
+            self.pair_products.clear();
             self.restarts += 1;
             self.start_search(cfg, ctx);
         }

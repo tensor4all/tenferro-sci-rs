@@ -85,11 +85,8 @@ where
 
     match direction {
         CheckGradDirection::All => {
-            let numerical = approx_fprime(
-                x,
-                |point| function(point).into().into_vec(),
-                Some(StepSize::Scalar(epsilon)),
-            )?;
+            let numerical =
+                approx_fprime(x, |point| function(point), Some(StepSize::Scalar(epsilon)))?;
             let expected = numerical.as_column_major_slice().len();
             if analytical.len() != expected {
                 return Err(FiniteDifferenceError::GradientDimensionMismatch {
@@ -115,14 +112,14 @@ where
                     return Err(FiniteDifferenceError::NonFiniteDirection { index });
                 }
             }
-            let direction = direction.to_vec();
+            let direction_vector = direction.to_vec();
             let mut along_line = |step: &[f64]| {
                 let point: Vec<f64> = x
                     .iter()
-                    .zip(&direction)
+                    .zip(direction.iter())
                     .map(|(&xi, &vi)| xi + step[0] * vi)
                     .collect();
-                function(&point).into().into_vec()
+                function(&point)
             };
             let numerical =
                 approx_fprime(&[0.0], &mut along_line, Some(StepSize::Scalar(epsilon)))?;
@@ -135,7 +132,7 @@ where
                     gradient: analytical.len(),
                 });
             }
-            let analytical_directional = analytical.dot(&mut (), &direction);
+            let analytical_directional = analytical.dot(&mut (), &direction_vector);
             let numerical_directional = numerical.as_column_major_slice().first().copied().ok_or(
                 FiniteDifferenceError::OutputDimensionMismatch {
                     expected: 1,

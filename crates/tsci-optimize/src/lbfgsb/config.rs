@@ -152,6 +152,9 @@ impl Bounds {
 ///
 /// The numerical stopping and line-search options are the same validated options used by
 /// [`crate::lbfgs::LbfgsConfig`]. `scipy_default` uses SciPy 1.16.3's defaults.
+/// The bounded compact Hessian honors `h0`.
+/// [`H0::ScaledGamma`](crate::lbfgs::H0::ScaledGamma) uses the newest stored pair's scaling.
+/// [`H0::FixedIdentity`](crate::lbfgs::H0::FixedIdentity) uses `H₀ = I` (`θ = 1`).
 ///
 /// # Examples
 ///
@@ -197,7 +200,7 @@ impl LbfgsbConfig {
         &self.bounds
     }
 
-    /// The shared L-BFGS stopping and memory options.
+    /// The L-BFGS stopping, memory, and initial-Hessian options used by the bounded optimizer.
     pub fn optimizer(&self) -> &LbfgsConfig {
         &self.optimizer
     }
