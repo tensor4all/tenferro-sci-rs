@@ -376,8 +376,8 @@ impl Newton {
                     * self.restore_ordinates
             }
             std::cmp::Ordering::Greater => {
-                let negative =
-                    leading.hi().is_sign_negative() ^ (negative && (degree - order) % 2 != 0);
+                let negative = leading.hi().is_sign_negative()
+                    ^ (negative && !(degree - order).is_multiple_of(2));
                 f64::INFINITY.copysign(if negative { -1.0 } else { 1.0 })
             }
         }

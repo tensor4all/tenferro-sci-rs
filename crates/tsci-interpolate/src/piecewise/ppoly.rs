@@ -673,13 +673,10 @@ impl PPoly<f64> {
                             }
                         }),
                 );
-                in_interval.sort_by(|a, b| {
-                    if self.ascending {
-                        a.total_cmp(b)
-                    } else {
-                        b.total_cmp(a)
-                    }
-                });
+                in_interval.sort_by(f64::total_cmp);
+                if !self.ascending {
+                    in_interval.reverse();
+                }
                 for &root in &in_interval {
                     if roots
                         .last()
