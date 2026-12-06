@@ -19,6 +19,7 @@
 //! | `_linesearch.scalar_search_wolfe1` | [`linesearch::scalar_search_wolfe1`] | The same, plus `None` ↔ `alpha: None` |
 //! | `_linesearch.scalar_search_wolfe2` (`_zoom`, `_cubicmin`, `_quadmin`) | [`linesearch::scalar_search_wolfe2`], [`linesearch::zoom::Zoom`] | Steps within 1e-12 relative, the kind and order of every φ/φ'/extra-condition request and the counts equal on the recorded runs; a NaN or −inf φ and a non-finite φ' stop the search ([`linesearch::zoom::Reason::NonFiniteValue`]) where SciPy goes on, a +inf φ is a failed trial as in SciPy (`tests/data/zoom/README.md`) |
 //! | `optimize.line_search` (`_linesearch.line_search_wolfe2`) | the scalar driver and [`linesearch::zoom`]; the vector form comes with the `Vector` trait | The scalar part as above; the recorded line runs replay SciPy's own φ/φ' values |
+//! | `leastsq`, `least_squares(method="lm")` (`_minpack_py`, `_lsq.least_squares`, MINPACK `lmdif`/`lmder`) | [`least_squares`] | Noisy quadratic and Rosenbrock solutions/costs agree within the fixture tolerances; evaluation counts and stable Rosenbrock status cases agree; noisy finite-difference status and optimality rounding are recorded explicitly in `tests/data/minpack/README.md` |
 //! | `minimize(method="L-BFGS-B", bounds=None)` (`_lbfgsb_py._minimize_lbfgsb`, `__lbfgsb.c`) | [`minimize`], [`lbfgs::LbfgsState`], [`lbfgs::LbfgsConfig::scipy_default`] | On every recorded run: counts of evaluations, iterations, stored pairs and restarts and the termination equal; every requested point within `32 ε` times the absolute-value scale of its computation plus the measured deviation of SciPy's own direction from the exact one (`C_X · ε · x_scale + x_slack`; `tests/data/lbfgs/README.md` derives both; five long small-memory runs are cut at a recorded `maxiter`, because last-digit differences are amplified past that point). Live runs on closed-form problems: the same counts as SciPy on the committed problems |
 //! | `minimize(method="BFGS")` (`_optimize._minimize_bfgs`, `_line_search_wolfe12`, `wolfe1` branch) | [`bfgs::BfgsState`], [`bfgs::minimize`], [`bfgs::BfgsConfig::scipy_default`] | Evaluation and iteration counts and termination equal and requested points within the tolerance of `tests/data/bfgs/README.md` on the runs where `wolfe2` never fires; on the recorded fallback runs per run, as `tests/data/bfgs/README.md` states (`exact`, `outcome` or `divergence`) |
 //!
@@ -123,7 +124,9 @@
 
 pub mod bfgs;
 pub mod lbfgs;
+pub mod least_squares;
 pub mod linesearch;
+mod minpack;
 mod optimizer;
 mod real;
 pub mod vector;
