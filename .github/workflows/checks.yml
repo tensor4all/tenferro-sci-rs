@@ -313,6 +313,9 @@ jobs:
       - name: Compare the regenerated L-BFGS data with the committed CSVs
         run: uv run scripts/gen_minimize_lbfgs_reference.py --check
 
+      - name: Compare the regenerated bounded L-BFGS-B data with the committed CSVs
+        run: uv run scripts/gen_minimize_lbfgsb_reference.py --check
+
       # The BFGS data: counts, termination, messages and options exactly; SciPy's recorded float states (x, f, g, p and the
       # per-step H_k, s, y, H_k+1, g_k+1, p_k+1) within SCIPY_REPRO_RTOL = 1e-6 per component relative to the run's scale on each
       # run's comparison prefix (the final scalars of runs.csv against the run's largest |x|, |f|, |g|); the drift past the
