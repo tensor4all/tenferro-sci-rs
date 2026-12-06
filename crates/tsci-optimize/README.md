@@ -1,8 +1,9 @@
 # tsci-optimize
 
-Pure Rust unconstrained optimization algorithms on caller-defined vectors:
-L-BFGS, BFGS and strong-Wolfe line searches. The crate implements the
-unconstrained `bounds=None` path of SciPy's L-BFGS-B and SciPy's BFGS method.
+Pure Rust optimization algorithms on caller-defined vectors and scalar
+functions: L-BFGS, BFGS, strong-Wolfe line searches, and scalar root finding.
+The crate implements the unconstrained `bounds=None` path of SciPy's L-BFGS-B
+and SciPy's BFGS method, alongside SciPy's scalar root algorithms.
 
 See the [SciPy mapping table](https://docs.rs/tsci-optimize/latest/tsci_optimize/#scipy-mapping)
 for the function mapping and documented accuracy bounds.

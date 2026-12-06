@@ -126,6 +126,7 @@ pub mod lbfgs;
 pub mod linesearch;
 mod optimizer;
 mod real;
+pub mod root_scalar;
 pub mod vector;
 
 pub use optimizer::{minimize, Optimizer};
