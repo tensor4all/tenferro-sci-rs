@@ -1,7 +1,7 @@
 # tsci-optimize
 
 Pure Rust optimization algorithms on caller-defined vectors and scalar
-functions. The crate provides bounded and unconstrained L-BFGS, BFGS,
+functions. The crate provides bounded and unconstrained L-BFGS, BFGS, Nelder–Mead,
 strong-Wolfe line searches, MINPACK Levenberg–Marquardt least squares,
 nonlinear systems, scalar root finding, fixed-point iteration, scalar
 minimization, and finite-difference derivatives.
@@ -36,3 +36,6 @@ Scalar minimizers expose resumable ask/tell states and closure drivers through
 three bracket points, while bounded minimization accepts finite bounds. Their
 reports include the result, status, iterations, and objective-call count.
 SciPy's `fminbound` scalar-only return is represented by the same richer report.
+
+Nelder–Mead tests replay objective requests, accepted best points, final simplex
+values, counts, and statuses against SciPy.
