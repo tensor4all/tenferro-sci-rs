@@ -1,7 +1,8 @@
 use std::ops::Deref;
 
 use super::{
-    expected_samples, hermite_coefficients, validate_knots, Extrapolate, PPoly, PiecewiseError,
+    expected_samples, hermite_coefficients, scaled_hermite_coefficients, validate_knots,
+    Extrapolate, PPoly, PiecewiseError,
 };
 use crate::Scalar;
 
@@ -90,7 +91,7 @@ impl<T: Scalar> CubicHermiteSpline<T> {
             .checked_mul(stride)
             .ok_or(PiecewiseError::SizeOverflow("Hermite coefficient"))?;
         let mut coefficients = vec![T::zero(); size];
-        for interval in 0..intervals {
+        'intervals: for interval in 0..intervals {
             for entry in 0..batch {
                 let i = interval * batch + entry;
                 let (y0, y1) = (y[i], y[i + batch]);
@@ -98,19 +99,61 @@ impl<T: Scalar> CubicHermiteSpline<T> {
                 let (c, overflowed) =
                     hermite_coefficients::<T, true>(x[interval], x[interval + 1], y0, y1, d0, d1);
                 if overflowed {
-                    return Err(PiecewiseError::UnrepresentableCoefficients {
-                        interval,
-                        component: entry,
-                    });
+                    Self::retry_interval(interval, x, y, dydx, batch, stride, &mut coefficients)?;
+                    continue 'intervals;
                 }
                 for power in 0..4 {
                     coefficients[power * stride + interval * batch + entry] = c[power];
                 }
             }
         }
+        // A width may overflow even though dividing by it left finite
+        // coefficients. The full span bounds every individual width.
+        if !(x[intervals] - x[0]).is_finite()
+            && let Some(interval) = x.windows(2).position(|k| !(k[1] - k[0]).is_finite())
+        {
+            // Strictly ordered finite knots have at most one such interval:
+            // two overflowing widths would exceed the span from -MAX to MAX.
+            Self::retry_interval(interval, x, y, dydx, batch, stride, &mut coefficients)?;
+        }
         Ok(Self {
             ppoly: PPoly::new(coefficients, 3, x.to_vec(), batch_shape, extrapolate)?,
         })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn retry_interval(
+        interval: usize,
+        x: &[f64],
+        y: &[T],
+        dydx: &[T],
+        batch: usize,
+        stride: usize,
+        coefficients: &mut [T],
+    ) -> Result<(), PiecewiseError> {
+        let (x0, x1) = (x[interval], x[interval + 1]);
+        let wide = !(x1 - x0).is_finite();
+        for component in 0..batch {
+            let i = interval * batch + component;
+            let (y0, y1) = (y[i], y[i + batch]);
+            let (d0, d1) = (dydx[i], dydx[i + batch]);
+            let (mut c, overflowed) = hermite_coefficients::<T, true>(x0, x1, y0, y1, d0, d1);
+            if overflowed || (wide && [y0, y1, d0, d1].iter().all(|v| v.is_finite())) {
+                let (a, b) = scaled_hermite_coefficients(x0, x1, y0, y1, d0, d1);
+                if !a.is_finite() || !b.is_finite() {
+                    return Err(PiecewiseError::UnrepresentableCoefficients {
+                        interval,
+                        component,
+                    });
+                }
+                c = [a, b, d0, y0];
+            }
+            for power in 0..4 {
+                coefficients[power * stride + i] = c[power];
+            }
+        }
+        Ok(())
     }
 
     /// Borrows the shared piecewise-polynomial representation.

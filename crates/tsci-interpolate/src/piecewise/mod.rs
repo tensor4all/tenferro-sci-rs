@@ -137,58 +137,23 @@ pub(crate) fn hermite_coefficients<T: Scalar, const CHECK_RANGE: bool>(
     let width = T::from_real(h);
     let a = (d0 + d1 - two * delta).fdiv(width).fdiv(width);
     let b = (T::from_real(3.0) * delta - two * d0 - d1).fdiv(width);
-    if a.is_finite() && b.is_finite() && (!CHECK_RANGE || h.is_finite()) {
+    if a.is_finite() && b.is_finite() {
         return ([a, b, d0, y0], false);
     }
-    if CHECK_RANGE {
-        return retry_hermite_coefficients(x0, x1, y0, y1, d0, d1, delta);
-    }
-    let (a, b) = hermite_error_coefficients(width, delta, d0, d1);
-    ([a, b, d0, y0], false)
-}
 
-#[inline]
-fn hermite_error_coefficients<T: Scalar>(width: T, delta: T, d0: T, d1: T) -> (T, T) {
     // Large slopes on a tiny interval can amplify roundoff in the power
     // coefficients to infinity, even for an exactly linear segment.
     let left_error = d0 - delta;
     let right_error = d1 - delta;
     let a = (left_error + right_error).fdiv(width).fdiv(width);
     let b = -(left_error + left_error + right_error).fdiv(width);
-    (a, b)
+    let overflowed = CHECK_RANGE
+        && (!a.is_finite() || !b.is_finite())
+        && [y0, y1, d0, d1].iter().all(|value| value.is_finite());
+    ([a, b, d0, y0], overflowed)
 }
 
-#[cold]
-#[inline(never)]
-fn retry_hermite_coefficients<T: Scalar>(
-    x0: f64,
-    x1: f64,
-    y0: T,
-    y1: T,
-    d0: T,
-    d1: T,
-    delta: T,
-) -> ([T; 4], bool) {
-    let h = x1 - x0;
-    let (a, b) = hermite_error_coefficients(T::from_real(h), delta, d0, d1);
-    if (!a.is_finite() || !b.is_finite() || !h.is_finite())
-        && [y0, y1, d0, d1].iter().all(|value| value.is_finite())
-    {
-        let (a, b) = scaled_hermite_coefficients(x0, x1, y0, y1, d0, d1, delta);
-        return ([a, b, d0, y0], !a.is_finite() || !b.is_finite());
-    }
-    ([a, b, d0, y0], false)
-}
-
-fn scaled_hermite_coefficients<T: Scalar>(
-    x0: f64,
-    x1: f64,
-    y0: T,
-    y1: T,
-    d0: T,
-    d1: T,
-    delta: T,
-) -> (T, T) {
+fn scaled_hermite_coefficients<T: Scalar>(x0: f64, x1: f64, y0: T, y1: T, d0: T, d1: T) -> (T, T) {
     let h = x1 - x0;
     let wide = !h.is_finite();
     let divide = |value: T| {
@@ -201,6 +166,7 @@ fn scaled_hermite_coefficients<T: Scalar>(
     // Scale values and slopes by the same binary factor to leave headroom
     // for the sample difference and the two linear combinations of slopes.
     let scale = T::from_real(1.0 / 16.0);
+    let delta = (y1 - y0).fdiv(T::from_real(h));
     let delta = if !wide && delta.is_finite() {
         delta * scale
     } else {
