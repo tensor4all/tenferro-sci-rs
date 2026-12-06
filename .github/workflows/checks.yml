@@ -331,6 +331,9 @@ jobs:
       - name: Compare the regenerated MINPACK least-squares data with the committed CSVs
         run: uv run scripts/gen_minpack_least_squares_reference.py --check
 
+      - name: Compare the regenerated MINPACK root data with the committed CSVs
+        run: uv run scripts/gen_minpack_root_reference.py --check
+
   # tsci-optimize must stay pure Rust at build time (REPOSITORY_RULES: no C, C++ or Fortran build dependency). colmat is pinned with
   # default-features = false because its default `npy` feature pulls npyz -> ... -> psm -> cc; Cargo unions features across the workspace, and
   # `cargo tree -p tsci-optimize` does not see a sibling crate's features, so the tree is taken with --workspace: any member that enables colmat's defaults
