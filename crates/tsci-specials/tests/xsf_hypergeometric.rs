@@ -166,13 +166,15 @@ fn hyp2f1_minus_one<T: Num>() {
                     T::from_f64(z),
                 )
                 .to_f64();
-                let error = if expected.abs() < atol {
-                    (result - expected).abs()
+                // Absolute below `atol`, relative above it (xsf's test: `rtol` and `atol` apply to
+                // the error of their own kind).
+                let (error, tol) = if expected.abs() < atol {
+                    ((result - expected).abs(), atol)
                 } else {
-                    extended_relative_error(result, expected)
+                    (extended_relative_error(result, expected), rtol)
                 };
                 assert!(
-                    error <= (rtol * expected.abs()).max(atol),
+                    error <= tol,
                     "[{}] hyp2f1(-1, {b}, {c}, {z}) = {result:e}, expected {expected:e}, error {error:e}",
                     T::NAME
                 );

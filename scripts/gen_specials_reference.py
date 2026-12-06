@@ -3020,8 +3020,8 @@ def write_incomplete_gamma_special_values():
 #
 # Every row is `kind` + the arguments as double-double pairs + the mpmath value
 # (`stable()`: two precisions agree to 2^-150; generation fails on an unresolved
-# value). `kind` names the regime and selects the tolerance in
-# tests/hypergeometric.rs. The points cover:
+# value). `kind` names the regime the point exercises (documentation only: the tolerance of
+# tests/hypergeometric.rs is a priori, from `scale`, and never depends on it). The points cover:
 #
 # * both sides of every switch of the double-double code: hyp2f1 at x = 0
 #   (series / Pfaff), x = -1 and x = 1/2 (series / transformation to 1 - x), with the
@@ -3032,10 +3032,10 @@ def write_incomplete_gamma_special_values():
 # * poles c = 0, -1, -2, ... (c at +-1e-20 from them), x -> 1^- with c - a - b near and at
 #   integers, x < -1 with b - a near and at integers, negative integer a and b
 #   (polynomials), large |a|, |b|, |x|, subnormal and overflow transitions;
-# * fixed-seed random double-double arguments from the generator RNGH.
+# * fixed-seed random double-double arguments from the module's generator RNG (`_hrnd`): only
+#   the `hyp` mode writes these tables, and it draws from RNG's seed, before any other table.
 # --------------------------------------------------------------------------
 
-RNGH = random.Random(20261205)
 HYP_DIR = DATA
 D3, D5 = mp.mpf(1) / 3, mp.mpf(1) / 5
 
@@ -3060,19 +3060,44 @@ def _hneg_int(v):
     return v <= 0 and v == mp.floor(v)
 
 
+def _cancelling_fsum(term, n):
+    """`sum(term(j) for j < n)` to the working precision although the terms cancel: repeated with
+    the bits they cancel by added (the polynomial `2F1(-2000, -600.25; -1200.5; 1) = 2.4e53` has
+    terms up to `1e250`; at 500 bits, the precision of `hyp_scale`, its central difference was
+    noise and gave a scale of `3e250`). An exact zero is returned after 4096 extra bits."""
+    extra = 0
+    while True:
+        with mp.workprec(mp.mp.prec + extra):
+            ts = [term(j) for j in range(n)]
+            total = mp.fsum(ts)
+            big = max(abs(t) for t in ts)
+        if total == 0:
+            if extra >= 4096:
+                return total
+            extra = max(64, 2 * extra)
+            continue
+        lost = int(mp.ceil(mp.log(big / abs(total), 2))) if big > abs(total) else 0
+        if lost + 16 <= extra:
+            return +total
+        extra = lost + 64
+
+
 def mp_hyp2f1_ref(a, b, c, x):
     if x > 1 and not (_hneg_int(a) or _hneg_int(b)):
         raise ValueError("complex value")
-    if _hneg_int(c) and not ((_hneg_int(a) and a > c) or (_hneg_int(b) and b > c)):
+    # `a = c` (or `b = c`) ends the series together with the pole: the terminated sum (the
+    # convention of xsf, SciPy and the implementation).
+    if _hneg_int(c) and not ((_hneg_int(a) and a >= c) or (_hneg_int(b) and b >= c)):
         raise ValueError("pole of c")
     if x == 1 and not (_hneg_int(a) or _hneg_int(b)) and c - a - b <= 0:
         raise ValueError("divergent at x = 1")
     with mp.workprec(mp.mp.prec + _extra_bits(a, b, c, x, 1)):
-        for p, q in ((a, b), (b, a)):
+        # Both terminate: the one nearer to zero ends the series first (and before a pole of c).
+        for p, q in sorted(((a, b), (b, a)), key=lambda pq: -pq[0]):
             if _hneg_int(p) and -p <= 4000:
                 # The terminating sum: exact zeros (mpmath's hypsum cannot return one) and no hypsum failures.
                 m = int(-p)
-                return +mp.fsum(mp.rf(-m, j) * mp.rf(q, j) / (mp.rf(c, j) * mp.factorial(j)) * x**j for j in range(m + 1))
+                return _cancelling_fsum(lambda j: mp.rf(-m, j) * mp.rf(q, j) / (mp.rf(c, j) * mp.factorial(j)) * x**j, m + 1)
         return +mp.hyp2f1(a, b, c, x, maxprec=60000, maxterms=2 * 10**6)
 
 
@@ -3089,12 +3114,25 @@ def mp_hyperu_ref(a, b, x):
     with mp.workprec(mp.mp.prec + _extra_bits(a, b, x, 1) + 64):
         if _hneg_int(a) and -a <= 4000:
             m = int(-a)
-            return +((-1) ** m * mp.fsum(mp.rf(-m, k) * mp.rf(b + k, m - k) * x**k / mp.factorial(k) for k in range(m + 1)))
+            return (-1) ** m * _cancelling_fsum(lambda k: mp.rf(-m, k) * mp.rf(b + k, m - k) * x**k / mp.factorial(k), m + 1)
         if _hneg_int(a - b + 1) and (b - a - 1) <= 4000:
             m = int(b - a - 1)
             b2 = 2 - b
-            return +(x ** (1 - b) * (-1) ** m * mp.fsum(mp.rf(-m, k) * mp.rf(b2 + k, m - k) * x**k / mp.factorial(k) for k in range(m + 1)))
+            return +(x ** (1 - b) * (-1) ** m * _cancelling_fsum(lambda k: mp.rf(-m, k) * mp.rf(b2 + k, m - k) * x**k / mp.factorial(k), m + 1))
         return +mp.hyperu(a, b, x, maxprec=60000, maxterms=2 * 10**6)
+
+
+def fmt_scale(scale):
+    """`scale` with 7 digits, also beyond the range of `f64` (`hyp1f1(1.5, 1.5, 709.78)` has
+    `1.27e311`): the tests multiply it by `2^-52` or `2^-104` before it becomes a double."""
+    scale = mp.mpf(scale)
+    if scale == 0:
+        return "0.000000e+00"
+    e = int(mp.floor(mp.log10(scale)))
+    m = scale / mp.mpf(10) ** e
+    if m >= 9.9999995:
+        m, e = m / 10, e + 1
+    return "%.6fe%+03d" % (float(m), e)
 
 
 def hyp_scale(f, args, v):
@@ -3207,6 +3245,19 @@ HYP_BENCH3_H2 = [
 # `c` next to 0 (the full-run rehearsal of tenferro-sci-benchmark, #15, B set at the pin's
 # threshold 0): below `2^-1000` the series' first term `a b x / c` overflows; the values are near
 # the top of the range, finite.
+# The counterexamples of the cross-provider review of PR #115 (round 1, at 00838bb) that specials got
+# wrong: the polynomial recurrence across the zero of `c + k`, the logarithmic case with `m >= 171`
+# (`m!` overflowed), Chu-Vandermonde through a pole of `c` and with an underflowing product, the
+# Gamma quotient of a tiny `c`, and the Gauss series with an underflowing first product.
+HYP_REVIEW_H2 = [(-100.0, -10.3, -40.5, 0.8), (2000.5, -170.5, 2001.0, 0.91), (5000.5, -170.5, 5001.0, 0.91),
+                 (-5.0, -2.0, -3.0, 1.0), (-2000.0, -600.25, -1200.5, 1.0), (-20.3, -19.2, 1e-270, 1.0),
+                 (1e-162, 1e-162, 1e-323, 0.5)]
+# `hyp1f1`: the asymptotic expansion outside its regime (`a` or `b - a` a small integer, `b >> x`).
+HYP_REVIEW_H1 = [(1.0, 100.5, 25.0), (2.0, 100.5, 25.0), (3.0, 100.5, 25.0), (99.0, 100.0, -25.0), (499.5, 500.5, -25.0)]
+# `hyperu`: the large-x expansion stopped at its first term for a tiny `a`; the integer-`b` sum and
+# the polynomial with factorials beyond the range of the type.
+HYP_REVIEW_HU = [(1e-20, 150.5, 40.0), (-1e-20, 150.5, 40.0), (0.5, -175.0, 1e-4), (-200.0, -20.0, 1e-10)]
+
 HYP_TINY_C_H2 = [(0.25, 0.75, c, x) for c in (1e-305, -1e-305, -(2.0**-1010), 2.0**-1020) for x in (0.5, -0.75)]
 
 HYP_BENCH_H1 = [
@@ -3328,6 +3379,7 @@ def _h2_points():
     pts += [("benchmark", *p) for p in HYP_BENCH2_H2]
     pts += [("benchmark", *p) for p in HYP_BENCH3_H2]
     pts += [("tiny-c", *p) for p in HYP_TINY_C_H2]
+    pts += [("review", *p) for p in HYP_REVIEW_H2]
     return pts
 
 
@@ -3361,6 +3413,7 @@ def _h1_points():
     for _ in range(20):
         pts.append(("random", _hrnd(0.05, 8), _hrnd(0.05, 8), _hrnd(-120, 120)))
     pts += [("benchmark", *p) for p in HYP_BENCH_H1]
+    pts += [("review", *p) for p in HYP_REVIEW_H1]
     return pts
 
 
@@ -3401,6 +3454,7 @@ def _hu_points():
     for _ in range(10):
         pts.append(("random", _hrnd(0.01, 40), _hrnd(0.01, 40), _hrnd(1.0, 900)))
     pts += [("benchmark", *p) for p in HYP_BENCH_HU]
+    pts += [("review", *p) for p in HYP_REVIEW_HU]
     return pts
 
 
@@ -3446,7 +3500,7 @@ def write_hyp_reference(only=None):
                     sv = fmt(scf(*[hi for hi, _ in args]))
             else:
                 sv = ""
-            row = [kind] + [fmt(c) for a in args for c in a] + [fmt(ref[0]), fmt(ref[1]), "%.6e" % scale, sv]
+            row = [kind] + [fmt(c) for a in args for c in a] + [fmt(ref[0]), fmt(ref[1]), fmt_scale(scale), sv]
             lines.append(",".join(row) + "\n")
         if unresolved:
             for u in unresolved:
@@ -3459,7 +3513,7 @@ def write_hyp_reference(only=None):
 # SciPy's non-finite and zero results. `expected` is the value of xsf at the pinned commit
 # (the `f64` kernels are ports of it, `Df64` returns the same), `scipy` that of SciPy 1.16.3.
 # xsf's hyperu at x = 0 is newer than SciPy 1.16.3 (gh-542: for b > 1 and a = -m, (-1)^m (b)_m,
-# and the sign of 1/Gamma(a) otherwise), the cases are listed in HYP_XSF_RULES.
+# and the sign of 1/Gamma(a) otherwise), the cases are listed in XSF_HYP_OVERRIDES.
 HYP_SPECIAL = [
     ("hyp2f1", sc.hyp2f1, [(1.0, 1.0, 0.0, 0.5), (1.0, 1.0, -1.0, 0.5), (-2.0, 1.0, -1.0, 0.5), (1.0, 1.0, 1.0, 1.0), (1.0, 1.0, 2.0, math.inf),
                            (1.0, 1.0, 2.0, -math.inf), (math.nan, 1.0, 1.0, 0.5), (1.0, math.nan, 1.0, 0.5), (1.0, 1.0, math.nan, 0.5), (1.0, 1.0, 1.0, math.nan),
@@ -3518,7 +3572,24 @@ HYP_LIMITS = [
     ("hyp1f1", (0.25, 2.5, 1e150), 1.0),
     ("hyp1f1", (0.25, 2.5, 1e300), 1.0),
     ("hyp1f1", (-0.25, 2.5, 1e150), -1.0),  # Gamma(b)/Gamma(a) e^x x^(a-b) with Gamma(-0.25) < 0
+    # The review of PR #115: `tiny_c` gave up where `h(0)` overflows and xsf's `+inf` was returned.
+    ("hyp2f1", (1000.0, 1000.0, -1e-305, 0.95), -1.0),
+    # The review of PR #115: DLMF 15.8.7's prefactor overflowed to `+inf`; the value underflows
+    # (sign 0: checked by Pfaff's transformation, a polynomial since `c - b = -1500`).
+    ("hyp2f1", (2000.5, 1501.5, 1.5, -1e6), 0.0),
 ]
+
+
+def hyp2f1_pfaff_polynomial(a, b, c, x):
+    """`2F1(a, b; c; x) = (1 - x)^(-a) 2F1(a, c - b; c; x / (x - 1))` (DLMF 15.8.1) for `c - b` a
+    non-positive integer `-n`, where the second factor is a polynomial of degree `n`: exact where
+    mpmath's `hyp2f1` cannot converge (`b - a` an integer at `x = -1e6`)."""
+    a, b, c, x = (mp.mpf(v) for v in (a, b, c, x))
+    n = int(b - c)
+    assert c - b == -n and n >= 0
+    z = x / (x - 1)
+    poly = mp.fsum(mp.rf(a, j) * mp.rf(-n, j) / (mp.rf(c, j) * mp.factorial(j)) * z**j for j in range(n + 1))
+    return (1 - x) ** (-a) * poly
 
 
 def hyp_limit(name, args, sign):
@@ -3527,6 +3598,13 @@ def hyp_limit(name, args, sign):
     mpmath's functions directly at 128 bits (the sign and the binary exponent are all that is
     checked): the reference wrappers raise the working precision with the size of the argument,
     which for `x = 1e300` does not finish."""
+    if sign == 0:
+        # An underflow to `+0` or `-0` (the sign of the value): `hyp2f1_pfaff_polynomial` at 6000 bits.
+        with mp.workprec(6000):
+            v = hyp2f1_pfaff_polynomial(*args)
+        if not (v != 0 and abs(v) < mp.mpf(2) ** -1075):
+            raise RuntimeError(f"{name}{args}: {mp.nstr(v, 8)} does not underflow")
+        return math.copysign(0.0, float(mp.sign(v)))
     f = {"hyp2f1": mp.hyp2f1, "hyp1f1": mp.hyp1f1}[name]
     with mp.workprec(128):
         v = f(*[mp.mpf(a) for a in args])

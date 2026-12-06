@@ -136,7 +136,8 @@ fn xsf_skips(name: &str, r: &refdata::XsrefRow) -> bool {
         || (name == "hyperu" && r.args[2] == 0.0 && r.args[1] > 1.0)
         // xsf returns NaN for 2F1(a, b; c; x) with c a non-positive integer even where a or b is a
         // non-positive integer not below c (a polynomial that ends before the pole of c); the `f64`
-        // kernel returns the polynomial (`f64_returns_the_polynomial_before_a_pole_of_c`).
+        // kernel returns the polynomial (`f64_returns_the_correct_value_where_xsf_is_wrong` in
+        // `xsf_hypergeometric.rs`).
         || (name.starts_with("hyp2f1") && r.desired.is_nan() && strict_polynomial_before_pole(&r.args))
 }
 
@@ -285,7 +286,8 @@ fn f64_matches_xsref() {
             let e = extended_relative_error(got, r.desired);
             let mut tol = f64_tolerance(name, r.line, r.tol);
             if (name == "hyperu" || name == "hyp2f1") && e > tol {
-                tol = tol.max(condition_tolerance(name, &r.args));
+                let mp = r.dd.zip(r.dd_scale);
+                tol = tol.max(condition_tolerance(name, &r.args, r.desired, mp));
             }
             if e.is_nan() || e > tol {
                 fails.push(Failure {
@@ -307,10 +309,30 @@ fn f64_matches_xsref() {
 /// `κ = Σ |p ∂f/∂p| / |f|` over the arguments that are not exact integers (as the generator of
 /// that file). `f64` `hyp2f1` and `hyperu` are evaluated by the algorithms of `generic`, not xsf's
 /// kernels (see the mapping table), so xsf's own error envelope does not bound them where `κ` is
-/// large (near a zero of `f`); the derivatives are central differences with step `1e-6 |p|`
-/// (their own error is far below the bound).
-fn condition_tolerance(name: &str, args: &[f64]) -> f64 {
-    let f = eval::<f64>(name, args);
+/// large (near a zero of `f`).
+///
+/// `κ` comes from the reference, never from the value under test alone: where the row has the
+/// mpmath scale (`dd_scale = |f| + Σ |p ∂f/∂p|`, at 256 bits), `1 + κ = dd_scale / |dd|`; elsewhere
+/// (the full hyperu table) the derivatives are central differences of the implementation with step
+/// `1e-6 |p|`, divided by `|desired|`, xsref's value. A wrong result of `0` therefore cannot make
+/// the tolerance infinite, and a tolerance that is not finite widens nothing (`0`).
+fn condition_tolerance(
+    name: &str,
+    args: &[f64],
+    desired: f64,
+    mp: Option<((f64, f64), f64)>,
+) -> f64 {
+    let tol = |one_plus_kappa: f64| {
+        let t = 64.0 * 2.0_f64.powi(-52) * one_plus_kappa;
+        if t.is_finite() {
+            t
+        } else {
+            0.0
+        }
+    };
+    if let Some((d, scale)) = mp {
+        return tol(scale / d.0.abs());
+    }
     let mut kappa = 0.0;
     for i in 0..args.len() {
         let p = args[i];
@@ -325,7 +347,7 @@ fn condition_tolerance(name: &str, args: &[f64]) -> f64 {
         };
         kappa += (p * (at(h) - at(-h)) / (2.0 * h)).abs();
     }
-    64.0 * 2.0_f64.powi(-52) * (1.0 + kappa / f.abs())
+    tol(1.0 + kappa / desired.abs())
 }
 
 /// Tolerance of the `Df64` result against the mpmath value.
@@ -393,9 +415,6 @@ fn df64_matches_mpmath_on_xsref_points() {
         let mut fails = vec![];
         for r in xsref_rows(name) {
             let Some(d) = r.dd else { continue };
-            if xsf_skips(name, &r) {
-                continue;
-            }
             let a: Vec<Df64> = r.args.iter().map(|&x| Df64::from(x)).collect();
             let got = eval::<Df64>(name, &a);
             let tol = dd_tolerance(name, &r.args);
@@ -438,17 +457,23 @@ fn df64_matches_mpmath_on_hyp_xsref_points() {
     for name in HYP_NAMES {
         let function = if name == "hyperu" { "hyperu" } else { "hyp2f1" };
         let mut fails = vec![];
-        let (mut worst, mut fallbacks) = (0.0_f64, 0);
-        for r in xsref_rows(name) {
-            let (Some(d), Some(scale)) = (r.dd, r.dd_scale) else {
+        let (mut worst, mut fallbacks, mut compared) = (0.0_f64, 0, 0usize);
+        let rows = xsref_rows(name);
+        // Every row with an mpmath value has its scale, and is compared: `xsf_skips` is about
+        // xsref's `desired` column, not about mpmath's value.
+        let with_mpmath = rows.iter().filter(|r| r.dd.is_some()).count();
+        for r in rows {
+            let Some(d) = r.dd else {
                 continue;
             };
-            if xsf_skips(name, &r) {
-                continue;
-            }
+            let scale = r.dd_scale.unwrap_or_else(|| {
+                panic!("{name} line {}: mpmath value without its scale", r.line)
+            });
+            compared += 1;
             let a: Vec<Df64> = r.args.iter().map(|&x| Df64::from(x)).collect();
             let got = eval::<Df64>(name, &a);
-            let tol = common_hyp::df64_tolerance(function, &r.args, d.0, scale);
+            let tol =
+                common_hyp::df64_tolerance(function, &r.args, d.0, scale * 2.0_f64.powi(-104));
             let e = {
                 let diff = (got - Df64::from_dd(d.0, d.1)).abs().approx_f64();
                 if got.is_nan() || !diff.is_finite() {
@@ -477,19 +502,34 @@ fn df64_matches_mpmath_on_hyp_xsref_points() {
                 }
                 continue;
             }
+            if !d.0.is_finite() {
+                // An infinite (or NaN) mpmath value: the same, exactly.
+                let same = (d.0.is_nan() && got.is_nan()) || got.approx_f64() == d.0;
+                if !same {
+                    fail(&mut fails, f64::INFINITY);
+                }
+                continue;
+            }
             // A subnormal reference has no double-double low word: compare relatively at 1e-15.
             let tol = if d.0.abs() < 1e-292 {
                 tol.max(1e-15 * d.0.abs())
             } else {
                 tol
             };
-            if e > tol {
+            // A tolerance that is not finite would accept anything: a failure of the harness.
+            if !(tol.is_finite() && e <= tol) {
                 fail(&mut fails, e);
             } else if tol > 0.0 {
                 worst = worst.max(e / tol);
             }
         }
-        println!("{name}: Df64 worst error / tolerance {worst:.3}, {fallbacks} fallback rows");
+        assert!(
+            compared == with_mpmath && compared > 0,
+            "{name}: {compared} rows compared of {with_mpmath} with an mpmath value"
+        );
+        println!(
+            "{name}: Df64 worst error / tolerance {worst:.3}, {compared} rows, {fallbacks} fallback rows"
+        );
         report.add(name, &fails);
     }
     report.assert_empty("Df64 hypergeometric against mpmath");
@@ -580,7 +620,7 @@ fn hyperu_f64_matches_the_full_xsref_table() {
         let e = extended_relative_error(got, desired);
         let mut t = adjust_tolerance(tol);
         if e > t {
-            t = t.max(condition_tolerance("hyperu", &[a, b, x]));
+            t = t.max(condition_tolerance("hyperu", &[a, b, x], desired, None));
         }
         rows += 1;
         if e.is_nan() || e > t {

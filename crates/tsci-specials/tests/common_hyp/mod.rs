@@ -50,9 +50,10 @@ pub const CONSTANT_DF64: f64 = 256.0;
 
 /// Absolute tolerance of the `Df64` result: `C 2^-104 (scale + (m + 1/dist) |f|)` with `m` the length
 /// of the recurrence (`recurrence_steps`) and `1/dist` the pole cancellation (`pole_cancellation`).
-pub fn df64_tolerance(name: &str, args: &[f64], reference: f64, scale: f64) -> f64 {
+/// `scale_104` is `2^-104 scale`, formed by the caller (`scale` itself can exceed the range of `f64`).
+pub fn df64_tolerance(name: &str, args: &[f64], reference: f64, scale_104: f64) -> f64 {
     let m = recurrence_steps(name, args) + pole_cancellation(name, args);
-    let a_priori = CONSTANT_DF64 * 2.0_f64.powi(-104) * (scale + m * reference.abs());
+    let a_priori = CONSTANT_DF64 * (scale_104 + 2.0_f64.powi(-104) * m * reference.abs());
     a_priori.max(cancelling_series_region(name, args).map_or(0.0, |r| r * reference.abs()))
 }
 
@@ -69,7 +70,7 @@ pub fn cancelling_series_region(name: &str, a: &[f64]) -> Option<f64> {
     let non_integer = |v: f64| v != v.round();
     let (x, c) = (a[3], a[2]);
     let neg_c = c < 0.0 && non_integer(c) && x < 0.0;
-    let neg_ab = (a[0].min(a[1]) < -1.0) && non_integer(a[0].min(a[1])) && x < 1.0;
+    let neg_ab = (a[0].min(a[1]) < -1.0) && non_integer(a[0].min(a[1])) && x > 0.5 && x < 1.0;
     (neg_c || neg_ab).then_some(5e-24)
 }
 

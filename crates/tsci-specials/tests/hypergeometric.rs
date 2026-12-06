@@ -5,8 +5,9 @@
 //! Every row carries the arguments as double-double pairs, the mpmath value, and `scale = |f| +
 //! Σ |p ∂f/∂p|` (the generator evaluates the derivatives at 500 bits, skipping arguments that are
 //! exact integers). A row with `lo == 0` in every argument is also an `f64` row and carries SciPy's
-//! value. **The tolerance is a priori**: `C 2^-104 scale` for `Df64` and `C 2^-52 scale` for `f64`
-//! with the one constant `C = 64` (`CONSTANT`), or the documented tolerance of a region defined by a
+//! value. **The tolerance is a priori**: `C 2^-104 scale` for `Df64` with `C = 256`
+//! (`common_hyp::CONSTANT_DF64`) and `C 2^-52 scale` for `f64` with `C = 64` (`CONSTANT`), plus the
+//! recurrence term `m |f|` of both, or the documented tolerance of a region defined by a
 //! predicate on the arguments (`f64_region`, the SciPy mapping table of `lib.rs`). No row is
 //! skipped and no row has its own tolerance; the `kind` column of the CSV is not read.
 //!
@@ -30,7 +31,8 @@ const CONSTANT: f64 = 64.0;
 struct Row {
     args: Vec<(f64, f64)>,
     reference: (f64, f64),
-    scale: f64,
+    /// `scale` as written (it can exceed the range of `f64`: [`Row::scaled`]).
+    scale: &'static str,
     scipy: Option<f64>,
     line: usize,
 }
@@ -39,6 +41,31 @@ impl Row {
     /// The `hi` parts of the arguments.
     fn hi(&self) -> Vec<f64> {
         self.args.iter().map(|&(h, _)| h).collect()
+    }
+
+    /// `factor * scale` (`factor` such as `2^-52`), without passing through `scale` as a double,
+    /// which overflows for `hyp1f1(1.5, 1.5, 709.78)` (`scale = 1.27e311`).
+    fn scaled(&self, factor: f64) -> f64 {
+        scaled_num(self.scale, factor)
+    }
+
+    /// Whether every argument is a double (`lo == 0`).
+    fn is_f64(&self) -> bool {
+        self.args.iter().all(|&(_, lo)| lo == 0.0)
+    }
+}
+
+/// `factor * s` for the decimal `s`, with the decimal exponent applied last and in two halves.
+fn scaled_num(s: &str, factor: f64) -> f64 {
+    let s = s.trim();
+    match s.split_once(['e', 'E']) {
+        Some((m, e)) => {
+            let e: i32 = e
+                .parse()
+                .unwrap_or_else(|err| panic!("bad exponent {s:?}: {err}"));
+            num(m) * factor * 10f64.powi(e / 2) * 10f64.powi(e - e / 2)
+        }
+        None => num(s) * factor,
     }
 }
 
@@ -49,7 +76,7 @@ fn num(s: &str) -> f64 {
 }
 
 fn rows(name: &str) -> Vec<Row> {
-    let (text, nargs) = match name {
+    let (text, nargs): (&'static str, usize) = match name {
         "hyp2f1" => (include_str!("data/hyp2f1.csv"), 4),
         "hyp1f1" => (include_str!("data/hyp1f1.csv"), 3),
         "hyperu" => (include_str!("data/hyperu.csv"), 3),
@@ -67,7 +94,7 @@ fn rows(name: &str) -> Vec<Row> {
                     .map(|j| (num(f[1 + 2 * j]), num(f[2 + 2 * j])))
                     .collect(),
                 reference: (num(f[1 + 2 * nargs]), num(f[2 + 2 * nargs])),
-                scale: num(f[3 + 2 * nargs]),
+                scale: f[3 + 2 * nargs],
                 scipy: (!f[4 + 2 * nargs].trim().is_empty()).then(|| num(f[4 + 2 * nargs])),
                 line: i + 1,
             }
@@ -87,19 +114,25 @@ fn eval<T: Real>(name: &str, a: &[T]) -> T {
 /// Absolute tolerance of the `Df64` result (`common_hyp::df64_tolerance`).
 #[cfg(feature = "xprec")]
 fn df64_tol(name: &str, row: &Row) -> f64 {
-    common_hyp::df64_tolerance(name, &row.hi(), row.reference.0, row.scale)
+    common_hyp::df64_tolerance(
+        name,
+        &row.hi(),
+        row.reference.0,
+        row.scaled(2.0_f64.powi(-104)),
+    )
 }
 
 /// Absolute tolerance of the `f64` result: `C 2^-52 scale`, or the relative tolerance of a documented
 /// region of xsf's own inaccuracy (`f64_region`) if that is larger.
 fn f64_tol(name: &str, row: &Row) -> f64 {
     let m = recurrence_steps(name, &row.hi());
-    let a = CONSTANT * 2.0_f64.powi(-52) * (row.scale + m * row.reference.0.abs());
+    let a =
+        CONSTANT * (row.scaled(2.0_f64.powi(-52)) + 2.0_f64.powi(-52) * m * row.reference.0.abs());
     let r = f64_region(name, &row.hi()).map_or(0.0, |(_, rtol, on_scale)| {
-        rtol * if on_scale {
-            row.scale
+        if on_scale {
+            row.scaled(rtol)
         } else {
-            row.reference.0.abs()
+            rtol * row.reference.0.abs()
         }
     });
     a.max(r)
@@ -162,8 +195,13 @@ use common_hyp::recurrence_steps;
 /// rejects an infinity or NaN. A reference below `1e-292` (a subnormal low word in double-double,
 /// a subnormal in `f64`) is compared in units of the smallest subnormal and relatively at `f64`
 /// precision: `4` units, `1e-15`, or the a priori tolerance `tol` (`f64` is that accurate down to
-/// the subnormals only above `1e-292`). Returns the fraction of the tolerance used.
+/// the subnormals only above `1e-292`). A tolerance that is not a finite non-negative number is an
+/// error of the harness and fails the row (`+inf` would accept any finite value). Returns the
+/// fraction of the tolerance used.
 fn compare<T: Real>(got: T, reference: (f64, f64), tol: f64) -> Result<f64, String> {
+    if !(tol.is_finite() && tol >= 0.0) {
+        return Err(format!("tolerance {tol:e} is not finite"));
+    }
     let r = T::from_dd(reference.0, reference.1);
     if !reference.0.is_finite() {
         let ok = (reference.0.is_nan() && got.is_nan()) || got == r;
@@ -252,7 +290,7 @@ fn f64_matches_mpmath() {
     let mut report = Report::default();
     for name in NAMES {
         for row in rows(name) {
-            if row.args.iter().any(|&(_, lo)| lo != 0.0) {
+            if !row.is_f64() {
                 continue; // not an f64 row: the arguments are not doubles
             }
             let got = eval::<f64>(name, &row.hi());
@@ -285,7 +323,13 @@ fn df64_matches_mpmath() {
                 let same = got.lo() == 0.0
                     && (got.approx_f64().to_bits() == k.to_bits() || (got.is_nan() && k.is_nan()));
                 *fallbacks.entry(format!("{name}/{region}")).or_insert(0) += 1;
-                let res = if same {
+                let res = if same && !row.is_f64() {
+                    // Not a double row, so `f64_matches_mpmath` never sees it: the kernel's value
+                    // (at the `hi` parts) is held to the f64 bound against the reference here.
+                    compare(k, row.reference, f64_tol(name, &row)).map_err(|e| {
+                        format!("a fallback row's f64 kernel value is outside the f64 bound: {e}")
+                    })
+                } else if same {
                     Ok(0.0)
                 } else {
                     compare(got, row.reference, 1e-16 * row.reference.0.abs()).map_err(|e| {
@@ -328,6 +372,12 @@ fn comparator_rejects_wrong_results() {
     assert!(compare(f64::from_bits(0x19e0f + 3), (tiny, 0.0), 0.0).is_ok());
     // A zero reference rejects a nonzero result.
     assert!(compare(1e-300, (0.0, 0.0), 1e-3).is_err());
+    // A non-finite tolerance (an overflowing `scale`) rejects even the right value.
+    assert!(compare(1.0, (1.0, 0.0), f64::INFINITY).is_err());
+    assert!(compare(1.0, (1.0, 0.0), f64::NAN).is_err());
+    // A scale beyond the range of f64 gives a finite tolerance.
+    let t = scaled_num("1.268000e+311", 2.0_f64.powi(-52));
+    assert!(t.is_finite() && (t / (1.268 * 2.0_f64.powi(-52) * 1e300 * 1e11) - 1.0).abs() < 1e-12);
     // The relative tolerance is enforced.
     assert!(compare(1.0 + 2e-3, (1.0, 0.0), 1e-3).is_err());
     assert!(compare(1.0 + 5e-4, (1.0, 0.0), 1e-3).is_ok());
@@ -350,8 +400,13 @@ fn special_values() -> Vec<(String, Vec<f64>, f64, f64)> {
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .map(|l| {
             let f: Vec<&str> = l.split(',').collect();
+            assert_eq!(f.len(), 7, "special value row {l:?}");
             let name = f[0].to_string();
             let n = if name == "hyp2f1" { 4 } else { 3 };
+            assert!(
+                name == "hyp2f1" || f[3].trim().is_empty(),
+                "{name} has no argument c: {l:?}"
+            );
             // Layout: function,a,b,c,x,expected,scipy (c empty for hyp1f1 and hyperu).
             let args: Vec<f64> = if name == "hyp2f1" {
                 f[1..5].iter().map(|s| num(s)).collect()
@@ -364,13 +419,16 @@ fn special_values() -> Vec<(String, Vec<f64>, f64, f64)> {
         .collect()
 }
 
-/// `got` has the value of `expected` (NaN matches NaN, zeros keep their sign).
+/// `got` has the value of `expected` (NaN matches NaN, zeros keep their sign); a finite `expected`
+/// is matched in full, the low word of a double-double included.
 fn same<T: Real>(got: T, expected: f64) -> bool {
     let g = got.approx_f64();
     if expected.is_nan() {
         return got.is_nan();
     }
-    g == expected && g.is_sign_negative() == expected.is_sign_negative()
+    g == expected
+        && g.is_sign_negative() == expected.is_sign_negative()
+        && (!expected.is_finite() || got == T::from_dd(expected, 0.0))
 }
 
 fn special_values_for<T: Real>() {
@@ -414,6 +472,10 @@ const LIMITS: &[(&str, &[f64])] = &[
     ("hyp1f1", &[0.25, 2.5, 1e150]),
     ("hyp1f1", &[0.25, 2.5, 1e300]),
     ("hyp1f1", &[-0.25, 2.5, 1e150]),
+    // The review of PR #115: `-inf` past the overflow of `h(0)` (xsf: `+inf`), and an underflow to
+    // `+0` checked by Pfaff's transformation (DLMF 15.8.7's prefactor overflowed to `+inf`).
+    ("hyp2f1", &[1000.0, 1000.0, -1e-305, 0.95]),
+    ("hyp2f1", &[2000.5, 1501.5, 1.5, -1e6]),
 ];
 
 /// Where xsf's value is SciPy 1.16.3's value, the `expected` column equals the `scipy` column; the
@@ -426,9 +488,10 @@ fn special_values_scipy_differences_are_the_known_ones() {
         if !same_value {
             // hyperu at x = 0 (gh-542), or a pole / an infinite argument (XSF_HYP_OVERRIDES in the generator).
             let at_zero = name == "hyperu" && args[2] == 0.0 && args[1] > 1.0;
-            let pole_or_inf = args
-                .iter()
-                .any(|v| v.is_infinite() || *v == v.trunc() && *v <= 0.0);
+            // A pole is in a parameter (`a`, `b`, `c`), not in `x`, the last argument.
+            let params = &args[..args.len() - 1];
+            let pole_or_inf = args.iter().any(|v| v.is_infinite())
+                || params.iter().any(|v| *v == v.trunc() && *v <= 0.0);
             let limit = LIMITS.iter().any(|(n, a)| {
                 *n == name
                     && a.len() == args.len()
@@ -872,4 +935,75 @@ fn df64_extreme_parameters_finish() {
     }
     let elapsed = t.elapsed().as_secs_f64();
     assert!(elapsed < 20.0, "{n} extreme calls took {elapsed} s");
+}
+
+/// `2F1(-m, b; c; x)` with `b = c + n`, `0 <= n < m`: Euler's transformation (DLMF 15.8.1) gives
+/// `(1 - x)^(m - n)` times a polynomial of degree `n`, for `n = 0` exactly `(1 - x)^m`, and so for
+/// `a` and `b` exchanged. The inputs are exact, so the value is exact, although a perturbation of `b`
+/// alone moves it by up to `1e97` times its size (the a priori bound of the data rows allows that).
+/// The review of PR #115 (round 1): the recurrence in the degree returned `-4.0e-19` for `0.2^50`.
+fn polynomial_identities_for<T: Real>() {
+    let t = |v: f64| T::from_dd(v, 0.0);
+    let one = T::one();
+    // (a, b, c, x, n): b - c = n (or a - c = n with a and b exchanged).
+    let cases: [(f64, f64, f64, f64, i32, bool); 6] = [
+        (-50.0, 1.5, 1.5, 0.8, 0, false),
+        (-100.0, 1.5, 1.5, 0.9, 0, false),
+        (-20.0, 1.5, 1.5, 0.95, 0, false),
+        (1.5, -50.0, 1.5, 0.8, 0, true),
+        (-100.0, 2.5, 1.5, 0.8, 1, false),
+        (-40.0, 0.25, 0.25, 0.3, 0, false),
+    ];
+    let rtol = 1e3 * T::epsilon().approx_f64();
+    for (a, b, c, x, n, swapped) in cases {
+        let got = tsci_specials::hyp2f1(t(a), t(b), t(c), t(x));
+        let m = -(if swapped { b } else { a });
+        let w = one - t(x); // exact: 1/2 <= x < 1 or a small x
+        let (ca, cc) = (t(c) - t(-m), t(c));
+        // (1 - x)^(m - n) * 2F1(c + m, -n; c; x): for n = 1, 1 - (c + m) x / c.
+        let poly = if n == 0 { one } else { one - ca * t(x) / cc };
+        let want = w.powi(m as i32 - n) * poly;
+        let rel = ((got - want) / want).abs().approx_f64();
+        assert!(
+            rel <= rtol,
+            "hyp2f1({a}, {b}, {c}, {x}) = {got:?}, want {want:?} ({rel:e} > {rtol:e})"
+        );
+    }
+}
+
+#[test]
+fn polynomial_identities_f64() {
+    polynomial_identities_for::<f64>();
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn polynomial_identities_df64() {
+    polynomial_identities_for::<Df64>();
+}
+
+/// Integer arguments at the limit of a 32-bit `int` (xsf's `(int)` casts): no overflow panic (the
+/// tests run with `overflow-checks`), and never a finite wrong value. The review of PR #115 (round
+/// 1): `hyperu(-2^31, 1.5, 1)` returned `1.0` for `-2.2e19107526497` (mpmath 1.3.0 at 2000 bits).
+/// A NaN is the declared result beyond the caps of the recurrences (the mapping table of `lib.rs`).
+#[test]
+fn extreme_integer_arguments() {
+    let two31 = 2_147_483_648.0_f64;
+    // (value, the mathematical value from mpmath 1.3.0 at 2000 bits)
+    let cases = [
+        (tsci_specials::hyperu(-two31, 1.5, 1.0), f64::NEG_INFINITY),
+        (tsci_specials::hyperu(0.5, -two31, 1.0), 2.1579186e-5),
+        (
+            tsci_specials::hyperu(0.5, -(two31 - 1.0), 1.0),
+            2.1579186e-5,
+        ),
+        (tsci_specials::hyp1f1(two31 + 0.5, 2.5, 0.5), f64::INFINITY),
+        (tsci_specials::hyp1f1(3e9, -2.5, 0.5), f64::NEG_INFINITY),
+    ];
+    for (i, (got, want)) in cases.into_iter().enumerate() {
+        let ok = got.is_nan()
+            || (want.is_infinite() && got == want)
+            || (want.is_finite() && ((got - want) / want).abs() < 1e-7);
+        assert!(ok, "case {i}: got {got:e}, the value is {want:e}");
+    }
 }
