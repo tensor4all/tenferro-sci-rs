@@ -119,11 +119,12 @@ where
             }
         }
 
-        let gnorm = factor.gradient_norm(fnorm);
+        let r_t_qtf = factor.r_transpose_qtf();
+        let gnorm = factor.gradient_norm(&r_t_qtf, fnorm);
         let gradient = transpose_matvec(&jac, m, n, &residual);
         let optimality = norm_inf(&gradient);
         if gnorm <= options.gtol {
-            return Ok(report(
+            return report(
                 x,
                 residual,
                 optimality,
@@ -135,11 +136,11 @@ where
                     jacobian_evaluations: total_jacobians,
                 },
                 LeastSquaresStatus::Gtol,
-            ));
+            );
         }
 
         loop {
-            let step = lmpar_step(&factor, diag, delta, damping)?;
+            let step = lmpar_step(&factor, diag, delta, damping, &r_t_qtf)?;
             damping = step.damping;
             let p = step.p;
             let pnorm = scaled_norm(&p, diag);
@@ -214,7 +215,7 @@ where
                 } else {
                     optimality
                 };
-                return Ok(report(
+                return report(
                     x,
                     residual,
                     final_optimality,
@@ -226,7 +227,7 @@ where
                         jacobian_evaluations: total_jacobians,
                     },
                     status,
-                ));
+                );
             }
 
             let count = if max_uses_total {
@@ -234,7 +235,11 @@ where
             } else {
                 nfev
             };
-            if count >= max_nfev {
+            let precision_status =
+                precision_limited_status(actred, prered, ratio, delta, xnorm, gnorm);
+            let status = precision_status
+                .or_else(|| (count >= max_nfev).then_some(LeastSquaresStatus::MaxNfev));
+            if let Some(status) = status {
                 let final_optimality = if accepted && matches!(api, Api::LeastSquares) {
                     result_optimality(
                         fun,
@@ -248,44 +253,7 @@ where
                 } else {
                     optimality
                 };
-                return Ok(report(
-                    x,
-                    residual,
-                    final_optimality,
-                    api,
-                    EvaluationCounts {
-                        nfev,
-                        njev,
-                        function_evaluations,
-                        jacobian_evaluations: total_jacobians,
-                    },
-                    LeastSquaresStatus::MaxNfev,
-                ));
-            }
-            let precision_status = if actred.abs() <= EPS && prered <= EPS && 0.5 * ratio <= 1.0 {
-                Some(LeastSquaresStatus::FtolTooSmall)
-            } else if delta <= EPS * xnorm {
-                Some(LeastSquaresStatus::XtolTooSmall)
-            } else if gnorm <= EPS {
-                Some(LeastSquaresStatus::GtolTooSmall)
-            } else {
-                None
-            };
-            if let Some(status) = precision_status {
-                let final_optimality = if accepted && matches!(api, Api::LeastSquares) {
-                    result_optimality(
-                        fun,
-                        &mut jac_fun,
-                        &x,
-                        &residual,
-                        sqrt_eps,
-                        api,
-                        &mut function_evaluations,
-                    )?
-                } else {
-                    optimality
-                };
-                return Ok(report(
+                return report(
                     x,
                     residual,
                     final_optimality,
@@ -297,7 +265,7 @@ where
                         jacobian_evaluations: total_jacobians,
                     },
                     status,
-                ));
+                );
             }
             if ratio >= 1e-4 {
                 break;
@@ -362,6 +330,9 @@ fn eval_residual<F>(fun: &mut F, x: &[f64], expected: Option<usize>) -> Result<V
 where
     F: FnMut(&[f64]) -> Vec<f64>,
 {
+    if let Some(index) = x.iter().position(|value| !value.is_finite()) {
+        return Err(Error::NonFiniteInput { index });
+    }
     let residual = fun(x);
     if let Some(expected) = expected
         && residual.len() != expected
@@ -427,14 +398,44 @@ where
             }
         };
         perturbed[j] = x[j] + h;
+        let denominator = match api {
+            Api::LeastSquares => perturbed[j] - x[j],
+            Api::Leastsq => h,
+        };
+        if denominator == 0.0 {
+            return Err(Error::InvalidOption(
+                "finite-difference probe rounded to the input value",
+            ));
+        }
         let values = eval_residual(fun, &perturbed, Some(m))?;
         *function_evaluations += 1;
         for i in 0..m {
-            jac[i + j * m] = (values[i] - f0[i]) / h;
+            jac[i + j * m] = (values[i] - f0[i]) / denominator;
         }
         perturbed[j] = x[j];
     }
     validate_jacobian(jac, m, n)
+}
+
+fn precision_limited_status(
+    actred: f64,
+    prered: f64,
+    ratio: f64,
+    delta: f64,
+    xnorm: f64,
+    gradient_norm: f64,
+) -> Option<LeastSquaresStatus> {
+    let mut status = None;
+    if actred.abs() <= EPS && prered <= EPS && 0.5 * ratio <= 1.0 {
+        status = Some(LeastSquaresStatus::FtolTooSmall);
+    }
+    if delta <= EPS * xnorm {
+        status = Some(LeastSquaresStatus::XtolTooSmall);
+    }
+    if gradient_norm <= EPS {
+        status = Some(LeastSquaresStatus::GtolTooSmall);
+    }
+    status
 }
 
 fn result_optimality<F>(
@@ -471,7 +472,21 @@ struct LmFactor {
 }
 
 impl LmFactor {
-    fn gradient_norm(&self, fnorm: f64) -> f64 {
+    fn r_transpose_qtf(&self) -> Vec<f64> {
+        let n = self.permutation.len();
+        let mut product = vec![0.0; n];
+        matmul(
+            MatMut::from_column_major_slice_mut(&mut product, n, 1),
+            Accum::Replace,
+            self.r.as_ref().transpose(),
+            MatRef::from_column_major_slice(&self.qtf, n, 1),
+            1.0,
+            Par::Seq,
+        );
+        product
+    }
+
+    fn gradient_norm(&self, r_t_qtf: &[f64], fnorm: f64) -> f64 {
         if fnorm == 0.0 {
             return 0.0;
         }
@@ -482,11 +497,7 @@ impl LmFactor {
             if colnorm == 0.0 {
                 continue;
             }
-            let mut sum = 0.0;
-            for i in 0..=j {
-                sum += self.r[(i, j)] * self.qtf[i];
-            }
-            max = max.max((sum / fnorm / colnorm).abs());
+            max = max.max((r_t_qtf[j] / fnorm / colnorm).abs());
         }
         max
     }
@@ -529,6 +540,7 @@ fn lmpar_step(
     diag: &[f64],
     delta: f64,
     current_damping: f64,
+    r_t_qtf: &[f64],
 ) -> Result<LmStep, Error> {
     let n = factor.permutation.len();
     let r = &factor.r;
@@ -583,15 +595,6 @@ fn lmpar_step(
     }
 
     // MINPACK's upper bound ||Rᵀ qtf / D|| / delta.
-    let mut r_t_qtf = vec![0.0; n];
-    matmul(
-        MatMut::from_column_major_slice_mut(&mut r_t_qtf, n, 1),
-        Accum::Replace,
-        r.as_ref().transpose(),
-        MatRef::from_column_major_slice(&factor.qtf, n, 1),
-        1.0,
-        Par::Seq,
-    );
     let mut scaled = vec![0.0; n];
     for j in 0..n {
         scaled[j] = r_t_qtf[j] / diag[perm[j]];
@@ -759,12 +762,16 @@ fn report(
     api: Api,
     counts: EvaluationCounts,
     status: LeastSquaresStatus,
-) -> Report {
+) -> Result<Report, Error> {
     let norm = norm2(&fun);
-    Report {
+    let cost = 0.5 * norm * norm;
+    if !cost.is_finite() || !optimality.is_finite() {
+        return Err(Error::NonFiniteResult);
+    }
+    Ok(Report {
         x,
         fun,
-        cost: 0.5 * norm * norm,
+        cost,
         optimality,
         status,
         nfev: match api {
@@ -774,7 +781,7 @@ fn report(
         njev: (matches!(api, Api::LeastSquares) && counts.njev > 0).then_some(counts.njev),
         function_evaluations: counts.function_evaluations,
         jacobian_evaluations: counts.jacobian_evaluations,
-    }
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1281,5 +1288,65 @@ mod tests {
                 "updated qtf entry {index}: {actual} vs {expected}"
             );
         }
+    }
+
+    #[test]
+    fn least_squares_finite_difference_uses_rounded_probe_delta_but_leastsq_uses_h() {
+        let x = [0.3];
+        let f0 = [x[0] * x[0]];
+        let sqrt_eps = 0.1;
+        let mut fun = |x: &[f64]| vec![x[0] * x[0]];
+
+        let mut least_squares_calls = 0;
+        let least_squares_jac = finite_difference_jacobian(
+            &mut fun,
+            &x,
+            &f0,
+            sqrt_eps,
+            Api::LeastSquares,
+            &mut least_squares_calls,
+        )
+        .unwrap();
+        let least_squares_probe = x[0] + sqrt_eps;
+        let actual_dx = least_squares_probe - x[0];
+        assert_ne!(actual_dx, sqrt_eps);
+        let expected_least_squares =
+            (least_squares_probe * least_squares_probe - f0[0]) / actual_dx;
+        let nominal_h_result = (least_squares_probe * least_squares_probe - f0[0]) / sqrt_eps;
+        assert_ne!(expected_least_squares, nominal_h_result);
+        assert_eq!(least_squares_jac[0], expected_least_squares);
+        assert_eq!(least_squares_calls, 1);
+
+        let mut legacy_calls = 0;
+        let legacy_h = sqrt_eps * x[0].abs();
+        let legacy_probe = x[0] + legacy_h;
+        let legacy_jac = finite_difference_jacobian(
+            &mut fun,
+            &x,
+            &f0,
+            sqrt_eps,
+            Api::Leastsq,
+            &mut legacy_calls,
+        )
+        .unwrap();
+        let expected_legacy = (legacy_probe * legacy_probe - f0[0]) / legacy_h;
+        assert_eq!(legacy_jac[0], expected_legacy);
+        assert_eq!(legacy_calls, 1);
+    }
+
+    #[test]
+    fn precision_limited_info_checks_use_minpack_sequential_priority() {
+        assert_eq!(
+            precision_limited_status(0.0, 0.0, 0.0, 2.0 * EPS, 1.0, 2.0 * EPS),
+            Some(LeastSquaresStatus::FtolTooSmall)
+        );
+        assert_eq!(
+            precision_limited_status(0.0, 0.0, 0.0, EPS, 1.0, 2.0 * EPS),
+            Some(LeastSquaresStatus::XtolTooSmall)
+        );
+        assert_eq!(
+            precision_limited_status(0.0, 0.0, 0.0, EPS, 1.0, EPS),
+            Some(LeastSquaresStatus::GtolTooSmall)
+        );
     }
 }

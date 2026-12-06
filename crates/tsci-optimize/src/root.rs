@@ -166,10 +166,10 @@ pub struct Report {
     pub function_evaluations: usize,
 }
 
-/// Invalid callback output or an invalid solver option.
+/// Invalid callback output, an invalid solver option, or a non-finite result.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    /// A shared callback or input validation error.
+    /// A shared callback, input validation, or non-finite result error.
     #[error(transparent)]
     Solver(#[from] least_squares::Error),
 }

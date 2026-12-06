@@ -6,6 +6,10 @@
 //! `b9105ccc2237f57acb1060202cd77f6dd264fb34`). Dense QR factorizations and
 //! least-squares solves use `colmat`. The public Jacobian callback returns an
 //! `m × n` matrix in **column-major** order, matching colmat's dense buffers.
+//! `least_squares` recomputes `optimality` at the returned point. Legacy
+//! `leastsq` preserves SciPy's callback counts and reports optimality using its
+//! last Jacobian and the residual from before a terminating accepted step, so
+//! that value can describe the preceding iterate rather than returned `x`.
 //!
 //! # SciPy mapping
 //!
@@ -18,7 +22,7 @@
 //! `colmat::Mat::col_piv_qr` and its least-squares solve. This changes rounding
 //! and may change iteration counts or exit codes near termination boundaries.
 //! The committed noisy quadratic fit records the observed finite-difference
-//! `least_squares` ftol exit (status 2) versus SciPy's gtol exit (status 1), and
+//! `least_squares` xtol exit (status 3) versus SciPy's gtol exit (status 1), and
 //! its final finite-difference `optimality` rounding; the returned parameters
 //! are also checked with the analytic stationarity residual. The core optimizer
 //! follows MINPACK's scaled trust-region LM method and `lmpar` bracket/Newton
@@ -201,7 +205,8 @@ pub struct Report {
     pub fun: Vec<f64>,
     /// Cost `0.5 * sum(fun[i] * fun[i])`.
     pub cost: f64,
-    /// Infinity norm of the final least-squares gradient, `||Jᵀ f||∞`.
+    /// Infinity norm of `Jᵀ f`. `least_squares` recomputes it at returned `x`;
+    /// `leastsq` uses the last Jacobian/residual pair to preserve its callback counts.
     pub optimality: f64,
     /// Named MINPACK exit condition.
     pub status: LeastSquaresStatus,
@@ -217,7 +222,7 @@ pub struct Report {
     pub jacobian_evaluations: usize,
 }
 
-/// Invalid input or a non-finite value from a residual/Jacobian callback.
+/// Invalid input, a non-finite callback value, or a non-finite solver result.
 ///
 /// # Examples
 ///
@@ -247,6 +252,9 @@ pub enum Error {
     /// A residual callback returned a non-finite entry.
     #[error("residual callback returned a non-finite value at index {index}")]
     NonFiniteResidual { index: usize },
+    /// The cost or optimality result is outside the finite `f64` range.
+    #[error("solver produced a non-finite cost or optimality result")]
+    NonFiniteResult,
     /// An analytic Jacobian callback returned a non-finite entry.
     #[error("Jacobian callback returned a non-finite value at flat column-major index {index}")]
     NonFiniteJacobian { index: usize },
@@ -264,8 +272,8 @@ pub enum Error {
 /// # Errors
 ///
 /// Returns [`Error::EmptyX0`], [`Error::TooFewResiduals`], [`Error::ResidualDimension`],
-/// [`Error::NonFiniteInput`], [`Error::NonFiniteResidual`], or [`Error::InvalidOption`] when
-/// input or a callback result violates the documented contract.
+/// [`Error::NonFiniteInput`], [`Error::NonFiniteResidual`], [`Error::NonFiniteResult`], or
+/// [`Error::InvalidOption`] when input, a callback result, or the reported cost is not finite.
 ///
 /// # Examples
 ///
@@ -293,7 +301,8 @@ where
 ///
 /// Returns [`Error::EmptyX0`], [`Error::TooFewResiduals`], [`Error::ResidualDimension`],
 /// [`Error::JacobianDimension`], [`Error::NonFiniteInput`], [`Error::NonFiniteResidual`],
-/// [`Error::NonFiniteJacobian`], or [`Error::InvalidOption`] for invalid input or callback output.
+/// [`Error::NonFiniteJacobian`], [`Error::NonFiniteResult`], or [`Error::InvalidOption`] for
+/// invalid input, callback output, or an unrepresentable result.
 ///
 /// # Examples
 ///
