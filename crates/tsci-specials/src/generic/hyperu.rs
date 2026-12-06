@@ -187,8 +187,9 @@ fn large_x<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     None
 }
 
-/// 13.2.42 for a non-integer `b`.
-fn non_integer_b<T: Real>(a: T, b: T, x: T, max_loss: f64) -> Option<Sc<T>> {
+/// 13.2.42 for a non-integer `b`: the value and its loss `(|t1| + |t2|) / |t1 + t2|` (zero for a
+/// value below the range). [`positive`] tests it against two limits and sums the series once.
+fn non_integer_b<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
     let one = T::one();
     let s1 = hyp1f1_positive_sc(a, b, x)?;
     let s2 = hyp1f1_positive_sc(a - b + one, T::from_dd(2.0, 0.0) - b, x)?;
@@ -198,12 +199,9 @@ fn non_integer_b<T: Real>(a: T, b: T, x: T, max_loss: f64) -> Option<Sc<T>> {
         .mul(s2);
     let total = t1.add(t2);
     if below_range(t1, t2) {
-        return Some(Sc::zero());
+        return Some((Sc::zero(), 0.0));
     }
-    if loss(t1, t2, total) > max_loss {
-        return None;
-    }
-    Some(total)
+    Some((total, loss(t1, t2, total)))
 }
 
 /// 13.2.9 for `b = n + 1`, `n >= 0` an integer, `a` not a non-positive integer.
@@ -479,6 +477,12 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     } else {
         base_loss
     };
+    // The series of a non-integer `b`, kept for the last resort below (a larger loss). A loss that is
+    // NaN is not above a limit.
+    let mut non_integer_b_once = None;
+    let within = |s: Option<(Sc<T>, f64)>, lim: f64| {
+        s.and_then(|(u, l)| (l.is_nan() || l <= lim).then_some(u))
+    };
     let series = if b == b.floor() {
         // b = n + 1 with n >= 0, or b <= 0 by x^(1-b) U(a - b + 1, 2 - b, x).
         if b >= one {
@@ -488,7 +492,8 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
             integer_b(a - b + one, n as usize, x, max_loss).map(|u| u.mul(pow_sc(x, one - b)))
         }
     } else {
-        non_integer_b(a, b, x, max_loss)
+        non_integer_b_once = non_integer_b(a, b, x);
+        within(non_integer_b_once, max_loss)
     };
     if series.is_some() {
         return series;
@@ -505,7 +510,7 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
         if b == b.floor() {
             None
         } else {
-            non_integer_b(a, b, x, LAST_LOSS)
+            within(non_integer_b_once, LAST_LOSS)
         }
     })
 }
