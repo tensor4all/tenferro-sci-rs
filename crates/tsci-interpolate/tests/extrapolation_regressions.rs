@@ -76,6 +76,43 @@ fn hermite_rejects_unrepresentable_power_coefficients() {
 }
 
 #[test]
+fn hermite_recovers_a_finite_line_after_sample_difference_overflow() {
+    let m = 2.0_f64.powi(1023);
+    let slope = m / 2.0;
+    let h = CubicHermiteSpline::new(&[0.0, 4.0], &[-m, m], &[slope, slope]).unwrap();
+    assert_eq!(h.coefficients(), [0.0, 0.0, slope, -m]);
+    assert_eq!(
+        h.eval(&[0.0, 1.0, 2.0, 3.0, 4.0]),
+        [-m, -slope, 0.0, slope, m]
+    );
+
+    let slope = c64::new(slope, 1.0);
+    let y = [c64::new(-m, 1.0), c64::new(m, 5.0)];
+    let h = CubicHermiteSpline::new(&[0.0, 4.0], &y, &[slope, slope]).unwrap();
+    assert_eq!(h.eval(&[0.0, 2.0, 4.0]), [y[0], c64::new(0.0, 3.0), y[1]]);
+}
+
+#[test]
+fn hermite_recovers_finite_coefficients_after_slope_sum_overflow() {
+    let slope = 2.0_f64.powi(1023);
+    let h = CubicHermiteSpline::new(&[0.0, 8.0], &[0.0, 0.0], &[slope, slope]).unwrap();
+    assert_eq!(
+        h.coefficients(),
+        [slope / 32.0, -3.0 * (slope / 8.0), slope, 0.0]
+    );
+    assert_eq!(h.eval(&[0.0, 4.0, 8.0]), [0.0; 3]);
+}
+
+#[test]
+fn hermite_preserves_quadratics_with_an_overflowing_knot_difference() {
+    let m = 2.0_f64.powi(1023);
+    // In local coordinates z = x + m, p(z) = -2^-1025 z^2 + z - m/2.
+    let h = CubicHermiteSpline::new(&[-m, m], &[-m / 2.0, m / 2.0], &[1.0, 0.0]).unwrap();
+    assert_eq!(h.coefficients(), [0.0, -0.25 / m, 1.0, -m / 2.0]);
+    assert_eq!(h.eval(&[-m, 0.0, m]), [-m / 2.0, m / 4.0, m / 2.0]);
+}
+
+#[test]
 fn distant_floater_hormann_preserves_quadratics_on_nonuniform_nodes() {
     let nodes = vec![-3.0, -0.5, 0.0, 0.25, 2.0, 4.0];
     let f = |x: f64| (x + 1.0) * x + 2.0;

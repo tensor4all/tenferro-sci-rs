@@ -79,6 +79,9 @@ pub(crate) mod sealed {
 
     /// The operations that go through colmat, one implementation per scalar type.
     pub trait Sealed: Sized {
+        /// Fused multiplication by a real scale and addition.
+        fn mul_add_real(self, scale: f64, addend: Self) -> Self;
+
         /// `lhs (rows x k) * rhs (k x cols)`, all column-major.
         fn matmul(lhs: &[Self], rows: usize, k: usize, rhs: &[Self], cols: usize) -> Vec<Self>;
 
@@ -229,6 +232,10 @@ impl Scalar for c64 {
 }
 
 impl sealed::Sealed for f64 {
+    fn mul_add_real(self, scale: f64, addend: Self) -> Self {
+        self.mul_add(scale, addend)
+    }
+
     fn matmul(lhs: &[f64], rows: usize, k: usize, rhs: &[f64], cols: usize) -> Vec<f64> {
         linalg::matmul_generic::<f64>(lhs, rows, k, rhs, cols)
     }
@@ -245,6 +252,13 @@ impl sealed::Sealed for f64 {
 }
 
 impl sealed::Sealed for c64 {
+    fn mul_add_real(self, scale: f64, addend: Self) -> Self {
+        Self::new(
+            self.re.mul_add(scale, addend.re),
+            self.im.mul_add(scale, addend.im),
+        )
+    }
+
     fn matmul(lhs: &[c64], rows: usize, k: usize, rhs: &[c64], cols: usize) -> Vec<c64> {
         linalg::matmul_generic::<c64>(lhs, rows, k, rhs, cols)
     }

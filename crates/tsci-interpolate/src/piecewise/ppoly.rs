@@ -164,7 +164,7 @@ impl<T: Scalar> PPoly<T> {
             };
             let dx = x - self.knots[interval];
             for batch in 0..self.batch_len {
-                output.push(self.eval_interval(interval, batch, dx));
+                output.push(self.eval_interval(interval, batch, x, dx));
             }
         }
         output
@@ -347,12 +347,38 @@ impl<T: Scalar> PPoly<T> {
         Some(insertion.saturating_sub(1).min(intervals - 1))
     }
 
-    fn eval_interval(&self, interval: usize, batch: usize, dx: f64) -> T {
+    fn eval_interval(&self, interval: usize, batch: usize, x: f64, dx: f64) -> T {
         let stride = (self.knots.len() - 1) * self.batch_len;
         let mut value = self.coefficients[interval * self.batch_len + batch];
         for row in 1..=self.degree {
             let coefficient = self.coefficients[row * stride + interval * self.batch_len + batch];
             value = value * T::from_real(dx) + coefficient;
+        }
+        if !value.is_finite() && x.is_finite() {
+            let recovered = self.eval_interval_fused(interval, batch, x, dx);
+            if recovered.is_finite() {
+                return recovered;
+            }
+        }
+        value
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn eval_interval_fused(&self, interval: usize, batch: usize, x: f64, dx: f64) -> T {
+        let stride = (self.knots.len() - 1) * self.batch_len;
+        let index = interval * self.batch_len + batch;
+        let (distance, scale) = if dx.is_finite() {
+            (dx, T::from_real(1.0))
+        } else {
+            // If subtraction overflowed, double the accumulator and use
+            // half the distance. FMA also avoids overflow of the product
+            // when the subsequent addition brings it back into range.
+            (x * 0.5 - self.knots[interval] * 0.5, T::from_real(2.0))
+        };
+        let mut value = self.coefficients[index];
+        for row in 1..=self.degree {
+            value = (value * scale).mul_add_real(distance, self.coefficients[row * stride + index]);
         }
         value
     }
@@ -626,8 +652,9 @@ impl PPoly<f64> {
                 next += 1;
             }
             if width != 0.0 && next < intervals && self.knots[interval + 1] == self.knots[next] {
-                let left = self.eval_interval(interval, batch, width);
-                let right = self.eval_interval(next, batch, 0.0);
+                let x = self.knots[next];
+                let left = self.eval_interval(interval, batch, x, width);
+                let right = self.eval_interval(next, batch, x, 0.0);
                 if (left > 0.0 && right < 0.0) || (left < 0.0 && right > 0.0) {
                     let knot = self.knots[interval + 1];
                     if !roots.last().is_some_and(|previous| *previous == knot) {

@@ -1452,9 +1452,15 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
   `[0,1]` and zero slopes, SciPy constructs infinite coefficients and returns
   NaN at the midpoint. The mathematical value there is exactly `0.5`.
   Rust returns `PiecewiseError::UnrepresentableCoefficients` when finite
-  Hermite data cannot be represented in the public power basis.
+  Hermite data cannot be represented in the public power basis. With
+  `m = 2^1023`, knots `[0,4]`, values `[-m,m]` and slopes `[m/2,m/2]`,
+  SciPy 1.16.3 on Linux instead overflows the sample difference even though
+  the exact coefficients are `[0,0,m/2,-m]`. Rust scales the coefficient
+  calculation on retry and uses fused evaluation when the unrounded
+  product is too large but its sum with the constant term is finite.
 - **Evidence:** the corresponding closed-form tests are in
-  `crates/tsci-interpolate/tests/audit_regressions.rs`.
+  `crates/tsci-interpolate/tests/audit_regressions.rs` and
+  `crates/tsci-interpolate/tests/extrapolation_regressions.rs`.
 
 ## scipy: `BarycentricInterpolator.add_xi` updates prior weights with the wrong sign
 

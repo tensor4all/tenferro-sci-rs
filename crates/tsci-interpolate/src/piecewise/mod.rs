@@ -137,7 +137,7 @@ pub(crate) fn hermite_coefficients<T: Scalar, const CHECK_RANGE: bool>(
     let width = T::from_real(h);
     let a = (d0 + d1 - two * delta).fdiv(width).fdiv(width);
     let b = (T::from_real(3.0) * delta - two * d0 - d1).fdiv(width);
-    if a.is_finite() && b.is_finite() {
+    if a.is_finite() && b.is_finite() && (!CHECK_RANGE || h.is_finite()) {
         return ([a, b, d0, y0], false);
     }
 
@@ -147,8 +147,56 @@ pub(crate) fn hermite_coefficients<T: Scalar, const CHECK_RANGE: bool>(
     let right_error = d1 - delta;
     let a = (left_error + right_error).fdiv(width).fdiv(width);
     let b = -(left_error + left_error + right_error).fdiv(width);
-    let overflowed = CHECK_RANGE
-        && (!a.is_finite() || !b.is_finite())
-        && [y0, y1, d0, d1].iter().all(|value| value.is_finite());
-    ([a, b, d0, y0], overflowed)
+    if CHECK_RANGE
+        && (!a.is_finite() || !b.is_finite() || !h.is_finite())
+        && [y0, y1, d0, d1].iter().all(|value| value.is_finite())
+    {
+        let (a, b) = scaled_hermite_coefficients(x0, x1, y0, y1, d0, d1, delta);
+        return ([a, b, d0, y0], !a.is_finite() || !b.is_finite());
+    }
+    ([a, b, d0, y0], false)
+}
+
+#[cold]
+#[inline(never)]
+fn scaled_hermite_coefficients<T: Scalar>(
+    x0: f64,
+    x1: f64,
+    y0: T,
+    y1: T,
+    d0: T,
+    d1: T,
+    delta: T,
+) -> (T, T) {
+    let h = x1 - x0;
+    let wide = !h.is_finite();
+    let divide = |value: T| {
+        if wide {
+            (value * T::from_real(0.5)).fdiv(T::from_real(x1 * 0.5 - x0 * 0.5))
+        } else {
+            value.fdiv(T::from_real(h))
+        }
+    };
+    // Scale values and slopes by the same binary factor to leave headroom
+    // for the sample difference and the two linear combinations of slopes.
+    let scale = T::from_real(1.0 / 16.0);
+    let delta = if !wide && delta.is_finite() {
+        delta * scale
+    } else {
+        divide(y1 * scale - y0 * scale)
+    };
+    let left_error = d0 * scale - delta;
+    let right_error = d1 * scale - delta;
+    let divide_and_restore = |value: T| {
+        let factor = T::from_real(16.0);
+        let restored = value * factor;
+        if restored.is_finite() {
+            divide(restored)
+        } else {
+            divide(value) * factor
+        }
+    };
+    let a = divide_and_restore(divide(left_error + right_error));
+    let b = divide_and_restore(-(left_error + left_error + right_error));
+    (a, b)
 }
