@@ -140,7 +140,22 @@ pub(crate) fn hermite_coefficients<T: Scalar, const CHECK_RANGE: bool>(
     if a.is_finite() && b.is_finite() && (!CHECK_RANGE || h.is_finite()) {
         return ([a, b, d0, y0], false);
     }
+    retry_hermite_coefficients::<T, CHECK_RANGE>(x0, x1, y0, y1, d0, d1, delta)
+}
 
+#[cold]
+#[inline(never)]
+fn retry_hermite_coefficients<T: Scalar, const CHECK_RANGE: bool>(
+    x0: f64,
+    x1: f64,
+    y0: T,
+    y1: T,
+    d0: T,
+    d1: T,
+    delta: T,
+) -> ([T; 4], bool) {
+    let h = x1 - x0;
+    let width = T::from_real(h);
     // Large slopes on a tiny interval can amplify roundoff in the power
     // coefficients to infinity, even for an exactly linear segment.
     let left_error = d0 - delta;
@@ -157,8 +172,6 @@ pub(crate) fn hermite_coefficients<T: Scalar, const CHECK_RANGE: bool>(
     ([a, b, d0, y0], false)
 }
 
-#[cold]
-#[inline(never)]
 fn scaled_hermite_coefficients<T: Scalar>(
     x0: f64,
     x1: f64,

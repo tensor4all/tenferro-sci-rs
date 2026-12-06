@@ -164,8 +164,11 @@ impl<T: Scalar> PPoly<T> {
             };
             let dx = x - self.knots[interval];
             for batch in 0..self.batch_len {
-                output.push(self.eval_interval(interval, batch, x, dx));
+                output.push(self.eval_interval(interval, batch, dx));
             }
+        }
+        if output.iter().any(|value| !value.is_finite()) {
+            self.recover_eval_overflow(query, &mut output);
         }
         output
     }
@@ -347,27 +350,45 @@ impl<T: Scalar> PPoly<T> {
         Some(insertion.saturating_sub(1).min(intervals - 1))
     }
 
-    fn eval_interval(&self, interval: usize, batch: usize, x: f64, dx: f64) -> T {
+    fn eval_interval(&self, interval: usize, batch: usize, dx: f64) -> T {
         let stride = (self.knots.len() - 1) * self.batch_len;
         let mut value = self.coefficients[interval * self.batch_len + batch];
         for row in 1..=self.degree {
             let coefficient = self.coefficients[row * stride + interval * self.batch_len + batch];
             value = value * T::from_real(dx) + coefficient;
         }
-        if !value.is_finite() && x.is_finite() {
-            let recovered = self.eval_interval_fused(interval, batch, x, dx);
-            if recovered.is_finite() {
-                return recovered;
-            }
-        }
         value
     }
 
     #[cold]
     #[inline(never)]
-    fn eval_interval_fused(&self, interval: usize, batch: usize, x: f64, dx: f64) -> T {
+    fn recover_eval_overflow(&self, query: &[f64], output: &mut [T]) {
+        for (&query, row) in query.iter().zip(output.chunks_exact_mut(self.batch_len)) {
+            if row.iter().all(|value| value.is_finite()) {
+                continue;
+            }
+            let x = self.prepare_query(query);
+            if !x.is_finite() {
+                continue;
+            }
+            let Some(interval) = self.interval_index(x) else {
+                continue;
+            };
+            for (batch, value) in row.iter_mut().enumerate() {
+                if !value.is_finite() {
+                    let recovered = self.eval_interval_fused(interval, batch, x);
+                    if recovered.is_finite() {
+                        *value = recovered;
+                    }
+                }
+            }
+        }
+    }
+
+    fn eval_interval_fused(&self, interval: usize, batch: usize, x: f64) -> T {
         let stride = (self.knots.len() - 1) * self.batch_len;
         let index = interval * self.batch_len + batch;
+        let dx = x - self.knots[interval];
         let (distance, scale) = if dx.is_finite() {
             (dx, T::from_real(1.0))
         } else {
@@ -652,9 +673,8 @@ impl PPoly<f64> {
                 next += 1;
             }
             if width != 0.0 && next < intervals && self.knots[interval + 1] == self.knots[next] {
-                let x = self.knots[next];
-                let left = self.eval_interval(interval, batch, x, width);
-                let right = self.eval_interval(next, batch, x, 0.0);
+                let left = self.eval_interval(interval, batch, width);
+                let right = self.eval_interval(next, batch, 0.0);
                 if (left > 0.0 && right < 0.0) || (left < 0.0 && right > 0.0) {
                     let knot = self.knots[interval + 1];
                     if !roots.last().is_some_and(|previous| *previous == knot) {
