@@ -95,10 +95,9 @@ impl<T: Scalar> CubicHermiteSpline<T> {
                 let i = interval * batch + entry;
                 let (y0, y1) = (y[i], y[i + batch]);
                 let (d0, d1) = (dydx[i], dydx[i + batch]);
-                let c = hermite_coefficients(x[interval], x[interval + 1], y0, y1, d0, d1);
-                if (!c[0].is_finite() || !c[1].is_finite())
-                    && [y0, y1, d0, d1].iter().all(|value| value.is_finite())
-                {
+                let (c, overflowed) =
+                    hermite_coefficients::<T, true>(x[interval], x[interval + 1], y0, y1, d0, d1);
+                if overflowed {
                     return Err(PiecewiseError::UnrepresentableCoefficients {
                         interval,
                         component: entry,

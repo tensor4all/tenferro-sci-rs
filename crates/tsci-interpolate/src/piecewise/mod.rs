@@ -122,14 +122,15 @@ pub(crate) fn expected_samples(
     Ok(batch)
 }
 
-pub(crate) fn hermite_coefficients<T: Scalar>(
+#[inline]
+pub(crate) fn hermite_coefficients<T: Scalar, const CHECK_RANGE: bool>(
     x0: f64,
     x1: f64,
     y0: T,
     y1: T,
     d0: T,
     d1: T,
-) -> [T; 4] {
+) -> ([T; 4], bool) {
     let h = x1 - x0;
     let delta = (y1 - y0).fdiv(T::from_real(h));
     let two = T::from_real(2.0);
@@ -137,7 +138,7 @@ pub(crate) fn hermite_coefficients<T: Scalar>(
     let a = (d0 + d1 - two * delta).fdiv(width).fdiv(width);
     let b = (T::from_real(3.0) * delta - two * d0 - d1).fdiv(width);
     if a.is_finite() && b.is_finite() {
-        return [a, b, d0, y0];
+        return ([a, b, d0, y0], false);
     }
 
     // Large slopes on a tiny interval can amplify roundoff in the power
@@ -146,5 +147,8 @@ pub(crate) fn hermite_coefficients<T: Scalar>(
     let right_error = d1 - delta;
     let a = (left_error + right_error).fdiv(width).fdiv(width);
     let b = -(left_error + left_error + right_error).fdiv(width);
-    [a, b, d0, y0]
+    let overflowed = CHECK_RANGE
+        && (!a.is_finite() || !b.is_finite())
+        && [y0, y1, d0, d1].iter().all(|value| value.is_finite());
+    ([a, b, d0, y0], overflowed)
 }

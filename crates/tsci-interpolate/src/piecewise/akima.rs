@@ -113,7 +113,7 @@ impl Akima1DInterpolator {
         let tangents = akima_tangents(x, y, batch, method);
         for interval in 0..intervals {
             for entry in 0..batch {
-                let c = hermite_coefficients(
+                let (c, _) = hermite_coefficients::<f64, false>(
                     x[interval],
                     x[interval + 1],
                     y[interval * batch + entry],

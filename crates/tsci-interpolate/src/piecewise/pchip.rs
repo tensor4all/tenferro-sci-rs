@@ -76,7 +76,7 @@ impl PchipInterpolator {
         let tangents = pchip_tangents(x, y, batch);
         for interval in 0..intervals {
             for entry in 0..batch {
-                let c = hermite_coefficients(
+                let (c, _) = hermite_coefficients::<f64, false>(
                     x[interval],
                     x[interval + 1],
                     y[interval * batch + entry],
