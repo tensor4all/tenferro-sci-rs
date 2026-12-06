@@ -102,8 +102,14 @@ impl Newton {
                 let delta = scaled[i] - scaled[i - order];
                 for b in 0..width {
                     let index = i * width + b;
-                    coefficients[index] =
-                        (coefficients[index] - coefficients[index - width]) / delta;
+                    let difference = coefficients[index] - coefficients[index - width];
+                    // Correct the quotient from its residual. Multiplication
+                    // by a rounded reciprocal can introduce a nonzero low
+                    // part even when the quotient is exact. Later divided
+                    // differences can amplify that artifact far from the nodes.
+                    let quotient = difference.hi() / delta.hi();
+                    let residual = difference - delta * quotient;
+                    coefficients[index] = Df64::new(quotient) + residual.hi() / delta.hi();
                 }
             }
         }

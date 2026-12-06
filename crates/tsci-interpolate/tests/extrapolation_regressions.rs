@@ -31,6 +31,15 @@ fn polynomial_keeps_quadratic_derivatives_at_ill_conditioned_nodes() {
 }
 
 #[test]
+fn compensated_polynomial_preserves_exact_line_at_distant_queries() {
+    let nodes: Vec<_> = (0..64).map(|i| -1.0 + 2.0 * f64::from(i) / 63.0).collect();
+    let p = BarycentricInterpolator::new(nodes.clone(), Some(nodes), &[]).unwrap();
+    let queries = [-1e16, -1e5, -100.0, 100.0, 1e5, 1e16];
+    assert_eq!(p.eval(&queries).unwrap(), queries);
+    assert_eq!(p.derivative(&queries, 1).unwrap(), [1.0; 6]);
+}
+
+#[test]
 fn polynomial_updates_compensated_coefficients_without_changing_clones() {
     let nodes: Vec<f64> = (-32..32).map(f64::from).collect();
     let values = nodes.iter().map(|&x| x * x).collect();
