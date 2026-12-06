@@ -334,6 +334,14 @@ jobs:
       - name: Compare the regenerated MINPACK least-squares data with the committed CSVs
         run: uv run scripts/gen_minpack_least_squares_reference.py --check
 
+      # The scalar root runs use SciPy's smooth APS collection and scalar
+      # Newton tests. Method/status/count/request structure is exact; float
+      # inputs, values and roots are compared at the committed 1e-12 relative
+      # tolerance. The separate mpmath root is checked at two precisions by
+      # the generator itself.
+      - name: Compare the regenerated scalar-root data with the committed CSVs
+        run: uv run scripts/gen_root_scalar_reference.py --check
+
   # tsci-optimize must stay pure Rust at build time (REPOSITORY_RULES: no C, C++ or Fortran build dependency). colmat is pinned with
   # default-features = false because its default `npy` feature pulls npyz -> ... -> psm -> cc; Cargo unions features across the workspace, and
   # `cargo tree -p tsci-optimize` does not see a sibling crate's features, so the tree is taken with --workspace: any member that enables colmat's defaults
