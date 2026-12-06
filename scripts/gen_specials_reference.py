@@ -3256,7 +3256,12 @@ HYP_REVIEW_H2 = [(-100.0, -10.3, -40.5, 0.8), (2000.5, -170.5, 2001.0, 0.91), (5
 HYP_REVIEW_H1 = [(1.0, 100.5, 25.0), (2.0, 100.5, 25.0), (3.0, 100.5, 25.0), (99.0, 100.0, -25.0), (499.5, 500.5, -25.0)]
 # `hyperu`: the large-x expansion stopped at its first term for a tiny `a`; the integer-`b` sum and
 # the polynomial with factorials beyond the range of the type.
-HYP_REVIEW_HU = [(1e-20, 150.5, 40.0), (-1e-20, 150.5, 40.0), (0.5, -175.0, 1e-4), (-200.0, -20.0, 1e-10)]
+HYP_REVIEW_HU = [
+    (1e-20, 150.5, 40.0), (-1e-20, 150.5, 40.0), (0.5, -175.0, 1e-4), (-200.0, -20.0, 1e-10),
+    # Round 2: x < b < 2x, where the terms of the large-x series grow after a smaller one.
+    (1e-20, 600.5, 350.0), (-1e-20, 600.5, 350.0), (1e-35, 700.5, 370.0), (-1e-35, 700.5, 370.0),
+    (1e-20, 199.5, 100.0), (1e-20, 1300.5, 1000.0), (1e-35, 1990.5, 1000.0), (-1e-35, 1600.5, 1000.0),
+]
 
 HYP_TINY_C_H2 = [(0.25, 0.75, c, x) for c in (1e-305, -1e-305, -(2.0**-1010), 2.0**-1020) for x in (0.5, -0.75)]
 
