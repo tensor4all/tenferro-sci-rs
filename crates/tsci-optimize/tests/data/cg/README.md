@@ -24,9 +24,13 @@ Linguistics* 22(1), 39–72, 1996). The 71 `exp_corner_00` through `exp_corner_7
 runs reproduce SciPy's `test_cg_cornercase`: starts from `-0.75` through `3.0`
 for `2.5 (1 − exp(−1.5 (x − 0.5)))²`, with the default numerical gradient.
 
-The reference trajectory tolerance is `1e-8 * max(1, |x_scipy|)` per component
-for accepted analytic steps. The exponential test uses the upstream contract,
-`|x - 0.5| <= 1e-5`. Counts, status, Wolfe2 fallback calls, and extra-condition
-accept/reject decisions must match exactly. Every generated candidate alpha and
-the corresponding scalar/vector values are also compared with stated tolerances
-in the Rust replay tests.
+The Rust replay checks accepted analytic iterates and terminal values against
+`1e-8 * max(1, |a|, |b|)` per component. For the exponential starts, it also
+checks the upstream contract `|x - 0.5| <= 1e-5`, final objective and
+gradient, statuses, and counts.
+It does not replay every line-search candidate.
+
+The generator `--check` compares each floating-point CSV cell componentwise within
+`1e-8 * max(1, |a|, |b|)`. Row and column structure, statuses, counts, phases, and
+accept/reject decisions must match exactly. This allows small platform differences
+in SciPy and NumPy floating-point operations without relaxing the recorded path.
