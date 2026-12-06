@@ -36,7 +36,7 @@ pub(crate) fn power_of_two(exponent: i32) -> f64 {
 }
 
 /// Error-free tail of an already rounded finite subtraction.
-pub(crate) fn difference_tail(a: f64, b: f64, difference: f64) -> f64 {
+pub(crate) fn difference_tail<T: Scalar>(a: T, b: T, difference: T) -> T {
     let virtual_b = a - difference;
     (a - (difference + virtual_b)) + (virtual_b - b)
 }

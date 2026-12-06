@@ -113,6 +113,28 @@ fn hermite_preserves_quadratics_with_an_overflowing_knot_difference() {
 }
 
 #[test]
+fn hermite_preserves_far_extrapolation_from_a_nearly_linear_segment() {
+    let spline = CubicHermiteSpline::new(
+        &[-1.0, -0.9999993678504467],
+        &[-0.40625, -0.40624956539730706],
+        &[0.6875, 0.6874996049066041],
+    )
+    .unwrap();
+    // Hermite basis evaluated from the exact binary64 inputs with mpmath
+    // 1.3.0 at 180 decimal digits.
+    let query = [-1.06];
+    let expected_value = -0.5201944352535215_f64;
+    let expected_derivative = 4.303452915450672_f64;
+    assert!(
+        (spline.eval(&query)[0] - expected_value).abs() <= 2e-12 + 2e-11 * expected_value.abs()
+    );
+    assert!(
+        (spline.derivative(1).eval(&query)[0] - expected_derivative).abs()
+            <= 2e-10 + 3e-9 * expected_derivative.abs()
+    );
+}
+
+#[test]
 fn distant_floater_hormann_preserves_quadratics_on_nonuniform_nodes() {
     let nodes = vec![-3.0, -0.5, 0.0, 0.25, 2.0, 4.0];
     let f = |x: f64| (x + 1.0) * x + 2.0;

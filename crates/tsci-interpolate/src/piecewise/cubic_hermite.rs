@@ -4,6 +4,7 @@ use super::{
     expected_samples, hermite_coefficients, scaled_hermite_coefficients, validate_knots,
     Extrapolate, PPoly, PiecewiseError,
 };
+use crate::scalar::difference_tail;
 use crate::Scalar;
 
 /// A cubic Hermite spline with caller-supplied values and first derivatives.
@@ -116,6 +117,13 @@ impl<T: Scalar> CubicHermiteSpline<T> {
             // two overflowing widths would exceed the span from -MAX to MAX.
             Self::retry_interval(interval, x, y, dydx, batch, stride, &mut coefficients)?;
         }
+        // Only the two boundary polynomials can be evaluated far from their
+        // own interpolation intervals. Retain the secant's rounding error
+        // there so extrapolation does not amplify it in the cubic term.
+        Self::refine_boundary(0, x, y, dydx, batch, stride, &mut coefficients);
+        if intervals > 1 {
+            Self::refine_boundary(intervals - 1, x, y, dydx, batch, stride, &mut coefficients);
+        }
         Ok(Self {
             ppoly: PPoly::new(coefficients, 3, x.to_vec(), batch_shape, extrapolate)?,
         })
@@ -154,6 +162,44 @@ impl<T: Scalar> CubicHermiteSpline<T> {
             }
         }
         Ok(())
+    }
+
+    #[inline(never)]
+    fn refine_boundary(
+        interval: usize,
+        x: &[f64],
+        y: &[T],
+        dydx: &[T],
+        batch: usize,
+        stride: usize,
+        coefficients: &mut [T],
+    ) {
+        let h = x[interval + 1] - x[interval];
+        if !h.is_normal() {
+            return;
+        }
+        let h_tail = difference_tail(x[interval + 1], x[interval], h);
+        let width = T::from_real(h);
+        let two = T::from_real(2.0);
+        let three = T::from_real(3.0);
+        for component in 0..batch {
+            let i = interval * batch + component;
+            let (y0, y1) = (y[i], y[i + batch]);
+            let delta_y = y1 - y0;
+            let delta = delta_y.fdiv(width);
+            let delta_y_tail = difference_tail(y1, y0, delta_y);
+            let remainder =
+                delta.mul_add_real(-h, delta_y) + delta.mul_add_real(-h_tail, delta_y_tail);
+            let correction = remainder.fdiv(width);
+            let left = dydx[i] - delta;
+            let right = dydx[i + batch] - delta;
+            let a = ((left + right) - two * correction).fdiv(width).fdiv(width);
+            let b = (three * correction - (left + left + right)).fdiv(width);
+            if a.is_finite() && b.is_finite() {
+                coefficients[i] = a;
+                coefficients[stride + i] = b;
+            }
+        }
     }
 
     /// Borrows the shared piecewise-polynomial representation.
