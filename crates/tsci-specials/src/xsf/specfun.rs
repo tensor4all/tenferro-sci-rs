@@ -1,10 +1,10 @@
-//! Kummer's function `M(a, b, x)` and the Legendre function of integer order
-//! and arbitrary degree for `f64`.
+//! Kummer's function `M(a, b, x)`, Tricomi's function `U(a, b, x)` and the Legendre
+//! function of integer order and arbitrary degree for `f64`.
 //!
 //! Ported from xsf (scipy/xsf at `31177fd9a458539cf05c04d215341245d0245e53`)
-//! `include/xsf/cpu/specfun/specfun.h` (`chgm`, `cgama`,
-//! `gamma2`, `psi_spec`, `lpmv`, `lpmv0`) and from the real wrappers `hyp1f1`
-//! and `pmv` of `include/xsf/cpu/specfun.h`.
+//! `include/xsf/cpu/specfun/specfun.h` (`chgm`, `cgama`, `chgu` and its helpers
+//! `chgus`, `chgul`, `chgubi`, `chguit`, `gamma2`, `psi_spec`, `lpmv`, `lpmv0`) and
+//! from the real wrappers `hyp1f1`, `hypu` and `pmv` of `include/xsf/cpu/specfun.h`.
 //!
 //! `specfun.h` is SciPy's C++ translation (Copyright (C) 2024 SciPy
 //! developers, BSD-3-Clause) of the Fortran code of Shanjie Zhang and Jianming
@@ -12,7 +12,17 @@
 //! permission granted to use code in programs"; see
 //! `LICENSE-NOTICE-zhang-jin-specfun`.
 //!
-//! Deviations from upstream: the integer arguments of the C code are `i32`
+//! Deviations from upstream, in the code for `U(a, b, x)` and the `gamma2` and `psi_spec` it
+//! calls: the C `(int)` casts of out-of-range values (undefined behaviour; the x86-64 result
+//! is `INT_MIN`) are [`c_int`], and the loops whose length is an integer argument stop where
+//! the result is already decided or are bounded (`gamma2`: when the product overflows, and its
+//! limits directly from `|x| = 2^20` on; `psi_spec` beyond `2^20`: the asymptotic series;
+//! `chgubi`: `|b| - 1` above [`MAX_INTEGER_B`] gives NaN; `chgul`: the terminating series stops at
+//! an overflow and is limited to [`MAX_TERMINATING`] terms; `chgm`: a recurrence beyond
+//! [`MAX_RECURRENCE`] steps gives NaN). Every cap also rejects the `INT_MIN` that [`c_int`] gives
+//! from `2^31` on, which would otherwise pass it. See `docs/upstream-issues.md`.
+//!
+//! Other deviations from upstream: the integer arguments of the C code are `i32`
 //! (the C signed overflow of `j * j` for orders above 46340 is computed in
 //! `f64`); the complex logarithm of the gamma function is evaluated for the
 //! real arguments `chgm` passes it, as `(re, im)` pairs; the `1e300` overflow
@@ -24,6 +34,31 @@ use core::f64::consts::PI;
 fn is_i32(x: f64) -> bool {
     f64::from(x as i32) == x
 }
+
+/// The C conversion `(int)x` as x86-64 evaluates it: truncation, and `INT_MIN` for NaN and for
+/// a value outside the range of `int` (undefined behaviour in C).
+fn c_int(x: f64) -> i32 {
+    if x.is_nan() || x >= 2_147_483_648.0 || x <= -2_147_483_649.0 {
+        i32::MIN
+    } else {
+        x as i32
+    }
+}
+
+/// `(int)x == x` with [`c_int`].
+fn is_c_int(x: f64) -> bool {
+    f64::from(c_int(x)) == x
+}
+
+/// Largest `|b| - 1` for which `chgubi` runs: its work is `O(150 |b|)` and the result is
+/// already overflowed (infinite or NaN in xsf) for `|b| > 171`.
+pub(crate) const MAX_INTEGER_B: i32 = 20_000;
+
+/// Longest recurrence of [`chgm`] before NaN.
+const MAX_RECURRENCE: i32 = 1 << 22;
+
+/// Largest number of terms of the terminating series of `chgul`.
+pub(crate) const MAX_TERMINATING: i32 = 1 << 26;
 
 /// Coefficients of the asymptotic series of `ln Γ` (`cgama`).
 const CGAMA_A: [f64; 10] = [
@@ -119,8 +154,15 @@ fn chgm(mut x: f64, mut a: f64, b: f64) -> f64 {
     if a >= 2.0 {
         // preparing terms for DLMF 13.3.1
         nl = 1;
-        la = a as i32;
-        a -= f64::from(la + 1);
+        la = c_int(a);
+        // Deviation: xsf runs the DLMF 13.3.1 recurrence `la` times, up to 2^31 steps (minutes); the
+        // result of such a recurrence has no digits left, so NaN (docs/upstream-issues.md).
+        // `la < 0`: a finite `a >= 2^31`, where `c_int` gives `INT_MIN` (it would pass the cap). An
+        // infinite `a` keeps xsf's path (no recurrence steps; `M(inf, 2, 1) = inf`).
+        if a.is_finite() && !(0..=MAX_RECURRENCE).contains(&la) {
+            return f64::NAN;
+        }
+        a -= f64::from(la.wrapping_add(1));
     }
     let mut y0 = 0.0;
     let mut y1 = 0.0;
@@ -194,6 +236,486 @@ fn chgm(mut x: f64, mut a: f64, b: f64) -> f64 {
     hg
 }
 
+/// Tricomi's function `U(a, b, x)` for `x > 0` (`chgu`). Returns the value, the method code
+/// is not needed, and the error flag `isfer` (6: fewer than 6 significant digits, xsf then
+/// returns NaN). The overflow sentinel is `1e300`.
+pub(crate) fn chgu(x: f64, mut a: f64, mut b: f64) -> (f64, i32) {
+    let aa = a - b + 1.0;
+    let il1 = is_c_int(a) && a <= 0.0;
+    let il2 = is_c_int(aa) && aa <= 0.0;
+    let il3 = (a * (a - b + 1.0)).abs() / x <= 2.0;
+    let bl1 = x <= 5.0 || (x <= 10.0 && a <= 2.0);
+    let bl2 = x > 5.0 && x <= 12.5 && (a >= 1.0 && b >= a + 4.0);
+    let bl3 = x > 12.5 && a >= 5.0 && b >= a + 5.0;
+    let bn = is_c_int(b) && b != 0.0;
+
+    let mut id = -100;
+    let mut id1 = 0;
+    let mut hu = 0.0;
+    let mut hu1 = 0.0;
+    if !is_c_int(b) {
+        let (v, i) = chgus(x, a, b);
+        hu = v;
+        id1 = i;
+        if id1 >= 9 {
+            return (hu, 0);
+        }
+        hu1 = hu;
+    }
+    if il1 || il2 || il3 {
+        let (v, i) = chgul(x, a, b);
+        hu = v;
+        id = i;
+        if id >= 9 {
+            return (hu, 0);
+        }
+        if id1 > id {
+            id = id1;
+            hu = hu1;
+        }
+    }
+    if a >= 1.0 {
+        if bn && (bl1 || bl2 || bl3) {
+            let (v, i) = chgubi(x, a, b);
+            hu = v;
+            id = i;
+        } else {
+            let (v, i) = chguit(x, a, b);
+            hu = v;
+            id = i;
+        }
+    } else if b <= a {
+        let b00 = b;
+        a -= b - 1.0;
+        b = 2.0 - b;
+        let (v, i) = chguit(x, a, b);
+        hu = v * x.powf(1.0 - b00);
+        id = i;
+    } else if bn {
+        // xsf writes `bn && (~il1)`: the bitwise complement of 0 or 1 is non-zero, so this is `bn`.
+        let (v, i) = chgubi(x, a, b);
+        hu = v;
+        id = i;
+    }
+    (hu, if id < 6 { 6 } else { 0 })
+}
+
+/// `U(a, b, x)` for integer `b` (`chgubi`) and the estimated number of significant digits.
+fn chgubi(x: f64, a: f64, b: f64) -> (f64, i32) {
+    const EL: f64 = 0.5772156649015329;
+    let mut id = -100;
+    let n = c_int((b - 1.0).abs());
+    // `n < 0`: `|b - 1| >= 2^31` (`c_int` gives `INT_MIN`, and `n - 1` below would overflow).
+    if !(0..=MAX_INTEGER_B).contains(&n) {
+        // O(150 n) work, and the result has long overflowed (infinite or NaN in xsf).
+        return (f64::NAN, id);
+    }
+    let mut rn1 = 1.0;
+    let mut rn = 1.0;
+    for j in 1..=n {
+        rn *= f64::from(j);
+        if j == n - 1 {
+            rn1 = rn;
+        }
+    }
+    let ps = psi_spec(a);
+    let ga = gamma2(a);
+    let (a0, a1, a2, ga1, ua, ub);
+    if b > 0.0 {
+        a0 = a;
+        a1 = a - f64::from(n);
+        a2 = a1;
+        ga1 = gamma2(a1);
+        ua = (-1.0f64).powf(f64::from(n - 1)) / (rn * ga1);
+        ub = rn1 / ga * x.powf(-f64::from(n));
+    } else {
+        a0 = a + f64::from(n);
+        a1 = a0;
+        a2 = a;
+        ga1 = gamma2(a1);
+        ua = (-1.0f64).powf(f64::from(n - 1)) / (rn * ga) * x.powf(f64::from(n));
+        ub = rn1 / ga1;
+    }
+    let _ = a1;
+    let mut hm1 = 1.0;
+    let mut r = 1.0;
+    let mut hmax: f64 = 0.0;
+    let mut hmin: f64 = 1e300;
+    let mut h0 = 0.0;
+    for k in 1..=150 {
+        let kf = f64::from(k);
+        r = r * (a0 + kf - 1.0) * x / (f64::from(n + k) * kf);
+        hm1 += r;
+        let hu1 = hm1.abs();
+        if hu1 > hmax {
+            hmax = hu1;
+        }
+        if hu1 < hmin {
+            hmin = hu1;
+        }
+        if (hm1 - h0).abs() < hm1.abs() * 1.0e-15 {
+            break;
+        }
+        h0 = hm1;
+    }
+
+    let da1 = hmax.log10();
+    let mut da2 = 0.0;
+    if hmin != 0.0 {
+        da2 = hmin.log10();
+    }
+
+    id = 15_i32.wrapping_sub(c_int((da1 - da2).abs()));
+    hm1 *= x.ln();
+    let mut s0 = 0.0;
+
+    for m in 1..=n {
+        let mf = f64::from(m);
+        if b >= 0.0 {
+            s0 -= 1.0 / mf;
+        }
+        if b < 0.0 {
+            s0 += (1.0 - a) / (mf * (a + mf - 1.0));
+        }
+    }
+
+    let mut hm2 = ps + 2.0 * EL + s0;
+    r = 1.0;
+    hmax = 0.0;
+    hmin = 1.0e+300;
+
+    for k in 1..=150 {
+        let kf = f64::from(k);
+        let mut s1 = 0.0;
+        let mut s2 = 0.0;
+
+        if b > 0.0 {
+            for m in 1..=k {
+                let mf = f64::from(m);
+                s1 -= (mf + 2.0 * a - 2.0) / (mf * (mf + a - 1.0));
+            }
+            for m in 1..=n {
+                s2 += 1.0 / f64::from(k + m);
+            }
+        } else {
+            for m in 1..=(k + n) {
+                let mf = f64::from(m);
+                s1 += (1.0 - a) / (mf * (mf + a - 1.0));
+            }
+            for m in 1..=k {
+                s2 += 1.0 / f64::from(m);
+            }
+        }
+
+        let hw = 2.0 * EL + ps + s1 - s2;
+        r = r * (a0 + kf - 1.0) * x / (f64::from(n + k) * kf);
+        hm2 += r * hw;
+        let hu2 = hm2.abs();
+
+        if hu2 > hmax {
+            hmax = hu2;
+        }
+
+        if hu2 < hmin {
+            hmin = hu2;
+        }
+
+        if ((hm2 - h0) / hm2).abs() < 1.0e-15 {
+            break;
+        }
+
+        h0 = hm2;
+    }
+
+    let db1 = hmax.log10();
+    let mut db2 = 0.0;
+    if hmin != 0.0 {
+        db2 = hmin.log10();
+    }
+    let mut id1 = 15_i32.wrapping_sub(c_int((db1 - db2).abs()));
+    if id1 < id {
+        id = id1;
+    }
+    let mut hm3 = 1.0;
+    if n == 0 {
+        hm3 = 0.0;
+    }
+    r = 1.0;
+    for k in 1..n {
+        let kf = f64::from(k);
+        r = r * (a2 + kf - 1.0) / (f64::from(k - n) * kf) * x;
+        hm3 += r;
+    }
+    let sa = ua * (hm1 + hm2);
+    let sb = ub * hm3;
+    let hu = sa + sb;
+    let mut id2 = 0;
+    if sa != 0.0 {
+        id1 = c_int(sa.abs().log10());
+    }
+    if hu != 0.0 {
+        id2 = c_int(hu.abs().log10());
+    }
+    if sa * sb < 0.0 {
+        id = id.wrapping_sub(id1.wrapping_sub(id2).wrapping_abs());
+    }
+    (hu, id)
+}
+
+/// Gauss-Legendre nodes `t` and weights `w` (30 points on `(0, 1)`) of `chguit`.
+const CHGUIT_T: [f64; 30] = [
+    0.259597723012478e-01,
+    0.778093339495366e-01,
+    0.129449135396945e+00,
+    0.180739964873425e+00,
+    0.231543551376029e+00,
+    0.281722937423262e+00,
+    0.331142848268448e+00,
+    0.379670056576798e+00,
+    0.427173741583078e+00,
+    0.473525841761707e+00,
+    0.518601400058570e+00,
+    0.562278900753945e+00,
+    0.604440597048510e+00,
+    0.644972828489477e+00,
+    0.683766327381356e+00,
+    0.720716513355730e+00,
+    0.755723775306586e+00,
+    0.788693739932264e+00,
+    0.819537526162146e+00,
+    0.848171984785930e+00,
+    0.874519922646898e+00,
+    0.898510310810046e+00,
+    0.920078476177628e+00,
+    0.939166276116423e+00,
+    0.955722255839996e+00,
+    0.969701788765053e+00,
+    0.981067201752598e+00,
+    0.989787895222222e+00,
+    0.995840525118838e+00,
+    0.999210123227436e+00,
+];
+const CHGUIT_W: [f64; 30] = [
+    0.519078776312206e-01,
+    0.517679431749102e-01,
+    0.514884515009810e-01,
+    0.510701560698557e-01,
+    0.505141845325094e-01,
+    0.498220356905502e-01,
+    0.489955754557568e-01,
+    0.480370318199712e-01,
+    0.469489888489122e-01,
+    0.457343797161145e-01,
+    0.443964787957872e-01,
+    0.429388928359356e-01,
+    0.413655512355848e-01,
+    0.396806954523808e-01,
+    0.378888675692434e-01,
+    0.359948980510845e-01,
+    0.340038927249464e-01,
+    0.319212190192963e-01,
+    0.297524915007890e-01,
+    0.275035567499248e-01,
+    0.251804776215213e-01,
+    0.227895169439978e-01,
+    0.203371207294572e-01,
+    0.178299010142074e-01,
+    0.152746185967848e-01,
+    0.126781664768159e-01,
+    0.100475571822880e-01,
+    0.738993116334531e-02,
+    0.471272992695363e-02,
+    0.202681196887362e-02,
+];
+
+/// `U(a, b, x)` for `a > 0` by Gauss-Legendre integration of DLMF 13.4.4 (`chguit`), and the
+/// estimated number of significant digits.
+fn chguit(x: f64, a: f64, b: f64) -> (f64, i32) {
+    let id = 9;
+    // DLMF 13.4.4, integration up to C=12/X
+    let a1 = a - 1.0;
+    let b1 = b - a - 1.0;
+    let c = 12.0 / x;
+    let mut hu0 = 0.0;
+    let mut hu1 = 0.0;
+    let mut m = 10;
+    while m <= 100 {
+        hu1 = 0.0;
+        let g = 0.5 * c / f64::from(m);
+        let mut d = g;
+        for _ in 1..(m + 1) {
+            let mut s = 0.0;
+            for k in 1..=30 {
+                let t1 = d + g * CHGUIT_T[k - 1];
+                let t2 = d - g * CHGUIT_T[k - 1];
+                let f1 = (-x * t1).exp() * t1.powf(a1) * (1.0 + t1).powf(b1);
+                let f2 = (-x * t2).exp() * t2.powf(a1) * (1.0 + t2).powf(b1);
+                s += CHGUIT_W[k - 1] * (f1 + f2);
+            }
+            hu1 += s * g;
+            d += 2.0 * g;
+        }
+        if (1.0 - hu0 / hu1).abs() < 1.0e-9 {
+            break;
+        }
+        hu0 = hu1;
+        m += 5;
+    }
+    let mut ga = gamma2(a);
+    hu1 /= ga;
+    // DLMF 13.4.4 with substitution t=C/(1-u)
+    // integration u from 0 to 1, i.e. t from C=12/X to infinity
+    let mut hu2 = 0.0;
+    let mut m = 2;
+    while m <= 10 {
+        hu2 = 0.0;
+        let g = 0.5 / f64::from(m);
+        let mut d = g;
+        for _ in 1..=m {
+            let mut s = 0.0;
+            for k in 1..=30 {
+                let t1 = d + g * CHGUIT_T[k - 1];
+                let t2 = d - g * CHGUIT_T[k - 1];
+                let t3 = c / (1.0 - t1);
+                let t4 = c / (1.0 - t2);
+                let f1 = t3 * t3 / c * (-x * t3).exp() * t3.powf(a1) * (1.0 + t3).powf(b1);
+                let f2 = t4 * t4 / c * (-x * t4).exp() * t4.powf(a1) * (1.0 + t4).powf(b1);
+                s += CHGUIT_W[k - 1] * (f1 + f2);
+            }
+            hu2 += s * g;
+            d += 2.0 * g;
+        }
+        if (1.0 - hu0 / hu2).abs() < 1.0e-9 {
+            break;
+        }
+        hu0 = hu2;
+        m += 2;
+    }
+    ga = gamma2(a);
+    hu2 /= ga;
+    (hu1 + hu2, id)
+}
+
+/// `U(a, b, x)` for large `x` (`chgul`) and the estimated number of significant digits.
+fn chgul(x: f64, a: f64, b: f64) -> (f64, i32) {
+    let aa = a - b + 1.0;
+    let il1 = is_c_int(a) && a <= 0.0;
+    let il2 = is_c_int(aa) && aa <= 0.0;
+    let mut nm = 0;
+    if il1 {
+        nm = c_int(a.abs());
+    }
+    if il2 {
+        nm = c_int(aa.abs());
+    }
+    // IL1: DLMF 13.2.7 with k=-s-a
+    // IL2: DLMF 13.2.8
+    let mut hu;
+    let id;
+    if il1 || il2 {
+        // `nm < 0`: `2^31` terms (`c_int` gives `INT_MIN`, and the loop would not run).
+        if !(0..=MAX_TERMINATING).contains(&nm) {
+            return (f64::NAN, -100);
+        }
+        hu = 1.0;
+        let mut r = 1.0;
+        for k in 1..=nm {
+            let kf = f64::from(k);
+            r = -r * (a + (kf - 1.0)) * (a - b + kf) / (kf * x);
+            hu += r;
+            if !r.is_finite() {
+                // The terms have overflowed: the sum is infinite or NaN from here on, and
+                // xsf's loop only runs on to `nm`.
+                if r.is_nan() {
+                    hu = f64::NAN;
+                }
+                break;
+            }
+        }
+        hu *= x.powf(-a);
+        id = 10;
+    } else {
+        // DLMF 13.7.3
+        hu = 1.0;
+        let mut r = 1.0;
+        let mut r0 = 0.0;
+        let mut ra = 0.0;
+        for k in 1..=25 {
+            let kf = f64::from(k);
+            r = -r * (a + kf - 1.0) * (a - b + kf) / (kf * x);
+            ra = r.abs();
+            if (k > 5 && ra >= r0) || ra < 1e-15 {
+                break;
+            }
+            r0 = ra;
+            hu += r;
+        }
+        id = if ra == 0.0 {
+            15
+        } else {
+            c_int(ra.log10().abs())
+        };
+        hu *= x.powf(-a);
+    }
+    (hu, id)
+}
+
+/// `U(a, b, x)` for small `x` and non-integer `b` (`chgus`) and the estimated number of
+/// significant digits.
+fn chgus(x: f64, a: f64, b: f64) -> (f64, i32) {
+    // DLMF 13.2.42 with prefactors rewritten according to
+    // DLMF 5.5.3, M(a, b, x) with DLMF 13.2.2
+    let ga = gamma2(a);
+    let gb = gamma2(b);
+    let gab = gamma2(1.0 + a - b);
+    let gb2 = gamma2(2.0 - b);
+    let hu0 = PI / (PI * b).sin();
+    let mut r1 = hu0 / (gab * gb);
+    let mut r2 = hu0 * x.powf(1.0 - b) / (ga * gb2);
+    let mut hu = r1 - r2;
+    let mut hmax: f64 = 0.0;
+    let mut hmin: f64 = 1e300;
+    let mut h0 = 0.0;
+    for j in 1..151 {
+        let jf = f64::from(j);
+        r1 = r1 * (a + (jf - 1.0)) / (jf * (b + (jf - 1.0))) * x;
+        r2 = r2 * (a - b + jf) / (jf * (1.0 - b + jf)) * x;
+        hu += r1 - r2;
+        let hua = hu.abs();
+        if hua > hmax {
+            hmax = hua;
+        }
+        if hua < hmin {
+            hmin = hua;
+        }
+        if (hu - h0).abs() < hu.abs() * 1e-15 {
+            break;
+        }
+        h0 = hu;
+    }
+    let d1 = hmax.log10();
+    let mut d2 = 0.0;
+    if hmin != 0.0 {
+        d2 = hmin.log10();
+    }
+    // C: `*id = 15 - (d1 - d2 < 0 ? d2 - d1 : d1 - d2)` assigns a double to an int.
+    let diff = if d1 - d2 < 0.0 { d2 - d1 } else { d1 - d2 };
+    (hu, c_int(15.0 - diff))
+}
+
+/// Tricomi's function `U(a, b, x)` as xsf's `hypu` returns it: NaN where `chgu` reports fewer
+/// than 6 digits, `+inf` for the overflow sentinel.
+pub(crate) fn hypu(a: f64, b: f64, x: f64) -> f64 {
+    let (mut out, isfer) = chgu(x, a, b);
+    if out == 1e300 {
+        out = f64::INFINITY;
+    }
+    if isfer != 0 {
+        out = f64::NAN;
+    }
+    out
+}
+
 /// Coefficients of the series of `1/Γ` around 0 (`gamma2`).
 const GAMMA2_G: [f64; 26] = [
     1.0000000000000000e+00,
@@ -226,12 +748,28 @@ const GAMMA2_G: [f64; 26] = [
 
 /// `Γ(x)` for `x` not a non-positive integer (`gamma2`); `1e300` there.
 fn gamma2(x: f64) -> f64 {
-    if x == f64::from(x as i32) {
+    // Deviation: from `|x| = 2^20` on, the product below has overflowed long before its end (at
+    // `|x| > 171.6`), and `c_int` of `|x| >= 2^31` is `INT_MIN` (the loop would not run, and
+    // `m + 1` overflows at `2^31 - 1`): the limits directly. `1e300` at the poles, as below.
+    if x.abs() >= 1_048_576.0 {
+        if x > 0.0 {
+            return f64::INFINITY;
+        }
+        if x == x.floor() {
+            return 1e300;
+        }
+        // Γ(x) for x in (n - 1, n), n <= 0, has the sign (-1)^n: `floor(x)` odd is negative.
+        return if x.floor() % 2.0 == 0.0 { 0.0 } else { -0.0 };
+    }
+    if is_c_int(x) {
         if x > 0.0 {
             let mut ga = 1.0;
-            let m = (x - 1.0) as i32;
+            let m = c_int(x - 1.0);
             for k in 2..(m + 1) {
                 ga *= f64::from(k);
+                if ga.is_infinite() {
+                    break; // stays infinite
+                }
             }
             ga
         } else {
@@ -241,9 +779,12 @@ fn gamma2(x: f64) -> f64 {
         let mut r = 1.0;
         let z = if x.abs() > 1.0 {
             let za = x.abs();
-            let m = za as i32;
+            let m = c_int(za);
             for k in 1..(m + 1) {
                 r *= za - f64::from(k);
+                if r.is_infinite() {
+                    break; // the factors are finite and non-zero: stays infinite
+                }
             }
             za - f64::from(m)
         } else {
@@ -282,23 +823,25 @@ fn psi_spec(x: f64) -> f64 {
     let mut xa = x.abs();
     let mut ps;
 
-    if x == f64::from(x as i32) && x <= 0.0 {
+    if is_c_int(x) && x <= 0.0 {
         return 1e300;
-    } else if xa == f64::from(xa as i32) {
-        let n = xa as i32;
+    } else if is_c_int(xa) && xa <= 1_048_576.0 {
+        let n = c_int(xa);
         for k in 1..n {
             s += 1.0 / f64::from(k);
         }
         ps = -EL + s;
-    } else if (xa + 0.5) == f64::from((xa + 0.5) as i32) {
-        let n = (xa - 0.5) as i32;
+    } else if is_c_int(xa + 0.5) && xa <= 1_048_576.0 {
+        let n = c_int(xa - 0.5);
         for k in 1..(n + 1) {
             s += 1.0 / (2.0 * f64::from(k) - 1.0);
         }
         ps = -EL + 2.0 * s - 1.386294361119891; // 2*log(2)
     } else {
+        // Beyond 2^20 an integer or half-integer takes this asymptotic branch too: the loops
+        // above are O(xa) and the series is exact to the last bit there.
         if xa < 10.0 {
-            let n = (10.0 - f64::from(xa as i32)) as i32;
+            let n = c_int(10.0 - f64::from(c_int(xa)));
             for k in 0..n {
                 s += 1.0 / (xa + f64::from(k));
             }

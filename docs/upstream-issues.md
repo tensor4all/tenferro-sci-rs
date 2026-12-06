@@ -1885,3 +1885,110 @@ for a<1e-100. Its omitted relative correction is below 1e-96 over the generated
 range, beyond the 150-bit agreement target. Positive defining-integral checks
 in logarithmic coordinates validate this limit at two precisions without
 calling the slow generic routine. Upstream: not reported.
+
+## scipy/xsf: the real `hyp2f1`, `hyp1f1` and `hyperu` kernels are wrong or non-finite on large parts of their domain
+
+- **Affects:** xsf `31177fd9` (`cephes::hyp2f1`, `specfun::chgm`, `cpu/hyperu.h`),
+  SciPy 1.16.3 (`hyp2f1`, `hyperu`; its real `hyp1f1` is a different kernel and is
+  right where `chgm` is not). Every row below is in
+  `crates/tsci-specials/tests/data/{hyp2f1,hyp1f1,hyperu}.csv` (mpmath values at 60 digits) and
+  is held to the mathematical value by `f64_matches_mpmath`; where SciPy differs from the `f64`
+  result by more than 1e-9 the row is in `SCIPY_DIFFERS` (parity check only) of
+  `crates/tsci-specials/tests/hypergeometric.rs`.
+- **Findings** (reproducer below; SciPy's value, then mpmath's):
+  - `hyp2f1(2, 2, 3.5, -1e100)` is `inf`, the value is 8.574e-198; the same for
+    `hyp2f1(0.5, 0.75, 1.25, -1e300)` and for `x = 1 - 2^-53` with `c - a - b` within
+    1e-9 of an integer (`hyp2f1(.3125, .4375, .75, 1 - 2**-53)` is `inf`, the value is
+    8.7096; `hyp2f1(.3125, .4375, .7500000009313226, .9999999999999999)` is 2.27e8, the value is 8.7096).
+  - `hyp2f1(.7, 1.3, -1e-300, .3)` is `inf`, the value is -5.49e299 (`c` next to a pole,
+    finite).
+  - `hyp1f1(-2, -5, -2)` (xsf `chgm`) is 0.3969835, the value is 0.4: `a` and `b` negative
+    integers with `a > b` terminate the series before `b`'s pole; `hyp1f1(-60, 1.5, 50)` is
+    -2.0e19 where the value is -3.27e8 (SciPy: right); `hyp1f1(-.5, 3.5, 700)` is
+    -1.5e278 where the value is -3.99e292 (SciPy: right); `hyp1f1(1.5, 2.5, 709.78)` is
+    `inf` where the value is 3.79e305 (SciPy: right).
+  - `hyp1f1(1e5 + .5, 1.5, -3)` is NaN in xsf; SciPy gives 1.68418065360e-4 where the value is
+    1.68418065359876e-4 (relative error 1.6e-12 of SciPy). `hyp1f1(50.5, 10.25, -20)` is
+    -2.12e-13 where the value is 5.72e-14 (wrong sign; SciPy: right) and `hyp1f1(30.5, 1.5, -40)`
+    is 2.89744e-11 where the value is 2.89792e-11 (the 500-term series of `chgm` cancels after
+    Kummer's transformation). `hyp1f1(.5, 1.5, 60)` and `(2.5, 4.5, 60)` have relative errors of
+    7.9e-12 and 2.6e-11.
+  - `hyp2f1(10, -1, -10, -1)` and `hyp2f1(1, -1, -1, -1)` are NaN in xsf, the values are `0`
+    (the polynomial `1 + a b x / c` ends before the pole of `c`); `hyp2f1(.3125, .4375, .751,
+    1 - 2**-53)` is 212.0 where the value is 8.5648.
+  - `hyperu` with a non-integer `b`: relative errors of 3.5e-7 at `hyperu(1.25, -.75, 10)`, 7e-10
+    at `hyperu(.1, 3.7, 25)`, 1e-9 at `hyperu(.75, 1.000001, 2)` (`b` next to an integer: the
+    two terms of DLMF 13.2.42 carry `1/sin(pi b)`); `hyperu(7, 1, 3)` has 4.2e-9 (integer `b`,
+    kept). SciPy 1.16.3 differs: `hyperu(1e-20, 10, .01)` is 1.0 where the value is 408.76
+    (xsf: right).
+  - `hyperu(-.5, 0, .01)` is NaN (SciPy 1.16.3 too), the value is 0.5823; likewise
+    `hyperu(1.5, 12, .01)` (NaN; 4.13e28); `hyperu(1.5, 0, .01)` is 0.7092996 where the
+    value is 0.7092776 (relative error 3e-5); `hyperu(-60, 1.5, 50)` is 4.9e101 where the value is -2.4e91.
+  - The xsref `hyperu` table rows with `x = 0` and `b > 1` hold SciPy's value before
+    the fix of gh-542 (`gh-542` in xsf's tests; `inf`, also for a negative integer `a`, where `U(a, b, 0)` is
+    the finite polynomial `(-1)^|a| (b)_|a|`). xsf returns the value, so those 175 of 250,814 rows
+    are skipped by the full-table test.
+- **Unbounded work:** `chgm` with `a >= 2` runs the recurrence DLMF 13.3.1 `(int) a` times, up to 2^31
+  steps (`hyp1f1(1e9, -2, 0.999999)` runs for minutes); cephes `hyp2f1`'s `aid` recurrences
+  loop up to 2^31 times (`hyp2f1(0.5, 1e300, 3000.5, 0.999999)` takes 21 s in a debug build); `(int)`
+  casts of out-of-range doubles are undefined behaviour in C (`INT_MIN` on x86, which this port
+  reproduces). Here: `f64` returns NaN beyond 2^22 / 2^20 steps, which no digit survives.
+- **Also:** `chgu` computes `bn && (~il1)` (bitwise not of 0 or 1: always true),
+  equal to `bn`; the hyperu table of xsref has no xsf test, so these rows are tested
+  only by SciPy's suite.
+- **Reproducer** (`uv run`, mpmath 1.3.0, SciPy 1.16.3):
+
+  ```python
+  # /// script
+  # dependencies = ["mpmath==1.3.0", "scipy==1.16.3"]
+  # ///
+  import mpmath as mp, scipy.special as sc
+  mp.mp.dps = 60
+  for f, g, args in [(sc.hyp2f1, mp.hyp2f1, (2, 2, 3.5, -1e100)),
+                     (sc.hyp2f1, mp.hyp2f1, (.7, 1.3, -1e-300, .3)),
+                     (sc.hyp1f1, mp.hyp1f1, (-2, -5, -2)),
+                     (sc.hyperu, mp.hyperu, (-.5, 0, .01)),
+                     (sc.hyperu, mp.hyperu, (1.5, 12, .01)),
+                     (sc.hyperu, mp.hyperu, (-60, 1.5, 50))]:
+      print(args, f(*args), g(*args))
+  ```
+
+- **Large parameters** (the mid-size benchmark of #15, random points with `abs(a)`, `abs(b)`,
+  `abs(c)` log-uniform up to `1e3`, against Arb): xsf returns NaN, an infinity or a value wrong by
+  more than `1e-2` on 8% of the `hyp2f1` points (`hyp2f1(-49.54, 0.049, -908.1, 0.379)` is
+  `-5.6e280` where the value is 1.001; SciPy the same), 10% of the `hyp1f1` points (`chgm`; SciPy's
+  Boost-based `hyp1f1` is right on most of them) and 2.5% of the `hyperu` points (`chgu`, which also
+  takes 110 to 270 us per call on average over each range of `x`; `hyperu(1.348, -494.6, 6.46e-5)` is `3.6e-119` where the value is
+  `2.3e-4`).
+- **Next to `x = 1`** (Cephes `hyp2f1`, parameters up to 20): wrong beyond the conditioning of the
+  problem, not only at `c - a - b` near an integer. `hyp2f1(-0.025849458313335783,
+  -0.03567158816276328, -0.005557246852885348, 0.9999999999999986)` is -1.968 where the value is
+  -1.529 (29%; the condition number is 1.1e13, so `64 2^-52 (1 + κ)` allows 16%);
+  `hyp2f1(-16.592426416974085, 11.683756406218924, -0.047922549004935484, 0.9997884544847854)`
+  has a relative error of 2.3e-8 with a condition number of 94. On 1,200 random points with
+  `1 - x` log-uniform in `[1e-15, 1e-2]` and parameters up to 20, 51 values exceed that bound;
+  4 of the mid-size benchmark's `0.9 < x < 1` points are wrong by more than `1e-2`.
+- **Here:** `f64` keeps a port of the pinned xsf kernels (`src/xsf/{hyp2f1,hyperu,specfun}.rs`)
+  as the fallback; `src/xsf/hyp_f64.rs` routes by predicates on the arguments (the regions and
+  their tolerances are in the SciPy mapping table of `lib.rs`):
+  - `hyp1f1` and `hyperu`: the precision-adaptive algorithms evaluated in `f64` for every finite
+    argument (`x > 0` for `hyperu`); xsf only for non-finite arguments and where the adaptive
+    algorithms have none (the declared fallbacks).
+  - `hyp2f1`: the adaptive algorithms for `max(abs(a), abs(b), abs(c)) > 20`; below that xsf, with a
+    non-finite xsf value for finite arguments (`hyp2f1(2, 2, 3.5, -1e100)`,
+    `hyp2f1(.7, 1.3, -1e-300, .3)`), `0.9 < x < 1` (`hyp2f1(.3125, .4375, .75, 1 - 2**-53)`,
+    `.751`, and the points above; the `near-one` rows of `hyp2f1.csv`), a NaN for a polynomial `a` or `b >= c`
+    with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`) and the oscillating region
+    (`a`, `b` non-integers below `-5`, `x < 0`) routed to them. On the benchmark's random points
+    they return the kernel's value, wrong by more than `1e-2` or not finite, on 0.25% (`Df64`
+    0.18%; 2.00% and 1.87% before the second-run check of the recurrences, Euler's forms, the
+    recurrence in `c` and the integration of the equation): every range of `x` but `0.9 < x < 1`, most often `1/2 < x < 0.9` with large `a` and
+    `b` of opposite signs and `-1 < x < -1/2` with `a` and `b` of the same sign, where every
+    algorithm here fails its check. Stated in the mapping table, a follow-up after this PR.
+  Each is a regression test in `tests/xsf_hypergeometric.rs`
+  (`f64_returns_the_correct_value_where_xsf_is_wrong`; the unmodified kernel returns the values listed
+  above, which the SciPy column of the data files shows) and a row of `tests/hypergeometric.rs`. The
+  `hyp2f1` regions with a stated tolerance are `f64_region` in that test. The mathematical value is asserted for every row, including those in
+  `SCIPY_DIFFERS`, which qualify only the SciPy parity check. `Df64` is written independently
+  from DLMF chapters 13 and 15 and returns the `f64` kernel's value, bit for bit, only in the
+  fallback regions of the mapping table. Not reported upstream.
