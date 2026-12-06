@@ -126,6 +126,7 @@
 //! ```
 
 pub mod bfgs;
+pub mod cg;
 pub mod finite_diff;
 pub mod lbfgs;
 pub mod linesearch;

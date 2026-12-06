@@ -7,6 +7,7 @@
 //! [`lbfgs::minimize`](crate::lbfgs::minimize) and [`bfgs::minimize`](crate::bfgs::minimize).
 
 use crate::bfgs::{self, BfgsConfig};
+use crate::cg::{self, CgConfig};
 use crate::lbfgs::{self, LbfgsConfig};
 use crate::Vector;
 
@@ -60,6 +61,17 @@ impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> Optimizer<V> for BfgsConfig {
         F: FnMut(&mut V::Ctx, &V, &mut V) -> f64,
     {
         bfgs::minimize(f, x0, self, ctx)
+    }
+}
+
+impl<V: Vector> Optimizer<V> for CgConfig {
+    type Report = cg::Report<V>;
+
+    fn minimize<F>(&self, f: F, x0: V, ctx: &mut V::Ctx) -> Self::Report
+    where
+        F: FnMut(&mut V::Ctx, &V, &mut V) -> f64,
+    {
+        cg::minimize(f, x0, self, ctx)
     }
 }
 
