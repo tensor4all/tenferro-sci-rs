@@ -64,11 +64,14 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
             return v;
         }
     }
+    // `generic`'s value where it has one: also an infinity, whose sign xsf can get wrong (its pole
+    // of `c` within `1e-13` of a non-positive integer gives `+inf` for `2F1(0.25, 0.75; -5e-324;
+    // 0.5) = -inf`).
     let g = generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
-    if finite(g) {
-        g
-    } else {
+    if g.is_nan() {
         v
+    } else {
+        g
     }
 }
 

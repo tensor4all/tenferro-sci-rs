@@ -35,7 +35,7 @@
 
 use super::digamma::digamma;
 use super::gamma::{gamma, gammasgn, lgamma, rgamma};
-use super::{div, ldexp, ln, mul};
+use super::{add, div, ldexp, ln, mul};
 use crate::real::{c, k, Real};
 
 /// Largest number of terms of any series.
@@ -99,6 +99,15 @@ impl<T: Real> Sc<T> {
         }
         if o.m == T::zero() {
             return self;
+        }
+        if !(self.m.is_finite() && o.m.is_finite()) {
+            // An infinity or a NaN is never negligible, whatever the exponents (`e^X P + Q` of
+            // `hyp1f1` for `X = 1e150`, where `e^X` is `(inf, 0)`, kept only `Q`).
+            // `add`: a double-double `inf + x` has a NaN error term.
+            return Sc {
+                m: add(self.m, o.m),
+                e: 0,
+            };
         }
         let (hi, lo) = if self.e >= o.e { (self, o) } else { (o, self) };
         let d = hi.e - lo.e;
@@ -901,6 +910,13 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
             return T::infinity();
         }
     }
+    if x < one
+        && c_ != zero
+        && c_.abs() < k(TINY_C)
+        && let Some(v) = tiny_c(a, b, c_, x)
+    {
+        return v;
+    }
     if poly && x != one {
         // Both a and b terminate the series: the one nearer to zero does first (as in cephes).
         let (m, other) = if na && nb {
@@ -1032,6 +1048,32 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
         })
         .or_else(|| ode(a, b, c_, x).filter(|v| !v.is_nan()))
         .unwrap_or_else(f64_kernel)
+}
+
+/// Below this `abs(c)` the first term `a b x / c` of the series can overflow: [`tiny_c`] answers.
+const TINY_C: f64 = 9.332636185032189e-302; // 2^-1000
+
+/// `2F1(a, b; c; x)` for `0 < abs(c) < 2^-1000` and `x < 1`: `c (F - 1)` is analytic in `c` with
+/// the value `a b x 2F1(a + 1, b + 1; 2; x)` at `c = 0` (the terms `(a)_n (b)_n x^n / (n! (c)_n)`
+/// with `(c)_n = c (c + 1)_(n-1)`), so `F = h(0) / c (1 + O(c / h(0)))`, beyond the range of the
+/// type or near it. `None` where `abs(h(0)) < 2^-100` (the neglected `1 + h'(0)` could matter) or
+/// it is not finite. Without it the series' first term overflows and the f64 kernel's `+inf` (its
+/// pole of `c` within `1e-13` of `0`) was returned, of the wrong sign for `a b x / c < 0`.
+fn tiny_c<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
+    let one = T::one();
+    let f = hyp2f1(a + one, b + one, k(2.0), x);
+    let h0 = Sc::new(f).scale(a).scale(b).scale(x);
+    let hf = h0.value_rel(Sc::new(one));
+    if !(hf.is_finite() && hf >= 2.0_f64.powi(-100)) {
+        return None;
+    }
+    let c = Sc::new(c_);
+    let inv = Sc {
+        m: one / c.m,
+        e: -c.e,
+    }
+    .norm();
+    Some(h0.mul(inv).value())
 }
 
 /// A series whose terms cancel by less than this loses at most this many `epsilon`: used without
