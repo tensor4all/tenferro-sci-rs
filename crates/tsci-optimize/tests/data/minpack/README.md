@@ -55,16 +55,22 @@ measured hybrid `nfev` differences are deliberately scoped to these rows:
 
 | Fixture rows | Rust `nfev` | SciPy `nfev` | Delta |
 | --- | ---: | ---: | ---: |
-| `fsolve_pressure_fd`, `root_hybr_pressure_fd` | 17 | 21 | -4 |
-| `fsolve_pressure_jac`, `root_hybr_pressure_jac` | 27 | 25 | +2 |
+| `fsolve_pressure_fd`, `root_hybr_pressure_fd` | 16 | 21 | -5 |
+| `fsolve_pressure_jac`, `root_hybr_pressure_jac` | 25 | 25 | 0 |
 | `root_hybr_rosen_fd`, `root_hybr_rosen_jac` | 28, 23 | 28, 23 | 0 |
 | `root_hybr_maxfev` | 4 | 4 | 0 |
 
 The pressure-network analytic Jacobian fixture from SciPy's `test_minpack.py`
-has an all-zero pressure block and multiple valid roots. Rust returns a
-different root from SciPy (`[2, 2, 2, -2]` rather than `[1, 1, 1, 1]`), with
-residual below `1e-8`; its status and `njev` still match. The noisy quadratic
-`root(method="lm")` cases have the same measured status boundary as #83:
+has an all-zero pressure block and multiple valid roots. The hybrid update now
+follows MINPACK's `r1updt`/`r1mpyq` rotation sequence, and Rust selects SciPy's
+`[1, 1, 1, 1]` root with matching status, `nfev`, and `njev`. The finite-
+difference version still has a measured `nfev` delta: its near-zero pressure
+columns produce a different first trust-region trial. In an exploratory trace
+with the locally installed SciPy 1.15.3, the first trials were approximately
+`[1.000000007, 6.247, 1.000000007, -4.247]` for SciPy and
+`[1.000000007, 10.494, 1.000000007, -8.494]` for Rust, although both converge
+to the same root. The noisy
+quadratic `root(method="lm")` cases have the same measured status boundary as #83:
 Rust reports status 3, while SciPy reports status 1 for finite differences and
 2 for the analytic Jacobian. Root LM counts match the SciPy public-wrapper
 counts exactly, including analytic `njev`.
