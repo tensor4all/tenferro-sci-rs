@@ -355,11 +355,11 @@ pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>
     }
     for n in 0..MAX_TERMS {
         let nf = k::<T>(n as f64);
-        let num = (a + nf) * (b + nf);
-        if num == T::zero() {
-            break;
+        let (p, q) = (a + nf, b + nf);
+        if p == T::zero() || q == T::zero() {
+            break; // a polynomial: the series ends
         }
-        let ratio = num / ((c_ + nf) * (nf + one)) * z;
+        let ratio = term_ratio(p, q, c_ + nf, nf + one, z);
         t = t * ratio;
         if t == T::zero() {
             break;
@@ -400,6 +400,19 @@ pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>
     }
     let cancellation = (abs / sum.abs()).approx_f64();
     Some((Sc { m: sum, e }.norm(), cancellation))
+}
+
+/// `p q z / (r s)`, the ratio of two terms of a Gauss series: the product `p q` first, or the two
+/// quotients where that product leaves the range (`p = q = 1e-162`, `r = 1e-323`: the product
+/// underflows to zero, which ended the series as if it were a polynomial; review of PR #115).
+fn term_ratio<T: Real>(p: T, q: T, r: T, s: T, z: T) -> T {
+    let num = p * q;
+    let an = num.abs().approx_f64();
+    if an > 1e-290 && an < 1e290 {
+        num / (r * s) * z
+    } else {
+        div(p, r) * div(q, s) * z
+    }
 }
 
 /// `2F1(a, b; c; x)` for `|x| < 1` by the best of the Gauss series in `x`, Euler's form
@@ -525,6 +538,16 @@ pub(crate) fn rescale<T: Real>(f0: &mut T, f1: &mut T, e: &mut i64) {
 /// its oscillatory interval and loses only `O(m)` units of the amplitude inside it, unlike the
 /// terms of the Gauss series, which cancel exponentially. Work `O(m)`, `m <= MAX_TERMS`;
 /// `None` for a vanishing `c + k` or a non-finite value.
+///
+/// It also measures how much its rounding errors grow: a second run in `f64` adds to every step a
+/// perturbation of `2^-24` times the size of the step's terms, `(|A F_k| + |B F_(k-1)|) / |c + k|`,
+/// with fixed pseudo-random signs, and the difference of the two results divided by `2^-24` is the
+/// amplification of the rounding errors. `None` where it exceeds [`poly_amplification`] units of
+/// `|F_m|`: the polynomial is not always the dominant solution (`b - c` a non-negative integer, the
+/// minimal one; past the sign change of `c + k` for a negative `c`, where
+/// `2F1(-100, -10.3; -40.5; 0.8)` came out 25% wrong, the review of PR #115). A second solution run
+/// from the start does not see the latter: it follows the direction dominant before the sign
+/// change, in which the errors made after it do not grow.
 pub(crate) fn poly_recurrence<T: Real>(m: usize, b: T, c_: T, z: T) -> Option<Sc<T>> {
     if m > MAX_TERMS || z.abs().approx_f64() > 1e150 || b.abs().approx_f64() > 1e150 {
         return None;
@@ -536,24 +559,74 @@ pub(crate) fn poly_recurrence<T: Real>(m: usize, b: T, c_: T, z: T) -> Option<Sc
         return Some(Sc::new(one));
     }
     let mut f1 = one - div(mul(b, z), c_); // F_k, k = 1
+    if !f1.is_finite() {
+        return None;
+    }
+    // The perturbed run `P` in f64 with its own binary exponent (`F_1`: the terms `1` and `b z / c`).
+    const DELTA: f64 = 1.0 / 16_777_216.0; // 2^-24
+    let (zf, bf, cf) = (z.approx_f64(), b.approx_f64(), c_.approx_f64());
+    let mut signs = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut sign = || {
+        signs ^= signs << 13;
+        signs ^= signs >> 7;
+        signs ^= signs << 17;
+        if signs & 1 == 0 {
+            1.0
+        } else {
+            -1.0
+        }
+    };
+    let (mut p0, mut p1, mut ep) = (1.0_f64, f1.approx_f64(), 0i64);
+    p1 += sign() * DELTA * (1.0 + (bf * zf / cf).abs());
     for kk in 1..m {
         let kf = k::<T>(kk as f64);
         let den = c_ + kf;
         if den == T::zero() {
             return None;
         }
-        let f2 = div(
-            mul(kf + kf + c_ - mul(b + kf, z), f1) + mul(mul(kf, z - one), f0),
-            den,
+        let coef_a = kf + kf + c_ - mul(b + kf, z);
+        let coef_b = mul(kf, z - one);
+        let f2 = div(mul(coef_a, f1) + mul(coef_b, f0), den);
+        let (ka, kb, kd) = (
+            coef_a.approx_f64().abs(),
+            coef_b.approx_f64().abs(),
+            den.approx_f64().abs(),
         );
+        // `A` itself is a sum of terms that can cancel: its rounding is of the size of those.
+        let ka_terms = 2.0 * kk as f64 + cf.abs() + ((bf + kk as f64) * zf).abs();
+        let p2 = (coef_a.approx_f64() * p1 + coef_b.approx_f64() * p0) / den.approx_f64();
+        let size = (ka.max(ka_terms) * p1.abs() + kb * p0.abs()) / kd;
         f0 = f1;
         f1 = f2;
-        if !f1.is_finite() {
+        p0 = p1;
+        p1 = p2 + sign() * DELTA * size;
+        if !f1.is_finite() || !p1.is_finite() {
             return None;
         }
         rescale(&mut f0, &mut f1, &mut e);
+        rescale(&mut p0, &mut p1, &mut ep);
+    }
+    // The relative difference of the two runs, in units of the perturbation.
+    let shift = ep - e;
+    if f1 == T::zero() || shift.abs() > 60 {
+        return None;
+    }
+    let p = p1 * 2.0_f64.powi(shift as i32);
+    let fv = f1.approx_f64();
+    let amplification = ((p - fv) / fv).abs() / DELTA;
+    if amplification.is_nan() || amplification > poly_amplification::<T>(m) {
+        return None;
     }
     Some(Sc { m: f1, e }.norm())
+}
+
+/// The error of [`poly_recurrence`] accepted, in units of `epsilon` relative: the bits a recurrence
+/// may lose ([`keep_bits`]) or `8 m`, the term `m |f|` of the a priori bound of the tests.
+fn poly_amplification<T: Real>(m: usize) -> f64 {
+    let precision = -T::epsilon().approx_f64().log2();
+    2.0_f64
+        .powf(precision - keep_bits::<T>())
+        .max(8.0 * m as f64)
 }
 
 /// [`gauss_series_sc`] unless its terms cancel by more than `lim` (`None`: the caller's fallback).
@@ -580,14 +653,26 @@ pub(crate) fn gamma_quotient<T: Real>(num: &[T], den: &[T]) -> Sc<T> {
     }
     let small = |v: &T| v.abs() <= k(40.0);
     if num.iter().chain(den.iter()).all(small) {
+        // The product of Γ values, kept only while every partial product stays well inside the
+        // range: `Γ(1e-270) Γ(39.5)` overflows although the quotient is `9.5e281` (review of PR
+        // #115), and a product passing through the subnormals loses digits.
+        let in_range = |v: T| {
+            let h = v.abs().approx_f64();
+            h > 1e-290 && h < 1e290
+        };
         let mut v = T::one();
+        let mut ok = true;
         for &n in num {
             v = mul(v, gamma(n));
+            ok &= in_range(v);
         }
         for &d in den {
             v = mul(v, rgamma(d));
+            ok &= in_range(v);
         }
-        return Sc::new(v);
+        if ok {
+            return Sc::new(v);
+        }
     }
     let mut l = T::zero();
     let mut sign = T::one();
@@ -658,18 +743,15 @@ fn unit<T: Real>(a: T, b: T, c_: T, z: T, w: T, lim: f64) -> Option<Sc<T>> {
     if na || nb {
         // A polynomial. Past 1/2 DLMF 15.8.7 has the small argument 1 - z:
         // 2F1(-m, b; c; z) = (c - b)_m / (c)_m 2F1(-m, b; b - c - m + 1; 1 - z).
-        let (m, other) = if na { (-a, b) } else { (-b, a) };
+        let (m, other) = terminating(a, b);
         if z > half && m <= k(MAX_INTEGER_D) {
             let c2 = other - c_ - m + T::one();
             if !(is_nonpos_int(c2) && c2 >= -m) {
-                let mf = m.approx_f64() as usize;
-                let mut pref = T::one();
-                for j in 0..mf {
-                    let jf = k::<T>(j as f64);
-                    pref = mul(pref, div(c_ - other + jf, c_ + jf));
-                }
+                // Scaled: `(c - b)_m / (c)_m` can pass the range of the type while the value does
+                // not (`2F1(2000.5, 1501.5; 1.5; -1e6)` after Pfaff: `10^484` times a tiny sum).
+                let pref = chu_vandermonde(m, other, c_);
                 if let Some(s) = series_checked_sc(-m, other, c2, w, lim) {
-                    return Some(s.scale(pref));
+                    return Some(s.mul(pref));
                 }
             }
         }
@@ -720,7 +802,7 @@ fn unit<T: Real>(a: T, b: T, c_: T, z: T, w: T, lim: f64) -> Option<Sc<T>> {
     let d = if dist < k(1e-17) { d.round() } else { d };
     if d == d.floor() {
         if d >= T::zero() {
-            return log_case(a, b, c_, d, w);
+            return log_case(a, b, c_, d, w, lim);
         }
         // Euler's transformation (DLMF 15.8.1): 2F1(a, b; c; z) = w^d 2F1(c - a, c - b; c; z).
         let inner = unit(c_ - a, c_ - b, c_, z, w, lim)?;
@@ -749,13 +831,36 @@ fn unit<T: Real>(a: T, b: T, c_: T, z: T, w: T, lim: f64) -> Option<Sc<T>> {
     Some(sum)
 }
 
+/// The polynomial's degree `m` and its other parameter: `(-a, b)` or `(-b, a)` for whichever of `a`
+/// and `b` is a non-positive integer, the one nearer to zero if both are (it ends the series first,
+/// also before a pole of `c`: `2F1(-5, -2; -3; 1) = 1`).
+fn terminating<T: Real>(a: T, b: T) -> (T, T) {
+    let (na, nb) = (is_nonpos_int(a), is_nonpos_int(b));
+    if na && (!nb || a >= b) {
+        (-a, b)
+    } else {
+        (-b, a)
+    }
+}
+
+/// `(c - b)_m / (c)_m` as a scaled number (Chu-Vandermonde, DLMF 15.4.24: `2F1(-m, b; c; 1)`).
+fn chu_vandermonde<T: Real>(m: T, b: T, c_: T) -> Sc<T> {
+    let mut v = Sc::new(T::one());
+    for j in 0..(m.approx_f64() as usize) {
+        let jf = k::<T>(j as f64);
+        v = v.scale(div(c_ - b + jf, c_ + jf));
+    }
+    v
+}
+
 /// Placeholder for the (excluded) polynomial parameters: `a` or `b` a non-positive integer is handled before.
 fn na_or_nb_c<T: Real>(a: T, b: T) -> bool {
     is_nonpos_int(a) || is_nonpos_int(b)
 }
 
 /// The logarithmic case `c = a + b + m`, `m >= 0` an integer (DLMF 15.8.10, times `Γ(c)`), `w = 1 - z`.
-fn log_case<T: Real>(a: T, b: T, c_: T, m: T, w: T) -> Option<Sc<T>> {
+/// `None` where a part is not finite or the two parts and their terms cancel by more than `lim`.
+fn log_case<T: Real>(a: T, b: T, c_: T, m: T, w: T, lim: f64) -> Option<Sc<T>> {
     if m > k(MAX_INTEGER_D) {
         return None;
     }
@@ -764,16 +869,27 @@ fn log_case<T: Real>(a: T, b: T, c_: T, m: T, w: T) -> Option<Sc<T>> {
     let eps = T::epsilon();
     // First part: Γ(m) Γ(c) / (Γ(a + m) Γ(b + m)) Σ_{k<m} (a)_k (b)_k / (k! (1-m)_k) w^k.
     let mut first = Sc::zero();
+    let mut first_abs = Sc::zero();
     if mi > 0 {
         let mut t = one;
         let mut s = one;
+        let mut s_abs = one;
         for j in 0..mi.saturating_sub(1) {
             let jf = k::<T>(j as f64);
             t = t * (a + jf) * (b + jf) / ((jf + one) * (jf + one - m)) * w;
             s = s + t;
+            s_abs = s_abs + t.abs();
+        }
+        if !(s.is_finite() && s_abs.is_finite()) {
+            return None;
         }
         let mm = gamma_quotient(&[m, c_], &[a + m, b + m]);
         first = mm.scale(s);
+        first_abs = Sc {
+            m: mm.m.abs(),
+            e: mm.e,
+        }
+        .scale(s_abs);
     }
     // Second part: -(-1)^m Γ(c) / (Γ(a) Γ(b)) Σ_k u_k w^(k+m) (ln w - ψ(k+1) - ψ(k+m+1) + ψ(a+k+m) + ψ(b+k+m)),
     // u_k = (a+m)_k (b+m)_k / (k! (k+m)!).
@@ -785,14 +901,12 @@ fn log_case<T: Real>(a: T, b: T, c_: T, m: T, w: T) -> Option<Sc<T>> {
     }
     let mut psi_a = digamma(a + m);
     let mut psi_b = digamma(b + m);
-    // u_0 w^m = w^m / m!
-    let mut fact = one;
-    for j in 1..=mi {
-        fact = mul(fact, k::<T>(j as f64));
-    }
+    // u_0 w^m = w^m / m!: the `1 / m!` is in the Gamma quotient below (`m!` itself overflows from
+    // `m = 171`, which zeroed every term of this sum; review of PR #115).
     let wm = pow_sc(w, m);
-    let mut u = div(T::one(), fact); // times w^m (kept in `wm`)
+    let mut u = one; // times w^m / m! (kept in `coef`)
     let mut sum = T::zero();
+    let mut sum_abs = T::zero();
     let mut tail_ok = false;
     let half = k::<T>(0.6);
     let past = (-(a + m)).max(-(b + m)).approx_f64().max(0.0) + 2.0;
@@ -801,7 +915,8 @@ fn log_case<T: Real>(a: T, b: T, c_: T, m: T, w: T) -> Option<Sc<T>> {
         let bracket = lw - psi_k1 - psi_km1 + psi_a + psi_b;
         let term = u * bracket;
         sum = sum + term;
-        if !sum.is_finite() {
+        sum_abs = sum_abs + term.abs();
+        if !sum_abs.is_finite() {
             return None;
         }
         let ratio = (a + m + nf) * (b + m + nf) * w / ((nf + one) * (nf + m + one));
@@ -827,9 +942,21 @@ fn log_case<T: Real>(a: T, b: T, c_: T, m: T, w: T) -> Option<Sc<T>> {
     } else {
         T::one()
     };
-    let coef = gamma_quotient(&[c_], &[a, b]).mul(wm);
+    let coef = gamma_quotient(&[c_], &[a, b, m + one]).mul(wm);
     let second = coef.scale(sign * sum);
-    Some(first.add(second))
+    let second_abs = Sc {
+        m: coef.m.abs(),
+        e: coef.e,
+    }
+    .scale(sum_abs);
+    let total = first.add(second);
+    // The terms of both parts alternate (`a`, `b > 0`, `m >= 2` in the first) and the parts can
+    // cancel each other: that multiplies their rounding errors.
+    let canc = first_abs.add(second_abs).value_rel(total);
+    if canc.is_nan() || canc > lim {
+        return None;
+    }
+    Some(total)
 }
 
 /// `2F1(a, b; c; x)` for `x < 1`, `f64`-fallback `None` outside the algorithm's range.
@@ -919,17 +1046,16 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
     }
     if poly && x != one {
         // Both a and b terminate the series: the one nearer to zero does first (as in cephes).
-        let (m, other) = if na && nb {
-            if a >= b {
-                (-a, b)
-            } else {
-                (-b, a)
-            }
-        } else if na {
-            (-a, b)
-        } else {
-            (-b, a)
-        };
+        let (m, other) = terminating(a, b);
+        // `c - other = -n` with `n < m`: Euler's transformation (DLMF 15.8.1) gives `(1 - x)^(m - n)`
+        // times the polynomial `2F1(c + m, -n; c; x)` of degree `n` (`b = c`: `(1 - x)^m`). There the
+        // polynomial is the minimal solution of the recurrence in the degree (review of PR #115:
+        // `2F1(-50, 1.5; 1.5; 0.8)` came out `-4.0e-19` for `0.2^50`).
+        let co = c_ - other;
+        if x < one && !is_nonpos_int(c_) && is_nonpos_int(co) && -co < m {
+            let inner = hyp2f1(c_ + m, co, c_, x);
+            return one_minus_pow(x, m + co).mul(Sc::new(inner)).value();
+        }
         // The recurrence in the degree is stable for c > 0 and where it passes the zero of the
         // denominators `c + k` (m > -c); for a negative `c` it never reaches (m < -c) the
         // wanted solution is not the dominant one.
@@ -944,12 +1070,18 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
                 return s;
             }
         }
+        // Where the recurrence's error check fails: the transformations of `unit` (DLMF 15.8.7
+        // past 1/2, Pfaff below 0), then the series, each with its cancellation check.
         return match recurrence {
             Some(v) if !v.m.is_nan() => v.value(),
-            _ => match series_checked(a, b, c_, x, SERIES_LOSS) {
-                Some(v) if !v.is_nan() => v,
-                _ => f64_kernel(),
-            },
+            _ => (if x < one {
+                below_one(a, b, c_, x, SERIES_LOSS)
+            } else {
+                None
+            })
+            .filter(|v| !v.is_nan())
+            .or_else(|| series_checked(a, b, c_, x, SERIES_LOSS).filter(|v| !v.is_nan()))
+            .unwrap_or_else(f64_kernel),
         };
     }
     if x > one {
@@ -981,17 +1113,13 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
     }
     if x == one {
         if poly {
-            // Chu–Vandermonde (DLMF 15.4.24): (c - b)_m / (c)_m.
-            let (m, other) = if na { (-a, b) } else { (-b, a) };
+            // Chu–Vandermonde (DLMF 15.4.24): (c - b)_m / (c)_m, scaled (the partial products of
+            // `2F1(-2000, -600.25; -1200.5; 1) = 2.4e53` underflow).
+            let (m, other) = terminating(a, b);
             if m > k(MAX_INTEGER_D * 10.0) {
                 return f64_kernel();
             }
-            let mut v = one;
-            for j in 0..(m.approx_f64() as usize) {
-                let jf = k::<T>(j as f64);
-                v = mul(v, div(c_ - other + jf, c_ + jf));
-            }
-            return v;
+            return chu_vandermonde(m, other, c_).value();
         }
         let d = c_ - a - b;
         if d <= zero {
@@ -1057,14 +1185,16 @@ const TINY_C: f64 = 9.332636185032189e-302; // 2^-1000
 /// the value `a b x 2F1(a + 1, b + 1; 2; x)` at `c = 0` (the terms `(a)_n (b)_n x^n / (n! (c)_n)`
 /// with `(c)_n = c (c + 1)_(n-1)`), so `F = h(0) / c (1 + O(c / h(0)))`, beyond the range of the
 /// type or near it. `None` where `abs(h(0)) < 2^-100` (the neglected `1 + h'(0)` could matter) or
-/// it is not finite. Without it the series' first term overflows and the f64 kernel's `+inf` (its
+/// it is NaN. Without it the series' first term overflows and the f64 kernel's `+inf` (its
 /// pole of `c` within `1e-13` of `0`) was returned, of the wrong sign for `a b x / c < 0`.
 fn tiny_c<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
     let one = T::one();
     let f = hyp2f1(a + one, b + one, k(2.0), x);
     let h0 = Sc::new(f).scale(a).scale(b).scale(x);
     let hf = h0.value_rel(Sc::new(one));
-    if !(hf.is_finite() && hf >= 2.0_f64.powi(-100)) {
+    // An infinite `hf` is an `h(0)` beyond the range: `F` is too, with its sign (review of PR #115:
+    // `2F1(1000, 1000; -1e-305; 0.95) = -9.95e3498`).
+    if hf.is_nan() || hf < 2.0_f64.powi(-100) {
         return None;
     }
     let c = Sc::new(c_);

@@ -36,6 +36,11 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
         // falls back to it only where it has no algorithm.
         return generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
     }
+    if c != 0.0 && c.abs() < 2.0_f64.powi(-1000) && x < 1.0 {
+        // `c` next to 0: the limit `a b x 2F1(a+1, b+1; 2; x) / c` of `generic` (xsf's series
+        // returned `1` for `2F1(1e-162, 1e-162; 1e-323; 0.5) = 1.07`, its first term underflowing).
+        return generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
+    }
     if x > 0.9 && x < 1.0 {
         // Next to x = 1 xsf's Cephes kernel is wrong beyond the conditioning of the problem: by
         // 212 for 8.56 at x = 1 - 2^-53 with c - a - b within 0.05 of an integer, by 29% at
