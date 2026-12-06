@@ -14,6 +14,8 @@ _line_search_wolfe12 at commit b9105ccc2237f57acb1060202cd77f6dd264fb34.
 The fixtures include the SciPy test_optimize.py entropy problem and its
 one-dimensional exponential corner case. The latter uses SciPy's default
 absolute finite-difference step and checks every start in the upstream test.
+The checker pins row/column structure, counts and decisions exactly, while
+allowing a 1e-8 scaled difference in floating-point cells across platforms.
 """
 
 from __future__ import annotations
@@ -21,13 +23,13 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
-import difflib
 import io
 import math
 import platform
 import sys
 from pathlib import Path
 
+import reference_data
 import numpy as np
 import scipy
 import scipy.optimize as so
@@ -36,6 +38,13 @@ import scipy.optimize._optimize as oo
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates" / "tsci-optimize" / "tests" / "data" / "cg"
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
+SCIPY_REPRO_RTOL = 1e-8
+
+NUMERIC_COLUMNS = {
+    "runs.csv": ("x0", "x", "fun", "jac"),
+    "searches.csv": ("x", "g", "p", "f", "old_old_f", "alpha", "x_next"),
+    "extra_conditions.csv": ("alpha", "x", "f", "g"),
+}
 
 
 def fl(x) -> str:
@@ -250,8 +259,76 @@ def generate():
     }
 
 
-def data_lines(text):
-    return "\n".join(line for line in text.splitlines() if not line.startswith("#")) + "\n"
+def scaled_numeric_difference(old, new):
+    """Largest component difference scaled by max(1, |old|, |new|)."""
+    if old == new:
+        return 0.0
+    old_values, new_values = old.split(";"), new.split(";")
+    if len(old_values) != len(new_values):
+        return math.inf
+    largest = 0.0
+    try:
+        for old_text, new_text in zip(old_values, new_values):
+            old_value, new_value = float(old_text), float(new_text)
+            if math.isnan(old_value) or math.isnan(new_value):
+                if math.isnan(old_value) and math.isnan(new_value):
+                    continue
+                return math.inf
+            if math.isinf(old_value) or math.isinf(new_value):
+                if old_value == new_value:
+                    continue
+                return math.inf
+            largest = max(
+                largest,
+                abs(old_value - new_value) / max(1.0, abs(old_value), abs(new_value)),
+            )
+    except ValueError:
+        return math.inf
+    return largest
+
+
+def check_file(name, expected, actual_text):
+    """Check exact row structure and discrete fields, then tolerate float rounding."""
+    expected_columns, expected_rows = reference_data.parse_csv(expected)
+    actual_columns, actual_rows = reference_data.parse_csv(actual_text)
+    if actual_columns != expected_columns:
+        print(f"{name}: columns differ: committed {actual_columns}, regenerated {expected_columns}")
+        return 1
+    if len(actual_rows) != len(expected_rows):
+        print(f"{name}: row count differs: committed {len(actual_rows)}, regenerated {len(expected_rows)}")
+        return 1
+
+    numeric = set(NUMERIC_COLUMNS[name])
+    exact_columns = [column for column in expected_columns if column not in numeric]
+    structural_errors = 0
+    for index, (actual, expected_row) in enumerate(zip(actual_rows, expected_rows)):
+        for column in exact_columns:
+            if actual[column] != expected_row[column]:
+                structural_errors += 1
+                print(
+                    f"{name}: row {index} {column} differs: "
+                    f"committed {actual[column]!r}, regenerated {expected_row[column]!r}"
+                )
+        # The shared helper compares keyed rows; the index also pins their order.
+        actual["_row_index"] = str(index)
+        expected_row["_row_index"] = str(index)
+
+    comparisons = {
+        column: (
+            lambda old, new, field=column: scaled_numeric_difference(old[field], new[field])
+        )
+        for column in NUMERIC_COLUMNS[name]
+    }
+    numeric_errors = reference_data.check(
+        actual_rows,
+        expected_rows,
+        comparisons,
+        SCIPY_REPRO_RTOL,
+        {},
+        row_key="_row_index",
+        labels={column: f"{name}.{column}" for column in NUMERIC_COLUMNS[name]},
+    )
+    return structural_errors + numeric_errors
 
 
 def main():
@@ -260,19 +337,23 @@ def main():
     args = parser.parse_args()
     generated = generate()
     if args.check:
-        failed = False
+        errors = 0
         for name, expected in generated.items():
             path = DATA / name
             actual = path.read_text() if path.exists() else ""
-            if data_lines(actual) != data_lines(expected):
-                failed = True
-                print(f"{name}: differs from regenerated SciPy data")
-                print("".join(difflib.unified_diff(data_lines(actual).splitlines(True), data_lines(expected).splitlines(True), fromfile=str(path), tofile="regenerated")))
-            elif f"scipy 1.16.3 ({SCIPY_COMMIT[:7]})" not in actual or "numpy 2.3.5" not in actual:
-                failed = True
+            if not path.exists():
+                errors += 1
+                print(f"{name}: missing committed reference data")
+                continue
+            if f"scipy 1.16.3 ({SCIPY_COMMIT[:7]})" not in actual or "numpy 2.3.5" not in actual:
+                errors += 1
                 print(f"{name}: committed version metadata is missing or stale")
-        print("check:", "FAILED" if failed else "ok")
-        return 1 if failed else 0
+            errors += check_file(name, expected, actual)
+        print(
+            f"check: {'FAILED' if errors else 'ok'} "
+            f"({SCIPY_REPRO_RTOL:g} scaled tolerance for floats; structure, counts and decisions exact)"
+        )
+        return 1 if errors else 0
     DATA.mkdir(parents=True, exist_ok=True)
     for name, text in generated.items():
         (DATA / name).write_text(text)
