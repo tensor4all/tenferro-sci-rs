@@ -149,6 +149,10 @@ impl Precision {
     }
 }
 
+/// Horner states above `RENORMALIZE_LIMIT` are divided by 2^`RENORMALIZE_STEP`.
+const RENORMALIZE_LIMIT: f64 = 1.0e60;
+const RENORMALIZE_STEP: i32 = 200;
+
 #[derive(Debug)]
 struct Newton {
     /// Knots in Newton order and their original sample indices.
@@ -317,33 +321,63 @@ impl Newton {
             }
             let x = Df64::new(scaled_query);
             for b in 0..batch {
+                // Each channel keeps its own binary exponent: the Horner
+                // state is stored divided by 2^(RENORMALIZE_STEP * shift), so
+                // an overflowing derivative keeps its sign and magnitude.
+                let mut shifts = [0_u32; 2];
                 for (part, current) in scratch.chunks_exact_mut(orders).enumerate() {
                     current.fill(zero);
                     let channel = b * parts + part;
+                    let mut shift = 0_u32;
+                    let mut restore = 1.0;
                     current[0] = self.coefficients[(n - 1) * width + channel];
                     for i in (0..n - 1).rev() {
                         let offset = x - self.scaled[i];
+                        let active = orders.min(n - i);
                         // current[k] contains the kth derivative divided by k!.
-                        for k in (1..orders.min(n - i)).rev() {
+                        for k in (1..active).rev() {
                             current[k] = offset.mul_add(current[k], current[k - 1]);
                         }
-                        current[0] =
-                            offset.mul_add(current[0], self.coefficients[i * width + channel]);
+                        current[0] = offset
+                            .mul_add(current[0], self.coefficients[i * width + channel] * restore);
+                        if current[..active]
+                            .iter()
+                            .any(|value| value.hi().abs() > RENORMALIZE_LIMIT)
+                        {
+                            let down = power_of_two(-RENORMALIZE_STEP);
+                            for value in &mut current[..active] {
+                                *value *= down;
+                            }
+                            restore *= down;
+                            shift += 1;
+                        }
                     }
+                    shifts[part] = shift;
                 }
                 for k in first..orders {
                     if k == 0 && exact.is_some() {
                         continue;
                     }
                     let factor = factors[k];
-                    let real = (scratch[k] * factor).hi() * self.restore_ordinates;
-                    let imaginary = if T::IS_COMPLEX {
-                        (scratch[orders + k] * factor).hi() * self.restore_ordinates
-                    } else {
-                        0.0
+                    let part_value = |part: usize| {
+                        let mut value = (scratch[part * orders + k] * factor).hi();
+                        value *= self.restore_ordinates;
+                        for _ in 0..shifts[part] {
+                            if value != 0.0 {
+                                value *= power_of_two(RENORMALIZE_STEP);
+                            }
+                        }
+                        value
                     };
-                    if real.is_finite()
-                        && imaginary.is_finite()
+                    let real = part_value(0);
+                    let imaginary = if T::IS_COMPLEX { part_value(1) } else { 0.0 };
+                    // A shifted channel that overflows on restoration is a
+                    // true overflow of that component and keeps its sign.
+                    let representable = |value: f64, part: usize| {
+                        value.is_finite() || (shifts[part] > 0 && value.is_infinite())
+                    };
+                    if representable(real, 0)
+                        && (!T::IS_COMPLEX || representable(imaginary, 1))
                         && factor.is_finite()
                         && factor.hi() != 0.0
                     {
