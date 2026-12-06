@@ -42,10 +42,10 @@ displacement; legacy `leastsq` keeps MINPACK's nominal `h`. To preserve legacy
 before a terminating accepted step, so it can describe the preceding iterate.
 `least_squares` recomputes optimality at its returned point.
 
-SciPy `fsolve` and `root` report counts from their public wrapper paths,
-including validation and repeated startup evaluations; legacy `leastsq`
-reports MINPACK's kernel counter. Rust's `fsolve` and `root(method="hybr")`
-report every residual callback, including one initial shape-validation call.
+SciPy's hybrid wrappers call the residual at `x0` for shape validation, the
+MINPACK C wrapper calls it again before entering HYBRD/HYBRJ, and the kernel
+then makes its own initial evaluation. Rust's `fsolve` and `root(method="hybr")`
+perform and count both wrapper startup calls as actual residual callbacks.
 `root(method="lm")` also counts `leastsq`'s repeated shape-validation call.
 For all Rust root APIs, `nfev == function_evaluations`; analytic Jacobian
 calls are reported separately in `njev`.
@@ -55,10 +55,10 @@ measured hybrid `nfev` differences are deliberately scoped to these rows:
 
 | Fixture rows | Rust `nfev` | SciPy `nfev` | Delta |
 | --- | ---: | ---: | ---: |
-| `fsolve_pressure_fd`, `root_hybr_pressure_fd` | 16 | 21 | -5 |
-| `fsolve_pressure_jac`, `root_hybr_pressure_jac` | 26 | 25 | +1 |
-| `root_hybr_rosen_fd`, `root_hybr_rosen_jac` | 27, 22 | 28, 23 | -1 each |
-| `root_hybr_maxfev` | 3 | 4 | -1 |
+| `fsolve_pressure_fd`, `root_hybr_pressure_fd` | 17 | 21 | -4 |
+| `fsolve_pressure_jac`, `root_hybr_pressure_jac` | 27 | 25 | +2 |
+| `root_hybr_rosen_fd`, `root_hybr_rosen_jac` | 28, 23 | 28, 23 | 0 |
+| `root_hybr_maxfev` | 4 | 4 | 0 |
 
 The pressure-network analytic Jacobian fixture from SciPy's `test_minpack.py`
 has an all-zero pressure block and multiple valid roots. Rust returns a

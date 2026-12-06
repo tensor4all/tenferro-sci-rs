@@ -200,9 +200,9 @@ fn assert_close(actual: f64, expected: f64, label: &str, id: &str) {
 
 fn hybrid_nfev_delta(id: &str) -> isize {
     match id {
-        "fsolve_pressure_fd" | "root_hybr_pressure_fd" => -5,
-        "fsolve_pressure_jac" | "root_hybr_pressure_jac" => 1,
-        "root_hybr_rosen_fd" | "root_hybr_rosen_jac" | "root_hybr_maxfev" => -1,
+        "fsolve_pressure_fd" | "root_hybr_pressure_fd" => -4,
+        "fsolve_pressure_jac" | "root_hybr_pressure_jac" => 2,
+        "root_hybr_rosen_fd" | "root_hybr_rosen_jac" | "root_hybr_maxfev" => 0,
         _ => 0,
     }
 }
@@ -252,4 +252,24 @@ fn scipy_root_methods_match_solution_status_and_wrapper_counts() {
             }
         }
     }
+}
+
+#[test]
+fn hybrid_counts_both_wrapper_startup_callbacks() {
+    let mut calls = Vec::new();
+    let report = root::fsolve_with_jacobian(
+        |x| {
+            calls.push(x.to_vec());
+            vec![x[0] - 1.0]
+        },
+        |_| vec![1.0],
+        &[0.0],
+        &Options::default(),
+    )
+    .unwrap();
+
+    assert_eq!(&calls[..3], &[vec![0.0], vec![0.0], vec![0.0]]);
+    assert_eq!(calls.last(), Some(&vec![1.0]));
+    assert_eq!(report.nfev, calls.len());
+    assert_eq!(report.function_evaluations, calls.len());
 }
