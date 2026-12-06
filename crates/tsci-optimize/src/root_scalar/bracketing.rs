@@ -62,7 +62,7 @@ impl BracketEngine {
         match self.phase {
             BracketPhase::EndpointA => {
                 self.fa = Some(value);
-                if value == 0.0 {
+                if value == 0.0 && self.method == RootMethod::Toms748 {
                     return done(self.a, Some(value), RootTermination::Converged);
                 }
                 self.phase = BracketPhase::EndpointB;
@@ -70,22 +70,20 @@ impl BracketEngine {
             }
             BracketPhase::EndpointB => {
                 self.fb = Some(value);
+                let fa = self.fa.unwrap_or(value);
+                if fa == 0.0 {
+                    return done(self.a, Some(fa), RootTermination::Converged);
+                }
                 if value == 0.0 {
                     return done(self.b, Some(value), RootTermination::Converged);
                 }
-                let fa = self.fa.unwrap_or(value);
                 if fa.is_sign_negative() == value.is_sign_negative() {
                     return done(0.0, None, RootTermination::SignError);
                 }
                 self.phase = BracketPhase::Iterate;
                 let (algorithm, action) = match self.method {
                     RootMethod::Bisect => {
-                        let mut state = BisectState {
-                            a: self.a,
-                            b: self.b,
-                            fa,
-                            dm: self.b - self.a,
-                        };
+                        let mut state = BisectState::new(self.a, self.b, fa);
                         let action = state.start(config, iterations);
                         (BracketAlgorithm::Bisect(state), action)
                     }
@@ -137,12 +135,29 @@ enum BracketAlgorithm {
 #[derive(Clone, Debug)]
 struct BisectState {
     a: f64,
-    b: f64,
     fa: f64,
     dm: f64,
+    first_step: bool,
+    dm_is_half_width: bool,
 }
 
 impl BisectState {
+    fn new(a: f64, b: f64, fa: f64) -> Self {
+        let width = b - a;
+        let (dm, dm_is_half_width) = if width.is_finite() {
+            (width, false)
+        } else {
+            (half_difference(a, b), true)
+        };
+        Self {
+            a,
+            fa,
+            dm,
+            first_step: true,
+            dm_is_half_width,
+        }
+    }
+
     fn start(&mut self, config: &RootScalarConfig, iterations: &mut usize) -> Action {
         if config.maxiter() == 0 {
             return done(self.a, Some(self.fa), RootTermination::MaxIter);
@@ -152,7 +167,14 @@ impl BisectState {
 
     fn next(&mut self, _config: &RootScalarConfig, iterations: &mut usize) -> Action {
         *iterations += 1;
-        self.dm *= 0.5;
+        if self.first_step {
+            if !self.dm_is_half_width {
+                self.dm *= 0.5;
+            }
+            self.first_step = false;
+        } else {
+            self.dm *= 0.5;
+        }
         let midpoint = self.a + self.dm;
         request(midpoint, EvaluationKind::Function)
     }
@@ -167,8 +189,6 @@ impl BisectState {
         if fm.is_sign_negative() == self.fa.is_sign_negative() {
             self.a = point;
             self.fa = fm;
-        } else {
-            self.b = point;
         }
         if fm == 0.0 || self.dm.abs() < config.xtol() + config.rtol() * point.abs() {
             return done(point, Some(fm), RootTermination::Converged);
@@ -244,7 +264,7 @@ impl BrentState {
             self.fblk = self.fpre;
         }
         let delta = (config.xtol() + config.rtol() * self.xcur.abs()) / 2.0;
-        let sbis = (self.xblk - self.xcur) / 2.0;
+        let sbis = half_difference(self.xcur, self.xblk);
         if self.fcur == 0.0 || sbis.abs() < delta {
             return done(self.xcur, Some(self.fcur), RootTermination::Converged);
         }
@@ -337,7 +357,7 @@ impl RidderState {
             return done(0.0, None, RootTermination::MaxIter);
         }
         *iterations += 1;
-        self.dm = 0.5 * (self.b - self.a);
+        self.dm = half_difference(self.a, self.b);
         self.midpoint = self.a + self.dm;
         self.phase = RidderPhase::Midpoint;
         request(self.midpoint, EvaluationKind::Function)
@@ -395,6 +415,18 @@ fn sign_c(value: f64) -> f64 {
         1.0
     } else {
         -1.0
+    }
+}
+
+/// Computes `(b - a) / 2` with SciPy's operation order when subtraction is
+/// finite, and halves the endpoints first only when the direct difference
+/// overflows.
+fn half_difference(a: f64, b: f64) -> f64 {
+    let difference = b - a;
+    if difference.is_finite() {
+        difference * 0.5
+    } else {
+        b * 0.5 - a * 0.5
     }
 }
 
