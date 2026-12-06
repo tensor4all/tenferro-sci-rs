@@ -1458,6 +1458,13 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
   the exact coefficients are `[0,0,m/2,-m]`. Rust scales the coefficient
   calculation on retry and uses fused evaluation when the unrounded
   product is too large but its sum with the constant term is finite.
+- **Hermite extrapolation precision:** for knots
+  `[-1,-0.9999993678504467]`, values `[-0.40625,-0.40624956539730706]`,
+  and slopes `[0.6875,0.6874996049066041]`, SciPy 1.16.3 on Linux returns
+  approximately `-0.5201945295265882` at `-1.06`. Evaluating the Hermite
+  basis with the exact binary64 inputs at 180 decimal digits gives
+  `-0.5201944352535215`. Rust retains the secant division residual at
+  boundary intervals to keep it from being amplified during extrapolation.
 - **Evidence:** the corresponding closed-form tests are in
   `crates/tsci-interpolate/tests/audit_regressions.rs` and
   `crates/tsci-interpolate/tests/extrapolation_regressions.rs`.
