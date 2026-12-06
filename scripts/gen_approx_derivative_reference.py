@@ -31,11 +31,17 @@ from scipy.optimize._numdiff import approx_derivative
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates" / "tsci-optimize" / "tests" / "data" / "finite_diff"
-SCIPY_REPRO_RTOL = 1e-8
+# NumPy and Rust libm operations can differ by one ulp in callback values; dividing by a step
+# near sqrt(eps) can amplify that difference. A linear case pins the rounded-displacement rule.
+SCIPY_REPRO_RTOL = 2e-8
 
 
 def quadratic(x):
     return x[0] ** 2 + 3.0 * x[1] - 0.5 * x[1] ** 2
+
+
+def linear(x):
+    return x[0]
 
 
 def vector_map(x):
@@ -108,6 +114,13 @@ CASES = (
         "bounds": None,
     },
     {
+        "id": "approx_fprime_actual_rounded_dx",
+        "api": "approx_fprime",
+        "problem": "linear",
+        "x0": [0.7],
+        "epsilon": [1e-16],
+    },
+    {
         "id": "bounded_three_point_one_sided",
         "api": "approx_derivative",
         "problem": "bounded_map",
@@ -166,6 +179,7 @@ CASES = (
 
 FUNCTIONS = {
     "quadratic": quadratic,
+    "linear": linear,
     "vector_map": vector_map,
     "bounded_map": bounded_map,
     "complex_map": complex_map,

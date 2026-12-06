@@ -12,7 +12,7 @@ use tsci_optimize::finite_diff::{
 
 const RUNS: &str = include_str!("data/finite_diff/runs.csv");
 const EVALS: &str = include_str!("data/finite_diff/evals.csv");
-const TOL: f64 = 1e-8;
+const TOL: f64 = 2e-8;
 
 fn rows(csv: &str) -> Vec<Vec<&str>> {
     csv.lines()
@@ -155,6 +155,28 @@ fn approx_fprime_matches_vector_output_with_default_absolute_step() {
 }
 
 #[test]
+fn approx_fprime_divides_by_the_actual_rounded_displacement() {
+    let id = "approx_fprime_actual_rounded_dx";
+    let expected = run(id);
+    let mut trace = Vec::new();
+    let jacobian = approx_fprime(
+        &[0.7],
+        |x| {
+            let value = x[0];
+            trace.push((x.to_vec(), vec![value]));
+            value
+        },
+        Some(StepSize::Scalar(1e-16)),
+    )
+    .unwrap();
+    checked_jacobian(id, &jacobian, 1, 1);
+    assert_trace(id, &trace);
+    assert_eq!(jacobian.get(0, 0), Some(1.0));
+    assert_ne!(trace[1].0[0] - trace[0].0[0], 1e-16);
+    assert_eq!(expected[9], "1.0");
+}
+
+#[test]
 fn approx_derivative_defaults_to_three_point_and_handles_vector_functions() {
     let id = "three_point_vector_default";
     let expected = run(id);
@@ -261,8 +283,12 @@ fn bounded_three_point_keeps_a_central_step_when_one_step_fits_each_side() {
     .unwrap();
     jacobian_close(&jacobian, expected[9], id);
     assert_trace(id, &trace);
-    assert_eq!(trace[1].0, vec![0.05]);
-    assert_eq!(trace[2].0, vec![0.45]);
+    let reference = rows(EVALS)
+        .into_iter()
+        .filter(|row| row[0] == id)
+        .collect::<Vec<_>>();
+    assert_eq!(trace[1].0[0], reference[1][2].parse::<f64>().unwrap());
+    assert_eq!(trace[2].0[0], reference[2][2].parse::<f64>().unwrap());
 }
 
 #[test]

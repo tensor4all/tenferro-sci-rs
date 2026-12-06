@@ -12,5 +12,6 @@ complex-step differences, and `check_grad` with both coordinate directions and a
 serialized column-major to match Rust's public matrix storage (`row + column * rows`).
 
 Call counts and case metadata compare exactly. Floating-point values compare componentwise with
-`SCIPY_REPRO_RTOL = 1e-8`, scaled by `max(1, |a|, |b|)`. The generator prints each mismatch and fails when it
-exceeds that bound.
+`SCIPY_REPRO_RTOL = 2e-8`, scaled by `max(1, |a|, |b|)`. The bound covers one-ulp differences in NumPy and Rust
+callback arithmetic, which can be amplified by division by a step near `sqrt(f64::EPSILON)`. A linear-objective
+case isolates rounded-displacement behavior. The generator prints each mismatch and fails when it exceeds that bound.
