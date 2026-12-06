@@ -26,6 +26,15 @@ use crate::linalg;
 #[allow(non_camel_case_types)]
 pub type c64 = Complex<f64>;
 
+/// Construct 2^exponent for -1023 through 1023.
+pub(crate) fn power_of_two(exponent: i32) -> f64 {
+    if exponent == -1023 {
+        f64::from_bits(1 << 51)
+    } else {
+        f64::from_bits(((exponent + 1023) as u64) << 52)
+    }
+}
+
 /// Error-free tail of an already rounded finite subtraction.
 pub(crate) fn difference_tail(a: f64, b: f64, difference: f64) -> f64 {
     let virtual_b = a - difference;

@@ -87,3 +87,36 @@ fn distant_floater_hormann_preserves_quadratics_on_nonuniform_nodes() {
         assert!((y / f(x) - 1.0).abs() <= 4e-15, "q={x}, got {y}");
     }
 }
+
+#[test]
+fn distant_extrapolation_preserves_quadratics_across_node_scales() {
+    for scale in [2.0_f64.powi(-700), 2.0_f64.powi(700)] {
+        // The polynomial is (x/scale)^2, so the answers are exact even
+        // when the power coefficient in the original coordinates is out of range.
+        let nodes = vec![0.0, scale, 2.0 * scale];
+        let values = vec![0.0, 1.0, 4.0];
+        let polynomial =
+            BarycentricInterpolator::new(nodes.clone(), Some(values.clone()), &[]).unwrap();
+        let rational = FloaterHormannInterpolator::with_degree(nodes, values, 1, &[]).unwrap();
+        let queries = [-8.0 * scale, 16.0 * scale];
+        for result in [polynomial.eval(&queries), rational.eval(&queries)] {
+            for (got, expected) in result.unwrap().into_iter().zip([64.0, 256.0]) {
+                assert!(
+                    (got / expected - 1.0).abs() <= 2e-15,
+                    "scale={scale}, got {got}"
+                );
+            }
+        }
+    }
+
+    // The normalized coordinate is outside the f64 range, while the
+    // interpolated value is 2^500.
+    let node = 2.0_f64.powi(-700);
+    let polynomial =
+        BarycentricInterpolator::new(vec![0.0, node], Some(vec![0.0, 2.0_f64.powi(-900)]), &[])
+            .unwrap();
+    assert_eq!(
+        polynomial.eval(&[2.0_f64.powi(700)]).unwrap(),
+        [2.0_f64.powi(500)]
+    );
+}

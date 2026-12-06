@@ -77,7 +77,7 @@ pub enum PiecewiseError {
     /// The requested operation would overflow a coefficient or companion-matrix size.
     #[error("{0} size overflows usize")]
     SizeOverflow(&'static str),
-    /// A finite Hermite segment requires a coefficient outside the binary64 range.
+    /// Computing the power coefficients for finite Hermite data produced a nonfinite value.
     #[error("power coefficients cannot be represented for Hermite interval {interval}, component {component}")]
     UnrepresentableCoefficients {
         /// Interval index in traversal order.

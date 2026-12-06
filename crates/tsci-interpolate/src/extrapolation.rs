@@ -10,7 +10,7 @@
 //! The corresponding numerator difference equals this weight difference
 //! times the Newton interpolant over the union of the two windows.
 
-use crate::Scalar;
+use crate::{scalar::power_of_two, Scalar};
 
 pub(crate) fn polynomial<T: Scalar>(
     nodes: &[T],
@@ -83,16 +83,31 @@ struct Newton<'a, T> {
     nodes: &'a [T],
     coefficients: Vec<T>,
     batch: usize,
+    scale: T,
 }
 
 impl<'a, T: Scalar> Newton<'a, T> {
     fn new(nodes: &'a [T], values: &[T], batch: usize) -> Self {
-        let mut coefficients = values.to_vec();
+        let extent = nodes
+            .iter()
+            .map(|&node| (node - nodes[0]).abs())
+            .fold(0.0, f64::max);
+        // A power-of-two change of coordinates avoids overflow or underflow
+        // in higher-order differences on very small or very large windows.
+        let exponent = (((extent.to_bits() >> 52) & 0x7ff) as i32 - 1023).clamp(-1023, 1023);
+        let mut polynomial = Self {
+            nodes,
+            coefficients: values.to_vec(),
+            batch,
+            scale: T::from_real(power_of_two(-exponent)),
+        };
+        let scale = polynomial.scale;
+        let coefficients = &mut polynomial.coefficients;
         // INVARIANT: the quadratic divided-difference table is constructed
         // only for a distant extrapolation, then reused for its entire batch.
         for order in 1..nodes.len() {
             for i in (order..nodes.len()).rev() {
-                let width = nodes[i] - nodes[i - order];
+                let width = scaled_difference(nodes[i], nodes[i - order], scale);
                 for b in 0..batch {
                     let index = i * batch + b;
                     coefficients[index] =
@@ -100,11 +115,7 @@ impl<'a, T: Scalar> Newton<'a, T> {
                 }
             }
         }
-        Self {
-            nodes,
-            coefficients,
-            batch,
-        }
+        polynomial
     }
 
     fn accumulate(&self, query: T, weight: f64, output: &mut [T]) {
@@ -113,7 +124,16 @@ impl<'a, T: Scalar> Newton<'a, T> {
             let mut value = T::zero();
             for i in (0..self.nodes.len()).rev() {
                 if value != T::zero() {
-                    value = value * (query - self.nodes[i]);
+                    let node = self.nodes[i];
+                    let delta = scaled_difference(query, node, self.scale);
+                    value = if delta.is_finite() {
+                        value * delta
+                    } else {
+                        // For a tiny node interval, a distant difference
+                        // may overflow only after scaling. Multiply by the
+                        // unscaled difference first in that case.
+                        (value * (query - node)) * self.scale
+                    };
                 }
                 // Put the weight inside Horner evaluation so a tiny blend
                 // contribution stays finite even if the unweighted polynomial
@@ -122,6 +142,15 @@ impl<'a, T: Scalar> Newton<'a, T> {
             }
             *total = *total + value;
         }
+    }
+}
+
+fn scaled_difference<T: Scalar>(left: T, right: T, scale: T) -> T {
+    let delta = left - right;
+    if delta.is_finite() {
+        delta * scale
+    } else {
+        left * scale - right * scale
     }
 }
 

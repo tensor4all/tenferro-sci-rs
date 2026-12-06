@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use crate::scalar::difference_tail;
+use crate::scalar::{difference_tail, power_of_two};
 use crate::Scalar;
 
 /// Input or representability errors from interpolation.
@@ -405,14 +405,6 @@ fn normalize_pair(high: &mut f64, low: &mut f64) -> i32 {
     *high *= scale;
     *low *= scale;
     exponent + shift
-}
-
-fn power_of_two(exponent: i32) -> f64 {
-    if exponent == -1023 {
-        f64::from_bits(1 << 51)
-    } else {
-        f64::from_bits(((exponent + 1023) as u64) << 52)
-    }
 }
 
 /// Polynomial barycentric weights, normalized by a common scale.
