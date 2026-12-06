@@ -27,6 +27,7 @@
 //! | `minimize(method="L-BFGS-B", bounds=None)` (`_lbfgsb_py._minimize_lbfgsb`, `__lbfgsb.c`) | [`minimize`], [`lbfgs::LbfgsState`], [`lbfgs::LbfgsConfig::scipy_default`] | On every recorded run: counts of evaluations, iterations, stored pairs and restarts and the termination equal; every requested point within `32 ε` times the absolute-value scale of its computation plus the measured deviation of SciPy's own direction from the exact one (`C_X · ε · x_scale + x_slack`; `tests/data/lbfgs/README.md` derives both; five long small-memory runs are cut at a recorded `maxiter`, because last-digit differences are amplified past that point). Live runs on closed-form problems: the same counts as SciPy on the committed problems |
 //! | `minimize(method="L-BFGS-B", bounds!=None)` (`_lbfgsb_py._minimize_lbfgsb`, `__lbfgsb.c`) | [`lbfgsb::minimize`], [`lbfgsb::LbfgsbState`], [`lbfgsb::LbfgsbConfig`] | The five recorded runs match SciPy's request and accepted-iterate counts exactly; points, objectives, and gradients compare within the per-component scaled `1e-8` bound in `tests/data/lbfgsb/README.md` |
 //! | `minimize(method="BFGS")` (`_optimize._minimize_bfgs`, `_line_search_wolfe12`, `wolfe1` branch) | [`bfgs::BfgsState`], [`bfgs::minimize`], [`bfgs::BfgsConfig::scipy_default`] | Evaluation and iteration counts and termination equal and requested points within the tolerance of `tests/data/bfgs/README.md` on the runs where `wolfe2` never fires; on the recorded fallback runs per run, as `tests/data/bfgs/README.md` states (`exact`, `outcome` or `divergence`) |
+//! | `optimize.bracket`, `minimize_scalar` (`brent`, `golden`, `bounded`) and `fminbound` | [`minimize_scalar`] | Recorded requests and results replay within the tolerances documented in `tests/data/minimize_scalar/README.md`; counts and statuses match on those runs. Explicit method selection is used, and `fminbound` returns a report rather than only `x`. |
 //!
 //! `maxcor`, `gtol`, `ftol`, `maxiter`, `maxfun` and `maxls` are the fields of [`lbfgs::LbfgsConfig`] of the same
 //! meaning; `LbfgsConfig::scipy_default()` has SciPy's defaults. SciPy's `ftol` is the relative tolerance of the
@@ -133,6 +134,7 @@ pub mod lbfgs;
 pub mod lbfgsb;
 pub mod least_squares;
 pub mod linesearch;
+pub mod minimize_scalar;
 mod minpack;
 mod optimizer;
 mod real;

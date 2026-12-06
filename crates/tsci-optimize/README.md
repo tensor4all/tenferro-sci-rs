@@ -3,7 +3,8 @@
 Pure Rust optimization algorithms on caller-defined vectors and scalar
 functions. The crate provides bounded and unconstrained L-BFGS, BFGS,
 strong-Wolfe line searches, MINPACK Levenberg–Marquardt least squares,
-nonlinear systems, scalar root finding, and fixed-point iteration.
+nonlinear systems, scalar root finding, fixed-point iteration, and scalar
+minimization.
 
 See the [SciPy mapping table](https://docs.rs/tsci-optimize/latest/tsci_optimize/#scipy-mapping)
 for the function mapping and documented accuracy bounds.
@@ -22,3 +23,10 @@ status/rounding deviations are documented in the
 [`least_squares` module](https://docs.rs/tsci-optimize/latest/tsci_optimize/least_squares/)
 and `tests/data/minpack/README.md`. `LICENSE-NOTICE-minpack` contains the
 MINPACK-1 notice required by the solver source lineage.
+
+Scalar minimizers expose resumable ask/tell states and closure drivers through
+`tsci_optimize::minimize_scalar`. Method selection is explicit through
+`MinimizeScalarConfig`; Brent and golden accept a two-point downhill search or
+three bracket points, while bounded minimization accepts finite bounds. Their
+reports include the result, status, iterations, and objective-call count.
+SciPy's `fminbound` scalar-only return is represented by the same richer report.
