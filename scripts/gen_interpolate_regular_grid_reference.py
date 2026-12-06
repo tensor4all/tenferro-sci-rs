@@ -386,6 +386,48 @@ def without_date(text: str) -> str:
     return re.sub(r"(?m)^# Generated: .*?$", "# Generated: <date>; mathematical references agree at 192 and 384 bits", text)
 
 
+# SciPy's results can differ in the last bit between CPUs (NumPy dispatches
+# SIMD reductions by instruction set), so its column is compared numerically,
+# with the tolerance of gen_interpolate_barycentric_reference.py. Every other
+# column, including the mpmath references, must match exactly.
+SCIPY_TOL = 2e-13
+SCIPY_ABS = 2e-14
+
+
+def scipy_cell_matches(old: str, new: str) -> bool:
+    a, b = old.split(";"), new.split(";")
+    if len(a) != len(b):
+        return False
+    for x, y in zip(map(float, a), map(float, b)):
+        if math.isnan(x) or math.isnan(y) or math.isinf(x) or math.isinf(y):
+            if not (x == y or (math.isnan(x) and math.isnan(y))):
+                return False
+        elif abs(x - y) > SCIPY_TOL * max(abs(x), abs(y), SCIPY_ABS):
+            return False
+    return True
+
+
+def differences(current: str, generated: str) -> list[str]:
+    old = without_date(current).splitlines()
+    new = without_date(generated).splitlines()
+    if len(old) != len(new):
+        return [f"{len(old)} lines committed, {len(new)} regenerated"]
+    scipy_column = COLUMNS.index("scipy")
+    problems = []
+    for old_line, new_line in zip(old, new):
+        if old_line == new_line:
+            continue
+        a, b = old_line.split(","), new_line.split(",")
+        if old_line.startswith("#") or len(a) != len(COLUMNS) or len(a) != len(b):
+            problems.append(f"line differs: {old_line!r} != {new_line!r}")
+            continue
+        for column, (x, y) in enumerate(zip(a, b)):
+            if x == y or (column == scipy_column and scipy_cell_matches(x, y)):
+                continue
+            problems.append(f"{a[0]}: {COLUMNS[column]} differs: {x} != {y}")
+    return problems
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="compare against the committed data without writing")
@@ -395,9 +437,9 @@ def main() -> int:
         if not DATA.exists():
             print(f"missing reference file: {DATA}", file=sys.stderr)
             return 1
-        current = DATA.read_text()
-        if without_date(current) != without_date(generated):
-            print(f"reference data differ: {DATA}", file=sys.stderr)
+        problems = differences(DATA.read_text(), generated)
+        if problems:
+            print(*problems, f"reference data differ: {DATA}", sep="\n", file=sys.stderr)
             return 1
         print(f"checked {len(build())} regular-grid cases against SciPy {SCIPY_VERSION} and 192/384-bit mpmath references")
         return 0
