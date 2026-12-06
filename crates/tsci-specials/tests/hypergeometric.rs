@@ -195,13 +195,11 @@ use common_hyp::recurrence_steps;
 /// rejects an infinity or NaN. A reference below `1e-292` (a subnormal low word in double-double,
 /// a subnormal in `f64`) is compared in units of the smallest subnormal and relatively at `f64`
 /// precision: `4` units, `1e-15`, or the a priori tolerance `tol` (`f64` is that accurate down to
-/// the subnormals only above `1e-292`). A tolerance that is not a finite non-negative number is an
-/// error of the harness and fails the row (`+inf` would accept any finite value). Returns the
-/// fraction of the tolerance used.
+/// the subnormals only above `1e-292`). For a finite non-zero reference, a tolerance that is not a
+/// finite non-negative number is an error of the harness and fails the row (`+inf` would accept any
+/// finite value; an infinite reference makes the tolerance infinite but is matched exactly).
+/// Returns the fraction of the tolerance used.
 fn compare<T: Real>(got: T, reference: (f64, f64), tol: f64) -> Result<f64, String> {
-    if !(tol.is_finite() && tol >= 0.0) {
-        return Err(format!("tolerance {tol:e} is not finite"));
-    }
     let r = T::from_dd(reference.0, reference.1);
     if !reference.0.is_finite() {
         let ok = (reference.0.is_nan() && got.is_nan()) || got == r;
@@ -220,6 +218,9 @@ fn compare<T: Real>(got: T, reference: (f64, f64), tol: f64) -> Result<f64, Stri
         } else {
             Err(format!("got {got:?}, reference 0"))
         };
+    }
+    if !(tol.is_finite() && tol >= 0.0) {
+        return Err(format!("tolerance {tol:e} is not finite"));
     }
     let diff = (got - r).abs().approx_f64();
     if reference.0.abs() < 1e-292 {
@@ -375,6 +376,9 @@ fn comparator_rejects_wrong_results() {
     // A non-finite tolerance (an overflowing `scale`) rejects even the right value.
     assert!(compare(1.0, (1.0, 0.0), f64::INFINITY).is_err());
     assert!(compare(1.0, (1.0, 0.0), f64::NAN).is_err());
+    // An infinite reference is matched exactly, whatever its (infinite) tolerance.
+    assert!(compare(f64::INFINITY, (f64::INFINITY, 0.0), f64::INFINITY).is_ok());
+    assert!(compare(1e308, (f64::INFINITY, 0.0), f64::INFINITY).is_err());
     // A scale beyond the range of f64 gives a finite tolerance.
     let t = scaled_num("1.268000e+311", 2.0_f64.powi(-52));
     assert!(t.is_finite() && (t / (1.268 * 2.0_f64.powi(-52) * 1e300 * 1e11) - 1.0).abs() < 1e-12);
@@ -419,8 +423,9 @@ fn special_values() -> Vec<(String, Vec<f64>, f64, f64)> {
         .collect()
 }
 
-/// `got` has the value of `expected` (NaN matches NaN, zeros keep their sign); a finite `expected`
-/// is matched in full, the low word of a double-double included.
+/// `got` has the value of `expected` (NaN matches NaN, zeros keep their sign); a zero is matched in
+/// full, the low word of a double-double included (other finite values are `f64` values, and a
+/// double-double may correctly carry a low word: `U(1, 1, 1e300)`).
 fn same<T: Real>(got: T, expected: f64) -> bool {
     let g = got.approx_f64();
     if expected.is_nan() {
@@ -428,7 +433,7 @@ fn same<T: Real>(got: T, expected: f64) -> bool {
     }
     g == expected
         && g.is_sign_negative() == expected.is_sign_negative()
-        && (!expected.is_finite() || got == T::from_dd(expected, 0.0))
+        && (expected != 0.0 || got == T::zero())
 }
 
 fn special_values_for<T: Real>() {
