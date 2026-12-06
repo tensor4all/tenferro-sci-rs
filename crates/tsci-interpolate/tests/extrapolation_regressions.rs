@@ -1,5 +1,5 @@
 use tsci_interpolate::{
-    BarycentricInterpolator, CubicHermiteSpline, FloaterHormannInterpolator, c64,
+    c64, BarycentricInterpolator, CubicHermiteSpline, FloaterHormannInterpolator, PiecewiseError,
 };
 
 #[test]
@@ -23,16 +23,20 @@ fn distant_polynomial_extrapolation_preserves_complex_batches() {
     )
     .unwrap();
     let query = c64::new(1e80, 1e80);
-    for (got, expected) in p.eval(&[query]).unwrap().into_iter().zip([a * query, b * query]) {
+    for (got, expected) in p
+        .eval(&[query])
+        .unwrap()
+        .into_iter()
+        .zip([a * query, b * query])
+    {
         assert!((got - expected).norm() <= 2e-15 * expected.norm());
     }
 }
 
 #[test]
 fn distant_floater_hormann_extrapolation_preserves_the_single_window() {
-    let p = FloaterHormannInterpolator::with_degree(
-        vec![0.0, 1.0], vec![0.0, 1.0], 1, &[],
-    ).unwrap();
+    let p =
+        FloaterHormannInterpolator::with_degree(vec![0.0, 1.0], vec![0.0, 1.0], 1, &[]).unwrap();
     let x = [-1e100, 1e8, 1e16, 1e100];
     assert_eq!(p.eval(&x).unwrap(), x);
 }
@@ -41,16 +45,11 @@ fn distant_floater_hormann_extrapolation_preserves_the_single_window() {
 fn distant_floater_hormann_blends_adjacent_windows() {
     // For these equally spaced samples and d=1, three nodes give x². Four
     // nodes give x*(3 - 5/x + 6/x²)/(1 - 3/x + 6/x²).
-    let three =
-        FloaterHormannInterpolator::with_degree(vec![0., 1., 2.], vec![0., 1., 4.], 1, &[])
+    let three = FloaterHormannInterpolator::with_degree(vec![0., 1., 2.], vec![0., 1., 4.], 1, &[])
+        .unwrap();
+    let four =
+        FloaterHormannInterpolator::with_degree(vec![0., 1., 2., 3.], vec![0., 1., 4., 9.], 1, &[])
             .unwrap();
-    let four = FloaterHormannInterpolator::with_degree(
-        vec![0., 1., 2., 3.],
-        vec![0., 1., 4., 9.],
-        1,
-        &[],
-    )
-    .unwrap();
     for x in [-1e100, 1e100] {
         assert!((three.eval(&[x]).unwrap()[0] / (x * x) - 1.0).abs() <= 3e-15);
     }
@@ -67,5 +66,24 @@ fn hermite_rejects_unrepresentable_power_coefficients() {
     // p(x) = 3(x/h)² - 2(x/h)³ has p(h/2) = 1/2, but the
     // public f64 power coefficients 3/h² and -2/h³ overflow.
     let result = CubicHermiteSpline::new(&[0.0, h], &[0.0, 1.0], &[0.0, 0.0]);
-    assert!(result.is_err(), "{result:?}");
+    assert!(matches!(
+        result,
+        Err(PiecewiseError::UnrepresentableCoefficients {
+            interval: 0,
+            component: 0
+        })
+    ));
+}
+
+#[test]
+fn distant_floater_hormann_preserves_quadratics_on_nonuniform_nodes() {
+    let nodes = vec![-3.0, -0.5, 0.0, 0.25, 2.0, 4.0];
+    let f = |x: f64| (x + 1.0) * x + 2.0;
+    let values = nodes.iter().copied().map(f).collect();
+    let r = FloaterHormannInterpolator::with_degree(nodes, values, 2, &[]).unwrap();
+    let queries = [-1e100, -64.0, 64.0, 1e100];
+    let result = r.eval(&queries).unwrap();
+    for (&x, y) in queries.iter().zip(result) {
+        assert!((y / f(x) - 1.0).abs() <= 4e-15, "q={x}, got {y}");
+    }
 }

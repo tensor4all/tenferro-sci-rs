@@ -311,7 +311,20 @@ impl<T: Scalar> BarycentricInterpolator<T> {
         Ok(())
     }
 
-    /// Evaluate the polynomial at query points.
+    fn eval_values(&self, queries: &[T], values: &[T]) -> Vec<T> {
+        let mut output = self.rational.eval_interpolant(queries, values);
+        crate::extrapolation::polynomial(
+            self.points(),
+            values,
+            self.batch_len,
+            queries,
+            &mut output,
+        );
+        output
+    }
+
+    /// Evaluate the polynomial at query points. Distant extrapolation
+    /// uses Newton divided differences to avoid cancellation in the barycentric denominator.
     ///
     /// # Errors
     ///
@@ -337,9 +350,7 @@ impl<T: Scalar> BarycentricInterpolator<T> {
             self.batch_len,
             &self.batch_shape,
         )?;
-        Ok(self
-            .rational
-            .eval_interpolant(queries, self.rational.support_values()))
+        Ok(self.eval_values(queries, self.rational.support_values()))
     }
 
     /// Evaluate the derivative of the requested order; order zero is the
@@ -374,9 +385,7 @@ impl<T: Scalar> BarycentricInterpolator<T> {
             &self.batch_shape,
         )?;
         if order == 0 {
-            return Ok(self
-                .rational
-                .eval_interpolant(queries, self.rational.support_values()));
+            return Ok(self.eval_values(queries, self.rational.support_values()));
         }
         let output = output_len(queries.len(), self.batch_len, &self.batch_shape)?;
         if order >= self.points().len() || output == 0 {
@@ -395,7 +404,7 @@ impl<T: Scalar> BarycentricInterpolator<T> {
                 self.points().len(),
             );
         }
-        Ok(self.rational.eval_interpolant(queries, &values))
+        Ok(self.eval_values(queries, &values))
     }
 
     /// Evaluate derivatives from order zero through count minus one, in
@@ -447,7 +456,7 @@ impl<T: Scalar> BarycentricInterpolator<T> {
             if order >= n {
                 result.resize(result.len() + one_order, T::zero());
             } else {
-                result.extend(self.rational.eval_interpolant(queries, &values));
+                result.extend(self.eval_values(queries, &values));
                 if order + 1 < count
                     && order + 1 < n
                     && let Some(matrix) = &matrix

@@ -77,6 +77,14 @@ pub enum PiecewiseError {
     /// The requested operation would overflow a coefficient or companion-matrix size.
     #[error("{0} size overflows usize")]
     SizeOverflow(&'static str),
+    /// A finite Hermite segment requires a coefficient outside the binary64 range.
+    #[error("power coefficients cannot be represented for Hermite interval {interval}, component {component}")]
+    UnrepresentableCoefficients {
+        /// Interval index in traversal order.
+        interval: usize,
+        /// Flattened trailing component index.
+        component: usize,
+    },
     /// Roots are currently available only for scalar-valued polynomials.
     #[error("roots are defined for scalar-valued polynomials only; batch shape is {0:?}")]
     BatchedRootsUnsupported(Vec<usize>),

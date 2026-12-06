@@ -1443,6 +1443,16 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
   `1e-17`. The normalized position rounds to a midpoint even though the
   higher point is closer. Rust compares coordinates at the midpoint and
   resolves the exact tie separately.
+- **Distant extrapolation:** the samples `[0,1]` at nodes `[0,1]`
+  represent the line `p(x)=x`. SciPy's polynomial barycentric and degree-one
+  Floater–Hormann interpolators give infinity at `1e16`. Rust evaluates
+  distant polynomial queries via divided differences and pairs the blending
+  windows for distant real Floater–Hormann queries.
+- **Hermite coefficient overflow:** with knots `[0,2^-700]`, values
+  `[0,1]` and zero slopes, SciPy constructs infinite coefficients and returns
+  NaN at the midpoint. The mathematical value there is exactly `0.5`.
+  Rust returns `PiecewiseError::UnrepresentableCoefficients` when finite
+  Hermite data cannot be represented in the public power basis.
 - **Evidence:** the corresponding closed-form tests are in
   `crates/tsci-interpolate/tests/audit_regressions.rs`.
 

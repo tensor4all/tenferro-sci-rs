@@ -107,6 +107,7 @@ extern crate self as tsci_interpolate;
 
 mod aaa;
 mod barycentric;
+mod extrapolation;
 mod floater_hormann;
 mod interpolation;
 mod linalg;

@@ -31,6 +31,8 @@ impl<T: Scalar> CubicHermiteSpline<T> {
     /// Returns [`PiecewiseError::TooFewKnots`], [`PiecewiseError::NonFiniteKnot`],
     /// [`PiecewiseError::NotStrictlyIncreasing`], [`PiecewiseError::BatchShapeTooLarge`],
     /// [`PiecewiseError::SampleLength`] or [`PiecewiseError::SizeOverflow`] for invalid input shapes.
+    /// Returns [`PiecewiseError::UnrepresentableCoefficients`] if finite data produce
+    /// nonfinite power coefficients.
     ///
     /// ```
     /// use tsci_interpolate::CubicHermiteSpline;
@@ -49,6 +51,8 @@ impl<T: Scalar> CubicHermiteSpline<T> {
     /// Returns [`PiecewiseError::TooFewKnots`], [`PiecewiseError::NonFiniteKnot`],
     /// [`PiecewiseError::NotStrictlyIncreasing`], [`PiecewiseError::BatchShapeTooLarge`],
     /// [`PiecewiseError::SampleLength`] or [`PiecewiseError::SizeOverflow`] for invalid input shapes.
+    /// Returns [`PiecewiseError::UnrepresentableCoefficients`] if finite data produce
+    /// nonfinite power coefficients.
     ///
     /// ```
     /// use tsci_interpolate::{CubicHermiteSpline, Extrapolate};
@@ -88,14 +92,18 @@ impl<T: Scalar> CubicHermiteSpline<T> {
         let mut coefficients = vec![T::zero(); size];
         for interval in 0..intervals {
             for entry in 0..batch {
-                let c = hermite_coefficients(
-                    x[interval],
-                    x[interval + 1],
-                    y[interval * batch + entry],
-                    y[(interval + 1) * batch + entry],
-                    dydx[interval * batch + entry],
-                    dydx[(interval + 1) * batch + entry],
-                );
+                let i = interval * batch + entry;
+                let (y0, y1) = (y[i], y[i + batch]);
+                let (d0, d1) = (dydx[i], dydx[i + batch]);
+                let c = hermite_coefficients(x[interval], x[interval + 1], y0, y1, d0, d1);
+                if (!c[0].is_finite() || !c[1].is_finite())
+                    && [y0, y1, d0, d1].iter().all(|value| value.is_finite())
+                {
+                    return Err(PiecewiseError::UnrepresentableCoefficients {
+                        interval,
+                        component: entry,
+                    });
+                }
                 for power in 0..4 {
                     coefficients[power * stride + interval * batch + entry] = c[power];
                 }

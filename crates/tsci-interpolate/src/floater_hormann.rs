@@ -211,7 +211,8 @@ impl<T: Scalar> FloaterHormannInterpolator<T> {
         self.rational.batch_shape()
     }
 
-    /// Evaluate at query points, returning query-major values.
+    /// Evaluate at query points, returning query-major values. Distant real
+    /// extrapolation on real nodes combines adjacent polynomial windows.
     ///
     /// # Errors
     ///
@@ -237,8 +238,16 @@ impl<T: Scalar> FloaterHormannInterpolator<T> {
             self.batch_len,
             self.rational.batch_shape(),
         )?;
-        Ok(self
-            .rational
-            .eval_interpolant(queries, self.rational.support_values()))
+        let values = self.rational.support_values();
+        let mut output = self.rational.eval_interpolant(queries, values);
+        crate::extrapolation::floater_hormann(
+            self.points(),
+            values,
+            self.batch_len,
+            self.degree,
+            queries,
+            &mut output,
+        );
+        Ok(output)
     }
 }
