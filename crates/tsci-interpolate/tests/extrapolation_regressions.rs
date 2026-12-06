@@ -1,0 +1,71 @@
+use tsci_interpolate::{
+    BarycentricInterpolator, CubicHermiteSpline, FloaterHormannInterpolator, c64,
+};
+
+#[test]
+fn distant_polynomial_extrapolation_preserves_a_line() {
+    // All values and the slope of p(x) = x are exact in this test.
+    let p = BarycentricInterpolator::new(vec![0.0, 1.0], Some(vec![0.0, 1.0]), &[]).unwrap();
+    let x = [-1e100, 1e16, 0.25, 1e8, 1e100];
+    assert_eq!(p.eval(&x).unwrap(), x);
+    assert_eq!(p.derivative(&x, 1).unwrap(), [1.0; 5]);
+}
+
+#[test]
+fn distant_polynomial_extrapolation_preserves_complex_batches() {
+    let a = c64::new(1.0, -2.0);
+    let b = c64::new(-3.0, 1.0);
+    let one = c64::new(1.0, 0.0);
+    let p = BarycentricInterpolator::new(
+        vec![one, c64::new(0.0, 0.0)],
+        Some(vec![a, b, c64::new(0.0, 0.0), c64::new(0.0, 0.0)]),
+        &[2],
+    )
+    .unwrap();
+    let query = c64::new(1e80, 1e80);
+    for (got, expected) in p.eval(&[query]).unwrap().into_iter().zip([a * query, b * query]) {
+        assert!((got - expected).norm() <= 2e-15 * expected.norm());
+    }
+}
+
+#[test]
+fn distant_floater_hormann_extrapolation_preserves_the_single_window() {
+    let p = FloaterHormannInterpolator::with_degree(
+        vec![0.0, 1.0], vec![0.0, 1.0], 1, &[],
+    ).unwrap();
+    let x = [-1e100, 1e8, 1e16, 1e100];
+    assert_eq!(p.eval(&x).unwrap(), x);
+}
+
+#[test]
+fn distant_floater_hormann_blends_adjacent_windows() {
+    // For these equally spaced samples and d=1, three nodes give x². Four
+    // nodes give x*(3 - 5/x + 6/x²)/(1 - 3/x + 6/x²).
+    let three =
+        FloaterHormannInterpolator::with_degree(vec![0., 1., 2.], vec![0., 1., 4.], 1, &[])
+            .unwrap();
+    let four = FloaterHormannInterpolator::with_degree(
+        vec![0., 1., 2., 3.],
+        vec![0., 1., 4., 9.],
+        1,
+        &[],
+    )
+    .unwrap();
+    for x in [-1e100, 1e100] {
+        assert!((three.eval(&[x]).unwrap()[0] / (x * x) - 1.0).abs() <= 3e-15);
+    }
+    for x in [-1e200, -32.0, 32.0, 1e200] {
+        let r: f64 = 1.0 / x;
+        let expected = x * (3.0 - 5.0 * r + 6.0 * r * r) / (1.0 - 3.0 * r + 6.0 * r * r);
+        assert!((four.eval(&[x]).unwrap()[0] / expected - 1.0).abs() <= 3e-15);
+    }
+}
+
+#[test]
+fn hermite_rejects_unrepresentable_power_coefficients() {
+    let h = 2.0_f64.powi(-700);
+    // p(x) = 3(x/h)² - 2(x/h)³ has p(h/2) = 1/2, but the
+    // public f64 power coefficients 3/h² and -2/h³ overflow.
+    let result = CubicHermiteSpline::new(&[0.0, h], &[0.0, 1.0], &[0.0, 0.0]);
+    assert!(result.is_err(), "{result:?}");
+}
