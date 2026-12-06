@@ -1,6 +1,6 @@
 [package]
 name = "tsci-optimize"
-description = "Unconstrained L-BFGS (the bounds=None path of SciPy's L-BFGS-B), BFGS and the Moré–Thuente strong-Wolfe line search, in pure Rust"
+description = "Pure Rust L-BFGS, BFGS, Nelder–Mead and strong-Wolfe optimization"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ repository.workspace = true
 license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
 readme = "README.md"
 documentation = "https://docs.rs/tsci-optimize"
-keywords = ["optimization", "lbfgs", "line-search", "wolfe", "scipy"]
+keywords = ["optimization", "lbfgs", "nelder-mead", "line-search", "scipy"]
 categories = ["mathematics", "science"]
 publish = false
 

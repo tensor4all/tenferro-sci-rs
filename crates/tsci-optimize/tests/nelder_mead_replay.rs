@@ -8,7 +8,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tsci_optimize::nelder_mead::{
-    self, NelderMeadConfig, NelderMeadOptions, NelderMeadState, Step, Termination,
+    self, ConfigError, NelderMeadConfig, NelderMeadOptions, NelderMeadState, StartError, Step,
+    Termination,
 };
 
 type Row = HashMap<String, String>;
@@ -28,7 +29,10 @@ fn read_csv(file: &str) -> Vec<Row> {
     let header: Vec<&str> = lines.next().expect("CSV has a header").split(',').collect();
     lines
         .map(|line| {
-            assert!(!line.contains('"') && !line.contains('\\'), "unquoted CSV: {line}");
+            assert!(
+                !line.contains('"') && !line.contains('\\'),
+                "unquoted CSV: {line}"
+            );
             let cells: Vec<&str> = line.split(',').collect();
             assert_eq!(cells.len(), header.len(), "bad row in {file}: {line}");
             header
@@ -41,13 +45,18 @@ fn read_csv(file: &str) -> Vec<Row> {
 }
 
 fn number(row: &Row, key: &str) -> f64 {
-    row[key].parse().unwrap_or_else(|e| panic!("{key}={:?}: {e}", row[key]))
+    row[key]
+        .parse()
+        .unwrap_or_else(|e| panic!("{key}={:?}: {e}", row[key]))
 }
 
 fn vector(row: &Row, key: &str) -> Vec<f64> {
     row[key]
         .split(';')
-        .map(|cell| cell.parse().unwrap_or_else(|e| panic!("{key}={cell:?}: {e}")))
+        .map(|cell| {
+            cell.parse()
+                .unwrap_or_else(|e| panic!("{key}={cell:?}: {e}"))
+        })
         .collect()
 }
 
@@ -108,13 +117,7 @@ fn objective(name: &str, x: &[f64]) -> f64 {
         }
         "squares" => x.iter().map(|value| value * value).sum(),
         "entropy3" => {
-            let log_pdot = [
-                x[0] + x[1] + x[2],
-                x[0] + x[1],
-                x[0] + x[2],
-                x[0],
-                x[0],
-            ];
+            let log_pdot = [x[0] + x[1] + x[2], x[0] + x[1], x[0] + x[2], x[0], x[0]];
             let z: f64 = log_pdot.iter().map(|value| value.exp()).sum();
             z.ln() - x[0] - 0.3 * x[1] - 0.5 * x[2]
         }
@@ -128,15 +131,16 @@ fn objective(name: &str, x: &[f64]) -> f64 {
 }
 
 fn config(row: &Row) -> NelderMeadConfig {
-    let mut options = NelderMeadOptions::default();
-    options.xatol = optional_tolerance(row, "xatol").unwrap_or(1e-4);
-    options.fatol = optional_tolerance(row, "fatol").unwrap_or(1e-4);
-    options.maxiter = optional_limit(row, "maxiter");
-    options.maxfev = optional_limit(row, "maxfev");
-    options.adaptive = row["adaptive"] == "true";
-    options.bounds = optional_bounds(row);
-    options.initial_simplex = optional_simplex(row);
-    options.return_all = true;
+    let options = NelderMeadOptions {
+        xatol: optional_tolerance(row, "xatol").unwrap_or(1e-4),
+        fatol: optional_tolerance(row, "fatol").unwrap_or(1e-4),
+        maxiter: optional_limit(row, "maxiter"),
+        maxfev: optional_limit(row, "maxfev"),
+        adaptive: row["adaptive"] == "true",
+        bounds: optional_bounds(row),
+        initial_simplex: optional_simplex(row),
+        return_all: true,
+    };
     NelderMeadConfig::new(options).unwrap_or_else(|e| panic!("invalid reference config: {e}"))
 }
 
@@ -152,7 +156,9 @@ fn close(label: &str, got: &[f64], expected: &[f64]) {
 }
 
 fn assert_replay(id: &str) {
-    let row = run_rows().remove(id).unwrap_or_else(|| panic!("missing fixture row {id}"));
+    let row = run_rows()
+        .remove(id)
+        .unwrap_or_else(|| panic!("missing fixture row {id}"));
     let cfg = config(&row);
     let x0 = vector(&row, "x0");
     let expected_evals: Vec<Row> = read_csv("evals.csv")
@@ -192,7 +198,11 @@ fn assert_replay(id: &str) {
     }
     .unwrap_or_else(|e| panic!("{id}: start rejected: {e}"));
 
-    assert_eq!(asked.len(), expected_evals.len(), "{id}: requested-point count");
+    assert_eq!(
+        asked.len(),
+        expected_evals.len(),
+        "{id}: requested-point count"
+    );
     assert_eq!(report.evaluations, expected_evals.len(), "{id}: nfev");
     for (i, ((got_x, got_f), expected)) in asked
         .iter()
@@ -200,16 +210,31 @@ fn assert_replay(id: &str) {
         .zip(&expected_evals)
         .enumerate()
     {
-        close(&format!("{id} evaluation {i} x"), got_x, &vector(expected, "x"));
-        close(&format!("{id} evaluation {i} f"), &[*got_f], &[number(expected, "fun")]);
+        close(
+            &format!("{id} evaluation {i} x"),
+            got_x,
+            &vector(expected, "x"),
+        );
+        close(
+            &format!("{id} evaluation {i} f"),
+            &[*got_f],
+            &[number(expected, "fun")],
+        );
     }
 
     assert_eq!(report.iterations, row["nit"].parse::<usize>().unwrap());
     assert_eq!(report.status, row["status"].parse::<u8>().unwrap());
     assert_eq!(report.success, row["success"] == "true");
     close(&format!("{id} final x"), &report.x, &vector(&row, "x"));
-    close(&format!("{id} final f"), &[report.fun], &[number(&row, "fun")]);
-    assert_eq!(report.allvecs.as_ref().map(Vec::len), Some(expected_iters.len()));
+    close(
+        &format!("{id} final f"),
+        &[report.fun],
+        &[number(&row, "fun")],
+    );
+    assert_eq!(
+        report.allvecs.as_ref().map(Vec::len),
+        Some(expected_iters.len())
+    );
     for (i, (got, expected)) in report
         .allvecs
         .as_ref()
@@ -229,7 +254,11 @@ fn assert_replay(id: &str) {
     if row["api"] == "minimize" {
         let simplex_x = vector(&row, "final_simplex_x");
         let simplex_f = vector(&row, "final_simplex_fun");
-        assert_eq!(report.final_simplex.len(), simplex_f.len(), "{id}: final simplex size");
+        assert_eq!(
+            report.final_simplex.len(),
+            simplex_f.len(),
+            "{id}: final simplex size"
+        );
         let got_x: Vec<f64> = report
             .final_simplex
             .iter()
@@ -286,7 +315,7 @@ fn ask_tell_and_minimize_drivers_agree() {
             Step::Converged(other) => panic!("unexpected termination {other:?}"),
         }
     }
-    let report = state.into_report();
+    assert_eq!(state.termination(), Some(Termination::Converged));
     let driven = nelder_mead::minimize(
         |_, x: &Vec<f64>| objective("quadratic2", x),
         vector(&row, "x0"),
@@ -294,11 +323,11 @@ fn ask_tell_and_minimize_drivers_agree() {
         &mut (),
     )
     .unwrap();
-    assert_eq!(asked.len(), report.evaluations);
-    assert_eq!(report.evaluations, driven.evaluations);
-    assert_eq!(report.iterations, driven.iterations);
-    assert_eq!(report.x, driven.x);
-    assert_eq!(report.fun, driven.fun);
+    assert_eq!(asked.len(), state.evaluations());
+    assert_eq!(state.evaluations(), driven.evaluations);
+    assert_eq!(state.iterations(), driven.iterations);
+    assert_eq!(state.x(), &driven.x);
+    assert_eq!(state.fun(), driven.fun);
 }
 
 #[test]
@@ -310,4 +339,52 @@ fn adaptive_parameters_change_the_fifteen_dimensional_outcome() {
     assert_eq!(adaptive["success"], "true");
     assert_eq!(ordinary["status"], "1");
     assert_eq!(adaptive["status"], "0");
+}
+
+#[test]
+fn invalid_configuration_and_start_shapes_are_reported() {
+    let options = NelderMeadOptions {
+        fatol: f64::INFINITY,
+        ..NelderMeadOptions::default()
+    };
+    assert_eq!(
+        NelderMeadConfig::new(options),
+        Err(ConfigError::NonFiniteTolerance)
+    );
+
+    let options = NelderMeadOptions {
+        bounds: Some(vec![(Some(0.0), Some(1.0))]),
+        ..NelderMeadOptions::default()
+    };
+    let config = NelderMeadConfig::new(options).unwrap();
+    assert_eq!(
+        NelderMeadState::new(&config, &mut (), vec![0.0, 0.0]).unwrap_err(),
+        StartError::BoundsDimension {
+            expected: 2,
+            actual: 1,
+        }
+    );
+
+    let options = NelderMeadOptions {
+        initial_simplex: Some(vec![vec![0.0, 0.0], vec![1.0, 0.0]]),
+        ..NelderMeadOptions::default()
+    };
+    let config = NelderMeadConfig::new(options).unwrap();
+    assert!(matches!(
+        NelderMeadState::new(&config, &mut (), vec![0.0, 0.0]),
+        Err(StartError::InitialSimplexRows { .. })
+    ));
+}
+
+#[test]
+fn fmin_rejects_minimize_only_options() {
+    let options = NelderMeadOptions {
+        adaptive: true,
+        ..NelderMeadOptions::default()
+    };
+    let config = NelderMeadConfig::new(options).unwrap();
+    assert_eq!(
+        nelder_mead::fmin(|_, x: &Vec<f64>| x[0] * x[0], vec![1.0], &config, &mut ()).unwrap_err(),
+        StartError::UnsupportedFminOptions
+    );
 }
