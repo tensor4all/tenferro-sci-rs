@@ -320,6 +320,10 @@ jobs:
       - name: Compare the regenerated BFGS data with the committed CSVs
         run: uv run scripts/gen_minimize_bfgs_reference.py --check
 
+      # Nelder–Mead compares options and counts exactly and recorded points/values at 2e-12 relative to max(1, |a|, |b|).
+      - name: Compare the regenerated Nelder–Mead data with the committed CSVs
+        run: uv run scripts/gen_minimize_nelder_mead_reference.py --check
+
       # The zoom line-search data (scalar_search_wolfe2): ids, options, warnings, reasons, parity classes, call counts, the order and
       # kind of every request, the zoom state and the None-ness of every column exactly; every other float within one calibrated
       # constant, SCIPY_REPRO_RTOL = 1e-12 relative (phi' of line runs: max(1e-12 |phi'|, 4 n eps dphi_scale)); the observed maximum
