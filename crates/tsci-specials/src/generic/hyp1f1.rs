@@ -44,6 +44,9 @@ pub(crate) fn laguerre_recurrence<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>
     let mut e = 0i64;
     let mut f0 = one;
     let mut f1 = one - x / b;
+    if !f1.is_finite() {
+        return None; // `b = 0` (review of PR #115: `M_1` was returned as `-inf`)
+    }
     for n in 1..m {
         let nf = k::<T>(n as f64);
         let den = b + nf;
@@ -61,14 +64,23 @@ pub(crate) fn laguerre_recurrence<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>
     Some(Sc { m: f1, e }.norm())
 }
 
-/// The sums `Σ (a1)_s (a2)_s / (s! y^s)` of the asymptotic expansions: `Some(sum)` when the terms reach
-/// `eps |sum|` before they grow (`strict`) or, for the subdominant sum, whenever they stop decreasing.
+/// The sums `Σ (a1)_s (a2)_s / (s! y^s)` of the asymptotic expansions: `Some((sum, error))` when the
+/// terms reach `eps |sum|` before they grow (`strict`) or, for the subdominant sum, when they stop
+/// decreasing, with the smallest term as the error.
+///
+/// Only inside the asymptotic regime (review of PR #115: `M(1, 100.5, 25)` was `5.4e28` for
+/// `1.33`): a term counts as small only if the next one is smaller still (a small `a1` makes the
+/// first term tiny while the later ones grow), and the subdominant sum must start to grow because of
+/// `s`, at `s + 1 >= |y| / 2`, not because of `|a2| > |y|` from its first terms (then its terms never
+/// bound its error).
 fn asymptotic_sum<T: Real>(a1: T, a2: T, y: T, strict: bool) -> Option<(T, T)> {
     let eps = T::epsilon();
     let one = T::one();
     let mut t = one;
     let mut sum = one;
     let mut prev = T::infinity();
+    let mut smallest = one;
+    let half_y = y.abs().approx_f64() * 0.5;
     for s in 0..2000usize {
         let sf = k::<T>(s as f64);
         let num = (a1 + sf) * (a2 + sf);
@@ -77,18 +89,22 @@ fn asymptotic_sum<T: Real>(a1: T, a2: T, y: T, strict: bool) -> Option<(T, T)> {
         }
         t = t * num / ((sf + one) * y);
         let at = t.abs();
-        if !t.is_finite() {
-            return if strict { None } else { Some((sum, prev)) };
-        }
-        if at >= prev && s > 2 {
+        if !t.is_finite() || (at >= prev && s > 2) {
             // The terms have started to grow: the best truncation is behind us.
-            return if strict { None } else { Some((sum, prev)) };
+            let regime = (s as f64) + 1.0 >= half_y && smallest < one;
+            return if strict || !regime {
+                None
+            } else {
+                Some((sum, smallest))
+            };
         }
-        if at <= eps * k(1.0 / 8.0) * sum.abs() {
+        let next = ((a1 + sf + one) * (a2 + sf + one) / ((sf + k(2.0)) * y)).abs();
+        if at <= eps * k(1.0 / 8.0) * sum.abs() && next < one {
             return Some((sum + t, at));
         }
         sum = sum + t;
         prev = at;
+        smallest = smallest.min(at);
     }
     None
 }
@@ -673,12 +689,16 @@ fn kummer<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
         && xx >= k(20.0)
         && let Some((p, q, qerr)) = asymptotic(ap, b, xx)
     {
-        // M(a, b, -X) = P' + e^(-X) Q', where `e^(-X) Q` must be accurate to `eps |P|`.
-        let accurate = qerr.mul(exp_sc(-xx)).value().abs()
-            <= T::epsilon() * k(1.0 / 8.0) * p.value().abs()
-            || p.value() == T::zero() && qerr.mul(exp_sc(-xx)).value() == T::zero();
+        // M(a, b, -X) = P' + e^(-X) Q', where `e^(-X) Q` must be accurate to `eps` of the sum. Scaled
+        // (an overflowing `P` made the unscaled test `<= inf` pass: `M(499.5, 500.5, -25)` was `inf`
+        // for `1.5e-11`), and against the sum, which `P` and `e^(-X) Q` can cancel to.
+        let e = exp_sc(-xx);
+        let total = p.add(q.mul(e));
+        let err = qerr.mul(e);
+        let accurate = err.value_rel(total) <= T::epsilon().approx_f64() / 8.0
+            || total.m == T::zero() && err.m == T::zero();
         if accurate {
-            return Some(p.add(q.mul(exp_sc(-xx))));
+            return Some(total);
         }
     }
     let sc = positive_argument_inner(ap, b, xx, true, !neg)?;
