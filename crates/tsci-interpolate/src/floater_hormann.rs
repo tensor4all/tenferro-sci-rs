@@ -10,6 +10,7 @@ use crate::interpolation::{
     batch_len, check_rational_eval_storage, expected_value_len, filter_sort_dedupe,
     floater_hormann_weights, InterpolationError,
 };
+use crate::polynomial::precision::Precision;
 use crate::Scalar;
 
 /// Floater-Hormann rational interpolation with no real poles for real nodes.
@@ -43,6 +44,8 @@ pub struct FloaterHormannInterpolator<T: Scalar> {
     rational: BarycentricRational<T>,
     degree: usize,
     batch_len: usize,
+    /// Compensated evaluation when degree n - 1 makes this a polynomial.
+    precision: Precision,
 }
 
 impl<T: Scalar> FloaterHormannInterpolator<T> {
@@ -119,10 +122,16 @@ impl<T: Scalar> FloaterHormannInterpolator<T> {
         }
         let weights = floater_hormann_weights(&points, degree)?;
         let rational = BarycentricRational::new(points, values, weights, batch_shape)?;
+        let precision = if degree + 1 == rational.support_points().len() {
+            Precision::new(rational.support_points(), rational.weights())
+        } else {
+            Precision::none()
+        };
         Ok(Self {
             rational,
             degree,
             batch_len: trailing,
+            precision,
         })
     }
 
@@ -212,7 +221,9 @@ impl<T: Scalar> FloaterHormannInterpolator<T> {
     }
 
     /// Evaluate at query points, returning query-major values. Distant real
-    /// extrapolation on real nodes combines adjacent polynomial windows.
+    /// extrapolation on real nodes combines adjacent polynomial windows. With
+    /// degree n - 1 the interpolant is the polynomial, evaluated as
+    /// BarycentricInterpolator::eval evaluates it.
     ///
     /// # Errors
     ///
@@ -239,6 +250,12 @@ impl<T: Scalar> FloaterHormannInterpolator<T> {
             self.rational.batch_shape(),
         )?;
         let values = self.rational.support_values();
+        let compensated =
+            self.precision
+                .evaluate(self.points(), values, self.batch_len, queries, 0, 1);
+        if let Some((output, true)) = compensated {
+            return Ok(output);
+        }
         let mut output = self.rational.eval_interpolant(queries, values);
         crate::extrapolation::floater_hormann(
             self.points(),
@@ -248,6 +265,14 @@ impl<T: Scalar> FloaterHormannInterpolator<T> {
             queries,
             &mut output,
         );
+        if let Some((mut compensated, _)) = compensated {
+            for (value, regular) in compensated.iter_mut().zip(output) {
+                if value.is_nan() {
+                    *value = regular;
+                }
+            }
+            return Ok(compensated);
+        }
         Ok(output)
     }
 }

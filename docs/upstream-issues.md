@@ -1454,6 +1454,16 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
   `-32`. The polynomial gives exactly `992.25` and `-64`. Rust switches to
   a compensated Newton polynomial on real nodes with widely unequal
   weights. The same polynomial supplies values and derivatives.
+- **Polynomial extrapolation near the nodes:** for the 64 Chebyshev
+  extreme points `x_j = -cos(pi j/63)` and samples `y = 2x`, SciPy 1.16.3
+  on Linux returns about `4.333` at `-3`, `0` at `1.2` and `-197.3` for
+  the derivative at `100`; the polynomial gives `-6`, `2.4` and `2`.
+  Outside the node hull the second barycentric form cancels even for
+  well-spread weights, and extrapolated nodal derivatives amplify their
+  rounding errors. SciPy's degree-63 Floater–Hormann interpolator, the same
+  polynomial, returns `-inf` at `-3` and `1` at `1.2`. Rust uses the compensated Newton
+  polynomial at every finite real query outside the hull of real nodes, for
+  both, ordering the nodes from the side of the query.
 - **Hermite coefficient overflow:** with knots `[0,2^-700]`, values
   `[0,1]` and zero slopes, SciPy constructs infinite coefficients and returns
   NaN at the midpoint. The mathematical value there is exactly `0.5`.

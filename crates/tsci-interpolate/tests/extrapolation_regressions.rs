@@ -40,6 +40,83 @@ fn compensated_polynomial_preserves_exact_line_at_distant_queries() {
 }
 
 #[test]
+fn polynomial_extrapolates_a_line_on_chebyshev_nodes() {
+    // Chebyshev weights span a factor of two, so these queries take the
+    // regular path inside the hull. Outside it the second barycentric form
+    // cancels: a 64-node line gave 1.1376 at x = 1.2 and a derivative of
+    // -3.7e130 at x = 100. Doubling keeps every sample of p(x) = 2x exact.
+    let nodes: Vec<_> = (0..64)
+        .map(|i| -(std::f64::consts::PI * f64::from(i) / 63.0).cos())
+        .collect();
+    let values = nodes.iter().map(|&x| 2.0 * x).collect();
+    let p = BarycentricInterpolator::new(nodes, Some(values), &[]).unwrap();
+    let queries = [
+        -1e16,
+        -100.0,
+        -3.0,
+        -1.2,
+        -1.0 - 1e-9,
+        1.0 + 1e-9,
+        1.05,
+        1.2,
+        2.5,
+        100.0,
+        1e16,
+    ];
+    let expected: Vec<_> = queries.iter().map(|&x| 2.0 * x).collect();
+    for (got, want) in p.eval(&queries).unwrap().into_iter().zip(&expected) {
+        assert!(
+            (got - want).abs() <= 4e-16 * want.abs(),
+            "got {got}, want {want}"
+        );
+    }
+    let derivatives = p.derivatives(&queries, 3).unwrap();
+    assert_eq!(&derivatives[queries.len()..2 * queries.len()], &[2.0; 11]);
+    assert_eq!(&derivatives[2 * queries.len()..], &[0.0; 11]);
+}
+
+#[test]
+fn polynomial_extrapolates_right_of_many_chebyshev_nodes() {
+    // In increasing node order, the Newton form right of 200 Chebyshev
+    // nodes lost more than double-double precision. Doubling keeps p(x) = 2x
+    // exact at every sample.
+    let nodes: Vec<_> = (0..200)
+        .map(|i| -(std::f64::consts::PI * f64::from(i) / 199.0).cos())
+        .collect();
+    let values = nodes.iter().map(|&x| 2.0 * x).collect();
+    let p = BarycentricInterpolator::new(nodes, Some(values), &[]).unwrap();
+    let queries = [1.0 + 2e-12, 1.002, 1.2, -1.2, -1.002];
+    for (got, x) in p.eval(&queries).unwrap().into_iter().zip(queries) {
+        let want = 2.0 * x;
+        assert!((got - want).abs() <= 4e-16 * want.abs(), "x={x}, got {got}");
+    }
+    assert_eq!(p.derivative(&queries, 1).unwrap(), [2.0; 5]);
+}
+
+#[test]
+fn floater_hormann_of_full_degree_extrapolates_like_the_polynomial() {
+    // Degree n - 1 is the polynomial; its barycentric form cancelled
+    // outside the hull just as the polynomial's did. The interior query
+    // keeps the regular barycentric rounding.
+    let nodes: Vec<_> = (0..64)
+        .map(|i| -(std::f64::consts::PI * f64::from(i) / 63.0).cos())
+        .collect();
+    let values: Vec<_> = nodes.iter().map(|&x| 2.0 * x).collect();
+    let r =
+        FloaterHormannInterpolator::with_degree(nodes.clone(), values.clone(), 63, &[]).unwrap();
+    let p = BarycentricInterpolator::new(nodes, Some(values), &[]).unwrap();
+    let queries = [-3.0, -1.2, 0.3, 1.04, 1.6, 100.0];
+    let got = r.eval(&queries).unwrap();
+    for (got, x) in got.iter().zip(queries) {
+        assert!(
+            (got - 2.0 * x).abs() <= 2e-15 * (2.0 * x).abs(),
+            "x={x}, got {got}"
+        );
+    }
+    assert_eq!(&got[..2], &p.eval(&queries[..2]).unwrap()[..]);
+}
+
+#[test]
 fn polynomial_updates_compensated_coefficients_without_changing_clones() {
     let nodes: Vec<f64> = (-32..32).map(f64::from).collect();
     let values = nodes.iter().map(|&x| x * x).collect();

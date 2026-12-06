@@ -12,7 +12,7 @@ use crate::interpolation::{
 };
 use crate::Scalar;
 
-mod precision;
+pub(crate) mod precision;
 use precision::Precision;
 
 /// Polynomial interpolation in the second barycentric form.
@@ -359,10 +359,11 @@ impl<T: Scalar> BarycentricInterpolator<T> {
         Ok(output)
     }
 
-    /// Evaluate the polynomial at query points. Distant extrapolation
-    /// uses Newton divided differences to avoid cancellation in the barycentric denominator.
-    /// Real nodes with widely unequal weights use compensated Newton evaluation
-    /// at finite real queries.
+    /// Evaluate the polynomial at query points. Real nodes use compensated
+    /// Newton evaluation at finite real queries outside the node hull, where
+    /// the barycentric denominator cancels, and at every finite real query
+    /// when their weights are widely unequal. Other distant extrapolation
+    /// uses Newton divided differences.
     ///
     /// # Errors
     ///
@@ -395,8 +396,8 @@ impl<T: Scalar> BarycentricInterpolator<T> {
 
     /// Evaluate the derivative of the requested order; order zero is the
     /// polynomial itself. Derivatives are evaluated at nodes and away from nodes
-    /// by repeatedly applying the polynomial differentiation matrix or, for
-    /// ill-conditioned real nodes, by differentiating the compensated Newton form.
+    /// by repeatedly applying the polynomial differentiation matrix. Where
+    /// eval uses the compensated Newton form, its derivative is used instead.
     ///
     /// # Errors
     ///

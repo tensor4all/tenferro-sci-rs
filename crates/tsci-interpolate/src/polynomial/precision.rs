@@ -1,4 +1,13 @@
-//! Compensated Newton interpolation for real nodes flagged by the weight spread.
+//! Compensated Newton interpolation on real nodes.
+//!
+//! Node sets with a wide weight spread use it at every finite real query.
+//! Other real node sets use it only outside the node hull, where the second
+//! barycentric form is not forward stable (Higham, IMA J. Numer. Anal. 24,
+//! 2004, doi:10.1093/imanum/24.4.547) and where extrapolating nodal
+//! derivatives amplifies their rounding errors. Queries right of the hull use
+//! the Newton form in decreasing node order, so the nodes nearest to the query
+//! come first; the increasing order loses more than double-double precision
+//! there for a few hundred Chebyshev nodes.
 
 use std::sync::{Arc, OnceLock};
 
@@ -7,34 +16,71 @@ use xprec::Df64;
 use crate::{scalar::power_of_two, Scalar};
 
 #[derive(Clone, Debug)]
-pub(super) struct Precision(Option<Arc<OnceLock<Option<Newton>>>>);
+pub(crate) struct Precision(Option<Selection>);
+
+#[derive(Clone, Debug)]
+struct Selection {
+    /// Newton tables in increasing and decreasing node order.
+    increasing: Arc<OnceLock<Option<Newton>>>,
+    decreasing: Arc<OnceLock<Option<Newton>>>,
+    hull: (f64, f64),
+    /// Whether interior queries take this path as well.
+    wide: bool,
+}
 
 impl PartialEq for Precision {
     fn eq(&self, other: &Self) -> bool {
         // Cache population is invisible to interpolator equality.
-        self.0.is_some() == other.0.is_some()
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => a.hull == b.hull && a.wide == b.wide,
+            (a, b) => a.is_none() == b.is_none(),
+        }
     }
 }
 
 impl Precision {
-    pub(super) fn new<T: Scalar>(nodes: &[T], weights: &[T]) -> Self {
+    /// Select the compensated path for polynomial interpolation on these nodes.
+    pub(crate) fn new<T: Scalar>(nodes: &[T], weights: &[T]) -> Self {
         // A spread of 2^13 can consume 13 bits in the nodal differentiation
         // matrix alone. Use the same conservative geometry check for values
         // so near-boundary cancellation can take the wider path as well.
         const MIN_RELATIVE_WEIGHT: f64 = 1.0 / 8192.0;
-        // The public weights already have unit maximum magnitude.
-        let wide = weights.iter().any(|w| w.abs() < MIN_RELATIVE_WEIGHT)
-            && (!T::IS_COMPLEX || nodes.iter().all(|node| node.im() == 0.0));
-        Self(wide.then(|| Arc::new(OnceLock::new())))
+        if nodes.len() < 2 || (T::IS_COMPLEX && nodes.iter().any(|node| node.im() != 0.0)) {
+            return Self(None);
+        }
+        let largest = weights.iter().map(|w| w.abs()).fold(0.0, f64::max);
+        let wide = weights
+            .iter()
+            .any(|w| w.abs() < MIN_RELATIVE_WEIGHT * largest);
+        let hull = nodes
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), node| {
+                (low.min(node.re()), high.max(node.re()))
+            });
+        Self(Some(Selection {
+            increasing: Arc::new(OnceLock::new()),
+            decreasing: Arc::new(OnceLock::new()),
+            hull,
+            wide,
+        }))
     }
 
-    pub(super) fn invalidate(&mut self) {
-        if self.0.is_some() {
-            self.0 = Some(Arc::new(OnceLock::new()));
+    /// No compensated evaluation.
+    pub(crate) fn none() -> Self {
+        Self(None)
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        if let Some(selection) = &mut self.0 {
+            selection.increasing = Arc::new(OnceLock::new());
+            selection.decreasing = Arc::new(OnceLock::new());
         }
     }
 
-    pub(super) fn evaluate<T: Scalar>(
+    /// Evaluate orders first..first + count where this path applies. The
+    /// boolean is false when some outputs are left NaN for the regular
+    /// evaluator; a None result leaves every output to it.
+    pub(crate) fn evaluate<T: Scalar>(
         &self,
         nodes: &[T],
         values: &[T],
@@ -43,35 +89,87 @@ impl Precision {
         first: usize,
         count: usize,
     ) -> Option<(Vec<T>, bool)> {
-        let cache = self.0.as_ref()?;
+        let selection = self.0.as_ref()?;
         if batch == 0 || queries.is_empty() || count == 0 {
             return None;
         }
-        let polynomial = cache
-            .get_or_init(|| Newton::new(nodes, values, batch))
-            .as_ref()?;
-        Some(polynomial.evaluate(queries, values, batch, first, count))
+        let (low, high) = selection.hull;
+        let right = |query: &T| query.im() == 0.0 && query.re() > high;
+        let other = |query: &T| {
+            let x = query.re();
+            query.im() == 0.0 && (selection.wide || x < low) && x <= high
+        };
+        // Queries inside the hull of a narrow-spread set never build a table.
+        // This inlined scan is the only cost such queries pay.
+        let (mut any_other, mut any_right) = (false, false);
+        for query in queries {
+            if query.im() != 0.0 {
+                continue;
+            }
+            let x = query.re();
+            if x > high {
+                any_right = true;
+            } else if selection.wide || x < low {
+                any_other = true;
+            }
+            if any_other && any_right {
+                break;
+            }
+        }
+        let mut output: Option<Vec<T>> = None;
+        for (table, decreasing, selected) in [
+            (&selection.increasing, false, &other as &dyn Fn(&T) -> bool),
+            (&selection.decreasing, true, &right),
+        ] {
+            if !(if decreasing { any_right } else { any_other }) {
+                continue;
+            }
+            let Some(polynomial) = table
+                .get_or_init(|| Newton::new(nodes, values, batch, decreasing))
+                .as_ref()
+            else {
+                continue;
+            };
+            // Outputs this table cannot represent stay NaN for the regular path.
+            let (part, _) = polynomial.evaluate(queries, values, batch, first, count, selected);
+            match &mut output {
+                None => output = Some(part),
+                Some(output) => {
+                    for (value, computed) in output.iter_mut().zip(part) {
+                        if value.is_nan() {
+                            *value = computed;
+                        }
+                    }
+                }
+            }
+        }
+        let output = output?;
+        let complete = !output.iter().any(|value| value.is_nan());
+        Some((output, complete))
     }
 }
 
 #[derive(Debug)]
 struct Newton {
-    /// Knots in increasing order and their original sample indices.
+    /// Knots in Newton order and their original sample indices.
     knots: Vec<(f64, usize)>,
+    decreasing: bool,
     scaled: Vec<Df64>,
     coefficients: Vec<Df64>,
     scale: f64,
 }
 
 impl Newton {
-    fn new<T: Scalar>(nodes: &[T], values: &[T], batch: usize) -> Option<Self> {
+    fn new<T: Scalar>(nodes: &[T], values: &[T], batch: usize, decreasing: bool) -> Option<Self> {
         if !values.iter().all(|value| value.is_finite()) {
             return None;
         }
         let mut knots: Vec<_> = nodes.iter().enumerate().map(|(i, x)| (x.re(), i)).collect();
         knots.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let (low, high) = (knots[0].0, knots[knots.len() - 1].0);
-        let extent = high - low;
+        let extent = knots[knots.len() - 1].0 - knots[0].0;
+        if decreasing {
+            knots.reverse();
+        }
         // Normalizing by a power of two preserves each input significand
         // while keeping the divided-difference products in range.
         let exponent = (((extent.to_bits() >> 52) & 0x7ff) as i32 - 1023).clamp(-1023, 1023);
@@ -118,6 +216,7 @@ impl Newton {
         }
         Some(Self {
             knots,
+            decreasing,
             scaled,
             coefficients,
             scale,
@@ -133,6 +232,7 @@ impl Newton {
         batch: usize,
         first: usize,
         count: usize,
+        selected: impl Fn(&T) -> bool,
     ) -> (Vec<T>, bool) {
         let n = self.knots.len();
         let orders = (first + count).min(n);
@@ -152,14 +252,23 @@ impl Newton {
         for (row, &query) in queries.iter().enumerate() {
             let x = query.re();
             let scaled_query = x * self.scale;
-            if !query.is_finite() || query.im() != 0.0 || (x != 0.0 && !scaled_query.is_normal()) {
+            if !query.is_finite()
+                || !selected(&query)
+                || query.im() != 0.0
+                || (x != 0.0 && !scaled_query.is_normal())
+            {
                 complete = false;
                 continue;
             }
             let exact = self
                 .knots
                 .binary_search_by(|node| {
-                    node.0.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal)
+                    let order = node.0.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal);
+                    if self.decreasing {
+                        order.reverse()
+                    } else {
+                        order
+                    }
                 })
                 .ok()
                 .map(|i| self.knots[i].1);
