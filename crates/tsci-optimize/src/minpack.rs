@@ -839,74 +839,151 @@ fn factor_hybrid_jacobian(jac: &[f64], n: usize, residual: &[f64]) -> HybridFact
     }
 }
 
-/// Applies a Broyden rank-one update to `J = Q R`, then restores the
-/// triangular factor with Givens rotations. This is the O(n²) update path used
-/// between full colmat QR refreshes.
-fn update_hybrid_factor(factor: &mut HybridFactor, u: &[f64], v: &[f64], residual: &[f64]) {
-    let n = u.len();
-    let mut projected_u = vec![0.0; n];
-    matmul(
-        MatMut::from_column_major_slice_mut(&mut projected_u, n, 1),
-        Accum::Replace,
-        factor.q.as_ref().transpose(),
-        MatRef::from_column_major_slice(u, n, 1),
-        1.0,
-        Par::Seq,
-    );
+/// MINPACK's `r1updt` update for the lower-triangular transpose of R.
+///
+/// The returned work vector, together with the mutated `v`, encodes the two
+/// Givens-rotation families consumed by `r1mpyq`. The lower-triangular matrix
+/// is represented in-place as the upper triangle of R, matching MINPACK's
+/// packed transpose without allocating a second matrix.
+fn minpack_r1updt(r: &mut Mat<f64>, u: &[f64], v: &mut [f64]) -> Vec<f64> {
+    let n = r.nrows();
+    let mut w = vec![0.0; n];
+    let last = n - 1;
+    w[last] = r[(last, last)];
 
-    // First rotate Qᵀu to its first coordinate. Applying the same rotations
-    // to R creates only one subdiagonal (an upper Hessenberg factor).
-    for row in (1..n).rev() {
-        let rotation = JacobiRotation::make_givens(projected_u[row - 1], projected_u[row]);
-        let (first, _, _, _) =
-            rotation.apply_on_the_left_2x2(projected_u[row - 1], 0.0, projected_u[row], 0.0);
-        projected_u[row - 1] = first;
-        projected_u[row] = 0.0;
-        apply_hybrid_rotation(factor, rotation, row - 1, row, row - 1);
+    // Rotate v into a multiple of the last unit vector while introducing a
+    // spike into the last column of S.
+    for j in (0..last).rev() {
+        w[j] = 0.0;
+        if v[j] != 0.0 {
+            let (cos, sin, tau) = if v[last].abs() < v[j].abs() {
+                let ccotan = v[last] / v[j];
+                let sin = 0.5 / (0.25 + 0.25 * ccotan * ccotan).sqrt();
+                let cos = sin * ccotan;
+                let tau = if cos.abs() * f64::MAX > 1.0 {
+                    1.0 / cos
+                } else {
+                    1.0
+                };
+                (cos, sin, tau)
+            } else {
+                let ttan = v[j] / v[last];
+                let cos = 0.5 / (0.25 + 0.25 * ttan * ttan).sqrt();
+                let sin = cos * ttan;
+                (cos, sin, sin)
+            };
+            v[last] = sin * v[j] + cos * v[last];
+            v[j] = tau;
+            for row in j..n {
+                let sij = r[(j, row)];
+                let temp = cos * sij - sin * w[row];
+                w[row] = sin * sij + cos * w[row];
+                r[(j, row)] = temp;
+            }
+        }
     }
 
-    // The rank-one update now touches only the first row.
-    for col in 0..n {
-        factor.r[(0, col)] += projected_u[0] * v[col];
+    for row in 0..n {
+        w[row] += v[last] * u[row];
     }
 
-    // Clear the n-1 Hessenberg entries introduced by the first rotations.
-    for col in 0..n.saturating_sub(1) {
-        let rotation = JacobiRotation::make_givens(factor.r[(col, col)], factor.r[(col + 1, col)]);
-        apply_hybrid_rotation(factor, rotation, col, col + 1, col);
-        factor.r[(col + 1, col)] = 0.0;
+    // Eliminate the spike and store the second Givens family in w.
+    for j in 0..last {
+        if w[j] != 0.0 {
+            let (cos, sin, tau) = if r[(j, j)].abs() < w[j].abs() {
+                let ccotan = r[(j, j)] / w[j];
+                let sin = 0.5 / (0.25 + 0.25 * ccotan.powi(2)).sqrt();
+                let cos = sin * ccotan;
+                let tau = if cos.abs() * f64::MAX > 1.0 {
+                    1.0 / cos
+                } else {
+                    1.0
+                };
+                (cos, sin, tau)
+            } else {
+                let ttan = w[j] / r[(j, j)];
+                let cos = 0.5 / (0.25 + 0.25 * ttan.powi(2)).sqrt();
+                let sin = cos * ttan;
+                (cos, sin, sin)
+            };
+            for row in j..n {
+                let sij = r[(j, row)];
+                let temp = cos * sij + sin * w[row];
+                w[row] = -sin * sij + cos * w[row];
+                r[(j, row)] = temp;
+            }
+            w[j] = tau;
+        }
     }
 
-    // The accepted residual changes with the iterate, so form Qᵀ f after
-    // updating Q rather than merely rotating the previous qtf.
-    matmul(
-        MatMut::from_column_major_slice_mut(&mut factor.qtf, n, 1),
-        Accum::Replace,
-        factor.q.as_ref().transpose(),
-        MatRef::from_column_major_slice(residual, n, 1),
-        1.0,
-        Par::Seq,
-    );
+    r[(last, last)] = w[last];
+    w
 }
 
-fn apply_hybrid_rotation(
+fn minpack_rotation(encoded: f64) -> JacobiRotation<f64> {
+    if encoded.abs() > 1.0 {
+        let cos = 1.0 / encoded;
+        JacobiRotation {
+            c: cos,
+            s: (1.0 - cos * cos).sqrt(),
+        }
+    } else {
+        JacobiRotation {
+            c: (1.0 - encoded * encoded).sqrt(),
+            s: encoded,
+        }
+    }
+}
+
+/// Applies the Givens transformations encoded by `r1updt` to A from the right.
+fn minpack_r1mpyq_matrix(a: &mut Mat<f64>, v: &[f64], w: &[f64]) {
+    let n = a.ncols();
+    if n < 2 {
+        return;
+    }
+    for (j, &encoded) in v.iter().take(n - 1).enumerate().rev() {
+        minpack_rotation(encoded)
+            .transpose()
+            .apply_on_the_right_in_place(a.rb_mut().two_cols_mut(j, n - 1));
+    }
+    for (j, &encoded) in w.iter().take(n - 1).enumerate() {
+        minpack_rotation(encoded).apply_on_the_right_in_place(a.rb_mut().two_cols_mut(j, n - 1));
+    }
+}
+
+fn minpack_r1mpyq_vector(a: &mut [f64], v: &[f64], w: &[f64]) {
+    let n = a.len();
+    if n < 2 {
+        return;
+    }
+    for (j, &encoded) in v.iter().take(n - 1).enumerate().rev() {
+        let JacobiRotation { c, s } = minpack_rotation(encoded);
+        let first = a[j];
+        let last = a[n - 1];
+        a[j] = c * first - s * last;
+        a[n - 1] = s * first + c * last;
+    }
+    for (j, &encoded) in w.iter().take(n - 1).enumerate() {
+        let JacobiRotation { c, s } = minpack_rotation(encoded);
+        let first = a[j];
+        let last = a[n - 1];
+        a[j] = c * first + s * last;
+        a[n - 1] = -s * first + c * last;
+    }
+}
+
+fn update_hybrid_factor(
     factor: &mut HybridFactor,
-    rotation: JacobiRotation<f64>,
-    first_row: usize,
-    second_row: usize,
-    first_col: usize,
+    r1_u: &[f64],
+    r1_v: &mut [f64],
+    accepted_qtf: Option<&[f64]>,
 ) {
-    let n = factor.r.nrows();
-    rotation.apply_on_the_left_in_place(
-        factor
-            .r
-            .rb_mut()
-            .subcols_mut(first_col, n - first_col)
-            .two_rows_mut(first_row, second_row),
-    );
-    rotation
-        .transpose()
-        .apply_on_the_right_in_place(factor.q.rb_mut().two_cols_mut(first_row, second_row));
+    let rotations = minpack_r1updt(&mut factor.r, r1_u, r1_v);
+    if let Some(qtf) = accepted_qtf {
+        factor.qtf.copy_from_slice(qtf);
+    }
+    minpack_r1mpyq_matrix(&mut factor.q, r1_v, &rotations);
+    minpack_r1mpyq_vector(&mut factor.qtf, r1_v, &rotations);
 }
 
 fn matref_vecmul(a: MatRef<'_, f64>, x: &[f64]) -> Vec<f64> {
@@ -1049,7 +1126,7 @@ where
     let mut fnorm = norm2(&residual);
 
     loop {
-        let mut jac = if let Some(jac_fn) = jac_fun.as_deref_mut() {
+        let jac = if let Some(jac_fn) = jac_fun.as_deref_mut() {
             njev += 1;
             validate_jacobian(jac_fn(&x), n, n)?
         } else {
@@ -1118,15 +1195,8 @@ where
             } else {
                 -1.0
             };
-            let predicted = {
-                let rp = matref_vecmul(factor.r.as_ref(), &p);
-                factor
-                    .qtf
-                    .iter()
-                    .zip(rp)
-                    .map(|(f, jp)| f + jp)
-                    .collect::<Vec<_>>()
-            };
+            let rp = matref_vecmul(factor.r.as_ref(), &p);
+            let predicted: Vec<_> = factor.qtf.iter().zip(rp).map(|(f, jp)| f + jp).collect();
             let predicted_norm = norm2(&predicted);
             let prered = if predicted_norm < fnorm {
                 1.0 - (predicted_norm / fnorm).powi(2)
@@ -1151,7 +1221,6 @@ where
             }
 
             let accepted = ratio >= 1e-4;
-            let old_residual = residual.clone();
             if accepted {
                 x = candidate;
                 residual = new_residual.clone();
@@ -1205,27 +1274,27 @@ where
                 break;
             }
 
-            // MINPACK's r1updt update expressed in the original coordinates:
-            // J <- J + (f(x+p)-f(x)-Jp) (D²p)ᵀ / ||Dp||².
-            let jp = matref_vecmul(MatRef::from_column_major_slice(&jac, n, n), &p);
-            let u: Vec<_> = new_residual
-                .iter()
-                .zip(&old_residual)
-                .zip(jp)
-                .map(|((&new_f, &old_f), j_p)| new_f - old_f - j_p)
-                .collect();
-            let v: Vec<_> = (0..n)
-                .map(|j| diag[j] * diag[j] * p[j] / (pnorm * pnorm))
-                .collect();
+            // MINPACK forms the rank-one update in Q coordinates. Keeping the
+            // same r1updt/r1mpyq rotation order is significant for singular
+            // Jacobians, where a different valid QR factor can select a
+            // different trust-region step.
+            let mut projected_new = vec![0.0; n];
             matmul(
-                MatMut::from_column_major_slice_mut(&mut jac, n, n),
-                Accum::Add,
-                MatRef::from_column_major_slice(&u, n, 1),
-                MatRef::from_column_major_slice(&v, n, 1).transpose(),
+                MatMut::from_column_major_slice_mut(&mut projected_new, n, 1),
+                Accum::Replace,
+                factor.q.as_ref().transpose(),
+                MatRef::from_column_major_slice(&new_residual, n, 1),
                 1.0,
                 Par::Seq,
             );
-            update_hybrid_factor(&mut factor, &u, &v, &residual);
+            let r1_u: Vec<_> = (0..n)
+                .map(|j| diag[j] * ((diag[j] * p[j]) / pnorm))
+                .collect();
+            let mut r1_v: Vec<_> = (0..n)
+                .map(|j| (projected_new[j] - predicted[j]) / pnorm)
+                .collect();
+            let accepted_qtf = accepted.then_some(projected_new.as_slice());
+            update_hybrid_factor(&mut factor, &r1_u, &mut r1_v, accepted_qtf);
             jeval = false;
         }
     }
@@ -1253,7 +1322,16 @@ mod tests {
         );
 
         let mut factor = factor_hybrid_jacobian(&jac, n, &residual);
-        update_hybrid_factor(&mut factor, &u, &v, &residual);
+        let mut projected_u = vec![0.0; n];
+        matmul(
+            MatMut::from_column_major_slice_mut(&mut projected_u, n, 1),
+            Accum::Replace,
+            factor.q.as_ref().transpose(),
+            MatRef::from_column_major_slice(&u, n, 1),
+            1.0,
+            Par::Seq,
+        );
+        update_hybrid_factor(&mut factor, &v, &mut projected_u, None);
 
         let mut reconstructed = vec![0.0; n * n];
         matmul(

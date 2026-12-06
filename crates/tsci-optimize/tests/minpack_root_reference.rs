@@ -200,8 +200,8 @@ fn assert_close(actual: f64, expected: f64, label: &str, id: &str) {
 
 fn hybrid_nfev_delta(id: &str) -> isize {
     match id {
-        "fsolve_pressure_fd" | "root_hybr_pressure_fd" => -4,
-        "fsolve_pressure_jac" | "root_hybr_pressure_jac" => 2,
+        "fsolve_pressure_fd" | "root_hybr_pressure_fd" => -5,
+        "fsolve_pressure_jac" | "root_hybr_pressure_jac" => 0,
         "root_hybr_rosen_fd" | "root_hybr_rosen_jac" | "root_hybr_maxfev" => 0,
         _ => 0,
     }
@@ -236,20 +236,11 @@ fn scipy_root_methods_match_solution_status_and_wrapper_counts() {
         );
         assert_eq!(report.njev, case.njev, "{}: njev", case.id);
 
-        if case.id.ends_with("pressure_jac") {
-            assert!(
-                report.fun.iter().all(|f| f.abs() < 1e-8),
-                "{}: residual {:?}",
-                case.id,
-                report.fun
-            );
-        } else {
-            for (i, (&actual, &expected)) in report.x.iter().zip(&case.x).enumerate() {
-                assert_close(actual, expected, &format!("x[{i}]"), &case.id);
-            }
-            for (i, (&actual, &expected)) in report.fun.iter().zip(&case.fun).enumerate() {
-                assert_close(actual, expected, &format!("fun[{i}]"), &case.id);
-            }
+        for (i, (&actual, &expected)) in report.x.iter().zip(&case.x).enumerate() {
+            assert_close(actual, expected, &format!("x[{i}]"), &case.id);
+        }
+        for (i, (&actual, &expected)) in report.fun.iter().zip(&case.fun).enumerate() {
+            assert_close(actual, expected, &format!("fun[{i}]"), &case.id);
         }
     }
 }
