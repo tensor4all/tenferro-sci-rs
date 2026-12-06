@@ -10,3 +10,4 @@ minimize_scalar:golden:zero_iterations,golden,pair,-3.0,-2.0,,1.4901161193847656
 minimize_scalar:bounded:interior,bounded,bounds,1.0,5.0,,1e-05,500,True,1.5,-0.8,6,6
 minimize_scalar:bounded:edge,bounded,bounds,0.0,1.0,,1e-05,500,True,0.9999940391390134,-0.5499940391034817,25,25
 minimize_scalar:bounded:limit,bounded,bounds,1.0,5.0,,1e-05,3,False,1.9442719099991588,-0.6026224699856995,3,3
+minimize_scalar:bounded:zero_limit,bounded,bounds,1.0,5.0,,1e-05,0,False,2.5278640450004204,0.25650449500462624,2,2

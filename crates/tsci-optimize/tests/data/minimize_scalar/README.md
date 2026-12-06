@@ -12,7 +12,7 @@ SciPy source provenance is commit
   `scipy/optimize/tests/test_optimize.py::TestOptimizeScalar`, covering Brent
   with two and three bracket points, golden-section minimization with two and
   three points, iteration limits, and bounded minimization in the interior,
-  near a bound, and at its iteration limit.
+  near a bound, at its iteration limit, and with a zero function-call limit.
 - The standalone bracket runs use cases from `TestBracket` and the same
   `TestOptimizeScalar.fun` quadratic. They include downhill expansion in both
   directions and an invalid equal-value bracket.

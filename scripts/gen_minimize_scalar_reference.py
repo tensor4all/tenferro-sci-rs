@@ -92,6 +92,7 @@ def _generate_minimize_runs() -> tuple[list[dict[str, object]], list[dict[str, o
         ("bounded:interior", "bounded", "bounds", (1.0, 5.0), {}, 1e-5, 500),
         ("bounded:edge", "bounded", "bounds", (0.0, 1.0), {}, 1e-5, 500),
         ("bounded:limit", "bounded", "bounds", (1.0, 5.0), {"maxiter": 3}, 1e-5, 3),
+        ("bounded:zero_limit", "bounded", "bounds", (1.0, 5.0), {"maxiter": 0}, 1e-5, 0),
     ]
     for suffix, method, input_kind, points, options, xtol, maxiter in specs:
         run_id = f"minimize_scalar:{suffix}"
