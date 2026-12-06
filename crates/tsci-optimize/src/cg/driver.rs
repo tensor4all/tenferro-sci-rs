@@ -5,6 +5,13 @@ use crate::finite_diff::{approx_fprime, StepSize};
 use crate::Vector;
 
 /// Final result of a conjugate-gradient run.
+///
+/// # Examples
+///
+/// ~~~
+/// let report = tsci_optimize::cg::fmin_cg(|x: &[f64]| x[0] * x[0], vec![1.0]);
+/// assert!(report.evaluations >= report.iterations + 1);
+/// ~~~
 #[derive(Clone, Debug)]
 pub struct Report<V> {
     /// Last accepted point.
@@ -54,6 +61,18 @@ fn same_vector<V: Vector>(ctx: &mut V::Ctx, a: &V, b: &V, scratch: &mut V) -> bo
 ///
 /// The callback evaluates value and gradient together. The driver caches both at the most recent
 /// point, while the state counts only the fields requested by SciPy's line-search protocol.
+///
+/// # Examples
+///
+/// ~~~
+/// use tsci_optimize::cg::{CgConfig, Termination};
+/// let f = |_: &mut (), x: &Vec<f64>, g: &mut Vec<f64>| {
+///     g[0] = x[0] - 3.0;
+///     0.5 * (x[0] - 3.0).powi(2)
+/// };
+/// let report = tsci_optimize::cg::minimize(f, vec![0.0], &CgConfig::scipy_default(1), &mut ());
+/// assert_eq!(report.termination, Termination::GradTol);
+/// ~~~
 pub fn minimize<V, F>(mut f: F, x0: V, cfg: &CgConfig, ctx: &mut V::Ctx) -> Report<V>
 where
     V: Vector,
@@ -63,13 +82,14 @@ where
     let mut cache_x = x0.clone();
     let mut cache_g = x0.clone();
     let mut scratch = x0.clone();
+    let mut point = x0;
     let mut cache_f = f64::NAN;
     let mut cache_valid = false;
     let (mut value_known, mut gradient_known) = (false, false);
     let termination = loop {
         match state.ask() {
             Step::Evaluate { x } => {
-                let point = x.clone();
+                point.clone_from(x);
                 if !cache_valid || !same_vector(ctx, &point, &cache_x, &mut scratch) {
                     cache_x.clone_from(&point);
                     cache_valid = true;
@@ -95,6 +115,17 @@ where
 /// Minimizes an objective using SciPy fmin_cg's default forward-difference gradient.
 ///
 /// The absolute perturbation is sqrt(f64::EPSILON), matching fmin_cg's default epsilon.
+///
+/// # Examples
+///
+/// ~~~
+/// let report = tsci_optimize::cg::minimize_numerical(
+///     |x: &[f64]| (x[0] - 2.0).powi(2),
+///     vec![0.0],
+///     &tsci_optimize::cg::CgConfig::scipy_default(1),
+/// );
+/// assert!((report.x[0] - 2.0).abs() < 1e-4);
+/// ~~~
 pub fn minimize_numerical<F>(mut f: F, x0: Vec<f64>, cfg: &CgConfig) -> Report<Vec<f64>>
 where
     F: FnMut(&[f64]) -> f64,
@@ -104,12 +135,13 @@ where
     let mut cache_x = x0.clone();
     let mut cache_f = f64::NAN;
     let mut cache_g = vec![0.0; x0.len()];
+    let mut point = x0;
     let mut cache_valid = false;
     let (mut value_known, mut gradient_known) = (false, false);
     let termination = loop {
         match state.ask() {
             Step::Evaluate { x } => {
-                let point = x.clone();
+                point.clone_from(x);
                 if !cache_valid || point != cache_x {
                     cache_x.clone_from(&point);
                     cache_valid = true;
@@ -163,6 +195,13 @@ where
 /// SciPy fmin_cg with default solver parameters and numerical gradient.
 ///
 /// For custom tolerances or iteration limits use minimize_numerical with CgConfig.
+///
+/// # Examples
+///
+/// ~~~
+/// let report = tsci_optimize::cg::fmin_cg(|x: &[f64]| (x[0] - 1.0).powi(2), vec![3.0]);
+/// assert!((report.x[0] - 1.0).abs() < 1e-4);
+/// ~~~
 pub fn fmin_cg<F>(f: F, x0: Vec<f64>) -> Report<Vec<f64>>
 where
     F: FnMut(&[f64]) -> f64,

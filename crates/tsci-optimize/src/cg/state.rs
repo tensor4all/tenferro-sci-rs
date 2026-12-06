@@ -15,6 +15,13 @@ use crate::linesearch::{
 use crate::Vector;
 
 /// Why conjugate gradient stopped.
+///
+/// # Examples
+///
+/// ~~~
+/// use tsci_optimize::cg::Termination;
+/// assert_eq!(Termination::GradTol, Termination::GradTol);
+/// ~~~
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Termination {
     /// The infinity norm of the gradient is at most gtol.
@@ -32,6 +39,13 @@ pub enum Termination {
 /// Wolfe1 requests both fields. Wolfe2 requests the objective first and requests the gradient
 /// only after sufficient decrease. This distinction supports SciPy-compatible counters and
 /// split/numerical callbacks.
+///
+/// # Examples
+///
+/// ~~~
+/// use tsci_optimize::cg::EvaluationNeeds;
+/// assert!(EvaluationNeeds::BOTH.value() && EvaluationNeeds::BOTH.gradient());
+/// ~~~
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EvaluationNeeds {
     value: bool,
@@ -40,6 +54,13 @@ pub struct EvaluationNeeds {
 
 impl EvaluationNeeds {
     /// Both objective and gradient are required.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::EvaluationNeeds;
+    /// assert!(EvaluationNeeds::BOTH.value());
+    /// ~~~
     pub const BOTH: Self = Self {
         value: true,
         gradient: true,
@@ -54,16 +75,38 @@ impl EvaluationNeeds {
     };
 
     /// Whether the objective value is requested.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::EvaluationNeeds;
+    /// assert!(EvaluationNeeds::BOTH.value());
+    /// ~~~
     pub const fn value(self) -> bool {
         self.value
     }
     /// Whether the gradient is requested.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::EvaluationNeeds;
+    /// assert!(EvaluationNeeds::BOTH.gradient());
+    /// ~~~
     pub const fn gradient(self) -> bool {
         self.gradient
     }
 }
 
 /// What a CgState asks the caller to do.
+///
+/// # Examples
+///
+/// ~~~
+/// use tsci_optimize::cg::{CgConfig, CgState, Step};
+/// let state = CgState::new(&CgConfig::scipy_default(1), &mut (), vec![2.0]);
+/// assert!(matches!(state.ask(), Step::Evaluate { x } if x == &vec![2.0]));
+/// ~~~
 #[derive(Clone, Copy, Debug)]
 pub enum Step<'a, V> {
     /// Evaluate the fields returned by CgState::needs at x, then call CgState::tell.
@@ -85,6 +128,23 @@ enum Search {
 }
 
 /// SciPy 1.16.3 nonlinear conjugate gradient in resumable ask/tell form.
+///
+/// # Examples
+///
+/// ~~~
+/// use tsci_optimize::cg::{CgConfig, CgState, Step, Termination};
+/// let cfg = CgConfig::scipy_default(1);
+/// let mut state = CgState::new(&cfg, &mut (), vec![2.0]);
+/// loop {
+///     match state.ask() {
+///         Step::Evaluate { x } => state.tell(&cfg, &mut (), 0.5 * x[0] * x[0], &vec![x[0]]),
+///         Step::Converged(reason) => {
+///             assert_eq!(reason, Termination::GradTol);
+///             break;
+///         }
+///     }
+/// }
+/// ~~~
 #[derive(Clone, Debug)]
 pub struct CgState<V> {
     x: V,
@@ -92,6 +152,7 @@ pub struct CgState<V> {
     g: V,
     p: V,
     p_next: V,
+    y: V,
     x_trial: V,
     x_eval: V,
     g_eval: V,
@@ -120,6 +181,14 @@ pub struct CgState<V> {
 
 impl<V: Vector> CgState<V> {
     /// Creates an unevaluated state at x0.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState};
+    /// let state = CgState::new(&CgConfig::scipy_default(2), &mut (), vec![1.0, -1.0]);
+    /// assert_eq!(state.iterations(), 0);
+    /// ~~~
     pub fn new(_cfg: &CgConfig, ctx: &mut V::Ctx, x0: V) -> Self {
         let finite_start = x0.norm_inf(ctx).is_finite();
         Self {
@@ -128,6 +197,7 @@ impl<V: Vector> CgState<V> {
             g: x0.clone(),
             p: x0.clone(),
             p_next: x0.clone(),
+            y: x0.clone(),
             x_trial: x0.clone(),
             x_eval: x0.clone(),
             g_eval: x0.clone(),
@@ -156,6 +226,14 @@ impl<V: Vector> CgState<V> {
     }
 
     /// Returns the next requested point, or the termination reason.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState, Step};
+    /// let state = CgState::new(&CgConfig::scipy_default(1), &mut (), vec![3.0]);
+    /// assert!(matches!(state.ask(), Step::Evaluate { .. }));
+    /// ~~~
     pub fn ask(&self) -> Step<'_, V> {
         match self.terminated {
             Some(reason) => Step::Converged(reason),
@@ -164,6 +242,14 @@ impl<V: Vector> CgState<V> {
     }
 
     /// Returns the objective and gradient fields requested by the current ask.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState, EvaluationNeeds};
+    /// let state = CgState::new(&CgConfig::scipy_default(1), &mut (), vec![1.0]);
+    /// assert_eq!(state.needs(), EvaluationNeeds::BOTH);
+    /// ~~~
     pub fn needs(&self) -> EvaluationNeeds {
         self.need
     }
@@ -171,6 +257,16 @@ impl<V: Vector> CgState<V> {
     /// Supplies the objective and gradient for the point last returned by ask.
     ///
     /// Fields not requested by needs are ignored. Repeated calls after termination do nothing.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState};
+    /// let cfg = CgConfig::scipy_default(1);
+    /// let mut state = CgState::new(&cfg, &mut (), vec![2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]);
+    /// assert_eq!(state.x(), &vec![2.0]);
+    /// ~~~
     pub fn tell(&mut self, cfg: &CgConfig, ctx: &mut V::Ctx, f: f64, grad: &V) {
         let need = self.need;
         self.tell_parts(
@@ -201,17 +297,13 @@ impl<V: Vector> CgState<V> {
             self.f_counted = false;
             self.g_counted = false;
         }
-        if self.need.value {
-            if let Some(value) = f {
-                self.f_eval = value;
-                self.f_known = true;
-            }
+        if let (true, Some(value)) = (self.need.value, f) {
+            self.f_eval = value;
+            self.f_known = true;
         }
-        if self.need.gradient {
-            if let Some(value) = grad {
-                self.g_eval.clone_from(value);
-                self.g_known = true;
-            }
+        if let (true, Some(value)) = (self.need.gradient, grad) {
+            self.g_eval.clone_from(value);
+            self.g_known = true;
         }
         self.pump_cached(cfg, ctx);
     }
@@ -382,11 +474,11 @@ impl<V: Vector> CgState<V> {
     }
 
     fn make_next_direction(&mut self, ctx: &mut V::Ctx) -> (f64, f64) {
-        let mut y = self.g_eval.clone();
-        y.axpy(ctx, -1.0, &self.g);
+        self.y.clone_from(&self.g_eval);
+        self.y.axpy(ctx, -1.0, &self.g);
         let delta = self.g.dot(ctx, &self.g);
         let beta = if delta > 0.0 {
-            (y.dot(ctx, &self.g_eval) / delta).max(0.0)
+            (self.y.dot(ctx, &self.g_eval) / delta).max(0.0)
         } else {
             0.0
         };
@@ -498,42 +590,122 @@ impl<V: Vector> CgState<V> {
     }
 
     /// Accepted iterate.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState};
+    /// let s = CgState::new(&CgConfig::scipy_default(1), &mut (), vec![2.0]);
+    /// assert_eq!(s.x(), &vec![2.0]);
+    /// ~~~
     pub fn x(&self) -> &V {
         &self.x
     }
     /// Objective value at the accepted iterate; NaN before the first tell.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState};
+    /// let s = CgState::new(&CgConfig::scipy_default(1), &mut (), vec![2.0]);
+    /// assert!(s.f().is_nan());
+    /// ~~~
     pub fn f(&self) -> f64 {
         self.f
     }
     /// Gradient at the accepted iterate.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState};
+    /// let s = CgState::new(&CgConfig::scipy_default(2), &mut (), vec![1.0, 2.0]);
+    /// assert_eq!(s.grad().len(), 2);
+    /// ~~~
     pub fn grad(&self) -> &V {
         &self.g
     }
     /// Number of accepted iterations.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState};
+    /// let s = CgState::new(&CgConfig::scipy_default(1), &mut (), vec![2.0]);
+    /// assert_eq!(s.iterations(), 0);
+    /// ~~~
     pub fn iterations(&self) -> usize {
         self.iterations
     }
     /// Objective requests following SciPy nfev cache semantics.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState};
+    /// let s = CgState::new(&CgConfig::scipy_default(1), &mut (), vec![2.0]);
+    /// assert_eq!(s.evaluations(), 0);
+    /// ~~~
     pub fn evaluations(&self) -> usize {
         self.nfev
     }
     /// Gradient requests following SciPy njev cache semantics.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState};
+    /// let s = CgState::new(&CgConfig::scipy_default(1), &mut (), vec![2.0]);
+    /// assert_eq!(s.gradient_requests(), 0);
+    /// ~~~
     pub fn gradient_requests(&self) -> usize {
         self.njev
     }
     /// Number of fallbacks from Moré–Thuente to Wolfe2.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState};
+    /// let s = CgState::new(&CgConfig::scipy_default(1), &mut (), vec![2.0]);
+    /// assert_eq!(s.wolfe2_calls(), 0);
+    /// ~~~
     pub fn wolfe2_calls(&self) -> usize {
         self.wolfe2_calls
     }
     /// Number of PR+ descent checks on strong-Wolfe candidates.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState};
+    /// let s = CgState::new(&CgConfig::scipy_default(1), &mut (), vec![2.0]);
+    /// assert_eq!(s.extra_condition_checks(), 0);
+    /// ~~~
     pub fn extra_condition_checks(&self) -> usize {
         self.extra_checks
     }
     /// Number of candidates rejected by the PR+ descent condition.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState};
+    /// let s = CgState::new(&CgConfig::scipy_default(1), &mut (), vec![2.0]);
+    /// assert_eq!(s.extra_condition_rejections(), 0);
+    /// ~~~
     pub fn extra_condition_rejections(&self) -> usize {
         self.extra_rejections
     }
     /// Current termination reason, if the state ended.
+    ///
+    /// # Examples
+    ///
+    /// ~~~
+    /// use tsci_optimize::cg::{CgConfig, CgState};
+    /// let s = CgState::new(&CgConfig::scipy_default(1), &mut (), vec![2.0]);
+    /// assert_eq!(s.termination(), None);
+    /// ~~~
     pub fn termination(&self) -> Option<Termination> {
         self.terminated
     }

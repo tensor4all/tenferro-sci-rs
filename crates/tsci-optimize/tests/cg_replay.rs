@@ -39,7 +39,10 @@ fn table(data: &str) -> Vec<Vec<&str>> {
 
 fn vector(text: &str) -> Vec<f64> {
     text.split(';')
-        .map(|x| x.parse().unwrap_or_else(|e| panic!("invalid vector {text:?}: {e}")))
+        .map(|x| {
+            x.parse()
+                .unwrap_or_else(|e| panic!("invalid vector {text:?}: {e}"))
+        })
         .collect()
 }
 
@@ -65,7 +68,7 @@ fn runs() -> Vec<Run> {
         .collect()
 }
 
-fn analytic_eval(id: &str, x: &[f64], grad: &mut Vec<f64>) -> f64 {
+fn analytic_eval(id: &str, x: &[f64], grad: &mut [f64]) -> f64 {
     match id {
         "rosenbrock_wolfe2" => {
             let (a, b) = (x[0], x[1]);
@@ -76,9 +79,7 @@ fn analytic_eval(id: &str, x: &[f64], grad: &mut Vec<f64>) -> f64 {
         "quadratic" => {
             grad[0] = 3.0 * x[0] + x[1] - 1.0;
             grad[1] = x[0] + 2.0 * x[1] + 2.0;
-            0.5 * (3.0 * x[0] * x[0] + 2.0 * x[0] * x[1] + 2.0 * x[1] * x[1])
-                - x[0]
-                + 2.0 * x[1]
+            0.5 * (3.0 * x[0] * x[0] + 2.0 * x[0] * x[1] + 2.0 * x[1] * x[1]) - x[0] + 2.0 * x[1]
         }
         "entropy" => {
             // Berger et al.'s machine-translation entropy objective from SciPy's test_optimize.py.
@@ -112,7 +113,10 @@ fn close_vectors(got: &[f64], want: &[f64], rtol: f64, context: &str) {
     assert_eq!(got.len(), want.len(), "{context}: vector length");
     for (i, (&a, &b)) in got.iter().zip(want).enumerate() {
         let tolerance = rtol * a.abs().max(b.abs()).max(1.0);
-        assert!((a - b).abs() <= tolerance, "{context}[{i}]: {a:e} vs {b:e} (tol {tolerance:e})");
+        assert!(
+            (a - b).abs() <= tolerance,
+            "{context}[{i}]: {a:e} vs {b:e} (tol {tolerance:e})"
+        );
     }
 }
 
@@ -132,18 +136,13 @@ fn run_analytic(run: &Run) -> (CgState<Vec<f64>>, Vec<Vec<f64>>) {
     let mut state = CgState::new(&cfg, &mut ctx, run.x0.clone());
     let mut grad = vec![0.0; run.x0.len()];
     let mut accepted = Vec::new();
-    loop {
-        match state.ask() {
-            Step::Evaluate { x } => {
-                let point = x.clone();
-                let value = analytic_eval(&run.id, &point, &mut grad);
-                let previous_iterations = state.iterations();
-                state.tell(&cfg, &mut ctx, value, &grad);
-                if state.iterations() != previous_iterations {
-                    accepted.push(state.x().clone());
-                }
-            }
-            Step::Converged(_) => break,
+    while let Step::Evaluate { x } = state.ask() {
+        let point = x.clone();
+        let value = analytic_eval(&run.id, &point, &mut grad);
+        let previous_iterations = state.iterations();
+        state.tell(&cfg, &mut ctx, value, &grad);
+        if state.iterations() != previous_iterations {
+            accepted.push(state.x().clone());
         }
     }
     (state, accepted)
@@ -157,8 +156,18 @@ fn fixture_records_scipy_rosenbrock_fallback_and_corner_rejections() {
         .iter()
         .find(|r| r.id == "rosenbrock_wolfe2")
         .expect("Rosenbrock run");
-    assert_eq!((rosen.nit, rosen.nfev, rosen.njev, rosen.searches), (36, 78, 77, 36));
-    assert_eq!((rosen.wolfe2_calls, rosen.extra_checks, rosen.extra_rejections), (1, 37, 1));
+    assert_eq!(
+        (rosen.nit, rosen.nfev, rosen.njev, rosen.searches),
+        (36, 78, 77, 36)
+    );
+    assert_eq!(
+        (
+            rosen.wolfe2_calls,
+            rosen.extra_checks,
+            rosen.extra_rejections
+        ),
+        (1, 37, 1)
+    );
 
     let extra: Vec<Vec<&str>> = table(EXTRA_DATA);
     assert_eq!(extra[0][0..3], ["rosenbrock_wolfe2", "0", "wolfe1"]);
@@ -179,18 +188,50 @@ fn fixture_records_scipy_rosenbrock_fallback_and_corner_rejections() {
 fn replays_analytic_scipy_cg_runs_and_each_accepted_step() {
     let recorded_runs = runs();
     let searches = table(SEARCH_DATA);
-    for run in recorded_runs.iter().filter(|r| !r.id.starts_with("exp_corner_")) {
+    for run in recorded_runs
+        .iter()
+        .filter(|r| !r.id.starts_with("exp_corner_"))
+    {
         let (state, accepted) = run_analytic(run);
-        assert_eq!(state.termination(), Some(termination_from_scipy(run.status)), "{}", run.id);
+        assert_eq!(
+            state.termination(),
+            Some(termination_from_scipy(run.status)),
+            "{}",
+            run.id
+        );
         assert_eq!(state.iterations(), run.nit, "{} nit", run.id);
         assert_eq!(state.evaluations(), run.nfev, "{} nfev", run.id);
         assert_eq!(state.gradient_requests(), run.njev, "{} njev", run.id);
-        assert_eq!(state.wolfe2_calls(), run.wolfe2_calls, "{} Wolfe2 calls", run.id);
-        assert_eq!(state.extra_condition_checks(), run.extra_checks, "{} extra checks", run.id);
-        assert_eq!(state.extra_condition_rejections(), run.extra_rejections, "{} descent rejections", run.id);
+        assert_eq!(
+            state.wolfe2_calls(),
+            run.wolfe2_calls,
+            "{} Wolfe2 calls",
+            run.id
+        );
+        assert_eq!(
+            state.extra_condition_checks(),
+            run.extra_checks,
+            "{} extra checks",
+            run.id
+        );
+        assert_eq!(
+            state.extra_condition_rejections(),
+            run.extra_rejections,
+            "{} descent rejections",
+            run.id
+        );
         close_vectors(state.x(), &run.x, 1e-8, &format!("{} final x", run.id));
-        close_vectors(state.grad(), &run.grad, 1e-8, &format!("{} final gradient", run.id));
-        assert!((state.f() - run.f).abs() <= 1e-8 * run.f.abs().max(1.0), "{} final f", run.id);
+        close_vectors(
+            state.grad(),
+            &run.grad,
+            1e-8,
+            &format!("{} final gradient", run.id),
+        );
+        assert!(
+            (state.f() - run.f).abs() <= 1e-8 * run.f.abs().max(1.0),
+            "{} final f",
+            run.id
+        );
         assert_eq!(accepted.len(), run.nit, "{} accepted steps", run.id);
 
         let expected: Vec<Vec<f64>> = searches
@@ -219,11 +260,44 @@ fn replays_scipys_71_one_dimensional_exponential_corner_starts() {
         assert_eq!(report.iterations, run.nit, "{} nit", run.id);
         assert_eq!(report.evaluations, run.nfev, "{} nfev", run.id);
         assert_eq!(report.gradient_requests, run.njev, "{} njev", run.id);
-        assert_eq!(report.wolfe2_calls, run.wolfe2_calls, "{} Wolfe2 calls", run.id);
-        assert_eq!(report.extra_condition_checks, run.extra_checks, "{} extra checks", run.id);
-        assert_eq!(report.extra_condition_rejections, run.extra_rejections, "{} descent rejections", run.id);
-        assert!((report.x[0] - 0.5).abs() <= 1e-5, "{} x={:e}", run.id, report.x[0]);
-        assert!((report.x[0] - run.x[0]).abs() <= 1e-5, "{} vs SciPy x", run.id);
-        assert!((report.f - run.f).abs() <= 1e-8, "{} f={:e}, SciPy {:e}", run.id, report.f, run.f);
+        assert_eq!(
+            report.wolfe2_calls, run.wolfe2_calls,
+            "{} Wolfe2 calls",
+            run.id
+        );
+        assert_eq!(
+            report.extra_condition_checks, run.extra_checks,
+            "{} extra checks",
+            run.id
+        );
+        assert_eq!(
+            report.extra_condition_rejections, run.extra_rejections,
+            "{} descent rejections",
+            run.id
+        );
+        assert!(
+            (report.x[0] - 0.5).abs() <= 1e-5,
+            "{} x={:e}",
+            run.id,
+            report.x[0]
+        );
+        assert!(
+            (report.x[0] - run.x[0]).abs() <= 1e-5,
+            "{} vs SciPy x",
+            run.id
+        );
+        assert!(
+            (report.f - run.f).abs() <= 1e-8,
+            "{} f={:e}, SciPy {:e}",
+            run.id,
+            report.f,
+            run.f
+        );
+        close_vectors(
+            &report.grad,
+            &run.grad,
+            1e-8,
+            &format!("{} final numerical gradient", run.id),
+        );
     }
 }

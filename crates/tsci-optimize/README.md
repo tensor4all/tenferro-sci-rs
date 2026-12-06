@@ -39,3 +39,13 @@ SciPy's `fminbound` scalar-only return is represented by the same richer report.
 
 Nelder–Mead tests replay objective requests, accepted best points, final simplex
 values, counts, and statuses against SciPy.
+
+## Nonlinear conjugate gradient
+
+The crate also implements unconstrained Polak–Ribière+ nonlinear conjugate
+gradient, following SciPy 1.16.3. The resumable state and analytic-gradient
+and default numerical-gradient drivers are under `tsci_optimize::cg`; the
+top-level `minimize` dispatches on `CgConfig`. The source mapping, measured
+parity, and differences are documented in the API and in
+`tests/data/cg/README.md`. The provenance policy records SciPy’s source file and
+commit and the original algorithm references.
