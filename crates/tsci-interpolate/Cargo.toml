@@ -19,3 +19,4 @@ all-features = true
 colmat.workspace = true
 num-complex.workspace = true
 thiserror.workspace = true
+xprec.workspace = true

@@ -8,8 +8,8 @@
 //! The crate is an independent core: it depends on no tenferro crate, takes plain slices (`&[f64]` or `&[Complex<f64>]`) and
 //! returns `Vec`s. The planned `tenferro-interpolate` layer adds tensor, autodiff and device integration. The linear algebra (the SVD that
 //! gives the weights, the generalized eigenvalue problem for poles and roots, the Cauchy-matrix products) is
-//! [colmat](https://crates.io/crates/colmat)'s; nothing else is used besides `num-complex` (the public complex type) and
-//! `thiserror`.
+//! [colmat](https://crates.io/crates/colmat)'s. Ill-conditioned real-node polynomial
+//! interpolation also uses `xprec` for double-double arithmetic.
 //!
 //! ```
 //! use tsci_interpolate::{c64, Aaa, AaaConfig};

@@ -79,6 +79,9 @@ pub(crate) mod sealed {
 
     /// The operations that go through colmat, one implementation per scalar type.
     pub trait Sealed: Sized {
+        /// Reconstruct the scalar from its independently evaluated components.
+        fn from_parts(real: f64, imaginary: f64) -> Self;
+
         /// Fused multiplication by a real scale and addition.
         fn mul_add_real(self, scale: f64, addend: Self) -> Self;
 
@@ -232,6 +235,10 @@ impl Scalar for c64 {
 }
 
 impl sealed::Sealed for f64 {
+    fn from_parts(real: f64, _: f64) -> Self {
+        real
+    }
+
     fn mul_add_real(self, scale: f64, addend: Self) -> Self {
         self.mul_add(scale, addend)
     }
@@ -252,6 +259,10 @@ impl sealed::Sealed for f64 {
 }
 
 impl sealed::Sealed for c64 {
+    fn from_parts(real: f64, imaginary: f64) -> Self {
+        Self::new(real, imaginary)
+    }
+
     fn mul_add_real(self, scale: f64, addend: Self) -> Self {
         Self::new(
             self.re.mul_add(scale, addend.re),

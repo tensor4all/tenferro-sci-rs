@@ -12,6 +12,9 @@ use crate::interpolation::{
 };
 use crate::Scalar;
 
+mod precision;
+use precision::Precision;
+
 /// Polynomial interpolation in the second barycentric form.
 ///
 /// Values use sample-major storage with trailing batch entries:
@@ -35,6 +38,7 @@ pub struct BarycentricInterpolator<T: Scalar> {
     batch_shape: Vec<usize>,
     batch_len: usize,
     has_values: bool,
+    precision: Precision,
 }
 
 impl<T: Scalar> BarycentricInterpolator<T> {
@@ -135,11 +139,13 @@ impl<T: Scalar> BarycentricInterpolator<T> {
         let has_values = values.is_some();
         let stored_values = values.unwrap_or_else(|| vec![T::zero(); expected]);
         let rational = BarycentricRational::new(points, stored_values, weights, batch_shape)?;
+        let precision = Precision::new(rational.support_points(), rational.weights());
         Ok(Self {
             rational,
             batch_shape: batch_shape.to_vec(),
             batch_len,
             has_values,
+            precision,
         })
     }
 
@@ -244,6 +250,7 @@ impl<T: Scalar> BarycentricInterpolator<T> {
         };
         self.rational.set_support_values(stored_values);
         self.has_values = values.is_some();
+        self.precision.invalidate();
         Ok(())
     }
 
@@ -307,6 +314,7 @@ impl<T: Scalar> BarycentricInterpolator<T> {
         let new_weights = polynomial_weights(&new_points)?;
         let new_rational =
             BarycentricRational::new(new_points, new_values, new_weights, &self.batch_shape)?;
+        self.precision = Precision::new(new_rational.support_points(), new_rational.weights());
         self.rational = new_rational;
         Ok(())
     }
@@ -323,8 +331,38 @@ impl<T: Scalar> BarycentricInterpolator<T> {
         output
     }
 
+    #[inline]
+    fn with_precision(
+        &self,
+        queries: &[T],
+        first: usize,
+        count: usize,
+        regular: impl FnOnce() -> Result<Vec<T>, InterpolationError>,
+    ) -> Result<Vec<T>, InterpolationError> {
+        let Some((mut output, complete)) = self.precision.evaluate(
+            self.points(),
+            self.rational.support_values(),
+            self.batch_len,
+            queries,
+            first,
+            count,
+        ) else {
+            return regular();
+        };
+        if !complete {
+            for (value, ordinary) in output.iter_mut().zip(regular()?) {
+                if value.is_nan() {
+                    *value = ordinary;
+                }
+            }
+        }
+        Ok(output)
+    }
+
     /// Evaluate the polynomial at query points. Distant extrapolation
     /// uses Newton divided differences to avoid cancellation in the barycentric denominator.
+    /// Real nodes with widely unequal weights use compensated Newton evaluation
+    /// at finite real queries.
     ///
     /// # Errors
     ///
@@ -350,12 +388,15 @@ impl<T: Scalar> BarycentricInterpolator<T> {
             self.batch_len,
             &self.batch_shape,
         )?;
-        Ok(self.eval_values(queries, self.rational.support_values()))
+        self.with_precision(queries, 0, 1, || {
+            Ok(self.eval_values(queries, self.rational.support_values()))
+        })
     }
 
     /// Evaluate the derivative of the requested order; order zero is the
     /// polynomial itself. Derivatives are evaluated at nodes and away from nodes
-    /// by repeatedly applying the polynomial differentiation matrix.
+    /// by repeatedly applying the polynomial differentiation matrix or, for
+    /// ill-conditioned real nodes, by differentiating the compensated Newton form.
     ///
     /// # Errors
     ///
@@ -385,26 +426,30 @@ impl<T: Scalar> BarycentricInterpolator<T> {
             &self.batch_shape,
         )?;
         if order == 0 {
-            return Ok(self.eval_values(queries, self.rational.support_values()));
+            return self.with_precision(queries, 0, 1, || {
+                Ok(self.eval_values(queries, self.rational.support_values()))
+            });
         }
         let output = output_len(queries.len(), self.batch_len, &self.batch_shape)?;
         if order >= self.points().len() || output == 0 {
             return Ok(vec![T::zero(); output]);
         }
 
-        check_matrix_storage(self.points().len(), &self.batch_shape)?;
-        let matrix = differentiation_matrix(self.points(), self.weights())?;
-        let mut values = self.rational.support_values().to_vec();
-        for _ in 0..order {
-            values = <T as crate::scalar::sealed::Sealed>::matmul(
-                &values,
-                self.batch_len,
-                self.points().len(),
-                &matrix,
-                self.points().len(),
-            );
-        }
-        Ok(self.eval_values(queries, &values))
+        self.with_precision(queries, order, 1, || {
+            check_matrix_storage(self.points().len(), &self.batch_shape)?;
+            let matrix = differentiation_matrix(self.points(), self.weights())?;
+            let mut values = self.rational.support_values().to_vec();
+            for _ in 0..order {
+                values = <T as crate::scalar::sealed::Sealed>::matmul(
+                    &values,
+                    self.batch_len,
+                    self.points().len(),
+                    &matrix,
+                    self.points().len(),
+                );
+            }
+            Ok(self.eval_values(queries, &values))
+        })
     }
 
     /// Evaluate derivatives from order zero through count minus one, in
@@ -443,6 +488,18 @@ impl<T: Scalar> BarycentricInterpolator<T> {
             return Ok(Vec::with_capacity(total));
         }
 
+        self.with_precision(queries, 0, count, || {
+            self.regular_derivatives(queries, count, total, one_order)
+        })
+    }
+
+    fn regular_derivatives(
+        &self,
+        queries: &[T],
+        count: usize,
+        total: usize,
+        one_order: usize,
+    ) -> Result<Vec<T>, InterpolationError> {
         let n = self.points().len();
         let mut values = self.rational.support_values().to_vec();
         let matrix = if count > 1 && count.min(n) > 1 {

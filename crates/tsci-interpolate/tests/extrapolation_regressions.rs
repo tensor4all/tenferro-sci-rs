@@ -3,6 +3,74 @@ use tsci_interpolate::{
 };
 
 #[test]
+fn polynomial_keeps_quadratic_values_on_widely_unequal_weights() {
+    let nodes: Vec<f64> = (-32..32).map(f64::from).collect();
+    let values = nodes.iter().map(|&x| x * x).collect();
+    let p = BarycentricInterpolator::new(nodes, Some(values), &[]).unwrap();
+    let queries = [-32.0, -31.5, 0.25, 30.5, 31.0];
+    for (got, x) in p.eval(&queries).unwrap().into_iter().zip(queries) {
+        assert!(
+            (got - x * x).abs() <= 2e-11 * (1.0 + x * x),
+            "x={x}, got {got}"
+        );
+    }
+}
+
+#[test]
+fn polynomial_keeps_quadratic_derivatives_at_ill_conditioned_nodes() {
+    let nodes: Vec<f64> = (-32..32).map(f64::from).collect();
+    let values = nodes.iter().map(|&x| x * x).collect();
+    let p = BarycentricInterpolator::new(nodes, Some(values), &[]).unwrap();
+    let queries = [-32.0, -31.5, 0.25, 30.5, 31.0];
+    for (got, x) in p.derivative(&queries, 1).unwrap().into_iter().zip(queries) {
+        assert!(
+            (got - 2.0 * x).abs() <= 3e-9 * (1.0 + (2.0 * x).abs()),
+            "x={x}, got {got}"
+        );
+    }
+}
+
+#[test]
+fn polynomial_updates_compensated_coefficients_without_changing_clones() {
+    let nodes: Vec<f64> = (-32..32).map(f64::from).collect();
+    let values = nodes.iter().map(|&x| x * x).collect();
+    let mut p = BarycentricInterpolator::new(nodes, Some(values), &[]).unwrap();
+    let uncached = p.clone();
+    assert_eq!(p.eval(&[-31.5]).unwrap(), [992.25]);
+    assert_eq!(p, uncached);
+    let cached = p.clone();
+
+    let updated: Vec<_> = p.points().iter().map(|&x| 2.0 * x).collect();
+    p.set_yi(Some(&updated)).unwrap();
+    let queries = [-32.0, -31.5, f64::NAN];
+    let derivatives = p.derivatives(&queries, 3).unwrap();
+    assert_eq!(&derivatives[..2], &[-64.0, -63.0]);
+    assert_eq!(&derivatives[3..5], &[2.0, 2.0]);
+    assert_eq!(&derivatives[6..8], &[0.0, 0.0]);
+    assert!(derivatives[2].is_nan());
+    assert_eq!(cached.eval(&[-31.5]).unwrap(), [992.25]);
+
+    p.add_xi(&[32.0], Some(&[64.0])).unwrap();
+    assert_eq!(p.derivative(&[32.0, 31.5], 1).unwrap(), [2.0, 2.0]);
+}
+
+#[test]
+fn polynomial_keeps_compensated_complex_batches_on_real_nodes() {
+    let nodes: Vec<_> = (-32..32).map(|k| c64::new(f64::from(k), 0.0)).collect();
+    let eval = |x: f64| [c64::new(x * x, x), c64::new(-x, x * x)];
+    let values = nodes.iter().flat_map(|x| eval(x.re)).collect();
+    let p = BarycentricInterpolator::new(nodes, Some(values), &[2]).unwrap();
+    let x = -31.5;
+    let result = p.derivatives(&[c64::new(x, 0.0)], 3).unwrap();
+    assert_eq!(&result[..2], &eval(x));
+    assert_eq!(
+        &result[2..4],
+        &[c64::new(2.0 * x, 1.0), c64::new(-1.0, 2.0 * x)]
+    );
+    assert_eq!(&result[4..], &[c64::new(2.0, 0.0), c64::new(0.0, 2.0)]);
+}
+
+#[test]
 fn distant_polynomial_extrapolation_preserves_a_line() {
     // All values and the slope of p(x) = x are exact in this test.
     let p = BarycentricInterpolator::new(vec![0.0, 1.0], Some(vec![0.0, 1.0]), &[]).unwrap();
