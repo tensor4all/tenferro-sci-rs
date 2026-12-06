@@ -26,6 +26,12 @@ use crate::linalg;
 #[allow(non_camel_case_types)]
 pub type c64 = Complex<f64>;
 
+/// Error-free tail of an already rounded finite subtraction.
+pub(crate) fn difference_tail(a: f64, b: f64, difference: f64) -> f64 {
+    let virtual_b = a - difference;
+    (a - (difference + virtual_b)) + (virtual_b - b)
+}
+
 /// numpy's complex division `a / b` (Smith's algorithm), including its results for a zero or non-finite divisor.
 pub(crate) fn cdiv(a: c64, b: c64) -> c64 {
     let (ar, ai, br, bi) = (a.re, a.im, b.re, b.im);

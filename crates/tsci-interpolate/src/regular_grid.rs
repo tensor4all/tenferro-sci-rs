@@ -7,6 +7,7 @@
 //! degree-one tensor-product spline, which is the same multilinear function
 //! and needs no spline solve.
 
+use crate::scalar::difference_tail;
 use crate::Scalar;
 
 /// A method supported by RegularGridInterpolator and interpn.
@@ -419,6 +420,9 @@ impl<T: Scalar> RegularGridInterpolator<T> {
                 subject: "interpolation output",
             },
         )?;
+        if rank == 1 && self.options.method != GridInterpolationMethod::Nearest {
+            return Ok(self.evaluate_linear_1d(points, output_len));
+        }
         let mut output = vec![T::zero(); output_len];
         let mut lower_indices = vec![0; rank];
         let mut axis_weights = vec![[1.0, 0.0]; rank];
@@ -505,6 +509,48 @@ impl<T: Scalar> RegularGridInterpolator<T> {
             }
         }
         Ok(output)
+    }
+    fn evaluate_linear_1d(&self, points: &[&[f64]], output_len: usize) -> Vec<T> {
+        let axis = &self.axes[0];
+        let batch = self.component_count;
+        let (lower, upper) = bounds(axis);
+        let ascending = axis[0] < axis[axis.len() - 1];
+        let nan = T::from_real(f64::NAN);
+        let mut output = Vec::with_capacity(output_len);
+        for point in points {
+            let query = point[0];
+            if query.is_nan() {
+                output.extend(std::iter::repeat_n(nan, batch));
+            } else if let Some(fill) = self.options.fill_value
+                && (query < lower || query > upper)
+            {
+                output.extend(std::iter::repeat_n(fill, batch));
+            } else if axis.len() == 1 {
+                output.extend_from_slice(&self.values);
+            } else if query.is_infinite() {
+                output.extend(std::iter::repeat_n(nan, batch));
+            } else {
+                let first = interval_start(axis, query, ascending);
+                let (lo, hi) = if ascending {
+                    (first, first + 1)
+                } else {
+                    (first + 1, first)
+                };
+                let fraction = fraction_between(query, axis[lo], axis[hi]);
+                let low_weight = T::from_real(1.0 - fraction);
+                let high_weight = T::from_real(fraction);
+                let low = &self.values[lo * batch..(lo + 1) * batch];
+                let high = &self.values[hi * batch..(hi + 1) * batch];
+                // contraction-kernel-ok: these two grid neighbors are the
+                // entire one-dimensional interpolation stencil.
+                output.extend(
+                    low.iter()
+                        .zip(high)
+                        .map(|(&a, &b)| a * low_weight + b * high_weight),
+                );
+            }
+        }
+        output
     }
 }
 
@@ -601,12 +647,16 @@ fn is_outside(coordinate: f64, axis: &[f64]) -> bool {
 /// Locate an interval in the original order and report its orientation.
 fn locate(axis: &[f64], coordinate: f64) -> (usize, bool) {
     let ascending = axis[0] < axis[axis.len() - 1];
+    (interval_start(axis, coordinate, ascending), ascending)
+}
+
+fn interval_start(axis: &[f64], coordinate: f64, ascending: bool) -> usize {
     let insertion = if ascending {
         axis.partition_point(|&knot| knot <= coordinate)
     } else {
         axis.partition_point(|&knot| knot > coordinate)
     };
-    (insertion.saturating_sub(1).min(axis.len() - 2), ascending)
+    insertion.saturating_sub(1).min(axis.len() - 2)
 }
 
 /// Compute the normalized coordinate without overflowing for a wide, finite interval.
@@ -658,10 +708,4 @@ fn nearest_index(axis: &[f64], coordinate: f64) -> usize {
     } else {
         high
     }
-}
-
-/// Error-free tail of an already rounded finite subtraction.
-fn difference_tail(a: f64, b: f64, difference: f64) -> f64 {
-    let virtual_b = a - difference;
-    (a - (difference + virtual_b)) + (virtual_b - b)
 }

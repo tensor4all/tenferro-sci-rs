@@ -171,3 +171,20 @@ fn clustered_polynomial_weights_keep_the_audit_point_accurate() {
     let result = interpolator.eval(&[0.4603369082212623]).unwrap()[0];
     assert!((result - 0.5041804008695011).abs() <= 0.012, "{result}");
 }
+
+#[test]
+fn one_dimensional_grid_keeps_batch_and_fill_layout() {
+    let options = GridInterpolationOptions {
+        method: GridInterpolationMethod::Slinear,
+        bounds_error: false,
+        fill_value: Some(-7.0),
+    };
+    let grid =
+        RegularGridInterpolator::new(&[&[2.0, 0.0]], &[8.0, 16.0, 0.0, 0.0], &[2, 2], options)
+            .unwrap();
+    let result = grid
+        .evaluate(&[&[0.5], &[2.0], &[3.0], &[f64::NAN]])
+        .unwrap();
+    assert_eq!(&result[..6], &[2.0, 4.0, 8.0, 16.0, -7.0, -7.0]);
+    assert!(result[6..].iter().all(|value| value.is_nan()));
+}

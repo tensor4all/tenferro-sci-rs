@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 
+use crate::scalar::difference_tail;
 use crate::Scalar;
 
 /// Input or representability errors from interpolation.
@@ -178,12 +179,27 @@ pub(crate) fn validate_finite_nodes<T: Scalar>(nodes: &[T]) -> Result<(), Interp
 
 pub(crate) fn validate_distinct_nodes<T: Scalar>(nodes: &[T]) -> Result<(), InterpolationError> {
     validate_finite_nodes(nodes)?;
+    if points_are_ordered(nodes) {
+        return Ok(());
+    }
     for index in 0..nodes.len() {
         if let Some(first_index) = nodes[..index].iter().position(|&node| node == nodes[index]) {
             return Err(InterpolationError::DuplicateNode { index, first_index });
         }
     }
     Ok(())
+}
+
+fn points_are_ordered<T: Scalar>(points: &[T]) -> bool {
+    if !T::IS_COMPLEX {
+        let first = points[0].re();
+        let last = points[points.len() - 1].re();
+        if first < last {
+            return points.windows(2).all(|pair| pair[0].re() < pair[1].re());
+        }
+        return points.windows(2).all(|pair| pair[0].re() > pair[1].re());
+    }
+    false
 }
 
 fn point_cmp<T: Scalar>(left: T, right: T) -> Ordering {
@@ -310,41 +326,38 @@ pub(crate) fn floater_hormann_weights<T: Scalar>(
 /// rounded significands even for clustered nodes.
 fn real_polynomial_weights<T: Scalar>(points: &[T]) -> Result<Vec<T>, InterpolationError> {
     let mut products = Vec::with_capacity(points.len());
+    let min_unscaled = power_of_two(-256);
+    let max_unscaled = power_of_two(256);
     for (index, &point) in points.iter().enumerate() {
         let (mut high, mut low, mut exponent) = (1.0_f64, 0.0, 0_i64);
-        for (other_index, &other) in points.iter().enumerate() {
-            if other_index == index {
-                continue;
-            }
-            let (mut x, mut y) = (point.re(), other.re());
-            if (x - y).is_infinite() {
-                x *= 0.5;
-                y *= 0.5;
+        let x = point.re();
+        for other in points[..index].iter().chain(&points[index + 1..]) {
+            let y = other.re();
+            let delta = x - y;
+            let (mut factor, mut tail) = if delta.is_finite() {
+                (delta, difference_tail(x, y, delta))
+            } else {
+                let (x, y) = (x * 0.5, y * 0.5);
+                let half = x - y;
                 exponent += 1;
+                (half, difference_tail(x, y, half))
+            };
+            let magnitude = factor.abs();
+            // The product lies between 2^-512 and 2^512 as long as both
+            // operands stay in range. Rescale only at those range boundaries.
+            if magnitude < min_unscaled || magnitude >= max_unscaled {
+                exponent += i64::from(normalize_pair(&mut factor, &mut tail));
             }
-            let mut factor = x - y;
-            let virtual_y = x - factor;
-            let mut tail = (x - (factor + virtual_y)) + (virtual_y - y);
-            if factor.abs() < f64::MIN_POSITIVE {
-                factor *= 18014398509481984.0;
-                tail *= 18014398509481984.0;
-                exponent -= 54;
-            }
-            let factor_exponent = ((factor.to_bits() >> 52) & 0x7ff) as i32 - 1023;
-            let scale = power_of_two(-factor_exponent);
-            factor *= scale;
-            tail *= scale;
-            exponent += i64::from(factor_exponent);
             let rounded = high * factor;
             let error = high.mul_add(factor, -rounded) + high * tail + low * factor;
             high = rounded + error;
             low = error - (high - rounded);
-            if high.abs() >= 2.0 {
-                high *= 0.5;
-                low *= 0.5;
-                exponent += 1;
+            let magnitude = high.abs();
+            if magnitude < min_unscaled || magnitude >= max_unscaled {
+                exponent += i64::from(normalize_pair(&mut high, &mut low));
             }
         }
+        exponent += i64::from(normalize_pair(&mut high, &mut low));
         let reciprocal = high.recip();
         let reciprocal_error = (-reciprocal).mul_add(high, 1.0) - reciprocal * low;
         products.push((reciprocal + reciprocal_error / high, exponent));
@@ -376,6 +389,22 @@ fn real_polynomial_weights<T: Scalar>(points: &[T]) -> Result<Vec<T>, Interpolat
             }
         })
         .collect()
+}
+
+/// Bring a finite, nonzero compensated value to a unit significand.
+fn normalize_pair(high: &mut f64, low: &mut f64) -> i32 {
+    let mut exponent = 0;
+    if high.abs() < f64::MIN_POSITIVE {
+        let scale = power_of_two(54);
+        *high *= scale;
+        *low *= scale;
+        exponent -= 54;
+    }
+    let shift = ((high.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+    let scale = power_of_two(-shift);
+    *high *= scale;
+    *low *= scale;
+    exponent + shift
 }
 
 fn power_of_two(exponent: i32) -> f64 {
