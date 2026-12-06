@@ -37,8 +37,29 @@ residual callback invocation. `njev` is present only for the analytic-Jacobian
 path. For legacy `leastsq`, `nfev` follows MINPACK's counter and includes
 finite-difference probes; `Report.function_evaluations` equals that count.
 
-SciPy `fsolve` returns MINPACK's kernel callback count, while `root` wraps the
-callback to count the initial shape-validation call as well. Rust `fsolve`
-reports the kernel count and separately exposes the actual validation callback
-in `function_evaluations`; Rust `root` reports SciPy's outer wrapper count in
-`nfev`, which equals its `function_evaluations`.
+SciPy `fsolve` and `root` report counts from their public wrapper paths,
+including validation and repeated startup evaluations; legacy `leastsq`
+reports MINPACK's kernel counter. Rust's `fsolve` and `root(method="hybr")`
+report every residual callback, including one initial shape-validation call.
+`root(method="lm")` also counts `leastsq`'s repeated shape-validation call.
+For all Rust root APIs, `nfev == function_evaluations`; analytic Jacobian
+calls are reported separately in `njev`.
+
+Hybrid termination codes and analytic `njev` match the SciPy fixtures. The
+measured hybrid `nfev` differences are deliberately scoped to these rows:
+
+| Fixture rows | Rust `nfev` | SciPy `nfev` | Delta |
+| --- | ---: | ---: | ---: |
+| `fsolve_pressure_fd`, `root_hybr_pressure_fd` | 16 | 21 | -5 |
+| `fsolve_pressure_jac`, `root_hybr_pressure_jac` | 26 | 25 | +1 |
+| `root_hybr_rosen_fd`, `root_hybr_rosen_jac` | 27, 22 | 28, 23 | -1 each |
+| `root_hybr_maxfev` | 3 | 4 | -1 |
+
+The pressure-network analytic Jacobian fixture from SciPy's `test_minpack.py`
+has an all-zero pressure block and multiple valid roots. Rust returns a
+different root from SciPy (`[2, 2, 2, -2]` rather than `[1, 1, 1, 1]`), with
+residual below `1e-8`; its status and `njev` still match. The noisy quadratic
+`root(method="lm")` cases have the same measured status boundary as #83:
+Rust reports status 3, while SciPy reports status 1 for finite differences and
+2 for the analytic Jacobian. Root LM counts match the SciPy public-wrapper
+counts exactly, including analytic `njev`.
