@@ -10,6 +10,8 @@ three_point_vector_default,approx_derivative,vector_map,0.2;-0.7,3-point,none,no
 two_point_signed_relative,approx_derivative,quadratic,2.0;-3.0,2-point,0.01;0.02,none,none,none,4.020000000000042;6.0299999999999745,,,3
 rounded_dx_fallback,approx_derivative,square,1e+16,2-point,none,0.1,none,none,2.000000017179921e+16,,,2
 bounded_three_point_one_sided,approx_derivative,bounded_map,0.0;0.95,3-point,none,0.1;0.1,none,0.0:1.0;-1.0:1.0,2.220446049250313e-15;0.95;1.9999999999999978;-0.0,,,5
+bounded_three_point_central_threshold,approx_derivative,square,0.25,3-point,none,0.2,none,0.0:1.0,0.5,,,3
 complex_step_default,approx_derivative,complex_map,0.4;-0.6,cs,none,none,none,none,1.231256054165203;0.8;0.8423475871479676;1.0,,,3
 check_grad_all,check_grad,check_func,1.5;-1.5,,none,none,none,none,,4.2146848510894035e-08,,3
+check_grad_vector_all,check_grad,vector_map,0.2;-0.7,,none,none,none,none,,1.5184792643628404e-08,,3
 check_grad_direction,check_grad,check_func,1.5;-1.5,,none,none,none,none,,4.139465197283698e-07,1.8267565599574231;-3.0783319101980338,2

@@ -242,6 +242,30 @@ fn three_point_bounds_select_forward_and_backward_one_sided_formulas() {
 }
 
 #[test]
+fn bounded_three_point_keeps_a_central_step_when_one_step_fits_each_side() {
+    let id = "bounded_three_point_central_threshold";
+    let expected = run(id);
+    let mut trace = Vec::new();
+    let bounds = Bounds::new(vec![0.0], vec![1.0]).unwrap();
+    let jacobian = approx_derivative(
+        &[0.25],
+        |x: &[f64]| {
+            let value = x[0] * x[0];
+            trace.push((x.to_vec(), vec![value]));
+            value
+        },
+        &DiffOptions::new(DifferenceMethod::ThreePoint)
+            .with_absolute_step(StepSize::Scalar(0.2))
+            .with_bounds(&bounds),
+    )
+    .unwrap();
+    jacobian_close(&jacobian, expected[9], id);
+    assert_trace(id, &trace);
+    assert_eq!(trace[1].0, vec![0.05]);
+    assert_eq!(trace[2].0, vec![0.45]);
+}
+
+#[test]
 fn complex_step_matches_scipy_on_complex_analytic_function() {
     let id = "complex_step_default";
     let expected = run(id);
@@ -312,6 +336,27 @@ fn check_grad_matches_scipy_all_coordinates_and_explicit_direction() {
 }
 
 #[test]
+fn check_grad_all_matches_scipy_for_vector_objectives() {
+    let id = "check_grad_vector_all";
+    let expected = run(id);
+    let mut trace = Vec::new();
+    let error = check_grad(
+        |x| {
+            let value = vec![x[0] * x[0] + x[1], x[0] * x[1] + x[1].sin()];
+            trace.push((x.to_vec(), value.clone()));
+            value
+        },
+        |x| vec![2.0 * x[0], x[1], 1.0, x[0] + x[1].cos()],
+        &[0.2, -0.7],
+        None,
+        CheckGradDirection::All,
+    )
+    .unwrap();
+    close(error, expected[10].parse().unwrap(), id);
+    assert_trace(id, &trace);
+}
+
+#[test]
 fn finite_difference_validation_errors_are_typed() {
     let result = approx_derivative(
         &[1.0, 2.0],
@@ -343,5 +388,28 @@ fn finite_difference_validation_errors_are_typed() {
     assert_eq!(
         result,
         Err(FiniteDifferenceError::ComplexStepRequiresComplexInput)
+    );
+
+    let result = approx_derivative(
+        &[f64::MAX],
+        |x: &[f64]| x[0],
+        &DiffOptions::new(DifferenceMethod::TwoPoint)
+            .with_absolute_step(StepSize::Scalar(f64::MAX)),
+    );
+    assert_eq!(
+        result,
+        Err(FiniteDifferenceError::NoRepresentableStep { index: 0 })
+    );
+
+    let result = check_grad(
+        |x| vec![x[0], x[0] * x[0]],
+        |_| vec![1.0, 0.0],
+        &[1.0],
+        None,
+        CheckGradDirection::Vector(&[1.0]),
+    );
+    assert_eq!(
+        result,
+        Err(FiniteDifferenceError::DirectionalCheckRequiresScalarObjective)
     );
 }

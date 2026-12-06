@@ -58,6 +58,10 @@ def check_grad(x):
     return np.array([2.0 * x[0], -1.5 * x[1] ** 2])
 
 
+def vector_check_grad(x):
+    return np.array([[2.0 * x[0], 1.0], [x[1], x[0] + np.cos(x[1])]])
+
+
 CASES = (
     {
         "id": "approx_fprime_scalar_signed_abs",
@@ -114,6 +118,16 @@ CASES = (
         "bounds": ([0.0, -1.0], [1.0, 1.0]),
     },
     {
+        "id": "bounded_three_point_central_threshold",
+        "api": "approx_derivative",
+        "problem": "square",
+        "x0": [0.25],
+        "method": "3-point",
+        "rel_step": None,
+        "abs_step": [0.2],
+        "bounds": ([0.0], [1.0]),
+    },
+    {
         "id": "complex_step_default",
         "api": "approx_derivative",
         "problem": "complex_map",
@@ -128,6 +142,14 @@ CASES = (
         "api": "check_grad",
         "problem": "check_func",
         "x0": [1.5, -1.5],
+        "epsilon": None,
+        "direction": "all",
+    },
+    {
+        "id": "check_grad_vector_all",
+        "api": "check_grad",
+        "problem": "vector_map",
+        "x0": [0.2, -0.7],
         "epsilon": None,
         "direction": "all",
     },
@@ -149,6 +171,11 @@ FUNCTIONS = {
     "complex_map": complex_map,
     "square": lambda x: x[0] ** 2,
     "check_func": check_func,
+}
+
+GRADIENTS = {
+    "check_func": check_grad,
+    "vector_map": vector_check_grad,
 }
 
 
@@ -185,11 +212,6 @@ def run_case(case):
         calls.append((np.asarray(x).copy(), np.asarray(value).copy()))
         return value
 
-    def logged_check(x):
-        value = check_func(x)
-        calls.append((np.asarray(x).copy(), np.asarray(value).copy()))
-        return value
-
     direction = ""
     check_error = ""
     if case["api"] == "approx_fprime":
@@ -209,13 +231,14 @@ def run_case(case):
         )
     else:
         epsilon = case["epsilon"]
+        analytic_gradient = GRADIENTS[case["problem"]]
         if case["direction"] == "random":
             rng = np.random.default_rng(case["seed"])
             direction_values = rng.standard_normal(size=len(case["x0"]))
             direction = encode_numbers(direction_values)
             error = so.check_grad(
-                logged_check,
-                check_grad,
+                logged,
+                analytic_gradient,
                 np.asarray(case["x0"]),
                 epsilon=epsilon if epsilon is not None else np.sqrt(np.finfo(float).eps),
                 direction="random",
@@ -223,8 +246,8 @@ def run_case(case):
             )
         else:
             error = so.check_grad(
-                logged_check,
-                check_grad,
+                logged,
+                analytic_gradient,
                 np.asarray(case["x0"]),
                 epsilon=epsilon if epsilon is not None else np.sqrt(np.finfo(float).eps),
                 direction="all",
