@@ -140,12 +140,27 @@ pub(crate) fn hermite_coefficients<T: Scalar, const CHECK_RANGE: bool>(
     if a.is_finite() && b.is_finite() && (!CHECK_RANGE || h.is_finite()) {
         return ([a, b, d0, y0], false);
     }
-    retry_hermite_coefficients::<T, CHECK_RANGE>(x0, x1, y0, y1, d0, d1, delta)
+    if CHECK_RANGE {
+        return retry_hermite_coefficients(x0, x1, y0, y1, d0, d1, delta);
+    }
+    let (a, b) = hermite_error_coefficients(width, delta, d0, d1);
+    ([a, b, d0, y0], false)
+}
+
+#[inline]
+fn hermite_error_coefficients<T: Scalar>(width: T, delta: T, d0: T, d1: T) -> (T, T) {
+    // Large slopes on a tiny interval can amplify roundoff in the power
+    // coefficients to infinity, even for an exactly linear segment.
+    let left_error = d0 - delta;
+    let right_error = d1 - delta;
+    let a = (left_error + right_error).fdiv(width).fdiv(width);
+    let b = -(left_error + left_error + right_error).fdiv(width);
+    (a, b)
 }
 
 #[cold]
 #[inline(never)]
-fn retry_hermite_coefficients<T: Scalar, const CHECK_RANGE: bool>(
+fn retry_hermite_coefficients<T: Scalar>(
     x0: f64,
     x1: f64,
     y0: T,
@@ -155,15 +170,8 @@ fn retry_hermite_coefficients<T: Scalar, const CHECK_RANGE: bool>(
     delta: T,
 ) -> ([T; 4], bool) {
     let h = x1 - x0;
-    let width = T::from_real(h);
-    // Large slopes on a tiny interval can amplify roundoff in the power
-    // coefficients to infinity, even for an exactly linear segment.
-    let left_error = d0 - delta;
-    let right_error = d1 - delta;
-    let a = (left_error + right_error).fdiv(width).fdiv(width);
-    let b = -(left_error + left_error + right_error).fdiv(width);
-    if CHECK_RANGE
-        && (!a.is_finite() || !b.is_finite() || !h.is_finite())
+    let (a, b) = hermite_error_coefficients(T::from_real(h), delta, d0, d1);
+    if (!a.is_finite() || !b.is_finite() || !h.is_finite())
         && [y0, y1, d0, d1].iter().all(|value| value.is_finite())
     {
         let (a, b) = scaled_hermite_coefficients(x0, x1, y0, y1, d0, d1, delta);
