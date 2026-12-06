@@ -20,10 +20,10 @@ overdetermined noisy quadratic fit. All Jacobian callbacks return column-major
 
 Rosenbrock and linear statuses/counts are checked exactly. The noisy quadratic
 has nonzero residuals and an overdetermined Jacobian, but its solver outcome
-reaches a status boundary with platform-sensitive last bits: `least_squares` reports
-SciPy status 1 while this colmat QR path exits on ftol (status 2), and legacy
-`leastsq` can report ftol+xtol where SciPy reports only one. Those cases accept
-the corresponding successful status pair. The final finite-difference
+reaches a status boundary with platform-sensitive last bits: `least_squares`
+reports SciPy status 1 while this colmat QR path exits on xtol (status 3), and
+legacy `leastsq` can report ftol+xtol where SciPy reports only one. Those cases
+accept the corresponding successful status pair. The final finite-difference
 `optimality` differs by up to `1e-7` absolute; the test separately checks the
 delivered fit's exact-Jacobian stationarity residual below `1e-5`. Other
 floating-point columns use relative tolerance `1e-7` with absolute tolerance
@@ -36,6 +36,11 @@ only to estimate a numerical Jacobian (since SciPy 1.16). The Rust report's
 residual callback invocation. `njev` is present only for the analytic-Jacobian
 path. For legacy `leastsq`, `nfev` follows MINPACK's counter and includes
 finite-difference probes; `Report.function_evaluations` equals that count.
+`least_squares` divides signed finite-difference probes by the actual rounded
+displacement; legacy `leastsq` keeps MINPACK's nominal `h`. To preserve legacy
+`leastsq` callback counts, its `optimality` uses the last Jacobian and residual
+before a terminating accepted step, so it can describe the preceding iterate.
+`least_squares` recomputes optimality at its returned point.
 
 SciPy `fsolve` and `root` report counts from their public wrapper paths,
 including validation and repeated startup evaluations; legacy `leastsq`
