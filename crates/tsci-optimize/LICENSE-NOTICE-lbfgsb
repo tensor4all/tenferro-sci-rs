@@ -1,10 +1,9 @@
-Notice for the driver semantics of `tsci_optimize::lbfgs` (the order of the stopping tests, the counting of
-line-search trials, the reset after a failed search, the first trial step, the scaling of the initial matrix),
-which were derived by reading SciPy's translation of L-BFGS-B. No source code of either was copied: the two-loop
-recursion and the ring buffer are written independently (see the headers of `src/lbfgs/`), and the Rust control flow
-is not a line-by-line translation (L-BFGS-B works in the compact representation with bounds; this crate uses the
-two-loop recursion on the unconstrained path). The notice is kept because the behaviour is taken from that code and
-the crate's tests replay its recorded runs.
+Notice for `tsci_optimize::lbfgs` and `tsci_optimize::lbfgsb`. The unconstrained driver semantics in `lbfgs` and the
+bounded compact-Hessian algorithm and driver semantics in `lbfgsb` were derived by reading SciPy's translation of
+L-BFGS-B. No source code was copied: the unbounded two-loop recursion and ring buffer are written independently, and
+the bounded Cauchy point and free-subspace formulas are implemented from the algorithm. The Rust control flow is not
+a line-by-line translation. The notice is kept because the behavior follows SciPy's code and the crate replays its
+recorded runs.
 
 Provenance chain
 ----------------
