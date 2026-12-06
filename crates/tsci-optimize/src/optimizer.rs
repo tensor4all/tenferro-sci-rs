@@ -3,10 +3,12 @@
 //! Decision 5 on tensor4all/tenferro-sci-rs#40: no runtime `Method` enum; the configuration type selects the
 //! algorithm at compile time, through an associated report type. `tsci_optimize::minimize(f, x0, &cfg, ctx)` therefore
 //! returns an [`lbfgs::Report`](crate::lbfgs::Report) for an [`LbfgsConfig`], a
-//! [`bfgs::Report`](crate::bfgs::Report) for a [`BfgsConfig`], and a
-//! `Result<lbfgsb::Report, lbfgsb::BoundsError>` for an [`LbfgsbConfig`]. Each is also callable from its module driver.
+//! [`bfgs::Report`](crate::bfgs::Report) for a [`BfgsConfig`], a [`cg::Report`] for a [`CgConfig`],
+//! and a `Result<lbfgsb::Report, lbfgsb::BoundsError>` for an [`LbfgsbConfig`].
+//! Each algorithm also has a module driver.
 
 use crate::bfgs::{self, BfgsConfig};
+use crate::cg::{self, CgConfig};
 use crate::lbfgs::{self, LbfgsConfig};
 use crate::lbfgsb::{self, LbfgsbConfig};
 use crate::Vector;
@@ -75,7 +77,18 @@ impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> Optimizer<V> for LbfgsbConfig {
     }
 }
 
-/// Minimizes with the algorithm selected by `cfg` (`LbfgsConfig`, `LbfgsbConfig`, or `BfgsConfig`); static dispatch, no enum.
+impl<V: Vector> Optimizer<V> for CgConfig {
+    type Report = cg::Report<V>;
+
+    fn minimize<F>(&self, f: F, x0: V, ctx: &mut V::Ctx) -> Self::Report
+    where
+        F: FnMut(&mut V::Ctx, &V, &mut V) -> f64,
+    {
+        cg::minimize(f, x0, self, ctx)
+    }
+}
+
+/// Minimizes with the algorithm selected by the configuration type.
 ///
 /// # Examples
 ///
