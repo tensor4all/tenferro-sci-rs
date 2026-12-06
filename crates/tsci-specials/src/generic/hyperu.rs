@@ -179,16 +179,54 @@ fn large_x<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
         if !t.is_finite() || (at >= prev && s > 2) {
             return None;
         }
-        // Small only if the next term is smaller still: a tiny `a` makes the first term tiny while
-        // the next ones grow (`U(1e-20, 150.5, 40)` stopped at `1` for `3.1e17`; review of PR #115).
-        let next = ((a + sf + one) * (a2 + sf + one) / ((sf + k(2.0)) * x)).abs();
-        if at <= eps * k(1.0 / 8.0) * sum.abs() && next < one {
-            return Some(pow_sc(x, -a).scale(sum + t));
+        // Small only if the terms after it stay smaller: a tiny `a` makes the first term tiny while
+        // later ones grow (`U(1e-20, 150.5, 40)` stopped at `1` for `3.1e17`, and `U(1e-20, 600.5,
+        // 350)` at `1` for `1.4e11` although the next term was smaller; reviews of PR #115).
+        if at <= eps * k(1.0 / 8.0) * sum.abs() {
+            let (worst, crossed) = ratio_ahead(a.approx_f64(), a2.approx_f64(), x.approx_f64(), s);
+            // Past a negative factor the terms ahead are bounded by the geometric tail; where both
+            // factors are already non-negative the error is that of the first neglected term, as
+            // before (the geometric bound is far too large next to the optimal truncation).
+            let tail = if crossed {
+                at.approx_f64() * worst / (1.0 - worst)
+            } else {
+                0.0
+            };
+            if worst < 1.0 && tail <= (eps * k(1.0 / 8.0) * sum.abs()).approx_f64() {
+                return Some(pow_sc(x, -a).scale(sum + t));
+            }
         }
         sum = sum + t;
         prev = at;
     }
     None
+}
+
+/// The largest ratio `|(a + j)(a2 + j)| / ((j + 1) x)` of consecutive terms of [`large_x`] after its
+/// term `s + 1` (`j > s`), up to the first `j` where both factors are non-negative. From there the
+/// ratio, `(j + a)(j + a2) / ((j + 1) x)`, has at most one minimum, so the terms keep decreasing until
+/// the expansion diverges. While a factor is negative the ratio can rise above 1 after a smaller
+/// one (`a2 + j` stays above `x` in magnitude for `b - x` steps). Past 4096 steps the remaining
+/// ratios are bounded by `max(1, |a|, |a2|) N / x`, with `N` the largest negative factor's magnitude.
+/// The flag: whether a factor was negative at some `j` scanned.
+fn ratio_ahead(a: f64, a2: f64, x: f64, s: usize) -> (f64, bool) {
+    let mut worst = 0.0_f64;
+    let mut j = s as f64 + 1.0;
+    for n in 0..4096 {
+        worst = worst.max(((a + j) * (a2 + j)).abs() / ((j + 1.0) * x));
+        if a + j >= 0.0 && a2 + j >= 0.0 {
+            return (worst, n > 0);
+        }
+        if worst >= 1.0 {
+            return (worst, true);
+        }
+        j += 1.0;
+    }
+    let negative = (-(a + j)).max(-(a2 + j)).max(0.0);
+    (
+        worst.max(1.0_f64.max(a.abs()).max(a2.abs()) * negative / x),
+        true,
+    )
 }
 
 /// 13.2.42 for a non-integer `b`: the value and its loss `(|t1| + |t2|) / |t1 + t2|` (zero for a
