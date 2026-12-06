@@ -18,6 +18,23 @@
 //! CgConfig; non-finite objectives, gradients and trial coordinates terminate early; the
 //! last untested Wolfe2 bracket trial is accepted as SciPy does, then its gradient is requested.
 //! The recorded SciPy parity and its tolerance are documented in tests/data/cg/README.md.
+//!
+//! # Example
+//!
+//! ~~~
+//! use tsci_optimize::cg::{fmin_cg, Termination};
+//! let report = fmin_cg(|x: &[f64]| (x[0] - 1.0).powi(2), vec![3.0]);
+//! assert_eq!(report.termination, Termination::GradTol);
+//! ~~~
+//!
+//! # References
+//!
+//! - E. Polak and G. Ribière, “Note sur la convergence de méthodes de directions conjuguées,”
+//!   Revue française d’informatique et de recherche opérationnelle. Série rouge 3(R1), 35–43
+//!   (1969), [Numdam record](https://www.numdam.org/item/?id=M2AN_1969__3_1_35_0).
+//! - J.-C. Gilbert and J. Nocedal, “Global convergence properties of conjugate gradient methods
+//!   for optimization,” SIAM Journal on Optimization 2(1), 21–42 (1992),
+//!   [doi:10.1137/0802003](https://doi.org/10.1137/0802003).
 
 mod config;
 mod driver;

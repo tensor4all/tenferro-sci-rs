@@ -19,5 +19,15 @@ Recorded SciPy 1.16.3 comparisons check evaluation counts, iterations,
 termination outcomes and requested points. The mapping table and reference
 data notes state which cases match exactly, the per-run tolerances, and the
 fallback cases that diverge; BFGS updates are also checked against exact
-mpmath results. These are case-specific comparisons, not a single global
-error bound.
+mpmath results, and nonlinear CG is replayed against SciPy accepted steps and
+counts. These are case-specific comparisons, not a single global error bound.
+
+## Nonlinear conjugate gradient
+
+The crate also implements unconstrained Polak–Ribière+ nonlinear conjugate
+gradient, following SciPy 1.16.3. The resumable state and analytic-gradient
+and default numerical-gradient drivers are under `tsci_optimize::cg`; the
+top-level `minimize` dispatches on `CgConfig`. The source mapping, measured
+parity, and differences are documented in the API and in
+`tests/data/cg/README.md`. The provenance policy records SciPy’s source file and
+commit and the original algorithm references.
