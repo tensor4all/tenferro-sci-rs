@@ -392,6 +392,87 @@ fn root_scalar_newton_uses_scipy_signed_forward_difference() {
 }
 
 #[test]
+fn bracketed_solvers_preserve_endpoint_callback_counts() {
+    let methods = [
+        RootMethod::Bisect,
+        RootMethod::Brentq,
+        RootMethod::Brenth,
+        RootMethod::Ridder,
+        RootMethod::Toms748,
+    ];
+
+    for method in methods {
+        for root in [0.0, 1.0] {
+            let config = RootScalarConfig::new(method, RootInput::Bracket(0.0, 1.0));
+            let mut requests = Vec::new();
+            let mut objective = |x: f64| {
+                requests.push(x);
+                x - root
+            };
+            let report = match method {
+                RootMethod::Bisect => bisect(&mut objective, &config).unwrap(),
+                RootMethod::Brentq => brentq(&mut objective, &config).unwrap(),
+                RootMethod::Brenth => brenth(&mut objective, &config).unwrap(),
+                RootMethod::Ridder => ridder(&mut objective, &config).unwrap(),
+                RootMethod::Toms748 => toms748(&mut objective, &config).unwrap(),
+                _ => unreachable!("only bracketed solvers are listed"),
+            };
+            let expected = if method == RootMethod::Toms748 && root == 0.0 {
+                vec![0.0]
+            } else {
+                vec![0.0, 1.0]
+            };
+            assert_eq!(requests, expected, "{method:?} endpoint {root}");
+            assert_eq!(
+                report.function_calls,
+                expected.len(),
+                "{method:?} endpoint {root}"
+            );
+            assert_eq!(report.iterations, 0, "{method:?} endpoint {root}");
+            assert_eq!(report.root, root, "{method:?} endpoint {root}");
+            assert_eq!(report.termination, RootTermination::Converged);
+        }
+    }
+}
+
+#[test]
+fn finite_extreme_brackets_can_reach_a_representable_root() {
+    let methods = [
+        RootMethod::Bisect,
+        RootMethod::Brentq,
+        RootMethod::Brenth,
+        RootMethod::Ridder,
+        RootMethod::Toms748,
+    ];
+    let limit = f64::MAX;
+
+    for method in methods {
+        let config = RootScalarConfig::new(method, RootInput::Bracket(-limit, limit));
+        let mut requests = Vec::new();
+        let mut objective = |x: f64| {
+            requests.push(x);
+            x
+        };
+        let report = match method {
+            RootMethod::Bisect => bisect(&mut objective, &config).unwrap(),
+            RootMethod::Brentq => brentq(&mut objective, &config).unwrap(),
+            RootMethod::Brenth => brenth(&mut objective, &config).unwrap(),
+            RootMethod::Ridder => ridder(&mut objective, &config).unwrap(),
+            RootMethod::Toms748 => toms748(&mut objective, &config).unwrap(),
+            _ => unreachable!("only bracketed solvers are listed"),
+        };
+
+        assert!(
+            requests.iter().all(|x| x.is_finite()),
+            "{method:?}: {requests:?}"
+        );
+        assert_eq!(report.root, 0.0, "{method:?}");
+        assert_eq!(report.function_value, Some(0.0), "{method:?}");
+        assert_eq!(report.termination, RootTermination::Converged, "{method:?}");
+    }
+}
+
+#[test]
 fn root_error_conditions_are_reported_without_panicking() {
     let no_root_cfg = RootScalarConfig::new(RootMethod::Brentq, RootInput::Bracket(-1.0, 1.0));
     let no_root = brentq(|x| x * x + 1.0, &no_root_cfg).unwrap();
