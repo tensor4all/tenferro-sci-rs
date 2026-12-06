@@ -405,8 +405,20 @@ fn special_values_df64() {
     special_values_for::<Df64>();
 }
 
+/// Overflowing values where this crate returns the limit and xsf does not (`HYP_LIMITS` in the
+/// generator, each sign and overflow checked against mpmath): `2F1` with `c` just below 0 is `a b x /
+/// c` and beyond (xsf's pole within `1e-13` of 0 gives `+inf`), and `M` for `x = 1e150` and `1e300`
+/// grows like `e^x` (SciPy 1.16.3 is not evaluated there: it did not return within 60 s).
+const LIMITS: &[(&str, &[f64])] = &[
+    ("hyp2f1", &[0.25, 0.75, -5e-324, 0.5]),
+    ("hyp1f1", &[0.25, 2.5, 1e150]),
+    ("hyp1f1", &[0.25, 2.5, 1e300]),
+    ("hyp1f1", &[-0.25, 2.5, 1e150]),
+];
+
 /// Where xsf's value is SciPy 1.16.3's value, the `expected` column equals the `scipy` column; the
-/// rows where they differ are the ones xsf changed after SciPy 1.16.3 (hyperu at `x = 0`, gh-542).
+/// rows where they differ are the ones xsf changed after SciPy 1.16.3 (hyperu at `x = 0`, gh-542),
+/// poles and infinite arguments, and the [`LIMITS`].
 #[test]
 fn special_values_scipy_differences_are_the_known_ones() {
     for (name, args, expected, scipy) in special_values() {
@@ -417,7 +429,12 @@ fn special_values_scipy_differences_are_the_known_ones() {
             let pole_or_inf = args
                 .iter()
                 .any(|v| v.is_infinite() || *v == v.trunc() && *v <= 0.0);
-            assert!(at_zero || pole_or_inf, "{name}{args:?}");
+            let limit = LIMITS.iter().any(|(n, a)| {
+                *n == name
+                    && a.len() == args.len()
+                    && a.iter().zip(&args).all(|(p, q)| p.to_bits() == q.to_bits())
+            });
+            assert!(at_zero || pole_or_inf || limit, "{name}{args:?}");
         }
     }
 }
