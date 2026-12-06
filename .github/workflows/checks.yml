@@ -336,6 +336,12 @@ jobs:
       - name: Compare the regenerated scalar-root data with the committed CSVs
         run: uv run scripts/gen_root_scalar_reference.py --check
 
+      # The scalar minimizers and downhill bracketer replay SciPy's
+      # TestOptimizeScalar/TestBracket cases. Request order and status/count
+      # fields are exact; float iterates and results use 1e-12 relative.
+      - name: Compare the regenerated scalar-minimization data with the committed CSVs
+        run: uv run scripts/gen_minimize_scalar_reference.py --check
+
   # tsci-optimize must stay pure Rust at build time (REPOSITORY_RULES: no C, C++ or Fortran build dependency). colmat is pinned with
   # default-features = false because its default `npy` feature pulls npyz -> ... -> psm -> cc; Cargo unions features across the workspace, and
   # `cargo tree -p tsci-optimize` does not see a sibling crate's features, so the tree is taken with --workspace: any member that enables colmat's defaults
