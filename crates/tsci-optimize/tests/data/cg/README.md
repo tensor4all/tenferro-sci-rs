@@ -42,8 +42,9 @@ search is compared in full. Past the prefix, the largest drift is printed and do
 not fail the check. The Rust replay compares against the committed rows, so the
 prefix does not affect it.
 
-The data were generated on Ubuntu 22.04 (glibc 2.35), where every row agrees.
-On the Ubuntu 24.04 GitHub runner (glibc 2.39, CI run 47724050254), six runs drift:
+Every row agrees on the generation host and on some GitHub runner hosts (CI run
+47727554966). On another Ubuntu 24.04 runner host (CI run 47724050254, and the
+same on its rerun), six runs drift:
 
 - Rosenbrock drifts from search 26 onward, in the ill-conditioned tail where
   `|g|` is about `1e-5`. The drift grows from `1.3e-8` in `alpha` to `3e-6` in

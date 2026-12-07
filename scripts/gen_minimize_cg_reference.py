@@ -46,10 +46,10 @@ SCIPY_REPRO_RTOL = 1e-8
 # searches; later rows are reported, never failing. Counts, statuses, decisions and runs.csv compare on every row.
 # The Rust replay compares against the committed rows, so it does not depend on the prefix.
 PREFIX_MARGIN = 2
-# First search with a cell outside SCIPY_REPRO_RTOL on Ubuntu 24.04 (GitHub runner, AMD EPYC 7763, glibc 2.39, system
-# Python 3.12.3; CI run 47724050254, identical on its rerun). The data were generated on Ubuntu 22.04 (glibc 2.35), where
-# every row agrees. Rosenbrock drifts in the ill-conditioned tail (|g| ~ 1e-5): from 1.3e-8 in alpha at search 26 to 3e-6
-# in g and p by search 32, while its final point stays within 1e-8. The exponential corner runs use SciPy's forward-difference
+# First search with a cell outside SCIPY_REPRO_RTOL on one Ubuntu 24.04 GitHub runner host (CI run 47724050254, identical
+# on its rerun). Every row agrees on the generation host and on another runner host (CI run 47727554966): runners of the
+# same image differ in last-ulp results. Rosenbrock drifts in the ill-conditioned tail (|g| ~ 1e-5): from 1.3e-8 in alpha
+# at search 26 to 3e-6 in g and p by search 32, while its final point stays within 1e-8. The exponential corner runs use SciPy's forward-difference
 # gradient, whose step h ~ sqrt(eps) amplifies a one-ulp change of exp to about 1e-8 relative in g (observed up to 3.7e-8).
 PLATFORM_FIRST_OUTSIDE = {
     "rosenbrock_wolfe2": 26,

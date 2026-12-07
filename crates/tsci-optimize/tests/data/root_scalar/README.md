@@ -20,10 +20,11 @@ SciPy source provenance is commit
   for both `del2` and unaccelerated `iteration`.
 
 SciPy's test functions evaluate `exp`, `sin`, `pow` and NumPy sums through the
-host libm, and those results can differ by one ulp between platforms. Near a
-root the functions cancel, so on the Ubuntu 24.04 GitHub runner (glibc 2.39) a
-one-ulp change flipped signs and changed iteration counts relative to Ubuntu
-22.04 (glibc 2.35). The generator therefore gives SciPy each callback value
+host libm and NumPy's CPU-dispatched loops, and those results can differ by one
+ulp between hosts. Near a root the functions cancel. On one Ubuntu 24.04 GitHub
+runner host (CI run 47725828278), a one-ulp change flipped signs and changed
+iteration counts relative to the generation host. GitHub runners of the same
+image do not all reproduce each other bit for bit. The generator therefore gives SciPy each callback value
 (f, f′ and f″) computed by the same formula in 60-digit mpmath arithmetic on the
 same binary64 argument, rounded once to binary64. SciPy's constants,
 derivative expressions and branch conditions are kept. Every platform then

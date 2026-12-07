@@ -31,11 +31,11 @@ LEASTSQ_DATA = ROOT / "crates/tsci-optimize/tests/data/minpack/leastsq.csv"
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
 SCIPY_REPRO_RTOL = 1e-7
 # quadratic_jac stops on gtol, so its optimality ||J^T r||_inf (about 1.2e-11) is the rounding residue of 40 cancelling
-# products. The Ubuntu 24.04 GitHub runner (glibc 2.39; CI run 47725347097) gives a value 1.8e-5 relative, 2.2e-16 absolute,
-# away from the Ubuntu 22.04 (glibc 2.35) generation. x, fun and cost of the run stay within SCIPY_REPRO_RTOL there.
+# products. One Ubuntu 24.04 GitHub runner host (CI run 47725347097) gives a value 1.8e-5 relative, 2.2e-16 absolute, away
+# from the generation host; another (CI run 47727554966) reproduces it exactly. x, fun and cost stay within SCIPY_REPRO_RTOL.
 LEAST_SQUARES_EXCEPTIONS = {
     ("quadratic_jac", "optimality"): ToleranceException(
-        1e-4, "gtol stop: optimality is the rounding residue of J^T r (1.8e-5 relative, 2.2e-16 absolute, on Ubuntu 24.04)"
+        1e-4, "gtol stop: optimality is the rounding residue of J^T r (1.8e-5 relative, 2.2e-16 absolute, on one runner host)"
     ),
 }
 

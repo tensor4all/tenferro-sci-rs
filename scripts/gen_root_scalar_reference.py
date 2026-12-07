@@ -60,8 +60,8 @@ HEADER = reference_data.header(
 
 
 # Platform-independent callback values. SciPy's APS functions evaluate exp, sin, pow and sums through the host libm and
-# NumPy, whose last-ulp results differ between platforms (Ubuntu 22.04 / glibc 2.35 and the Ubuntu 24.04 GitHub runner /
-# glibc 2.39, CI run 47725828278). Near a root those functions cancel, so one ulp changed signs, iteration counts and even
+# NumPy, whose last-ulp results differ between hosts (the generation host and one Ubuntu 24.04 GitHub runner host, CI run
+# 47725828278; runners of the same image differ among themselves). Near a root those functions cancel, so one ulp changed signs, iteration counts and even
 # the returned root. The generator therefore hands SciPy each function's value rounded from MP_DPS-digit mpmath arithmetic
 # on the same binary64 argument: the same formula as SciPy's (including its constants, derivative expressions and branch
 # conditions), but a value every platform computes identically. SciPy's root-finding loops then use only IEEE arithmetic.

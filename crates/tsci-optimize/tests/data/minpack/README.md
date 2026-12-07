@@ -40,9 +40,9 @@ tolerance.
 The generator `--check` compares SciPy's regenerated floats within `1e-7`
 relative. It has one recorded exception, for the `optimality` of
 `quadratic_jac`, with a bound of `1e-4`. That run stops on `gtol`, so its
-optimality (about `1.2e-11`) is the rounding residue of `Jᵀr`. On the Ubuntu
-24.04 GitHub runner, it differs from the Ubuntu 22.04 generation by `1.8e-5`
-relative, which is `2.2e-16` absolute.
+optimality (about `1.2e-11`) is the rounding residue of `Jᵀr`. On one Ubuntu
+24.04 GitHub runner host, it differs from the generation host by `1.8e-5`
+relative, which is `2.2e-16` absolute. Another runner host reproduces it exactly.
 
 SciPy reports `least_squares(method="lm").nfev` excluding function calls used
 only to estimate a numerical Jacobian (since SciPy 1.16). The Rust report's
