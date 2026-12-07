@@ -5,10 +5,10 @@
 | Scalar special functions | `tsci-specials` | `tsci_specials` | `scipy.special` mapping table in [rustdoc](https://docs.rs/tsci-specials/latest/tsci_specials/#scipy-mapping); default `f64`, optional `Df64` with `xprec` |
 | Unconstrained optimization and line search | `tsci-optimize` | `tsci_optimize` | Unconstrained L-BFGS, BFGS and Moré–Thuente searches; `Vec<f64>` implements `Vector` |
 | AAA and interpolation | `tsci-interpolate` | `tsci_interpolate` | AAA, `BarycentricInterpolator` and `FloaterHormannInterpolator` for real or complex samples. `PPoly`, `CubicHermiteSpline`, `PchipInterpolator` and `Akima1DInterpolator` for piecewise interpolation. `RegularGridInterpolator` and `interpn` for rectilinear grids with flat row-major values |
+| Sample-based 1-D integration | `tsci-integrate` | `tsci_integrate` | `trapezoid`, `cumulative_trapezoid`, `simpson`, `cumulative_simpson`, and `romb` on `&[f64]` slices with `SampleSpacing::Uniform` or `SampleSpacing::Points` |
 
 The names with `tenferro-` are intended for tensor-facing wrappers, which are
-not yet workspace members. The planned quadrature core is `tsci-integrate`; it
-is not available as a package yet. See the [repository README](../../../../README.md)
+not yet workspace members. See the [repository README](../../../../README.md)
 for the current workspace status.
 
 The hyphenated Cargo package name is not the Rust import name: replace hyphens
