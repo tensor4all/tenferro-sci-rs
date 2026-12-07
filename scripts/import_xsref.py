@@ -830,17 +830,49 @@ def hyp_scale(f, args, v):
     return total
 
 
+def _cancelling_fsum(term, n):
+    """`sum(term(j) for j < n)` to the working precision although the terms cancel: repeated with the
+    bits they cancel by added (as `_cancelling_fsum` of `gen_specials_reference.py`). An exact zero
+    is returned after 4096 extra bits."""
+    extra = 0
+    while True:
+        with mp.workprec(mp.mp.prec + extra):
+            ts = [term(j) for j in range(n)]
+            total = mp.fsum(ts)
+            big = max(abs(t) for t in ts)
+        if total == 0:
+            if extra >= 4096:
+                return total
+            extra = max(64, 2 * extra)
+            continue
+        lost = int(mp.ceil(mp.log(big / abs(total), 2))) if big > abs(total) else 0
+        if lost + 16 <= extra:
+            return +total
+        extra = lost + 64
+
+
 def ref_hyp2f1(a, b, c, x):
     """2F1(a, b; c; x) for real x < 1, x = 1 and polynomial cases; None where it is complex or
     undefined (x > 1 with a non-terminating series, a pole of c reached before termination)."""
     if x > 1 and not (_is_neg_int(a) or _is_neg_int(b)):
         return None
-    if _is_neg_int(c) and not ((_is_neg_int(a) and a > c) or (_is_neg_int(b) and b > c)):
+    # `a = c` (or `b = c`) ends the series together with the pole: the terminated sum, the convention
+    # of xsf, SciPy and the implementation (#142: `a > c` left those rows without a value).
+    if _is_neg_int(c) and not ((_is_neg_int(a) and a >= c) or (_is_neg_int(b) and b >= c)):
         return None
     if x == 1 and not (_is_neg_int(a) or _is_neg_int(b)) and c - a - b <= 0:
         return None
     with mp.workprec(mp.mp.prec + extra_bits(a, b, c, x, 1)):
         a, b, c, x = (mp.mpf(v) for v in (a, b, c, x))
+        if _is_neg_int(c):
+            # The polynomial that ends at or before the pole of `c`: its finite sum, with the
+            # parameter nearer to zero as the degree (mpmath's hyp2f1 divides by `(c)_n` there).
+            for p, q in sorted(((a, b), (b, a)), key=lambda pq: -pq[0]):
+                if _is_neg_int(p) and p >= c:
+                    m = int(-p)
+                    return _cancelling_fsum(
+                        lambda j: mp.rf(-m, j) * mp.rf(q, j) / (mp.rf(c, j) * mp.factorial(j)) * x**j, m + 1
+                    )
         # mpmath's hypercomb splits c - a - b exactly only when it can; keep the arguments exact.
         v = mp.hyp2f1(a, b, c, x)
         return +mp.re(v) if isinstance(v, mp.mpc) and v.imag == 0 else +v
