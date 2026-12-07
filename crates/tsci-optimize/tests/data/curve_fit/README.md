@@ -47,11 +47,12 @@ All matrices (`sigma_2d`, `pcov`, `pcov_svd`) are flattened in column-major orde
   (`rtol = 1e-7`, `atol = 1e-12`).
 - Rust tests (`crates/tsci-optimize/tests/curve_fit_reference.rs`):
   - Against `popt_ls` / `pcov_svd` (same algorithm, colmat QR/SVD vs LAPACK):
-    `popt` within `rtol = 1e-6` (`atol = 1e-11`); `pcov` within `rtol = 1e-5`
-    (`atol = 1e-10`) for all full-rank cases (`1e-4` for `regression_2639` whose
-    6-parameter double-Gaussian Jacobian is moderately ill-conditioned).
+    `popt` within `rtol = 1e-6` (`atol = 1e-11`; measured worst `1.36e-8`);
+    `pcov` within `rtol = 1e-6` (`atol = 1e-10`; measured worst `4.32e-8`) for
+    all full-rank cases.
   - Against direct SciPy `curve_fit(method="lm")` (`popt` / `pcov`): `popt`
-    within `rtol = 1e-5` (`atol = 1e-10`); `pcov` within `rtol = 1e-3` (with
+    within `rtol = 1e-5` (`atol = 1e-10`; measured worst `5.01e-6`); `pcov`
+    within `rtol = 2e-4` (`atol = 1e-10`; measured worst `1.17e-4`, with
     diagonal-scaled tolerance `sqrt(|pcov_ii * pcov_jj|)` for small off-diagonal
     covariances), reflecting `leastsq`'s `gtol=0` stop and penultimate-iterate
     QR factor on nonlinear models.

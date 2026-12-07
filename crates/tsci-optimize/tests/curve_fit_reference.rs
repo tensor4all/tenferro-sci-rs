@@ -16,13 +16,12 @@ const INPUTS_DATA: &str = include_str!("data/curve_fit/inputs.csv");
 
 const POPT_LS_RTOL: f64 = 1e-6;
 const POPT_LS_ATOL: f64 = 1e-11;
-const PCOV_SVD_RTOL: f64 = 1e-5;
-const PCOV_SVD_REG2639_RTOL: f64 = 1e-4;
+const PCOV_SVD_RTOL: f64 = 1e-6;
 const PCOV_SVD_ATOL: f64 = 1e-10;
 
 const POPT_SCIPY_RTOL: f64 = 1e-5;
 const POPT_SCIPY_ATOL: f64 = 1e-10;
-const PCOV_SCIPY_RTOL: f64 = 1e-3;
+const PCOV_SCIPY_RTOL: f64 = 2e-4;
 const PCOV_SCIPY_ATOL: f64 = 1e-10;
 const CHISQ_RTOL: f64 = 1e-6;
 const CHISQ_ATOL: f64 = 1e-12;
@@ -273,7 +272,10 @@ fn diag_cov_from_std(sigma: &[f64]) -> Vec<f64> {
     cov
 }
 
-fn case_data(case: &Case, inputs: &HashMap<String, Dataset>) -> (Vec<f64>, Vec<f64>, Option<Sigma>) {
+fn case_data(
+    case: &Case,
+    inputs: &HashMap<String, Dataset>,
+) -> (Vec<f64>, Vec<f64>, Option<Sigma>) {
     let x_basic = vec![1.0, 2.0, 3.0, 4.0];
     let y_basic = vec![1.0, 3.2, 9.5, 13.7];
     let x_pcov = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
@@ -286,15 +288,7 @@ fn case_data(case: &Case, inputs: &HashMap<String, Dataset>) -> (Vec<f64>, Vec<f
         }
         "regression_2639" => (
             vec![
-                574.14200000000005,
-                574.154,
-                574.16499999999996,
-                574.17700000000002,
-                574.18799999999999,
-                574.19899999999996,
-                574.21100000000001,
-                574.22199999999998,
-                574.23400000000004,
+                574.142, 574.154, 574.165, 574.177, 574.188, 574.199, 574.211, 574.222, 574.234,
                 574.245,
             ],
             vec![
@@ -415,6 +409,17 @@ fn case_data(case: &Case, inputs: &HashMap<String, Dataset>) -> (Vec<f64>, Vec<f
 
 fn run_case(case: &Case, inputs: &HashMap<String, Dataset>) -> Report {
     let (x, y, sigma) = case_data(case, inputs);
+    let actual_sigma_kind = match &sigma {
+        None => "none",
+        Some(Sigma::Scalar(_)) => "scalar",
+        Some(Sigma::StdDev(_)) => "1d",
+        Some(Sigma::Covariance(_)) => "2d",
+    };
+    assert_eq!(
+        actual_sigma_kind, case.sigma_kind,
+        "{}: sigma_kind",
+        case.id
+    );
     let options = Options {
         sigma,
         absolute_sigma: case.absolute_sigma,
@@ -525,14 +530,27 @@ fn assert_pcov_close(
 fn scipy_reference_cases_match_popt_pcov_and_chisq() {
     let inputs = parse_inputs();
     let cases = parse_cases();
-    assert_eq!(cases.len(), 33, "expected all 33 recorded SciPy curve_fit cases");
+    assert_eq!(
+        cases.len(),
+        33,
+        "expected all 33 recorded SciPy curve_fit cases"
+    );
+
+    let mut worst_popt_ls = (0.0_f64, String::new());
+    let mut worst_pcov_svd = (0.0_f64, String::new());
+    let mut worst_popt_cf = (0.0_f64, String::new());
+    let mut worst_pcov_cf = (0.0_f64, String::new());
 
     for case in &cases {
         let report = run_case(case, &inputs);
         let n = case.p0.len();
 
         assert!(report.status.is_success(), "{}: solver status", case.id);
-        assert_eq!(report.n_observations, case.n_obs, "{}: n_observations", case.id);
+        assert_eq!(
+            report.n_observations, case.n_obs,
+            "{}: n_observations",
+            case.id
+        );
         assert_eq!(report.fvec.len(), case.n_obs, "{}: fvec length", case.id);
         assert_eq!(report.popt.len(), n, "{}: popt length", case.id);
         assert_eq!(report.pcov.len(), n * n, "{}: pcov length", case.id);
@@ -542,17 +560,62 @@ fn scipy_reference_cases_match_popt_pcov_and_chisq() {
             case.id
         );
         assert!(report.nfev >= 1, "{}: nfev", case.id);
-        assert!(report.function_evaluations >= report.nfev, "{}: function_evaluations", case.id);
+        assert!(
+            report.function_evaluations >= report.nfev,
+            "{}: function_evaluations",
+            case.id
+        );
         if case.jac == "analytic" {
             assert!(report.njev.is_some(), "{}: analytic njev present", case.id);
         } else {
-            assert_eq!(report.njev, None, "{}: finite-difference njev is None", case.id);
+            assert_eq!(
+                report.njev, None,
+                "{}: finite-difference njev is None",
+                case.id
+            );
         }
 
         // Compare against SciPy least_squares(method='lm') + SVD covariance.
-        assert_vec_close(&report.popt, &case.popt_ls, POPT_LS_RTOL, POPT_LS_ATOL, "popt_ls", &case.id);
+        assert_vec_close(
+            &report.popt,
+            &case.popt_ls,
+            POPT_LS_RTOL,
+            POPT_LS_ATOL,
+            "popt_ls",
+            &case.id,
+        );
         // Compare against SciPy curve_fit(method='lm') directly.
-        assert_vec_close(&report.popt, &case.popt, POPT_SCIPY_RTOL, POPT_SCIPY_ATOL, "popt", &case.id);
+        assert_vec_close(
+            &report.popt,
+            &case.popt,
+            POPT_SCIPY_RTOL,
+            POPT_SCIPY_ATOL,
+            "popt",
+            &case.id,
+        );
+
+        for (&a, &e) in report.popt.iter().zip(&case.popt_ls) {
+            let scale = a.abs().max(e.abs());
+            let rel = if scale > POPT_LS_ATOL {
+                (a - e).abs() / scale
+            } else {
+                0.0
+            };
+            if rel > worst_popt_ls.0 {
+                worst_popt_ls = (rel, case.id.clone());
+            }
+        }
+        for (&a, &e) in report.popt.iter().zip(&case.popt) {
+            let scale = a.abs().max(e.abs());
+            let rel = if scale > POPT_SCIPY_ATOL {
+                (a - e).abs() / scale
+            } else {
+                0.0
+            };
+            if rel > worst_popt_cf.0 {
+                worst_popt_cf = (rel, case.id.clone());
+            }
+        }
 
         let chisq_err = (report.chisq - case.chisq).abs();
         let chisq_bound = CHISQ_ATOL.max(CHISQ_RTOL * report.chisq.abs().max(case.chisq.abs()));
@@ -583,16 +646,11 @@ fn scipy_reference_cases_match_popt_pcov_and_chisq() {
                 case.id
             );
         } else {
-            let svd_rtol = if case.id == "regression_2639" {
-                PCOV_SVD_REG2639_RTOL
-            } else {
-                PCOV_SVD_RTOL
-            };
             assert_pcov_close(
                 &report.pcov,
                 &case.pcov_svd,
                 n,
-                svd_rtol,
+                PCOV_SVD_RTOL,
                 PCOV_SVD_ATOL,
                 "pcov_svd",
                 &case.id,
@@ -607,10 +665,43 @@ fn scipy_reference_cases_match_popt_pcov_and_chisq() {
                 &case.id,
             );
 
+            for j in 0..n {
+                for i in 0..n {
+                    let idx = i + j * n;
+                    let diag_svd =
+                        (case.pcov_svd[i + i * n].abs() * case.pcov_svd[j + j * n].abs()).sqrt();
+                    let scale_svd = report.pcov[idx]
+                        .abs()
+                        .max(case.pcov_svd[idx].abs())
+                        .max(diag_svd);
+                    if scale_svd > PCOV_SVD_ATOL {
+                        let rel = (report.pcov[idx] - case.pcov_svd[idx]).abs() / scale_svd;
+                        if rel > worst_pcov_svd.0 {
+                            worst_pcov_svd = (rel, case.id.clone());
+                        }
+                    }
+                    let diag_cf = (case.pcov[i + i * n].abs() * case.pcov[j + j * n].abs()).sqrt();
+                    let scale_cf = report.pcov[idx]
+                        .abs()
+                        .max(case.pcov[idx].abs())
+                        .max(diag_cf);
+                    if scale_cf > PCOV_SCIPY_ATOL {
+                        let rel = (report.pcov[idx] - case.pcov[idx]).abs() / scale_cf;
+                        if rel > worst_pcov_cf.0 {
+                            worst_pcov_cf = (rel, case.id.clone());
+                        }
+                    }
+                }
+            }
+
             // Symmetry and non-negative diagonal of finite covariance.
             for j in 0..n {
                 let diag = report.pcov_at(j, j).unwrap();
-                assert!(diag >= 0.0 && diag.is_finite(), "{}: diag({j})={diag}", case.id);
+                assert!(
+                    diag >= 0.0 && diag.is_finite(),
+                    "{}: diag({j})={diag}",
+                    case.id
+                );
                 for i in 0..n {
                     let a = report.pcov_at(i, j).unwrap();
                     let b = report.pcov_at(j, i).unwrap();
@@ -625,6 +716,20 @@ fn scipy_reference_cases_match_popt_pcov_and_chisq() {
             assert_eq!(report.pcov_at(n, 0), None);
         }
     }
+
+    println!(
+        "worst relative errors across 33 cases:\n  \
+         vs SciPy least_squares+SVD: popt={:.3e} ({}), pcov={:.3e} ({})\n  \
+         vs SciPy curve_fit(lm):     popt={:.3e} ({}), pcov={:.3e} ({})",
+        worst_popt_ls.0,
+        worst_popt_ls.1,
+        worst_pcov_svd.0,
+        worst_pcov_svd.1,
+        worst_popt_cf.0,
+        worst_popt_cf.1,
+        worst_pcov_cf.0,
+        worst_pcov_cf.1,
+    );
 }
 
 #[test]
@@ -659,8 +764,22 @@ fn sigma_scaling_and_covariance_equivalences_hold() {
         },
     )
     .unwrap();
-    assert_vec_close(&r_rel.perr(), &[0.20659803, 0.57204404], 1e-5, 0.0, "perr_rel", "test_pcov");
-    assert_vec_close(&r_rel.pcov, &r_rel3.pcov, 1e-6, 1e-12, "pcov_rel_scale_invariance", "test_pcov");
+    assert_vec_close(
+        &r_rel.perr(),
+        &[0.20659803, 0.57204404],
+        1e-5,
+        0.0,
+        "perr_rel",
+        "test_pcov",
+    );
+    assert_vec_close(
+        &r_rel.pcov,
+        &r_rel3.pcov,
+        1e-6,
+        1e-12,
+        "pcov_rel_scale_invariance",
+        "test_pcov",
+    );
 
     let r_abs = curve_fit(
         model_linear,
@@ -686,9 +805,23 @@ fn sigma_scaling_and_covariance_equivalences_hold() {
         },
     )
     .unwrap();
-    assert_vec_close(&r_abs.perr(), &[0.30714756, 0.85045308], 1e-5, 0.0, "perr_abs", "test_pcov");
+    assert_vec_close(
+        &r_abs.perr(),
+        &[0.30714756, 0.85045308],
+        1e-5,
+        0.0,
+        "perr_abs",
+        "test_pcov",
+    );
     let expected_9x: Vec<f64> = r_abs.pcov.iter().map(|v| 9.0 * v).collect();
-    assert_vec_close(&r_abs3.pcov, &expected_9x, 1e-6, 1e-12, "pcov_abs_9x", "test_pcov");
+    assert_vec_close(
+        &r_abs3.pcov,
+        &expected_9x,
+        1e-6,
+        1e-12,
+        "pcov_abs_9x",
+        "test_pcov",
+    );
 
     // Scalar sigma matches constant 1-D sigma.
     let xb = [1.0, 2.0, 3.0, 4.0];
@@ -718,8 +851,22 @@ fn sigma_scaling_and_covariance_equivalences_hold() {
             },
         )
         .unwrap();
-        assert_vec_close(&r_scalar.popt, &r_vec.popt, 1e-12, 1e-12, "scalar_vs_1d_popt", "scalar_sigma");
-        assert_vec_close(&r_scalar.pcov, &r_vec.pcov, 1e-12, 1e-12, "scalar_vs_1d_pcov", "scalar_sigma");
+        assert_vec_close(
+            &r_scalar.popt,
+            &r_vec.popt,
+            1e-12,
+            1e-12,
+            "scalar_vs_1d_popt",
+            "scalar_sigma",
+        );
+        assert_vec_close(
+            &r_scalar.pcov,
+            &r_vec.pcov,
+            1e-12,
+            1e-12,
+            "scalar_vs_1d_pcov",
+            "scalar_sigma",
+        );
     }
 
     // Correlated rotated 2-D covariance gives the same fit as the unrotated 1-D problem.
@@ -753,8 +900,22 @@ fn sigma_scaling_and_covariance_equivalences_hold() {
             },
         )
         .unwrap();
-        assert_vec_close(&r1.popt, &r2.popt, 1e-7, 1e-12, "rotated_popt", "rotated_cov");
-        assert_vec_close(&r1.pcov, &r2.pcov, 1e-6, 1e-12, "rotated_pcov", "rotated_cov");
+        assert_vec_close(
+            &r1.popt,
+            &r2.popt,
+            1e-7,
+            1e-12,
+            "rotated_popt",
+            "rotated_cov",
+        );
+        assert_vec_close(
+            &r1.pcov,
+            &r2.pcov,
+            1e-6,
+            1e-12,
+            "rotated_pcov",
+            "rotated_cov",
+        );
     }
 }
 
@@ -825,8 +986,22 @@ fn nan_omit_matches_manual_filtering_for_all_sigma_kinds() {
         .unwrap();
 
         assert_eq!(r_omit.n_observations, m_clean, "{name}: n_observations");
-        assert_vec_close(&r_omit.popt, &r_clean.popt, 1e-12, 1e-12, "omit_vs_clean_popt", name);
-        assert_vec_close(&r_omit.pcov, &r_clean.pcov, 1e-12, 1e-12, "omit_vs_clean_pcov", name);
+        assert_vec_close(
+            &r_omit.popt,
+            &r_clean.popt,
+            1e-12,
+            1e-12,
+            "omit_vs_clean_popt",
+            name,
+        );
+        assert_vec_close(
+            &r_omit.pcov,
+            &r_clean.pcov,
+            1e-12,
+            1e-12,
+            "omit_vs_clean_pcov",
+            name,
+        );
     }
 }
 
@@ -906,7 +1081,10 @@ fn rank_deficient_collinear_parameters_return_inf_pcov() {
     )
     .unwrap();
     assert!(report.covariance_indeterminate);
-    assert!(report.pcov.iter().all(|v| v.is_infinite() && v.is_sign_positive()));
+    assert!(report
+        .pcov
+        .iter()
+        .all(|v| v.is_infinite() && v.is_sign_positive()));
     assert!((report.popt[0] + report.popt[1] - 1.98).abs() < 0.05);
 }
 
@@ -951,7 +1129,14 @@ fn invalid_inputs_and_callback_errors_are_reported() {
 
     // Too few observations (initial and after NanPolicy::Omit)
     assert_eq!(
-        curve_fit(model_linear, &[1.0], &[2.0], &[1.0, 0.0], &Options::default()).unwrap_err(),
+        curve_fit(
+            model_linear,
+            &[1.0],
+            &[2.0],
+            &[1.0, 0.0],
+            &Options::default()
+        )
+        .unwrap_err(),
         Error::TooFewDataPoints {
             observations: 1,
             parameters: 2
@@ -1127,6 +1312,110 @@ fn invalid_inputs_and_callback_errors_are_reported() {
             status: least_squares::LeastSquaresStatus::MaxNfev
         })
     ));
+
+    // Non-finite entry inside 2-D covariance matrix
+    let mut bad_cov = diag_cov_from_std(&[1.0, 1.0, 1.0, 1.0]);
+    bad_cov[5] = f64::NAN;
+    assert_eq!(
+        curve_fit(
+            model_linear,
+            &x,
+            &y,
+            &[1.0, 0.0],
+            &Options {
+                sigma: Some(Sigma::Covariance(bad_cov)),
+                ..Options::default()
+            }
+        )
+        .unwrap_err(),
+        Error::InvalidSigmaValue { index: 5 }
+    );
+
+    // Non-finite model output and non-finite Jacobian output (with 2-D covariance transform)
+    let id_cov = diag_cov_from_std(&[1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(
+        curve_fit(
+            |_, _| vec![1.0, f64::NAN, 3.0, 4.0],
+            &x,
+            &y,
+            &[1.0, 0.0],
+            &Options {
+                sigma: Some(Sigma::Covariance(id_cov.clone())),
+                ..Options::default()
+            }
+        )
+        .unwrap_err(),
+        Error::Solver(least_squares::Error::NonFiniteResidual { index: 1 })
+    );
+    assert_eq!(
+        curve_fit_with_jacobian(
+            model_linear,
+            |_, _| vec![1.0, 2.0, f64::INFINITY, 4.0, 1.0, 1.0, 1.0, 1.0],
+            &x,
+            &y,
+            &[1.0, 0.0],
+            &Options {
+                sigma: Some(Sigma::Covariance(id_cov)),
+                ..Options::default()
+            }
+        )
+        .unwrap_err(),
+        Error::Solver(least_squares::Error::NonFiniteJacobian { index: 2 })
+    );
+
+    // Exact zero-residual starting guess with max_nfev = Some(1) still computes pcov via fallback.
+    let zero_fd = curve_fit(
+        model_linear,
+        &x,
+        &y,
+        &[2.0, 0.0],
+        &Options {
+            sigma: Some(Sigma::Scalar(0.5)),
+            absolute_sigma: true,
+            solver: least_squares::Options {
+                max_nfev: Some(1),
+                ..least_squares::Options::default()
+            },
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(!zero_fd.covariance_indeterminate);
+    assert_vec_close(
+        &zero_fd.popt,
+        &[2.0, 0.0],
+        1e-12,
+        1e-12,
+        "zero_fd_popt",
+        "zero_start",
+    );
+
+    let zero_jac = curve_fit_with_jacobian(
+        model_linear,
+        jac_linear,
+        &x,
+        &y,
+        &[2.0, 0.0],
+        &Options {
+            sigma: Some(Sigma::Scalar(0.5)),
+            absolute_sigma: true,
+            solver: least_squares::Options {
+                max_nfev: Some(1),
+                ..least_squares::Options::default()
+            },
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(!zero_jac.covariance_indeterminate);
+    assert_vec_close(
+        &zero_fd.pcov,
+        &zero_jac.pcov,
+        1e-7,
+        1e-12,
+        "zero_fd_vs_jac_pcov",
+        "zero_start",
+    );
 
     // Confirm module re-export path compiles cleanly.
     let _ = curve_fit::Method::default();
