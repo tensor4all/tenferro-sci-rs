@@ -17,7 +17,7 @@ the license notices must agree: a row that says **Port** or **Derived
 (license)** names a license or notice file that is present in that crate, and
 every license or notice file in a crate is named by at least one row.
 
-**Status of this file.** The `tsci-optimize` and `tsci-interpolate` rows were checked
+**Status of this file.** The `tsci-optimize`, `tsci-interpolate`, and `tsci-integrate` rows were checked
 against the module headers and the license files of the crates. The `tsci-specials`
 lineage is taken from its license files and the module headers of `src/xsf/`.
 The per-function algorithm origins are partly mapped: the Gauss quadrature
@@ -41,7 +41,7 @@ addition to, not in place of, the upstream citations.
     computing in Python,” *Nature Methods* 17, 261–272 (2020),
     [doi:10.1038/s41592-019-0686-2](https://doi.org/10.1038/s41592-019-0686-2)
     ([scipy.org/citing-scipy](https://scipy.org/citing-scipy/)). Cite it
-    when you use `tsci-optimize`, `tsci-interpolate` or `tsci-specials`.
+    when you use `tsci-optimize`, `tsci-interpolate`, `tsci-integrate` or `tsci-specials`.
   - **mpmath** (used to generate reference data) ships a `CITATION.bib`
     (“mpmath: a Python library for arbitrary-precision floating-point
     arithmetic”, The mpmath development team, <https://mpmath.org/>): cite it
@@ -144,6 +144,13 @@ ported from them (header of `src/lbfgs/mod.rs`), so they have no row.
 | `tsci-interpolate` | Reference data (`tests/data/aaa`) | SciPy 1.16.3 (numpy 2.3.5), run by `scripts/gen_interpolate_aaa_reference.py` | Generated (runtime): recorded `scipy.interpolate.AAA` runs | — |
 | `tsci-interpolate` | Reference data (`tests/data/barycentric` and `tests/data/regular_grid`) | SciPy 1.16.3 and mpmath 1.3.0, run by `scripts/gen_interpolate_barycentric_reference.py` and `scripts/gen_interpolate_regular_grid_reference.py` | Generated (runtime): SciPy values and independent high-precision references | — |
 | `tsci-interpolate` | Reference data (`tests/data/piecewise`) | SciPy 1.16.3, run by `scripts/gen_interpolate_piecewise_reference.py` | Generated (runtime): SciPy coefficients, values, derivatives, integrals, and roots. Tests separately check analytic roots | — |
+
+### `tsci-integrate` (`crates/tsci-integrate`)
+
+| Component | Role | Design/code provenance | Relationship | License file |
+| --- | --- | --- | --- | --- |
+| `tsci_integrate::samples` | Sample-based integration (`trapezoid`, `cumulative_trapezoid`, `simpson`, `cumulative_simpson`, `romb`) | [SciPy](https://github.com/scipy/scipy) `scipy/integrate/_quadrature.py` v1.16.3 at `b9105ccc2237f57acb1060202cd77f6dd264fb34` | Port: `src/samples.rs` names SciPy's file, commit and functions, including Cartwright's even-`N` Simpson correction and cumulative Simpson subinterval rules | `LICENSE-BSD-3-Clause-scipy` |
+| `tsci-integrate` | Reference data (`tests/data/samples/cases.csv`) | SciPy 1.16.3, NumPy 2.3.5, and mpmath 1.3.0, run by `scripts/gen_integrate_samples_reference.py` | Generated (runtime): recorded SciPy 1.16.3 results and two-precision mpmath exact integrals | — |
 
 ### `tsci-specials` (`crates/tsci-specials`)
 
@@ -250,4 +257,6 @@ are welcome. The original DOIs were checked against Crossref on 2026-11-29.
 | Wright omega / Fritsch–Shafer–Crowley iteration | `tsci_specials::wrightomega` | P. Lawrence, R. M. Corless, D. J. Jeffrey, “Algorithm 917: Complex double-precision evaluation of the Wright ω function,” *ACM Trans. Math. Softw.* 38(3), Article 20 (2012), [doi:10.1145/2168773.2168779](https://doi.org/10.1145/2168773.2168779) |
 | Error-free two-word transformations | `tsci-specials` binary64 kernels | D. E. Knuth, *The Art of Computer Programming*, Vol. 2 (TwoSum); T. J. Dekker, “A floating-point technique for extending the available precision,” *Numer. Math.* 18(3), 224–242 (1971), [doi:10.1007/BF01397083](https://doi.org/10.1007/BF01397083) |
 | Gauss quadrature from orthogonal-polynomial recurrences; large-order Hermite asymptotics | `tsci_specials::roots_*` | G. H. Golub and J. H. Welsch, “Calculation of Gauss Quadrature Rules,” *Math. Comp.* 23(106), 221–230 (1969), [doi:10.1090/S0025-5718-69-99647-1](https://doi.org/10.1090/S0025-5718-69-99647-1); A. Townsend, T. Trogdon, and S. Olver, “Fast computation of Gauss quadrature nodes and weights on the whole real line,” *IMA J. Numer. Anal.* 36(1), 337–358 (2016), [doi:10.1093/imanum/drv002](https://doi.org/10.1093/imanum/drv002) |
+| Irregularly spaced / even-`N` Simpson and cumulative Simpson rules | `tsci_integrate::{simpson, cumulative_simpson}` | K. V. Cartwright, “Simpson's Rule Cumulative Integration with MS Excel and Irregularly-spaced Data,” *Journal of Mathematical Sciences and Mathematics Education* 12(2), 1–9 (2017) (as cited in SciPy `scipy/integrate/_quadrature.py`, equations (8) and (10)) |
+| Romberg integration (Richardson extrapolation of trapezoidal rule) | `tsci_integrate::romb` | W. Romberg, “Vereinfachte numerische Integration,” *Det Kongelige Norske Videnskabers Selskabs Forhandlinger* 28(7), 30–36 (1955) |
 | Per-function algorithms of every other `tsci-specials` family (gamma family, elliptic integrals, Carlson forms, error functions, `owens_t`, `stirling2`, `trigamma`, orthogonal-polynomial evaluation functions, `hyp2f1`, Legendre, elementary helpers, `few_special_functions` families) | `tsci-specials` | **Not yet mapped** |

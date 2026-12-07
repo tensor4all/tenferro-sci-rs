@@ -18,12 +18,16 @@ For detailed package boundaries and numerical contracts, read
 - Use `tsci-interpolate` for AAA rational approximation, one-dimensional
   polynomial, rational and piecewise interpolation, and interpolation on
   rectilinear grids corresponding to `scipy.interpolate`.
+- Use `tsci-integrate` for sample-based 1-D numerical integration (`trapezoid`,
+  `cumulative_trapezoid`, `simpson`, `cumulative_simpson`, `romb`) corresponding
+  to `scipy.integrate`.
 - The tensor-facing `tenferro-*` wrappers are planned; the current crates are
   independent cores and do not accept tenferro tensors.
 
 Cargo package names use hyphens; Rust crate identifiers use underscores:
 `tsci-specials` becomes `tsci_specials`, `tsci-optimize` becomes
-`tsci_optimize`, and `tsci-interpolate` becomes `tsci_interpolate`.
+`tsci_optimize`, `tsci-interpolate` becomes `tsci_interpolate`, and
+`tsci-integrate` becomes `tsci_integrate`.
 
 ## Check the limits before calling
 

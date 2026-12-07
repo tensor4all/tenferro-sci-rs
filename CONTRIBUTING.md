@@ -17,10 +17,10 @@ This file only records what is specific to `tenferro-sci-rs`. The repository's o
   and doc of `tsci-specials` with `--features xprec` as extra steps of the same required job. See the
   [CI jobs](.github/workflows/checks.yml). GPU features are added with the first GPU path.
 - **Platforms**: workspace tests run on Linux x86_64. CI compile-checks the
-  independent cores `tsci-specials`, `tsci-optimize` and `tsci-interpolate` for
-  `wasm32-unknown-unknown`, including `tsci-specials` with `--features xprec`; this
-  does not claim that they run in a WebAssembly runtime. Other target platforms
-  are not claimed yet.
+  independent cores `tsci-specials`, `tsci-optimize`, `tsci-interpolate` and
+  `tsci-integrate` for `wasm32-unknown-unknown`, including `tsci-specials` with
+  `--features xprec`; this does not claim that they run in a WebAssembly
+  runtime. Other target platforms are not claimed yet.
 - **Local gate**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --profile ci --workspace`, `cargo clippy -p tsci-specials --features xprec --all-targets -- -D warnings`,
   `cargo test --profile ci -p tsci-specials --features xprec`, and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`.
