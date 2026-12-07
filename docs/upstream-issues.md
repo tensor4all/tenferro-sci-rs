@@ -2185,3 +2185,18 @@ calling the slow generic routine. Upstream: not reported.
     (`df = 1e8`) is `1.0000000908e8`, the value is `9.9999988e7`; and returns its bounds where no
     `df` solves the equation (`stdtridf(0.3, -1e-3)` is `1e10`; here NaN).
   - `stdtr(1, -1)` is `0.24999999999999978`, the value is `1/4` (4 ulp).
+
+## SciPy 1.16.3: `newton_cotes` error coefficient loses digits for untabulated orders
+
+- **Affects:** `scipy.integrate.newton_cotes` in SciPy 1.16.3 for orders without a tabulated
+  entry (`N > 14`, or non-equally spaced positions).
+- **Evidence:** against mpmath at two precisions (`scripts/gen_integrate_quad_reference.py`), the
+  returned error coefficient `B` has relative error `7e-6` for `newton_cotes(15)`, `8e-2` for
+  `newton_cotes(20)` and `2.6e-5` for 17 equally spaced positions with `equal=1`. The weights are
+  accurate to about `1e-11` of `max |w|`.
+- **Cause:** `B = B_N - dot(y**p, a)` subtracts two nearly equal numbers, and the weights `a`
+  come from an inverse of an ill-conditioned Vandermonde matrix.
+- **Here:** `tsci_integrate::newton_cotes` solves the moment system with colmat and refinement and
+  agrees with mpmath within the tolerances stated in `tests/fixed_newton.rs`; the SciPy comparison of
+  `B` is skipped at order 20 and loosened at orders 15 and 17. Not reported upstream.
+
