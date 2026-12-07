@@ -23,11 +23,21 @@ import numpy as np
 import scipy
 from scipy.optimize import least_squares, leastsq as scipy_leastsq
 
+from reference_data import ToleranceException
+
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates/tsci-optimize/tests/data/minpack/least_squares.csv"
 LEASTSQ_DATA = ROOT / "crates/tsci-optimize/tests/data/minpack/leastsq.csv"
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
 SCIPY_REPRO_RTOL = 1e-7
+# quadratic_jac stops on gtol, so its optimality ||J^T r||_inf (about 1.2e-11) is the rounding residue of 40 cancelling
+# products. The Ubuntu 24.04 GitHub runner (glibc 2.39; CI run 47725347097) gives a value 1.8e-5 relative, 2.2e-16 absolute,
+# away from the Ubuntu 22.04 (glibc 2.35) generation. x, fun and cost of the run stay within SCIPY_REPRO_RTOL there.
+LEAST_SQUARES_EXCEPTIONS = {
+    ("quadratic_jac", "optimality"): ToleranceException(
+        1e-4, "gtol stop: optimality is the rounding residue of J^T r (1.8e-5 relative, 2.2e-16 absolute, on Ubuntu 24.04)"
+    ),
+}
 
 
 def rosenbrock(x):
@@ -242,7 +252,7 @@ def main() -> int:
             if old[column] != new[column]:
                 print(f"{old['id']}: {column} differs: committed={old[column]} regenerated={new[column]}")
                 bad += 1
-    bad += check(old_rows, new_rows, ["x", "fun", "cost", "optimality"], SCIPY_REPRO_RTOL, {})
+    bad += check(old_rows, new_rows, ["x", "fun", "cost", "optimality"], SCIPY_REPRO_RTOL, LEAST_SQUARES_EXCEPTIONS)
     if bad:
         return 1
     if not LEASTSQ_DATA.exists():
