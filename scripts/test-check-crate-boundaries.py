@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Tests for the public-API-only gate of check-crate-boundaries.py (#2694 step 4).
+
+Derived from tensor4all/tenferro-rs `scripts/test-check-crate-boundaries.py`
+at commit c557fc1b07af680627ca3aa3c045788679219150, adapted for tenferro-sci-rs
+workspace discovery (`tenferro-*` workspace members; `tsci-*` cores out of scope).
+
+A gate whose failure has not been demonstrated is not a gate: `Violation*` fixtures must be
+reported, `Legitimate*` fixtures must not, so an edit that stops the script detecting (or
+makes it over-fire) fails here.
+"""
+
+import contextlib
+import importlib.util
+import io
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("check_crate_boundaries", SCRIPTS / "check-crate-boundaries.py")
+gate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gate)
+
+
+def workspace_toml(members, ws_deps=""):
+    members_list = ", ".join(f'"{m}"' for m in members)
+    deps_block = f"\n[workspace.dependencies]\n{ws_deps}\n" if ws_deps else ""
+    return f"[workspace]\nresolver = \"3\"\nmembers = [{members_list}]\n{deps_block}"
+
+
+def manifest(name, deps="", lib="", features=""):
+    feat_block = f"\n[features]\n{features}\n" if features else ""
+    return f'[package]\nname = "{name}"\nversion = "0.1.0"\n{lib}{feat_block}\n[dependencies]\n{deps}\n'
+
+
+def dep(name):
+    return f'{name} = {{ path = "../{name}" }}\n'
+
+
+# Mock upstream crates placed under crates/ (NOT listed as workspace members, so only
+# the extension crate under test is selected by `extension_crates(root)`).
+BASE = {
+    "crates/tenferro-gpu/Cargo.toml": manifest("tenferro-gpu"),
+    "crates/tenferro-gpu/src/lib.rs": (
+        "#[doc(hidden)]\npub struct CudaEngine;\n"
+        "#[doc(hidden)]\npub mod raw {\n    pub fn with_cuda_engine() {}\n}\n"
+        "#[doc(hidden)] pub fn inline_hidden() {}\n"
+        "#[doc(hidden)]\npub use inner::ReExportedHidden;\n"
+        "pub struct PublicWindow;\n"
+        "pub struct Holder;\nimpl Holder {\n    #[doc(hidden)]\n    pub fn internal_method(&self) {}\n}\n"
+    ),
+    "crates/tenferro-internal-ops/Cargo.toml": manifest(
+        "tenferro-internal-ops", lib='[lib]\nname = "tenferro_ops"\n'
+    ),
+    "crates/tenferro-internal-ops/src/lib.rs": "pub struct Op;\n",
+    "crates/tenferro-cpu-basic/Cargo.toml": manifest("tenferro-cpu-basic"),
+    "crates/tenferro-cpu-basic/src/lib.rs": "pub struct PooledUninitOutput;\n",
+    "crates/tsci-core/Cargo.toml": manifest("tsci-core"),
+    "crates/tsci-core/src/lib.rs": "pub fn pure() {}\n",
+}
+
+
+def build(tmp, extra, *, members=("crates/tenferro-krylov", "crates/tsci-core"), ws_deps=""):
+    files = {
+        "Cargo.toml": workspace_toml(members, ws_deps=ws_deps),
+        **BASE,
+        **extra,
+    }
+    for rel, text in files.items():
+        path = Path(tmp) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
+def run(extra, allowances=None, *, members=("crates/tenferro-krylov", "crates/tsci-core"), ws_deps=""):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        build(tmp, extra, members=members, ws_deps=ws_deps)
+        crates = gate.extension_crates(root)
+        return [
+            *gate.check_extension_features_use_public_crates(root, crates),
+            *gate.check_extensions_use_public_api_only(root, crates, allowances or {}),
+        ]
+
+
+def ext_crate(deps, src, *, name="tenferro-krylov", features=""):
+    return {
+        f"crates/{name}/Cargo.toml": manifest(name, deps, features=features),
+        f"crates/{name}/src/lib.rs": src,
+    }
+
+
+class WorkspaceDiscovery(unittest.TestCase):
+    def test_discovers_only_tenferro_workspace_members(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build(
+                tmp,
+                ext_crate("", "pub fn f() {}\n"),
+                members=("crates/tenferro-krylov", "crates/tsci-core"),
+            )
+            self.assertEqual(gate.extension_crates(root), ("crates/tenferro-krylov",))
+
+    def test_empty_extension_set_when_only_tsci_cores_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build(tmp, {}, members=("crates/tsci-core",))
+            self.assertEqual(gate.extension_crates(root), ())
+            self.assertEqual(gate.check_extensions_use_public_api_only(root, (), {}), [])
+
+
+class ViolationFixtures(unittest.TestCase):
+    def test_internal_crate_dependency_is_reported(self):
+        found = run(ext_crate(dep("tenferro-internal-ops"), "pub fn f() {}\n"))
+        self.assertTrue(any("tenferro-internal-ops" in v and "Cargo.toml" in v for v in found), found)
+
+    def test_renamed_internal_dependency_is_reported(self):
+        deps = 'ops = { package = "tenferro-internal-ops", path = "../tenferro-internal-ops" }\n'
+        found = run(ext_crate(deps, "pub fn f() {}\n"))
+        self.assertTrue(any("tenferro-internal-ops" in v for v in found), found)
+
+    def test_workspace_inherited_renamed_internal_dependency_is_reported(self):
+        ws_deps = 'ops = { package = "tenferro-internal-ops", version = "0.13.0" }\n'
+        deps = "ops.workspace = true\n"
+        found = run(ext_crate(deps, "pub fn f() {}\n"), ws_deps=ws_deps)
+        self.assertTrue(any("tenferro-internal-ops" in v and "Cargo.toml" in v for v in found), found)
+
+    def test_feature_forwarding_from_internal_crate_is_reported(self):
+        deps = 'ops = { package = "tenferro-internal-ops", path = "../tenferro-internal-ops", optional = true }\n'
+        found = run(ext_crate(deps, "pub fn f() {}\n", features='cuda = ["ops?/cuda"]'))
+        self.assertTrue(any("feature `cuda`" in v and "tenferro-internal-ops" in v for v in found), found)
+
+    def test_internal_crate_use_in_source_is_reported_by_lib_name(self):
+        found = run(ext_crate("", "use tenferro_ops::Op;\n"))
+        self.assertTrue(any("lib.rs:1" in v and "tenferro_ops" in v for v in found), found)
+
+    def test_unknown_tenferro_internal_ident_in_source_is_reported(self):
+        found = run(ext_crate("", "use tenferro_internal_future::Secret;\n"))
+        self.assertTrue(any("lib.rs:1" in v and "tenferro_internal_future" in v for v in found), found)
+
+    def test_implementation_crate_dependency_and_use_are_reported(self):
+        found = run(
+            ext_crate(
+                dep("tenferro-cpu-basic"),
+                "fn f() { let _ = tenferro_cpu_basic::PooledUninitOutput; }\n",
+            )
+        )
+        self.assertTrue(any("Cargo.toml" in v and "tenferro-cpu-basic" in v for v in found), found)
+        self.assertTrue(any("lib.rs:1" in v for v in found), found)
+
+    def test_hidden_item_in_use_group_is_reported(self):
+        found = run(ext_crate(dep("tenferro-gpu"), "use tenferro_gpu::{CudaEngine, PublicWindow};\n"))
+        self.assertEqual(sum("CudaEngine" in v for v in found), 1, found)
+        self.assertFalse(any("PublicWindow" in v for v in found), found)
+
+    def test_hidden_item_inline_hidden_module_and_pub_use_are_reported(self):
+        found = run(
+            ext_crate(
+                dep("tenferro-gpu"),
+                "fn f() {\n"
+                "    tenferro_gpu::raw::with_cuda_engine();\n"
+                "    let _ = tenferro_gpu::CudaEngine;\n"
+                "    tenferro_gpu::inline_hidden();\n"
+                "    let _ = tenferro_gpu::ReExportedHidden;\n"
+                "}\n",
+            )
+        )
+        self.assertTrue(any("raw" in v and "lib.rs:2" in v for v in found), found)
+        self.assertTrue(any("CudaEngine" in v and "lib.rs:3" in v for v in found), found)
+        self.assertTrue(any("inline_hidden" in v and "lib.rs:4" in v for v in found), found)
+        self.assertTrue(any("ReExportedHidden" in v and "lib.rs:5" in v for v in found), found)
+
+    def test_dev_dependency_is_reported(self):
+        text = manifest("tenferro-krylov") + "[dev-dependencies]\n" + dep("tenferro-internal-ops")
+        found = run({**ext_crate("", "pub fn f() {}\n"), "crates/tenferro-krylov/Cargo.toml": text})
+        self.assertTrue(any("tenferro-internal-ops" in v for v in found), found)
+
+
+class LegitimateFixtures(unittest.TestCase):
+    def test_public_item_of_a_gpu_crate_with_hidden_items_is_accepted(self):
+        self.assertEqual(run(ext_crate(dep("tenferro-gpu"), "use tenferro_gpu::PublicWindow;\n")), [])
+
+    def test_hidden_names_in_comments_and_strings_are_accepted(self):
+        src = (
+            "// tenferro_gpu::CudaEngine\n"
+            "/* tenferro_ops::Op /* nested tenferro_cpu_basic */ */\n"
+            'const S: &str = "tenferro_gpu::CudaEngine tenferro_ops";\n'
+            'const R: &str = r#"tenferro_gpu::raw::with_cuda_engine()"#;\n'
+        )
+        self.assertEqual(run(ext_crate(dep("tenferro-gpu"), src)), [])
+
+    def test_hidden_method_is_not_a_path_item(self):
+        # Documented limit: methods are not nameable by path; only path items are checked.
+        self.assertEqual(
+            run(ext_crate(dep("tenferro-gpu"), "fn f(h: tenferro_gpu::Holder) { h.internal_method(); }\n")),
+            [],
+        )
+
+    def test_independent_tsci_core_is_out_of_scope(self):
+        extra = {
+            **ext_crate("", "pub fn f() {}\n"),
+            "crates/tsci-core/src/lib.rs": "// tsci cores are out of scope\npub fn g() {}\n",
+        }
+        self.assertEqual(run(extra), [])
+
+
+class Allowances(unittest.TestCase):
+    SRC = ext_crate(dep("tenferro-internal-ops"), "pub fn f() {}\n")
+
+    def test_listed_exception_is_accepted(self):
+        allow = {("crates/tenferro-krylov/Cargo.toml", "tenferro-internal-ops"): "#2694 step 1: test"}
+        self.assertEqual(run(self.SRC, allow), [])
+
+    def test_stale_exception_fails(self):
+        allow = {("crates/tenferro-krylov/src/lib.rs", "tenferro-internal-ops"): "#2694 step 1: test"}
+        found = run(ext_crate("", "pub fn f() {}\n"), allow)
+        self.assertTrue(any("stale allowance" in v for v in found), found)
+
+    def test_exception_for_one_item_does_not_cover_another(self):
+        allow = {("crates/tenferro-krylov/Cargo.toml", "tenferro-internal-ops"): "#2694 step 1: test"}
+        found = run(ext_crate(dep("tenferro-internal-ops") + dep("tenferro-cpu-basic"), "pub fn f() {}\n"), allow)
+        self.assertTrue(any("tenferro-cpu-basic" in v for v in found), found)
+
+    def test_repository_allowance_file_is_well_formed(self):
+        self.assertTrue(gate.ALLOWANCES_FILE.is_file(), gate.ALLOWANCES_FILE)
+        allowances = gate.load_allowances()
+        for (file, _item), reason in allowances.items():
+            self.assertTrue((gate.ROOT / file).is_file(), file)
+            self.assertRegex(reason, r"^.+: .+$")
+
+
+class CliEndToEnd(unittest.TestCase):
+    def test_cli_passes_on_clean_extension_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build(tmp, ext_crate(dep("tenferro-gpu"), "use tenferro_gpu::PublicWindow;\n"))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = gate.main(["--root", tmp])
+            self.assertEqual(code, 0)
+            self.assertIn("crate-boundary-ok", out.getvalue())
+
+    def test_cli_fails_on_forbidden_dep_and_hidden_item(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build(
+                tmp,
+                ext_crate(
+                    dep("tenferro-internal-ops") + dep("tenferro-gpu"),
+                    "use tenferro_gpu::CudaEngine;\n",
+                ),
+            )
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = gate.main(["--root", tmp])
+            self.assertEqual(code, 1)
+            self.assertIn("tenferro-internal-ops", err.getvalue())
+            self.assertIn("tenferro_gpu::CudaEngine", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

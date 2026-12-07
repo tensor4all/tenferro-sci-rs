@@ -1,0 +1,641 @@
+#!/usr/bin/env python3
+"""Check crate-boundary rules for tenferro-* extension crates (#2694 step 4).
+
+Derived from tensor4all/tenferro-rs `scripts/check-crate-boundaries.py` and the
+Rust comment/literal stripper in `scripts/repository-rules-review.py` at commit
+c557fc1b07af680627ca3aa3c045788679219150, adapted for the tenferro-sci-rs
+workspace layout (extension crates are discovered from the workspace Cargo.toml
+as all `tenferro-*` members; independent `tsci-*` cores are out of scope).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+# Implementation crates: an extension must go through the public engine/runtime API,
+# never through the crate that happens to implement it today.
+IMPLEMENTATION_PACKAGES = frozenset({"tenferro-cpu-basic"})
+INTERNAL_PACKAGE = re.compile(
+    r"^tenferro-internal-|^(?:" + "|".join(map(re.escape, IMPLEMENTATION_PACKAGES)) + ")$"
+)
+
+# Known Rust library identifiers of upstream internal/implementation crates in tenferro-rs.
+# Because those crates live outside this workspace, keep their non-obvious lib names here
+# so a transitive re-export or raw path in source is still caught without a manifest edge.
+KNOWN_INTERNAL_IDENTS: dict[str, str] = {
+    "tenferro_ops": "tenferro-internal-ops",
+    "tenferro_extension_macros": "tenferro-internal-extension-macros",
+    "tenferro_internal_cpu_kernels": "tenferro-internal-cpu-kernels",
+    "tenferro_cpu_basic": "tenferro-cpu-basic",
+}
+INTERNAL_IDENT_RE = re.compile(r"\b(tenferro_internal_[A-Za-z0-9_]*)\b")
+
+# Exceptions to the public-API-only gate (#2694 step 4) live in
+# scripts/crate-boundary-allowances.toml, one entry per banned item with the files that still
+# use it, the reason, and the issue/step that removes it. An allowance that no longer
+# matches a violation FAILS the check (stale), so the list can only shrink: delete the entry
+# in the PR that removes the use.
+ALLOWANCES_FILE = ROOT / "scripts" / "crate-boundary-allowances.toml"
+
+
+# --------------------------------------------------------------------------------------
+# Rust comment/literal stripping (from tenferro-rs scripts/repository-rules-review.py)
+# --------------------------------------------------------------------------------------
+
+RAW_STRING_OPEN = re.compile(r'(?:b?r)(#*)"')
+CHAR_LITERAL = re.compile(r"'(?:\\(?:u\{[0-9a-fA-F]{1,6}\}|x[0-9a-fA-F]{2}|.)|[^\\'])'")
+
+
+def _scan_string_body(line: str, index: int) -> tuple[int, bool]:
+    """Consume a normal string from `index`; return (next index, still open)."""
+    while index < len(line):
+        if line[index] == "\\":
+            index += 2
+            continue
+        if line[index] == '"':
+            return index + 1, False
+        index += 1
+    return index, True
+
+
+def _strip_code_comments_and_literals(
+    line: str, state: tuple[int, bool, int | None]
+) -> tuple[str, tuple[int, bool, int | None]]:
+    """Drop comments and string/char literal contents while preserving line numbers."""
+    block_comment_depth, in_string, raw_hashes = state
+    result: list[str] = []
+    index = 0
+    length = len(line)
+    while index < length:
+        if block_comment_depth:
+            opening = line.find("/*", index)
+            closing = line.find("*/", index)
+            if closing == -1:
+                if opening == -1:
+                    return "".join(result), (block_comment_depth, False, None)
+                block_comment_depth += 1
+                index = opening + 2
+                continue
+            if opening != -1 and opening < closing:
+                block_comment_depth += 1
+                index = opening + 2
+                continue
+            block_comment_depth -= 1
+            index = closing + 2
+            continue
+        if raw_hashes is not None:
+            closer = '"' + "#" * raw_hashes
+            end = line.find(closer, index)
+            if end == -1:
+                return "".join(result), (0, False, raw_hashes)
+            index = end + len(closer)
+            raw_hashes = None
+            continue
+        if in_string:
+            index, in_string = _scan_string_body(line, index)
+            continue
+        if line.startswith("/*", index):
+            block_comment_depth = 1
+            index += 2
+            continue
+        if line.startswith("//", index):
+            break
+        raw = RAW_STRING_OPEN.match(line, index)
+        if raw:
+            result.append('""')
+            raw_hashes = len(raw.group(1))
+            index = raw.end()
+            continue
+        if line[index] == '"':
+            result.append('""')
+            index, in_string = _scan_string_body(line, index + 1)
+            continue
+        if line[index] == "'":
+            char = CHAR_LITERAL.match(line, index)
+            if char:
+                index = char.end()
+            else:
+                index += 1
+            continue
+        result.append(line[index])
+        index += 1
+    return "".join(result), (block_comment_depth, in_string, raw_hashes)
+
+
+def code_lines(text: str) -> list[str]:
+    """Mask Rust comments/literals while preserving diagnostic line numbers."""
+    stripped: list[str] = []
+    scan_state: tuple[int, bool, int | None] = (0, False, None)
+    for line in text.splitlines():
+        code, scan_state = _strip_code_comments_and_literals(line, scan_state)
+        stripped.append(code)
+    return stripped
+
+
+# --------------------------------------------------------------------------------------
+# Allowances & workspace discovery
+# --------------------------------------------------------------------------------------
+
+
+def load_allowances(path: pathlib.Path = ALLOWANCES_FILE) -> dict[tuple[str, str], str]:
+    """Map (file, banned item) to `removed_by: reason`."""
+    allowances: dict[tuple[str, str], str] = {}
+    if not path.is_file():
+        return allowances
+    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    for entry in raw.get("allow", []):
+        for required in ("item", "removed_by", "reason", "files"):
+            if required not in entry:
+                raise ValueError(f"{path}: allowance entry is missing required field `{required}`")
+        item = entry["item"]
+        removed_by = entry["removed_by"]
+        reason = entry["reason"]
+        files = entry["files"]
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{path}: allowance `item` must be a non-empty string")
+        if not isinstance(removed_by, str) or not removed_by.strip():
+            raise ValueError(f"{path}: allowance `{item}` must have a non-empty `removed_by`")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"{path}: allowance `{item}` must have a non-empty `reason`")
+        if not isinstance(files, list) or not files or not all(isinstance(f, str) and f.strip() for f in files):
+            raise ValueError(f"{path}: allowance `{item}` must list at least one file path")
+        description = f"{removed_by}: {reason}"
+        for file in files:
+            key = (file, item)
+            if key in allowances:
+                raise ValueError(f"{path}: duplicate allowance for ({file!r}, {item!r})")
+            allowances[key] = description
+    return allowances
+
+
+def iter_files(path: pathlib.Path):
+    if path.is_file():
+        yield path
+        return
+    if not path.exists():
+        return
+    for candidate in sorted(path.rglob("*")):
+        if candidate.is_file():
+            yield candidate
+
+
+def _expand_manifest_patterns(root: pathlib.Path, patterns: list[str]) -> set[pathlib.Path]:
+    expanded: set[pathlib.Path] = set()
+    for pattern in patterns:
+        if any(ch in pattern for ch in "*?["):
+            for candidate in root.glob(pattern):
+                if candidate.is_dir():
+                    expanded.add(candidate.resolve())
+        else:
+            candidate = (root / pattern).resolve()
+            if candidate.is_dir():
+                expanded.add(candidate)
+    return expanded
+
+
+def workspace_member_dirs(root: pathlib.Path = ROOT) -> list[pathlib.Path]:
+    """Return resolved directories for every member listed in the root Cargo.toml."""
+    root_manifest_path = root / "Cargo.toml"
+    if not root_manifest_path.is_file():
+        return []
+    manifest = tomllib.loads(root_manifest_path.read_text(encoding="utf-8"))
+    workspace = manifest.get("workspace")
+    if not isinstance(workspace, dict):
+        return []
+    members = workspace.get("members", [])
+    excludes = workspace.get("exclude", [])
+    excluded_dirs = _expand_manifest_patterns(root, excludes) if isinstance(excludes, list) else set()
+    member_dirs = _expand_manifest_patterns(root, members) if isinstance(members, list) else set()
+    found = [
+        directory
+        for directory in member_dirs
+        if directory not in excluded_dirs and (directory / "Cargo.toml").is_file()
+    ]
+    return sorted(found, key=lambda p: p.relative_to(root.resolve()).as_posix())
+
+
+def workspace_dependencies(root: pathlib.Path = ROOT) -> dict[str, str]:
+    """Map `[workspace.dependencies]` aliases to their resolved package names."""
+    root_manifest_path = root / "Cargo.toml"
+    if not root_manifest_path.is_file():
+        return {}
+    manifest = tomllib.loads(root_manifest_path.read_text(encoding="utf-8"))
+    deps = manifest.get("workspace", {}).get("dependencies", {})
+    if not isinstance(deps, dict):
+        return {}
+    resolved: dict[str, str] = {}
+    for alias, spec in deps.items():
+        resolved[alias] = spec.get("package", alias) if isinstance(spec, dict) else alias
+    return resolved
+
+
+def extension_crates(root: pathlib.Path = ROOT) -> tuple[str, ...]:
+    """Return relative paths of all `tenferro-*` crates in the workspace Cargo.toml.
+
+    Independent cores (`tsci-*`) have no tenferro dependency and are out of scope.
+    """
+    resolved_root = root.resolve()
+    crates: list[str] = []
+    for member_dir in workspace_member_dirs(resolved_root):
+        manifest = tomllib.loads((member_dir / "Cargo.toml").read_text(encoding="utf-8"))
+        name = manifest.get("package", {}).get("name", "")
+        if isinstance(name, str) and name.startswith("tenferro-"):
+            crates.append(member_dir.relative_to(resolved_root).as_posix())
+    return tuple(sorted(crates))
+
+
+def dependency_packages(
+    manifest: dict,
+    workspace_deps: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Map every dependency alias to its package name, including target tables."""
+    packages: dict[str, str] = {}
+    ws = workspace_deps or {}
+    for key, value in manifest.items():
+        if key in ("dependencies", "dev-dependencies", "build-dependencies") and isinstance(value, dict):
+            for alias, spec in value.items():
+                if isinstance(spec, dict):
+                    if "package" in spec:
+                        packages[alias] = spec["package"]
+                    elif spec.get("workspace") is True and alias in ws:
+                        packages[alias] = ws[alias]
+                    else:
+                        packages[alias] = alias
+                else:
+                    packages[alias] = alias
+        elif key == "target" and isinstance(value, dict):
+            for target in value.values():
+                if isinstance(target, dict):
+                    packages.update(dependency_packages(target, ws))
+    return packages
+
+
+def check_extension_features_use_public_crates(
+    root: pathlib.Path = ROOT,
+    crates: tuple[str, ...] | None = None,
+) -> list[str]:
+    """Extension crates forward a feature of a public crate, never of an internal one."""
+    crates = extension_crates(root) if crates is None else crates
+    ws_deps = workspace_dependencies(root)
+    violations: list[str] = []
+    for crate in crates:
+        manifest = tomllib.loads((root / crate / "Cargo.toml").read_text(encoding="utf-8"))
+        packages = dependency_packages(manifest, ws_deps)
+        for feature, items in manifest.get("features", {}).items():
+            for item in items:
+                if item.startswith("dep:") or "/" not in item:
+                    continue
+                alias, _, _ = item.partition("/")
+                # Dependency aliases are local names: resolve before the ban.
+                package = packages.get(alias.removesuffix("?"), alias.removesuffix("?"))
+                if INTERNAL_PACKAGE.match(package):
+                    violations.append(
+                        f"{crate}/Cargo.toml: feature `{feature}` takes `{item}` from the "
+                        f"internal package `{package}`; take it from a public crate (#2694)"
+                    )
+    return violations
+
+
+# --------------------------------------------------------------------------------------
+# Public-API-only gate (#2694 step 4)
+# --------------------------------------------------------------------------------------
+
+ITEM_RE = re.compile(
+    r"^\s*pub\s+(?:unsafe\s+|async\s+|const\s+|extern\s+(?:\S+\s+)?)*"
+    r"(?:fn|struct|enum|trait|type|const|static|mod|union)\s+(\w+)"
+)
+PUB_USE_RE = re.compile(r"^\s*pub\s+use\b")
+CONTAINER_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait)\b")
+HIDDEN_ATTR_RE = re.compile(r"^#!?\[\s*doc\s*\(\s*hidden\s*\)\s*\]\s*(.*)$")
+IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def package_idents(manifest: dict) -> set[str]:
+    """Rust identifiers a crate is reachable by: its lib name or package name."""
+    package = manifest.get("package", {}).get("name", "")
+    return {manifest.get("lib", {}).get("name", package.replace("-", "_"))}
+
+
+def workspace_packages(root: pathlib.Path) -> dict[str, pathlib.Path]:
+    """Map package name to crate directory for workspace members and local crates/ext dirs."""
+    found: dict[str, pathlib.Path] = {}
+    candidates: list[pathlib.Path] = [
+        *(member_dir / "Cargo.toml" for member_dir in workspace_member_dirs(root)),
+        *sorted(root.glob("crates/*/Cargo.toml")),
+        *sorted(root.glob("ext/*/Cargo.toml")),
+    ]
+    for manifest_path in candidates:
+        if not manifest_path.is_file():
+            continue
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        name = manifest.get("package", {}).get("name")
+        if name and name not in found:
+            found[name] = manifest_path.parent
+    return found
+
+
+def _find_cargo() -> str | None:
+    cargo = shutil.which("cargo")
+    if cargo:
+        return cargo
+    fallback = pathlib.Path.home() / ".cargo" / "bin" / "cargo"
+    return str(fallback) if fallback.is_file() else None
+
+
+def resolved_external_packages(root: pathlib.Path) -> dict[str, pathlib.Path]:
+    """Resolve external `tenferro-*` dependency directories via `cargo metadata`.
+
+    In tenferro-sci-rs, upstream tenferro crates (such as `tenferro-cpu`,
+    `tenferro-gpu`, `tenferro-tensor`, `tenferro-ad`, `tenferro-runtime`) come from
+    crates.io or git rather than this workspace. When a workspace `Cargo.lock` and
+    `cargo` are present, their unpacked source directories are scanned for
+    `#[doc(hidden)] pub` items just like sibling workspace crates in tenferro-rs.
+    """
+    cargo = _find_cargo()
+    manifest_path = root / "Cargo.toml"
+    if not cargo or not manifest_path.is_file() or not (root / "Cargo.lock").is_file():
+        return {}
+    metadata = None
+    for extra in (("--offline",), ()):
+        cmd = [cargo, "metadata", "--format-version", "1", "--manifest-path", str(manifest_path), *extra]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            try:
+                metadata = json.loads(result.stdout)
+                break
+            except json.JSONDecodeError:
+                return {}
+    if not isinstance(metadata, dict):
+        return {}
+    found: dict[str, pathlib.Path] = {}
+    for pkg in metadata.get("packages", []):
+        name = pkg.get("name", "")
+        pkg_manifest = pkg.get("manifest_path")
+        if (
+            isinstance(name, str)
+            and name.startswith("tenferro-")
+            and isinstance(pkg_manifest, str)
+        ):
+            pkg_dir = pathlib.Path(pkg_manifest).parent
+            if (pkg_dir / "Cargo.toml").is_file() and (pkg_dir / "src").is_dir():
+                found.setdefault(name, pkg_dir)
+    return found
+
+
+def hidden_items(crate_dir: pathlib.Path) -> set[str]:
+    """Names of `#[doc(hidden)] pub` items addressable by path (not methods).
+
+    Lexical, not type-checked: it sees `#[doc(hidden)]` followed by a `pub` item that is
+    not inside an `impl`/`trait` block. A hidden `pub use` contributes the names it
+    re-exports. Methods are not nameable by path, so they are out of scope here.
+    """
+    names: set[str] = set()
+    for file_path in iter_files(crate_dir / "src"):
+        if file_path.suffix != ".rs":
+            continue
+        lines = code_lines(file_path.read_text(encoding="utf-8"))
+        stack: list[bool] = []  # True = impl/trait body
+        pending = False
+        index = 0
+        while index < len(lines):
+            line = lines[index]
+            stripped = line.strip()
+            in_container = any(stack)
+            hidden_attr = HIDDEN_ATTR_RE.match(stripped)
+            inspect_line = line
+            inspect_stripped = stripped
+            if hidden_attr:
+                pending = True
+                remainder = hidden_attr.group(1).strip()
+                if remainder:
+                    inspect_line = remainder
+                    inspect_stripped = remainder
+                else:
+                    inspect_stripped = ""
+            if pending and inspect_stripped and not inspect_stripped.startswith("#["):
+                if not in_container:
+                    if PUB_USE_RE.match(inspect_line):
+                        statement = inspect_line
+                        while ";" not in statement and index + 1 < len(lines):
+                            index += 1
+                            statement += " " + lines[index]
+                        tail = statement.split("use", 1)[1]
+                        names.update(
+                            n for n in IDENT_RE.findall(tail) if n not in {"as", "self", "super", "crate", "pub"}
+                        )
+                    else:
+                        match = ITEM_RE.match(inspect_line)
+                        if match:
+                            names.add(match.group(1))
+                pending = False
+            line = lines[index]
+            is_container = bool(CONTAINER_RE.match(line))
+            for char in line:
+                if char == "{":
+                    stack.append(is_container)
+                    is_container = False
+                elif char == "}" and stack:
+                    stack.pop()
+            index += 1
+    return names
+
+
+def banned_use_sites(
+    root: pathlib.Path,
+    crate: str,
+    *,
+    packages: dict[str, pathlib.Path] | None = None,
+    ws_deps: dict[str, str] | None = None,
+) -> list[tuple[str, str, int, str]]:
+    """Return (file, item, line, why) for every reach-in from one extension crate."""
+    if packages is None:
+        packages = workspace_packages(root)
+    ws_deps = workspace_dependencies(root) if ws_deps is None else ws_deps
+    crate_dir = root / crate
+    manifest = tomllib.loads((crate_dir / "Cargo.toml").read_text(encoding="utf-8"))
+    own_package = manifest.get("package", {}).get("name", "")
+    sites: list[tuple[str, str, int, str]] = []
+
+    # 1. Manifest: any dependency table, resolving renames and workspace inheritance.
+    aliases = dependency_packages(manifest, ws_deps)
+    banned_idents: dict[str, str] = dict(KNOWN_INTERNAL_IDENTS)
+    for alias, package in aliases.items():
+        if INTERNAL_PACKAGE.match(package):
+            sites.append((f"{crate}/Cargo.toml", package, 1, "internal/implementation dependency"))
+            banned_idents[alias.replace("-", "_")] = package
+            if package in packages:
+                other = tomllib.loads((packages[package] / "Cargo.toml").read_text(encoding="utf-8"))
+                for ident in package_idents(other):
+                    banned_idents[ident] = package
+    # Also ban the idents of internal crates even when the manifest edge is absent
+    # (a transitive re-export would still be a reach-in).
+    for package, directory in packages.items():
+        if INTERNAL_PACKAGE.match(package):
+            other = tomllib.loads((directory / "Cargo.toml").read_text(encoding="utf-8"))
+            for ident in package_idents(other):
+                banned_idents.setdefault(ident, package)
+
+    # 2. Hidden items of the public tenferro/workspace crates this crate depends on.
+    hidden: dict[str, set[str]] = {}
+    for alias, package in aliases.items():
+        if package != own_package and package in packages and not INTERNAL_PACKAGE.match(package):
+            names = hidden_items(packages[package])
+            if names:
+                other = tomllib.loads((packages[package] / "Cargo.toml").read_text(encoding="utf-8"))
+                for ident in package_idents(other) | {alias.replace("-", "_")}:
+                    hidden[ident] = names
+
+    for file_path in iter_files(crate_dir):
+        if file_path.suffix != ".rs":
+            continue
+        rel = file_path.relative_to(root).as_posix()
+        lines = code_lines(file_path.read_text(encoding="utf-8"))
+        for number, line in enumerate(lines, start=1):
+            for ident, package in banned_idents.items():
+                if re.search(r"\b" + re.escape(ident) + r"\b", line):
+                    sites.append((rel, package, number, f"uses `{ident}`"))
+            for match in INTERNAL_IDENT_RE.finditer(line):
+                ident = match.group(1)
+                if ident not in banned_idents:
+                    sites.append((rel, ident.replace("_", "-"), number, f"uses `{ident}`"))
+        text = "\n".join(lines)
+        for ident, names in hidden.items():
+            for match in re.finditer(r"\b" + re.escape(ident) + r"\s*::", text):
+                start = match.start()
+                prefix = text[max(0, start - 200) : start]
+                last_stmt = re.split(r"[;{}]", prefix)[-1]
+                is_use = re.search(r"\buse\b[^;]*$", last_stmt) is not None
+                if is_use:
+                    end = text.find(";", start)
+                    segment_text = text[start : end if end != -1 else len(text)]
+                else:
+                    path_match = re.match(r"\w+(?:\s*::\s*\w+)*", text[start:])
+                    segment_text = path_match.group(0) if path_match else ""
+                for found in IDENT_RE.finditer(segment_text):
+                    if found.group(0) in names and found.group(0) != ident:
+                        line_no = text.count("\n", 0, start + found.start()) + 1
+                        sites.append(
+                            (rel, f"{ident}::{found.group(0)}", line_no, "uses a #[doc(hidden)] item")
+                        )
+    return sites
+
+
+def _collect_packages(root: pathlib.Path, crates: tuple[str, ...], ws_deps: dict[str, str]) -> dict[str, pathlib.Path]:
+    packages = workspace_packages(root)
+    needs_external = False
+    for crate in crates:
+        manifest = tomllib.loads((root / crate / "Cargo.toml").read_text(encoding="utf-8"))
+        for package in dependency_packages(manifest, ws_deps).values():
+            if package.startswith("tenferro-") and not INTERNAL_PACKAGE.match(package) and package not in packages:
+                needs_external = True
+                break
+        if needs_external:
+            break
+    if needs_external:
+        for name, directory in resolved_external_packages(root).items():
+            packages.setdefault(name, directory)
+    return packages
+
+
+def check_extensions_use_public_api_only(
+    root: pathlib.Path = ROOT,
+    crates: tuple[str, ...] | None = None,
+    allowances: dict[tuple[str, str], str] | None = None,
+    *,
+    packages: dict[str, pathlib.Path] | None = None,
+) -> list[str]:
+    """Extension crates may not depend on internal/implementation crates or hidden items.
+
+    Name-based, not type-checked: `use tenferro_gpu::cuda;` followed by `cuda::Hidden`
+    and glob imports are not resolved; a hidden item is recognised by its path segments.
+    """
+    crates = extension_crates(root) if crates is None else crates
+    allowances = load_allowances() if allowances is None else allowances
+    ws_deps = workspace_dependencies(root)
+    resolved_packages = _collect_packages(root, crates, ws_deps) if packages is None else packages
+    violations: list[str] = []
+    used: set[tuple[str, str]] = set()
+    for crate in crates:
+        for rel, item, line_no, why in banned_use_sites(
+            root, crate, packages=resolved_packages, ws_deps=ws_deps
+        ):
+            key = (rel, item)
+            if key in allowances:
+                used.add(key)
+                continue
+            violations.append(
+                f"{rel}:{line_no}: `{item}` ({why}); extensions use the public API only (#2694)"
+            )
+    for key, reason in allowances.items():
+        if key not in used:
+            violations.append(
+                f"stale allowance {key[0]} / `{key[1]}` ({reason}): the use is gone, delete the entry"
+            )
+    return violations
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--root",
+        type=pathlib.Path,
+        default=ROOT,
+        help="Workspace root directory to check (default: repository root).",
+    )
+    parser.add_argument(
+        "--allowances",
+        type=pathlib.Path,
+        default=None,
+        help="Path to crate-boundary-allowances.toml (default: <root>/scripts/crate-boundary-allowances.toml).",
+    )
+    parser.add_argument(
+        "--no-allowances",
+        action="store_true",
+        help="Ignore the allowances file and report every banned use.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    root = args.root.resolve()
+    crates = extension_crates(root)
+    if args.no_allowances:
+        allowances: dict[tuple[str, str], str] = {}
+    else:
+        allowances_path = (
+            args.allowances.resolve()
+            if args.allowances is not None
+            else root / "scripts" / "crate-boundary-allowances.toml"
+        )
+        try:
+            allowances = load_allowances(allowances_path)
+        except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
+            print(f"crate-boundary check failed:\n  {error}", file=sys.stderr)
+            return 1
+
+    violations = [
+        *check_extension_features_use_public_crates(root, crates),
+        *check_extensions_use_public_api_only(root, crates, allowances),
+    ]
+    if violations:
+        print("crate-boundary check failed:", file=sys.stderr)
+        for violation in violations:
+            print(f"  {violation}", file=sys.stderr)
+        return 1
+    print(f"crate-boundary-ok ({len(crates)} tenferro-* crate(s) checked)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
