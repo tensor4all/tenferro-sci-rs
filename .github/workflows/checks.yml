@@ -298,9 +298,10 @@ jobs:
 
   # The committed SciPy reference data of crates/tsci-optimize is regenerated with the versions pinned in each script's inline
   # metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12; mpmath 1.3.0 for the L-BFGS and BFGS data) and compared; nothing is written.
-  # Every check compares counts, termination and messages exactly and SciPy's float values within one calibrated constant per
-  # script (the line search: 1e-12 relative; L-BFGS and BFGS: SCIPY_REPRO_RTOL = 1e-6 per component relative to the run's scale),
-  # prints the observed maximum per column next to it, and lists the bounds that must hold on the running platform.
+  # Counts, termination and metadata compare exactly. Float comparisons use each script's documented calibrated tolerance:
+  # line search 1e-12 relative; unbounded L-BFGS and BFGS 1e-6 per component; bounded L-BFGS-B 1e-8 per component scaled by
+  # max(1, |a|, |b|); nonlinear CG 1e-8 scaled by max(1, |a|, |b|) on final values and on each run's line-search comparison
+  # prefix. The scripts report their comparison result and any out-of-bound components.
   # setup-uv publishes no floating major tag any more, hence the exact version.
   tsci-optimize-reference:
     name: tsci-optimize reference data (SciPy 1.16.3)
@@ -321,12 +322,22 @@ jobs:
       - name: Compare the regenerated L-BFGS data with the committed CSVs
         run: uv run scripts/gen_minimize_lbfgs_reference.py --check
 
+      - name: Compare the regenerated bounded L-BFGS-B data with the committed CSVs
+        run: uv run scripts/gen_minimize_lbfgsb_reference.py --check
+
       # The BFGS data: counts, termination, messages and options exactly; SciPy's recorded float states (x, f, g, p and the
       # per-step H_k, s, y, H_k+1, g_k+1, p_k+1) within SCIPY_REPRO_RTOL = 1e-6 per component relative to the run's scale on each
       # run's comparison prefix (the final scalars of runs.csv against the run's largest |x|, |f|, |g|); the drift past the
       # prefix is reported, never failing, because the Rust per-step replay compares against the committed states.
       - name: Compare the regenerated BFGS data with the committed CSVs
         run: uv run scripts/gen_minimize_bfgs_reference.py --check
+
+      # Nelder–Mead compares options and counts exactly and recorded points/values at 2e-12 relative to max(1, |a|, |b|).
+      - name: Compare the regenerated Nelder–Mead data with the committed CSVs
+        run: uv run scripts/gen_minimize_nelder_mead_reference.py --check
+
+      - name: Compare the regenerated CG data with the committed CSVs
+        run: uv run scripts/gen_minimize_cg_reference.py --check
 
       # The zoom line-search data (scalar_search_wolfe2): ids, options, warnings, reasons, parity classes, call counts, the order and
       # kind of every request, the zoom state and the None-ness of every column exactly; every other float within one calibrated
@@ -335,6 +346,29 @@ jobs:
       # differs on this platform moves to parity = outcome with the reason in its note; the constant is never loosened.
       - name: Compare the regenerated zoom line-search data with the committed CSVs
         run: uv run scripts/gen_minimize_zoom_reference.py --check
+
+      - name: Compare the regenerated MINPACK least-squares data with the committed CSVs
+        run: uv run scripts/gen_minpack_least_squares_reference.py --check
+
+      - name: Compare the regenerated MINPACK root data with the committed CSVs
+        run: uv run scripts/gen_minpack_root_reference.py --check
+
+      # The scalar root runs use SciPy's smooth APS collection and scalar
+      # Newton tests. Method/status/count/request structure is exact; float
+      # inputs, values and roots are compared at the committed 1e-12 relative
+      # tolerance. The separate mpmath root is checked at two precisions by
+      # the generator itself.
+      - name: Compare the regenerated scalar-root data with the committed CSVs
+        run: uv run scripts/gen_root_scalar_reference.py --check
+
+      # The scalar minimizers and downhill bracketer replay SciPy's
+      # TestOptimizeScalar/TestBracket cases. Request order and status/count
+      # fields are exact; float iterates and results use 1e-12 relative.
+      - name: Compare the regenerated scalar-minimization data with the committed CSVs
+        run: uv run scripts/gen_minimize_scalar_reference.py --check
+
+      - name: Compare the regenerated finite-difference data with the committed CSVs
+        run: uv run scripts/gen_approx_derivative_reference.py --check
 
   # tsci-optimize must stay pure Rust at build time (REPOSITORY_RULES: no C, C++ or Fortran build dependency). colmat is pinned with
   # default-features = false because its default `npy` feature pulls npyz -> ... -> psm -> cc; Cargo unions features across the workspace, and
