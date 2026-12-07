@@ -30,6 +30,11 @@ INTERNAL_PACKAGE = re.compile(
 )
 
 # Known Rust library identifiers of upstream internal/implementation crates in tenferro-rs.
+# Provenance: the `[lib] name` of each package in tensor4all/tenferro-rs at c557fc1b (the
+# commit this script derives from); `tenferro-internal-ops` is published as `tenferro_ops`.
+# Re-check against upstream when a tenferro release renames or adds an internal crate.
+# Banned as path roots (`tenferro_ops::`, `use tenferro_ops`), not as bare words, so a local
+# variable or module of that name is not a false positive.
 # Because those crates live outside this workspace, keep their non-obvious lib names here
 # so a transitive re-export or raw path in source is still caught without a manifest edge.
 KNOWN_INTERNAL_IDENTS: dict[str, str] = {
@@ -38,6 +43,8 @@ KNOWN_INTERNAL_IDENTS: dict[str, str] = {
     "tenferro_internal_cpu_kernels": "tenferro-internal-cpu-kernels",
     "tenferro_cpu_basic": "tenferro-cpu-basic",
 }
+# Documented limit: ANY identifier `tenferro_internal_*` in an extension source is reported,
+# including a local name that is not a crate path (the prefix is reserved for upstream internals).
 INTERNAL_IDENT_RE = re.compile(r"\b(tenferro_internal_[A-Za-z0-9_]*)\b")
 
 # Exceptions to the public-API-only gate (#2694 step 4) live in
@@ -318,6 +325,9 @@ PUB_USE_RE = re.compile(r"^\s*pub\s+use\b")
 CONTAINER_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait)\b")
 HIDDEN_ATTR_RE = re.compile(r"^#!?\[\s*doc\s*\(\s*hidden\s*\)\s*\]\s*(.*)$")
 IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+# An identifier used as a crate path root: `ident::`, `use ident`, `extern crate ident`.
+PATH_ROOT_TEMPLATE = r"\b{ident}\s*::|\b(?:use\s+(?:::\s*)?|extern\s+crate\s+){ident}\b"
+LEADING_ATTRS_RE = re.compile(r"^\s*(?:#\[[^\]]*\]\s*)+")
 
 
 def package_idents(manifest: dict) -> set[str]:
@@ -352,30 +362,55 @@ def _find_cargo() -> str | None:
     return str(fallback) if fallback.is_file() else None
 
 
-def resolved_external_packages(root: pathlib.Path) -> dict[str, pathlib.Path]:
-    """Resolve external `tenferro-*` dependency directories via `cargo metadata`.
+METADATA_TIMEOUT_SECONDS = 120
+
+
+def resolved_external_packages(
+    root: pathlib.Path, errors: list[str] | None = None
+) -> dict[str, pathlib.Path]:
+    """Resolve external `tenferro-*` dependency directories via `cargo metadata --offline`.
 
     In tenferro-sci-rs, upstream tenferro crates (such as `tenferro-cpu`,
     `tenferro-gpu`, `tenferro-tensor`, `tenferro-ad`, `tenferro-runtime`) come from
     crates.io or git rather than this workspace. When a workspace `Cargo.lock` and
     `cargo` are present, their unpacked source directories are scanned for
     `#[doc(hidden)] pub` items just like sibling workspace crates in tenferro-rs.
+
+    Only `--offline` is used (never the network, with a timeout as a backstop). Any failure
+    to resolve is appended to `errors` and the caller reports every dependency that stays
+    unresolved as a failure: a gate that cannot check must be red, not green.
     """
+    problems = errors if errors is not None else []
     cargo = _find_cargo()
     manifest_path = root / "Cargo.toml"
-    if not cargo or not manifest_path.is_file() or not (root / "Cargo.lock").is_file():
+    if not cargo:
+        problems.append("`cargo` was not found")
         return {}
-    metadata = None
-    for extra in (("--offline",), ()):
-        cmd = [cargo, "metadata", "--format-version", "1", "--manifest-path", str(manifest_path), *extra]
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if result.returncode == 0:
-            try:
-                metadata = json.loads(result.stdout)
-                break
-            except json.JSONDecodeError:
-                return {}
+    if not manifest_path.is_file():
+        problems.append("no root Cargo.toml")
+        return {}
+    if not (root / "Cargo.lock").is_file():
+        problems.append("no Cargo.lock")
+        return {}
+    cmd = [cargo, "metadata", "--format-version", "1", "--offline", "--manifest-path", str(manifest_path)]
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, check=False, timeout=METADATA_TIMEOUT_SECONDS
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        problems.append(f"`cargo metadata --offline` did not run: {error}")
+        return {}
+    if result.returncode != 0:
+        tail = result.stderr.strip().splitlines()[-1:] or ["no stderr"]
+        problems.append(f"`cargo metadata --offline` failed: {tail[0]}")
+        return {}
+    try:
+        metadata = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        problems.append("`cargo metadata --offline` printed invalid JSON")
+        return {}
     if not isinstance(metadata, dict):
+        problems.append("`cargo metadata --offline` printed no JSON object")
         return {}
     found: dict[str, pathlib.Path] = {}
     for pkg in metadata.get("packages", []):
@@ -422,6 +457,10 @@ def hidden_items(crate_dir: pathlib.Path) -> set[str]:
                     inspect_stripped = remainder
                 else:
                     inspect_stripped = ""
+            if pending and inspect_stripped.startswith("#["):
+                # Further attributes (`#[doc(hidden)] #[cfg(..)] pub fn`) before the item.
+                inspect_line = LEADING_ATTRS_RE.sub("", inspect_line, count=1)
+                inspect_stripped = inspect_line.strip()
             if pending and inspect_stripped and not inspect_stripped.startswith("#["):
                 if not in_container:
                     if PUB_USE_RE.match(inspect_line):
@@ -502,7 +541,7 @@ def banned_use_sites(
         lines = code_lines(file_path.read_text(encoding="utf-8"))
         for number, line in enumerate(lines, start=1):
             for ident, package in banned_idents.items():
-                if re.search(r"\b" + re.escape(ident) + r"\b", line):
+                if re.search(PATH_ROOT_TEMPLATE.format(ident=re.escape(ident)), line):
                     sites.append((rel, package, number, f"uses `{ident}`"))
             for match in INTERNAL_IDENT_RE.finditer(line):
                 ident = match.group(1)
@@ -530,19 +569,29 @@ def banned_use_sites(
     return sites
 
 
-def _collect_packages(root: pathlib.Path, crates: tuple[str, ...], ws_deps: dict[str, str]) -> dict[str, pathlib.Path]:
-    packages = workspace_packages(root)
-    needs_external = False
+def _public_tenferro_dependencies(
+    root: pathlib.Path, crates: tuple[str, ...], ws_deps: dict[str, str]
+) -> dict[str, str]:
+    """Map each public `tenferro-*` package an extension depends on to one depending crate."""
+    wanted: dict[str, str] = {}
     for crate in crates:
         manifest = tomllib.loads((root / crate / "Cargo.toml").read_text(encoding="utf-8"))
+        own = manifest.get("package", {}).get("name", "")
         for package in dependency_packages(manifest, ws_deps).values():
-            if package.startswith("tenferro-") and not INTERNAL_PACKAGE.match(package) and package not in packages:
-                needs_external = True
-                break
-        if needs_external:
-            break
-    if needs_external:
-        for name, directory in resolved_external_packages(root).items():
+            if package.startswith("tenferro-") and not INTERNAL_PACKAGE.match(package) and package != own:
+                wanted.setdefault(package, crate)
+    return wanted
+
+
+def _collect_packages(
+    root: pathlib.Path,
+    crates: tuple[str, ...],
+    ws_deps: dict[str, str],
+    errors: list[str] | None = None,
+) -> dict[str, pathlib.Path]:
+    packages = workspace_packages(root)
+    if any(package not in packages for package in _public_tenferro_dependencies(root, crates, ws_deps)):
+        for name, directory in resolved_external_packages(root, errors).items():
             packages.setdefault(name, directory)
     return packages
 
@@ -562,8 +611,17 @@ def check_extensions_use_public_api_only(
     crates = extension_crates(root) if crates is None else crates
     allowances = load_allowances() if allowances is None else allowances
     ws_deps = workspace_dependencies(root)
-    resolved_packages = _collect_packages(root, crates, ws_deps) if packages is None else packages
+    resolve_errors: list[str] = []
+    resolved_packages = (
+        _collect_packages(root, crates, ws_deps, resolve_errors) if packages is None else packages
+    )
     violations: list[str] = []
+    # A public tenferro-* dependency whose source is not available cannot be scanned for
+    # #[doc(hidden)] items: that is a failure, never a silent pass.
+    for package in _public_tenferro_dependencies(root, crates, ws_deps):
+        if package not in resolved_packages:
+            reason = f" ({'; '.join(resolve_errors)})" if resolve_errors else ""
+            violations.append(f"crate-boundary: unresolved {package} (hidden-item check skipped){reason}")
     used: set[tuple[str, str]] = set()
     for crate in crates:
         for rel, item, line_no, why in banned_use_sites(
@@ -629,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
         *check_extensions_use_public_api_only(root, crates, allowances),
     ]
     if violations:
-        print("crate-boundary check failed:", file=sys.stderr)
+        print(f"crate-boundary check failed ({len(crates)} tenferro-* crate(s) checked):", file=sys.stderr)
         for violation in violations:
             print(f"  {violation}", file=sys.stderr)
         return 1

@@ -85,6 +85,15 @@ def run(extra, allowances=None, *, members=("crates/tenferro-krylov", "crates/ts
         ]
 
 
+def write_allowances(tmp, item, file):
+    path = Path(tmp) / "scripts" / "crate-boundary-allowances.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f'[[allow]]\nitem = "{item}"\nremoved_by = "#2694 step 1"\nreason = "test"\nfiles = ["{file}"]\n',
+        encoding="utf-8",
+    )
+
+
 def ext_crate(deps, src, *, name="tenferro-krylov", features=""):
     return {
         f"crates/{name}/Cargo.toml": manifest(name, deps, features=features),
@@ -177,6 +186,116 @@ class ViolationFixtures(unittest.TestCase):
         found = run({**ext_crate("", "pub fn f() {}\n"), "crates/tenferro-krylov/Cargo.toml": text})
         self.assertTrue(any("tenferro-internal-ops" in v for v in found), found)
 
+    def test_hidden_module_prefix_bans_anything_under_it(self):
+        # B2: a public-looking name below a #[doc(hidden)] module is still banned.
+        found = run(ext_crate(dep("tenferro-gpu"), "use tenferro_gpu::raw::SomePublicLookingName;\n"))
+        self.assertTrue(any("tenferro_gpu::raw" in v and "lib.rs:1" in v for v in found), found)
+        found = run(ext_crate(dep("tenferro-gpu"), "fn f() { let _ = tenferro_gpu::raw::Anything; }\n"))
+        self.assertTrue(any("tenferro_gpu::raw" in v for v in found), found)
+
+    def test_hidden_module_declared_in_separate_file_is_banned(self):
+        # B2: `#[doc(hidden)] pub mod raw;` with the body in src/raw/mod.rs.
+        gpu = {
+            "crates/tenferro-gpu/src/lib.rs": "#[doc(hidden)]\npub mod raw;\npub struct PublicWindow;\n",
+            "crates/tenferro-gpu/src/raw/mod.rs": "pub struct Anything;\npub fn helper() {}\n",
+        }
+        for src in (
+            "use tenferro_gpu::raw::Anything;\n",
+            "fn f() { tenferro_gpu::raw::helper(); }\n",
+        ):
+            found = run({**gpu, **ext_crate(dep("tenferro-gpu"), src)})
+            self.assertTrue(any("tenferro_gpu::raw" in v and "lib.rs:1" in v for v in found), (src, found))
+        self.assertEqual(
+            run({**gpu, **ext_crate(dep("tenferro-gpu"), "use tenferro_gpu::PublicWindow;\n")}), []
+        )
+
+    def test_hidden_item_in_tests_and_benches_is_reported(self):
+        # B3: the walk covers tests/ and benches/, not only src/.
+        extra = {
+            **ext_crate(dep("tenferro-gpu"), "pub fn f() {}\n"),
+            "crates/tenferro-krylov/tests/reach_in.rs": "use tenferro_gpu::CudaEngine;\n",
+            "crates/tenferro-krylov/benches/reach_in.rs": "fn b() { let _ = tenferro_gpu::CudaEngine; }\n",
+        }
+        found = run(extra)
+        self.assertTrue(any("tests/reach_in.rs:1" in v and "CudaEngine" in v for v in found), found)
+        self.assertTrue(any("benches/reach_in.rs:1" in v and "CudaEngine" in v for v in found), found)
+
+    def test_renamed_hidden_reexport_is_reported(self):
+        # B3: `pub use ... as Engine` still names the hidden item.
+        found = run(ext_crate(dep("tenferro-gpu"), "pub use tenferro_gpu::CudaEngine as Engine;\n"))
+        self.assertTrue(any("tenferro_gpu::CudaEngine" in v and "lib.rs:1" in v for v in found), found)
+
+    def test_hidden_item_behind_a_second_attribute_is_reported(self):
+        # Non-blocking note: `#[doc(hidden)]` followed by another attribute.
+        gpu = {
+            "crates/tenferro-gpu/src/lib.rs": (
+                "#[doc(hidden)]\n#[cfg(test)]\npub fn two_line() {}\n"
+                "#[doc(hidden)] #[cfg(test)] pub fn one_line() {}\n"
+                "pub struct PublicWindow;\n"
+            ),
+        }
+        src = "fn f() { tenferro_gpu::two_line(); tenferro_gpu::one_line(); }\n"
+        found = run({**gpu, **ext_crate(dep("tenferro-gpu"), src)})
+        self.assertTrue(any("two_line" in v for v in found), found)
+        self.assertTrue(any("one_line" in v for v in found), found)
+
+    def test_unresolved_public_dependency_fails(self):
+        # B1: a public tenferro-* package whose source cannot be found must fail loudly.
+        extra = ext_crate('tenferro-tensor = "0.13"\n', "use tenferro_tensor::Tensor;\n")
+        found = run(extra)
+        self.assertTrue(
+            any(v.startswith("crate-boundary: unresolved tenferro-tensor (hidden-item check skipped)") for v in found),
+            found,
+        )
+
+    def test_unresolved_with_cargo_absent_and_lockfile_present_fails(self):
+        # B1/B5: even with a lockfile, no cargo means unresolved => failure.
+        with tempfile.TemporaryDirectory() as tmp:
+            build(tmp, ext_crate('tenferro-tensor = "0.13"\n', "pub fn f() {}\n"))
+            (Path(tmp) / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+            original = gate._find_cargo
+            gate._find_cargo = lambda: None
+            try:
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code = gate.main(["--root", tmp])
+            finally:
+                gate._find_cargo = original
+            self.assertEqual(code, 1)
+            self.assertIn("crate-boundary: unresolved tenferro-tensor (hidden-item check skipped)", err.getvalue())
+            self.assertIn("`cargo` was not found", err.getvalue())
+
+    def test_failing_cargo_metadata_is_unresolved_and_offline_only(self):
+        # B5: a failing/timeout `cargo metadata` fails the run; only --offline is ever tried.
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return gate.subprocess.CompletedProcess(cmd, 101, "", "error: offline, no cache\n")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            build(tmp, ext_crate('tenferro-tensor = "0.13"\n', "pub fn f() {}\n"))
+            (Path(tmp) / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+            saved = (gate._find_cargo, gate.subprocess.run)
+            gate._find_cargo = lambda: "/fake/cargo"
+            gate.subprocess.run = fake_run
+            try:
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code = gate.main(["--root", tmp])
+            finally:
+                gate._find_cargo, gate.subprocess.run = saved
+            self.assertEqual(code, 1)
+            self.assertEqual(len(calls), 1, calls)
+            self.assertIn("--offline", calls[0][0])
+            self.assertTrue(calls[0][1].get("timeout"), calls[0][1])
+            self.assertIn("unresolved tenferro-tensor", err.getvalue())
+            self.assertIn("offline, no cache", err.getvalue())
+
+    def test_bare_word_tenferro_ops_is_not_a_path_root(self):
+        # Non-blocking note: a local named like an internal crate is not a reach-in.
+        self.assertEqual(run(ext_crate("", "fn f() { let tenferro_ops = 1; let _ = tenferro_ops; }\n")), [])
+
 
 class LegitimateFixtures(unittest.TestCase):
     def test_public_item_of_a_gpu_crate_with_hidden_items_is_accepted(self):
@@ -255,6 +374,60 @@ class CliEndToEnd(unittest.TestCase):
                 code = gate.main(["--root", tmp])
             self.assertEqual(code, 1)
             self.assertIn("tenferro-internal-ops", err.getvalue())
+            self.assertIn("tenferro_gpu::CudaEngine", err.getvalue())
+
+    def test_cli_picks_up_default_allowance_file_under_root(self):
+        # B4: --root without --allowances reads <root>/scripts/crate-boundary-allowances.toml.
+        with tempfile.TemporaryDirectory() as tmp:
+            build(tmp, ext_crate(dep("tenferro-internal-ops"), "pub fn f() {}\n"))
+            write_allowances(tmp, "tenferro-internal-ops", "crates/tenferro-krylov/Cargo.toml")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = gate.main(["--root", tmp])
+            self.assertEqual(code, 0)
+            self.assertIn("crate-boundary-ok (1 tenferro-* crate(s) checked)", out.getvalue())
+
+    def test_cli_stale_entry_in_default_allowance_file_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build(tmp, ext_crate("", "pub fn f() {}\n"))
+            write_allowances(tmp, "tenferro-internal-ops", "crates/tenferro-krylov/Cargo.toml")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = gate.main(["--root", tmp])
+            self.assertEqual(code, 1)
+            self.assertIn("stale allowance", err.getvalue())
+
+    def test_cli_no_allowances_flag_ignores_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build(tmp, ext_crate(dep("tenferro-internal-ops"), "pub fn f() {}\n"))
+            write_allowances(tmp, "tenferro-internal-ops", "crates/tenferro-krylov/Cargo.toml")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = gate.main(["--root", tmp, "--no-allowances"])
+            self.assertEqual(code, 1)
+
+    def test_cli_real_member_layout_with_lockfile(self):
+        # B6: members = [krylov, tsci-specials], tenferro-gpu with hidden items under crates/,
+        # and a lockfile: the "0 crates" -> "1 crate" transition.
+        members = ("crates/tenferro-krylov", "crates/tsci-specials")
+        specials = {
+            "crates/tsci-specials/Cargo.toml": manifest("tsci-specials"),
+            "crates/tsci-specials/src/lib.rs": "pub fn pure() {}\n",
+            "Cargo.lock": "version = 4\n",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            build(tmp, {**specials, **ext_crate(dep("tenferro-gpu"), "use tenferro_gpu::PublicWindow;\n")}, members=members)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(gate.main(["--root", tmp]), 0)
+            self.assertIn("crate-boundary-ok (1 tenferro-* crate(s) checked)", out.getvalue())
+        with tempfile.TemporaryDirectory() as tmp:
+            build(tmp, {**specials, **ext_crate(dep("tenferro-gpu"), "use tenferro_gpu::CudaEngine;\n")}, members=members)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(gate.main(["--root", tmp]), 1)
+            self.assertIn("1 tenferro-* crate(s) checked", err.getvalue())
+            self.assertIn("crates/tenferro-krylov/src/lib.rs:1", err.getvalue())
             self.assertIn("tenferro_gpu::CudaEngine", err.getvalue())
 
 
