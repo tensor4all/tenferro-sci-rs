@@ -3261,6 +3261,9 @@ HYP_REVIEW_HU = [
     # Round 2: x < b < 2x, where the terms of the large-x series grow after a smaller one.
     (1e-20, 600.5, 350.0), (-1e-20, 600.5, 350.0), (1e-35, 700.5, 370.0), (-1e-35, 700.5, 370.0),
     (1e-20, 199.5, 100.0), (1e-20, 1300.5, 1000.0), (1e-35, 1990.5, 1000.0), (-1e-35, 1600.5, 1000.0),
+    # #143: the Taylor step of the integration downwards ended on one small term (f64: 14 times the
+    # a priori bound).
+    (-35.93792478486097, 0.002265608042022965, 0.2200708533750322),
 ]
 
 HYP_TINY_C_H2 = [(0.25, 0.75, c, x) for c in (1e-305, -1e-305, -(2.0**-1010), 2.0**-1020) for x in (0.5, -0.75)]
@@ -3691,6 +3694,12 @@ if __name__ == "__main__":
     if only == ["hyp"]:
         write_hyp_reference()
         write_hyp_special_values()
+        raise SystemExit(0)
+    if only and all(n in HYP_NAMES for n in only):
+        # One or more of the tables by name (`hyp1f1`): only those reference files. Before #143
+        # these names fell through to `write_reference`, which has no hypergeometric table, and
+        # wrote nothing.
+        write_hyp_reference(only)
         raise SystemExit(0)
     if only == ["hyp_special"]:
         write_hyp_special_values()

@@ -84,8 +84,10 @@ fn loss<T: Real>(x: Sc<T>, y: Sc<T>, total: Sc<T>) -> f64 {
     if total.m == T::zero() {
         return f64::INFINITY;
     }
-    let hi = if x.e >= y.e { x } else { y };
-    let lo = if x.e >= y.e { y } else { x };
+    // The larger part by exponent, never a zero: `Sc::zero()` has `e = 0`, which outranked a part
+    // below `2^-1074` and made the loss infinite (#143).
+    let x_first = y.m == T::zero() || (x.m != T::zero() && x.e >= y.e);
+    let (hi, lo) = if x_first { (x, y) } else { (y, x) };
     let d = (hi.e - lo.e).clamp(0, 2000) as i32;
     let big = hi.m.approx_f64().abs() + lo.m.approx_f64().abs() * 2.0_f64.powi(-d);
     let denom =
@@ -647,6 +649,8 @@ fn ode_down<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
         let mut dval = T::zero();
         let mut abs = u.abs();
         let mut converged = false;
+        let mut small = 0;
+        let tol = eps * k(1.0 / 64.0);
         for j in 0..ODE_TERMS {
             let jf = k::<T>(j as f64);
             let d2 = div(
@@ -664,12 +668,22 @@ fn ode_down<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
             if !val.is_finite() {
                 return None;
             }
-            if t1.abs() <= eps * k(1.0 / 64.0) * val.abs() && j > 4 {
-                converged = true;
-                break;
+            // Ended on two consecutive terms below `tol` of the value and of the derivative (in
+            // value units, `r u'`; its term is `(j + 1) t1`): a single small term can be followed by
+            // a large one (#143: `hyperu(-35.94, 0.00227, 0.2201)` in `f64` stopped on one, 14
+            // times beyond the a priori bound).
+            let scale = val.abs().max(mul(dval, r).abs());
+            if mul(jf + one, t1).abs() <= tol * scale {
+                small += 1;
+                if small >= 2 && j > 4 {
+                    converged = true;
+                    break;
+                }
+            } else {
+                small = 0;
             }
         }
-        if !converged {
+        if !converged || !dval.is_finite() {
             return None;
         }
         let dval = div(dval, xc); // u' = sum (j+1) c_(j+1) h^j = sum (j+1) d_(j+1) r^j / xc
@@ -724,7 +738,10 @@ pub(crate) fn hyperu<T: Real>(a: T, b: T, x: T) -> T {
                 r = mul(r, b + k::<T>(j));
                 j += 1.0;
             }
-            return if (m % 2.0) != 0.0 { -r } else { r };
+            // The parity of `m` in `T`: `m % 2` of the rounded `f64` was even for every
+            // double-double `a` below `-2^53` (#143: `a = -2^54 - 1` gave `+inf`).
+            let half = (-a) * k::<T>(0.5);
+            return if half.floor() != half { -r } else { r };
         }
         return f64_kernel();
     }
@@ -738,5 +755,23 @@ pub(crate) fn hyperu<T: Real>(a: T, b: T, x: T) -> T {
             }
         }
         None => f64_kernel(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #143: a zero part (`Sc::zero()`, `e = 0`) outranked a part below `2^-1074`, which made
+    /// the loss `+inf` (both magnitudes were formed relative to the zero's exponent and
+    /// underflowed); with one part zero nothing cancels.
+    #[test]
+    fn loss_with_a_zero_part_is_one() {
+        let tiny = Sc {
+            m: 1.5_f64,
+            e: -1080,
+        };
+        assert_eq!(loss(Sc::zero(), tiny, tiny), 1.0);
+        assert_eq!(loss(tiny, Sc::zero(), tiny), 1.0);
     }
 }

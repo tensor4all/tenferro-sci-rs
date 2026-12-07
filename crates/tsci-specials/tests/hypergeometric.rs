@@ -1012,3 +1012,45 @@ fn extreme_integer_arguments() {
         assert!(ok, "case {i}: got {got:e}, the value is {want:e}");
     }
 }
+
+/// #143: `hyperu(a, b, 0)` for `b > 1` and a non-positive integer `a = -m` is `(-1)^m (b)_m` (xsf
+/// stops the product at 171 factors, so beyond `Γ`'s range it is infinite). The parity was read
+/// from the `f64` rounding of `m`, which is even for every double-double `a` below `-2^53`.
+#[cfg(feature = "xprec")]
+#[test]
+fn hyperu_at_zero_reads_the_parity_of_a_double_double_degree() {
+    let two54 = 2.0_f64.powi(54);
+    let (b, x) = (Df64::from(1.0001), Df64::from(0.0));
+    for (hi, lo, want) in [
+        (-two54, -1.0, f64::NEG_INFINITY),
+        (-two54, 1.0, f64::NEG_INFINITY),
+        (-two54, -2.0, f64::INFINITY),
+        (-two54, 0.0, f64::INFINITY),
+    ] {
+        let got = tsci_specials::hyperu(Df64::new_full(hi, lo), b, x);
+        assert_eq!(
+            got.hi(),
+            want,
+            "hyperu(({hi:e}, {lo:e}), 1.0001, 0) = {got:?}"
+        );
+    }
+}
+
+/// #143: Pfaff's prefactor `(1 - x)^(-a)` of the recurrence in a negative parameter was formed
+/// from the rounded `1 - x`, which costs up to `|a| 2^-106` relative (`2.2e-27` here);
+/// `one_minus_pow` keeps the low word of `x`. Reference: mpmath 1.3.0 at 600 bits. Bound: the a
+/// priori one without its recurrence term, `256 2^-104 scale` with `scale / |f| = 21.6`
+/// (central differences as in the generator).
+#[cfg(feature = "xprec")]
+#[test]
+fn pfaff_prefactor_keeps_the_low_word_of_x() {
+    let x = Df64::new_full(-1e-5, -7.1e-23);
+    let got = tsci_specials::hyp2f1(Df64::from(400000.25), Df64::from(30.5), Df64::from(2.0), x);
+    let want = Df64::new_full(0.001970176962086342, 8.784122695044811e-20);
+    let rel = ((got - want) / want).abs().hi();
+    let bound = 256.0 * 2.0_f64.powi(-104) * 21.6;
+    assert!(
+        rel <= bound,
+        "got {got:?} for {want:?}: relative {rel:e} > {bound:e}"
+    );
+}
