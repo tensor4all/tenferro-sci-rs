@@ -1,0 +1,21 @@
+# Allowances for the public-API-only gate (tensor4all/tenferro-rs#2694 step 4);
+# read by scripts/check-crate-boundaries.py.
+#
+# Same schema as tensor4all/tenferro-rs/scripts/crate-boundary-allowances.toml:
+#
+#   [[allow]]
+#   item = "tenferro_gpu::download_tensor"
+#   removed_by = "tensor4all/tenferro-rs#2694 step 3"
+#   reason = "Explain why this exception exists and what public API replaces it."
+#   files = [
+#       "crates/tenferro-<module>/src/file.rs",
+#   ]
+#
+# One entry per banned item. `files` lists every file that still uses it. The check fails on a
+# use NOT listed here and on a listed file that NO LONGER uses the item (stale), so entries are
+# removed in the PR that removes the use. `removed_by = "unassigned"` means no follow-up issue
+# removes it yet.
+#
+# Currently empty: at the time this gate landed, `main` contained only the independent core
+# crates (`tsci-interpolate`, `tsci-optimize`, `tsci-specials`) and no `tenferro-*` extension
+# crates, so the scan surfaced 0 findings.
