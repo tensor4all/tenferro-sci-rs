@@ -30,7 +30,27 @@ checks the upstream contract `|x - 0.5| <= 1e-5`, final objective and
 gradient, statuses, and counts.
 It does not replay every line-search candidate.
 
-The generator `--check` compares each floating-point CSV cell componentwise within
+The generator `--check` compares floating-point CSV cells componentwise within
 `1e-8 * max(1, |a|, |b|)`. Row and column structure, statuses, counts, phases, and
-accept/reject decisions must match exactly. This allows small platform differences
-in SciPy and NumPy floating-point operations without relaxing the recorded path.
+accept/reject decisions must match exactly on every row.
+
+The float comparison covers all of `runs.csv`. In `searches.csv` and
+`extra_conditions.csv`, it covers each run's searches up to its comparison prefix,
+as the BFGS and L-BFGS checks do. The prefix is the first search found outside the
+tolerance on any checked platform, minus `PREFIX_MARGIN = 2`. A run with no such
+search is compared in full. Past the prefix, the largest drift is printed and does
+not fail the check. The Rust replay compares against the committed rows, so the
+prefix does not affect it.
+
+The data were generated on Ubuntu 22.04 (glibc 2.35), where every row agrees.
+On the Ubuntu 24.04 GitHub runner (glibc 2.39, CI run 47724050254), six runs drift:
+
+- Rosenbrock drifts from search 26 onward, in the ill-conditioned tail where
+  `|g|` is about `1e-5`. The drift grows from `1.3e-8` in `alpha` to `3e-6` in
+  `g` and `p`. The final point and value still agree within `1e-8`.
+- `exp_corner_06`, `_15`, `_31`, `_36` and `_49` drift from search 0. These runs
+  use SciPy's forward-difference gradient. Its step `h ≈ sqrt(eps)` amplifies a
+  one-ulp change in `exp` to about `1e-8` relative in `g`. The observed maximum
+  is `3.7e-8`.
+
+`PLATFORM_FIRST_OUTSIDE` in the generator records these indices.

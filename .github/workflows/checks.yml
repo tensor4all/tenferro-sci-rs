@@ -292,7 +292,8 @@ jobs:
   # metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12; mpmath 1.3.0 for the L-BFGS and BFGS data) and compared; nothing is written.
   # Counts, termination and metadata compare exactly. Float comparisons use each script's documented calibrated tolerance:
   # line search 1e-12 relative; unbounded L-BFGS and BFGS 1e-6 per component; bounded L-BFGS-B 1e-8 per component scaled by
-  # max(1, |a|, |b|). The scripts report their comparison result and any out-of-bound components.
+  # max(1, |a|, |b|); nonlinear CG 1e-8 scaled by max(1, |a|, |b|) on final values and on each run's line-search comparison
+  # prefix. The scripts report their comparison result and any out-of-bound components.
   # setup-uv publishes no floating major tag any more, hence the exact version.
   tsci-optimize-reference:
     name: tsci-optimize reference data (SciPy 1.16.3)

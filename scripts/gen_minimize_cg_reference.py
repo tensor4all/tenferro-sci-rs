@@ -14,8 +14,10 @@ _line_search_wolfe12 at commit b9105ccc2237f57acb1060202cd77f6dd264fb34.
 The fixtures include the SciPy test_optimize.py entropy problem and its
 one-dimensional exponential corner case. The latter uses SciPy's default
 absolute finite-difference step and checks every start in the upstream test.
-The checker pins row/column structure, counts and decisions exactly, while
-allowing a 1e-8 scaled difference in floating-point cells across platforms.
+The checker pins row/column structure, counts and decisions exactly, and
+compares floating-point cells within a 1e-8 scaled difference: every cell of
+runs.csv, and the line-search rows of each run up to its comparison prefix.
+Past the prefix, the drift is reported without failing (see PLATFORM_FIRST_OUTSIDE).
 """
 
 from __future__ import annotations
@@ -39,6 +41,25 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates" / "tsci-optimize" / "tests" / "data" / "cg"
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
 SCIPY_REPRO_RTOL = 1e-8
+# The rule of the BFGS and L-BFGS data: a run's line-search rows (searches.csv, extra_conditions.csv) are compared within
+# SCIPY_REPRO_RTOL for its first (smallest first-outside search index observed on any checked platform) - PREFIX_MARGIN
+# searches; later rows are reported, never failing. Counts, statuses, decisions and runs.csv compare on every row.
+# The Rust replay compares against the committed rows, so it does not depend on the prefix.
+PREFIX_MARGIN = 2
+# First search with a cell outside SCIPY_REPRO_RTOL on Ubuntu 24.04 (GitHub runner, AMD EPYC 7763, glibc 2.39, system
+# Python 3.12.3; CI run 47724050254, identical on its rerun). The data were generated on Ubuntu 22.04 (glibc 2.35), where
+# every row agrees. Rosenbrock drifts in the ill-conditioned tail (|g| ~ 1e-5): from 1.3e-8 in alpha at search 26 to 3e-6
+# in g and p by search 32, while its final point stays within 1e-8. The exponential corner runs use SciPy's forward-difference
+# gradient, whose step h ~ sqrt(eps) amplifies a one-ulp change of exp to about 1e-8 relative in g (observed up to 3.7e-8).
+PLATFORM_FIRST_OUTSIDE = {
+    "rosenbrock_wolfe2": 26,
+    "exp_corner_06": 0,
+    "exp_corner_15": 0,
+    "exp_corner_31": 0,
+    "exp_corner_36": 0,
+    "exp_corner_49": 0,
+}
+SEARCH_COLUMN = {"searches.csv": "index", "extra_conditions.csv": "search"}
 
 NUMERIC_COLUMNS = {
     "runs.csv": ("x0", "x", "fun", "jac"),
@@ -287,6 +308,12 @@ def scaled_numeric_difference(old, new):
     return largest
 
 
+def comparison_prefix(run):
+    """Number of leading searches of a run whose line-search rows are compared."""
+    first_outside = PLATFORM_FIRST_OUTSIDE.get(run)
+    return math.inf if first_outside is None else max(first_outside - PREFIX_MARGIN, 0)
+
+
 def check_file(name, expected, actual_text):
     """Check exact row structure and discrete fields, then tolerate float rounding."""
     expected_columns, expected_rows = reference_data.parse_csv(expected)
@@ -319,6 +346,28 @@ def check_file(name, expected, actual_text):
         )
         for column in NUMERIC_COLUMNS[name]
     }
+    compared = list(range(len(actual_rows)))
+    search_column = SEARCH_COLUMN.get(name)
+    if search_column is not None:
+        compared = [
+            index for index, row in enumerate(actual_rows)
+            if int(row[search_column]) < comparison_prefix(row["run"])
+        ]
+        past = sorted(set(range(len(actual_rows))) - set(compared))
+        drift = max(
+            (
+                comparisons[column](actual_rows[index], expected_rows[index])
+                for index in past
+                for column in NUMERIC_COLUMNS[name]
+            ),
+            default=0.0,
+        )
+        print(
+            f"{name}: {len(compared)} rows inside the comparison prefixes; "
+            f"{len(past)} rows past them, largest scaled drift {drift:.1e} (reported, not failing)"
+        )
+    actual_rows = [actual_rows[index] for index in compared]
+    expected_rows = [expected_rows[index] for index in compared]
     numeric_errors = reference_data.check(
         actual_rows,
         expected_rows,
@@ -338,6 +387,10 @@ def main():
     generated = generate()
     if args.check:
         errors = 0
+        run_ids = {row["id"] for row in reference_data.parse_csv(generated["runs.csv"])[1]}
+        for run in sorted(PLATFORM_FIRST_OUTSIDE.keys() - run_ids):
+            errors += 1
+            print(f"PLATFORM_FIRST_OUTSIDE names a run that no longer exists: {run}")
         for name, expected in generated.items():
             path = DATA / name
             actual = path.read_text() if path.exists() else ""
@@ -351,7 +404,8 @@ def main():
             errors += check_file(name, expected, actual)
         print(
             f"check: {'FAILED' if errors else 'ok'} "
-            f"({SCIPY_REPRO_RTOL:g} scaled tolerance for floats; structure, counts and decisions exact)"
+            f"({SCIPY_REPRO_RTOL:g} scaled tolerance for floats inside the comparison prefixes; "
+            f"structure, counts and decisions exact)"
         )
         return 1 if errors else 0
     DATA.mkdir(parents=True, exist_ok=True)
