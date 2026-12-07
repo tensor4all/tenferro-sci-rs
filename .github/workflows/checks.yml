@@ -353,6 +353,9 @@ jobs:
       - name: Compare the regenerated MINPACK root data with the committed CSVs
         run: uv run scripts/gen_minpack_root_reference.py --check
 
+      - name: Compare the regenerated curve_fit data with the committed CSVs
+        run: uv run scripts/gen_curve_fit_reference.py --check
+
       # The scalar root runs use SciPy's smooth APS collection and scalar
       # Newton tests. Method/status/count/request structure is exact; float
       # inputs, values and roots are compared at the committed 1e-12 relative
