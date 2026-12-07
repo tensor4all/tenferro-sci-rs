@@ -78,8 +78,10 @@ impl PairProducts {
                 return false;
             };
             let old_slot = self.slot(logical);
-            self.ss[old_slot * self.stride + newest_slot] = old_s.dot(ctx, new_s);
-            self.ss[newest_slot * self.stride + old_slot] = new_s.dot(ctx, old_s);
+            // SᵀS is symmetric because Vector::dot is an inner product.
+            let ss_cross = old_s.dot(ctx, new_s);
+            self.ss[old_slot * self.stride + newest_slot] = ss_cross;
+            self.ss[newest_slot * self.stride + old_slot] = ss_cross;
             // Q uses only the diagonal and lower triangle of SᵀY.
             self.sy[newest_slot * self.stride + old_slot] = new_s.dot(ctx, old_y);
         }
@@ -322,6 +324,9 @@ impl Compact {
         if p != 0 {
             derivative -= self.compact_form(&compact_slope, &compact_fixed)?;
         }
+        if !derivative.is_finite() || !curvature.is_finite() {
+            return None;
+        }
 
         let mut result_time = None;
         let mut event = 0;
@@ -364,6 +369,9 @@ impl Compact {
                 derivative -= self.compact_form(&compact_slope, &compact_fixed)?;
             }
             derivative += time * curvature;
+            if !derivative.is_finite() || !curvature.is_finite() {
+                return None;
+            }
         }
 
         if result_time.is_none() {

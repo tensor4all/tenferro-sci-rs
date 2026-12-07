@@ -3,6 +3,15 @@
 use crate::lbfgs::LbfgsConfig;
 
 /// A coordinate's optional lower and upper bounds. `None` means unbounded on that side.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::lbfgsb::Bound;
+///
+/// let bound: Bound = (Some(-1.0), Some(2.0));
+/// assert_eq!(bound, (Some(-1.0), Some(2.0)));
+/// ```
 pub type Bound = (Option<f64>, Option<f64>);
 
 /// Why a bounded setup or state input was refused.
@@ -69,6 +78,30 @@ impl Bounds {
     /// Builds bounds, rejecting non-finite explicit endpoints or lower bounds above upper bounds.
     ///
     /// Use `None` for an infinite endpoint. Equal finite endpoints fix a coordinate.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BoundsError::NonFinite`] if an explicit endpoint is NaN or infinite, or
+    /// [`BoundsError::LowerExceedsUpper`] if a coordinate's lower endpoint exceeds its upper
+    /// endpoint.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, BoundsError};
+    ///
+    /// let bounds = Bounds::new(vec![(Some(0.0), Some(2.0)), (None, Some(1.0))])?;
+    /// assert_eq!(bounds.get(0), Some((Some(0.0), Some(2.0))));
+    /// assert_eq!(
+    ///     Bounds::new(vec![(Some(2.0), Some(1.0))]),
+    ///     Err(BoundsError::LowerExceedsUpper { index: 0 }),
+    /// );
+    /// assert_eq!(
+    ///     Bounds::new(vec![(None, Some(f64::INFINITY))]),
+    ///     Err(BoundsError::NonFinite { index: 0 }),
+    /// );
+    /// # Ok::<(), BoundsError>(())
+    /// ```
     pub fn new(coordinates: Vec<Bound>) -> Result<Self, BoundsError> {
         for (index, (lower, upper)) in coordinates.iter().copied().enumerate() {
             if lower.is_some_and(|x| !x.is_finite()) || upper.is_some_and(|x| !x.is_finite()) {
@@ -191,16 +224,47 @@ impl LbfgsbConfig {
     }
 
     /// SciPy 1.16.3 defaults with the provided bounds.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(Bounds::unbounded(2));
+    /// assert_eq!(cfg.bounds().len(), 2);
+    /// assert_eq!(cfg.optimizer().maxiter(), 15000);
+    /// ```
     pub fn scipy_default(bounds: Bounds) -> Self {
         Self::new(bounds, LbfgsConfig::scipy_default())
     }
 
     /// The validated coordinatewise bounds.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig};
+    ///
+    /// let bounds = Bounds::new(vec![(Some(0.0), Some(1.0))])?;
+    /// let cfg = LbfgsbConfig::scipy_default(bounds);
+    /// assert_eq!(cfg.bounds().get(0), Some((Some(0.0), Some(1.0))));
+    /// # Ok::<(), tsci_optimize::lbfgsb::BoundsError>(())
+    /// ```
     pub fn bounds(&self) -> &Bounds {
         &self.bounds
     }
 
     /// The L-BFGS stopping, memory, and initial-Hessian options used by the bounded optimizer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(Bounds::unbounded(1));
+    /// assert_eq!(cfg.optimizer().maxiter(), 15000);
+    /// assert_eq!(cfg.optimizer().maxls(), 20);
+    /// ```
     pub fn optimizer(&self) -> &LbfgsConfig {
         &self.optimizer
     }

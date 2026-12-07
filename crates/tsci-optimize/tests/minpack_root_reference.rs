@@ -270,3 +270,37 @@ fn hybrid_counts_both_wrapper_startup_callbacks() {
     assert_eq!(report.nfev, calls.len());
     assert_eq!(report.function_evaluations, calls.len());
 }
+
+#[test]
+fn root_lm_accepts_positive_subnormal_minpack_diagonal_scales() {
+    let diag = 1e-320;
+    assert!(diag > 0.0 && diag < f64::MIN_POSITIVE);
+    assert!(diag.recip().is_infinite());
+    let options = Options {
+        diag: Some(vec![diag]),
+        ..Options::default()
+    };
+
+    let finite_difference = root::root(
+        |x: &[f64]| vec![x[0] - 2.0],
+        &[1.0],
+        Method::LevenbergMarquardt,
+        &options,
+    )
+    .unwrap();
+    assert_eq!(finite_difference.status.code(), 4);
+    assert!((finite_difference.x[0] - 2.0).abs() <= 1e-12);
+    assert!(finite_difference.fun[0].abs() <= 1e-12);
+
+    let analytic = root::root_with_jacobian(
+        |x: &[f64]| vec![x[0] - 2.0],
+        |_x: &[f64]| vec![1.0],
+        &[1.0],
+        Method::LevenbergMarquardt,
+        &options,
+    )
+    .unwrap();
+    assert_eq!(analytic.status.code(), 4);
+    assert!((analytic.x[0] - 2.0).abs() <= 1e-12);
+    assert!(analytic.fun[0].abs() <= 1e-12);
+}

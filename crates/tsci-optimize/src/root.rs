@@ -43,6 +43,23 @@ use crate::least_squares::{self, LeastSquaresStatus};
 use crate::minpack::{self, HybridInfo, HybridOptions};
 
 /// Selects the MINPACK algorithm used by [`root`].
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::root::{root, Method, Options};
+///
+/// let method = Method::LevenbergMarquardt;
+/// let result = root(
+///     |x: &[f64]| vec![x[0] - 2.0, 2.0 * (x[0] - 2.0)],
+///     &[0.0],
+///     method,
+///     &Options::default(),
+/// )?;
+/// assert_eq!(result.method, method);
+/// assert!(result.success);
+/// # Ok::<(), tsci_optimize::root::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
     /// Powell's dogleg hybrid method (`hybrd` or `hybrj`), for square systems.
@@ -56,6 +73,19 @@ pub enum Method {
 /// Defaults follow SciPy 1.16.3: `xtol=1.49012e-8`, `factor=100`, MINPACK
 /// machine precision for finite differences, and a method-dependent evaluation
 /// limit. `ftol` and `gtol` are used by [`Method::LevenbergMarquardt`].
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::root::{fsolve, Options};
+///
+/// let options = Options { max_nfev: Some(20), ..Options::default() };
+/// let result = fsolve(|x: &[f64]| vec![x[0] - 3.0], &[0.0], &options)?;
+/// assert!(result.success);
+/// assert!((result.x[0] - 3.0).abs() < 1e-6);
+/// assert!(result.nfev <= 20);
+/// # Ok::<(), tsci_optimize::root::Error>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Relative iterate tolerance for hybrid; relative cost tolerance for LM.
@@ -91,6 +121,16 @@ impl Default for Options {
 }
 
 /// MINPACK termination condition and SciPy status code.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::root::{fsolve, Options, Status};
+///
+/// let result = fsolve(|x: &[f64]| vec![x[0] - 2.0], &[0.0], &Options::default())?;
+/// assert_eq!(result.status, Status::Converged);
+/// # Ok::<(), tsci_optimize::root::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     /// The hybrid iterates converged (`hybr` code 1).
@@ -123,6 +163,16 @@ pub enum Status {
 
 impl Status {
     /// Returns the SciPy status code for the selected method.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::root::{fsolve, Options};
+    ///
+    /// let result = fsolve(|x: &[f64]| vec![x[0] - 2.0], &[0.0], &Options::default())?;
+    /// assert_eq!(result.status.code(), 1);
+    /// # Ok::<(), tsci_optimize::root::Error>(())
+    /// ```
     pub fn code(self) -> i32 {
         match self {
             Self::Converged => 1,
@@ -142,6 +192,16 @@ impl Status {
     }
 
     /// Whether SciPy considers the selected method's termination successful.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::root::{fsolve, Options};
+    ///
+    /// let result = fsolve(|x: &[f64]| vec![x[0] - 2.0], &[0.0], &Options::default())?;
+    /// assert!(result.status.is_success());
+    /// # Ok::<(), tsci_optimize::root::Error>(())
+    /// ```
     pub fn is_success(self) -> bool {
         matches!(
             self,
@@ -151,6 +211,18 @@ impl Status {
 }
 
 /// Result of an `fsolve` or `root` run.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::root::{fsolve, Method, Options};
+///
+/// let result = fsolve(|x: &[f64]| vec![x[0] - 2.0], &[0.0], &Options::default())?;
+/// assert_eq!(result.method, Method::Hybrid);
+/// assert!(result.fun[0].abs() < 1e-6);
+/// assert!(result.nfev > 0);
+/// # Ok::<(), tsci_optimize::root::Error>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct Report {
     /// Selected algorithm.
@@ -173,6 +245,15 @@ pub struct Report {
 }
 
 /// Invalid callback output, an invalid solver option, or a non-finite result.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::root::{fsolve, Error, Options};
+///
+/// let error = fsolve(|_| vec![], &[1.0], &Options::default()).unwrap_err();
+/// assert!(matches!(error, Error::Solver(_)));
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// A shared callback, input validation, or non-finite result error.
@@ -187,6 +268,22 @@ pub enum Error {
 /// kernel's initial evaluation when `max_nfev` is `None`. With an explicit
 /// `max_nfev`, redundant wrapper startup calls are skipped and no more than the
 /// requested number of callbacks are made.
+///
+/// # Errors
+///
+/// Returns [`Error::Solver`] when `x0`, an option, or the residual callback
+/// output is invalid, or when the solver produces a non-finite result.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::root::{fsolve, Options};
+///
+/// let result = fsolve(|x: &[f64]| vec![x[0] * x[0] - 4.0], &[1.0], &Options::default())?;
+/// assert!((result.x[0] - 2.0).abs() < 1e-6);
+/// assert!(result.fun[0].abs() < 1e-6);
+/// # Ok::<(), tsci_optimize::root::Error>(())
+/// ```
 pub fn fsolve<F>(fun: F, x0: &[f64], options: &Options) -> Result<Report, Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
@@ -197,6 +294,28 @@ where
 /// Solves a square nonlinear system with MINPACK `hybrj` and an analytic Jacobian.
 ///
 /// `jac` returns an `n × n` matrix in column-major order.
+///
+/// # Errors
+///
+/// Returns [`Error::Solver`] when `x0`, an option, the residual callback, or
+/// the Jacobian callback is invalid, or when the solver produces a non-finite
+/// result.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::root::{fsolve_with_jacobian, Options};
+///
+/// let result = fsolve_with_jacobian(
+///     |x: &[f64]| vec![x[0] * x[0] - 4.0],
+///     |x: &[f64]| vec![2.0 * x[0]],
+///     &[1.0],
+///     &Options::default(),
+/// )?;
+/// assert!((result.x[0] - 2.0).abs() < 1e-6);
+/// assert!(result.njev.unwrap_or(0) > 0);
+/// # Ok::<(), tsci_optimize::root::Error>(())
+/// ```
 pub fn fsolve_with_jacobian<F, J>(
     fun: F,
     jac: J,
@@ -218,6 +337,27 @@ where
 /// calls stay within the limit. Use
 /// [`Method::Hybrid`] for square systems or [`Method::LevenbergMarquardt`] for
 /// square and overdetermined systems.
+///
+/// # Errors
+///
+/// Returns [`Error::Solver`] when `x0`, an option, or the residual callback
+/// output is invalid, or when the solver produces a non-finite result.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::root::{root, Method, Options};
+///
+/// let result = root(
+///     |x: &[f64]| vec![x[0] - 2.0, 2.0 * (x[0] - 2.0)],
+///     &[0.0],
+///     Method::LevenbergMarquardt,
+///     &Options::default(),
+/// )?;
+/// assert!(result.success);
+/// assert!((result.x[0] - 2.0).abs() < 1e-6);
+/// # Ok::<(), tsci_optimize::root::Error>(())
+/// ```
 pub fn root<F>(fun: F, x0: &[f64], method: Method, options: &Options) -> Result<Report, Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
@@ -229,6 +369,29 @@ where
 ///
 /// `jac` returns an `m × n` matrix in column-major order, where `m` is the
 /// residual dimension and `n` is `x0.len()`.
+///
+/// # Errors
+///
+/// Returns [`Error::Solver`] when `x0`, an option, the residual callback, or
+/// the Jacobian callback is invalid, or when the solver produces a non-finite
+/// result.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::root::{root_with_jacobian, Method, Options};
+///
+/// let result = root_with_jacobian(
+///     |x: &[f64]| vec![x[0] - 2.0, 2.0 * (x[0] - 2.0)],
+///     |_x: &[f64]| vec![1.0, 2.0],
+///     &[0.0],
+///     Method::LevenbergMarquardt,
+///     &Options::default(),
+/// )?;
+/// assert!(result.success);
+/// assert!((result.x[0] - 2.0).abs() < 1e-6);
+/// # Ok::<(), tsci_optimize::root::Error>(())
+/// ```
 pub fn root_with_jacobian<F, J>(
     fun: F,
     jac: J,
@@ -338,10 +501,6 @@ where
             } else {
                 validation_calls
             };
-            let x_scale = options
-                .diag
-                .as_ref()
-                .map(|diag| diag.iter().map(|d| 1.0 / d).collect());
             let lm_options = least_squares::Options {
                 ftol: options.ftol,
                 xtol: options.xtol,
@@ -349,13 +508,16 @@ where
                 max_nfev: options.max_nfev,
                 epsfcn: options.epsfcn,
                 factor: options.factor,
-                x_scale,
+                x_scale: None,
             };
             let analytic_jacobian = jac.is_some();
-            let report = match jac {
-                Some(jac_fn) => least_squares::leastsq_with_jacobian(fun, jac_fn, x0, &lm_options)?,
-                None => least_squares::leastsq(fun, x0, &lm_options)?,
-            };
+            let report = least_squares::leastsq_with_minpack_diag(
+                fun,
+                jac,
+                x0,
+                &lm_options,
+                options.diag.as_deref(),
+            )?;
             let status = map_lm_status(report.status);
             Ok(Report {
                 method,

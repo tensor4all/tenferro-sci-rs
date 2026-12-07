@@ -50,6 +50,28 @@ pub struct Report<V> {
 /// # Errors
 ///
 /// Returns [`BoundsError`](super::BoundsError) when the bound count differs from `x0`'s dimension.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig, Termination};
+///
+/// let cfg = LbfgsbConfig::scipy_default(
+///     Bounds::new(vec![(Some(0.0), Some(1.0))])?,
+/// );
+/// let report = tsci_optimize::lbfgsb::minimize(
+///     |_: &mut (), x: &Vec<f64>, g: &mut Vec<f64>| {
+///         g[0] = x[0] - 0.25;
+///         0.5 * g[0] * g[0]
+///     },
+///     vec![2.0],
+///     &cfg,
+///     &mut (),
+/// )?;
+/// assert_eq!(report.termination, Termination::GradTol);
+/// assert!((report.x[0] - 0.25).abs() < 1e-8);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn minimize<V, F>(
     mut f: F,
     x0: V,

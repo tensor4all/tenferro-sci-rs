@@ -160,6 +160,16 @@ impl LeastSquaresStatus {
     /// Returns SciPy `least_squares(method="lm")` status (`0` for max evaluations, `1`–`4` for success).
     /// Precision-limited MINPACK exits have no SciPy `least_squares` status and return `-1` here;
     /// inspect [`Self::minpack_info`] when using [`leastsq`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::least_squares::{least_squares, Options};
+    ///
+    /// let report = least_squares(|x: &[f64]| vec![x[0]], &[0.0], &Options::default())?;
+    /// assert_eq!(report.status.code(), 1);
+    /// # Ok::<(), tsci_optimize::least_squares::Error>(())
+    /// ```
     pub fn code(self) -> i32 {
         match self {
             Self::MaxNfev => 0,
@@ -172,6 +182,16 @@ impl LeastSquaresStatus {
     }
 
     /// Returns the MINPACK `info` code used by SciPy `leastsq`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::least_squares::{least_squares, Options};
+    ///
+    /// let report = least_squares(|x: &[f64]| vec![x[0]], &[0.0], &Options::default())?;
+    /// assert_eq!(report.status.minpack_info(), 4);
+    /// # Ok::<(), tsci_optimize::least_squares::Error>(())
+    /// ```
     pub fn minpack_info(self) -> i32 {
         match self {
             Self::Ftol => 1,
@@ -186,6 +206,16 @@ impl LeastSquaresStatus {
     }
 
     /// Whether this condition is a successful termination.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::least_squares::{least_squares, Options};
+    ///
+    /// let report = least_squares(|x: &[f64]| vec![x[0]], &[0.0], &Options::default())?;
+    /// assert!(report.status.is_success());
+    /// # Ok::<(), tsci_optimize::least_squares::Error>(())
+    /// ```
     pub fn is_success(self) -> bool {
         matches!(
             self,
@@ -399,6 +429,25 @@ where
     J: FnMut(&[f64]) -> Vec<f64>,
 {
     run(fun, Some(jac), x0, options, Api::Leastsq)
+}
+
+/// Internal entry point for SciPy's root LM wrapper, where `diag` contains
+/// MINPACK's direct variable scales rather than `least_squares`'s `x_scale`.
+pub(crate) fn leastsq_with_minpack_diag<F, J>(
+    mut fun: F,
+    mut jac: Option<J>,
+    x0: &[f64],
+    options: &Options,
+    diag: Option<&[f64]>,
+) -> Result<Report, Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+    J: FnMut(&[f64]) -> Vec<f64>,
+{
+    match jac.as_mut() {
+        Some(jac) => minpack::lm_with_diag(&mut fun, Some(jac), x0, options, Api::Leastsq, diag),
+        None => minpack::lm_with_diag::<F>(&mut fun, None, x0, options, Api::Leastsq, diag),
+    }
 }
 
 fn run<F, J>(

@@ -28,7 +28,10 @@ const CBRT_EPSILON: f64 = 6.055_454_452_393_343e-6;
 ///
 /// Returns [`FiniteDifferenceError::NonFinitePoint`] for a non-finite input coordinate,
 /// [`FiniteDifferenceError::StepDimensionMismatch`] when a step vector has a different length
-/// from `x`, and [`FiniteDifferenceError::NonFiniteStep`] for a NaN or infinite step.
+/// from `x`, [`FiniteDifferenceError::NonFiniteStep`] for a NaN or infinite step,
+/// [`FiniteDifferenceError::NoRepresentableStep`] when rounding leaves no distinct forward point,
+/// and [`FiniteDifferenceError::OutputDimensionMismatch`] when the objective changes output
+/// length between evaluations.
 ///
 /// # Examples
 ///

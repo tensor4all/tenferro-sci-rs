@@ -95,6 +95,19 @@ impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> LbfgsbState<V> {
     /// # Errors
     ///
     /// Returns [`BoundsError`](super::BoundsError) if the bounds and point have different dimensions.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig, LbfgsbState};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(
+    ///     Bounds::new(vec![(Some(0.0), Some(1.0))])?,
+    /// );
+    /// let state = LbfgsbState::new(&cfg, &mut (), vec![2.0])?;
+    /// assert_eq!(state.x(), &vec![1.0]);
+    /// # Ok::<(), tsci_optimize::lbfgsb::BoundsError>(())
+    /// ```
     pub fn new(
         cfg: &LbfgsbConfig,
         _ctx: &mut V::Ctx,
@@ -132,6 +145,17 @@ impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> LbfgsbState<V> {
     }
 
     /// The next point to evaluate, or the final termination reason.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig, LbfgsbState, Step};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(Bounds::unbounded(1));
+    /// let state = LbfgsbState::new(&cfg, &mut (), vec![1.0])?;
+    /// assert!(matches!(state.ask(), Step::Evaluate { x } if x == &vec![1.0]));
+    /// # Ok::<(), tsci_optimize::lbfgsb::BoundsError>(())
+    /// ```
     pub fn ask(&self) -> Step<'_, V> {
         match self.terminated {
             Some(reason) => Step::Converged(reason),
@@ -143,6 +167,31 @@ impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> LbfgsbState<V> {
     ///
     /// The gradient must have the same dimension as the point. Non-finite values stop at the last
     /// feasible accepted iterate.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BoundsError::GradientDimensionMismatch`](super::BoundsError::GradientDimensionMismatch)
+    /// if the gradient length differs from the point dimension while the state is active.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{
+    ///     Bounds, BoundsError, LbfgsbConfig, LbfgsbState, Step, Termination,
+    /// };
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(Bounds::unbounded(1));
+    /// let mut ctx = ();
+    /// let mut state = LbfgsbState::new(&cfg, &mut ctx, vec![0.0])?;
+    /// assert!(matches!(state.ask(), Step::Evaluate { .. }));
+    /// assert_eq!(
+    ///     state.tell(&cfg, &mut ctx, 0.0, &vec![]),
+    ///     Err(BoundsError::GradientDimensionMismatch { point: 1, gradient: 0 }),
+    /// );
+    /// state.tell(&cfg, &mut ctx, 0.0, &vec![0.0])?;
+    /// assert!(matches!(state.ask(), Step::Converged(Termination::GradTol)));
+    /// # Ok::<(), BoundsError>(())
+    /// ```
     pub fn tell(
         &mut self,
         cfg: &LbfgsbConfig,
@@ -211,46 +260,156 @@ impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> LbfgsbState<V> {
     }
 
     /// The current accepted feasible point.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig, LbfgsbState};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(
+    ///     Bounds::new(vec![(Some(0.0), Some(1.0))])?,
+    /// );
+    /// let state = LbfgsbState::new(&cfg, &mut (), vec![2.0])?;
+    /// assert_eq!(state.x(), &vec![1.0]);
+    /// # Ok::<(), tsci_optimize::lbfgsb::BoundsError>(())
+    /// ```
     pub fn x(&self) -> &V {
         &self.x
     }
 
     /// Objective value at [`x`](Self::x), NaN before the first evaluation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig, LbfgsbState};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(Bounds::unbounded(1));
+    /// let mut ctx = ();
+    /// let mut state = LbfgsbState::new(&cfg, &mut ctx, vec![0.0])?;
+    /// state.tell(&cfg, &mut ctx, 0.0, &vec![0.0])?;
+    /// assert_eq!(state.f(), 0.0);
+    /// # Ok::<(), tsci_optimize::lbfgsb::BoundsError>(())
+    /// ```
     pub fn f(&self) -> f64 {
         self.f
     }
 
     /// Gradient at [`x`](Self::x), or the initial workspace before the first evaluation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig, LbfgsbState};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(Bounds::unbounded(1));
+    /// let mut ctx = ();
+    /// let mut state = LbfgsbState::new(&cfg, &mut ctx, vec![0.0])?;
+    /// state.tell(&cfg, &mut ctx, 1.0, &vec![2.0])?;
+    /// assert_eq!(state.grad(), &vec![2.0]);
+    /// # Ok::<(), tsci_optimize::lbfgsb::BoundsError>(())
+    /// ```
     pub fn grad(&self) -> &V {
         &self.g
     }
 
     /// Accepted iterations.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig, LbfgsbState};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(Bounds::unbounded(1));
+    /// let state = LbfgsbState::new(&cfg, &mut (), vec![1.0])?;
+    /// assert_eq!(state.iterations(), 0);
+    /// # Ok::<(), tsci_optimize::lbfgsb::BoundsError>(())
+    /// ```
     pub fn iterations(&self) -> usize {
         self.iterations
     }
 
     /// Objective and gradient evaluations requested.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig, LbfgsbState};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(Bounds::unbounded(1));
+    /// let mut ctx = ();
+    /// let mut state = LbfgsbState::new(&cfg, &mut ctx, vec![0.0])?;
+    /// state.tell(&cfg, &mut ctx, 0.0, &vec![0.0])?;
+    /// assert_eq!(state.evaluations(), 1);
+    /// # Ok::<(), tsci_optimize::lbfgsb::BoundsError>(())
+    /// ```
     pub fn evaluations(&self) -> usize {
         self.evaluations
     }
 
     /// Stored curvature pairs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig, LbfgsbState};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(Bounds::unbounded(1));
+    /// let state = LbfgsbState::new(&cfg, &mut (), vec![1.0])?;
+    /// assert_eq!(state.stored_pairs(), 0);
+    /// # Ok::<(), tsci_optimize::lbfgsb::BoundsError>(())
+    /// ```
     pub fn stored_pairs(&self) -> usize {
         self.memory.len()
     }
 
     /// Pairs skipped by the positive-curvature guard.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig, LbfgsbState};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(Bounds::unbounded(1));
+    /// let state = LbfgsbState::new(&cfg, &mut (), vec![1.0])?;
+    /// assert_eq!(state.skipped_pairs(), 0);
+    /// # Ok::<(), tsci_optimize::lbfgsb::BoundsError>(())
+    /// ```
     pub fn skipped_pairs(&self) -> usize {
         self.skipped_pairs
     }
 
     /// Searches restarted after a compact-model or line-search failure.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig, LbfgsbState};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(Bounds::unbounded(1));
+    /// let state = LbfgsbState::new(&cfg, &mut (), vec![1.0])?;
+    /// assert_eq!(state.restarts(), 0);
+    /// # Ok::<(), tsci_optimize::lbfgsb::BoundsError>(())
+    /// ```
     pub fn restarts(&self) -> usize {
         self.restarts
     }
 
     /// The termination reason, if finished.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::lbfgsb::{Bounds, LbfgsbConfig, LbfgsbState, Termination};
+    ///
+    /// let cfg = LbfgsbConfig::scipy_default(Bounds::unbounded(1));
+    /// let mut ctx = ();
+    /// let mut state = LbfgsbState::new(&cfg, &mut ctx, vec![0.0])?;
+    /// assert_eq!(state.termination(), None);
+    /// state.tell(&cfg, &mut ctx, 0.0, &vec![0.0])?;
+    /// assert_eq!(state.termination(), Some(Termination::GradTol));
+    /// # Ok::<(), tsci_optimize::lbfgsb::BoundsError>(())
+    /// ```
     pub fn termination(&self) -> Option<Termination> {
         self.terminated
     }

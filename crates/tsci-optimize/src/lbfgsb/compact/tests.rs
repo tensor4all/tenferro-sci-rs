@@ -52,6 +52,78 @@ fn fixed_identity_compact_hessian_matches_the_dense_bfgs_secant_update() {
     assert_eq!(compact.apply(&[0.0, 1.0]).unwrap(), vec![1.0, 1.5]);
 }
 
+#[test]
+fn generalized_cauchy_rejects_non_finite_derivative_after_last_breakpoint() {
+    let template = vec![0.0];
+    let memory = Memory::new(1, &template);
+    let products = PairProducts::new(1);
+    let compact = Compact::new(&memory, &products, 1, H0::ScaledGamma).unwrap();
+    let bounds = Bounds::new(vec![(Some(0.0), None)]).unwrap();
+
+    // Saturation keeps the initial derivative and curvature finite. At the
+    // finite breakpoint, their coordinate updates overflow and produce NaNs.
+    // Without a guard after the update, the final fallback accepts that time.
+    assert!(compact
+        .generalized_cauchy(
+            &SaturatingVector(vec![1.0]),
+            &SaturatingVector(vec![1.0e200]),
+            &bounds,
+            &mut (),
+        )
+        .is_none());
+}
+
+#[derive(Clone, Debug)]
+struct SaturatingVector(Vec<f64>);
+
+impl AsRef<[f64]> for SaturatingVector {
+    fn as_ref(&self) -> &[f64] {
+        &self.0
+    }
+}
+
+impl AsMut<[f64]> for SaturatingVector {
+    fn as_mut(&mut self) -> &mut [f64] {
+        &mut self.0
+    }
+}
+
+impl Vector for SaturatingVector {
+    type Ctx = ();
+
+    fn axpy(&mut self, _ctx: &mut (), a: f64, x: &Self) {
+        for (y, x) in self.0.iter_mut().zip(&x.0) {
+            *y += a * x;
+        }
+    }
+
+    fn scale(&mut self, _ctx: &mut (), a: f64) {
+        for y in &mut self.0 {
+            *y *= a;
+        }
+    }
+
+    fn dot(&self, _ctx: &mut (), x: &Self) -> f64 {
+        self.0
+            .iter()
+            .zip(&x.0)
+            .fold(0.0, |sum, (a, b)| match sum + a * b {
+                value if value.is_infinite() => value.signum() * f64::MAX,
+                value => value,
+            })
+    }
+
+    fn norm(&self, ctx: &mut ()) -> f64 {
+        self.norm_inf(ctx)
+    }
+
+    fn norm_inf(&self, _ctx: &mut ()) -> f64 {
+        self.0
+            .iter()
+            .fold(0.0_f64, |largest, value| largest.max(value.abs()))
+    }
+}
+
 #[derive(Clone, Debug)]
 struct CountingVector(Vec<f64>);
 
@@ -135,7 +207,7 @@ fn pair_products_grow_incrementally_and_track_skips_eviction_and_reset() {
         assert_eq!(memory.push(&s, &y, 1.0, 0.0, 1.0), Push::Stored);
         assert!(products.push(&memory, &mut dot_calls));
         let old_count = memory.len() - 1;
-        assert_eq!(dot_calls, 3 * old_count + 2, "pair {k} update dot count");
+        assert_eq!(dot_calls, 2 * old_count + 2, "pair {k} update dot count");
         dot_calls = 0;
         assert!(products.stride <= 3);
         assert_products_match_memory(&memory, &products);

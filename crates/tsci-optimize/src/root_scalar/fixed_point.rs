@@ -319,8 +319,9 @@ impl FixedPointState {
     /// # Errors
     ///
     /// Returns [`FixedPointError::NoEvaluationPending`] when there is no
-    /// outstanding request. A non-finite supplied value completes the state
-    /// with [`RootTermination::NonFiniteValue`] and is included in the report.
+    /// outstanding request. A non-finite supplied value or Steffensen update
+    /// completes the state with [`RootTermination::NonFiniteValue`]; the report
+    /// retains the last finite iterate.
     ///
     /// # Examples
     ///
@@ -396,6 +397,9 @@ impl FixedPointState {
         } else {
             self.p2
         };
+        if !accelerated.is_finite() {
+            return Some((self.p0, RootTermination::NonFiniteValue));
+        }
         let relative_error = if self.p0 != 0.0 {
             (accelerated - self.p0) / self.p0
         } else {
@@ -434,8 +438,10 @@ impl FixedPointState {
 /// # Errors
 ///
 /// Returns [`FixedPointError`] for an invalid start or invalid options.
-/// Non-finite function values and reaching `maxiter` are reported in the
-/// returned [`FixedPointReport::termination`].
+/// A non-finite function value or intermediate iterate, including a non-finite
+/// Steffensen update, and reaching `maxiter` are reported in the returned
+/// [`FixedPointReport::termination`]. On a non-finite outcome, the report's
+/// root is the last finite iterate.
 ///
 /// # Examples
 ///

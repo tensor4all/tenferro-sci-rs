@@ -30,7 +30,7 @@ pub(crate) enum Api {
 
 pub(crate) fn lm<F>(
     fun: &mut F,
-    mut jac_fun: Option<JacobianCallback<'_>>,
+    jac_fun: Option<JacobianCallback<'_>>,
     x0: &[f64],
     options: &Options,
     api: Api,
@@ -38,8 +38,29 @@ pub(crate) fn lm<F>(
 where
     F: FnMut(&[f64]) -> Vec<f64>,
 {
+    lm_with_diag(fun, jac_fun, x0, options, api, None)
+}
+
+pub(crate) fn lm_with_diag<F>(
+    fun: &mut F,
+    mut jac_fun: Option<JacobianCallback<'_>>,
+    x0: &[f64],
+    options: &Options,
+    api: Api,
+    minpack_diag: Option<&[f64]>,
+) -> Result<Report, Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+{
     let analytic_jac = jac_fun.is_some();
     validate_options(x0, options, analytic_jac, api)?;
+    if minpack_diag.is_some_and(|diag| {
+        diag.len() != x0.len() || diag.iter().any(|value| !value.is_finite() || *value <= 0.0)
+    }) {
+        return Err(Error::InvalidOption(
+            "diag must contain n positive finite scales",
+        ));
+    }
 
     let mut x = x0.to_vec();
     let mut residual = eval_residual(fun, &x, None)?;
@@ -57,10 +78,12 @@ where
     let mut njev = 0usize;
     let mut total_jacobians = 0usize;
     let mut damping = 0.0;
-    let mut scales = options
-        .x_scale
-        .as_ref()
-        .map(|scale| scale.iter().map(|v| 1.0 / v).collect::<Vec<_>>());
+    let mut scales = minpack_diag.map(<[f64]>::to_vec).or_else(|| {
+        options
+            .x_scale
+            .as_ref()
+            .map(|scale| scale.iter().map(|v| 1.0 / v).collect::<Vec<_>>())
+    });
     let mut delta = 0.0;
     let mut xnorm = 0.0;
     let max_nfev = options.max_nfev.unwrap_or_else(|| match api {
@@ -129,7 +152,7 @@ where
         let factor = factor_jacobian(&jac, m, n, &residual);
         let column_norms = factor.column_norms.clone();
         if let Some(scale) = scales.as_mut() {
-            if options.x_scale.is_none() {
+            if options.x_scale.is_none() && minpack_diag.is_none() {
                 for j in 0..n {
                     scale[j] = scale[j].max(if column_norms[j] == 0.0 {
                         1.0
@@ -1247,16 +1270,13 @@ where
         };
 
         let mut factor = factor_hybrid_jacobian(&jac, n, &residual);
-        if scales.is_none() {
-            scales = Some(
-                factor
-                    .column_norms
-                    .iter()
-                    .map(|&v| if v == 0.0 { 1.0 } else { v })
-                    .collect(),
-            );
-        }
-        let diag = scales.as_mut().expect("MINPACK scales are initialized");
+        let diag = scales.get_or_insert_with(|| {
+            factor
+                .column_norms
+                .iter()
+                .map(|&v| if v == 0.0 { 1.0 } else { v })
+                .collect()
+        });
         if iter == 1 {
             xnorm = scaled_norm(&x, diag);
             delta = options.factor * xnorm;

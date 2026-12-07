@@ -154,6 +154,12 @@ where
                     value_known = true;
                 }
                 if needs.gradient() && !gradient_known {
+                    // Wolfe2 asks for the value before the gradient at each trial point, so the
+                    // cached value is the base evaluation needed by `approx_fprime`.
+                    debug_assert!(
+                        value_known,
+                        "a CG finite-difference gradient needs the cached value at this point"
+                    );
                     let base = cache_f;
                     let mut probe_calls = 0usize;
                     let jac = approx_fprime(
