@@ -494,6 +494,47 @@ TOLERANCES = {"*": 0.0, "value": 1e-12, "abserr": 1e-6, "exact": 1e-15, "weights
               "exact_weights": 1e-15, "exact_error_coefficient": 1e-15}
 
 
+# Host-dependent SciPy rows (the shape of tenferro-sci-rs #58): the committed data was generated on
+# macOS aarch64 and `--check` on the ubuntu-24.04 x86_64 runner (CI run 47948624298, job
+# 147080541340) regenerated these (case, column) pairs with the deltas below. Each bound is twice the
+# observed macOS-aarch64 <-> Linux-x86_64 spread. Every other row and column keeps the tolerance in
+# TOLERANCES; a listed row still fails past its own bound, and each use prints its observed delta.
+_ABSERR_REASON = (
+    "SciPy abserr is a difference of near-equal quadrature sums, so FMA contraction and libm "
+    "differences between aarch64 and x86_64 builds move it"
+)
+_NEWTON_W_REASON = (
+    "SciPy inverts the ill-conditioned Newton-Cotes moment matrix with np.linalg.inv (LAPACK build "
+    "dependent); the mpmath columns stay at the strict tolerance"
+)
+_NEWTON_B_REASON = (
+    "SciPy's B = B_N - dot(y**p, a) cancels nearly equal terms of LAPACK-dependent weights "
+    "(upstream-issues.md)"
+)
+EXCEPTIONS = {
+    "quad.csv": {
+        ("scipy_typical_bessel", "abserr"): reference_data.ToleranceException(3e-5, f"observed 1.4e-05; {_ABSERR_REASON}"),
+        ("interior_singularity", "abserr"): reference_data.ToleranceException(2.2e-1, f"observed 1.1e-01; {_ABSERR_REASON}"),
+        ("interior_singularity_points", "abserr"): reference_data.ToleranceException(1.7e-2, f"observed 8.4e-03; {_ABSERR_REASON}"),
+        ("points_unsorted_clipped", "abserr"): reference_data.ToleranceException(8e-3, f"observed 3.9e-03; {_ABSERR_REASON}"),
+        ("points_reversed_limits", "abserr"): reference_data.ToleranceException(1.7e-2, f"observed 8.4e-03; {_ABSERR_REASON}"),
+        ("sharp_peak", "abserr"): reference_data.ToleranceException(1e-5, f"observed 4.2e-06; {_ABSERR_REASON}"),
+        ("roundoff_peak_tiny_tol", "abserr"): reference_data.ToleranceException(6e-2, f"observed 2.8e-02; {_ABSERR_REASON}"),
+    },
+    "fixed_quad.csv": {},
+    "newton_cotes.csv": {
+        ("order_15_general", "weights"): reference_data.ToleranceException(4e-12, f"observed 1.8e-12; {_NEWTON_W_REASON}"),
+        ("order_15_general", "error_coefficient"): reference_data.ToleranceException(2.2e-5, f"observed 1.1e-05; {_NEWTON_B_REASON}"),
+        ("order_20_general", "weights"): reference_data.ToleranceException(5e-11, f"observed 2.2e-11; {_NEWTON_W_REASON}"),
+        ("order_20_general", "error_coefficient"): reference_data.ToleranceException(2e-1, f"observed 9.6e-02; {_NEWTON_B_REASON}"),
+        ("positions_equal_flag", "weights"): reference_data.ToleranceException(5e-12, f"observed 2.1e-12; {_NEWTON_W_REASON}"),
+        ("positions_equal_flag", "error_coefficient"): reference_data.ToleranceException(2e-4, f"observed 1.0e-04; {_NEWTON_B_REASON}"),
+        ("positions_nonuniform_5", "error_coefficient"): reference_data.ToleranceException(3.0, f"observed 1.5e+00 (B is nearly 0 here); {_NEWTON_B_REASON}"),
+        ("positions_nonuniform_6", "weights"): reference_data.ToleranceException(1.3e-1, f"observed 6.3e-02; {_NEWTON_W_REASON}"),
+    },
+}
+
+
 def check(rendered: dict[str, str]) -> int:
     bad = 0
     specs = {
@@ -520,7 +561,7 @@ def check(rendered: dict[str, str]) -> int:
             continue
         comparators = {c: _exact_cmp(c) for c in exact_columns}
         comparators.update({c: None for c in float_columns})
-        bad += reference_data.check(old_rows, new_rows, comparators, TOLERANCES, {})
+        bad += reference_data.check(old_rows, new_rows, comparators, TOLERANCES, EXCEPTIONS[name])
     return bad
 
 

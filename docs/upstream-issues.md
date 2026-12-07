@@ -2095,3 +2095,19 @@ calling the slow generic routine. Upstream: not reported.
   agrees with mpmath within the tolerances stated in `tests/fixed_newton.rs`; the SciPy comparison of
   `B` is skipped at order 20 and loosened at orders 15 and 17. Not reported upstream.
 
+
+## SciPy 1.16.3: `quad` `abserr` and general-path `newton_cotes` are host-dependent
+
+- **Affects:** `scipy.integrate.quad` (`abserr` only) and `scipy.integrate.newton_cotes` (untabulated
+  orders and positions) in SciPy 1.16.3.
+- **Evidence:** `scripts/gen_integrate_quad_reference.py --check` on ubuntu-24.04 x86_64 (CI run
+  47948624298, job 147080541340) against data generated on macOS aarch64. `quad`: `value`, `neval`,
+  `last` and `ier` agree in all 32 cases; `abserr` differs by up to 1.1e-1 relative (7 cases).
+  `newton_cotes`: weights differ by up to 6.3e-2 relative (`positions_nonuniform_6`) and the
+  error coefficient by up to 1.5 (`positions_nonuniform_5`, where B is near 0); tabulated orders agree
+  exactly.
+- **Cause:** `abserr` is a difference of near-equal quadrature sums (FMA contraction, libm); the
+  general path inverts an ill-conditioned moment matrix with `np.linalg.inv` (LAPACK build).
+- **Here:** the 15 affected (case, column) pairs have recorded per-row bounds (twice the observed
+  spread) in `EXCEPTIONS` in the generator, as in #58; every other row keeps its strict tolerance and
+  mpmath stays the ground truth. Not reported upstream.
