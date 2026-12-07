@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tsci-interpolate", "crates/tsci-optimize", "crates/tsci-specials"]
+members = ["crates/tenferro-krylov", "crates/tsci-interpolate", "crates/tsci-optimize", "crates/tsci-specials"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,11 +14,20 @@ colmat = { version = "0.34.0", default-features = false, features = ["std"] }
 
 # Exact pin: the families it provides are re-exported by `tsci-specials`.
 few_special_functions = "=0.2.1"
+# Exact pin: re-exported by `tenferro-krylov`, so a user needs one dependency (#105).
+krylov = "=0.4.0"
 # The public complex scalar of `tsci-interpolate`; the same type as `colmat::c64`, which colmat already requires (0.4.x).
 num-complex = { version = "0.4.6", default-features = false, features = ["std"] }
 num-traits = "0.2.19"
 thiserror = "2"
 xprec = "0.2.3"
+
+# tenferro, pinned once here to released versions (REPOSITORY_RULES.md). Keep the plain
+# `name = "version"` form: upstream-main.yml rewrites these lines to tenferro-rs `main`.
+# 0.13.0 is the first release with `Engine::scale_read_into` (tenferro-rs#2875), which
+# `tenferro-krylov` needs for krylov's `axpby` with `b = 0`.
+tenferro-cpu = "0.13.0"
+tenferro-tensor = "0.13.0"
 
 # No default profile carries debug info (tensor4all-agent-rules, rules/rust/performance.md,
 # "Build Profiles And Target Hygiene"); `debug-assertions` and `overflow-checks` stay on.
