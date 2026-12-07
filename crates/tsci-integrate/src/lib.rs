@@ -1,4 +1,5 @@
-//! Pure Rust numerical integration of 1-D sampled data.
+//! Pure Rust numerical integration: 1-D sampled data (`trapezoid`, `simpson`, `romb`, ...),
+//! adaptive quadrature `quad` (QUADPACK QAGS, QAGI, QAGP), `fixed_quad` and `newton_cotes`.
 //!
 //! This crate is an independent core: it has no tenferro dependency and no native
 //! build dependency, and operates directly on `f64` slices (`&[f64]`). Multi-axis
@@ -62,9 +63,15 @@
 //!   `tenferro-integrate`.
 
 mod error;
+mod fixed;
+mod newton_cotes;
+mod quad;
 mod samples;
 
-pub use error::IntegrateError;
+pub use error::{IntegrateError, QuadratureError};
+pub use fixed::{fixed_quad, MAX_GAUSS_ORDER};
+pub use newton_cotes::{newton_cotes, NewtonCotes, NewtonCotesNodes};
+pub use quad::{pointwise, quad, Integrand, QuadIer, QuadOptions, QuadResult};
 pub use samples::{
     cumulative_simpson, cumulative_trapezoid, romb, simpson, trapezoid, SampleSpacing,
 };
