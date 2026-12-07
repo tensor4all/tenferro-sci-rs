@@ -373,7 +373,16 @@ pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>
             t = ldexp(t, -ex);
             te += i64::from(ex);
         }
-        let d = te - e;
+        let mut d = te - e;
+        if d > 900 {
+            // The term exceeds the running sums by more than `2^900`: rebase them onto its exponent
+            // (`ldexp(t, d)` overflowed beyond `2^1024`, which ended the series as non-convergent;
+            // review of PR #115). What the sums lose below `2^-900` of the term is negligible.
+            sum = ldexp(sum, -(d as i32));
+            abs = ldexp(abs, -(d as i32));
+            e = te;
+            d = 0;
+        }
         let contrib = if d < -1100 {
             T::zero()
         } else {
@@ -1030,10 +1039,7 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
             return f64_kernel();
         }
         if !ok {
-            if a == zero || b == zero {
-                // 0/0: the f64 kernel's value (cephes' limit) so that both types agree.
-                return f64_kernel();
-            }
+            // `a = 0` or `b = 0` returned 1 above (`c != 0`) or the kernel's value (`c = 0`).
             return T::infinity();
         }
     }
@@ -1085,31 +1091,25 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
         };
     }
     if x > one {
-        if !poly {
-            // Real only when (1 - x)^(-n) with an integer exponent (b = c or a = c); else the f64
-            // kernel's NaN or infinity convention.
-            let exponent = if b == c_ {
-                Some(a)
-            } else if a == c_ {
-                Some(b)
-            } else {
-                None
-            };
-            if let Some(e) = exponent
-                && e == e.round()
-                && e.abs() <= k(1e6)
-            {
-                // (1 - x)^(-e) = (-1)^e (x - 1)^(-e)
-                let v = pow_sc(x - one, -e).value();
-                let odd = (e.approx_f64() % 2.0).abs() == 1.0;
-                return if odd { -v } else { v };
-            }
-            return f64_kernel();
-        }
-        return match series_checked(a, b, c_, x, 1e30) {
-            Some(s) => s,
-            None => f64_kernel(),
+        // Not a polynomial (returned above). Real only when (1 - x)^(-n) with an integer exponent
+        // (b = c or a = c); else the f64 kernel's NaN or infinity convention.
+        let exponent = if b == c_ {
+            Some(a)
+        } else if a == c_ {
+            Some(b)
+        } else {
+            None
         };
+        if let Some(e) = exponent
+            && e == e.round()
+            && e.abs() <= k(1e6)
+        {
+            // (1 - x)^(-e) = (-1)^e (x - 1)^(-e)
+            let v = pow_sc(x - one, -e).value();
+            let odd = (e.approx_f64() % 2.0).abs() == 1.0;
+            return if odd { -v } else { v };
+        }
+        return f64_kernel();
     }
     if x == one {
         if poly {
@@ -1265,14 +1265,13 @@ fn negative_parameter_recurrence_sc<T: Real>(a: T, b: T, c_: T, x: T) -> Option<
     // x < 0: Pfaff's two forms, `(1-x)^(-a) F(a, c-b; z)` and `(1-x)^(-b) F(c-a, b; z)` with
     // `z = x/(x-1)` in (0, 1); the one whose most negative parameter is the less negative.
     let (a, b, z, pref) = if x < T::zero() {
-        let w = T::one() - x;
         let z = x / (x - T::one());
         let (a1, b1) = (a, c_ - b);
         let (a2, b2) = (c_ - a, b);
         if a1.min(b1) >= a2.min(b2) {
-            (a1, b1, z, Some(pow_sc(w, -a)))
+            (a1, b1, z, Some(one_minus_pow(x, -a)))
         } else {
-            (a2, b2, z, Some(pow_sc(w, -b)))
+            (a2, b2, z, Some(one_minus_pow(x, -b)))
         }
     } else {
         (a, b, x, None)
@@ -1282,7 +1281,7 @@ fn negative_parameter_recurrence_sc<T: Real>(a: T, b: T, c_: T, x: T) -> Option<
         return None;
     }
     let m = (-p).approx_f64().ceil();
-    if m.is_nan() || m > 4_194_304.0 || z > k(0.9) || pref.is_none() && x < T::zero() {
+    if m.is_nan() || m > 4_194_304.0 || z > k(0.9) {
         return None;
     }
     let a0 = p + k::<T>(m);

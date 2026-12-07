@@ -168,7 +168,16 @@ pub(crate) fn series_sc<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
             t = ldexp(t, -ex);
             te += i64::from(ex);
         }
-        let d = te - e;
+        let mut d = te - e;
+        if d > 900 {
+            // The term exceeds the running sums by more than `2^900`: rebase them onto its exponent
+            // (`ldexp(t, d)` overflowed beyond `2^1024`, which ended the series as non-convergent;
+            // review of PR #115). What the sums lose below `2^-900` of the term is negligible.
+            sum = ldexp(sum, -(d as i32));
+            abs = ldexp(abs, -(d as i32));
+            e = te;
+            d = 0;
+        }
         let contrib = if d < -1100 {
             T::zero()
         } else {
