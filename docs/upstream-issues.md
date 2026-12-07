@@ -2080,3 +2080,18 @@ calling the slow generic routine. Upstream: not reported.
   `SCIPY_DIFFERS`, which qualify only the SciPy parity check. `Df64` is written independently
   from DLMF chapters 13 and 15 and returns the `f64` kernel's value, bit for bit, only in the
   fallback regions of the mapping table. Not reported upstream.
+
+## SciPy 1.16.3: `newton_cotes` error coefficient loses digits for untabulated orders
+
+- **Affects:** `scipy.integrate.newton_cotes` in SciPy 1.16.3 for orders without a tabulated
+  entry (`N > 14`, or non-equally spaced positions).
+- **Evidence:** against mpmath at two precisions (`scripts/gen_integrate_quad_reference.py`), the
+  returned error coefficient `B` has relative error `7e-6` for `newton_cotes(15)`, `8e-2` for
+  `newton_cotes(20)` and `2.6e-5` for 17 equally spaced positions with `equal=1`. The weights are
+  accurate to about `1e-11` of `max |w|`.
+- **Cause:** `B = B_N - dot(y**p, a)` subtracts two nearly equal numbers, and the weights `a`
+  come from an inverse of an ill-conditioned Vandermonde matrix.
+- **Here:** `tsci_integrate::newton_cotes` solves the moment system with colmat and refinement and
+  agrees with mpmath within the tolerances stated in `tests/fixed_newton.rs`; the SciPy comparison of
+  `B` is skipped at order 20 and loosened at orders 15 and 17. Not reported upstream.
+

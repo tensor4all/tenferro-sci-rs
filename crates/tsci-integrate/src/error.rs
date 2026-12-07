@@ -60,10 +60,6 @@ pub enum QuadratureError {
     #[error("break points must not be NaN")]
     NanPoint,
 
-    /// The integrand callback returned fewer or more values than requested.
-    #[error("the integrand must fill exactly as many values as nodes it is given")]
-    IntegrandLength,
-
     /// `fixed_quad` is defined for finite limits only.
     #[error("Gaussian quadrature is only available for finite limits")]
     InfiniteLimits,
@@ -88,8 +84,4 @@ pub enum QuadratureError {
     /// `newton_cotes` was given order 0.
     #[error("the Newton-Cotes order must be at least 1")]
     InvalidNewtonCotesOrder,
-
-    /// Placeholder while the routines are being implemented.
-    #[error("not implemented yet")]
-    NotImplemented,
 }
