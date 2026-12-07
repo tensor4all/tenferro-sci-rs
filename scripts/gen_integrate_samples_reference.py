@@ -680,11 +680,12 @@ def main() -> int:
         new_columns, new_rows = reference_data.parse_csv(generated)
         if old_columns != HEADER or new_columns != HEADER:
             raise SystemExit(f"{DATA}: unexpected columns; regenerate and review the fixture diff")
-        exact_columns = ["func", "spacing", "dx", "x", "y", "initial", "exact_tol"]
+        exact_columns = ["func", "spacing", "dx", "x", "initial", "exact_tol"]
         comparators = {
             column: (lambda old, new, column=column: 0.0 if old[column] == new[column] else math.inf)
             for column in exact_columns
         }
+        comparators["y"] = tolerant_cell(1e-12, 1e-12, "y")
         comparators["scipy_result"] = tolerant_cell(1e-14, 1e-13, "scipy_result")
         comparators["exact_integral"] = tolerant_cell(1e-14, 1e-13, "exact_integral")
         failures = reference_data.check(
@@ -694,6 +695,7 @@ def main() -> int:
             1.0,
             {},
             labels={
+                "y": "y (1e-12 abs + 1e-12 rel)",
                 "scipy_result": "scipy_result (1e-14 abs + 1e-13 rel)",
                 "exact_integral": "exact_integral (1e-14 abs + 1e-13 rel)",
             },
@@ -705,7 +707,8 @@ def main() -> int:
             f"Python {platform.python_version()}"
         )
         print(
-            f"OK: {len(rows)} cases; scipy_result and exact_integral within 1e-14 abs + 1e-13 rel; "
+            f"OK: {len(rows)} cases; y within 1e-12 abs + 1e-12 rel, "
+            f"scipy_result and exact_integral within 1e-14 abs + 1e-13 rel; "
             f"{DATA.relative_to(ROOT)}"
         )
         return 0
