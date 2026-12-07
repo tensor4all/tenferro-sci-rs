@@ -219,7 +219,15 @@ def main() -> int:
     if not input_path.exists():
         print(f"missing committed input data: {input_path}")
         return 1
-    if input_path.read_text() != quadratic_actual:
+    input_columns, input_rows = parse_csv(input_path.read_text())
+    generated_input_columns, generated_input_rows = parse_csv(quadratic_actual)
+    if input_columns != generated_input_columns:
+        print(
+            "quadratic input columns differ: "
+            f"committed={input_columns} regenerated={generated_input_columns}"
+        )
+        return 1
+    if input_rows != generated_input_rows:
         print("quadratic fit inputs differ from the committed SciPy test inputs")
         return 1
     old_columns, old_rows = parse_csv(DATA.read_text())
