@@ -87,6 +87,9 @@ fn request_value(row: &BTreeMap<String, String>) -> (EvaluationKind, EvaluationV
 fn root_state_replays_scipy_aps_and_scalar_newton_requests() {
     let runs = csv(include_str!("data/root_scalar/runs.csv"));
     let all_requests = csv(include_str!("data/root_scalar/requests.csv"));
+    // TOMS 748 requests where the state repeats its previous point while SciPy's recorded
+    // point moved: the inverse-interpolation endpoint that rounds onto the bracket boundary.
+    let mut toms_boundary_repeats = Vec::new();
 
     for run in &runs {
         let method_name = run["method"]
@@ -123,6 +126,7 @@ fn root_state_replays_scipy_aps_and_scalar_newton_requests() {
 
         let mut next = 0;
         let mut previous_request_x = None;
+        let mut previous_expected_x = None;
         loop {
             match state.ask() {
                 RootStep::Evaluate(request) => {
@@ -131,12 +135,11 @@ fn root_state_replays_scipy_aps_and_scalar_newton_requests() {
                     });
                     let (kind, value) = request_value(expected);
                     assert_eq!(request.kind, kind, "{} request {next}", run["id"]);
-                    if run["id"] == "toms748:aps.13.00" && next == 12 {
-                        assert_eq!(
-                            request.x,
-                            previous_request_x.unwrap(),
-                            "one-ulp TOMS 748 boundary replay"
-                        );
+                    if method == RootMethod::Toms748
+                        && previous_request_x == Some(request.x)
+                        && previous_expected_x != Some(number(expected, "x"))
+                    {
+                        toms_boundary_repeats.push(format!("{} request {next}", run["id"]));
                     }
                     same_float(
                         request.x,
@@ -148,6 +151,7 @@ fn root_state_replays_scipy_aps_and_scalar_newton_requests() {
                         .tell(&config, value)
                         .expect("a matching ask/tell value is valid");
                     previous_request_x = Some(request.x);
+                    previous_expected_x = Some(number(expected, "x"));
                     next += 1;
                 }
                 RootStep::Done(report) => {
@@ -186,6 +190,10 @@ fn root_state_replays_scipy_aps_and_scalar_newton_requests() {
             }
         }
     }
+    assert!(
+        !toms_boundary_repeats.is_empty(),
+        "no TOMS 748 replay exercised a repeated boundary evaluation"
+    );
 }
 
 #[test]

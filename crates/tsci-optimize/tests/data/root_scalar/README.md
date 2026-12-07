@@ -19,6 +19,19 @@ SciPy source provenance is commit
   `scipy/optimize/tests/test_minpack.py::TestFixedPoint.test_scalar_basic2`,
   for both `del2` and unaccelerated `iteration`.
 
+SciPy's test functions evaluate `exp`, `sin`, `pow` and NumPy sums through the
+host libm, and those results can differ by one ulp between platforms. Near a
+root the functions cancel, so on the Ubuntu 24.04 GitHub runner (glibc 2.39) a
+one-ulp change flipped signs and changed iteration counts relative to Ubuntu
+22.04 (glibc 2.35). The generator therefore gives SciPy each callback value
+(f, f′ and f″) computed by the same formula in 60-digit mpmath arithmetic on the
+same binary64 argument, rounded once to binary64. SciPy's constants,
+derivative expressions and branch conditions are kept. Every platform then
+computes the same values, and SciPy's root-finding loops use only IEEE
+arithmetic. The generator first checks each translation against SciPy's own
+float callback at the brackets and starting points: the largest difference is
+`4.1e-15` relative.
+
 `runs.csv` records the SciPy method, convergence status, root, iteration count,
 and function-call count. `requests.csv` records each requested argument and
 the corresponding `f`, `f'`, or `f''` value as a separate ask/tell request.

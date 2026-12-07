@@ -16,6 +16,10 @@ secant, and Halley cases use the scalar APS collection used by
 ``scipy.optimize.tests.test_minpack``. SciPy v1.16.3 is pinned above and its
 source revision is b9105ccc2237f57acb1060202cd77f6dd264fb34.
 
+Each callback value handed to SciPy is the same formula evaluated in MP_DPS-digit
+mpmath arithmetic and rounded to binary64 (see MP_FUNCTIONS), so the recorded
+request streams do not depend on the host libm.
+
 ``--check`` regenerates all four CSVs in memory, compares discrete fields
 exactly, and checks floating-point fields within the stated relative
 tolerance. Regeneration is a separate commit from the implementation.
@@ -33,6 +37,7 @@ import mpmath as mp
 import numpy as np
 import scipy
 from scipy import optimize
+from scipy.optimize import _tstutils as tst
 from scipy.optimize._tstutils import get_tests
 from scipy.optimize.tests.test_zeros import f1, f1_1, f1_2, f2, f2_1, f2_2
 
@@ -52,6 +57,141 @@ HEADER = reference_data.header(
     mpmath=mp.__version__,
     python=platform.python_version(),
 )
+
+
+# Platform-independent callback values. SciPy's APS functions evaluate exp, sin, pow and sums through the host libm and
+# NumPy, whose last-ulp results differ between platforms (Ubuntu 22.04 / glibc 2.35 and the Ubuntu 24.04 GitHub runner /
+# glibc 2.39, CI run 47725828278). Near a root those functions cancel, so one ulp changed signs, iteration counts and even
+# the returned root. The generator therefore hands SciPy each function's value rounded from MP_DPS-digit mpmath arithmetic
+# on the same binary64 argument: the same formula as SciPy's (including its constants, derivative expressions and branch
+# conditions), but a value every platform computes identically. SciPy's root-finding loops then use only IEEE arithmetic.
+# _check_translations() compares each translation with SciPy's own float evaluation away from the roots.
+MP_DPS = 60
+
+
+def _aps02_sum(x, power):
+    return mp.fsum(mp.mpf((2 * i - 5) ** 2) / (x - i * i) ** power for i in range(1, 21))
+
+
+def _aps13_scale(x):
+    """SciPy's aps13 returns 0 at x = 0 and where 1/x**2 exceeds log(DBL_MAX); otherwise 1/exp(1/x**2)."""
+    if x == 0:
+        return None
+    y = 1 / (x * x)
+    if y > mp.log(mp.mpf(sys.float_info.max)):
+        return None
+    return y
+
+
+def _aps15_inside(x, n):
+    return 0 <= x <= mp.mpf("2e-3") / (1 + n)
+
+
+MP_FUNCTIONS = {
+    f1: lambda x: x * x - 2 * x - 1,
+    f1_1: lambda x: 2 * x - 2,
+    f1_2: lambda x: mp.mpf(2),
+    f2: lambda x: mp.exp(x) - mp.cos(x),
+    f2_1: lambda x: mp.exp(x) + mp.sin(x),
+    f2_2: lambda x: mp.exp(x) + mp.cos(x),
+    tst.aps01_f: lambda x: mp.sin(x) - x / 2,
+    tst.aps01_fp: lambda x: mp.cos(x) - mp.mpf(1) / 2,
+    tst.aps01_fpp: lambda x: -mp.sin(x),
+    tst.aps02_f: lambda x: -2 * _aps02_sum(x, 3),
+    tst.aps02_fp: lambda x: 6 * _aps02_sum(x, 4),
+    tst.aps02_fpp: lambda x: 24 * _aps02_sum(x, 5),
+    tst.aps03_f: lambda x, a, b: a * x * mp.exp(b * x),
+    tst.aps03_fp: lambda x, a, b: a * (b * x + 1) * mp.exp(b * x),
+    tst.aps03_fpp: lambda x, a, b: a * (b * (b * x + 1) + b) * mp.exp(b * x),
+    tst.aps04_f: lambda x, n, a: x**n - a,
+    tst.aps04_fp: lambda x, n, a: n * x ** (n - 1),
+    tst.aps04_fpp: lambda x, n, a: n * (n - 1) * x ** (n - 2),
+    tst.aps05_f: lambda x: mp.sin(x) - mp.mpf(1) / 2,
+    tst.aps05_fp: lambda x: mp.cos(x),
+    tst.aps05_fpp: lambda x: -mp.sin(x),
+    tst.aps06_f: lambda x, n: 2 * x * mp.exp(-n) - 2 * mp.exp(-n * x) + 1,
+    tst.aps06_fp: lambda x, n: 2 * mp.exp(-n) + 2 * n * mp.exp(-n * x),
+    tst.aps06_fpp: lambda x, n: -2 * n * n * mp.exp(-n * x),
+    tst.aps07_f: lambda x, n: (1 + (1 - n) ** 2) * x - (1 - n * x) ** 2,
+    tst.aps07_fp: lambda x, n: (1 + (1 - n) ** 2) + 2 * n * (1 - n * x),
+    tst.aps07_fpp: lambda x, n: -2 * n * n,
+    tst.aps08_f: lambda x, n: x * x - (1 - x) ** n,
+    tst.aps08_fp: lambda x, n: 2 * x + n * (1 - x) ** (n - 1),
+    tst.aps08_fpp: lambda x, n: 2 - n * (n - 1) * (1 - x) ** (n - 2),
+    tst.aps09_f: lambda x, n: (1 + (1 - n) ** 4) * x - (1 - n * x) ** 4,
+    tst.aps09_fp: lambda x, n: (1 + (1 - n) ** 4) + 4 * n * (1 - n * x) ** 3,
+    # SciPy's expression, kept as written (the exact second derivative has n**2).
+    tst.aps09_fpp: lambda x, n: -12 * n * (1 - n * x) ** 2,
+    tst.aps10_f: lambda x, n: mp.exp(-n * x) * (x - 1) + x**n,
+    tst.aps10_fp: lambda x, n: mp.exp(-n * x) * (-n * (x - 1) + 1) + n * x ** (n - 1),
+    tst.aps10_fpp: lambda x, n: mp.exp(-n * x) * (-n * (-n * (x - 1) + 1) + -n * x) + n * (n - 1) * x ** (n - 2),
+    tst.aps11_f: lambda x, n: (n * x - 1) / ((n - 1) * x),
+    tst.aps11_fp: lambda x, n: 1 / (n - 1) / x**2,
+    tst.aps11_fpp: lambda x, n: -2 / (n - 1) / x**3,
+    tst.aps12_f: lambda x, n: mp.power(x, 1 / n) - mp.power(n, 1 / n),
+    tst.aps12_fp: lambda x, n: mp.power(x, (1 - n) / n) / n,
+    tst.aps12_fpp: lambda x, n: mp.power(x, (1 - 2 * n) / n) * (1 / n) * (1 - n) / n,
+    tst.aps13_f: lambda x: 0 if (y := _aps13_scale(x)) is None else x / mp.exp(y),
+    tst.aps13_fp: lambda x: 0 if (y := _aps13_scale(x)) is None else (1 + 2 / x**2) / mp.exp(y),
+    tst.aps13_fpp: lambda x: 0 if (y := _aps13_scale(x)) is None else 2 * (2 - x**2) / x**5 / mp.exp(y),
+    tst.aps14_f: lambda x, n: -n / 20 if x <= 0 else n / 20 * (x / mp.mpf("1.5") + mp.sin(x) - 1),
+    tst.aps14_fp: lambda x, n: 0 if x <= 0 else n / 20 * (1 / mp.mpf("1.5") + mp.cos(x)),
+    tst.aps14_fpp: lambda x, n: 0 if x <= 0 else -n / 20 * mp.sin(x),
+    tst.aps15_f: lambda x, n: (
+        mp.mpf("-0.859") if x < 0
+        else mp.e - mp.mpf("1.859") if x > mp.mpf("2e-3") / (1 + n)
+        else mp.exp((n + 1) * x / 2 * 1000) - mp.mpf("1.859")
+    ),
+    tst.aps15_fp: lambda x, n: (
+        mp.exp((n + 1) * x / 2 * 1000) * (n + 1) / 2 * 1000 if _aps15_inside(x, n) else mp.e - mp.mpf("1.859")
+    ),
+    tst.aps15_fpp: lambda x, n: (
+        mp.exp((n + 1) * x / 2 * 1000) * (n + 1) / 2 * 1000 * (n + 1) / 2 * 1000
+        if _aps15_inside(x, n) else mp.e - mp.mpf("1.859")
+    ),
+}
+
+
+def rounded(func):
+    """Return func's value rounded from MP_DPS-digit mpmath arithmetic on the same binary64 argument."""
+    impl = MP_FUNCTIONS[func]
+
+    def evaluate(x, *args):
+        with mp.workdps(MP_DPS):
+            value = impl(mp.mpf(float(x)), *(mp.mpf(arg) for arg in args))
+            if not isinstance(value, (int, mp.mpf)):
+                raise ValueError(f"{func.__name__}({x!r}, {args!r}) is not real: {value!r}")
+            return float(value)
+
+    evaluate.__name__ = func.__name__
+    return evaluate
+
+
+def _check_translations(cases) -> None:
+    """Each translation must agree with SciPy's own float evaluation at points away from the root."""
+    worst = 0.0
+    for case in cases:
+        points = [float(case["x0"])] + [float(v) for v in case.get("bracket", ())]
+        for key in ("f", "fprime", "fprime2"):
+            func = case[key]
+            for x in points:
+                try:
+                    expected = float(func(x, *case["args"]))
+                except ZeroDivisionError:
+                    continue  # SciPy's own callback is undefined there (0.0 to a negative power).
+                if not math.isfinite(expected):
+                    continue
+                actual = rounded(func)(x, *case["args"])
+                scale = max(abs(expected), abs(actual))
+                if scale == 0.0:
+                    continue
+                difference = abs(expected - actual) / scale
+                worst = max(worst, difference)
+                if difference > 1e-9:
+                    raise AssertionError(
+                        f"{case['ID']} {func.__name__}({x!r}): mpmath {actual!r} vs SciPy {expected!r}"
+                    )
+    print(f"mpmath translations agree with SciPy's float callbacks within {worst:.1e} relative away from the roots")
 
 
 def _record_function_run(
@@ -104,13 +244,14 @@ def _generate_root_runs() -> tuple[list[dict[str, object]], list[dict[str, objec
 
     # This is the same smooth collection selected by SciPy's APS test method.
     aps_smooth = get_tests("aps", smoothness=1)
+    _check_translations(get_tests("aps"))
     for method in BRACKET_METHODS:
         for case in aps_smooth:
             run_id = f"{method}:{case['ID']}"
             calls: list[tuple[str, float, float]] = []
 
             def traced(x: float, *args: object) -> float:
-                value = float(case["f"](x, *args))
+                value = rounded(case["f"])(x, *args)
                 calls.append(("f", float(x), value))
                 return value
 
@@ -154,17 +295,17 @@ def _generate_root_runs() -> tuple[list[dict[str, object]], list[dict[str, objec
             calls: list[tuple[str, float, float]] = []
 
             def traced_f(x: float, *args: object) -> float:
-                value = float(case["f"](x, *args))
+                value = rounded(case["f"])(x, *args)
                 calls.append(("f", float(x), value))
                 return value
 
             def traced_fp(x: float, *args: object) -> float:
-                value = float(case["fprime"](x, *args))
+                value = rounded(case["fprime"])(x, *args)
                 calls.append(("fprime", float(x), value))
                 return value
 
             def traced_fpp(x: float, *args: object) -> float:
-                value = float(case["fprime2"](x, *args))
+                value = rounded(case["fprime2"])(x, *args)
                 calls.append(("fprime2", float(x), value))
                 return value
 
@@ -217,17 +358,17 @@ def _generate_root_runs() -> tuple[list[dict[str, object]], list[dict[str, objec
         calls: list[tuple[str, float, float]] = []
 
         def wrapped_f(x: float) -> float:
-            value = float(func(x))
+            value = rounded(func)(x)
             calls.append(("f", float(x), value))
             return value
 
         def wrapped_fp(x: float) -> float:
-            value = float(fp(x))
+            value = rounded(fp)(x)
             calls.append(("fprime", float(x), value))
             return value
 
         def wrapped_fpp(x: float) -> float:
-            value = float(fpp(x))
+            value = rounded(fpp)(x)
             calls.append(("fprime2", float(x), value))
             return value
 
