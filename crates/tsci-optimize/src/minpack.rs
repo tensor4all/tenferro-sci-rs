@@ -73,20 +73,56 @@ where
     let sqrt_eps = epsfcn.sqrt();
     let mut fnorm = norm2(&residual);
 
+    // A zero residual is stationary for every finite Jacobian, so an explicit
+    // callback budget of one can still report a completed solution.
+    if options.max_nfev.is_some() && fnorm == 0.0 {
+        return report(
+            x,
+            residual,
+            Some(0.0),
+            api,
+            EvaluationCounts {
+                nfev,
+                njev,
+                function_evaluations,
+                jacobian_evaluations: total_jacobians,
+            },
+            LeastSquaresStatus::Gtol,
+        );
+    }
+
     loop {
         let jac = if let Some(jac_fn) = jac_fun.as_deref_mut() {
             njev += 1;
             let values = jac_fn(&x);
             validate_jacobian(values, m, n)?
         } else {
-            finite_difference_jacobian(
+            match finite_difference_jacobian(
                 fun,
                 &x,
                 &residual,
                 sqrt_eps,
                 api,
                 &mut function_evaluations,
-            )?
+                options.max_nfev,
+            )? {
+                Some(jac) => jac,
+                None => {
+                    return report(
+                        x,
+                        residual,
+                        None,
+                        api,
+                        EvaluationCounts {
+                            nfev,
+                            njev,
+                            function_evaluations,
+                            jacobian_evaluations: total_jacobians,
+                        },
+                        LeastSquaresStatus::MaxNfev,
+                    );
+                }
+            }
         };
         total_jacobians += 1;
 
@@ -127,7 +163,7 @@ where
             return report(
                 x,
                 residual,
-                optimality,
+                Some(optimality),
                 api,
                 EvaluationCounts {
                     nfev,
@@ -140,6 +176,25 @@ where
         }
 
         loop {
+            if options
+                .max_nfev
+                .is_some_and(|max_nfev| function_evaluations >= max_nfev)
+            {
+                return report(
+                    x,
+                    residual,
+                    Some(optimality),
+                    api,
+                    EvaluationCounts {
+                        nfev,
+                        njev,
+                        function_evaluations,
+                        jacobian_evaluations: total_jacobians,
+                    },
+                    LeastSquaresStatus::MaxNfev,
+                );
+            }
+
             let step = lmpar_step(&factor, diag, delta, damping, &r_t_qtf)?;
             damping = step.damping;
             let p = step.p;
@@ -192,33 +247,13 @@ where
                 xnorm = scaled_norm(&x, diag);
             }
 
-            let ftol_satisfied =
-                actred.abs() <= options.ftol && prered <= options.ftol && 0.5 * ratio <= 1.0;
-            let xtol_satisfied = delta <= options.xtol * xnorm;
-            let status = match (ftol_satisfied, xtol_satisfied) {
-                (true, true) => Some(LeastSquaresStatus::FtolAndXtol),
-                (true, false) => Some(LeastSquaresStatus::Ftol),
-                (false, true) => Some(LeastSquaresStatus::Xtol),
-                (false, false) => None,
-            };
-            if let Some(status) = status {
-                let final_optimality = if accepted && matches!(api, Api::LeastSquares) {
-                    result_optimality(
-                        fun,
-                        &mut jac_fun,
-                        &x,
-                        &residual,
-                        sqrt_eps,
-                        api,
-                        &mut function_evaluations,
-                    )?
-                } else {
-                    optimality
-                };
+            // This exact test establishes stationarity without requiring a
+            // new Jacobian or spending another residual callback.
+            if options.max_nfev.is_some() && accepted && fnorm == 0.0 {
                 return report(
                     x,
                     residual,
-                    final_optimality,
+                    Some(0.0),
                     api,
                     EvaluationCounts {
                         nfev,
@@ -226,10 +261,19 @@ where
                         function_evaluations,
                         jacobian_evaluations: total_jacobians,
                     },
-                    status,
+                    LeastSquaresStatus::Gtol,
                 );
             }
 
+            let ftol_satisfied =
+                actred.abs() <= options.ftol && prered <= options.ftol && 0.5 * ratio <= 1.0;
+            let xtol_satisfied = delta <= options.xtol * xnorm;
+            let step_status = match (ftol_satisfied, xtol_satisfied) {
+                (true, true) => Some(LeastSquaresStatus::FtolAndXtol),
+                (true, false) => Some(LeastSquaresStatus::Ftol),
+                (false, true) => Some(LeastSquaresStatus::Xtol),
+                (false, false) => None,
+            };
             let count = if max_uses_total {
                 function_evaluations
             } else {
@@ -237,8 +281,14 @@ where
             };
             let precision_status =
                 precision_limited_status(actred, prered, ratio, delta, xnorm, gnorm);
-            let status = precision_status
-                .or_else(|| (count >= max_nfev).then_some(LeastSquaresStatus::MaxNfev));
+            let status = step_status.or_else(|| {
+                if options.max_nfev.is_some() && function_evaluations >= max_nfev {
+                    Some(LeastSquaresStatus::MaxNfev)
+                } else {
+                    precision_status
+                        .or_else(|| (count >= max_nfev).then_some(LeastSquaresStatus::MaxNfev))
+                }
+            });
             if let Some(status) = status {
                 let final_optimality = if accepted && matches!(api, Api::LeastSquares) {
                     result_optimality(
@@ -247,11 +297,11 @@ where
                         &x,
                         &residual,
                         sqrt_eps,
-                        api,
                         &mut function_evaluations,
+                        options.max_nfev,
                     )?
                 } else {
-                    optimality
+                    Some(optimality)
                 };
                 return report(
                     x,
@@ -333,7 +383,14 @@ where
     if let Some(index) = x.iter().position(|value| !value.is_finite()) {
         return Err(Error::NonFiniteInput { index });
     }
-    let residual = fun(x);
+    validate_residual(fun(x), expected, x.len())
+}
+
+fn validate_residual(
+    residual: Vec<f64>,
+    expected: Option<usize>,
+    variables: usize,
+) -> Result<Vec<f64>, Error> {
     if let Some(expected) = expected
         && residual.len() != expected
     {
@@ -345,7 +402,7 @@ where
     if residual.is_empty() {
         return Err(Error::TooFewResiduals {
             residuals: 0,
-            variables: x.len(),
+            variables,
         });
     }
     if let Some(index) = residual.iter().position(|v| !v.is_finite()) {
@@ -375,11 +432,15 @@ fn finite_difference_jacobian<F>(
     sqrt_eps: f64,
     api: Api,
     function_evaluations: &mut usize,
-) -> Result<Vec<f64>, Error>
+    max_function_evaluations: Option<usize>,
+) -> Result<Option<Vec<f64>>, Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
 {
     let (m, n) = (f0.len(), x.len());
+    if max_function_evaluations.is_some_and(|max| n > max.saturating_sub(*function_evaluations)) {
+        return Ok(None);
+    }
     let mut jac = vec![0.0; m * n];
     let mut perturbed = x.to_vec();
     for j in 0..n {
@@ -414,7 +475,7 @@ where
         }
         perturbed[j] = x[j];
     }
-    validate_jacobian(jac, m, n)
+    Ok(Some(validate_jacobian(jac, m, n)?))
 }
 
 fn precision_limited_status(
@@ -444,20 +505,34 @@ fn result_optimality<F>(
     x: &[f64],
     residual: &[f64],
     sqrt_eps: f64,
-    api: Api,
     function_evaluations: &mut usize,
-) -> Result<f64, Error>
+    max_function_evaluations: Option<usize>,
+) -> Result<Option<f64>, Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
 {
+    if max_function_evaluations.is_some() && norm2(residual) == 0.0 {
+        return Ok(Some(0.0));
+    }
     let m = residual.len();
     let n = x.len();
     let jac = if let Some(jac_fun) = jac_fun.as_mut() {
         validate_jacobian(jac_fun(x), m, n)?
     } else {
-        finite_difference_jacobian(fun, x, residual, sqrt_eps, api, function_evaluations)?
+        match finite_difference_jacobian(
+            fun,
+            x,
+            residual,
+            sqrt_eps,
+            Api::LeastSquares,
+            function_evaluations,
+            max_function_evaluations,
+        )? {
+            Some(jac) => jac,
+            None => return Ok(None),
+        }
     };
-    Ok(norm_inf(&transpose_matvec(&jac, m, n, residual)))
+    Ok(Some(norm_inf(&transpose_matvec(&jac, m, n, residual))))
 }
 
 struct LmFactor {
@@ -748,14 +823,19 @@ struct EvaluationCounts {
 fn report(
     x: Vec<f64>,
     fun: Vec<f64>,
-    optimality: f64,
+    optimality: Option<f64>,
     api: Api,
     counts: EvaluationCounts,
     status: LeastSquaresStatus,
 ) -> Result<Report, Error> {
     let norm = norm2(&fun);
     let cost = 0.5 * norm * norm;
-    if !cost.is_finite() || !optimality.is_finite() {
+    let optimality = match optimality {
+        Some(optimality) if optimality.is_finite() => optimality,
+        None => f64::NAN,
+        _ => return Err(Error::NonFiniteResult),
+    };
+    if !cost.is_finite() {
         return Err(Error::NonFiniteResult);
     }
     Ok(Report {
@@ -1115,11 +1195,37 @@ where
     let mut xnorm = 0.0;
     let mut fnorm = norm2(&residual);
 
+    // A zero residual is already a root and avoids spending the explicit
+    // callback budget on a Jacobian that cannot change that conclusion.
+    if options.max_nfev.is_some() && fnorm == 0.0 {
+        return Ok(HybridReport {
+            x,
+            fun: residual,
+            info: HybridInfo::Converged,
+            nfev,
+            njev,
+            function_evaluations,
+        });
+    }
+
     loop {
         let jac = if let Some(jac_fn) = jac_fun.as_deref_mut() {
             njev += 1;
             validate_jacobian(jac_fn(&x), n, n)?
         } else {
+            if options
+                .max_nfev
+                .is_some_and(|max| n > max.saturating_sub(function_evaluations))
+            {
+                return Ok(HybridReport {
+                    x,
+                    fun: residual,
+                    info: HybridInfo::MaxEvaluations,
+                    nfev,
+                    njev,
+                    function_evaluations,
+                });
+            }
             let mut values = vec![0.0; n * n];
             let step_size = options.epsfcn.max(EPS).sqrt();
             let mut perturbed = x.clone();
@@ -1166,6 +1272,19 @@ where
 
         let mut jeval = true;
         loop {
+            if options
+                .max_nfev
+                .is_some_and(|max| function_evaluations >= max)
+            {
+                return Ok(HybridReport {
+                    x,
+                    fun: residual,
+                    info: HybridInfo::MaxEvaluations,
+                    nfev,
+                    njev,
+                    function_evaluations,
+                });
+            }
             let direction = dogleg(&factor, diag, delta);
             let p: Vec<_> = direction.iter().map(|v| -v).collect();
             let pnorm = scaled_norm(&p, diag);
@@ -1373,7 +1492,9 @@ mod tests {
             sqrt_eps,
             Api::LeastSquares,
             &mut least_squares_calls,
+            None,
         )
+        .unwrap()
         .unwrap();
         let least_squares_probe = x[0] + sqrt_eps;
         let actual_dx = least_squares_probe - x[0];
@@ -1395,7 +1516,9 @@ mod tests {
             sqrt_eps,
             Api::Leastsq,
             &mut legacy_calls,
+            None,
         )
+        .unwrap()
         .unwrap();
         let expected_legacy = (legacy_probe * legacy_probe - f0[0]) / legacy_h;
         assert_eq!(legacy_jac[0], expected_legacy);

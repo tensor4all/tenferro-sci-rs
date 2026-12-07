@@ -36,19 +36,30 @@ only to estimate a numerical Jacobian (since SciPy 1.16). The Rust report's
 residual callback invocation. `njev` is present only for the analytic-Jacobian
 path. For legacy `leastsq`, `nfev` follows MINPACK's counter and includes
 finite-difference probes; `Report.function_evaluations` equals that count.
+The generated `max_nfev=1` rows remain the raw SciPy wrapper references. Rust
+tests check those rows' accepted point and status separately, because an
+explicit Rust `max_nfev` is a hard cap on actual callbacks, including wrapper
+startup; redundant wrapper checks are skipped when the cap is explicit.
 `least_squares` divides signed finite-difference probes by the actual rounded
 displacement; legacy `leastsq` keeps MINPACK's nominal `h`. To preserve legacy
 `leastsq` callback counts, its `optimality` uses the last Jacobian and residual
 before a terminating accepted step, so it can describe the preceding iterate.
-`least_squares` recomputes optimality at its returned point.
+`least_squares` recomputes optimality at its returned point when the
+callback budget permits a complete calculation. An explicit `Some(max)`
+caps the actual residual callbacks, including finite-difference and report
+work. The solver can stop with some budget unused when the next complete
+numerical Jacobian would require more calls. An unavailable optimality
+value is reported as `NaN`.
 
 SciPy's hybrid wrappers call the residual at `x0` for shape validation, the
 MINPACK C wrapper calls it again before entering HYBRD/HYBRJ, and the kernel
-then makes its own initial evaluation. Rust's `fsolve` and `root(method="hybr")`
-perform and count both wrapper startup calls as actual residual callbacks.
-`root(method="lm")` also counts `leastsq`'s repeated shape-validation call.
-For all Rust root APIs, `nfev == function_evaluations`; analytic Jacobian
-calls are reported separately in `njev`.
+then makes its own initial evaluation. With default options, Rust's
+`fsolve` and `root(method="hybr")` count both wrapper startup calls.
+`root(method="lm")` also counts the repeated shape-validation call.
+An explicit callback cap starts with the solver's own initial evaluation,
+which also validates the residual. For all Rust root APIs,
+`nfev == function_evaluations`. Analytic Jacobian calls are reported
+separately in `njev`.
 
 Hybrid termination codes and analytic `njev` match the SciPy fixtures. The
 measured hybrid `nfev` differences are deliberately scoped to these rows:
@@ -58,18 +69,22 @@ measured hybrid `nfev` differences are deliberately scoped to these rows:
 | `fsolve_pressure_fd`, `root_hybr_pressure_fd` | 16 | 21 | -5 |
 | `fsolve_pressure_jac`, `root_hybr_pressure_jac` | 25 | 25 | 0 |
 | `root_hybr_rosen_fd`, `root_hybr_rosen_jac` | 28, 23 | 28, 23 | 0 |
-| `root_hybr_maxfev` | 4 | 4 | 0 |
+| `root_hybr_maxfev` | 1 | 4 | -3 |
 
 The pressure-network analytic Jacobian fixture from SciPy's `test_minpack.py`
 has an all-zero pressure block and multiple valid roots. The hybrid update now
 follows MINPACK's `r1updt`/`r1mpyq` rotation sequence, and Rust selects SciPy's
-`[1, 1, 1, 1]` root with matching status, `nfev`, and `njev`. The finite-
-difference version still has a measured `nfev` delta: its near-zero pressure
-columns produce a different first trust-region trial. In an exploratory trace
-with the locally installed SciPy 1.15.3, the first trials were approximately
-`[1.000000007, 6.247, 1.000000007, -4.247]` for SciPy and
-`[1.000000007, 10.494, 1.000000007, -8.494]` for Rust, although both converge
-to the same root. The noisy
+`[1, 1, 1, 1]` root with matching status, `nfev`, and `njev`. In the
+finite-difference trace, SciPy 1.16.3 and Rust make the same three startup
+calls and four perturbation calls. The initial Jacobian has rank three.
+The two zero-coordinate columns are both `[0, 0, 0, 1]` in binary64, and
+`[0, 1, 0, -1]` is a null direction. The final diagonal of the initial
+triangular factor is approximately `5.23e-17` in SciPy and `-2.61e-17` in
+colmat. Their different rounding at this near-zero pivot changes the first
+trust-region trial to approximately `[1.000000007, 6.247, 1.000000007, -4.247]`
+for SciPy and `[1.000000007, 10.494, 1.000000007, -8.494]` for Rust. SciPy
+takes 13 trial points and Rust takes 9. Both converge to `[1, 1, 1, 1]`.
+The noisy
 quadratic `root(method="lm")` cases have the same measured status boundary as #83:
 Rust reports status 3, while SciPy reports status 1 for finite differences and
 2 for the analytic Jacobian. Root LM counts match the SciPy public-wrapper

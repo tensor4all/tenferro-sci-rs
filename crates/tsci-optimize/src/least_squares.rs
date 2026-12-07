@@ -64,7 +64,9 @@ pub struct Options {
     pub xtol: f64,
     /// Jacobian-residual orthogonality tolerance. Must exceed machine epsilon for `least_squares`.
     pub gtol: f64,
-    /// Maximum function evaluations; `None` selects the API's SciPy-compatible default.
+    /// Maximum residual-callback evaluations; `None` selects the API's SciPy-compatible default.
+    /// An explicit limit counts every callback, including finite-difference probes and wrapper
+    /// startup calls made by `root`/`fsolve`.
     pub max_nfev: Option<usize>,
     /// Estimated relative error in residuals used to size forward-difference steps.
     pub epsfcn: f64,
@@ -207,6 +209,8 @@ pub struct Report {
     pub cost: f64,
     /// Infinity norm of `Jᵀ f`. `least_squares` recomputes it at returned `x`;
     /// `leastsq` uses the last Jacobian/residual pair to preserve its callback counts.
+    /// If an explicit `max_nfev` prevents completion of the Jacobian at the returned point,
+    /// this is `NaN` because optimality is unavailable within the callback budget.
     pub optimality: f64,
     /// Named MINPACK exit condition.
     pub status: LeastSquaresStatus,

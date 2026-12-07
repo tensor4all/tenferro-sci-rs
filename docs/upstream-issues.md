@@ -72,6 +72,27 @@ The findings have been recorded locally.
 - **Here:** The regression checks every reported vertex against its
   objective while preserving the evaluation limit and status.
 
+### MINPACK wrappers can exceed a small function-evaluation limit
+
+- **Affects:** SciPy 1.16.3's MINPACK-backed `least_squares(method="lm")`,
+  `leastsq`, `fsolve` and `root`. CMinpack 1.3.6 also checks its native
+  `maxfev` after some work has already been done.
+- **Evidence:** On the residual `[x[0]**2 - 2, x[1]**2 - 3]` from `[1, 1]`,
+  SciPy's finite-difference LM with `max_nfev=1` reports `nfev=2` and calls
+  the residual six times. SciPy's finite-difference `fsolve` with
+  `maxfev=1` also calls the residual six times. In a separate two-variable
+  manufactured system, the native CMinpack `lmdif` and `hybrd` routines
+  both call the residual four times with `maxfev=1`.
+- **Cause:** Wrapper startup and finite-difference function calls are
+  accounted for differently across APIs. MINPACK can build a Jacobian and
+  evaluate a trial before testing the limit, and LM can evaluate extra
+  residuals to report the final gradient norm.
+- **Here:** An explicit `Some(max)` counts actual residual callbacks,
+  including finite-difference probes and report work. The default paths
+  retain their historical callback conventions. Regression tests check
+  the callback count independently and verify the residual at the returned
+  point. The raw SciPy outputs remain in the reference fixtures.
+
 ## scipy: `kl_div` cancels near equality and `diric` mishandles small x with large n
 
 - **Affects:** SciPy 1.16.3, `scipy.special.kl_div(x, y)` for positive `x` near

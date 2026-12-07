@@ -12,13 +12,16 @@
 //!
 //! | `scipy.optimize` | `tsci_optimize::root` | Agreement |
 //! |---|---|---|
-//! | `fsolve` | [`fsolve`], [`fsolve_with_jacobian`] | SciPy 1.16.3 `hybrd`/`hybrj` status and analytic `njev` are checked on committed pressure-network and Rosenbrock cases; `nfev` counts both wrapper startup calls and kernel evaluations |
-//! | `root(method="hybr")` | [`root`], [`root_with_jacobian`] with [`Method::Hybrid`] | `nfev` counts both wrapper startup calls and kernel evaluations; hybrid termination codes and analytic `njev` are checked on committed pressure-network, Rosenbrock, and max-evaluation cases |
-//! | `root(method="lm")` | [`root`], [`root_with_jacobian`] with [`Method::LevenbergMarquardt`] | Reuses the #83 MINPACK LM kernels; `nfev` includes this crate's wrapper and leastsq validation calls, analytic `njev` is reported, and overdetermined residuals are supported |
+//! | `fsolve` | [`fsolve`], [`fsolve_with_jacobian`] | SciPy 1.16.3 `hybrd`/`hybrj` status and analytic `njev` are checked on committed pressure-network and Rosenbrock cases; with `max_nfev: None`, `nfev` includes both wrapper startup calls and kernel evaluations |
+//! | `root(method="hybr")` | [`root`], [`root_with_jacobian`] with [`Method::Hybrid`] | With `max_nfev: None`, `nfev` includes both wrapper startup calls and kernel evaluations; hybrid termination codes and analytic `njev` are checked on committed pressure-network, Rosenbrock, and max-evaluation cases |
+//! | `root(method="lm")` | [`root`], [`root_with_jacobian`] with [`Method::LevenbergMarquardt`] | Reuses the #83 MINPACK LM kernels; with `max_nfev: None`, `nfev` includes this crate's wrapper and leastsq validation calls; analytic `njev` is reported, and overdetermined residuals are supported |
 //!
 //! [`Report::nfev`] and [`Report::function_evaluations`] both count the actual
-//! residual callbacks made by this crate, including both hybrid wrapper checks
-//! and the kernel's initial evaluation. SciPy's `pressure_network` analytic callback has a zero pressure block; it is kept
+//! residual callbacks made by this crate. With the default `max_nfev: None`,
+//! this includes both hybrid wrapper checks and the kernel's initial evaluation.
+//! With an explicit cap, redundant wrapper startup callbacks are skipped and
+//! the solver performs its own initial callback inside the limit. SciPy's `pressure_network`
+//! analytic callback has a zero pressure block; it is kept
 //! as published in `test_minpack.py` to check the hybrid method's rank-deficient
 //! recovery and Broyden updates.
 //!
@@ -61,7 +64,9 @@ pub struct Options {
     pub ftol: f64,
     /// Orthogonality tolerance for `root(method="lm")`.
     pub gtol: f64,
-    /// Function-evaluation limit. `None` uses SciPy's method/Jacobian-dependent default.
+    /// Maximum residual-callback count when set, covering any wrapper startup, finite-difference
+    /// probes, and solver evaluations. Redundant wrapper startup callbacks are skipped when the
+    /// limit is explicit. `None` uses SciPy's method/Jacobian-dependent default and startup sequence.
     pub max_nfev: Option<usize>,
     /// Estimated relative residual error used to size finite-difference steps.
     pub epsfcn: f64,
@@ -158,11 +163,12 @@ pub struct Report {
     pub status: Status,
     /// SciPy-compatible success flag (`fsolve` accepts only code 1; `root(lm)` accepts 1–4).
     pub success: bool,
-    /// Actual residual callback count, including wrapper checks and kernel startup.
+    /// Actual residual callback count, including wrapper checks when they run and kernel startup.
     pub nfev: usize,
     /// Analytic Jacobian evaluation count, when the selected method provides one.
     pub njev: Option<usize>,
-    /// Actual residual callback calls made by this crate, including wrapper checks and kernel startup.
+    /// Actual residual callback calls made by this crate, including wrapper checks when they run
+    /// and kernel startup.
     pub function_evaluations: usize,
 }
 
@@ -178,7 +184,9 @@ pub enum Error {
 ///
 /// The function must return `x0.len()` finite residuals. `nfev` counts actual
 /// residual callback calls, including the two wrapper startup calls and the
-/// kernel's initial evaluation, as does [`Report::function_evaluations`].
+/// kernel's initial evaluation when `max_nfev` is `None`. With an explicit
+/// `max_nfev`, redundant wrapper startup calls are skipped and no more than the
+/// requested number of callbacks are made.
 pub fn fsolve<F>(fun: F, x0: &[f64], options: &Options) -> Result<Report, Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
@@ -205,7 +213,9 @@ where
 /// Solves nonlinear equations with SciPy's `root` methods `hybr` or `lm`.
 ///
 /// `nfev` counts all actual residual callbacks, including wrapper startup
-/// checks and the kernel's initial evaluation. Use
+/// checks and the kernel's initial evaluation when `max_nfev` is `None`. An
+/// explicit limit skips redundant wrapper startup calls, so actual callback
+/// calls stay within the limit. Use
 /// [`Method::Hybrid`] for square systems or [`Method::LevenbergMarquardt`] for
 /// square and overdetermined systems.
 pub fn root<F>(fun: F, x0: &[f64], method: Method, options: &Options) -> Result<Report, Error>
@@ -246,25 +256,37 @@ where
     J: FnMut(&[f64]) -> Vec<f64>,
 {
     let n = x0.len();
+    if options.max_nfev == Some(0) {
+        return Err(least_squares::Error::InvalidOption("max_nfev").into());
+    }
     if n == 0 {
         return Err(least_squares::Error::EmptyX0.into());
     }
     if let Some(index) = x0.iter().position(|v| !v.is_finite()) {
         return Err(least_squares::Error::NonFiniteInput { index }.into());
     }
-    let validation_residual = fun(x0);
-    validate_callback_residual(validation_residual, n, method)?;
-    let validation_calls = 1usize;
+    let validation_calls = if options.max_nfev.is_some() {
+        // The solver validates its initial callback result. Avoid duplicate
+        // wrapper startup calls under an explicit hard callback limit.
+        0
+    } else {
+        let validation_residual = fun(x0);
+        validate_callback_residual(&validation_residual, n, method)?;
+        1usize
+    };
 
     match method {
         Method::Hybrid => {
-            // SciPy's MINPACK C wrapper evaluates the callback once before
-            // entering HYBRD/HYBRJ, after the Python wrapper's shape check.
-            // Keep this as a real callback so stateful functions and the
-            // reported actual call count follow that public call sequence.
-            let preflight_residual = fun(x0);
-            validate_callback_residual(preflight_residual, n, method)?;
-            let wrapper_calls = validation_calls + 1;
+            let wrapper_calls = if options.max_nfev.is_some() {
+                0
+            } else {
+                // SciPy's MINPACK C wrapper evaluates the callback once before
+                // entering HYBRD/HYBRJ, after the Python wrapper's shape check.
+                // Keep this startup sequence when no explicit budget is set.
+                let preflight_residual = fun(x0);
+                validate_callback_residual(&preflight_residual, n, method)?;
+                validation_calls + 1
+            };
             let diag = options.diag.as_deref();
             let kernel = match jac {
                 Some(mut jac_fn) => minpack::hybrid(
@@ -305,13 +327,17 @@ where
             })
         }
         Method::LevenbergMarquardt => {
-            let mut wrapper_calls = validation_calls;
-            if root_wrapper_counts_validation {
+            let wrapper_calls = if options.max_nfev.is_some() {
+                0
+            } else if root_wrapper_counts_validation {
                 // `root(method="lm")` goes through SciPy's root wrapper and
                 // leastsq's shape check before MINPACK's own initial call.
-                validate_callback_residual(fun(x0), n, method)?;
-                wrapper_calls += 1;
-            }
+                let shape_residual = fun(x0);
+                validate_callback_residual(&shape_residual, n, method)?;
+                validation_calls + 1
+            } else {
+                validation_calls
+            };
             let x_scale = options
                 .diag
                 .as_ref()
@@ -338,14 +364,15 @@ where
                 status,
                 success: status.is_success(),
                 nfev: report.nfev + wrapper_calls,
-                njev: analytic_jacobian.then_some(report.jacobian_evaluations),
+                njev: (analytic_jacobian && report.jacobian_evaluations > 0)
+                    .then_some(report.jacobian_evaluations),
                 function_evaluations: report.function_evaluations + wrapper_calls,
             })
         }
     }
 }
 
-fn validate_callback_residual(values: Vec<f64>, n: usize, method: Method) -> Result<(), Error> {
+fn validate_callback_residual(values: &[f64], n: usize, method: Method) -> Result<(), Error> {
     if method == Method::Hybrid && values.len() != n {
         return Err(least_squares::Error::ResidualDimension {
             expected: n,
