@@ -2,9 +2,10 @@
 //!
 //! The pinned generator is `scripts/gen_minpack_root_reference.py`. MINPACK
 //! statuses and analytic Jacobian counts are compared exactly except for the
-//! documented noisy-fit boundary pair. Wrapper callback counts use the exact
-//! measured deltas in the reference-data README. Floating-point outputs use
-//! relative tolerance `1e-6` and absolute tolerance `1e-9` at zero.
+//! legacy finite-difference noisy-fit `ftol` versus `ftol+xtol` boundary.
+//! Wrapper callback counts use the exact measured deltas in the reference-data
+//! README. Floating-point outputs use relative tolerance `1e-6` and absolute
+//! tolerance `1e-9` at zero.
 
 use tsci_optimize::root::{self, Method, Options};
 
@@ -104,7 +105,7 @@ fn quadratic(x: &[f64]) -> Vec<f64> {
     x_data
         .iter()
         .zip(y_data)
-        .map(|(&x_data, y)| y - (x[0] * x_data * x_data + x[1] * x_data + x[2]))
+        .map(|(&x_data, y)| y - (x[0] * (x_data * x_data) + x[1] * x_data + x[2]))
         .collect()
 }
 
@@ -209,10 +210,9 @@ fn hybrid_nfev_delta(id: &str) -> isize {
 
 fn expected_status_matches(case: &Case, status: i32) -> bool {
     status == case.status
-        || matches!(
-            (case.id.as_str(), case.status, status),
-            ("root_lm_quadratic_fd", 1, 3) | ("root_lm_quadratic_jac", 2, 3)
-        )
+        // MINPACK's finite-difference root LM path can reach both ftol and
+        // xtol where SciPy's packed QR path reports only ftol.
+        || matches!((case.id.as_str(), case.status, status), ("root_lm_quadratic_fd", 1, 3))
 }
 
 #[test]

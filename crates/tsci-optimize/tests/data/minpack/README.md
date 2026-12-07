@@ -18,17 +18,24 @@ Jacobians, SciPy's `pressure_network` fixture, a max-evaluation exit, and the
 overdetermined noisy quadratic fit. All Jacobian callbacks return column-major
 `m × n` buffers.
 
-Rosenbrock and linear statuses/counts are checked exactly. The noisy quadratic
-has nonzero residuals and an overdetermined Jacobian, but its solver outcome
-reaches a status boundary with platform-sensitive last bits: `least_squares`
-reports SciPy status 1 while this colmat QR path exits on xtol (status 3), and
-legacy `leastsq` can report ftol+xtol where SciPy reports only one. Those cases
-accept the corresponding successful status pair. The final finite-difference
-`optimality` differs by up to `1e-7` absolute; the test separately checks the
-delivered fit's exact-Jacobian stationarity residual below `1e-5`. Other
+Rosenbrock and linear statuses/counts are checked exactly. The quadratic test
+callback evaluates `a * (x * x)`, matching the generator's square-first
+`a*x**2` arithmetic. With that operation order, modern `least_squares` matches
+SciPy's status 1 and `nfev=7`; its recomputed finite-difference `optimality`
+differs by less than `1e-7` absolute. The delivered fit's analytic-Jacobian
+stationarity residual is checked below `1e-5`.
+
+The remaining status boundary is the legacy finite-difference path: Rust
+`leastsq` reports MINPACK info 3 (ftol+xtol), while SciPy reports ier 1 (ftol
+only), at the same `nfev=25`. `root(method="lm")` has the same finite-difference
+boundary, while its analytic-Jacobian noisy quadratic now matches SciPy status
+2. The LM core uses colmat QR and least-squares solves in place of MINPACK's
+packed `qrfac`/`qrsolv`, so the finite-difference path can reach the same stop
+boundary differently. This status difference is retained explicitly rather
+than relabelled. Other
 floating-point columns use relative tolerance `1e-7` with absolute tolerance
 `1e-12` for zero values; noisy finite-difference residuals use `1e-6` relative
-tolerance to reflect the measured callback arithmetic difference.
+tolerance.
 
 SciPy reports `least_squares(method="lm").nfev` excluding function calls used
 only to estimate a numerical Jacobian (since SciPy 1.16). The Rust report's
@@ -84,8 +91,3 @@ colmat. Their different rounding at this near-zero pivot changes the first
 trust-region trial to approximately `[1.000000007, 6.247, 1.000000007, -4.247]`
 for SciPy and `[1.000000007, 10.494, 1.000000007, -8.494]` for Rust. SciPy
 takes 13 trial points and Rust takes 9. Both converge to `[1, 1, 1, 1]`.
-The noisy
-quadratic `root(method="lm")` cases have the same measured status boundary as #83:
-Rust reports status 3, while SciPy reports status 1 for finite differences and
-2 for the analytic Jacobian. Root LM counts match the SciPy public-wrapper
-counts exactly, including analytic `njev`.

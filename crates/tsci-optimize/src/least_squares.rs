@@ -15,19 +15,25 @@
 //!
 //! | `scipy.optimize` | `tsci_optimize::least_squares` | Agreement |
 //! |---|---|---|
-//! | `least_squares(method="lm")` | [`least_squares`], [`least_squares_with_jacobian`] | SciPy 1.16.3 solutions, costs, statuses, and wrapper `nfev` checked on committed Rosenbrock, linear, and noisy quadratic cases; the noisy quadratic status and final finite-difference optimality have the measured deviation below |
-//! | `leastsq` | [`leastsq`], [`leastsq_with_jacobian`] | Same MINPACK solver and residual/Jacobian conventions; `nfev` includes finite-difference residual probes as in SciPy's legacy wrapper; noisy quadratic info can differ between ftol and ftol+xtol |
+//! | `least_squares(method="lm")` | [`least_squares`], [`least_squares_with_jacobian`] | SciPy 1.16.3 solutions, costs, statuses, and default wrapper `nfev` match on committed Rosenbrock, linear, and noisy quadratic cases; the noisy quadratic's final finite-difference optimality has the measured rounding difference below |
+//! | `leastsq` | [`leastsq`], [`leastsq_with_jacobian`] | Same MINPACK solver and residual/Jacobian conventions; `nfev` includes finite-difference residual probes as in SciPy's legacy wrapper; the noisy finite-difference quadratic reports ftol+xtol (info 3) where SciPy reports ftol (ier 1) |
 //!
 //! MINPACK's original packed `qrfac`/`qrsolv` work arrays are replaced by
 //! `colmat::Mat::col_piv_qr` and its least-squares solve. This changes rounding
 //! and may change iteration counts or exit codes near termination boundaries.
-//! The committed noisy quadratic fit records the observed finite-difference
-//! `least_squares` xtol exit (status 3) versus SciPy's gtol exit (status 1), and
-//! its final finite-difference `optimality` rounding; the returned parameters
-//! are also checked with the analytic stationarity residual. The core optimizer
-//! follows MINPACK's scaled trust-region LM method and `lmpar` bracket/Newton
-//! control. MINPACK's required notice is in `LICENSE-NOTICE-minpack`, alongside
-//! SciPy's `LICENSE-BSD-3-Clause-scipy` text.
+//! The noisy quadratic callback evaluates `a * (x * x)`, matching the
+//! square-first arithmetic in SciPy's fixture generator. With the same callback
+//! arithmetic, the default modern `least_squares` status and counts match SciPy;
+//! its final finite-difference `optimality` can differ by less than `1e-7`.
+//! Legacy finite-difference `leastsq` still reaches both ftol and xtol (info 3)
+//! where SciPy reaches ftol only (ier 1); the analytic-Jacobian root LM fixture
+//! matches SciPy's status. The returned quadratic parameters are checked with
+//! the analytic stationarity residual. This remaining legacy boundary reflects
+//! the different QR/damped-solve paths: this crate uses colmat instead of
+//! MINPACK's packed `qrfac`/`qrsolv` work arrays. The core optimizer follows
+//! MINPACK's scaled trust-region LM method and `lmpar` bracket/Newton control.
+//! MINPACK's required notice is in `LICENSE-NOTICE-minpack`, alongside SciPy's
+//! `LICENSE-BSD-3-Clause-scipy` text.
 //!
 //! # Example
 //!
