@@ -8,7 +8,10 @@ mod common;
 use common::{host, tensor, Lcg, TestScalar};
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
-use tenferro_krylov::{Basis, Context, Error, MatRef, TensorBasis, TensorVec, VecBasis, Vector};
+use tenferro_krylov::{
+    linsolve, Basis, Context, Error, Gmres, MatRef, TensorBasis, TensorVec, VecBasis, Vector,
+    Workspace,
+};
 use tenferro_tensor::{DType, Tensor};
 
 fn c(re: f64, im: f64) -> Complex64 {
@@ -283,4 +286,71 @@ fn basis_contract_violations_are_errors() {
         basis.rotate(cx, MatRef::new(&q, 2, 1), 1),
         Err(Error::Basis(_))
     ));
+}
+
+#[test]
+fn norm_does_not_overflow_or_underflow_the_squares() {
+    let mut engine = CpuEngine::serial();
+    let cx: &mut Context = &mut engine;
+    for extreme in [5e-324, 1e308] {
+        assert_eq!(tv::<f64>(&[1], vec![extreme]).norm(cx).unwrap(), extreme);
+    }
+    for scale in [1e200, 1e-200, 1e-300] {
+        let x = tv::<f64>(&[1], vec![scale]);
+        assert_eq!(x.norm(cx).unwrap(), scale);
+        // rank 2: ‖(3, 4, 12, 0)·scale‖ = 13·scale (exact up to rounding)
+        let y = tv::<f64>(&[2, 2], vec![3.0 * scale / 4.0, scale, 3.0 * scale, 0.0]);
+        let expected = 13.0 * scale / 4.0;
+        let got = y.norm(cx).unwrap();
+        assert!(
+            (got - expected).abs() <= 4.0 * f64::EPSILON * expected,
+            "scale {scale:e}: {got:e} vs {expected:e}"
+        );
+        let z = tv::<Complex64>(&[2], vec![c(3.0 * scale, 4.0 * scale), c(0.0, 0.0)]);
+        let got = z.norm(cx).unwrap();
+        assert!((got - 5.0 * scale).abs() <= 4.0 * f64::EPSILON * 5.0 * scale);
+    }
+    assert_eq!(tv::<f64>(&[2], vec![0.0, 0.0]).norm(cx).unwrap(), 0.0);
+    assert!(tv::<f64>(&[2], vec![f64::NAN, 1e-200])
+        .norm(cx)
+        .unwrap()
+        .is_nan());
+    assert_eq!(
+        tv::<f64>(&[2], vec![f64::INFINITY, 1.0]).norm(cx).unwrap(),
+        f64::INFINITY
+    );
+}
+
+#[test]
+fn gmres_identity_at_small_scale_converges_to_a_solution_within_the_tolerance() {
+    let mut engine = CpuEngine::serial();
+    let cx: &mut Context = &mut engine;
+    let b = tv::<f64>(&[1], vec![1e-200]);
+    let x0 = b.similar(cx).unwrap();
+    let basis = VecBasis::with_capacity(cx, &b, 2).unwrap();
+    let mut ws = Workspace::new(cx, basis, &b).unwrap();
+    let mut identity =
+        |cx: &mut Context, x: &TensorVec<f64>, y: &mut TensorVec<f64>| y.copy_from(cx, x);
+    let tol = 1e-210;
+    let (x, info) = linsolve(
+        cx,
+        &mut identity,
+        &b,
+        &x0,
+        &Gmres::new(2, 3, tol),
+        0.0,
+        1.0,
+        &mut ws,
+    )
+    .unwrap();
+    assert_eq!(info.converged, 1);
+    let xh = host(&x);
+    // The actual residual b - x, not the reported one.
+    let residual = (1e-200 - xh[0].re).abs();
+    assert!(
+        residual <= tol,
+        "residual {residual:e} > {tol:e}, x = {:?}",
+        xh
+    );
+    assert!(info.normres <= tol);
 }

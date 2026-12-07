@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 
-use krylov::{Real, Vector};
+use krylov::Vector;
 use tenferro_tensor::{Tensor, TensorRead, TensorScalar, TensorWrite};
 
 use crate::{Context, Error, KrylovScalar};
@@ -21,7 +21,7 @@ use crate::{Context, Error, KrylovScalar};
 /// | `similar` | [`Engine::fill_scalar`](tenferro_tensor::Engine::fill_scalar) (zero) |
 /// | `copy_from` | `copy_read_into` |
 /// | `inner` | [`Engine::vdot_read`](tenferro_tensor::Engine::vdot_read) |
-/// | `norm` | [`Engine::norm_squared_read`](tenferro_tensor::Engine::norm_squared_read), then `sqrt` |
+/// | `norm` | [`Engine::norm_squared_read`](tenferro_tensor::Engine::norm_squared_read), then `sqrt`; when the sum of squares overflows or underflows, `abs_read`, `reduce_max_read` and `scale_read_into` give the scaled norm `m·‖x/m‖` |
 /// | `axpby`, `b ≠ 0` | [`Engine::axpby_read_into_accum`](tenferro_tensor::Engine::axpby_read_into_accum) |
 /// | `axpby`, `b = 0` | [`Engine::scale_read_into`](tenferro_tensor::Engine::scale_read_into), which never reads `self` |
 ///
@@ -192,6 +192,33 @@ pub(crate) fn host_scalar<T: TensorScalar>(cx: &mut Context, tensor: &Tensor) ->
         .ok_or(Error::Basis("a scalar session result has no element"))
 }
 
+impl<S: KrylovScalar> TensorVec<S> {
+    /// `‖x‖₂` as `m·‖x/m‖₂` with `m = maxᵢ|xᵢ|`, so that no square leaves the
+    /// range of `f64` while the result does fit. Slow path of `norm`: besides
+    /// the plain reduction it takes `abs`, a maximum, and a scaled copy.
+    fn scaled_norm(&self, cx: &mut Context) -> Result<f64, Error> {
+        let abs = cx.abs_read(self.read())?;
+        let axes: Vec<usize> = (0..self.shape().len()).collect();
+        let max = cx.reduce_max_read(TensorRead::from_tensor(&abs), &axes)?;
+        let m: f64 = host_scalar(cx, &max)?;
+        if m == 0.0 || !m.is_finite() {
+            return Ok(m); // zero, or an infinite element (or NaN)
+        }
+        // `1/m` overflows for subnormal `m`; `f64::MAX` still brings every
+        // element to at most one.
+        let s = (1.0 / m).min(f64::MAX);
+        let mut scaled = cx.fill_scalar(self.shape(), S::zero().contraction_scalar())?;
+        cx.scale_read_into(
+            S::real_contraction_scalar(s),
+            self.read(),
+            TensorWrite::from_tensor(&mut scaled),
+        )?;
+        let squared = cx.norm_squared_read(TensorRead::from_tensor(&scaled))?;
+        let squared: f64 = host_scalar(cx, &squared)?;
+        Ok(squared.sqrt() / s)
+    }
+}
+
 impl<S: KrylovScalar> Vector for TensorVec<S> {
     type Scalar = S;
     type Error = Error;
@@ -212,10 +239,19 @@ impl<S: KrylovScalar> Vector for TensorVec<S> {
         host_scalar(cx, &dot)
     }
 
-    fn norm(&self, cx: &mut Context) -> Result<Real<Self>, Error> {
+    fn norm(&self, cx: &mut Context) -> Result<f64, Error> {
+        if self.tensor.shape().iter().product::<usize>() == 0 {
+            return Ok(0.0);
+        }
         let squared = cx.norm_squared_read(self.read())?;
-        let squared: <S as krylov::Scalar>::Real = host_scalar(cx, &squared)?;
-        Ok(num_traits::Float::sqrt(squared))
+        let squared: f64 = host_scalar(cx, &squared)?;
+        // The sum of squares is exact enough unless it overflowed, underflowed
+        // or lost terms to underflow (some element below `√MIN_POSITIVE`).
+        if squared.is_nan() || (squared.is_finite() && squared >= f64::MIN_POSITIVE / f64::EPSILON)
+        {
+            return Ok(squared.sqrt());
+        }
+        self.scaled_norm(cx)
     }
 
     fn axpby(&mut self, cx: &mut Context, a: S, x: &Self, b: S) -> Result<(), Error> {
