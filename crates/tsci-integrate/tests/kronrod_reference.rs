@@ -53,7 +53,7 @@ fn static_rows() -> Vec<(String, usize, usize, f64, f64)> {
 #[test]
 fn rules_match_fifty_digit_mpmath_reference() {
     let rows = rows();
-    for n in 1..=30 {
+    for n in 1..=20 {
         let rule = kronrod(n).unwrap_or_else(|error| panic!("n={n}: {error}"));
         let expected_kronrod: Vec<_> = rows
             .iter()

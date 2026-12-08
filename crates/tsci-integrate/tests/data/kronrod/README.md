@@ -1,7 +1,7 @@
 # Gauss-Kronrod reference data
 
 `cases.csv` contains the non-positive half of the Legendre Kronrod rule and its
-embedded Gauss rule for Gauss orders 1 through 30. Values were constructed with
+embedded Gauss rule for Gauss orders 1 through 20. Values were constructed with
 Laurie's algorithm at 50 decimal digits using mpmath 1.3.0 and checked against
 `scipy.special.roots_legendre` 1.16.3 for the embedded Gauss rules. The
 generator is `scripts/gen_integrate_kronrod_reference.py`; run it with

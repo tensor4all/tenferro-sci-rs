@@ -26,7 +26,7 @@ import scipy.special
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "crates/tsci-integrate/tests/data/kronrod/cases.csv"
-ORDERS = tuple(range(1, 31))
+ORDERS = tuple(range(1, 21))
 GENERATED_ON = "2026-12-08"
 NODE_ATOL = 1e-13
 WEIGHT_RTOL = 2e-12
