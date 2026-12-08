@@ -233,7 +233,7 @@ pub fn kronrod(n: usize) -> Result<GaussKronrodRule, KronrodError> {
 
 fn jacobi_kronrod_offdiagonal(n: usize, recurrence_len: usize) -> Result<Vec<f64>, KronrodError> {
     let mut b = vec![0.0; recurrence_len];
-    for j in 1..=(3 * n + 1) / 2 {
+    for j in 1..=(3 * n).div_ceil(2) {
         let jf = j as f64;
         let j2 = jf * jf;
         b[j - 1] = j2 / (4.0 * j2 - 1.0);
@@ -246,7 +246,7 @@ fn jacobi_kronrod_offdiagonal(n: usize, recurrence_len: usize) -> Result<Vec<f64
     for m in 0..n - 1 {
         let mut max_abs: f64 = 0.0;
         let mut u = 0.0;
-        for k in (0..=(m + 1) / 2).rev() {
+        for k in (0..=m.div_ceil(2)).rev() {
             u += b[k + n] * s[k];
             if m > k {
                 u -= b[m - k - 1] * s[k + 1];
@@ -254,7 +254,7 @@ fn jacobi_kronrod_offdiagonal(n: usize, recurrence_len: usize) -> Result<Vec<f64
             s[k + 1] = u;
             max_abs = max_abs.max(u.abs());
         }
-        normalize_recurrence(&mut s, &mut t, max_abs, (m + 1) / 2 + 2);
+        normalize_recurrence(&mut s, &mut t, max_abs, m.div_ceil(2) + 2);
         std::mem::swap(&mut s, &mut t);
     }
 
@@ -276,7 +276,7 @@ fn jacobi_kronrod_offdiagonal(n: usize, recurrence_len: usize) -> Result<Vec<f64
         let count = s.len();
         normalize_recurrence(&mut s, &mut t, max_abs, count);
         std::mem::swap(&mut s, &mut t);
-        let k = (m + 1) / 2;
+        let k = m.div_ceil(2);
         let j = n - (m - k + 2);
         if 2 * k != m {
             b[k + n] = t[j + 1] / t[j + 2];

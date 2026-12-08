@@ -66,10 +66,10 @@ fn rules_match_fifty_digit_mpmath_reference() {
 
         assert_eq!(rule.kronrod_nodes().len(), n + 1, "n={n}");
         assert_eq!(rule.kronrod_weights().len(), n + 1, "n={n}");
-        assert_eq!(rule.gauss_nodes().len(), (n + 1) / 2, "n={n}");
-        assert_eq!(rule.gauss_weights().len(), (n + 1) / 2, "n={n}");
+        assert_eq!(rule.gauss_nodes().len(), n.div_ceil(2), "n={n}");
+        assert_eq!(rule.gauss_weights().len(), n.div_ceil(2), "n={n}");
         assert_eq!(expected_kronrod.len(), n + 1, "n={n}");
-        assert_eq!(expected_gauss.len(), (n + 1) / 2, "n={n}");
+        assert_eq!(expected_gauss.len(), n.div_ceil(2), "n={n}");
 
         for (index, row) in expected_kronrod.iter().enumerate() {
             let node_error = (rule.kronrod_nodes()[index] - row.3).abs();
