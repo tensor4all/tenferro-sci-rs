@@ -136,6 +136,10 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: cargo build --locked --target wasm32-unknown-unknown -p tsci-interpolate
 
+      - name: cargo build tsci-integrate
+        if: steps.ws.outputs.present == 'true'
+        run: cargo build --locked --target wasm32-unknown-unknown -p tsci-integrate
+
   package:
     name: package independent cores
     if: inputs.tenferro == 'release'
@@ -161,7 +165,7 @@ jobs:
       - name: Verify each core package
         run: |
           set -euo pipefail
-          for package in tsci-specials tsci-optimize tsci-interpolate; do
+          for package in tsci-specials tsci-optimize tsci-interpolate tsci-integrate; do
             cargo package --locked -p "$package"
           done
 
@@ -170,7 +174,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for package in tsci-specials tsci-optimize tsci-interpolate; do
+          for package in tsci-specials tsci-optimize tsci-interpolate tsci-integrate; do
             echo "## $package packaged files"
             files="target/package/${package}-files.txt"
             cargo package --locked -p "$package" --list | tee "$files"
@@ -181,7 +185,7 @@ jobs:
                   exit 1
                 fi
                 ;;
-              tsci-optimize|tsci-interpolate)
+              tsci-optimize|tsci-interpolate|tsci-integrate)
                 if ! grep -q '^tests/data/' "$files"; then
                   echo "$package reference data is missing from the package archive"
                   exit 1
@@ -514,6 +518,16 @@ jobs:
         run: uv run scripts/gen_poisson_reference.py --self-test
       - name: Regenerate Poisson mathematical and parity data
         run: uv run scripts/gen_poisson_reference.py --check
+
+  tsci-integrate-reference:
+    name: tsci-integrate reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Compare regenerated tanhsinh and nsum references with SciPy 1.16.3 and mpmath
+        run: uv run scripts/gen_integrate_tanhsinh_reference.py --check
 
   bessel-ratio-reference:
     name: Real-order Bessel ratio reference data

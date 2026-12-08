@@ -41,7 +41,7 @@ addition to, not in place of, the upstream citations.
     computing in Python,” *Nature Methods* 17, 261–272 (2020),
     [doi:10.1038/s41592-019-0686-2](https://doi.org/10.1038/s41592-019-0686-2)
     ([scipy.org/citing-scipy](https://scipy.org/citing-scipy/)). Cite it
-    when you use `tsci-optimize`, `tsci-interpolate` or `tsci-specials`.
+    when you use `tsci-optimize`, `tsci-interpolate`, `tsci-integrate` or `tsci-specials`.
   - **mpmath** (used to generate reference data) ships a `CITATION.bib`
     (“mpmath: a Python library for arbitrary-precision floating-point
     arithmetic”, The mpmath development team, <https://mpmath.org/>): cite it
@@ -97,6 +97,15 @@ paths are relative to the crate); the crate's own `LICENSE-MIT` and
 
 SciPy references are to v1.16.3, commit
 `b9105ccc2237f57acb1060202cd77f6dd264fb34`, unless stated otherwise.
+
+### `tsci-integrate` (`crates/tsci-integrate`)
+
+| Component | Role | Design/code provenance | Relationship | License file |
+| --- | --- | --- | --- | --- |
+| `tsci_integrate::{tanhsinh,tanhsinh_batch,TanhSinhState}` | Double-exponential (tanh-sinh) quadrature (real, complex, and log-space), ask/tell over abscissa batches | [SciPy](https://github.com/scipy/scipy) `scipy/integrate/_tanhsinh.py` (`tanhsinh`, `_get_base_step`, `_compute_pair`, `_transform_to_limits`, `_euler_maclaurin_sum`, `_estimate_error`, `_transform_integrals`, `_tanhsinh_iv`) and `scipy/_lib/_elementwise_iterative_method.py` (`_initialize`, `_loop`) at `b9105ccc2237f57acb1060202cd77f6dd264fb34` | Port: `src/tanhsinh.rs` follows SciPy's level-by-level quadrature, improper-integral transforms, error estimator and `minlevel`/`maxlevel`/`atol`/`rtol` contract; scalar/batch ask/tell state machine | `LICENSE-BSD-3-Clause-scipy` (`src/tanhsinh.rs`) |
+| `tsci_integrate::{nsum,nsum_batch,NSumState}` | Finite and infinite series summation with integral tail bound, ask/tell over evaluation batches | [SciPy](https://github.com/scipy/scipy) `scipy/integrate/_tanhsinh.py` (`nsum`, `_nsum_iv`, `_direct`, `_integral_bound`) at `b9105ccc2237f57acb1060202cd77f6dd264fb34` | Port: `src/nsum.rs` follows SciPy's direct/integral branch dispatch, geometric cutoff search, decreasing check, status codes and log-space mode | `LICENSE-BSD-3-Clause-scipy` (`src/nsum.rs`) |
+| `tsci-integrate` internal `logsumexp` helper | Real and complex shifted `logsumexp` for `log = true` mode | [SciPy](https://github.com/scipy/scipy) `scipy/special/_logsumexp.py` at `b9105ccc2237f57acb1060202cd77f6dd264fb34` | Port: `src/logsumexp.rs` follows Blanchard–Higham–Higham shifted `log1p` reduction and radian wrapping | `LICENSE-BSD-3-Clause-scipy` (`src/logsumexp.rs`) |
+| `tsci-integrate` | Reference data (`tests/data/tanhsinh/*`) | SciPy 1.16.3, NumPy 2.3.5, and mpmath 1.3.0 (two-precision agreement via `reference_data.stable`), run by `scripts/gen_integrate_tanhsinh_reference.py` | Generated (runtime): recorded SciPy 1.16.3 outcomes on `scipy/integrate/tests/test_tanhsinh.py` cases plus independent mpmath ground-truth values | — |
 
 ### `tsci-optimize` (`crates/tsci-optimize`)
 
@@ -250,4 +259,7 @@ are welcome. The original DOIs were checked against Crossref on 2026-11-29.
 | Wright omega / Fritsch–Shafer–Crowley iteration | `tsci_specials::wrightomega` | P. Lawrence, R. M. Corless, D. J. Jeffrey, “Algorithm 917: Complex double-precision evaluation of the Wright ω function,” *ACM Trans. Math. Softw.* 38(3), Article 20 (2012), [doi:10.1145/2168773.2168779](https://doi.org/10.1145/2168773.2168779) |
 | Error-free two-word transformations | `tsci-specials` binary64 kernels | D. E. Knuth, *The Art of Computer Programming*, Vol. 2 (TwoSum); T. J. Dekker, “A floating-point technique for extending the available precision,” *Numer. Math.* 18(3), 224–242 (1971), [doi:10.1007/BF01397083](https://doi.org/10.1007/BF01397083) |
 | Gauss quadrature from orthogonal-polynomial recurrences; large-order Hermite asymptotics | `tsci_specials::roots_*` | G. H. Golub and J. H. Welsch, “Calculation of Gauss Quadrature Rules,” *Math. Comp.* 23(106), 221–230 (1969), [doi:10.1090/S0025-5718-69-99647-1](https://doi.org/10.1090/S0025-5718-69-99647-1); A. Townsend, T. Trogdon, and S. Olver, “Fast computation of Gauss quadrature nodes and weights on the whole real line,” *IMA J. Numer. Anal.* 36(1), 337–358 (2016), [doi:10.1093/imanum/drv002](https://doi.org/10.1093/imanum/drv002) |
+| Double-exponential (tanh-sinh) quadrature and floating-point adaptations | `tsci_integrate::{tanhsinh,tanhsinh_batch,TanhSinhState}` | H. Takahasi and M. Mori, “Double exponential formulas for numerical integration,” *Publ. RIMS* 9(3), 721–741 (1974), [doi:10.2977/prims/1195192451](https://doi.org/10.2977/prims/1195192451); D. H. Bailey, K. Jeyabalan, and X. S. Li, “A comparison of three high-precision quadrature schemes,” *Exp. Math.* 14(3), 317–329 (2005), [doi:10.1080/10586458.2005.10128931](https://doi.org/10.1080/10586458.2005.10128931); J. Vanherck, B. Sorée, and W. Magnus, “Tanh-sinh quadrature for single and multiple integration using floating-point arithmetic,” arXiv:2007.15057 (2020); R. A. van Engelen, “Improving the Double Exponential Quadrature Tanh-Sinh, Sinh-Sinh and Exp-Sinh Formulas” |
+| Integral-test series summation | `tsci_integrate::{nsum,nsum_batch,NSumState}` | Classical Cauchy–Maclaurin integral test tail bound paired with tanh-sinh quadrature, as implemented in SciPy v1.16.3 `scipy/integrate/_tanhsinh.py` |
+| Shifted `logsumexp` reduction | `tsci-integrate` (`src/logsumexp.rs`) | P. Blanchard, D. J. Higham, and N. J. Higham, “Accurately computing the log-sum-exp and softmax functions,” *IMA J. Numer. Anal.* 41(4), 2311–2330 (2021), [doi:10.1093/imanum/draa038](https://doi.org/10.1093/imanum/draa038) |
 | Per-function algorithms of every other `tsci-specials` family (gamma family, elliptic integrals, Carlson forms, error functions, `owens_t`, `stirling2`, `trigamma`, orthogonal-polynomial evaluation functions, `hyp2f1`, Legendre, elementary helpers, `few_special_functions` families) | `tsci-specials` | **Not yet mapped** |

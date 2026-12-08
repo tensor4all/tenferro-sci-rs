@@ -365,6 +365,22 @@ def _find_cargo() -> str | None:
 METADATA_TIMEOUT_SECONDS = 120
 
 
+def _host_triple(cargo: str) -> str | None:
+    """The host target triple from `cargo -vV`, or None when it cannot be read."""
+    try:
+        result = subprocess.run(
+            [cargo, "-vV"], capture_output=True, text=True, check=False, timeout=METADATA_TIMEOUT_SECONDS
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        if line.startswith("host:"):
+            return line.split(":", 1)[1].strip() or None
+    return None
+
+
 def resolved_external_packages(
     root: pathlib.Path, errors: list[str] | None = None
 ) -> dict[str, pathlib.Path]:
@@ -393,6 +409,12 @@ def resolved_external_packages(
         problems.append("no Cargo.lock")
         return {}
     cmd = [cargo, "metadata", "--format-version", "1", "--offline", "--manifest-path", str(manifest_path)]
+    # Without a platform filter cargo resolves every target's dependencies (for example
+    # `cfg(loom)` ones) and wants their sources, which a host build never downloads, so
+    # `--offline` fails on a clean cache. Only host-built sources can be scanned anyway.
+    host = _host_triple(cargo)
+    if host:
+        cmd += ["--filter-platform", host]
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True, check=False, timeout=METADATA_TIMEOUT_SECONDS

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 
-CORES = ("tsci-specials", "tsci-optimize", "tsci-interpolate")
+CORES = ("tsci-specials", "tsci-optimize", "tsci-interpolate", "tsci-integrate")
 
 
 def fail(message: str) -> None:
