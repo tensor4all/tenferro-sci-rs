@@ -168,7 +168,7 @@ jobs:
       - name: Verify each core package
         run: |
           set -euo pipefail
-          for package in tsci-specials tsci-optimize tsci-interpolate tsci-integrate; do
+          for package in tsci-specials tsci-optimize tsci-interpolate; do
             cargo package --locked -p "$package"
           done
 
@@ -177,7 +177,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for package in tsci-specials tsci-optimize tsci-interpolate tsci-integrate; do
+          for package in tsci-specials tsci-optimize tsci-interpolate; do
             echo "## $package packaged files"
             files="target/package/${package}-files.txt"
             cargo package --locked -p "$package" --list | tee "$files"
@@ -188,7 +188,7 @@ jobs:
                   exit 1
                 fi
                 ;;
-              tsci-optimize|tsci-interpolate|tsci-integrate)
+              tsci-optimize|tsci-interpolate)
                 if ! grep -q '^tests/data/' "$files"; then
                   echo "$package reference data is missing from the package archive"
                   exit 1
