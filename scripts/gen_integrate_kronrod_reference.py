@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.12"
+# requires-python = "==3.12.16"
 # dependencies = ["mpmath==1.3.0", "numpy==2.3.5", "scipy==1.16.3"]
 # ///
 """Generate high-precision Legendre Gauss-Kronrod rules for issue #78.

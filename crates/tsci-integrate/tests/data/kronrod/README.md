@@ -8,7 +8,7 @@ generator is `scripts/gen_integrate_kronrod_reference.py`; run it with
 `--check` to verify the committed data.
 
 The generator pins mpmath 1.3.0, SciPy 1.16.3 and NumPy 2.3.5 in its `uv`
-metadata. Generated on 2026-12-08 with Python 3.12.
+metadata. Generated on 2026-12-08 with Python 3.12.16.
 
 `static_rules.csv` imports the half-rule nodes and weights from the static
 QUADPACK tables in SciPy 1.16.3 (`scipy/integrate/__quadpack.c`, commit
