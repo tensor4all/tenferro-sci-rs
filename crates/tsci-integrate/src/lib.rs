@@ -45,6 +45,7 @@
 //! | `quad(..., full_output=1)` `infodict` | [`QuadResult`] (`neval`, `last`, `alist`, `blist`, `rlist`, `elist`, `iord`) | `neval` and `last` equal to SciPy; the lists have `last` entries |
 //! | QUADPACK `ier` | [`QuadIer`] | codes 0 to 7 with SciPy's meanings; `ier` 1 to 5 equal to SciPy in the recorded cases |
 //! | `fixed_quad(func, a, b, n=5)` | [`fixed_quad`] | `1e-13` relative to SciPy for 9 cases; exact cases agree with mpmath to `1e-14` |
+//! | QuadGK.jl `kronrod(n)` | [`kronrod`] | Orders 1–30: nodes within `1e-13` absolute and weights within `2e-12` relative of 50-digit mpmath references; exact for monomials through degree `3n + 1` within `2e-13` absolute; QUADPACK static rules at 15, 21, 31, 41, 51 and 61 points and tensor4all-rs static rules at 15, 31, 41, 51 and 61 points within `5e-14` absolute for nodes and `2e-12` relative for weights; CI compares host outputs on Ubuntu and macOS at the same limits for `n = 7, 10, 15, 20, 25, 30, 31, 64, 128, 256, 512` |
 //! | `newton_cotes(rn, equal=0)` | [`newton_cotes`] | orders 1 to 14 equal to SciPy's table (exact); the general path to `1e-11` of `max \|w\|` (orders 15 and 20: `6e-13`, `1e-11`) of SciPy and mpmath; `B` to mpmath within `1e-4` relative at order 20 |
 //!
 //! # Deliberate differences
@@ -124,6 +125,7 @@
 
 mod error;
 mod fixed;
+mod kronrod;
 mod logsumexp;
 mod newton_cotes;
 mod nsum;
@@ -134,6 +136,7 @@ mod tanhsinh;
 
 pub use error::{ConfigError, QuadratureError, TellError};
 pub use fixed::{fixed_quad, MAX_GAUSS_ORDER};
+pub use kronrod::{kronrod, GaussKronrodRule, KronrodError};
 pub use newton_cotes::{newton_cotes, NewtonCotes, NewtonCotesNodes};
 pub use nsum::{nsum, nsum_batch, NSumConfig, NSumResult, NSumState, NSumStatus, NSumStep};
 pub use quad::{pointwise, quad, Integrand, QuadIer, QuadOptions, QuadResult};

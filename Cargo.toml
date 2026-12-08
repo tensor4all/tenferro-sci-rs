@@ -12,6 +12,9 @@ repository = "https://github.com/tensor4all/tenferro-sci-rs"
 # Dense linear algebra (matrix-vector products, rank updates) for `tsci_optimize::bfgs`; as krylov 0.4.0.
 colmat = { version = "0.34.0", default-features = false, features = ["std"] }
 
+# Gauss rules used by `tsci-integrate`'s embedded Gauss-Kronrod rules.
+tsci-specials = { version = "0.1.0", path = "crates/tsci-specials" }
+
 # Exact pin: the families it provides are re-exported by `tsci-specials`.
 few_special_functions = "=0.2.1"
 # Exact pin: re-exported by `tenferro-krylov`, so a user needs one dependency (#105).
