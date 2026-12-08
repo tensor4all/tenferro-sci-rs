@@ -8,7 +8,7 @@ repository.workspace = true
 license = "(MIT OR Apache-2.0) AND BSD-3-Clause AND MIT"
 readme = "README.md"
 documentation = "https://docs.rs/tsci-integrate"
-keywords = ["integration", "quadrature", "quadpack", "gauss-kronrod", "tanh-sinh", "scipy"]
+keywords = ["integration", "quadrature", "gauss-kronrod", "tanh-sinh", "scipy"]
 categories = ["mathematics", "science"]
 publish = false
 
