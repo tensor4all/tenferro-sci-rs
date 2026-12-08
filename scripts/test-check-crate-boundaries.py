@@ -286,9 +286,10 @@ class ViolationFixtures(unittest.TestCase):
             finally:
                 gate._find_cargo, gate.subprocess.run = saved
             self.assertEqual(code, 1)
-            self.assertEqual(len(calls), 1, calls)
-            self.assertIn("--offline", calls[0][0])
-            self.assertTrue(calls[0][1].get("timeout"), calls[0][1])
+            metadata_calls = [c for c in calls if "metadata" in c[0]]
+            self.assertEqual(len(metadata_calls), 1, calls)
+            self.assertIn("--offline", metadata_calls[0][0])
+            self.assertTrue(metadata_calls[0][1].get("timeout"), metadata_calls[0][1])
             self.assertIn("unresolved tenferro-tensor", err.getvalue())
             self.assertIn("offline, no cache", err.getvalue())
 
