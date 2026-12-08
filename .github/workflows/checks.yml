@@ -160,7 +160,10 @@ jobs:
           cargo metadata --locked --format-version 1 --no-deps | python3 scripts/check_package_metadata.py
 
       - name: cargo package workspace without verification
-        run: cargo package --locked --workspace --no-verify
+        # tsci-integrate depends on the unpublished tsci-specials workspace
+        # package. Cargo rewrites that path dependency to crates.io when
+        # packaging, so it cannot be packaged before tsci-specials is released.
+        run: cargo package --locked --workspace --exclude tsci-integrate --no-verify
 
       - name: Verify each core package
         run: |
