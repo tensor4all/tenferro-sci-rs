@@ -36,7 +36,16 @@ SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
 SCIPY_REPRO_RTOL = 1e-7
 SCIPY_REPRO_ATOL = 1e-12
 INPUT_REPRO_RTOL = 1e-12
-RUNS_EXCEPTIONS: dict[tuple[str, str], ToleranceException] = {}
+_PCOV_REASON = (
+    "pcov is the inverse of J^T J (or its SVD form) from the LAPACK/MINPACK build; the ubuntu-24.04 "
+    "x86_64 runner (run 48011181222, attempt 1) differs from the committed data beyond 1e-7"
+)
+# bound = about twice the spread measured on the runner against the committed (macOS aarch64) data
+RUNS_EXCEPTIONS: dict[tuple[str, str], ToleranceException] = {
+    ("regression_2639", "pcov_svd"): ToleranceException(3e-6, f"observed 1.1e-06; {_PCOV_REASON}"),
+    ("physics_exp_decay_fd", "pcov"): ToleranceException(5e-7, f"observed 2.0e-07; {_PCOV_REASON}"),
+    ("physics_exp_decay_fd", "pcov_svd"): ToleranceException(3e-7, f"observed 1.4e-07; {_PCOV_REASON}"),
+}
 
 
 def cell(x) -> str:
