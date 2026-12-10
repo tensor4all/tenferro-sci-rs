@@ -130,6 +130,11 @@ impl MinimizeScalarConfig {
 
     /// Sets the stopping tolerance (`xtol` for Brent/golden, `xatol` for bounded).
     ///
+    /// The tolerance is in the units of `x`; Brent's and golden's are relative
+    /// to `|x|`, and bounded's `xatol` is absolute above a floor of
+    /// `sqrt(eps)·|x|`. See [the module's tolerance section](super#tolerances-in-the-callers-coordinate)
+    /// for a minimum far from zero relative to its scale.
+    ///
     /// Negative or non-finite values are rejected when the config is used.
     ///
     /// # Examples
