@@ -210,10 +210,22 @@ fn half<T: Real>(x: T) -> T {
     mul(x, k(0.5))
 }
 
-/// `I_z(p, q)` from `ln z` for `z < 2^-800`, `p + q < 2^600`:
-/// `z^p / (p B(p, q))` with relative error below `(p + q) z`.
-fn small_beta<T: Real>(ln_z: T, p: T, q: T) -> T {
-    exp(mul(p, ln_z) - ln(p) - crate::generic::beta::lbeta(p, q))
+/// `ln I_z(p, q)` from `ln z` for `z < 2^-800`, `p + q < 2^600`:
+/// `p ln z - ln(p B(p, q))`, with relative error in `I_z` below `(p + q) z`.
+/// `ln(p B(p, q))` is formed in one piece so that it keeps its `O(p)` size
+/// at tiny `p`, where `1 - I_z = -expm1(..)` is itself `O(p)`.
+fn small_beta_log<T: Real>(ln_z: T, p: T, q: T) -> T {
+    mul(p, ln_z) - crate::generic::incomplete_beta::log_beta_a(p, q)
+}
+
+/// `I_z(p, q)` if `!complement`, else `1 - I_z(p, q)`, from [`small_beta_log`].
+fn small_beta<T: Real>(ln_z: T, p: T, q: T, complement: bool) -> T {
+    let log_lower = small_beta_log(ln_z, p, q);
+    if complement {
+        -expm1(log_lower)
+    } else {
+        exp(log_lower)
+    }
 }
 
 fn f_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
@@ -234,19 +246,24 @@ fn f_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
         (T::one() - cw, cw)
     } else {
         let s = add(b, ax);
-        (div(ax, s), div(b, s))
+        if s.is_infinite() {
+            // b + ax overflows although both terms are finite; halve them.
+            let (hb, hax) = (half(b), half(ax));
+            let hs = add(hb, hax);
+            (div(hax, hs), div(hb, hs))
+        } else {
+            (div(ax, s), div(b, s))
+        }
     };
     let bounded = add(ha, hb) < k(2.0_f64.powi(600));
     if x > T::zero() && w < tiny() && bounded {
         // ln w = ln a + ln x - ln b - ln(1 + ax/b), with ax/b < 2^-799.
         let ln_w = ln(a) + ln(x) - ln(b) - log1p(div(ax, b));
-        let lower = small_beta(ln_w, ha, hb);
-        return if upper { T::one() - lower } else { lower };
+        return small_beta(ln_w, ha, hb, upper);
     }
     if cw < tiny() && bounded {
         let ln_cw = ln(b) - ln(a) - ln(x) - log1p(div(div(b, a), x));
-        let tail = small_beta(ln_cw, hb, ha);
-        return if upper { tail } else { T::one() - tail };
+        return small_beta(ln_cw, hb, ha, !upper);
     }
     if w <= k(0.5) {
         if upper {

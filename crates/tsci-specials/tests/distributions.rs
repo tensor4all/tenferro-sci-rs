@@ -494,6 +494,23 @@ fn scipy_test_basic_regressions() {
 }
 
 #[test]
+fn f_distribution_extreme_shape_regressions() {
+    // b + ax overflows although b and ax are finite; F(d, d) has median one.
+    let d = f64::from_bits(0x7fe0_0000_0000_0000);
+    assert_eq!(fdtr(d, d, 1.0), 0.5);
+    assert_eq!(fdtrc(d, d, 1.0), 0.5);
+    // Tiny-w branch with an O(a) complement: I_w(a/2, 1) = w^(a/2) exactly, so
+    // the tail is -expm1((a/2) ln w), w = ax/(2 + ax), evaluated with 80-digit
+    // decimal arithmetic. fdtr(2, a, 1/x) is the same tail by symmetry.
+    let a = 2.0_f64.powi(-200);
+    let x = 2.0_f64.powi(-800);
+    let expected = 2.158_889_479_962_673e-58;
+    for got in [fdtrc(a, 2.0, x), fdtr(2.0, a, 1.0 / x)] {
+        assert!((got / expected - 1.0).abs() < 4.0 * f64::EPSILON, "{got:e}");
+    }
+}
+
+#[test]
 fn scipy_test_bdtr_regressions() {
     // scipy/special/tests/test_bdtr.py (SciPy 1.16.3, BSD-3-Clause-scipy).
     // The `n = inf` parametrizations have no counterpart: `n` is an `i64`.

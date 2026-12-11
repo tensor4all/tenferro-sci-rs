@@ -65,7 +65,7 @@ fn gamma_difference<T: Real>(mut b: T, a: T) -> T {
     lead + sd - correction
 }
 /// log(a B(a,b)); in particular this retains the O(a) term at a -> 0.
-fn log_beta_a<T: Real>(a: T, b: T) -> T {
+pub(crate) fn log_beta_a<T: Real>(a: T, b: T) -> T {
     if a <= T::one() {
         lgam1p(a) - gamma_difference(b, a)
     } else if b <= k(20.) && a >= k(20.) {
