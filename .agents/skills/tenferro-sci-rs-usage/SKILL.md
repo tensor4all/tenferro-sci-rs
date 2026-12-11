@@ -13,8 +13,8 @@ For detailed package boundaries and numerical contracts, read
 ## Choose a crate
 
 - Use `tsci-specials` for scalar functions corresponding to `scipy.special`.
-- Use `tsci-optimize` for the currently supported unconstrained optimizers and
-  scalar line searches corresponding to `scipy.optimize`.
+- Use `tsci-optimize` for the currently supported optimizers and scalar line
+  searches corresponding to `scipy.optimize`.
 - Use `tsci-interpolate` for AAA rational approximation, one-dimensional
   polynomial, rational and piecewise interpolation, and interpolation on
   rectilinear grids corresponding to `scipy.interpolate`.
@@ -30,8 +30,10 @@ Cargo package names use hyphens; Rust crate identifiers use underscores:
 - `tsci-specials` uses `f64` by default. Add the `xprec` feature to use
   `xprec::Df64`; without it, `Df64` does not implement the crate's `Real`
   trait.
-- `tsci-optimize` currently covers unconstrained L-BFGS and BFGS. It does not
-  implement bounded L-BFGS-B. `Vec<f64>` implements its `Vector` trait.
+- `tsci-optimize` provides unconstrained L-BFGS (`lbfgs`) and BFGS (`bfgs`),
+  bounded L-BFGS-B (`lbfgsb`, on host `f64` slices), and the Moré–Thuente
+  (`wolfe1`) and zoom (`wolfe2`) strong-Wolfe line searches. `Vec<f64>`
+  implements its `Vector` trait.
 - AAA, `BarycentricInterpolator`, and `FloaterHormannInterpolator` use the
   same scalar type for nodes and values, either `f64` or `Complex<f64>`.
   Convert real nodes to complex when the values are complex. Use
