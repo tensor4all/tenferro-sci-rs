@@ -1,0 +1,295 @@
+# function,a0,a1,a2,reason: pinned SciPy 1.16.3 disagreements (parity only); each row passes the mathematical check against mpmath. Counts outside the C int range are excluded by rule. See docs/upstream-issues.md
+bdtr,0.0,1000000.0,1e-10,SciPy accuracy
+bdtr,0.0,1000000.0,5e-07,SciPy accuracy
+bdtr,0.5,1000000.0,1e-06,SciPy accuracy
+bdtr,0.5,1000000.0,1e-10,SciPy accuracy
+bdtr,1.0,1000000.0,1.5e-06,SciPy accuracy
+bdtr,500000.0,1000000.0,0.5,SciPy accuracy
+bdtr,500000.0,1000000.0,0.5000005,SciPy accuracy
+bdtrc,1.0,1000000.0,1.5e-06,SciPy accuracy
+bdtrc,1.0,1000000.0,1e-10,SciPy accuracy
+bdtrc,500000.0,1000000.0,0.5,SciPy accuracy
+bdtrc,500000.0,1000000.0,0.5000005,SciPy accuracy
+bdtri,0.0,1000000.0,0.5,SciPy accuracy
+bdtri,0.0,1000000.0,5e-07,SciPy accuracy
+bdtri,0.5,1000000.0,0.5,SciPy accuracy
+bdtri,1.0,1000.0,0.9999999999999999,SciPy accuracy
+bdtri,1.0,1000.0,1e-10,SciPy accuracy
+bdtri,1.0,1000.0,5e-324,SciPy accuracy
+bdtri,1.0,1000000.0,0.1,SciPy accuracy
+bdtri,1.0,1000000.0,0.5,SciPy accuracy
+bdtri,1.0,1000000.0,0.9,SciPy accuracy
+bdtri,1.0,1000000.0,0.9999999999999999,SciPy accuracy
+bdtri,1.0,1000000.0,1.5e-06,SciPy accuracy
+bdtri,1.0,1000000.0,1e-10,SciPy accuracy
+bdtri,1.0,1000000.0,1e-300,SciPy wrong value in a tail or near an endpoint
+bdtri,1.0,1000000.0,5e-324,SciPy wrong value in a tail or near an endpoint
+bdtri,1.0,20.0,0.9999999999999999,SciPy accuracy
+bdtri,1.0,5.0,0.9999999999999999,SciPy accuracy
+bdtri,10.0,20.0,1e-10,SciPy accuracy
+bdtri,2.0,5.0,0.9999999999999999,SciPy accuracy
+bdtri,500.0,1000.0,1e-10,SciPy accuracy
+bdtri,500.0,1000.0,1e-300,SciPy wrong value in a tail or near an endpoint
+bdtri,500.0,1000.0,5e-324,SciPy wrong value in a tail or near an endpoint
+bdtri,500000.0,1000000.0,0.5000005,SciPy accuracy
+bdtri,500000.0,1000000.0,1e-10,SciPy accuracy
+bdtri,500000.0,1000000.0,1e-300,SciPy wrong value in a tail or near an endpoint
+bdtri,500000.0,1000000.0,5e-324,SciPy wrong value in a tail or near an endpoint
+bdtri,999.0,1000.0,0.9999999999999999,SciPy wrong value in a tail or near an endpoint
+bdtri,999999.0,1000000.0,0.9999995,SciPy wrong value in a tail or near an endpoint
+bdtri,999999.0,1000000.0,0.9999999999999999,SciPy wrong value in a tail or near an endpoint
+fdtr,0.1,0.1,10000000000.0,SciPy accuracy
+fdtr,0.1,0.1,5e-324,SciPy wrong value in a tail or near an endpoint
+fdtr,0.1,1.0,5e-324,SciPy wrong value in a tail or near an endpoint
+fdtr,0.1,10.0,5e-324,SciPy wrong value in a tail or near an endpoint
+fdtr,0.1,1000.0,5e-324,SciPy wrong value in a tail or near an endpoint
+fdtr,0.1,100000000.0,5e-324,SciPy wrong value in a tail or near an endpoint
+fdtr,0.1,2.0,5e-324,SciPy wrong value in a tail or near an endpoint
+fdtr,0.3,0.7,1.5e-323,SciPy wrong value in a tail or near an endpoint
+fdtr,0.3,0.7,1e-320,SciPy accuracy
+fdtr,0.3,0.7,5e-324,SciPy wrong value in a tail or near an endpoint
+fdtr,0.5,0.5,inf,SciPy NaN where the value is defined
+fdtr,0.5,1.0,inf,SciPy NaN where the value is defined
+fdtr,0.5,inf,-0.0,SciPy returns a value outside the domain
+fdtr,0.5,inf,0.0,SciPy returns a value outside the domain
+fdtr,0.5,inf,0.5,SciPy returns a value outside the domain
+fdtr,0.5,inf,1.0,SciPy returns a value outside the domain
+fdtr,1.0,0.1,10000000000.0,SciPy accuracy
+fdtr,1.0,0.5,inf,SciPy NaN where the value is defined
+fdtr,1.0,1.0,inf,SciPy NaN where the value is defined
+fdtr,1.0,10.0,5e-324,SciPy wrong value in a tail or near an endpoint
+fdtr,1.0,1000.0,5e-324,SciPy wrong value in a tail or near an endpoint
+fdtr,1.0,100000000.0,5e-324,SciPy wrong value in a tail or near an endpoint
+fdtr,1.0,2.0,5e-324,SciPy wrong value in a tail or near an endpoint
+fdtr,1.0,inf,-0.0,SciPy returns a value outside the domain
+fdtr,1.0,inf,0.0,SciPy returns a value outside the domain
+fdtr,1.0,inf,0.5,SciPy returns a value outside the domain
+fdtr,1.0,inf,1.0,SciPy returns a value outside the domain
+fdtr,10.0,0.1,10000000000.0,SciPy accuracy
+fdtr,10.0,100000000.0,1.0,SciPy accuracy
+fdtr,1000.0,0.1,1.0,SciPy accuracy
+fdtr,1000.0,0.1,10000000000.0,SciPy accuracy
+fdtr,1000.0,1.0,10000000000.0,SciPy accuracy
+fdtr,1000.0,100000000.0,0.1,SciPy accuracy
+fdtr,1000.0,100000000.0,1.0,SciPy accuracy
+fdtr,100000000.0,0.1,0.1,SciPy accuracy
+fdtr,100000000.0,0.1,1.0,SciPy accuracy
+fdtr,100000000.0,0.1,10.0,SciPy accuracy
+fdtr,100000000.0,0.1,10000000000.0,SciPy wrong value in a tail or near an endpoint
+fdtr,100000000.0,1.0,0.1,SciPy accuracy
+fdtr,100000000.0,1.0,1.0,SciPy accuracy
+fdtr,100000000.0,1.0,10.0,SciPy accuracy
+fdtr,100000000.0,1.0,10000000000.0,SciPy accuracy
+fdtr,100000000.0,10.0,0.1,SciPy accuracy
+fdtr,100000000.0,10.0,1.0,SciPy accuracy
+fdtr,100000000.0,10.0,10.0,SciPy accuracy
+fdtr,100000000.0,1000.0,1.0,SciPy accuracy
+fdtr,100000000.0,100000000.0,0.9999999999999999,SciPy wrong value in a tail or near an endpoint
+fdtr,100000000.0,100000000.0,1.0,SciPy wrong value in a tail or near an endpoint
+fdtr,100000000.0,100000000.0,1.0000000000000002,SciPy wrong value in a tail or near an endpoint
+fdtr,100000000.0,2.0,0.1,SciPy accuracy
+fdtr,100000000.0,2.0,1.0,SciPy accuracy
+fdtr,100000000.0,2.0,10.0,SciPy accuracy
+fdtr,100000000.0,2.0,10000000000.0,SciPy accuracy
+fdtr,2.0,0.01,1e+308,SciPy NaN where the value is defined
+fdtr,2.0,0.1,10000000000.0,SciPy accuracy
+fdtrc,0.02,1000.0,7.498484069478154e-237,SciPy accuracy
+fdtrc,0.02,1000.0,7.498484069478155e-237,SciPy accuracy
+fdtrc,0.02,1000.0,7.498484069478156e-237,SciPy accuracy
+fdtrc,0.1,0.1,1e-10,SciPy accuracy
+fdtrc,0.1,1.0,1e-10,SciPy accuracy
+fdtrc,0.1,10.0,1e-10,SciPy accuracy
+fdtrc,0.1,1000.0,0.1,SciPy accuracy
+fdtrc,0.1,1000.0,1.0,SciPy accuracy
+fdtrc,0.1,1000.0,1e-10,SciPy accuracy
+fdtrc,0.1,100000000.0,0.1,SciPy accuracy
+fdtrc,0.1,100000000.0,1.0,SciPy accuracy
+fdtrc,0.1,100000000.0,10.0,SciPy accuracy
+fdtrc,0.1,100000000.0,1e-10,SciPy wrong value in a tail or near an endpoint
+fdtrc,0.1,2.0,1e-10,SciPy accuracy
+fdtrc,1.0,1000.0,1e-10,SciPy accuracy
+fdtrc,1.0,100000000.0,0.1,SciPy accuracy
+fdtrc,1.0,100000000.0,1.0,SciPy accuracy
+fdtrc,1.0,100000000.0,10.0,SciPy accuracy
+fdtrc,1.0,100000000.0,1e-10,SciPy accuracy
+fdtrc,10.0,100000000.0,0.1,SciPy accuracy
+fdtrc,10.0,100000000.0,1.0,SciPy accuracy
+fdtrc,10.0,100000000.0,10.0,SciPy accuracy
+fdtrc,1000.0,100000000.0,1.0,SciPy accuracy
+fdtrc,100000000.0,10.0,1.0,SciPy accuracy
+fdtrc,100000000.0,1000.0,1.0,SciPy accuracy
+fdtrc,100000000.0,1000.0,10.0,SciPy accuracy
+fdtrc,100000000.0,100000000.0,0.9999999999999999,SciPy wrong value in a tail or near an endpoint
+fdtrc,100000000.0,100000000.0,1.0,SciPy wrong value in a tail or near an endpoint
+fdtrc,100000000.0,100000000.0,1.0000000000000002,SciPy wrong value in a tail or near an endpoint
+fdtrc,2.0,0.01,1e+308,SciPy wrong value in a tail or near an endpoint
+fdtrc,2.0,100000000.0,0.1,SciPy accuracy
+fdtrc,2.0,100000000.0,1.0,SciPy accuracy
+fdtrc,2.0,100000000.0,10.0,SciPy accuracy
+fdtrc,2.0,100000000.0,1e-10,SciPy accuracy
+fdtrc,inf,0.5,0.5,SciPy returns a value outside the domain
+fdtrc,inf,0.5,1.0,SciPy returns a value outside the domain
+fdtrc,inf,0.5,inf,SciPy returns a value outside the domain
+fdtrc,inf,1.0,0.5,SciPy returns a value outside the domain
+fdtrc,inf,1.0,1.0,SciPy returns a value outside the domain
+fdtrc,inf,1.0,inf,SciPy returns a value outside the domain
+fdtri,0.1,0.1,1e-10,SciPy accuracy
+fdtri,0.1,1.0,1e-10,SciPy accuracy
+fdtri,0.1,10.0,1e-10,SciPy accuracy
+fdtri,0.1,1000.0,0.1,SciPy accuracy
+fdtri,0.1,1000.0,0.5,SciPy accuracy
+fdtri,0.1,1000.0,0.9,SciPy accuracy
+fdtri,0.1,1000.0,0.999999999999,SciPy accuracy
+fdtri,0.1,1000.0,1e-10,SciPy accuracy
+fdtri,0.1,100000000.0,0.999999999999,SciPy wrong value in a tail or near an endpoint
+fdtri,0.1,100000000.0,1e-10,SciPy accuracy
+fdtri,0.1,2.0,1e-10,SciPy accuracy
+fdtri,1.0,0.1,1e-10,SciPy accuracy
+fdtri,1.0,1.0,1e-10,SciPy accuracy
+fdtri,1.0,10.0,1e-10,SciPy accuracy
+fdtri,1.0,1000.0,0.999999999999,SciPy accuracy
+fdtri,1.0,1000.0,1e-10,SciPy accuracy
+fdtri,1.0,100000000.0,0.9,SciPy accuracy
+fdtri,1.0,100000000.0,0.999999999999,SciPy wrong value in a tail or near an endpoint
+fdtri,1.0,100000000.0,1e-10,SciPy accuracy
+fdtri,1.0,2.0,1e-10,SciPy accuracy
+fdtri,10.0,0.1,1e-10,SciPy accuracy
+fdtri,10.0,0.1,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,10.0,1.0,1e-10,SciPy accuracy
+fdtri,10.0,1.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,10.0,10.0,1e-10,SciPy accuracy
+fdtri,10.0,10.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,10.0,1000.0,0.999999999999,SciPy accuracy
+fdtri,10.0,1000.0,1e-10,SciPy accuracy
+fdtri,10.0,1000.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,10.0,100000000.0,0.1,SciPy accuracy
+fdtri,10.0,100000000.0,0.5,SciPy accuracy
+fdtri,10.0,100000000.0,0.9,SciPy accuracy
+fdtri,10.0,100000000.0,0.999999999999,SciPy accuracy
+fdtri,10.0,100000000.0,1e-10,SciPy accuracy
+fdtri,10.0,100000000.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,10.0,2.0,1e-10,SciPy accuracy
+fdtri,10.0,2.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,1000.0,0.1,0.1,SciPy accuracy
+fdtri,1000.0,0.1,0.5,SciPy accuracy
+fdtri,1000.0,0.1,0.9,SciPy accuracy
+fdtri,1000.0,0.1,0.999999999999,SciPy accuracy
+fdtri,1000.0,0.1,1e-10,SciPy wrong value in a tail or near an endpoint
+fdtri,1000.0,0.1,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,1000.0,1.0,1e-10,SciPy wrong value in a tail or near an endpoint
+fdtri,1000.0,1.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,1000.0,10.0,1e-10,SciPy accuracy
+fdtri,1000.0,10.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,1000.0,1000.0,1e-10,SciPy accuracy
+fdtri,1000.0,1000.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,1000.0,100000000.0,0.1,SciPy accuracy
+fdtri,1000.0,100000000.0,0.5,SciPy accuracy
+fdtri,1000.0,100000000.0,0.9,SciPy accuracy
+fdtri,1000.0,100000000.0,0.999999999999,SciPy accuracy
+fdtri,1000.0,100000000.0,1e-10,SciPy accuracy
+fdtri,1000.0,100000000.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,1000.0,2.0,1e-10,SciPy wrong value in a tail or near an endpoint
+fdtri,1000.0,2.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,100000000.0,0.1,1e-10,SciPy wrong value in a tail or near an endpoint
+fdtri,100000000.0,0.1,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,100000000.0,1.0,0.1,SciPy accuracy
+fdtri,100000000.0,1.0,1e-10,SciPy wrong value in a tail or near an endpoint
+fdtri,100000000.0,1.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,100000000.0,10.0,0.1,SciPy accuracy
+fdtri,100000000.0,10.0,0.5,SciPy accuracy
+fdtri,100000000.0,10.0,0.9,SciPy accuracy
+fdtri,100000000.0,10.0,1e-10,SciPy accuracy
+fdtri,100000000.0,10.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,100000000.0,1000.0,0.1,SciPy accuracy
+fdtri,100000000.0,1000.0,0.5,SciPy accuracy
+fdtri,100000000.0,1000.0,0.9,SciPy accuracy
+fdtri,100000000.0,1000.0,0.999999999999,SciPy accuracy
+fdtri,100000000.0,1000.0,1e-10,SciPy accuracy
+fdtri,100000000.0,1000.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,100000000.0,100000000.0,0.1,SciPy accuracy
+fdtri,100000000.0,100000000.0,0.9,SciPy accuracy
+fdtri,100000000.0,100000000.0,0.999999999999,SciPy accuracy
+fdtri,100000000.0,100000000.0,1e-10,SciPy accuracy
+fdtri,100000000.0,100000000.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,100000000.0,2.0,0.1,SciPy accuracy
+fdtri,100000000.0,2.0,1e-10,SciPy wrong value in a tail or near an endpoint
+fdtri,100000000.0,2.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,2.0,0.1,1e-10,SciPy accuracy
+fdtri,2.0,0.1,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,2.0,1.0,1e-10,SciPy accuracy
+fdtri,2.0,1.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,2.0,10.0,1e-10,SciPy accuracy
+fdtri,2.0,10.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,2.0,1000.0,0.999999999999,SciPy accuracy
+fdtri,2.0,1000.0,1e-10,SciPy accuracy
+fdtri,2.0,1000.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,2.0,100000000.0,0.9,SciPy accuracy
+fdtri,2.0,100000000.0,0.999999999999,SciPy wrong value in a tail or near an endpoint
+fdtri,2.0,100000000.0,1e-10,SciPy accuracy
+fdtri,2.0,100000000.0,1e-300,SciPy wrong value in a tail or near an endpoint
+fdtri,2.0,2.0,1e-10,SciPy accuracy
+fdtri,2.0,2.0,1e-300,SciPy wrong value in a tail or near an endpoint
+gdtr,0.3,0.01,5e-324,SciPy wrong value in a tail or near an endpoint
+gdtr,0.5,0.01,5e-324,SciPy wrong value in a tail or near an endpoint
+gdtr,0.5,1e-300,5e-324,SciPy wrong value in a tail or near an endpoint
+gdtr,1000000.0,1.0,5e-324,SciPy wrong value in a tail or near an endpoint
+gdtr,1e-200,0.001,1e-200,SciPy wrong value in a tail or near an endpoint
+gdtr,1e-300,0.01,1e-300,SciPy wrong value in a tail or near an endpoint
+gdtr,1e-300,0.01,5e-324,SciPy wrong value in a tail or near an endpoint
+gdtr,1e-300,1e-300,1e-300,SciPy wrong value in a tail or near an endpoint
+gdtr,1e-300,1e-300,5e-324,SciPy wrong value in a tail or near an endpoint
+gdtr,7.0,1.0,5e-324,SciPy wrong value in a tail or near an endpoint
+gdtrc,0.3,0.01,5e-324,SciPy accuracy
+gdtrc,0.5,0.01,5e-324,SciPy accuracy
+gdtrc,0.5,1e-300,5e-324,SciPy wrong value in a tail or near an endpoint
+gdtrc,1e-200,0.001,1e-200,SciPy wrong value in a tail or near an endpoint
+gdtrc,1e-300,0.01,1e-300,SciPy accuracy
+gdtrc,1e-300,0.01,5e-324,SciPy accuracy
+gdtrc,1e-300,1e-300,1e-300,SciPy wrong value in a tail or near an endpoint
+gdtrc,1e-300,1e-300,5e-324,SciPy wrong value in a tail or near an endpoint
+nbdtr,1000000.0,1.0,1e-06,SciPy accuracy
+nbdtr,1000000.0,10.0,1e-06,SciPy accuracy
+nbdtr,1000000.0,2.0,1e-06,SciPy accuracy
+nbdtrc,1000000.0,1.0,1e-06,SciPy accuracy
+nbdtrc,1000000.0,2.0,1e-06,SciPy accuracy
+nbdtri,0.0,-1.0,-0.0,SciPy returns a value outside the domain
+nbdtri,0.0,-1.0,0.0,SciPy returns a value outside the domain
+nbdtri,0.0,-1.0,1.0,SciPy returns a value outside the domain
+nbdtri,0.0,0.0,-0.0,SciPy returns a value outside the domain
+nbdtri,0.0,0.0,0.0,SciPy returns a value outside the domain
+nbdtri,0.0,0.0,1.0,SciPy returns a value outside the domain
+nbdtri,1.0,-1.0,-0.0,SciPy returns a value outside the domain
+nbdtri,1.0,-1.0,0.0,SciPy returns a value outside the domain
+nbdtri,1.0,-1.0,1.0,SciPy returns a value outside the domain
+nbdtri,1.0,0.0,-0.0,SciPy returns a value outside the domain
+nbdtri,1.0,0.0,0.0,SciPy returns a value outside the domain
+nbdtri,1.0,0.0,1.0,SciPy returns a value outside the domain
+nbdtri,1.0,1.0,0.9999999999999999,SciPy accuracy
+nbdtri,100.0,1.0,0.9999999999999999,SciPy wrong value in a tail or near an endpoint
+nbdtri,1000000.0,1.0,0.99,SciPy accuracy
+nbdtri,1000000.0,1.0,0.9999999999999999,SciPy wrong value in a tail or near an endpoint
+nbdtri,1000000.0,10.0,0.3,SciPy accuracy
+nbdtri,1000000.0,10.0,0.5,SciPy accuracy
+nbdtri,1000000.0,10.0,0.99,SciPy accuracy
+nbdtri,1000000.0,10.0,0.9999999999999999,SciPy wrong value in a tail or near an endpoint
+nbdtri,1000000.0,10.0,1e-06,SciPy accuracy
+nbdtri,1000000.0,10.0,1e-300,SciPy accuracy
+nbdtri,1000000.0,1000.0,0.3,SciPy accuracy
+nbdtri,1000000.0,1000.0,0.5,SciPy accuracy
+nbdtri,1000000.0,1000.0,0.99,SciPy accuracy
+nbdtri,1000000.0,1000.0,0.9999999999999999,SciPy accuracy
+nbdtri,1000000.0,1000.0,1e-06,SciPy accuracy
+nbdtri,1000000.0,1000.0,1e-300,SciPy accuracy
+nbdtri,1000000.0,2.0,0.3,SciPy accuracy
+nbdtri,1000000.0,2.0,0.5,SciPy accuracy
+nbdtri,1000000.0,2.0,0.99,SciPy accuracy
+nbdtri,1000000.0,2.0,0.9999999999999999,SciPy accuracy
+nbdtri,1000000.0,2.0,1e-06,SciPy accuracy
+nbdtri,1000000.0,2.0,1e-300,SciPy accuracy
+nbdtri,3.0,-1.0,-0.0,SciPy returns a value outside the domain
+nbdtri,3.0,-1.0,0.0,SciPy returns a value outside the domain
+nbdtri,3.0,-1.0,1.0,SciPy returns a value outside the domain
+nbdtri,3.0,0.0,-0.0,SciPy returns a value outside the domain
+nbdtri,3.0,0.0,0.0,SciPy returns a value outside the domain
+nbdtri,3.0,0.0,1.0,SciPy returns a value outside the domain
+nbdtri,5.0,1.0,0.9999999999999999,SciPy accuracy

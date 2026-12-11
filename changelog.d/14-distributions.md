@@ -1,0 +1,1 @@
+Add `bdtr`, `bdtrc`, `bdtri`, `nbdtr`, `nbdtrc`, `nbdtri`, `fdtr`, `fdtrc`, `fdtri`, `gdtr` and `gdtrc` for f64 and opt-in Df64 on the incomplete beta and gamma functions, with exact `i64` counts, no rounded `1 - p`, log-scale tails for underflowing `ax`, independent references and the SciPy regression tests.

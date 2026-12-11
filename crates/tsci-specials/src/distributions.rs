@@ -1,0 +1,392 @@
+//! Binomial, negative-binomial, F and gamma distribution functions.
+//!
+//! Domain and endpoint conventions follow scipy/xsf
+//! include/xsf/cephes/{bdtr.h,nbdtr.h,fdtr.h,gdtr.h} at
+//! 31177fd9a458539cf05c04d215341245d0245e53 (Cephes, Stephen L. Moshier,
+//! 1984, 1987, 1995; SciPy developers 2024). See LICENSE-BSD-3-Clause-cephes.
+//!
+//! Evaluation composes the crate's incomplete beta and gamma functions
+//! (DLMF 8.17.5, 8.17.6 and 8.2.4) and always passes the caller's
+//! probability, or the complement it denotes, to the kernel directly, so no
+//! `1 - p` is rounded. Integer counts are combined in `i128` before the one
+//! conversion to the scalar type. Below `2^-800` the transformed argument of
+//! `fdtr`/`gdtr` is replaced by its logarithm and the leading term of
+//! DLMF 8.17.22 / 8.7.1, independently of xsf.
+
+use crate::generic::elementary::{expm1, log1p};
+use crate::generic::incomplete_gamma::exp;
+use crate::generic::{add, div, ln, mul};
+use crate::real::{k, Real};
+
+/// The integer `n` as a normalized `hi + lo` pair, rounded once to `T`.
+fn count<T: Real>(n: i128) -> T {
+    let hi = n as f64;
+    T::from_dd(hi, (n - hi as i128) as f64)
+}
+
+/// An integral, finite `x` with `|x| < 2^100` as an exact integer.
+fn integer<T: Real>(x: T) -> i128 {
+    let hi = x.approx_f64();
+    let lo = (x - T::from_dd(hi, 0.0)).approx_f64();
+    hi as i128 + lo as i128
+}
+
+/// Successes `floor(k)` as an integer in `[0, n]`, or why there is none.
+enum Successes {
+    Nan,
+    Below,
+    All,
+    Some(i128),
+}
+
+fn successes<T: Real>(count_k: T, n: i64) -> Successes {
+    let fk = count_k.floor();
+    if fk < T::zero() {
+        return Successes::Below;
+    }
+    // `fk > n` also covers an infinite count; `2^100` bounds `fk` before
+    // the conversion, and every `i64` is below it.
+    if fk > k(2.0_f64.powi(100)) || integer(fk) > i128::from(n) {
+        return Successes::Nan;
+    }
+    let j = integer(fk);
+    if j == i128::from(n) {
+        Successes::All
+    } else {
+        Successes::Some(j)
+    }
+}
+
+fn binomial<T: Real>(k: T, n: i64, p: T, upper: bool) -> T {
+    if k.is_nan() || p.is_nan() || p < T::zero() || p > T::one() {
+        return T::nan();
+    }
+    match successes(k, n) {
+        Successes::Nan => T::nan(),
+        Successes::Below if upper => T::one(),
+        Successes::Below => T::nan(),
+        Successes::All => {
+            if upper {
+                T::zero()
+            } else {
+                T::one()
+            }
+        }
+        // P(X <= j) = I_{1-p}(n-j, j+1) = 1 - I_p(j+1, n-j).
+        Successes::Some(j) => {
+            let (a, b) = (count(j + 1), count(i128::from(n) - j));
+            if upper {
+                crate::betainc(a, b, p)
+            } else {
+                crate::betaincc(a, b, p)
+            }
+        }
+    }
+}
+
+/// Binomial cumulative probability `P(X <= floor(k))` for `n` trials with
+/// success probability `p`.
+///
+/// For `0 <= floor(k) <= n` and `0 <= p <= 1`; other inputs and NaNs return
+/// NaN, and `floor(k) = n` returns one, as in SciPy. Evaluates
+/// `1 - I_p(floor(k) + 1, n - floor(k))` through [`crate::betaincc`] at `p`
+/// itself, so small success probabilities keep their digits; the shape
+/// parameters are formed exactly from the `i64` count. Accuracy and
+/// convergence are those of the incomplete beta function. Unlike SciPy's
+/// legacy floating-point `n`, the number of trials is an integer. In `f64`
+/// a count `n - floor(k)` above `2^53` is rounded to the nearest `f64`; in the
+/// centre of the distribution this adds a relative error of order
+/// `sqrt(n) ε`, while the tails and `Df64` keep the exact shape.
+///
+/// # Examples
+/// ```
+/// // P(X <= 1) for 3 trials with p = 1/2 is 4/8.
+/// assert!((tsci_specials::bdtr(1.0_f64, 3, 0.5) - 0.5).abs() < 1e-15);
+/// ```
+pub fn bdtr<T: Real>(k: T, n: i64, p: T) -> T {
+    binomial(k, n, p, false)
+}
+
+/// Binomial survival probability `P(X > floor(k))` for `n` trials.
+///
+/// Evaluates `I_p(floor(k) + 1, n - floor(k))` through [`crate::betainc`].
+/// A negative count returns one and `floor(k) = n` returns zero; `floor(k) > n`,
+/// `p` outside `[0, 1]` and NaNs return NaN, as in SciPy. Accuracy is that of
+/// the incomplete beta function.
+///
+/// # Examples
+/// ```
+/// assert!((tsci_specials::bdtrc(1.0_f64, 3, 0.5) - 0.5).abs() < 1e-15);
+/// assert_eq!(tsci_specials::bdtrc(-1.0_f64, 3, 0.5), 1.0);
+/// ```
+pub fn bdtrc<T: Real>(k: T, n: i64, p: T) -> T {
+    binomial(k, n, p, true)
+}
+
+/// Success probability `p` with `bdtr(k, n, p) = y`.
+///
+/// For `0 <= floor(k) < n` and `0 <= y <= 1`; other inputs and NaNs return
+/// NaN. Solves `1 - I_p(floor(k) + 1, n - floor(k)) = y` with
+/// [`crate::betainccinv`] at `y` itself, so no complement of `y` is rounded.
+/// `y = 0` gives one and `y = 1` gives zero. Accuracy and convergence are
+/// those of the incomplete beta inverse.
+///
+/// # Examples
+/// ```
+/// let p = tsci_specials::bdtri(1.0_f64, 3, 0.5);
+/// assert!((p - 0.5).abs() < 1e-14);
+/// ```
+pub fn bdtri<T: Real>(k: T, n: i64, y: T) -> T {
+    if k.is_nan() || y.is_nan() || y < T::zero() || y > T::one() {
+        return T::nan();
+    }
+    match successes(k, n) {
+        Successes::Some(j) => crate::betainccinv(count(j + 1), count(i128::from(n) - j), y),
+        _ => T::nan(),
+    }
+}
+
+fn negative_binomial<T: Real>(k: i64, n: i64, p: T) -> Option<(T, T)> {
+    if k < 0 || n <= 0 || p.is_nan() || p < T::zero() || p > T::one() {
+        return None;
+    }
+    Some((count(i128::from(n)), count(i128::from(k) + 1)))
+}
+
+/// Negative binomial cumulative probability: at most `k` failures before the
+/// `n`th success, with success probability `p`.
+///
+/// Evaluates `I_p(n, k + 1)` through [`crate::betainc`].
+/// For `k >= 0`, `n >= 1` and `0 <= p <= 1`; other inputs and NaNs return
+/// NaN, as in SciPy (where `n = 0` is NaN). Accuracy is that of the
+/// incomplete beta function, except that in `f64` a count `n` or `k + 1`
+/// above `2^53` is rounded to the nearest `f64`; in the centre of the
+/// distribution this adds a relative error of order `sqrt(n + k) ε`, while
+/// the tails and `Df64` keep the exact shapes. The same holds for
+/// [`nbdtrc`] and [`nbdtri`].
+///
+/// # Examples
+/// ```
+/// // No failure before the first success: p.
+/// assert!((tsci_specials::nbdtr(0, 1, 0.25_f64) - 0.25).abs() < 1e-15);
+/// ```
+pub fn nbdtr<T: Real>(k: i64, n: i64, p: T) -> T {
+    negative_binomial(k, n, p).map_or(T::nan(), |(a, b)| crate::betainc(a, b, p))
+}
+
+/// Negative binomial survival probability: more than `k` failures before the
+/// `n`th success.
+///
+/// Evaluates `1 - I_p(n, k + 1)` through [`crate::betaincc`] at `p` itself.
+/// Domains match [`nbdtr`].
+///
+/// # Examples
+/// ```
+/// assert!((tsci_specials::nbdtrc(0, 1, 0.25_f64) - 0.75).abs() < 1e-15);
+/// ```
+pub fn nbdtrc<T: Real>(k: i64, n: i64, p: T) -> T {
+    negative_binomial(k, n, p).map_or(T::nan(), |(a, b)| crate::betaincc(a, b, p))
+}
+
+/// Success probability `p` with `nbdtr(k, n, p) = y`.
+///
+/// Solves `I_p(n, k + 1) = y` with [`crate::betaincinv`]. Domains match
+/// [`nbdtr`], with `y` in `[0, 1]`; `y = 0` gives zero and `y = 1` gives one.
+///
+/// # Examples
+/// ```
+/// assert!((tsci_specials::nbdtri(0, 1, 0.25_f64) - 0.25).abs() < 1e-15);
+/// ```
+pub fn nbdtri<T: Real>(k: i64, n: i64, y: T) -> T {
+    negative_binomial(k, n, y).map_or(T::nan(), |(a, b)| crate::betaincinv(a, b, y))
+}
+
+/// Below this, `fdtr`/`gdtr` use the logarithm of the transformed argument.
+fn tiny<T: Real>() -> T {
+    k(2.0_f64.powi(-800))
+}
+
+fn half<T: Real>(x: T) -> T {
+    mul(x, k(0.5))
+}
+
+/// `I_z(p, q)` from `ln z` for `z < 2^-800`, `p + q < 2^600`:
+/// `z^p / (p B(p, q))` with relative error below `(p + q) z`.
+fn small_beta<T: Real>(ln_z: T, p: T, q: T) -> T {
+    exp(mul(p, ln_z) - ln(p) - crate::generic::beta::lbeta(p, q))
+}
+
+fn f_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
+    if a.is_nan() || b.is_nan() || x.is_nan() {
+        return T::nan();
+    }
+    if a <= T::zero() || b <= T::zero() || x < T::zero() || a.is_infinite() || b.is_infinite() {
+        return T::nan();
+    }
+    if x.is_infinite() {
+        return if upper { T::zero() } else { T::one() };
+    }
+    let (ha, hb) = (half(a), half(b));
+    let ax = mul(a, x);
+    // The two tails are I_w(a/2, b/2) and I_{1-w}(b/2, a/2), w = ax/(b + ax).
+    let (w, cw) = if ax.is_infinite() {
+        let cw = div(div(b, a), x);
+        (T::one() - cw, cw)
+    } else {
+        let s = add(b, ax);
+        (div(ax, s), div(b, s))
+    };
+    let bounded = add(ha, hb) < k(2.0_f64.powi(600));
+    if x > T::zero() && w < tiny() && bounded {
+        // ln w = ln a + ln x - ln b - ln(1 + ax/b), with ax/b < 2^-799.
+        let ln_w = ln(a) + ln(x) - ln(b) - log1p(div(ax, b));
+        let lower = small_beta(ln_w, ha, hb);
+        return if upper { T::one() - lower } else { lower };
+    }
+    if cw < tiny() && bounded {
+        let ln_cw = ln(b) - ln(a) - ln(x) - log1p(div(div(b, a), x));
+        let tail = small_beta(ln_cw, hb, ha);
+        return if upper { tail } else { T::one() - tail };
+    }
+    if w <= k(0.5) {
+        if upper {
+            crate::betaincc(ha, hb, w)
+        } else {
+            crate::betainc(ha, hb, w)
+        }
+    } else if upper {
+        crate::betainc(hb, ha, cw)
+    } else {
+        crate::betaincc(hb, ha, cw)
+    }
+}
+
+/// F-distribution cumulative probability with `a` numerator and `b`
+/// denominator degrees of freedom, `I_w(a/2, b/2)` with `w = ax/(b + ax)`.
+///
+/// For finite `a > 0`, `b > 0` and `x >= 0`; other inputs and NaNs return
+/// NaN. `x = inf` returns one (SciPy returns NaN there). The smaller of
+/// `w` and `1 - w` is formed directly from `a`, `b` and `x` and passed to
+/// [`crate::betainc`] or [`crate::betaincc`]; below `2^-800` its logarithm is
+/// used instead. The rounding of `w` makes the error proportional to the
+/// condition number `x f(x) / F(x)`; the tests state that bound.
+///
+/// # Examples
+/// ```
+/// // F(2, 2) has CDF x / (1 + x).
+/// assert!((tsci_specials::fdtr(2.0_f64, 2.0, 3.0) - 0.75).abs() < 1e-15);
+/// ```
+pub fn fdtr<T: Real>(a: T, b: T, x: T) -> T {
+    f_distribution(a, b, x, false)
+}
+
+/// F-distribution survival probability, `I_{1-w}(b/2, a/2)`.
+///
+/// The complementary version of [`fdtr`], with the same domain; `x = inf`
+/// returns zero.
+///
+/// # Examples
+/// ```
+/// assert!((tsci_specials::fdtrc(2.0_f64, 2.0, 3.0) - 0.25).abs() < 1e-15);
+/// ```
+pub fn fdtrc<T: Real>(a: T, b: T, x: T) -> T {
+    f_distribution(a, b, x, true)
+}
+
+/// Quantile `x` with `fdtr(a, b, x) = y`.
+///
+/// For finite `a > 0`, `b > 0` and `0 < y <= 1`; `y = 1` returns infinity, and
+/// `y = 0` is outside the legacy domain and returns NaN, as in SciPy. Solves
+/// for the smaller of `w` and `1 - w` (the side is chosen by comparing `y`
+/// with `I_{1/2}(a/2, b/2)`) with [`crate::betaincinv`] or
+/// [`crate::betainccinv`], then forms `x = b w / (a (1 - w))`. Accuracy and
+/// convergence are those of the incomplete beta inverse.
+///
+/// # Examples
+/// ```
+/// assert!((tsci_specials::fdtri(2.0_f64, 2.0, 0.75) - 3.0).abs() < 1e-13);
+/// ```
+pub fn fdtri<T: Real>(a: T, b: T, y: T) -> T {
+    if a.is_nan() || b.is_nan() || y.is_nan() {
+        return T::nan();
+    }
+    if a <= T::zero() || b <= T::zero() || a.is_infinite() || b.is_infinite() {
+        return T::nan();
+    }
+    if y <= T::zero() || y > T::one() {
+        return T::nan();
+    }
+    if y == T::one() {
+        return T::infinity();
+    }
+    let (ha, hb) = (half(a), half(b));
+    let ratio = div(b, a);
+    if y <= crate::betainc(ha, hb, k(0.5)) {
+        let w = crate::betaincinv(ha, hb, y);
+        div(mul(ratio, w), T::one() - w)
+    } else {
+        // I_u(b/2, a/2) = 1 - y for u = 1 - w.
+        let u = crate::betainccinv(hb, ha, y);
+        div(mul(ratio, T::one() - u), u)
+    }
+}
+
+fn gamma_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
+    if a.is_nan() || b.is_nan() || x.is_nan() {
+        return T::nan();
+    }
+    if x < T::zero() {
+        return T::nan();
+    }
+    let y = mul(a, x);
+    let normal = a > T::zero() && x > T::zero() && a.is_finite() && x.is_finite();
+    if normal && b > T::zero() && b.is_finite() && y < tiny() {
+        // P(b, y) = y^b / Gamma(b + 1) (1 + O(y)) (DLMF 8.7.1), from ln a + ln x.
+        // Q = 1 - P through expm1: for tiny b, P rounds to one while
+        // Q ~ b |ln y| is representable; the O(y) term stays relative.
+        let log_lower = mul(b, ln(a) + ln(x)) - crate::generic::lgam1p::lgam1p(b);
+        return if upper {
+            -expm1(log_lower)
+        } else {
+            exp(log_lower)
+        };
+    }
+    if upper {
+        crate::gammaincc(b, y)
+    } else {
+        crate::gammainc(b, y)
+    }
+}
+
+/// Gamma-distribution cumulative probability with rate `a` and shape `b`,
+/// `P(b, a x)`.
+///
+/// `x < 0` and NaNs return NaN; other conventions, including a negative rate
+/// (NaN) and a zero shape (one for `a x > 0`), are those of
+/// [`crate::gammainc`] at `a x`, as in SciPy. When `a x` is below `2^-800` the
+/// leading term is evaluated from `ln a + ln x`, so an underflowing product
+/// keeps its tail. The rounding of `a x` makes the error proportional to the
+/// condition number `y p(y) / P(b, y)`; the tests state that bound.
+///
+/// # Examples
+/// ```
+/// // Shape one is the exponential distribution.
+/// let x: f64 = 0.7;
+/// assert!((tsci_specials::gdtr(2.0, 1.0, x) - (1.0 - (-1.4_f64).exp())).abs() < 1e-15);
+/// ```
+pub fn gdtr<T: Real>(a: T, b: T, x: T) -> T {
+    gamma_distribution(a, b, x, false)
+}
+
+/// Gamma-distribution survival probability, `Q(b, a x)`.
+///
+/// The complementary version of [`gdtr`], evaluated directly through
+/// [`crate::gammaincc`], with the same domain.
+///
+/// # Examples
+/// ```
+/// assert!((tsci_specials::gdtrc(2.0_f64, 1.0, 0.7) - (-1.4_f64).exp()).abs() < 1e-15);
+/// ```
+pub fn gdtrc<T: Real>(a: T, b: T, x: T) -> T {
+    gamma_distribution(a, b, x, true)
+}

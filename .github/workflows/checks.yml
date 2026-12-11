@@ -505,6 +505,18 @@ jobs:
       - name: Regenerate Poisson mathematical and parity data
         run: uv run scripts/gen_poisson_reference.py --check
 
+  distribution-reference:
+    name: Binomial, F and gamma distribution reference data
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the reductions against finite sums and closed forms
+        run: uv run scripts/gen_distribution_reference.py --self-test
+      - name: Regenerate distribution mathematical and parity data
+        run: uv run scripts/gen_distribution_reference.py --check
+
   bessel-ratio-reference:
     name: Real-order Bessel ratio reference data
     if: inputs.tenferro == 'release'
