@@ -221,9 +221,10 @@
 //!
 //! The modules [`fermi_dirac`], [`bose_einstein`], [`clausen`], [`debye`],
 //! [`coulomb`], [`whittaker`], [`marcum_q`], [`dawson`], [`fresnel`](mod@fresnel),
-//! [`voigt`] and [`parabolic_cylinder`] are re-exported from
+//! [`voigt`], [`parabolic_cylinder`], [`struve`], [`jahnke_emden`] and [`mathieu`]
+//! are re-exported from
 //! [`few_special_functions`](https://crates.io/crates/few_special_functions)
-//! 0.2.1, pinned exactly in the workspace manifest. They take `f64` (some also
+//! 0.2.2, pinned exactly in the workspace manifest. They take `f64` (some also
 //! `Complex64` from `num-complex` 0.4) and have no `Df64` form. Domain errors
 //! give NaN, as above. Each function that iterates also has a `*_checked` form
 //! that returns [`SpecialError`] when an iteration reaches its cap; the plain
@@ -251,6 +252,13 @@
 //! | [`voigt`] | `K(x, y)` | 400 | 1.2e-15 |
 //! | [`parabolic_cylinder`] | `U`, `V`, `D_ν` and derivatives | 176, 54 | 1.8e-13 |
 //! | [`parabolic_cylinder`] | `W` and its derivative | 48 | 4.6e-11 |
+//! | [`struve`] | `H_ν(x)`, `L_ν(x)` of real order | 162, 150 | 3.7e-13 (6.6e-14 for \|ν\| ≤ 50) |
+//! | [`jahnke_emden`] | `Λ_ν(x)` and its derivative | 124 | 1.4e-13 |
+//! | [`mathieu`] | `a_m(q)`, `b_m(q)` (error / max(\|a\|, m², \|q\|)) | 936 | 6.7e-16 |
+//! | [`mathieu`] | `ce_m`, `se_m` (error / max(\|value\|, 1)) and derivatives | 936 | 9.5e-15, 2.4e-14 |
+//!
+//! The [`mathieu`] functions take `x` in radians; SciPy's `mathieu_cem` and
+//! `mathieu_sem` take degrees.
 //!
 //! `tests/few_special_functions.rs` checks one mpmath value per family through
 //! these re-exports.
@@ -347,8 +355,8 @@ pub use real::{Real, Strategy};
 pub use wrightomega::wrightomega;
 
 pub use few_special_functions::{
-    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, marcum_q,
-    parabolic_cylinder, voigt, whittaker, SpecialError,
+    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
+    mathieu, parabolic_cylinder, struve, voigt, whittaker, SpecialError,
 };
 
 /// Γ(x), the gamma function (DLMF 5.2.1).

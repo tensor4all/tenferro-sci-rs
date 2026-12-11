@@ -13,7 +13,7 @@ repository = "https://github.com/tensor4all/tenferro-sci-rs"
 colmat = { version = "0.34.0", default-features = false, features = ["std"] }
 
 # Exact pin: the families it provides are re-exported by `tsci-specials`.
-few_special_functions = "=0.2.1"
+few_special_functions = "=0.2.2"
 # Exact pin: re-exported by `tenferro-krylov`, so a user needs one dependency (#105).
 krylov = "=0.4.0"
 # The public complex scalar of `tsci-interpolate`; the same type as `colmat::c64`, which colmat already requires (0.4.x).
