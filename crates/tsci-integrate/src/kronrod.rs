@@ -12,12 +12,14 @@ use colmat::diag::Diag;
 use colmat::dyn_stack::{MemBuffer, MemStack};
 use colmat::linalg::evd::{
     tridiagonal_self_adjoint_evd, tridiagonal_self_adjoint_evd_scratch, ComputeEigenvectors,
-    EvdError, SelfAdjointEvdParams,
+    SelfAdjointEvdParams,
 };
-use colmat::{Mat, Par, ParShape, Spec};
+use colmat::{Par, ParShape, Spec};
 use thiserror::Error;
 
 use tsci_specials::{roots_legendre, GaussRuleError};
+
+const MAX_KRONROD_ORDER: usize = 512;
 
 /// A Legendre Gauss–Kronrod rule, represented by its non-positive half.
 ///
@@ -117,6 +119,14 @@ pub enum KronrodError {
         /// Requested Gauss order.
         n: usize,
     },
+    /// The order exceeds the range validated for this implementation.
+    #[error("Gauss-Kronrod order {n} exceeds the validated maximum of {max}")]
+    UnsupportedOrder {
+        /// Requested Gauss order.
+        n: usize,
+        /// Largest validated Gauss order.
+        max: usize,
+    },
     /// Laurie’s recurrence produced an invalid Jacobi–Kronrod coefficient.
     #[error("Laurie recurrence failed for Gauss order {n}")]
     RecurrenceFailure {
@@ -124,11 +134,11 @@ pub enum KronrodError {
         n: usize,
     },
     /// The colmat tridiagonal eigensolver did not converge.
-    #[error("colmat tridiagonal eigensolver failed: {0:?}")]
-    Eigensolver(EvdError),
-    /// The eigensolver returned a non-finite node or weight.
-    #[error("the Jacobi-Kronrod eigensystem was not finite for Gauss order {n}")]
-    NonFiniteEigensystem {
+    #[error("colmat tridiagonal eigensolver failed: {0}")]
+    Eigensolver(String),
+    /// The recurrence or eigensystem returned an invalid node or weight.
+    #[error("the Jacobi-Kronrod recurrence or eigensystem was invalid for Gauss order {n}")]
+    InvalidEigensystem {
         /// Requested Gauss order.
         n: usize,
     },
@@ -140,17 +150,22 @@ pub enum KronrodError {
 /// The rule is generated for the unit weight on `[-1, 1]`. Returned vectors
 /// contain only the non-positive half, with the center node included. The
 /// algorithm follows Laurie’s Jacobi–Kronrod recurrence and uses colmat’s
-/// tridiagonal self-adjoint eigensolver. The order is limited to the range
-/// accepted by [`tsci_specials::roots_legendre`] (`1..=4096` today).
+/// tridiagonal self-adjoint eigensolver. It computes the eigenvalues in
+/// `O(n²)` time, then recovers each quadrature weight from the first
+/// eigenvector component with the three-term recurrence, also in `O(n²)`
+/// time. It uses `O(n)` auxiliary memory, in addition to the `O(n)` returned
+/// rule. The order is limited to the range accepted by
+/// [`tsci_specials::roots_legendre`] and high-order reference validation
+/// (`1..=512`).
 ///
 /// # Errors
 ///
 /// Returns [`KronrodError::GaussRule`] if `n` is zero or unsupported by
 /// `tsci-specials`, [`KronrodError::OrderOverflow`] if matrix dimensions cannot
-/// be represented, [`KronrodError::RecurrenceFailure`] if the recurrence
-/// coefficients are invalid, [`KronrodError::Eigensolver`] if colmat does not
-/// converge, or [`KronrodError::NonFiniteEigensystem`] if an output is not
-/// finite.
+/// be represented, [`KronrodError::UnsupportedOrder`] if `n` exceeds 512,
+/// [`KronrodError::RecurrenceFailure`] if the recurrence coefficients are
+/// invalid, [`KronrodError::Eigensolver`] if colmat does not converge, or
+/// [`KronrodError::InvalidEigensystem`] if a node or computed weight is invalid.
 ///
 /// # Examples
 ///
@@ -168,6 +183,12 @@ pub fn kronrod(n: usize) -> Result<GaussKronrodRule, KronrodError> {
         .and_then(|twice| twice.checked_add(1))
         .ok_or(KronrodError::OrderOverflow { n })?;
     let recurrence_len = n.checked_mul(2).ok_or(KronrodError::OrderOverflow { n })?;
+    if n > MAX_KRONROD_ORDER {
+        return Err(KronrodError::UnsupportedOrder {
+            n,
+            max: MAX_KRONROD_ORDER,
+        });
+    }
 
     // Validate before allocating the recurrence arrays. The same constructor
     // supplies the embedded Gauss points and weights.
@@ -181,11 +202,10 @@ pub fn kronrod(n: usize) -> Result<GaussKronrodRule, KronrodError> {
     }
 
     let mut eigenvalues = Diag::zeros(matrix_dim);
-    let mut eigenvectors = Mat::zeros(matrix_dim, matrix_dim);
     let params = Spec::<SelfAdjointEvdParams, f64>::default();
     let req = tridiagonal_self_adjoint_evd_scratch::<f64>(
         matrix_dim,
-        ComputeEigenvectors::Yes,
+        ComputeEigenvectors::No,
         ParShape::Seq,
         params,
     );
@@ -194,22 +214,27 @@ pub fn kronrod(n: usize) -> Result<GaussKronrodRule, KronrodError> {
         diagonal.as_ref(),
         subdiagonal.as_ref(),
         eigenvalues.as_mut(),
-        Some(eigenvectors.as_mut()),
+        None,
         Par::Seq,
         MemStack::new(&mut buffer),
         params,
     )
-    .map_err(KronrodError::Eigensolver)?;
+    .map_err(|error| KronrodError::Eigensolver(format!("{error:?}")))?;
 
     let mut kronrod_nodes = Vec::with_capacity(n + 1);
     let mut kronrod_weights = Vec::with_capacity(n + 1);
     for i in 0..=n {
-        let node = if i == n { 0.0 } else { eigenvalues[i] };
-        let first_component = eigenvectors[(0, i)];
-        let weight = 2.0 * first_component * first_component;
-        if !node.is_finite() || !weight.is_finite() || weight <= 0.0 {
-            return Err(KronrodError::NonFiniteEigensystem { n });
+        let node = if i == n {
+            0.0
+        } else {
+            refine_eigenvalue(&off_diagonal, eigenvalues[i])
+                .ok_or(KronrodError::InvalidEigensystem { n })?
+        };
+        if !node.is_finite() {
+            return Err(KronrodError::InvalidEigensystem { n });
         }
+        let weight = first_eigenvector_weight(&off_diagonal, node)
+            .ok_or(KronrodError::InvalidEigensystem { n })?;
         kronrod_nodes.push(node);
         kronrod_weights.push(weight);
     }
@@ -229,6 +254,105 @@ pub fn kronrod(n: usize) -> Result<GaussKronrodRule, KronrodError> {
         gauss_nodes,
         gauss_weights,
     })
+}
+
+fn first_eigenvector_weight(off_diagonal: &[f64], eigenvalue: f64) -> Option<f64> {
+    let first_off_diagonal = *off_diagonal.first()?;
+    if !eigenvalue.is_finite() || !first_off_diagonal.is_finite() || first_off_diagonal <= 0.0 {
+        return None;
+    }
+
+    // INVARIANT: eigenvector components are generated from q[0] = 1; the
+    // quadrature weight is 2 / sum(q[i]^2), so no full eigenvector storage is needed.
+    let mut previous = 1.0;
+    let mut current = eigenvalue / first_off_diagonal;
+    let mut norm_squared = 1.0;
+    let mut correction = 0.0;
+    add_square(&mut norm_squared, &mut correction, current)?;
+
+    for i in 1..off_diagonal.len() {
+        let next = (eigenvalue * current - off_diagonal[i - 1] * previous) / off_diagonal[i];
+        if !next.is_finite() {
+            return None;
+        }
+        add_square(&mut norm_squared, &mut correction, next)?;
+        previous = current;
+        current = next;
+    }
+
+    let weight = 2.0 / norm_squared;
+    (weight.is_finite() && weight > 0.0).then_some(weight)
+}
+
+fn refine_eigenvalue(off_diagonal: &[f64], mut eigenvalue: f64) -> Option<f64> {
+    for _ in 0..3 {
+        let mut previous = 1.0;
+        let mut current = eigenvalue;
+        let mut derivative_previous = 0.0;
+        let mut derivative_current = 1.0;
+
+        for &value in off_diagonal {
+            let value_squared = value * value;
+            let next = eigenvalue.mul_add(current, -value_squared * previous);
+            let derivative_next = eigenvalue.mul_add(
+                derivative_current,
+                current - value_squared * derivative_previous,
+            );
+            previous = current;
+            current = next;
+            derivative_previous = derivative_current;
+            derivative_current = derivative_next;
+
+            let scale = previous
+                .abs()
+                .max(current.abs())
+                .max(derivative_previous.abs())
+                .max(derivative_current.abs());
+            if !scale.is_finite() || scale == 0.0 {
+                return None;
+            }
+            // INVARIANT: scaling both characteristic values and both derivatives by the same
+            // factor leaves p_N / p'_N unchanged; these thresholds keep the recurrence away
+            // from underflow and overflow at the supported maximum order.
+            if scale < 1e-100 {
+                previous *= 1e100;
+                current *= 1e100;
+                derivative_previous *= 1e100;
+                derivative_current *= 1e100;
+            } else if scale > 1e100 {
+                previous *= 1e-100;
+                current *= 1e-100;
+                derivative_previous *= 1e-100;
+                derivative_current *= 1e-100;
+            }
+        }
+
+        let correction = current / derivative_current;
+        if !correction.is_finite() {
+            return None;
+        }
+        let refined = eigenvalue - correction;
+        if !refined.is_finite() {
+            return None;
+        }
+        eigenvalue = refined;
+        if correction.abs() <= f64::EPSILON * eigenvalue.abs() {
+            break;
+        }
+    }
+    Some(eigenvalue)
+}
+
+fn add_square(sum: &mut f64, correction: &mut f64, value: f64) -> Option<()> {
+    let square = value * value;
+    if !square.is_finite() {
+        return None;
+    }
+    let adjusted = square - *correction;
+    let next = *sum + adjusted;
+    *correction = (next - *sum) - adjusted;
+    *sum = next;
+    sum.is_finite().then_some(())
 }
 
 fn jacobi_kronrod_offdiagonal(n: usize, recurrence_len: usize) -> Result<Vec<f64>, KronrodError> {

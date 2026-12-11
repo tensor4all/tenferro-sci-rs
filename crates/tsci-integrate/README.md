@@ -9,7 +9,8 @@ build dependency):
 - `fixed_quad`: Gauss-Legendre quadrature of a given order.
 - `kronrod`: Laurie’s algorithm for an `(2n + 1)`-point Gauss-Kronrod rule embedding the
   `n`-point Gauss-Legendre rule. It returns the non-positive half of both rules and uses the
-  tridiagonal eigensolver in colmat.
+  eigenvalues-only tridiagonal solver in colmat, then recovers weights with the three-term
+  recurrence.
 - `newton_cotes`: weights and error coefficient of Newton-Cotes rules.
 
 The weighted QUADPACK routines (`weight="cos"`, `"sin"`, `"alg"`, `"cauchy"`) are a follow-up.
@@ -22,7 +23,11 @@ reference data in `tests/data/quad/` is generated and checked by
 `scripts/gen_integrate_quad_reference.py` (pinned SciPy 1.16.3, NumPy 2.3.5, mpmath 1.3.0).
 Gauss-Kronrod nodes and weights for orders 1 through 20 are checked against 50-digit mpmath data
 (`1e-13` absolute node tolerance and `2e-12` relative weight tolerance), and exactness is checked
-through degree `3n + 1`. Static parity checks cover QUADPACK point counts 15, 21, 31, 41, 51, and 61,
+through degree `3n + 1`. Additional full mpmath references cover orders 31, 64, 128, 256, and 512;
+their node tolerance is `5e-14` and relative weight tolerance is `max(2e-12, n² ε)`, where ε is
+`f64::EPSILON`. The public function accepts orders 1 through 512; larger orders return
+`KronrodError::UnsupportedOrder` until additional high-order reference coverage supports extending
+the limit. Static parity checks cover QUADPACK point counts 15, 21, 31, 41, 51, and 61,
 and tensor4all-rs point counts 15, 31, 41, 51, and 61. The pinned source revisions and imported CSV
 generator are documented under `tests/data/kronrod/`. CI also compares generated binary64 values for
 orders 7, 10, 15, 20, 25, 30, 31, 64, 128, 256, and 512 on Ubuntu and macOS; the measured spread must

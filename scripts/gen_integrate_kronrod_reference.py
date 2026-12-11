@@ -5,10 +5,11 @@
 # ///
 """Generate high-precision Legendre Gauss-Kronrod rules for issue #78.
 
-The Jacobi-Kronrod recurrence follows Laurie (1997), Appendix A.  Eigenvalues
-and first components of normalized eigenvectors are computed independently at
-50 decimal digits with mpmath.  SciPy 1.16.3 is used only to cross-check the
-embedded Gauss-Legendre rule.
+The Jacobi-Kronrod recurrence follows Laurie (1997), Appendix A. Orders 1--20
+use a dense mpmath eigensystem at 50 decimal digits. The high-order table uses
+SciPy 1.16.3 tridiagonal eigenvalues only as seeds; mpmath refines each root and
+computes its weight at 80 decimal digits. SciPy also checks the embedded
+Gauss-Legendre rule.
 """
 
 from __future__ import annotations
@@ -20,18 +21,24 @@ import sys
 from pathlib import Path
 
 import mpmath as mp
+import numpy as np
 import scipy
+import scipy.linalg
 import scipy.special
 
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "crates/tsci-integrate/tests/data/kronrod/cases.csv"
+HIGH_OUTPUT = ROOT / "crates/tsci-integrate/tests/data/kronrod/high_order_cases.csv"
 ORDERS = tuple(range(1, 21))
+HIGH_ORDERS = (31, 64, 128, 256, 512)
 GENERATED_ON = "2026-12-08"
+HIGH_GENERATED_ON = "2026-12-11"
 NODE_ATOL = 1e-13
 WEIGHT_RTOL = 2e-12
 GAUSS_NODE_TOL = 8e-14
 GAUSS_WEIGHT_RTOL = 2e-12
+HIGH_DPS = 80
 
 
 def _normalize(s: list[mp.mpf], t: list[mp.mpf], maxabs: mp.mpf, count: int) -> None:
@@ -119,6 +126,69 @@ def rule(n: int) -> tuple[list[mp.mpf], list[mp.mpf], list[mp.mpf], list[mp.mpf]
     return kronrod_nodes, kronrod_weights, gauss_nodes_half, gauss_weights_half
 
 
+def characteristic_and_derivative(off_diagonal: list[mp.mpf], x: mp.mpf) -> tuple[mp.mpf, mp.mpf]:
+    """Evaluate det(xI-J) and its derivative for a symmetric tridiagonal J."""
+    previous = mp.mpf(1)
+    current = x
+    derivative_previous = mp.mpf(0)
+    derivative_current = mp.mpf(1)
+    for value in off_diagonal:
+        value_squared = value * value
+        following = x * current - value_squared * previous
+        derivative_following = current + x * derivative_current - value_squared * derivative_previous
+        previous, current = current, following
+        derivative_previous, derivative_current = derivative_current, derivative_following
+    return current, derivative_current
+
+
+def high_order_node_and_weight(
+    off_diagonal: list[mp.mpf], node_index: int, seed: float
+) -> tuple[mp.mpf, mp.mpf]:
+    """Refine a SciPy tridiagonal eigenvalue seed and compute its weight in mpmath."""
+    if node_index == len(off_diagonal) // 2:
+        node = mp.mpf(0)
+    else:
+        node = mp.mpf(seed)
+        convergence_limit = mp.power(10, -(HIGH_DPS - 10))
+        for _ in range(12):
+            value, derivative = characteristic_and_derivative(off_diagonal, node)
+            correction = value / derivative
+            node -= correction
+            if abs(correction) <= convergence_limit:
+                break
+        else:
+            raise ArithmeticError(f"mpmath eigenvalue refinement did not converge at index {node_index}")
+
+    previous = mp.mpf(1)
+    norm_squared = mp.mpf(1)
+    current = node / off_diagonal[0]
+    norm_squared += current * current
+    for i in range(1, len(off_diagonal)):
+        following = (node * current - off_diagonal[i - 1] * previous) / off_diagonal[i]
+        norm_squared += following * following
+        previous, current = current, following
+    return node, 2 / norm_squared
+
+
+def high_order_rows() -> list[tuple[int, int, str, str]]:
+    """Make high-order references; SciPy supplies seeds, mpmath supplies values."""
+    output: list[tuple[int, int, str, str]] = []
+    mp.mp.dps = HIGH_DPS
+    for n in HIGH_ORDERS:
+        off_diagonal = jacobi_kronrod_offdiagonal(n)
+        seeds = scipy.linalg.eigh_tridiagonal(
+            np.zeros(2 * n + 1),
+            np.asarray([float(value) for value in off_diagonal]),
+            eigvals_only=True,
+            select="i",
+            select_range=(0, n),
+        )
+        for index in range(n + 1):
+            node, weight = high_order_node_and_weight(off_diagonal, index, float(seeds[index]))
+            output.append((n, index, mp.nstr(node, HIGH_DPS), mp.nstr(weight, HIGH_DPS)))
+    return output
+
+
 def rows() -> list[tuple[int, str, int, str, str]]:
     output: list[tuple[int, str, int, str, str]] = []
     mp.mp.dps = 50
@@ -150,24 +220,45 @@ def render() -> str:
     return buffer.getvalue()
 
 
+def render_high_order() -> str:
+    buffer = io.StringIO(newline="")
+    buffer.write(
+        f"# Generated {HIGH_GENERATED_ON}; mpmath {mp.__version__} at {HIGH_DPS} dps; "
+        f"SciPy {scipy.__version__} tridiagonal eigenvalue seeds; Python {sys.version.split()[0]}\n"
+    )
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(["n", "index", "node", "weight"])
+    writer.writerows(high_order_rows())
+    return buffer.getvalue()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="compare generated data to the committed file")
     parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--high-output", type=Path, default=HIGH_OUTPUT)
     args = parser.parse_args()
     generated = render()
+    high_generated = render_high_order()
     if args.check:
         if not args.output.exists() or args.output.read_text() != generated:
             print(f"reference data differs: {args.output}", file=sys.stderr)
             return 1
+        if not args.high_output.exists() or args.high_output.read_text() != high_generated:
+            print(f"high-order reference data differs: {args.high_output}", file=sys.stderr)
+            return 1
         print(
-            f"OK: {len(ORDERS)} orders (n=1..{ORDERS[-1]}); "
-            f"mpmath 50 dps; SciPy {scipy.__version__} Gauss parity"
+            f"OK: {len(ORDERS)} dense-reference orders (n=1..{ORDERS[-1]}); "
+            f"high-order mpmath references at n={','.join(map(str, HIGH_ORDERS))}; "
+            f"SciPy {scipy.__version__} Gauss parity"
         )
         return 0
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(generated)
+    args.high_output.parent.mkdir(parents=True, exist_ok=True)
+    args.high_output.write_text(high_generated)
     print(f"wrote {args.output}")
+    print(f"wrote {args.high_output}")
     return 0
 
 
