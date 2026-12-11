@@ -1,0 +1,23 @@
+# function,kind,count,FNV64 of exact big-endian hi/lo input words
+bdtr,all,399,339226f5266b2f35
+bdtr,f64,385,31fe5365463b3745
+bdtrc,all,324,bd185ae7d48fd9d5
+bdtrc,f64,310,e2e33a0aa711f6f5
+bdtri,all,324,1a245fcb8a39d2d5
+bdtri,f64,310,e2e33a0aa711f6f5
+nbdtr,all,242,4b8d7b97dc3f24a6
+nbdtr,f64,240,407e52918cea0571
+nbdtrc,all,242,4b8d7b97dc3f24a6
+nbdtrc,f64,240,407e52918cea0571
+nbdtri,all,242,4b8d7b97dc3f24a6
+nbdtri,f64,240,407e52918cea0571
+fdtr,all,496,c4a54cdd4455798e
+fdtr,f64,485,ae0c201f5ffbf1d9
+fdtrc,all,430,ccb56efbce6c8912
+fdtrc,f64,419,88f3b2ad063c6921
+fdtri,all,218,ffe1ffc6e79161f2
+fdtri,f64,216,bbfe8df94b098015
+gdtr,all,197,efea2a2c878c83b3
+gdtr,f64,186,11b869c6aabd79ae
+gdtrc,all,197,efea2a2c878c83b3
+gdtrc,f64,186,11b869c6aabd79ae
