@@ -1,17 +1,20 @@
 //! The families re-exported from `few_special_functions`, one mpmath value
-//! each. The values come from the reference tables of `few_special_functions`
-//! 0.2.1 (`tests/reference/*.tsv`, mpmath 1.3.0 at 50 digits), rounded to the
-//! nearest `f64`. Each family is validated in full there; these cases check
-//! that every re-export resolves to the pinned implementation.
+//! per function. The values come from the reference tables of
+//! `few_special_functions` 0.2.2 (`tests/reference/*.tsv`, mpmath 1.3.0 at 50
+//! digits), rounded to the nearest `f64`. Each family is validated in full
+//! there; these cases check that every re-export resolves to the pinned
+//! implementation.
+
+use std::num::NonZeroU32;
 
 use tsci_specials::{
-    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, marcum_q,
-    parabolic_cylinder, voigt, whittaker,
+    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
+    mathieu, parabolic_cylinder, struve, voigt, whittaker,
 };
 
-/// Relative tolerance. Every family's measured maximum over its full table
-/// is below 5e-13 except Coulomb `psi` and parabolic-cylinder `w`, and both
-/// are well below this at the points used here.
+/// Tolerance at the points used. The full-table errors are in the crate
+/// docs; a relative tolerance is not meaningful for the Mathieu functions
+/// next to their zeros, but these points are not close to one.
 const TOLERANCE: f64 = 1e-13;
 
 fn check(name: &str, actual: f64, expected: f64) {
@@ -87,6 +90,72 @@ fn re_exported_families_match_mpmath() {
         "parabolic_cylinder::v(0.5, 1)",
         parabolic_cylinder::v(0.5, 1.0),
         1.0245040556536147,
+    );
+}
+
+/// The Struve values are `mpmath.struveh(0.5, 2)` and
+/// `mpmath.struvel(0.5, 2)`; the Jahnke-Emden values are
+/// `mpmath.hyp0f1(1.5, -2.4**2/4)` and
+/// `-2.4/(2*1.5) * mpmath.hyp0f1(2.5, -2.4**2/4)`.
+#[test]
+fn re_exported_struve_and_jahnke_emden_match_mpmath() {
+    check(
+        "struve_h(0.5, 2)",
+        struve::struve_h(0.5, 2.0),
+        7.989752939540048e-1,
+    );
+    check(
+        "struve_l(0.5, 2)",
+        struve::struve_l(0.5, 2.0),
+        1.558402036629881,
+    );
+    check(
+        "lambda(0.5, 2.4)",
+        jahnke_emden::lambda(0.5, 2.4),
+        2.8144299189631294e-1,
+    );
+    check(
+        "lambda_derivative(0.5, 2.4)",
+        jahnke_emden::lambda_derivative(0.5, 2.4),
+        -4.245152947656493e-1,
+    );
+}
+
+/// The characteristic values and functions are computed in the generator by
+/// the Mathieu tridiagonal recurrence with mpmath (DLMF 28.4), at
+/// `m = 3, q = 2.5` for `a_3` and at `m = 2, q = 2.5, x = 1.2` for the rest.
+#[test]
+fn re_exported_mathieu_matches_mpmath() {
+    check(
+        "mathieu_a(3, 2.5)",
+        mathieu::mathieu_a(3, 2.5),
+        9.612147757658542,
+    );
+    let two = NonZeroU32::new(2).expect("2 is nonzero");
+    check(
+        "mathieu_b(2, 2.5)",
+        mathieu::mathieu_b(two, 2.5),
+        3.492474366738956,
+    );
+    check(
+        "mathieu_ce(2, 2.5, 1.2)",
+        mathieu::mathieu_ce(2, 2.5, 1.2),
+        -2.4872951847567687e-1,
+    );
+    check(
+        "mathieu_ce_derivative(2, 2.5, 1.2)",
+        mathieu::mathieu_ce_derivative(2, 2.5, 1.2),
+        -2.010394558126025,
+    );
+    check(
+        "mathieu_se(2, 2.5, 1.2)",
+        mathieu::mathieu_se(two, 2.5, 1.2),
+        8.723298896366086e-1,
+    );
+    check(
+        "mathieu_se_derivative(2, 2.5, 1.2)",
+        mathieu::mathieu_se_derivative(two, 2.5, 1.2),
+        -1.4535987476116008,
     );
 }
 

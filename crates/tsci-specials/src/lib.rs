@@ -140,6 +140,9 @@
 //! | `kerp(x)`, `keip(x)` | [`kerp`], [`keip`] | `8 ε (1 + x)` of `abs(ker' x + i kei' x)`, excluding underflow-limited precision (see [`ber`]); `f64`: xsf's, down to 5e-10 next to `x = 10` |
 //! | `owens_t(h, a)` | [`owens_t`] | `f64` only, 1e-14 (9.7e-15 measured); no `Df64` version |
 //! | `voigt_profile(x, σ, γ)` | [`voigt_profile`] | `f64` only, 5e-14 (1.1e-14 measured); no `Df64` version |
+//! | `struve(nu, x)`, `modstruve(nu, x)` | [`struve::struve_h`], [`struve::struve_l`] | `f64` only; 5e-13 relative on the upstream mpmath table (3.7e-13 measured) |
+//! | `lmbda(nu, x)` | [`jahnke_emden::lambda`], [`jahnke_emden::lambda_derivative`] | `f64` only; 2e-13 relative on the upstream mpmath table (1.4e-13 measured) |
+//! | `mathieu_a(m, q)`, `mathieu_b(m, q)`, `mathieu_cem`, `mathieu_sem` | [`mathieu::mathieu_a`], [`mathieu::mathieu_b`], [`mathieu::mathieu_ce`], [`mathieu::mathieu_ce_derivative`], [`mathieu::mathieu_se`], [`mathieu::mathieu_se_derivative`] | `f64` only; absolute errors of a few `ε max(m², abs(q))` for `a_m`/`b_m` and a few `ε max(abs(value), m, 1)` for the functions; `x` in radians (SciPy takes degrees) |
 //! | `eval_jacobi(n, α, β, x)`, integer `n` | [`eval_jacobi_int`] | 1e-28 away from zeros, in general `(n + 1) ε` times the largest term of the recurrence over the result (`α + β` not a negative integer below `-1`; NaN there) |
 //! | `eval_sh_jacobi(n, p, q, x)`, integer `n` | [`eval_sh_jacobi_int`] | 1e-28 |
 //! | `eval_gegenbauer(n, α, x)`, integer `n` | [`eval_gegenbauer_int`] | 1e-28 |
@@ -221,9 +224,10 @@
 //!
 //! The modules [`fermi_dirac`], [`bose_einstein`], [`clausen`], [`debye`],
 //! [`coulomb`], [`whittaker`], [`marcum_q`], [`dawson`], [`fresnel`](mod@fresnel),
-//! [`voigt`] and [`parabolic_cylinder`] are re-exported from
+//! [`voigt`], [`parabolic_cylinder`], [`struve`], [`jahnke_emden`] and [`mathieu`]
+//! are re-exported from
 //! [`few_special_functions`](https://crates.io/crates/few_special_functions)
-//! 0.2.1, pinned exactly in the workspace manifest. They take `f64` (some also
+//! 0.2.2, pinned exactly in the workspace manifest. They take `f64` (some also
 //! `Complex64` from `num-complex` 0.4) and have no `Df64` form. Domain errors
 //! give NaN, as above. Each function that iterates also has a `*_checked` form
 //! that returns [`SpecialError`] when an iteration reaches its cap; the plain
@@ -234,9 +238,10 @@
 //! `voigt::voigt(x, y)` is the Voigt function `K(x, y) = Re w(x + iy)`, not the profile.
 //!
 //! These families are validated against mpmath in `few_special_functions`
-//! itself. Maximum relative errors measured there:
+//! itself. Maximum errors measured there, relative except where a scale is
+//! given:
 //!
-//! | Module | Functions | Points | Max relative error |
+//! | Module | Functions | Points | Max error |
 //! | --- | --- | --- | --- |
 //! | [`fermi_dirac`] | `F_j(x)`, `F_j(x)/Γ(j+1)` | 323 | 8.1e-15 |
 //! | [`bose_einstein`] | `Γ(k+1) Li_{k+1}(e^η)`, `Li_{k+1}(e^η)` | 70, 110 | 1.1e-15 |
@@ -251,9 +256,13 @@
 //! | [`voigt`] | `K(x, y)` | 400 | 1.2e-15 |
 //! | [`parabolic_cylinder`] | `U`, `V`, `D_ν` and derivatives | 176, 54 | 1.8e-13 |
 //! | [`parabolic_cylinder`] | `W` and its derivative | 48 | 4.6e-11 |
+//! | [`struve`] | `H_ν(x)`, `L_ν(x)` | 162 | 3.7e-13 relative (`6.6e-14` for `abs(ν) <= 50`) |
+//! | [`jahnke_emden`] | `Λ_ν(x)`, `Λ_ν'(x)` | 124 | 1.4e-13 relative |
+//! | [`mathieu`] | `a_m`, `b_m` | 936 | 6.7e-16 of `max(abs(a), m², abs(q))` |
+//! | [`mathieu`] | `ce_m`, `se_m` and their derivatives | 936 | 9.5e-15 and 2.4e-14 of `max(abs(value), m, 1)` |
 //!
-//! `tests/few_special_functions.rs` checks one mpmath value per family through
-//! these re-exports.
+//! `tests/few_special_functions.rs` checks one mpmath value per re-exported
+//! function through these re-exports.
 //!
 //! # Validation
 //!
@@ -347,8 +356,8 @@ pub use real::{Real, Strategy};
 pub use wrightomega::wrightomega;
 
 pub use few_special_functions::{
-    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, marcum_q,
-    parabolic_cylinder, voigt, whittaker, SpecialError,
+    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
+    mathieu, parabolic_cylinder, struve, voigt, whittaker, SpecialError,
 };
 
 /// Γ(x), the gamma function (DLMF 5.2.1).
