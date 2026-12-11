@@ -308,9 +308,9 @@ checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
 
 [[package]]
 name = "few_special_functions"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d35b743d5d66daf3302159d6595d4fc75dff59be63dc79a93d411e97cb43fee1"
+checksum = "0d7c4556bdb667f3b8701a3d30fcadf1c573d1f239575cf3fab8d467f33582e6"
 dependencies = [
  "libm",
  "num-complex",
