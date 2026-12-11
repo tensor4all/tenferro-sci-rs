@@ -12,8 +12,11 @@
 use crate::real::Real;
 
 /// `1/(2π)` in binary, most significant word first: `INV_2PI[0]` holds the
-/// bits `b_1 ... b_64` of `Σ b_i 2^-i`. Generated with mpmath (2000 bits).
-const INV_2PI: [u64; 20] = [
+/// bits `b_1 ... b_64` of `Σ b_i 2^-i`. Successive 64-bit words of the
+/// fraction, computed with mpmath (checked at 3000 and 4000 bits). Words 20 to
+/// 34 (#171) extend the table past bit 1280 for [`reduce_overflowing_product`],
+/// whose exponents reach 1994.
+const INV_2PI: [u64; 35] = [
     0x28be60db9391054a,
     0x7f09d5f47d4d3770,
     0x36d8a5664f10e410,
@@ -34,6 +37,21 @@ const INV_2PI: [u64; 20] = [
     0x9afed7ec47e35742,
     0x1580cc11bf1edaea,
     0xfc33ef0826bd0d87,
+    0x6a78e45857b986c2,
+    0x19666157c5281a10,
+    0x237ff620135cc9cc,
+    0x41818555b29cea32,
+    0x58389ef0231ad1f1,
+    0x0670d9f3773a024a,
+    0xa0d6711da2e58729,
+    0xb76bd13455c6414f,
+    0xa97fc1c14fdf8cfa,
+    0x0cb0b793e60c9f6e,
+    0xf0cf49bbdac797be,
+    0x27ce87cd72bc9fc7,
+    0x61fc48641f1f091a,
+    0xbe9bb55dcb4c10ce,
+    0xc571852d674670f0,
 ];
 
 /// The 64 bits `b_start ... b_(start+63)` of `1/(2π)`; bits with an index
@@ -68,13 +86,23 @@ fn reduce_f64<T: Real>(v: f64) -> T {
     if v == 0.0 {
         return T::zero();
     }
+    let (mantissa, exponent) = binary_parts(v);
+    reduce_bits(mantissa, exponent, v.is_sign_negative())
+}
+
+/// `|v| = m 2^e` with an integer `m < 2^53`, for a finite nonzero `v`.
+fn binary_parts(v: f64) -> (u64, i64) {
     let bits = v.abs().to_bits();
     let ef = ((bits >> 52) & 0x7ff) as i64;
-    let (m, e) = if ef == 0 {
+    if ef == 0 {
         (bits & ((1 << 52) - 1), -1074)
     } else {
         ((bits & ((1 << 52) - 1)) | (1 << 52), ef - 1075)
-    };
+    }
+}
+
+/// `± m 2^e` modulo `2π`, in `[-π, π)`, for an integer `m < 2^53`.
+fn reduce_bits<T: Real>(m: u64, e: i64, negative: bool) -> T {
     // v = ± m 2^e; the fractional part of m 2^e/(2π) = m Σ b_i 2^(e-i) only
     // involves the bits b_i with i > e. A 192-bit window gives 2^-139.
     let w0 = u128::from(inv_2pi_bits(e + 1));
@@ -87,7 +115,7 @@ fn reduce_f64<T: Real>(v: f64) -> T {
     // The top 128 bits of the fraction, as a signed fraction in [-1/2, 1/2).
     let top = ((t2 as u64 as u128) << 64) | (t1 as u64 as u128);
     let mut s = top as i128;
-    if v < 0.0 {
+    if negative {
         s = s.wrapping_neg();
     }
     let hi = s as f64;
@@ -108,4 +136,18 @@ pub(crate) fn reduce_2pi<T: Real>(x: T) -> T {
     } else {
         r + reduce_f64::<T>(lo)
     }
+}
+
+/// `a b` modulo `2π` (in `[-2π, 2π)`, `f64` accuracy) for finite `a` and `b`
+/// whose product may overflow. The product of the two 53-bit significands is
+/// an exact 106-bit integer; its high and low 53-bit limbs are reduced
+/// separately, so the product is never formed in floating point.
+pub(crate) fn reduce_overflowing_product(a: f64, b: f64) -> f64 {
+    let (ma, ea) = binary_parts(a);
+    let (mb, eb) = binary_parts(b);
+    let product = u128::from(ma) * u128::from(mb);
+    let lo = (product & ((1 << 53) - 1)) as u64;
+    let hi = (product >> 53) as u64;
+    let negative = a.is_sign_negative() != b.is_sign_negative();
+    reduce_bits::<f64>(hi, ea + eb + 53, negative) + reduce_bits::<f64>(lo, ea + eb, negative)
 }
