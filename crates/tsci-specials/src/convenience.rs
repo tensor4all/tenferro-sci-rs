@@ -984,7 +984,10 @@ pub fn pseudo_huber(delta: f64, r: f64) -> f64 {
 ///
 /// `n` must be a positive integer; invalid orders and nonfinite `x` return
 /// NaN. At removable singularities where `x` is an integer multiple of `2π`,
-/// the limit is returned for integer `n`.
+/// the limit is returned for integer `n`. The phase `n x/2` is kept exactly as
+/// a rounded value plus its rounding error, and reduced modulo `2π` from its
+/// exact binary significand when it overflows, so large `x` and `n` are
+/// accurate as well.
 ///
 /// # Examples
 ///
@@ -1001,53 +1004,42 @@ pub fn diric(x: f64, n: f64) -> f64 {
     if x == 0.0 || n == 1.0 {
         return 1.0;
     }
-    let half_x = 0.5 * x;
-    let sine = half_x.sin();
-    let denominator = n * sine;
-    if denominator.abs() < 1e-14 {
-        return scaled_cos(n - 1.0, half_x);
-    }
-    scaled_sin(n, half_x) / denominator
-}
-
-/// `sin(n h)` for an integer-valued `n`. The product is formed exactly as a
-/// pair `p + e` so that the rounding of `n h` does not perturb a result near a
-/// zero of the sine; if `n h` overflows, the angle is built by repeated
-/// doubling of `(sin h, cos h)`.
-fn scaled_sin(n: f64, h: f64) -> f64 {
-    let product = n * h;
-    if product.is_finite() {
-        let error = n.mul_add(h, -product);
-        return product.sin() + error * product.cos();
-    }
-    rotated(n, h).0
-}
-
-/// `cos(n h)`, with the same treatment as [`scaled_sin`].
-fn scaled_cos(n: f64, h: f64) -> f64 {
-    let product = n * h;
-    if product.is_finite() {
-        let error = n.mul_add(h, -product);
-        return product.cos() - error * product.sin();
-    }
-    rotated(n, h).1
-}
-
-/// `(sin(n h), cos(n h))` by binary powering of the rotation by `h`.
-fn rotated(n: f64, h: f64) -> (f64, f64) {
-    let (mut base_sin, mut base_cos) = h.sin_cos();
-    let (mut sin, mut cos) = (0.0, 1.0);
-    let mut remaining = n;
-    while remaining >= 1.0 {
-        if remaining % 2.0 == 1.0 {
-            let next_sin = sin * base_cos + cos * base_sin;
-            cos = cos * base_cos - sin * base_sin;
-            sin = next_sin;
+    if x.abs() < 2.0 * f64::MIN_POSITIVE {
+        // x/2 would be subnormal (and zero for the smallest subnormal x), so
+        // use sin(x/2) = x/2 and evaluate sin(n x/2) / (n x/2) from the exact
+        // product n x = t + e, which is finite because |x| < 2^-1021.
+        let t = n * x;
+        if t.abs() < 2.0_f64.powi(-500) {
+            // 1 - (n x/2)^2/6 rounds to 1.
+            return 1.0;
         }
-        let doubled_sin = 2.0 * base_sin * base_cos;
-        base_cos = (base_cos - base_sin) * (base_cos + base_sin);
-        base_sin = doubled_sin;
-        remaining = (remaining / 2.0).floor();
+        let e = n.mul_add(x, -t);
+        // t and e are normal here, so the halving is exact.
+        let (hi, lo) = (0.5 * t, 0.5 * e);
+        return sin_of_sum(hi, lo) / (hi + lo);
     }
-    (sin, cos)
+    let half_x = 0.5 * x;
+    let phase = n * half_x;
+    let numerator = if phase.is_finite() {
+        // n x/2 = phase + residual exactly; the residual (up to half an ulp of
+        // the phase, i.e. up to 0.25 rad for |phase| near 2^53) is kept
+        // through the sine addition formula instead of a first-order term.
+        let residual = n.mul_add(half_x, -phase);
+        sin_of_sum(phase, residual)
+    } else {
+        // The product overflows but is still m 2^e with an exact integer m;
+        // reduce it modulo 2π without forming it.
+        crate::generic::reduce::reduce_overflowing_product(n, half_x).sin()
+    };
+    numerator / (n * half_x.sin())
+}
+
+/// `sin(hi + lo)` for an unevaluated sum, by the addition formula.
+fn sin_of_sum(hi: f64, lo: f64) -> f64 {
+    if lo == 0.0 {
+        return hi.sin();
+    }
+    let (sine, cosine) = hi.sin_cos();
+    let (sin_lo, cos_lo) = lo.sin_cos();
+    sine.mul_add(cos_lo, cosine * sin_lo)
 }
