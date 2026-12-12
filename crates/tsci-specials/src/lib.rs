@@ -3755,6 +3755,11 @@ pub fn hyperu<T: Real>(a: T, b: T, x: T) -> T {
     }
 }
 
+/// STUB for the red-first tests: not implemented yet.
+pub fn hyp0f1<T: Real>(_v: T, _x: T) -> T {
+    T::nan()
+}
+
 #[inline]
 fn k64<T: Real>(x: f64) -> T {
     T::from_dd(x, 0.0)

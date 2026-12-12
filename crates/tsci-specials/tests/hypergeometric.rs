@@ -1,6 +1,12 @@
-//! `hyp2f1`, `hyp1f1` and `hyperu` against mpmath (`tests/data/hyp2f1.csv`, `hyp1f1.csv`,
-//! `hyperu.csv`, written by `scripts/gen_specials_reference.py hyp`) and SciPy's non-finite and
-//! zero results (`tests/data/hypergeometric_special_values.csv`).
+//! `hyp2f1`, `hyp1f1`, `hyperu` and `hyp0f1` against mpmath (`tests/data/hyp2f1.csv`, `hyp1f1.csv`,
+//! `hyperu.csv`, `hyp0f1.csv`, written by `scripts/gen_specials_reference.py hyp`) and SciPy's
+//! non-finite and zero results (`tests/data/hypergeometric_special_values.csv`).
+//!
+//! `hyp0f1(v, x)` is provided for `x <= 0` only (the Bessel relation with the real-order `J`);
+//! xsf's `x > 0` path needs the real-order `I_v` (issue #13). Every row with `x > 0` is therefore
+//! asserted by a separate `#[ignore]`d test (`hyp0f1_positive_x_*`, run them with `--ignored`):
+//! `blocked` selects them, and the default tests select the other rows, so each row is in exactly
+//! one of the two sets.
 //!
 //! Every row carries the arguments as double-double pairs, the mpmath value, and `scale = |f| +
 //! Σ |p ∂f/∂p|` (the generator evaluates the derivatives at 500 bits, skipping arguments that are
@@ -80,6 +86,7 @@ fn rows(name: &str) -> Vec<Row> {
         "hyp2f1" => (include_str!("data/hyp2f1.csv"), 4),
         "hyp1f1" => (include_str!("data/hyp1f1.csv"), 3),
         "hyperu" => (include_str!("data/hyperu.csv"), 3),
+        "hyp0f1" => (include_str!("data/hyp0f1.csv"), 2),
         _ => panic!("no data for {name}"),
     };
     text.lines()
@@ -107,8 +114,20 @@ fn eval<T: Real>(name: &str, a: &[T]) -> T {
         "hyp2f1" => tsci_specials::hyp2f1(a[0], a[1], a[2], a[3]),
         "hyp1f1" => tsci_specials::hyp1f1(a[0], a[1], a[2]),
         "hyperu" => tsci_specials::hyperu(a[0], a[1], a[2]),
+        "hyp0f1" => tsci_specials::hyp0f1(a[0], a[1]),
         _ => unreachable!("{name}"),
     }
+}
+
+/// The rows that need xsf's `x > 0` path (real-order `I_v`, issue #13): `hyp0f1` with `x > 0`.
+/// They are asserted only by the `#[ignore]`d tests.
+fn blocked(name: &str, a: &[f64]) -> bool {
+    name == "hyp0f1" && a[1] > 0.0
+}
+
+/// Whether a default test (`want_blocked == false`) or an ignored one (`true`) asserts the row.
+fn selected(name: &str, a: &[f64], want_blocked: bool) -> bool {
+    blocked(name, a) == want_blocked
 }
 
 /// Absolute tolerance of the `Df64` result (`common_hyp::df64_tolerance`).
@@ -284,16 +303,30 @@ impl Report {
     }
 }
 
-const NAMES: [&str; 3] = ["hyp2f1", "hyp1f1", "hyperu"];
+const NAMES: [&str; 4] = ["hyp2f1", "hyp1f1", "hyperu", "hyp0f1"];
 
 #[test]
 fn f64_matches_mpmath() {
+    f64_matches_mpmath_rows(false);
+}
+
+/// `hyp0f1` for `x > 0` (xsf: `cyl_bessel_i`, `hyp0f1_asy`) is not provided until real-order `I_v`
+/// exists (issue #13): the function returns NaN there.
+#[test]
+#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
+fn hyp0f1_positive_x_f64_matches_mpmath() {
+    f64_matches_mpmath_rows(true);
+}
+
+fn f64_matches_mpmath_rows(want_blocked: bool) {
     let mut report = Report::default();
+    let mut checked = 0;
     for name in NAMES {
         for row in rows(name) {
-            if !row.is_f64() {
+            if !row.is_f64() || !selected(name, &row.hi(), want_blocked) {
                 continue; // not an f64 row: the arguments are not doubles
             }
+            checked += 1;
             let got = eval::<f64>(name, &row.hi());
             let region = f64_region(name, &row.hi()).map_or("general", |(r, _, _)| r);
             report.add(
@@ -304,16 +337,34 @@ fn f64_matches_mpmath() {
             );
         }
     }
+    assert!(checked > 0, "no row selected");
     report.assert_empty("f64 against mpmath");
 }
 
 #[cfg(feature = "xprec")]
 #[test]
 fn df64_matches_mpmath() {
+    df64_matches_mpmath_rows(false);
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
+fn hyp0f1_positive_x_df64_matches_mpmath() {
+    df64_matches_mpmath_rows(true);
+}
+
+#[cfg(feature = "xprec")]
+fn df64_matches_mpmath_rows(want_blocked: bool) {
     let mut report = Report::default();
     let mut fallbacks: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut checked = 0;
     for name in NAMES {
         for row in rows(name) {
+            if !selected(name, &row.hi(), want_blocked) {
+                continue;
+            }
+            checked += 1;
             let a: Vec<Df64> = row.args.iter().map(|&(h, l)| Df64::from_dd(h, l)).collect();
             let got = eval::<Df64>(name, &a);
             if let Some(region) = df64_fallback(name, &row.hi()) {
@@ -353,6 +404,7 @@ fn df64_matches_mpmath() {
             println!("fallback rows {k}: {v}");
         }
     }
+    assert!(checked > 0, "no row selected");
     report.assert_empty("Df64 against mpmath");
 }
 
@@ -390,7 +442,7 @@ fn comparator_rejects_wrong_results() {
 /// Each data file has the rows the generator writes (a truncated file would be a silent gap).
 #[test]
 fn data_files_are_complete() {
-    for (name, min) in [("hyp2f1", 450), ("hyp1f1", 250), ("hyperu", 400)] {
+    for (name, min) in [("hyp2f1", 450), ("hyp1f1", 250), ("hyperu", 400), ("hyp0f1", 700)] {
         let n = rows(name).len();
         assert!(n >= min, "{name}: {n} rows, expected at least {min}");
     }
@@ -406,16 +458,25 @@ fn special_values() -> Vec<(String, Vec<f64>, f64, f64)> {
             let f: Vec<&str> = l.split(',').collect();
             assert_eq!(f.len(), 7, "special value row {l:?}");
             let name = f[0].to_string();
-            let n = if name == "hyp2f1" { 4 } else { 3 };
+            let n = match name.as_str() {
+                "hyp2f1" => 4,
+                "hyp0f1" => 2,
+                _ => 3,
+            };
             assert!(
                 name == "hyp2f1" || f[3].trim().is_empty(),
                 "{name} has no argument c: {l:?}"
             );
-            // Layout: function,a,b,c,x,expected,scipy (c empty for hyp1f1 and hyperu).
-            let args: Vec<f64> = if name == "hyp2f1" {
-                f[1..5].iter().map(|s| num(s)).collect()
-            } else {
-                vec![num(f[1]), num(f[2]), num(f[4])]
+            assert!(
+                name != "hyp0f1" || f[2].trim().is_empty(),
+                "hyp0f1 has no argument b: {l:?}"
+            );
+            // Layout: function,a,b,c,x,expected,scipy (c empty for hyp1f1 and hyperu; hyp0f1(v, x)
+            // has `v` in the column of `a` and leaves b and c empty).
+            let args: Vec<f64> = match name.as_str() {
+                "hyp2f1" => f[1..5].iter().map(|s| num(s)).collect(),
+                "hyp0f1" => vec![num(f[1]), num(f[4])],
+                _ => vec![num(f[1]), num(f[2]), num(f[4])],
             };
             assert_eq!(args.len(), n);
             (name, args, num(f[5]), num(f[6]))
@@ -436,11 +497,16 @@ fn same<T: Real>(got: T, expected: f64) -> bool {
         && (expected != 0.0 || got == T::zero())
 }
 
-fn special_values_for<T: Real>() {
+fn special_values_for<T: Real>(want_blocked: bool) {
     let rows = special_values();
     let mut bad = vec![];
     assert!(rows.len() > 40, "{} special-value rows", rows.len());
+    let mut checked = 0;
     for (name, args, expected, _scipy) in rows {
+        if !selected(&name, &args, want_blocked) {
+            continue;
+        }
+        checked += 1;
         let a: Vec<T> = args.iter().map(|&v| T::from_dd(v, 0.0)).collect();
         let got = eval::<T>(&name, &a);
         if !same(got, expected) {
@@ -449,6 +515,7 @@ fn special_values_for<T: Real>() {
             ));
         }
     }
+    assert!(checked > 0, "no special value selected");
     assert!(
         bad.is_empty(),
         "{} special values differ:\n{}",
@@ -459,13 +526,26 @@ fn special_values_for<T: Real>() {
 
 #[test]
 fn special_values_f64() {
-    special_values_for::<f64>();
+    special_values_for::<f64>(false);
+}
+
+#[test]
+#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
+fn hyp0f1_positive_x_special_values_f64() {
+    special_values_for::<f64>(true);
 }
 
 #[cfg(feature = "xprec")]
 #[test]
 fn special_values_df64() {
-    special_values_for::<Df64>();
+    special_values_for::<Df64>(false);
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
+fn hyp0f1_positive_x_special_values_df64() {
+    special_values_for::<Df64>(true);
 }
 
 /// Overflowing values where this crate returns the limit and xsf does not (`HYP_LIMITS` in the
@@ -481,6 +561,14 @@ const LIMITS: &[(&str, &[f64])] = &[
     // `+0` checked by Pfaff's transformation (DLMF 15.8.7's prefactor overflowed to `+inf`).
     ("hyp2f1", &[1000.0, 1000.0, -1e-305, 0.95]),
     ("hyp2f1", &[2000.5, 1501.5, 1.5, -1e6]),
+    // hyp0f1: values below the range of `f64` (xsf: NaN where `Gamma(v)` overflows, a zero of the
+    // wrong sign where the power underflows first; the sign is that of mpmath's value).
+    ("hyp0f1", &[1000.0, -1e6]),
+    ("hyp0f1", &[10000.0, -1e7]),
+    ("hyp0f1", &[3.5, -1e300]),
+    ("hyp0f1", &[5.0, -1e300]),
+    ("hyp0f1", &[500.0, -1e6]),
+    ("hyp0f1", &[-3000.5, -1e7]),
 ];
 
 /// Where xsf's value is SciPy 1.16.3's value, the `expected` column equals the `scipy` column; the
@@ -872,12 +960,22 @@ fn scipy_differs(name: &str, a: &[f64]) -> bool {
 /// where SciPy is non-finite for a finite mpmath value and this crate is within 1e-9 of it.
 #[test]
 fn f64_matches_scipy() {
+    f64_matches_scipy_rows(false);
+}
+
+#[test]
+#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
+fn hyp0f1_positive_x_f64_matches_scipy() {
+    f64_matches_scipy_rows(true);
+}
+
+fn f64_matches_scipy_rows(want_blocked: bool) {
     let mut report = Report::default();
     let mut compared = 0;
     for name in NAMES {
         for row in rows(name) {
             let Some(s) = row.scipy else { continue };
-            if scipy_differs(name, &row.hi()) {
+            if !selected(name, &row.hi(), want_blocked) || scipy_differs(name, &row.hi()) {
                 continue;
             }
             let got = eval::<f64>(name, &row.hi());
@@ -907,7 +1005,10 @@ fn f64_matches_scipy() {
             report.add(format!("{name}/scipy"), &row, name, r);
         }
     }
-    assert!(compared > 500, "{compared} rows compared");
+    assert!(
+        compared > if want_blocked { 20 } else { 500 },
+        "{compared} rows compared"
+    );
     report.assert_empty(&format!("f64 against SciPy (xsf {XSF_REVISION})"));
 }
 
