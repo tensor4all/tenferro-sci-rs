@@ -15,7 +15,7 @@
 //!   satisfies `w_i (f_i - y_i) + lam (d_i - d_{i-1}) = 0`. The unknowns are the value, slope, second and third derivative at
 //!   every node, and the other equations are the Taylor expansions over one interval. No equation holds a divided difference,
 //!   so a straight line satisfies them without cancellation, and scaling the second and third derivatives by the size of
-//!   the penalty keeps every entry of order one for any `lam`. The matrix has two sub- and two super-diagonals.
+//!   the penalty keeps every entry finite for any `lam`, with the least-squares line as the limit. The matrix has two sub- and two super-diagonals.
 //! - **The trace** in the GCV criterion uses the equivalence of spline smoothing with the estimation of an integrated Wiener
 //!   process from noisy samples (G. Wahba, J. R. Stat. Soc. B 40, 364-372, 1978; R. Kohn and C. F. Ansley, SIAM J. Sci.
 //!   Stat. Comput., 1987, doi:10.1137/0908004): a forward and a backward information recursion give each `1 - A_ii` directly as
@@ -188,8 +188,8 @@ impl System {
         let mut right = Information::default();
         let mut sum = 0.0;
         for i in (0..n).rev() {
-            let others = forward[i].joined_with_mirrored(right);
-            sum += others.det / (others.det + w[i] * others.slope);
+            let (slope, det) = forward[i].joined_with_mirrored(right);
+            sum += det / (det + w[i] * slope);
             if i > 0 {
                 right = right.with_sample(w[i]).moved(h[i - 1], lam);
             }
@@ -257,12 +257,9 @@ impl Information {
 
     /// The information at distance `h`, through the noise of an integrated Wiener process of variance `1 / lam`.
     fn moved(self, h: f64, lam: f64) -> Self {
-        if self.value == 0.0 {
-            return self;
-        }
+        // the shift preserves the determinant; `cross <= 0`, so no term cancels here or in `joined_with_mirrored`
         let cross = self.cross - h * self.value;
-        // from the determinant, which the shift preserves
-        let slope = (self.det + cross * cross) / self.value;
+        let slope = self.slope - 2.0 * h * self.cross + h * h * self.value;
         // the covariance of the noise, `[[vv, vs], [vs, ss]]`
         let ss = h / lam;
         let (vv, vs) = (ss * h * h / 3.0, ss * h / 2.0);
@@ -276,19 +273,15 @@ impl Information {
         }
     }
 
-    /// The sum with the information of the samples on the other side, whose recursion ran against the axis (its slope has
-    /// the opposite sign).
-    fn joined_with_mirrored(self, other: Self) -> Self {
-        Self {
-            value: self.value + other.value,
-            cross: self.cross - other.cross,
-            slope: self.slope + other.slope,
-            det: self.det
-                + other.det
-                + self.value * other.slope
-                + other.value * self.slope
-                + 2.0 * self.cross * other.cross,
-        }
+    /// The entry `slope` and the determinant of the sum with the information of the samples on the other side, whose
+    /// recursion ran against the axis (its slope, and so its `cross`, has the opposite sign).
+    fn joined_with_mirrored(self, other: Self) -> (f64, f64) {
+        let det = self.det
+            + other.det
+            + self.value * other.slope
+            + other.value * self.slope
+            + 2.0 * self.cross * other.cross;
+        (self.slope + other.slope, det)
     }
 }
 
