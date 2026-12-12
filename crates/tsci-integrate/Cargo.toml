@@ -1,14 +1,14 @@
 [package]
 name = "tsci-integrate"
-description = "Pure Rust numerical integration: QUADPACK adaptive quadrature (quad), fixed_quad, newton_cotes, tanh-sinh quadrature and series summation (nsum)"
+description = "Pure Rust numerical integration: QUADPACK adaptive quadrature (quad), Gauss-Kronrod, fixed_quad, newton_cotes, tanh-sinh quadrature and series summation (nsum)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause AND MIT"
 readme = "README.md"
 documentation = "https://docs.rs/tsci-integrate"
-keywords = ["integration", "quadrature", "quadpack", "tanh-sinh", "scipy"]
+keywords = ["integration", "quadrature", "gauss-kronrod", "tanh-sinh", "scipy"]
 categories = ["mathematics", "science"]
 publish = false
 
@@ -19,3 +19,4 @@ all-features = true
 colmat.workspace = true
 num-complex.workspace = true
 thiserror.workspace = true
+tsci-specials.workspace = true

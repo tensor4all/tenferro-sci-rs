@@ -1363,6 +1363,7 @@ dependencies = [
  "colmat",
  "num-complex",
  "thiserror 2.0.21",
+ "tsci-specials",
 ]
 
 [[package]]

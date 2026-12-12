@@ -160,12 +160,15 @@ jobs:
           cargo metadata --locked --format-version 1 --no-deps | python3 scripts/check_package_metadata.py
 
       - name: cargo package workspace without verification
-        run: cargo package --locked --workspace --no-verify
+        # tsci-integrate depends on the unpublished tsci-specials workspace
+        # package. Cargo rewrites that path dependency to crates.io when
+        # packaging, so it cannot be packaged before tsci-specials is released.
+        run: cargo package --locked --workspace --exclude tsci-integrate --no-verify
 
       - name: Verify each core package
         run: |
           set -euo pipefail
-          for package in tsci-specials tsci-optimize tsci-interpolate tsci-integrate; do
+          for package in tsci-specials tsci-optimize tsci-interpolate; do
             cargo package --locked -p "$package"
           done
 
@@ -174,7 +177,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for package in tsci-specials tsci-optimize tsci-interpolate tsci-integrate; do
+          for package in tsci-specials tsci-optimize tsci-interpolate; do
             echo "## $package packaged files"
             files="target/package/${package}-files.txt"
             cargo package --locked -p "$package" --list | tee "$files"
@@ -185,7 +188,7 @@ jobs:
                   exit 1
                 fi
                 ;;
-              tsci-optimize|tsci-interpolate|tsci-integrate)
+              tsci-optimize|tsci-interpolate)
                 if ! grep -q '^tests/data/' "$files"; then
                   echo "$package reference data is missing from the package archive"
                   exit 1
@@ -309,6 +312,66 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check quad, fixed_quad and newton_cotes references (SciPy parity and mpmath truth)
         run: uv run scripts/gen_integrate_quad_reference.py --check
+
+  tsci-integrate-kronrod-reference:
+    name: tsci-integrate Gauss-Kronrod references (mpmath and static rules)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check 50-digit mpmath references and SciPy Gauss parity
+        run: uv run scripts/gen_integrate_kronrod_reference.py --check
+      - name: Check imported QUADPACK and tensor4all-rs static rules
+        run: python3 scripts/gen_integrate_kronrod_static_reference.py --check
+
+  tsci-integrate-kronrod-host-output:
+    name: Gauss-Kronrod host snapshot (${{ matrix.os }})
+    if: inputs.tenferro == 'release'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: kronrod-host-${{ matrix.os }}
+      - name: Record host and Rust version
+        run: |
+          uname -a > host.txt
+          rustc --version >> host.txt
+      - name: Generate the selected rules
+        run: cargo run --locked -p tsci-integrate --example kronrod_host_snapshot > snapshot.csv
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kronrod-host-${{ matrix.os }}
+          path: |
+            host.txt
+            snapshot.csv
+          if-no-files-found: error
+
+  tsci-integrate-kronrod-host-parity:
+    name: Gauss-Kronrod cross-host parity
+    if: inputs.tenferro == 'release'
+    needs: tsci-integrate-kronrod-host-output
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kronrod-host-*
+          path: host-results
+          merge-multiple: false
+      - name: Compare host outputs and report measured spread
+        run: >-
+          python3 scripts/check_integrate_kronrod_host_parity.py
+          host-results/kronrod-host-ubuntu-24.04/snapshot.csv
+          host-results/kronrod-host-macos-latest/snapshot.csv
+          host-results/kronrod-host-ubuntu-24.04/host.txt
+          host-results/kronrod-host-macos-latest/host.txt
 
   # The committed SciPy reference data of crates/tsci-optimize is regenerated with the versions pinned in each script's inline
   # metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12; mpmath 1.3.0 for the L-BFGS and BFGS data) and compared; nothing is written.
