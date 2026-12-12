@@ -1093,9 +1093,19 @@ def render(rows, header, title, files) -> str:
 
 
 # `--check` only detects drift of the regenerated SciPy output from the committed CSV (SciPy
-# version, platform LAPACK rounding): per cell, 1e-10 of the cell's largest magnitude. The strict,
-# problem-derived bounds are the Rust tests'.
+# version, platform LAPACK rounding). The strict, problem-derived bounds are the Rust tests'.
+#
+# * Cells no linear solve enters (`spline.csv`, knots, ...) are compared at 1e-10 of the cell's largest magnitude.
+# * Two hosts round the solve for the coefficients differently, which moves them by a multiple of `eps cond_1` of the
+#   system. Coefficients, and the columns derived from the same matrix (`cond1`, `ninv1`, `c1`, `dc_dlam1`), are
+#   compared at `K eps cond1`, not below 1e-10 and not above `SOLVE_RTOL_MAX`: `cond_1` overstates the effect for
+#   badly scaled rows (up to 1e28 here), and a larger tolerance would no longer detect anything.
+# * A value or derivative of order `nu` at `q` is `sum_j c_j B_j^(nu)(q)`, so its tolerance is the coefficients'
+#   times `sum_j |B_j^(nu)(q)|`. On the graded grids that factor is large for the derivatives near the short knot spans.
 DRIFT_RTOL = 1e-10
+DRIFT_K = 16.0
+SOLVE_RTOL_MAX = 1e-4
+EPS = 2.220446049250313e-16
 SPLINE_NUMERIC = ["out_t", "out_c_re", "out_c_im", "out_re", "out_im"]
 INTERP_NUMERIC = ["out_t", "out_c_re", "out_c_im", "eval_re", "eval_im", "cond1"]
 
@@ -1122,26 +1132,80 @@ def drift(column: str):
     return compare
 
 
-# A GCV row (`lam_in` empty) depends on the path of Brent's minimizer, which two hosts can leave at the rounding noise of
-# the criterion (see `gcv_f`, `gcv_curv`, `gcv_kappa`). Its `lam_out` is checked within the width the Rust test allows
-# (Brent's tolerance plus where the criterion varies by less than K eps kappa f), its coefficients and the values
-# (`nu = 0` block of `eval`; the derivative blocks have no such bound here) within the same drift plus
-# `tamp ||dc/dlam||_1` times that width; the columns that are functions of `lam` (`cond1`, `c1`, `dc_dlam1`, `gcv_*`) are not
-# compared for these rows. Every other row, and every other column of a GCV row, is compared at DRIFT_RTOL.
-GCV_K = 16.0
-XATOL = 1e-5
-SQRT_EPS_SCIPY = 1.483239697419132e-8
-
-
 def vals(cell):
     return [float(v) for v in cell.split(";")] if cell else []
+
+
+def solve_rtol(cond):
+    return max(DRIFT_RTOL, min(DRIFT_K * EPS * cond, SOLVE_RTOL_MAX))
+
+
+def worst_ratio(left, right, allowed):
+    """Largest `|left - right| / allowed`; non-finite entries must agree exactly."""
+    if len(left) != len(right):
+        return math.inf
+    worst = 0.0
+    for p, q, bound in zip(left, right, allowed, strict=True):
+        if (math.isnan(p) and math.isnan(q)) or p == q:
+            continue
+        if not (math.isfinite(p) and math.isfinite(q)) or bound == 0.0:
+            return math.inf
+        worst = max(worst, abs(p - q) / bound)
+    return worst
+
+
+def basis_abs_sums(row, knots):
+    """`sum_j |B_j^(nu)(q)|` for `nu = 0..=nu_max` and every query point, in the order of the `eval` cells."""
+    k = int(row.get("k") or 3)  # make_smoothing_spline is cubic
+    t, q = np.array(vals(row[knots])), np.array(vals(row["query"]))
+    nu_max = int(row.get("nu_max") or 3)
+    extrapolate = "periodic" if row.get("bc_kind") == "periodic" else True
+    basis = BSpline(t, np.eye(len(t) - k - 1), k, extrapolate=extrapolate)
+    return np.concatenate([np.abs(basis(q, nu)).sum(axis=1) for nu in range(nu_max + 1)])
+
+
+def solve_drift(knots):
+    """Comparators of `interp.csv` and `lsq.csv`; `knots` is the column with the knots of the result."""
+    def for_column(column):
+        base = drift(column)
+
+        def compare(old, new):
+            if old["status"] != "ok" or old[column] == new[column]:
+                return base(old, new)
+            rtol = solve_rtol(float(old["cond1"]))
+            if column in ("cond1", "ninv1"):
+                return base(old, new) * DRIFT_RTOL / rtol
+            part = column.rsplit("_", 1)[0]
+            if part not in ("out_c", "eval"):
+                return base(old, new)
+            left, right = vals(old[column]), vals(new[column])
+            # the real and the imaginary part are solved with one matrix, each with its own right-hand side
+            c = vals(old[f"out_c_{column[-2:]}"])
+            atol = rtol * max((abs(v) for v in c), default=0.0)
+            if part == "out_c":
+                allowed = np.full(len(left), atol)
+            else:
+                sums = basis_abs_sums(old, knots)
+                allowed = atol * np.repeat(sums, len(left) // len(sums))
+            return worst_ratio(left, right, allowed) * DRIFT_RTOL
+        return compare
+    return for_column
+
+
+# A GCV row (`lam_in` empty) depends on the path of Brent's minimizer, which two hosts can leave at the rounding noise of
+# the criterion (see `gcv_f`, `gcv_curv`, `gcv_kappa`). Its `lam_out` is checked within the width the Rust test allows
+# (Brent's tolerance plus where the criterion varies by less than K eps kappa f), and its coefficients within the drift of
+# the solve plus `tamp ||dc/dlam||_1` times that width; the columns that are functions of `lam` (`cond1`, `c1`,
+# `dc_dlam1`, `gcv_*`) are not compared for these rows.
+XATOL = 1e-5
+SQRT_EPS_SCIPY = 1.483239697419132e-8
 
 
 def gcv_lambda_widths(row):
     widths = []
     for lam, f, curv, kappa in zip(vals(row["lam_out"]), vals(row["gcv_f"]), vals(row["gcv_curv"]), vals(row["gcv_kappa"])):
         brent = 4.0 * (SQRT_EPS_SCIPY * abs(lam) + XATOL / 3.0)
-        widths.append(brent + math.sqrt(GCV_K * 2.220446049250313e-16 * kappa * f / curv))
+        widths.append(brent + math.sqrt(DRIFT_K * EPS * kappa * f / curv))
     return widths
 
 
@@ -1150,36 +1214,55 @@ def smoothing_drift(column: str):
     derived = {"cond1", "c1", "dc_dlam1", "gcv_f", "gcv_curv", "gcv_kappa"}
 
     def compare(old, new):
-        if old["status"] != "ok" or old["lam_in"] or new["lam_in"]:
+        if old["status"] != "ok":
             return base(old, new)
-        if column in derived:
+        gcv = not old["lam_in"]
+        if gcv and column in derived:
             return None
-        widths = gcv_lambda_widths(old)
-        batch = len(widths)
-        if column == "lam_out":
-            worst = max(abs(a - b) / w for a, b, w in zip(vals(old[column]), vals(new[column]), widths))
-            return worst * DRIFT_RTOL
-        if column in ("out_c", "eval"):
-            a, b = vals(old[column]), vals(new[column])
-            if len(a) != len(b):
-                return math.inf
-            if column == "eval":
-                block = len(vals(old["query"])) * batch
-                a, b = a[:block], b[:block]
-            scale = max((abs(v) for v in a if math.isfinite(v)), default=0.0)
-            tamp, dc1 = float(old["tamp"]), vals(old["dc_dlam1"])
-            worst = 0.0
-            for i, (p, q) in enumerate(zip(a, b)):
-                if (math.isnan(p) and math.isnan(q)) or p == q:
-                    continue
-                if not (math.isfinite(p) and math.isfinite(q)):
-                    return math.inf
-                e = i % batch
-                allowed = DRIFT_RTOL * scale + tamp * dc1[e] * widths[e]
-                worst = max(worst, abs(p - q) / allowed)
-            return worst * DRIFT_RTOL
-        return base(old, new)
+        if old[column] == new[column]:
+            return 0.0
+        left, right = vals(old[column]), vals(new[column])
+        if len(left) != len(right):
+            return math.inf
+        if gcv and column == "lam_out":
+            return worst_ratio(left, right, gcv_lambda_widths(old)) * DRIFT_RTOL
+        rtols = np.array([solve_rtol(cond) for cond in vals(old["cond1"])])
+        if column in ("cond1", "dc_dlam1") and EPS * max(vals(old["cond1"])) >= 1.0:
+            # numerically singular (`small_x_scale_lam_1e9`, 7e18): the inverse has no digits two hosts could agree on
+            return None
+        if column in ("cond1", "c1"):
+            return worst_ratio(left, right, rtols * np.abs(left)) * DRIFT_RTOL
+        if column == "dc_dlam1":
+            # `dc/dlam = -M^-1 wE c`, where `M^-1 (lam wE) c` cancels down from the size of `c` once `lam wE` dominates `M`
+            lam = float(old["lam_in"])
+            scale = np.array(left) + (np.array(vals(old["c1"])) / lam if lam else 0.0)
+            return worst_ratio(left, right, rtols * scale) * DRIFT_RTOL
+        if column not in ("out_c", "eval"):
+            return base(old, new)
+        # per batch entry: the natural-spline coefficients move by `rtol c1`, the B-spline coefficients are a linear map of
+        # them with 1-norm `tamp`
+        moved = rtols * np.array(vals(old["c1"]))
+        if gcv:
+            moved = moved + np.array(vals(old["dc_dlam1"])) * np.array(gcv_lambda_widths(old))
+        out_c = np.array(vals(old["out_c"]))
+        atol = DRIFT_RTOL * np.abs(out_c).max() + float(old["tamp"]) * moved
+        sums = np.ones(len(out_c) // len(atol)) if column == "out_c" else basis_abs_sums(old, "out_t")
+        return worst_ratio(left, right, np.outer(sums, atol).ravel()) * DRIFT_RTOL
     return compare
+
+
+def same_error(old, new):
+    """SciPy's message must be the committed one, except where rounding picks it.
+
+    On a singular system LAPACK reports the pivot at which rounding made it fail, so a `LinAlgError` is compared by type;
+    a row that admits two Rust errors for that reason (`A|B`) admits either of SciPy's.
+    """
+    left, right = old["scipy_error"], new["scipy_error"]
+    if left == right:
+        return 0.0
+    if left.startswith("LinAlgError: ") and right.startswith("LinAlgError: "):
+        return 0.0
+    return 0.0 if left and right and "|" in old["rust_error"] else math.inf
 
 
 def check_file(path, header, numeric, generated, drift_for=drift):
@@ -1198,6 +1281,7 @@ def check_file(path, header, numeric, generated, drift_for=drift):
         for column in header if column not in numeric and column != "id"
     }
     comparators.update({column: drift_for(column) for column in numeric if column in header})
+    comparators["scipy_error"] = same_error
     failures = reference_data.check(
         old_rows, new_rows, comparators, DRIFT_RTOL, {},
         labels={column: f"{column} (drift)" for column in comparators},
@@ -1244,12 +1328,12 @@ def main() -> int:
         "scipy/interpolate/_bsplines.py (make_smoothing_spline, _compute_optimal_gcv_parameter, _coeff_of_divided_diff)")
     if args.check:
         a = check_file(SPLINE, SPLINE_HEADER, SPLINE_NUMERIC, spline_text)
-        b = check_file(INTERP, INTERP_HEADER, INTERP_NUMERIC, interp_text)
-        c = check_file(LSQ, LSQ_HEADER, LSQ_NUMERIC, lsq_text)
+        b = check_file(INTERP, INTERP_HEADER, INTERP_NUMERIC, interp_text, drift_for=solve_drift("out_t"))
+        c = check_file(LSQ, LSQ_HEADER, LSQ_NUMERIC, lsq_text, drift_for=solve_drift("t"))
         d = check_file(SMOOTHING, SMOOTH_HEADER, SMOOTH_NUMERIC, smoothing_text, drift_for=smoothing_drift)
         print(f"SciPy {scipy.__version__}, NumPy {np.__version__}, Python {platform.python_version()}")
         print(f"OK: {a} BSpline rows, {b} make_interp_spline rows, {c} make_lsq_spline rows and {d} "
-              f"make_smoothing_spline rows; inputs and error rows exact, SciPy outputs within {DRIFT_RTOL:g} of the cell scale")
+              f"make_smoothing_spline rows; inputs and error rows exact, SciPy outputs within the drift tolerances")
         return 0
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     SPLINE.write_text(spline_text)
