@@ -3268,6 +3268,20 @@ HYP_REVIEW_HU = [
 
 HYP_TINY_C_H2 = [(0.25, 0.75, c, x) for c in (1e-305, -1e-305, -(2.0**-1010), 2.0**-1020) for x in (0.5, -0.75)]
 
+# #158: a negative integer `c` and a polynomial that ends at or before its pole, where xsf's Cephes
+# value (and SciPy 1.16.3's) is not the terminated sum: the four rows of the issue (`a = c` alone
+# ends the series; xsf answers as if with `a` and `b` swapped), the NaN of xsf at `x = -1` and
+# `x = 0.95`, exact zeros at `x = 1` (`b = c`: `(1 - x)^m`), sums that cancel by 1e7 and more, and
+# both orders of `a` and `b`.
+HYP_POLE_POLY_H2 = [
+    (-10.0, 10.0, -10.0, -1.0), (10.0, -10.0, -10.0, -1.0), (-10.0, 1.0, -10.0, -1.0),
+    (-2.0, -12.0, -2.0, -1.0), (-2.0, -12.0, -2.0, 0.7), (-5.0, 1.0, -5.0, -1.0),
+    (-6.0, -6.0, -6.0, 0.95), (-9.0, -10.0, -10.0, 1.0), (-12.0, -11.0, -12.0, 1.0),
+    (-7.0, -11.0, -11.0, 0.95), (-12.0, -3.5, -12.0, 0.95), (-3.5, -12.0, -12.0, 0.95),
+    (-11.5, -12.0, -12.0, 0.7), (-11.5, -12.0, -12.0, 1.0), (-9.0, -10.0, -10.0, 1.5),
+    (-12.0, 7.75, -12.0, 10.0), (0.25, -8.0, -8.0, -3.0), (-12.0, -12.0, -12.0, 0.95),
+]
+
 HYP_BENCH_H1 = [
     (120.83344026501187, 0.04146116967083291, -156.38546966806902),
     (200.61678399987863, -0.08129421904598728, -864.2747554934557),
@@ -3387,6 +3401,7 @@ def _h2_points():
     pts += [("benchmark", *p) for p in HYP_BENCH2_H2]
     pts += [("benchmark", *p) for p in HYP_BENCH3_H2]
     pts += [("tiny-c", *p) for p in HYP_TINY_C_H2]
+    pts += [("pole-poly", *p) for p in HYP_POLE_POLY_H2]
     pts += [("review", *p) for p in HYP_REVIEW_H2]
     return pts
 

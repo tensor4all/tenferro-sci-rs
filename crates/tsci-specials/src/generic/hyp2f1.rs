@@ -852,6 +852,57 @@ fn terminating<T: Real>(a: T, b: T) -> (T, T) {
     }
 }
 
+/// `2F1(a, b; c; x)` for a negative integer `c` and a series that ends at `k = m` at or before its
+/// pole (`c + k != 0` for `k < m`); `other` is the parameter that does not end it first.
+///
+/// `other = c` cancels `(c)_k` and leaves `sum (-m)_k x^k / k! = (1 - x)^m` (DLMF 15.4.6), formed
+/// as a product so that it vanishes at `x = 1` and keeps its sign beyond. Otherwise the sum in `x`
+/// or, where it is defined, the same polynomial in `1 - x` (DLMF 15.8.7 for a terminating series:
+/// `(c - b)_m / (c)_m 2F1(-m, b; b - c - m + 1; 1 - x)`, a rational identity in `c` that holds at
+/// the negative integer since `(c)_m != 0`), whichever has the smaller sum of absolute terms: the
+/// one that cancels less (`2F1(-11.5, -12; -12; 0.7)` cancels by `7e6` in `x`, which in `Df64` is
+/// 11 times beyond the bound).
+/// The `f64` entry point sums in two words instead (`xsf::hyp_f64::terminated_sum`).
+fn terminated_sum<T: Real>(c_: T, x: T, m: usize, other: T) -> T {
+    let one = T::one();
+    if other == c_ {
+        let w = one - x;
+        let mut p = one;
+        for _ in 0..m {
+            p = p * w;
+        }
+        return p;
+    }
+    // `sum_{k <= m} (-m)_k (q)_k / ((r)_k k!) z^k` and the sum of its absolute terms.
+    let mm = k::<T>(m as f64);
+    let poly = |q: T, r: T, z: T| -> (T, T) {
+        let (mut t, mut sum, mut abs) = (one, one, one);
+        for j in 0..m {
+            let jf = k::<T>(j as f64);
+            t = t * ((jf - mm) * (q + jf)) / ((r + jf) * (jf + one)) * z;
+            sum = sum + t;
+            abs = abs + t.abs();
+        }
+        (sum, abs)
+    };
+    let (direct, direct_abs) = poly(other, c_, x);
+    let r = other - c_ - mm + one;
+    if is_nonpos_int(r) && -r < mm {
+        return direct;
+    }
+    let mut pref = one;
+    for j in 0..m {
+        let jf = k::<T>(j as f64);
+        pref = pref * (c_ - other + jf) / (c_ + jf);
+    }
+    let (s, s_abs) = poly(other, r, one - x);
+    if (pref * s_abs).abs() < direct_abs {
+        pref * s
+    } else {
+        direct
+    }
+}
+
 /// `(c - b)_m / (c)_m` as a scaled number (Chu-Vandermonde, DLMF 15.4.24: `2F1(-m, b; c; 1)`).
 fn chu_vandermonde<T: Real>(m: T, b: T, c_: T) -> Sc<T> {
     let mut v = Sc::new(T::one());
@@ -1041,6 +1092,18 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
         if !ok {
             // `a = 0` or `b = 0` returned 1 above (`c != 0`) or the kernel's value (`c = 0`).
             return T::infinity();
+        }
+        if c_ != zero {
+            // The transformations below do not keep the terminated sum at a pole of `c` (#158:
+            // `2F1(-5, 1; -5; -1) = 0` came out `0.5`, `2F1(-6, -6; -6; 0.95)` NaN): the sum
+            // itself.
+            let (m, other) = terminating(a, b);
+            if m > k(MAX_TERMS as f64) {
+                // A degree beyond the series' term budget (`hyp2f1(-1e300, 1, -1e300, -1)`): the
+                // declared fallback of the other long polynomials, the `f64` kernel.
+                return f64_kernel();
+            }
+            return terminated_sum(c_, x, m.approx_f64() as usize, other);
         }
     }
     if x < one
