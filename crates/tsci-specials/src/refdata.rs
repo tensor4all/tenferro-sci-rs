@@ -5,6 +5,8 @@
 
 #![allow(dead_code)]
 
+use num_complex::Complex;
+
 use crate::Real;
 
 /// One reference point.
@@ -536,12 +538,10 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         .collect()
 }
 
-/// xsf's `extended_relative_error` (ported from xsf
-/// `include/xsf/fp_error_metrics.h`, BSD-3-Clause): NaN matches NaN, an
-/// infinite value is compared with the "next float after MAX", and a zero
-/// reference is normalized by the smallest subnormal.
-pub fn extended_relative_error(actual: f64, desired: f64) -> f64 {
-    let abs_err = if actual == desired || (actual.is_nan() && desired.is_nan()) {
+/// xsf's `extended_absolute_error` (ported from xsf
+/// `include/xsf/fp_error_metrics.h`, BSD-3-Clause).
+pub fn extended_absolute_error(actual: f64, desired: f64) -> f64 {
+    if actual == desired || (actual.is_nan() && desired.is_nan()) {
         0.0
     } else if actual.is_nan() || desired.is_nan() {
         f64::INFINITY
@@ -555,7 +555,15 @@ pub fn extended_relative_error(actual: f64, desired: f64) -> f64 {
         ((sgn * f64::MAX - actual) + sgn * ulp).abs()
     } else {
         (actual - desired).abs()
-    };
+    }
+}
+
+/// xsf's `extended_relative_error` (ported from xsf
+/// `include/xsf/fp_error_metrics.h`, BSD-3-Clause): NaN matches NaN, an
+/// infinite value is compared with the "next float after MAX", and a zero
+/// reference is normalized by the smallest subnormal.
+pub fn extended_relative_error(actual: f64, desired: f64) -> f64 {
+    let abs_err = extended_absolute_error(actual, desired);
     let abs_desired = if desired == 0.0 {
         f64::from_bits(1)
     } else if desired.is_infinite() {
@@ -566,6 +574,188 @@ pub fn extended_relative_error(actual: f64, desired: f64) -> f64 {
         desired.abs()
     };
     abs_err / abs_desired
+}
+
+/// xsf's complex `extended_absolute_error` (`include/xsf/fp_error_metrics.h`, BSD-3-Clause).
+pub fn extended_absolute_error_complex(actual: Complex<f64>, desired: Complex<f64>) -> f64 {
+    extended_absolute_error(actual.re, desired.re)
+        .hypot(extended_absolute_error(actual.im, desired.im))
+}
+
+/// xsf's complex `extended_relative_error` (`include/xsf/fp_error_metrics.h`, BSD-3-Clause).
+pub fn extended_relative_error_complex(actual: Complex<f64>, mut desired: Complex<f64>) -> f64 {
+    let abs_err = extended_absolute_error_complex(actual, desired);
+    let normalize = |v: f64| {
+        if v == 0.0 {
+            f64::from_bits(1).copysign(v)
+        } else if v.is_infinite() {
+            f64::MAX.copysign(v)
+        } else if v.is_nan() {
+            1.0
+        } else {
+            v
+        }
+    };
+    desired.re = normalize(desired.re);
+    desired.im = normalize(desired.im);
+
+    let abs_desired = desired.re.hypot(desired.im);
+    if !(desired.re.is_infinite() || desired.im.is_infinite()) && abs_desired.is_infinite() {
+        return (abs_err / 2.0) / (desired.re / 2.0).hypot(desired.im / 2.0);
+    }
+    abs_err / abs_desired
+}
+
+/// One row of a complex xsref `cd-cd` table (`tests/data/xsref/complex_*.csv`).
+#[derive(Debug, Clone)]
+pub struct ComplexXsrefRow {
+    /// Complex argument (`f64`).
+    pub arg: Complex<f64>,
+    /// xsref's complex reference value, rounded to `f64`.
+    pub desired: Complex<f64>,
+    /// True where xsref used an older SciPy instead of an arbitrary-precision reference.
+    pub fallback: bool,
+    /// xsref's canonical `gcc-linux-x86_64` tolerance (`TOL_COLUMN`).
+    pub tol: f64,
+    /// Original xsref tolerance for `clang-darwin-aarch64`.
+    pub tol_darwin: f64,
+    /// mpmath value as a pair of double-doubles `((re_hi, re_lo), (im_hi, im_lo))`, if defined.
+    pub dd: Option<((f64, f64), (f64, f64))>,
+    /// 1-based line in the CSV file.
+    pub line: usize,
+}
+
+/// The complex xsref (`cd-cd`) rows of a function.
+pub fn complex_xsref_rows(name: &str) -> Vec<ComplexXsrefRow> {
+    let text = match name {
+        "complex_gamma" => include_str!("../tests/data/xsref/complex_gamma.csv"),
+        "complex_loggamma" => include_str!("../tests/data/xsref/complex_loggamma.csv"),
+        "complex_rgamma" => include_str!("../tests/data/xsref/complex_rgamma.csv"),
+        "complex_digamma" => include_str!("../tests/data/xsref/complex_digamma.csv"),
+        _ => panic!("no complex xsref table for {name}"),
+    };
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|(i, l)| {
+            let f: Vec<&str> = l.split(',').collect();
+            assert_eq!(f.len(), 12, "line {}: {l}", i + 1);
+            let dd = (!f[8].is_empty()).then(|| ((num(f[8]), num(f[9])), (num(f[10]), num(f[11]))));
+            ComplexXsrefRow {
+                arg: Complex::new(num(f[0]), num(f[1])),
+                desired: Complex::new(num(f[2]), num(f[3])),
+                fallback: f[4] == "1",
+                // Columns 5..8: clang-darwin-aarch64, gcc-linux-x86_64, other.
+                tol: num(f[5 + TOL_COLUMN]),
+                tol_darwin: num(f[5]),
+                dd,
+                line: i + 1,
+            }
+        })
+        .collect()
+}
+
+/// One complex double-double reference row (`tests/data/complex_gamma_df64.csv`).
+#[derive(Debug, Clone)]
+pub struct ComplexRow {
+    /// Function name (`gamma`, `loggamma`, `rgamma`, `digamma`).
+    pub func: String,
+    /// Input real part `(hi, lo)`.
+    pub arg_re: (f64, f64),
+    /// Input imaginary part `(hi, lo)`.
+    pub arg_im: (f64, f64),
+    /// Reference real part `(hi, lo)`.
+    pub ref_re: (f64, f64),
+    /// Reference imaginary part `(hi, lo)`.
+    pub ref_im: (f64, f64),
+    /// Case label.
+    pub kind: String,
+    /// 1-based line in the CSV file.
+    pub line: usize,
+}
+
+impl ComplexRow {
+    /// The complex argument as `Complex<T>`.
+    pub fn arg_as<T: Real>(&self) -> Complex<T> {
+        Complex::new(
+            T::from_dd(self.arg_re.0, self.arg_re.1),
+            T::from_dd(self.arg_im.0, self.arg_im.1),
+        )
+    }
+
+    /// True when both components of the argument are exact `f64` values.
+    pub fn is_f64(&self) -> bool {
+        self.arg_re.1 == 0.0 && self.arg_im.1 == 0.0
+    }
+}
+
+/// Parse `tests/data/complex_gamma_df64.csv`.
+pub fn complex_gamma_df64_rows() -> Vec<ComplexRow> {
+    include_str!("../tests/data/complex_gamma_df64.csv")
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|(i, l)| {
+            let f: Vec<&str> = l.split(',').collect();
+            assert_eq!(f.len(), 10, "line {}: {l}", i + 1);
+            ComplexRow {
+                func: f[0].to_string(),
+                arg_re: (num(f[1]), num(f[2])),
+                arg_im: (num(f[3]), num(f[4])),
+                ref_re: (num(f[5]), num(f[6])),
+                ref_im: (num(f[7]), num(f[8])),
+                kind: f[9].to_string(),
+                line: i + 1,
+            }
+        })
+        .collect()
+}
+
+/// Relative error of complex `got` against double-double complex `reference`:
+/// `|got - ref| / max(|ref|, floor)`.
+///
+/// Handles non-finite components (including mixed finite/infinite outputs like
+/// `loggamma(8.988e307 - 1.428i) = (+∞, -1012.985)`), underflow below
+/// `f64::MIN_POSITIVE`, and the subnormal low-word floor of double-double.
+pub fn error_complex<T: Real>(
+    got: Complex<T>,
+    reference: ((f64, f64), (f64, f64)),
+    floor: f64,
+) -> f64 {
+    let (r_re, r_im) = reference;
+    let re_fin = r_re.0.is_finite();
+    let im_fin = r_im.0.is_finite();
+    if !re_fin || !im_fin {
+        let e_re = error(got.re, r_re, floor);
+        let e_im = error(got.im, r_im, floor);
+        return e_re.max(e_im);
+    }
+    let scale = r_re.0.abs().max(r_im.0.abs());
+    if scale < f64::MIN_POSITIVE {
+        let g_scale = got.re.abs().approx_f64().max(got.im.abs().approx_f64());
+        return if g_scale <= f64::MIN_POSITIVE {
+            0.0
+        } else {
+            f64::INFINITY
+        };
+    }
+    if !got.re.is_finite() || !got.im.is_finite() {
+        return f64::INFINITY;
+    }
+    let rr = T::from_dd(r_re.0, r_re.1);
+    let ri = T::from_dd(r_im.0, r_im.1);
+    let dre = (got.re - rr).abs().approx_f64();
+    let dim = (got.im - ri).abs().approx_f64();
+    let diff = dre.hypot(dim);
+    if diff <= 4.0 * f64::from_bits(1) {
+        return 0.0;
+    }
+    let denom = r_re.0.hypot(r_im.0);
+    if denom.is_infinite() {
+        // Rescale by 1/2 to avoid overflow of hypot near f64::MAX.
+        return (diff / 2.0) / ((r_re.0 / 2.0).hypot(r_im.0 / 2.0)).max(floor / 2.0);
+    }
+    diff / denom.max(floor)
 }
 
 /// xsf's `adjust_tolerance` (`tests/testing_utils.h`): `4 max(eps, tol)`.

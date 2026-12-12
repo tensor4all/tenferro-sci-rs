@@ -43,3 +43,5 @@ Scope also includes tests/data/poisson_xsref_inputs.csv and scripts/import_poiss
 Scope also includes tests/data/bessel_ratio_xsref_inputs.csv and scripts/import_bessel_ratio_inputs.py, derived from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d.
 
 Scope also includes tests/data/jv_xsref_inputs.csv and tests/data/jve.csv, derived from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d by scripts/gen_jv_reference.py and scripts/gen_jve_reference.py.
+
+Scope also includes tests/data/xsref/complex_gamma.csv, complex_loggamma.csv, complex_rgamma.csv and complex_digamma.csv, imported from scipy/xsref 67a3985835510842802f65343f611af58d84e860 (tables/scipy_special_tests/{gamma,loggamma,rgamma,digamma}/*_cd-cd.parquet) by scripts/import_xsref.py.
