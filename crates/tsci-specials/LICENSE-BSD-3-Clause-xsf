@@ -29,3 +29,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Scope also includes the real-input regression cases derived from
 tests/xsf_tests/test_bessel.cpp in crates/tsci-specials/tests/real_bessel.rs.
+
+Scope also includes src/xsf/complex_gamma.rs (ported from include/xsf/gamma.h,
+loggamma.h, digamma.h, trig.h, zlog1.h and evalpoly.h at
+scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d) and the complex regression
+cases in tests/complex_gamma.rs derived from tests/xsf_tests/ and
+tests/scipy_special_tests/ at the same commit.
