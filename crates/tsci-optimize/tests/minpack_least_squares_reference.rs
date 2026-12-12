@@ -336,7 +336,15 @@ fn lm_runs_match_scipy_1163_solution_cost_and_counts() {
             let atol = if case.id == "quadratic_fd" {
                 1e-7
             } else {
-                1e-10
+                // `quadratic_jac` stops on `gtol`, so its optimality is the
+                // rounding floor of `Jᵀr` (about 1.2e-11 on the generation
+                // host). Which last bits survive the final accumulation is
+                // host-dependent: the same code reports 1.2e-10 on one GitHub
+                // runner, so the former 1e-10 absolute bound failed there
+                // (run 48985011714). Both values are three orders of magnitude
+                // below the default `gtol` of 1e-8, so bound their difference
+                // at that floor, not at the last bits. See the fixture README.
+                1e-8
             };
             assert!(
                 (report.optimality - case.optimality).abs() <= atol,
