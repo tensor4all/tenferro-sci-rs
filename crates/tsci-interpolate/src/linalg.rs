@@ -10,7 +10,7 @@ use colmat::dyn_stack::{MemBuffer, MemStack};
 use colmat::linalg::evd::{evd_real, evd_scratch, ComputeEigenvectors};
 use colmat::linalg::gevd::{gevd_cplx, gevd_real, gevd_scratch};
 use colmat::linalg::matmul::matmul;
-use colmat::mat::{Mat, MatRef};
+use colmat::mat::{Mat, MatMut, MatRef};
 use colmat::traits::ComplexField;
 use colmat::{Accum, Par};
 use num_complex::Complex;
@@ -227,4 +227,128 @@ pub(crate) fn pencil_eigenvalues_cplx(
     Ok((0..n)
         .map(|i| homogeneous_to_value(alpha[i], beta[i]))
         .collect())
+}
+
+/// Solves `A X = B` in place for a real square band matrix with `kl` sub- and `ku` super-diagonals (colmat's partially pivoted
+/// banded LU). `band` is LAPACK's general band storage, column-major with `2 kl + ku + 1` rows and `n` columns (`A[i, j]` at row
+/// `kl + ku + i - j` of column `j`; the first `kl` rows are workspace); `rhs` holds the `ncols` columns of `B` contiguously
+/// (column-major, `n` rows). `band` is overwritten by the factors. A zero pivot is reported as `Err(index)`; `rhs` is not
+/// modified in that case.
+pub(crate) fn banded_solve(
+    band: &mut [f64],
+    n: usize,
+    kl: usize,
+    ku: usize,
+    rhs: &mut [f64],
+    ncols: usize,
+) -> Result<(), usize> {
+    use colmat::linalg::lu::banded::{
+        lu_in_place, lu_in_place_scratch, solve_in_place_scratch, BandedLuError,
+    };
+    let rows = 2 * kl + ku + 1;
+    debug_assert_eq!(band.len(), rows * n);
+    debug_assert_eq!(rhs.len(), n * ncols);
+    if n == 0 {
+        return Ok(());
+    }
+    let requirement = lu_in_place_scratch().or(solve_in_place_scratch());
+    let mut buffer = MemBuffer::new(requirement);
+    let mut pivots = vec![0usize; n];
+    let factors = lu_in_place(
+        MatMut::from_column_major_slice_mut(band, rows, n),
+        kl,
+        ku,
+        &mut pivots,
+        Par::Seq,
+        MemStack::new(&mut buffer),
+    )
+    .map_err(|error| match error {
+        BandedLuError::SingularPivot { index } => index,
+        // `BandedLuError` is non-exhaustive; any future variant is also a failed factorization.
+        _ => 0,
+    })?;
+    factors.solve_in_place(
+        MatMut::from_column_major_slice_mut(rhs, n, ncols),
+        Par::Seq,
+        MemStack::new(&mut buffer),
+    );
+    Ok(())
+}
+
+/// Solves `A X = B` in place for a real dense `n x n` matrix (column-major `a`) with colmat's partially pivoted LU; `rhs` holds the
+/// `ncols` columns of `B` contiguously. An exactly zero (or non-finite) pivot of `U` is reported as `Err(index)`, as LAPACK's
+/// `gesv` reports `info > 0`; `rhs` is not modified in that case.
+pub(crate) fn dense_solve(a: &[f64], n: usize, rhs: &mut [f64], ncols: usize) -> Result<(), usize> {
+    use colmat::linalg::solvers::Solve;
+    debug_assert_eq!(a.len(), n * n);
+    debug_assert_eq!(rhs.len(), n * ncols);
+    if n == 0 {
+        return Ok(());
+    }
+    let lu = MatRef::from_column_major_slice(a, n, n).partial_piv_lu(Par::Seq);
+    let upper = lu.U();
+    if let Some(index) = (0..n).find(|&i| upper[(i, i)] == 0.0 || !upper[(i, i)].is_finite()) {
+        return Err(index);
+    }
+    lu.solve_in_place(MatMut::from_column_major_slice_mut(rhs, n, ncols), Par::Seq);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{banded_solve, dense_solve};
+
+    #[test]
+    fn banded_solve_matches_a_hand_solution_and_reports_a_zero_pivot() {
+        // A = [2 1 0 0; 1 3 1 0; 0 1 4 1; 0 0 1 5] (kl = ku = 1), x = (1, 2, 3, 4), two right-hand sides
+        let (n, kl, ku) = (4, 1, 1);
+        let rows = 2 * kl + ku + 1;
+        let mut band = vec![0.0; rows * n];
+        let a = |i: usize, j: usize| match (i as isize - j as isize, i, j) {
+            (0, _, _) => (i + 2) as f64,
+            (1 | -1, _, _) => 1.0,
+            _ => 0.0,
+        };
+        for j in 0..n {
+            for i in j.saturating_sub(ku)..=(j + kl).min(n - 1) {
+                band[j * rows + kl + ku + i - j] = a(i, j);
+            }
+        }
+        let x = [1.0, 2.0, 3.0, 4.0];
+        let mut rhs: Vec<f64> = (0..n)
+            .map(|i| (0..n).map(|j| a(i, j) * x[j]).sum())
+            .collect();
+        rhs.extend((0..n).map(|i| 2.0 * (0..n).map(|j| a(i, j) * x[j]).sum::<f64>()));
+        banded_solve(&mut band, n, kl, ku, &mut rhs, 2).unwrap();
+        for i in 0..n {
+            assert!(
+                (rhs[i] - x[i]).abs() <= 16.0 * f64::EPSILON * 4.0,
+                "{rhs:?}"
+            );
+            assert!(
+                (rhs[n + i] - 2.0 * x[i]).abs() <= 16.0 * f64::EPSILON * 8.0,
+                "{rhs:?}"
+            );
+        }
+        // a zero column is singular at step 0 and leaves the right-hand side untouched
+        let mut band = vec![0.0; rows * n];
+        let mut rhs = vec![1.0, 2.0, 3.0, 4.0];
+        assert_eq!(banded_solve(&mut band, n, kl, ku, &mut rhs, 1), Err(0));
+        assert_eq!(rhs, [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn dense_solve_matches_a_hand_solution_and_reports_a_zero_pivot() {
+        // [0 1; 2 3] x = [2; 8] has x = (1, 2) and needs a row exchange (column-major storage)
+        let mut rhs = vec![2.0, 8.0];
+        dense_solve(&[0.0, 2.0, 1.0, 3.0], 2, &mut rhs, 1).unwrap();
+        assert!(
+            (rhs[0] - 1.0).abs() <= 8.0 * f64::EPSILON
+                && (rhs[1] - 2.0).abs() <= 8.0 * f64::EPSILON
+        );
+        // two equal rows: the second pivot is zero
+        let mut rhs = vec![1.0, 1.0];
+        assert_eq!(dense_solve(&[1.0, 1.0, 2.0, 2.0], 2, &mut rhs, 1), Err(1));
+        assert_eq!(rhs, [1.0, 1.0]);
+    }
 }

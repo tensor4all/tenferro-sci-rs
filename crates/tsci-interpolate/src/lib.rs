@@ -107,6 +107,7 @@ extern crate self as tsci_interpolate;
 
 mod aaa;
 mod barycentric;
+mod bspline;
 mod extrapolation;
 mod floater_hormann;
 mod interpolation;
@@ -118,6 +119,7 @@ mod scalar;
 
 pub use aaa::{Aaa, AaaConfig, AaaError, AaaReport};
 pub use barycentric::{BarycentricError, BarycentricRational};
+pub use bspline::{make_interp_spline, BSpline, BSplineError, DesignMatrix, InterpBc, SplineEnd};
 pub use floater_hormann::FloaterHormannInterpolator;
 pub use interpolation::InterpolationError;
 pub use linalg::LinalgError;

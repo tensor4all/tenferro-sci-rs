@@ -88,7 +88,9 @@ impl Row {
     }
 
     fn is_complex(&self) -> bool {
-        !self.get("c_im").is_empty() || !self.get("y_im").is_empty()
+        ["c_im", "y_im"]
+            .iter()
+            .any(|key| self.0.get(*key).is_some_and(|cell| !cell.is_empty()))
     }
 }
 
@@ -138,7 +140,7 @@ impl Conv for C64 {
 
 fn extrapolation(name: &str) -> Option<Extrapolate> {
     match name {
-        "default" => None,
+        "default" | "" => None,
         "true" => Some(Extrapolate::Enabled),
         "false" => Some(Extrapolate::Disabled),
         "periodic" => Some(Extrapolate::Periodic),
@@ -192,7 +194,7 @@ fn abs_basis(t: &[f64], k: usize, x: f64, ell: usize, nu: usize) -> Vec<f64> {
     if nu > k {
         return vec![0.0; k + 1];
     }
-    let mut h = vec![0.0; k + 2];
+    let mut h: Vec<f64> = vec![0.0; k + 2];
     h[0] = 1.0;
     for j in 1..=(k - nu) {
         let hh = h.clone();
@@ -231,13 +233,13 @@ fn abs_basis(t: &[f64], k: usize, x: f64, ell: usize, nu: usize) -> Vec<f64> {
 fn magnitude(
     t: &[f64],
     k: usize,
-    scale: &[f64],
-    batch: usize,
+    scale: (&[f64], usize),
     entry: usize,
     x: f64,
     mode: Extrapolate,
     nu: usize,
 ) -> Option<f64> {
+    let (scale, batch) = scale;
     let (xe, ell) = locate(t, k, x, mode)?;
     let m = abs_basis(t, k, xe, ell, nu);
     Some(
@@ -394,7 +396,7 @@ fn check_spline_row<T: Conv>(worst: &mut Worst, r: &Row) {
         let out = b.eval(&q);
         let scale = vec![1.0; n];
         compare(worst, "basis_element value", &id, &out, &want, |i| {
-            magnitude(b.knots(), k, &scale, 1, 0, q[i], own_mode, 0)
+            magnitude(b.knots(), k, (&scale, 1), 0, q[i], own_mode, 0)
         });
         return;
     }
@@ -459,7 +461,7 @@ fn check_spline_row<T: Conv>(worst: &mut Worst, r: &Row) {
             let want: Vec<T> = convert(&r.complex_values("out"));
             let got = spline.eval_with(&q, nu, call);
             compare(worst, "eval", &id, &got, &want, |i| {
-                magnitude(&t, k, &c_abs, batch, i % batch, q[i / batch], mode, nu)
+                magnitude(&t, k, (&c_abs, batch), i % batch, q[i / batch], mode, nu)
             });
         }
         "derivative" => {
@@ -475,13 +477,26 @@ fn check_spline_row<T: Conv>(worst: &mut Worst, r: &Row) {
             assert_eq!(d.extrapolate(), own_mode, "{id}");
             let want_c: Vec<T> = convert(&r.complex_values("out_c"));
             let scale = derivative_scale(&t, k, &c_abs, batch, nu);
-            compare(worst, "derivative coefficients", &id, d.coefficients(), &want_c, |i| {
-                Some(scale[i])
-            });
+            compare(
+                worst,
+                "derivative coefficients",
+                &id,
+                d.coefficients(),
+                &want_c,
+                |i| Some(scale[i]),
+            );
             let want: Vec<T> = convert(&r.complex_values("out"));
             let got = d.eval(&q);
             compare(worst, "derivative value", &id, &got, &want, |i| {
-                magnitude(d.knots(), d.degree(), &scale, batch, i % batch, q[i / batch], own_mode, 0)
+                magnitude(
+                    d.knots(),
+                    d.degree(),
+                    (&scale, batch),
+                    i % batch,
+                    q[i / batch],
+                    own_mode,
+                    0,
+                )
             });
         }
         "antiderivative" => {
@@ -496,13 +511,26 @@ fn check_spline_row<T: Conv>(worst: &mut Worst, r: &Row) {
             assert_eq!(a.extrapolate(), expect_mode, "{id}");
             let want_c: Vec<T> = convert(&r.complex_values("out_c"));
             let scale = antiderivative_scale(&t, k, &c_abs, batch, nu);
-            compare(worst, "antiderivative coefficients", &id, a.coefficients(), &want_c, |i| {
-                Some(scale[i])
-            });
+            compare(
+                worst,
+                "antiderivative coefficients",
+                &id,
+                a.coefficients(),
+                &want_c,
+                |i| Some(scale[i]),
+            );
             let want: Vec<T> = convert(&r.complex_values("out"));
             let got = a.eval(&q);
             compare(worst, "antiderivative value", &id, &got, &want, |i| {
-                magnitude(a.knots(), a.degree(), &scale, batch, i % batch, q[i / batch], expect_mode, 0)
+                magnitude(
+                    a.knots(),
+                    a.degree(),
+                    (&scale, batch),
+                    i % batch,
+                    q[i / batch],
+                    expect_mode,
+                    0,
+                )
             });
         }
         "integrate" => {
@@ -517,7 +545,10 @@ fn check_spline_row<T: Conv>(worst: &mut Worst, r: &Row) {
             let mut points: Vec<(f64, Extrapolate)> = match mode {
                 Extrapolate::Enabled => vec![(a, Extrapolate::Enabled), (b, Extrapolate::Enabled)],
                 Extrapolate::Disabled => {
-                    vec![(a.max(ts), Extrapolate::Disabled), (b.min(te), Extrapolate::Disabled)]
+                    vec![
+                        (a.max(ts), Extrapolate::Disabled),
+                        (b.min(te), Extrapolate::Disabled),
+                    ]
                 }
                 Extrapolate::Periodic => vec![
                     (a, Extrapolate::Periodic),
@@ -542,9 +573,12 @@ fn check_spline_row<T: Conv>(worst: &mut Worst, r: &Row) {
             compare(worst, "integral", &id, &got, &want, |i| {
                 let mut sum = 0.0;
                 for &(x, m) in &points {
-                    let x_in = if m == Extrapolate::Disabled { x.clamp(ts, te) } else { x };
-                    sum += magnitude(&anti_t, k + 1, &scale, batch, i, x_in, m, 0)
-                        .unwrap_or(0.0);
+                    let x_in = if m == Extrapolate::Disabled {
+                        x.clamp(ts, te)
+                    } else {
+                        x
+                    };
+                    sum += magnitude(&anti_t, k + 1, (&scale, batch), i, x_in, m, 0).unwrap_or(0.0);
                 }
                 Some(periods * sum)
             });
@@ -612,7 +646,11 @@ fn check_interp_row<T: Conv>(worst: &mut Worst, r: &Row) {
         },
         other => panic!("unknown bc {other}"),
     };
-    let t = if t_in.is_empty() { None } else { Some(t_in.as_slice()) };
+    let t = if t_in.is_empty() {
+        None
+    } else {
+        Some(t_in.as_slice())
+    };
     let result = make_interp_spline(&x, &y, &batch_shape, k, t, &bc);
     if r.get("status") == "error" {
         let error = result.expect_err(&id);
@@ -629,16 +667,25 @@ fn check_interp_row<T: Conv>(worst: &mut Worst, r: &Row) {
     }
     let want_c: Vec<T> = convert(&r.complex_values("out_c"));
     let nt = want_t.len() - k - 1;
-    assert_eq!(spl.coefficients().len(), nt * batch, "{id}: coefficient count");
+    assert_eq!(
+        spl.coefficients().len(),
+        nt * batch,
+        "{id}: coefficient count"
+    );
     assert_eq!(want_c.len(), nt * batch, "{id}: fixture coefficient count");
     let cond: f64 = r.get("cond1").parse().unwrap();
     // ||c||_1 per batch entry
     let c1: Vec<f64> = (0..batch)
         .map(|e| (0..nt).map(|i| want_c[i * batch + e].abs()).sum())
         .collect();
-    compare(worst, "interp coefficients", &id, spl.coefficients(), &want_c, |i| {
-        Some(cond * c1[i % batch])
-    });
+    compare(
+        worst,
+        "interp coefficients",
+        &id,
+        spl.coefficients(),
+        &want_c,
+        |i| Some(cond * c1[i % batch]),
+    );
     let q = r.values("query");
     let nu_max: usize = r.get("nu_max").parse().unwrap();
     let want: Vec<T> = convert(&r.complex_values("eval"));
@@ -678,6 +725,9 @@ fn interp_rows_match_scipy() {
             check_interp_row::<f64>(&mut worst, r);
         }
     }
-    eprintln!("interp.csv: {} rows checked ({ok} results, {errors} errors)", rows.len());
+    eprintln!(
+        "interp.csv: {} rows checked ({ok} results, {errors} errors)",
+        rows.len()
+    );
     worst.print("interp.csv");
 }
