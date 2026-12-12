@@ -183,3 +183,33 @@ pub fn digamma<T: Real>(z: Complex<T>) -> Complex<T> {
         Strategy::Adaptive => gamma_generic::digamma(z),
     }
 }
+
+/// Complex error function `erf(z)` (DLMF 7.2.1).
+pub fn erf<T: Real>(_z: Complex<T>) -> Complex<T> {
+    helpers::cnan()
+}
+
+/// Complex complementary error function `erfc(z) = 1 - erf(z)` (DLMF 7.2.2).
+pub fn erfc<T: Real>(_z: Complex<T>) -> Complex<T> {
+    helpers::cnan()
+}
+
+/// Complex scaled complementary error function `erfcx(z) = exp(z^2) erfc(z)` (DLMF 7.2.3).
+pub fn erfcx<T: Real>(_z: Complex<T>) -> Complex<T> {
+    helpers::cnan()
+}
+
+/// Complex imaginary error function `erfi(z) = -i erf(i z)` (DLMF 7.2.5).
+pub fn erfi<T: Real>(_z: Complex<T>) -> Complex<T> {
+    helpers::cnan()
+}
+
+/// Complex Dawson's integral `F(z) = (sqrt(pi)/2) exp(-z^2) erfi(z)` (DLMF 7.2.5).
+pub fn dawsn<T: Real>(_z: Complex<T>) -> Complex<T> {
+    helpers::cnan()
+}
+
+/// Complex Faddeeva function `w(z) = exp(-z^2) erfc(-i z)` (DLMF 7.2.3).
+pub fn wofz<T: Real>(_z: Complex<T>) -> Complex<T> {
+    helpers::cnan()
+}

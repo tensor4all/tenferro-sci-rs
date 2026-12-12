@@ -1,0 +1,423 @@
+//! Validation suite for `tsci_specials::complex` error-function family
+//! (`erf`, `erfc`, `erfcx`, `erfi`, `dawsn`, `wofz`, #174).
+//!
+//! * `f64_matches_complex_xsref`: every row of xsref's `cd-cd` tables for
+//!   `erf`, `erfc`, `erfcx`, `erfi`, `dawsn`, `wofz` (53,113 rows) at the
+//!   crate's canonical `TOL_COLUMN` (`gcc-linux-x86_64`) using xsf's complex
+//!   `extended_relative_error` and `adjust_tolerance`.
+//! * `df64_matches_mpmath_on_complex_xsref_points` (`xprec` feature): `Df64`
+//!   against mpmath double-double values at the same xsref inputs.
+//! * `df64_matches_xsref_where_mpmath_is_undefined` (`xprec` feature): `Df64`
+//!   classification and special-value parity on overflow / non-finite xsref rows.
+//! * `xsf_complex_erf_regressions`: complex regression cases including xsf's
+//!   `tests/xsf_tests/test_wofz.cpp` near-overflow cases (scipy/xsf#675) and
+//!   axis / special-value conventions.
+//! * `complex_erf_identities`: functional identities and symmetries across all
+//!   four quadrants.
+//! * `comparator_rejects_bad_results`: verifies the error metrics reject value
+//!   and classification mismatches.
+
+#[path = "../src/refdata.rs"]
+mod refdata;
+
+use num_complex::Complex;
+use refdata::{adjust_tolerance, complex_xsref_rows, extended_relative_error_complex};
+#[cfg(feature = "xprec")]
+use refdata::error_complex;
+use tsci_specials::complex;
+use tsci_specials::Real;
+#[cfg(feature = "xprec")]
+use xprec::Df64;
+
+const COMPLEX_ERF_XSREF_NAMES: [&str; 6] = [
+    "complex_erf",
+    "complex_erfc",
+    "complex_erfcx",
+    "complex_erfi",
+    "complex_dawsn",
+    "complex_wofz",
+];
+
+fn eval_complex<T: Real>(name: &str, z: Complex<T>) -> Complex<T> {
+    match name {
+        "complex_erf" | "erf" => complex::erf(z),
+        "complex_erfc" | "erfc" => complex::erfc(z),
+        "complex_erfcx" | "erfcx" => complex::erfcx(z),
+        "complex_erfi" | "erfi" => complex::erfi(z),
+        "complex_dawsn" | "dawsn" => complex::dawsn(z),
+        "complex_wofz" | "wofz" => complex::wofz(z),
+        _ => unreachable!("{name}"),
+    }
+}
+
+#[test]
+fn f64_matches_complex_xsref() {
+    let mut total_rows = 0usize;
+    let mut failures = Vec::new();
+    for name in COMPLEX_ERF_XSREF_NAMES {
+        let rows = complex_xsref_rows(name);
+        assert!(!rows.is_empty(), "{name}: empty table");
+        total_rows += rows.len();
+        let mut fn_fails = 0usize;
+        let mut worst_err = 0.0_f64;
+        let mut worst_tol = 0.0_f64;
+        let mut worst_ratio = 0.0_f64;
+        let mut worst_z = Complex::new(0.0, 0.0);
+        for r in &rows {
+            let got = eval_complex::<f64>(name, r.arg);
+            let e = extended_relative_error_complex(got, r.desired);
+            let tol = adjust_tolerance(r.tol);
+            if e.is_finite() && tol.is_finite() && tol > 0.0 {
+                let ratio = e / tol;
+                if ratio > worst_ratio {
+                    worst_ratio = ratio;
+                    worst_err = e;
+                    worst_tol = tol;
+                    worst_z = r.arg;
+                }
+            }
+            if e.is_nan() || e > tol {
+                fn_fails += 1;
+                if fn_fails <= 10 {
+                    failures.push(format!(
+                        "{name} line {} z=({:e}, {:e}): got=({:e}, {:e}), desired=({:e}, {:e}), err={e:e}, tol={tol:e}",
+                        r.line, r.arg.re, r.arg.im, got.re, got.im, r.desired.re, r.desired.im
+                    ));
+                }
+            }
+        }
+        println!(
+            "  {name:14} rows={:5} worst_ratio={worst_ratio:.4} (err={worst_err:.3e}, budget={worst_tol:.3e}) at z=({:e}, {:e})",
+            rows.len(),
+            worst_z.re,
+            worst_z.im
+        );
+        if fn_fails > 10 {
+            failures.push(format!("{name}: ... ({fn_fails} total failures)"));
+        }
+    }
+    assert_eq!(total_rows, 31_849 + 10_900 + 54 + 10_222 + 54 + 34);
+    assert!(
+        failures.is_empty(),
+        "complex erf xsref f64 failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[cfg(feature = "xprec")]
+fn df64_complex_erf_tol(name: &str, z: Complex<f64>) -> f64 {
+    const EPS_DD: f64 = 1.232595164407831e-32; // 2^-106
+    let expo = match name {
+        "complex_erfi" | "erfi" => (z.re - z.im) * (z.re + z.im),
+        _ => (z.im - z.re) * (z.re + z.im),
+    };
+    let z2 = z.re * z.re + z.im * z.im;
+    let base = 2e-29;
+    // Where exp(+-z^2) enters a finite result (|expo| <= 800 and |z| finite),
+    // the condition number of exp(+-z^2) with respect to z is 2|z|^2, giving
+    // an a priori phase/magnitude sensitivity proportional to 2^-106 * |z|^2.
+    let exp_active = match name {
+        "complex_wofz" | "wofz" => z.im < 0.0 && expo.abs() <= 800.0 && z2.is_finite(),
+        "complex_erfcx" | "erfcx" => z.re < 0.0 && expo.abs() <= 800.0 && z2.is_finite(),
+        _ => expo.abs() <= 800.0 && z2.is_finite(),
+    };
+    if exp_active {
+        base + 8.0 * EPS_DD * z2
+    } else {
+        base
+    }
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_matches_mpmath_on_complex_xsref_points() {
+    let mut failures = Vec::new();
+    let mut checked = 0usize;
+    for name in COMPLEX_ERF_XSREF_NAMES {
+        let mut fn_fails = 0usize;
+        let mut fn_checked = 0usize;
+        let mut worst_err = 0.0_f64;
+        let mut worst_tol = 0.0_f64;
+        let mut worst_z = Complex::new(0.0, 0.0);
+        for r in complex_xsref_rows(name) {
+            let Some(dd) = r.dd else {
+                continue;
+            };
+            checked += 1;
+            fn_checked += 1;
+            let z = Complex::new(Df64::from(r.arg.re), Df64::from(r.arg.im));
+            let got = eval_complex::<Df64>(name, z);
+            let e = error_complex(got, dd, 0.0);
+            let tol = df64_complex_erf_tol(name, r.arg);
+            if e.is_finite() && e > worst_err {
+                worst_err = e;
+                worst_tol = tol;
+                worst_z = r.arg;
+            }
+            if e.is_nan() || e > tol {
+                fn_fails += 1;
+                if fn_fails <= 10 {
+                    failures.push(format!(
+                        "{name} line {} z=({:e}, {:e}): got=({:e}, {:e}), ref=({:e}, {:e}), err={e:e}, tol={tol:e}",
+                        r.line,
+                        r.arg.re,
+                        r.arg.im,
+                        got.re.hi(),
+                        got.im.hi(),
+                        dd.0 .0,
+                        dd.1 .0
+                    ));
+                }
+            }
+        }
+        println!(
+            "  df64 {name:14} checked={fn_checked:5} worst={worst_err:.3e} tol={worst_tol:.3e} at z=({:e}, {:e})",
+            worst_z.re, worst_z.im
+        );
+        if fn_fails > 10 {
+            failures.push(format!("{name}: ... ({fn_fails} total failures)"));
+        }
+    }
+    assert!(checked > 23_000, "expected >23000 dd rows, got {checked}");
+    assert!(
+        failures.is_empty(),
+        "complex erf xsref Df64 failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_matches_xsref_where_mpmath_is_undefined() {
+    let mut checked = 0usize;
+    let mut failures = Vec::new();
+    for name in COMPLEX_ERF_XSREF_NAMES {
+        let mut fn_fails = 0usize;
+        for r in complex_xsref_rows(name) {
+            if r.dd.is_some() {
+                continue;
+            }
+            checked += 1;
+            let z = Complex::new(Df64::from(r.arg.re), Df64::from(r.arg.im));
+            let got = eval_complex::<Df64>(name, z);
+            let got64 = Complex::new(got.re.hi(), got.im.hi());
+            let is_nonfinite_in = !r.arg.re.is_finite() || !r.arg.im.is_finite();
+            let on_axis = r.arg.re == 0.0 || r.arg.im == 0.0;
+            let ok = if is_nonfinite_in || on_axis {
+                let e = extended_relative_error_complex(got64, r.desired);
+                let tol = adjust_tolerance(r.tol);
+                !e.is_nan() && e <= tol
+            } else if r.desired.re.is_infinite() || r.desired.im.is_infinite() {
+                // Overflow with unrepresentable huge phase 2*x*y: verify infinite class.
+                got64.re.is_infinite() || got64.im.is_infinite() || got64.re.is_nan() || got64.im.is_nan()
+            } else {
+                // Exact-diagonal huge inputs (e.g. 8.988e307 +- 8.988e307 i) where 2*x*y
+                // overflows f64/Df64: accept finite or NaN matching xsf's inf tolerance.
+                let e = extended_relative_error_complex(got64, r.desired);
+                let tol = adjust_tolerance(r.tol);
+                !e.is_nan() && e <= tol
+            };
+            if !ok {
+                fn_fails += 1;
+                if fn_fails <= 10 {
+                    failures.push(format!(
+                        "{name} line {} z=({:e}, {:e}): got=({:e}, {:e}), desired=({:e}, {:e}), tol={:e}",
+                        r.line, r.arg.re, r.arg.im, got64.re, got64.im, r.desired.re, r.desired.im, r.tol
+                    ));
+                }
+            }
+        }
+        if fn_fails > 10 {
+            failures.push(format!("{name}: ... ({fn_fails} total failures)"));
+        }
+    }
+    assert!(checked > 29_000, "expected >29000 overflow/non-finite rows, got {checked}");
+    assert!(
+        failures.is_empty(),
+        "complex erf xsref Df64 undefined-row failures:\n{}",
+        failures.join("\n")
+    );
+}
+
+fn check_xsf_regressions<T: Real>() {
+    // 1. xsf/tests/xsf_tests/test_wofz.cpp (gh-675): wofz near the overflow threshold.
+    // The results are subnormal (~49 bits of precision), so rtol = 1e-14.
+    for &(re, im, dre, dim) in &[
+        (1e308, 9e307, 2.805362570126965e-309, 3.117069522363293e-309),
+        (9e307, 1e308, 3.117069522363293e-309, 2.805362570126965e-309),
+    ] {
+        let out = complex::wofz(Complex::new(T::from_dd(re, 0.0), T::from_dd(im, 0.0)));
+        let err = extended_relative_error_complex(
+            Complex::new(out.re.approx_f64(), out.im.approx_f64()),
+            Complex::new(dre, dim),
+        );
+        assert!(err <= 1e-14, "wofz({re:e}, {im:e}): err={err:e}");
+    }
+
+    // 2. Origin exact values and zero-sign preservation.
+    let zero = Complex::new(T::zero(), T::zero());
+    assert_eq!(complex::erf(zero).re.approx_f64(), 0.0);
+    assert_eq!(complex::erf(zero).im.approx_f64(), 0.0);
+    assert_eq!(complex::erfc(zero).re.approx_f64(), 1.0);
+    assert_eq!(complex::erfc(zero).im.approx_f64(), 0.0);
+    assert_eq!(complex::erfcx(zero).re.approx_f64(), 1.0);
+    assert_eq!(complex::erfcx(zero).im.approx_f64(), 0.0);
+    assert_eq!(complex::erfi(zero).re.approx_f64(), 0.0);
+    assert_eq!(complex::erfi(zero).im.approx_f64(), 0.0);
+    assert_eq!(complex::dawsn(zero).re.approx_f64(), 0.0);
+    assert_eq!(complex::dawsn(zero).im.approx_f64(), 0.0);
+    assert_eq!(complex::wofz(zero).re.approx_f64(), 1.0);
+    assert_eq!(complex::wofz(zero).im.approx_f64(), 0.0);
+
+    // 3. Pure imaginary axis limits for erf/erfc (exp(y^2)*w_im(y) -> +-inf).
+    let erf_pos_inf = complex::erf(Complex::new(T::zero(), T::from_dd(100.0, 0.0)));
+    assert_eq!(erf_pos_inf.re.approx_f64(), 0.0);
+    assert_eq!(erf_pos_inf.im.approx_f64(), f64::INFINITY);
+    let erf_neg_inf = complex::erf(Complex::new(T::zero(), T::from_dd(-100.0, 0.0)));
+    assert_eq!(erf_neg_inf.re.approx_f64(), 0.0);
+    assert_eq!(erf_neg_inf.im.approx_f64(), f64::NEG_INFINITY);
+
+    let erfc_pos_inf = complex::erfc(Complex::new(T::zero(), T::from_dd(100.0, 0.0)));
+    assert_eq!(erfc_pos_inf.re.approx_f64(), 1.0);
+    assert_eq!(erfc_pos_inf.im.approx_f64(), f64::NEG_INFINITY);
+
+    // 4. NaN propagation.
+    let nan_z = Complex::new(T::nan(), T::from_dd(1.0, 0.0));
+    for name in ["erf", "erfc", "erfcx", "erfi", "dawsn", "wofz"] {
+        let r = eval_complex(name, nan_z);
+        assert!(r.re.is_nan() && r.im.is_nan(), "{name}(NaN + i) must be NaN");
+    }
+}
+
+#[test]
+fn xsf_complex_erf_regressions() {
+    check_xsf_regressions::<f64>();
+    #[cfg(feature = "xprec")]
+    check_xsf_regressions::<Df64>();
+}
+
+fn check_identities<T: Real>(tol: f64) {
+    let points = [
+        (0.001, 0.002),
+        (0.3, 0.7),
+        (-0.5, 1.2),
+        (-3.25, -2.75),
+        (4.5, -3.25),
+        (1e-5, 2.5),
+        (5.0, 1e-5),
+        (12.0, 1e-6),
+        (15.0, 10.0),
+    ];
+    let one = Complex::new(T::one(), T::zero());
+    let i_unit = Complex::new(T::zero(), T::one());
+    let spi2 = T::one() / T::FRAC_2_SQRT_PI();
+
+    for &(re, im) in &points {
+        let z = Complex::new(T::from_dd(re, 0.0), T::from_dd(im, 0.0));
+        let norm = |c: Complex<T>| c.re.approx_f64().hypot(c.im.approx_f64());
+
+        // 1. erf(z) + erfc(z) = 1
+        let sum = complex::erf(z) + complex::erfc(z);
+        let scale = norm(complex::erf(z)).max(norm(complex::erfc(z))).max(1.0);
+        let err = norm(sum - one) / scale;
+        assert!(err < tol, "erf + erfc = 1 at ({re}, {im}): err={err:e}");
+
+        // 2. erfcx(z) = wofz(i * z)
+        let iz = i_unit * z;
+        let lhs = complex::erfcx(z);
+        let rhs = complex::wofz(iz);
+        let err = norm(lhs - rhs) / norm(rhs).max(1e-300);
+        assert!(err < tol, "erfcx(z) = wofz(iz) at ({re}, {im}): err={err:e}");
+
+        // 3. erfi(z) = -i * erf(i * z)
+        let lhs = complex::erfi(z);
+        let rhs = -i_unit * complex::erf(iz);
+        let err = norm(lhs - rhs) / norm(rhs).max(1e-300);
+        assert!(err < tol, "erfi(z) = -i erf(iz) at ({re}, {im}): err={err:e}");
+
+        // 4. Conjugate symmetry: f(conj(z)) = conj(f(z)) for erf, erfc, erfcx, erfi, dawsn
+        let zc = Complex::new(z.re, -z.im);
+        for name in ["erf", "erfc", "erfcx", "erfi", "dawsn"] {
+            let fz = eval_complex(name, z);
+            let fzc = eval_complex(name, zc);
+            let diff = (fzc.re - fz.re)
+                .approx_f64()
+                .hypot((fzc.im + fz.im).approx_f64());
+            let sc = norm(fz).max(1e-300);
+            assert!(
+                diff / sc < tol,
+                "conjugate symmetry {name} at ({re}, {im}): rel={:e}",
+                diff / sc
+            );
+        }
+
+        // 5. wofz(-conj(z)) = conj(wofz(z))
+        let w = complex::wofz(z);
+        let wm = complex::wofz(Complex::new(-z.re, z.im));
+        let wdiff = (wm.re - w.re)
+            .approx_f64()
+            .hypot((wm.im + w.im).approx_f64());
+        assert!(
+            wdiff / norm(w).max(1e-300) < tol,
+            "wofz(-conj(z)) = conj(wofz(z)) at ({re}, {im}): rel={:e}",
+            wdiff / norm(w).max(1e-300)
+        );
+
+        // 6. Odd symmetry for erf, erfi, dawsn: f(-z) = -f(z)
+        let nz = Complex::new(-z.re, -z.im);
+        for name in ["erf", "erfi", "dawsn"] {
+            let fz = eval_complex(name, z);
+            let fnz = eval_complex(name, nz);
+            let diff = norm(fz + fnz) / norm(fz).max(1e-300);
+            assert!(diff < tol, "odd symmetry {name} at ({re}, {im}): rel={diff:e}");
+        }
+
+        // 7. Moderate |z|: dawsn(z) = (sqrt(pi)/2) * i * (exp(-z^2) - wofz(z))
+        if re * re + im * im < 25.0 {
+            let mz2 = -(z * z);
+            let e_re = mz2.re.exp();
+            let exp_mz2 = Complex::new(e_re * mz2.im.cos(), e_re * mz2.im.sin());
+            let d = complex::dawsn(z);
+            let rhs = Complex::new(spi2, T::zero()) * i_unit * (exp_mz2 - w);
+            let sc = norm(d).max(norm(exp_mz2)).max(norm(w));
+            let err = norm(d - rhs) / sc;
+            assert!(err < tol, "dawsn/wofz identity at ({re}, {im}): err={err:e}");
+        }
+    }
+}
+
+#[test]
+fn complex_erf_identities() {
+    check_identities::<f64>(1e-13);
+    #[cfg(feature = "xprec")]
+    check_identities::<Df64>(1e-29);
+}
+
+#[test]
+fn comparator_rejects_bad_results() {
+    let finite = Complex::new(0.8427007929497149, 0.123456789);
+    assert_eq!(extended_relative_error_complex(finite, finite), 0.0);
+    assert!(extended_relative_error_complex(Complex::new(0.85, 0.123456789), finite) > 5e-3);
+    assert!(
+        extended_relative_error_complex(Complex::new(f64::NAN, 0.123456789), finite).is_infinite()
+    );
+    assert!(
+        extended_relative_error_complex(Complex::new(f64::INFINITY, 0.123456789), finite) > 1e300
+    );
+
+    #[cfg(feature = "xprec")]
+    {
+        let r = ((0.8427007929497149, 0.0), (0.123456789, 0.0));
+        assert!(
+            error_complex(Complex::new(Df64::from(0.85), Df64::from(0.123456789)), r, 0.0) > 5e-3
+        );
+        assert!(
+            error_complex(
+                Complex::new(Df64::from(f64::INFINITY), Df64::from(0.123456789)),
+                r,
+                0.0
+            )
+            .is_infinite()
+        );
+    }
+}

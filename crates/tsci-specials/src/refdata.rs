@@ -632,6 +632,12 @@ pub fn complex_xsref_rows(name: &str) -> Vec<ComplexXsrefRow> {
         "complex_loggamma" => include_str!("../tests/data/xsref/complex_loggamma.csv"),
         "complex_rgamma" => include_str!("../tests/data/xsref/complex_rgamma.csv"),
         "complex_digamma" => include_str!("../tests/data/xsref/complex_digamma.csv"),
+        "complex_erf" => include_str!("../tests/data/xsref/complex_erf.csv"),
+        "complex_erfc" => include_str!("../tests/data/xsref/complex_erfc.csv"),
+        "complex_erfcx" => include_str!("../tests/data/xsref/complex_erfcx.csv"),
+        "complex_erfi" => include_str!("../tests/data/xsref/complex_erfi.csv"),
+        "complex_dawsn" => include_str!("../tests/data/xsref/complex_dawsn.csv"),
+        "complex_wofz" => include_str!("../tests/data/xsref/complex_wofz.csv"),
         _ => panic!("no complex xsref table for {name}"),
     };
     text.lines()
