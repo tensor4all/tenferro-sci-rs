@@ -35,9 +35,10 @@
 //! * **`Df64`** (`Strategy::Adaptive`, behind the opt-in `xprec` feature) runs
 //!   independent precision-adaptive algorithms written from the DLMF (or a
 //!   documented `f64` fallback where double-double accuracy is out of reach;
-//!   all four gamma-family functions here use genuine adaptive double-double
-//!   algorithms).
+//!   all gamma-family and erf-family functions here use genuine adaptive
+//!   double-double algorithms).
 
+mod erf_generic;
 mod gamma_generic;
 pub(crate) mod helpers;
 
@@ -45,6 +46,7 @@ use num_complex::Complex;
 
 use crate::real::{Real, Strategy};
 use crate::xsf::complex_gamma as xsf_cg;
+use crate::xsf::faddeeva as xsf_fad;
 
 use self::helpers::{from_c64, to_c64};
 
@@ -181,5 +183,191 @@ pub fn digamma<T: Real>(z: Complex<T>) -> Complex<T> {
     match T::STRATEGY {
         Strategy::F64Kernels => from_c64(xsf_cg::digamma_complex(to_c64(z))),
         Strategy::Adaptive => gamma_generic::digamma(z),
+    }
+}
+
+/// Complex error function `erf(z)` (DLMF 7.2.1).
+///
+/// Entire on `ℂ`, satisfying `erf(-z) = -erf(z)` and
+/// `erf(conj(z)) = conj(erf(z))`. Along the imaginary axis,
+/// `erf(i y) = i erfi(y)`.
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/faddeeva.h`, MIT /
+/// BSD-3-Clause); for `Df64` (feature `xprec`), evaluates the DLMF-based
+/// precision-adaptive algorithm (Maclaurin series for `|z| < 1.5`, exact
+/// Hermite Taylor expansion about `i y` near the imaginary axis, and
+/// `1 - exp(-z^2) w(i z)` via Poisson summation and Laplace's continued
+/// fraction elsewhere) to `2e-29 + 8 ε |z|^2` (`ε = 2^-106`) relative where
+/// `exp(-z^2)` is active and `2e-29` in the asymptotic regime (subnormal
+/// results lose the low word).
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::erf;
+///
+/// // erf(0) = 0, erf(1 + i) ≈ 1.3161512816979476 + 0.19045346923783468 i
+/// assert_eq!(erf(Complex::new(0.0_f64, 0.0)), Complex::new(0.0, 0.0));
+/// let v = erf(Complex::new(1.0_f64, 1.0));
+/// assert!((v.re - 1.3161512816979476).abs() < 1e-14);
+/// assert!((v.im - 0.19045346923783468).abs() < 1e-14);
+/// ```
+pub fn erf<T: Real>(z: Complex<T>) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_fad::erf_complex(to_c64(z))),
+        Strategy::Adaptive => erf_generic::erf(z),
+    }
+}
+
+/// Complex complementary error function `erfc(z) = 1 - erf(z)` (DLMF 7.2.2).
+///
+/// Entire on `ℂ`, satisfying `erfc(-z) = 2 - erfc(z)` and
+/// `erfc(conj(z)) = conj(erfc(z))`.
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/faddeeva.h`); for `Df64`
+/// (feature `xprec`), evaluates `exp(-z^2) w(i z)` (for `Re(z) >= 0`) and
+/// `2 - exp(-z^2) w(-i z)` (for `Re(z) < 0`) with exact power-of-two scaling
+/// to `2e-29 + 8 ε |z|^2` (`ε = 2^-106`) relative where `exp(-z^2)` is active
+/// and `2e-29` in the asymptotic regime (subnormal results lose the low word).
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::{erf, erfc};
+///
+/// let z = Complex::new(1.0_f64, 0.5);
+/// let sum = erf(z) + erfc(z);
+/// assert!((sum.re - 1.0).abs() < 1e-14);
+/// assert!(sum.im.abs() < 1e-14);
+/// ```
+pub fn erfc<T: Real>(z: Complex<T>) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_fad::erfc_complex(to_c64(z))),
+        Strategy::Adaptive => erf_generic::erfc(z),
+    }
+}
+
+/// Complex scaled complementary error function `erfcx(z) = exp(z^2) erfc(z)`
+/// (DLMF 7.2.3).
+///
+/// Entire on `ℂ`, related to the Faddeeva function by `erfcx(z) = w(i z)`.
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/faddeeva.h`); for `Df64`
+/// (feature `xprec`), evaluates the DLMF-based precision-adaptive `wofz(i z)`
+/// to `2e-29` relative for `Re(z) >= 0` and `2e-29 + 8 ε |z|^2` (`ε = 2^-106`)
+/// for `Re(z) < 0` where `exp(z^2)` is active (condition-limited near zeros of
+/// `erfc`).
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::{erfcx, wofz};
+///
+/// let z = Complex::new(1.5_f64, -0.75);
+/// let a = erfcx(z);
+/// let b = wofz(Complex::new(-z.im, z.re));
+/// assert!((a - b).norm() < 1e-14);
+/// ```
+pub fn erfcx<T: Real>(z: Complex<T>) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_fad::erfcx_complex(to_c64(z))),
+        Strategy::Adaptive => erf_generic::erfcx(z),
+    }
+}
+
+/// Complex imaginary error function `erfi(z) = -i erf(i z)` (DLMF 7.2.5).
+///
+/// Entire on `ℂ`, real on the real axis, satisfying `erfi(-z) = -erfi(z)` and
+/// `erfi(conj(z)) = conj(erfi(z))`.
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/faddeeva.h`); for `Df64`
+/// (feature `xprec`), evaluates `-i erf(i z)` via the DLMF-based
+/// precision-adaptive `erf` to `2e-29 + 8 ε |z|^2` (`ε = 2^-106`) relative
+/// where `exp(z^2)` is active and `2e-29` in the asymptotic regime (subnormal
+/// results lose the low word).
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::{erf, erfi};
+///
+/// let z = Complex::new(0.5_f64, 1.0);
+/// let iz = Complex::new(-z.im, z.re);
+/// let lhs = erfi(z);
+/// let rhs = Complex::new(0.0, -1.0) * erf(iz);
+/// assert!((lhs - rhs).norm() < 1e-14);
+/// ```
+pub fn erfi<T: Real>(z: Complex<T>) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_fad::erfi_complex(to_c64(z))),
+        Strategy::Adaptive => erf_generic::erfi(z),
+    }
+}
+
+/// Complex Dawson's integral `F(z) = (√π / 2) exp(-z^2) erfi(z)` (DLMF 7.2.5).
+///
+/// Entire on `ℂ`, real on the real axis, satisfying `F(-z) = -F(z)` and
+/// `F(conj(z)) = conj(F(z))`.
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/faddeeva.h`); for `Df64`
+/// (feature `xprec`), evaluates the DLMF-based precision-adaptive algorithm
+/// (Maclaurin series for `|z| < 1.5`, exact ODE Taylor recurrence near the
+/// real axis for `|Re(z)| < 9.5`, asymptotic series for `|Re(z)| >= 9.5` and
+/// `|Im(z)| <= 1`, and `(√π / 2) i (exp(-z^2) - w(z))` elsewhere) to
+/// `2e-29 + 8 ε |z|^2` (`ε = 2^-106`) relative where `exp(-z^2)` is active and
+/// `2e-29` in the asymptotic regime.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::dawsn;
+///
+/// // D(1 + i) ≈ 0.9903730923223614 - 0.6388730515644433 i
+/// let v = dawsn(Complex::new(1.0_f64, 1.0));
+/// assert!((v.re - 0.9903730923223614).abs() < 1e-14);
+/// assert!((v.im + 0.6388730515644433).abs() < 1e-14);
+/// ```
+pub fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_fad::dawsn_complex(to_c64(z))),
+        Strategy::Adaptive => erf_generic::dawsn(z),
+    }
+}
+
+/// Complex Faddeeva function `w(z) = exp(-z^2) erfc(-i z)` (DLMF 7.2.3).
+///
+/// Entire on `ℂ`, satisfying `w(-conj(z)) = conj(w(z))` and
+/// `w(-z) = 2 exp(-z^2) - w(z)`. On the real axis `Re w(x) = exp(-x^2)` and
+/// `Im w(x) = (2 / √π) F(x)`; on the imaginary axis `w(i y) = erfcx(y)`.
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/faddeeva.h`); for `Df64`
+/// (feature `xprec`), evaluates the DLMF-based precision-adaptive algorithm
+/// (Laplace's continued fraction for large `|z|` away from the real axis,
+/// Poisson summation with exact dyadic step `a = 11/32` in the bounded strip,
+/// and DLMF 7.4.3 symmetry for `Im(z) < 0`) to `2e-29` relative for
+/// `Im(z) >= 0` and `2e-29 + 8 ε |z|^2` (`ε = 2^-106`) for `Im(z) < 0` where
+/// `exp(-z^2)` is active (condition-limited near zeros of `w`).
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::wofz;
+///
+/// // w(0) = 1, w(1 + i) ≈ 0.3047442052569126 + 0.20821893820283164 i
+/// assert_eq!(wofz(Complex::new(0.0_f64, 0.0)), Complex::new(1.0, 0.0));
+/// let v = wofz(Complex::new(1.0_f64, 1.0));
+/// assert!((v.re - 0.3047442052569126).abs() < 1e-14);
+/// assert!((v.im - 0.20821893820283164).abs() < 1e-14);
+/// ```
+pub fn wofz<T: Real>(z: Complex<T>) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_fad::wofz_complex(to_c64(z))),
+        Strategy::Adaptive => erf_generic::wofz(z),
     }
 }

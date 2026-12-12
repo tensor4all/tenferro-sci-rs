@@ -127,10 +127,16 @@
 //! | `expm1(x)` | [`expm1`] | 1e-30 |
 //! | `log1p(x)` | [`log1p`] | 1e-30 |
 //! | `erf(x)` | [`erf`] | 1e-30 |
+//! | `erf(z)` (complex) | [`complex::erf`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29 + 8 ε abs(z)^2` (`ε = 2^-106`) relative where `exp(-z^2)` is active, `2e-29` in the asymptotic regime |
 //! | `erfc(x)` | [`erfc`] | 5e-30 (`1 - erf` below `x = 1.5` cancels by up to 30x) |
+//! | `erfc(z)` (complex) | [`complex::erfc`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29 + 8 ε abs(z)^2` (`ε = 2^-106`) relative where `exp(-z^2)` is active, `2e-29` in the asymptotic regime |
 //! | `erfcx(x)` | [`erfcx`] | 5e-30 |
+//! | `erfcx(z)` (complex) | [`complex::erfcx`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29` relative for `Re(z) >= 0`, `2e-29 + 8 ε abs(z)^2` (`ε = 2^-106`) for `Re(z) < 0` where `exp(z^2)` is active |
 //! | `erfi(x)` | [`erfi`] | 3e-30; `f64`: a few `ε`, see [`erfi`] for the overflow boundary |
+//! | `erfi(z)` (complex) | [`complex::erfi`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29 + 8 ε abs(z)^2` (`ε = 2^-106`) relative where `exp(z^2)` is active, `2e-29` in the asymptotic regime |
 //! | `dawsn(x)` | [`dawsn`] | 2e-30 |
+//! | `dawsn(z)` (complex) | [`complex::dawsn`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29 + 8 ε abs(z)^2` (`ε = 2^-106`) relative where `exp(-z^2)` is active, `2e-29` in the asymptotic regime |
+//! | `wofz(z)` (complex) | [`complex::wofz`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29` relative for `Im(z) >= 0`, `2e-29 + 8 ε abs(z)^2` (`ε = 2^-106`) for `Im(z) < 0` where `exp(-z^2)` is active |
 //! | `ndtr(x)` | [`ndtr`] | 5e-30 |
 //! | `log_ndtr(x)` | [`log_ndtr`] | 5e-30 |
 //! | `erfinv(y)` | [`erfinv`] | 1e-30; `f64`: a few `ε`, up to the last `y < 1` (not xsf's Cephes `erfinv`, see [`erfinv`]) |
