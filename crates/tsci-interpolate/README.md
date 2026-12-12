@@ -27,8 +27,11 @@ polynomial roots use the `colmat` eigenvalue backend.
 periodic extrapolation) and provides `derivative`, `antiderivative`, `integrate`, `basis_element` and a packed
 `DesignMatrix`. `make_interp_spline` builds the interpolating spline of any degree for real or complex batched
 ordinates, with not-a-knot, user knots, clamped, natural or prescribed derivative conditions at either end, or periodic
-conditions; its banded collocation systems are solved by `colmat`'s banded LU. Coefficients are stored `[coefficient,
-batch...]` and values `[x, batch...]`, row-major.
+conditions; its banded collocation systems are solved by `colmat`'s banded LU. `make_lsq_spline` fits a weighted
+least-squares spline on given knots by the banded normal equations (`colmat`'s banded Cholesky; SciPy's default `qr`
+method waits for a banded QR in `colmat`), and `make_smoothing_spline` the penalized cubic smoothing spline, with the
+generalized cross-validation choice of the penalty from `tsci-optimize`'s bounded minimizer. Coefficients are stored
+`[coefficient, batch...]` and values `[x, batch...]`, row-major.
 
 Rectilinear-grid interpolation uses `RegularGridInterpolator` and `interpn`
 with `linear`, `nearest`, and degree-one `slinear` methods. AAA uses `colmat`

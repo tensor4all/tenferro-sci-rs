@@ -887,6 +887,27 @@ fn lsq_error_contract() {
         ),
         Err(BSplineError::OutOfBounds { value: 3.5 })
     );
+    // a point below t[k] (the base interval starts at t[k], not at t[0]), for unclamped knots
+    assert_eq!(
+        fit(&[2.5, 3.1, 4.0, 5.0, 6.0], &[1.0; 5], &unclamped, 3, None),
+        Err(BSplineError::OutOfBounds { value: 2.5 })
+    );
+    // and the bound is reported before the weights are looked at (SciPy's order)
+    assert_eq!(
+        fit(
+            &[2.5, 3.1, 4.0, 5.0, 6.0],
+            &[1.0; 5],
+            &unclamped,
+            3,
+            Some(&[1.0; 4])
+        ),
+        Err(BSplineError::OutOfBounds { value: 2.5 })
+    );
+    // exactly 2k + 1 knots are one too few
+    assert!(matches!(
+        fit(&x, &y, &[0.0, 0.0, 0.0, 0.0, 4.0, 4.0, 4.0], k, None),
+        Err(BSplineError::TooFewKnots { len: 7, degree: 3 })
+    ));
     // fewer than 2k + 2 knots
     assert!(matches!(
         fit(&x, &y, &[0.0, 0.0, 0.0, 4.0, 4.0], k, None),
@@ -1111,7 +1132,7 @@ fn smoothing_error_contract() {
         Err(BSplineError::SampleLength { what: "y", .. })
     ));
     assert!(matches!(
-        fit(&x, &y, Some(&vec![1.0; 9]), Some(1.0)),
+        fit(&x, &y, Some(&[1.0; 9]), Some(1.0)),
         Err(BSplineError::SampleLength { what: "w", .. })
     ));
     let mut w = vec![1.0; 10];

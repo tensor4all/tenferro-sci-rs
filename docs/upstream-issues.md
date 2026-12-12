@@ -2139,7 +2139,7 @@ calling the slow generic routine. Upstream: not reported.
   from DLMF chapters 13 and 15 and returns the `f64` kernel's value, bit for bit, only in the
   fallback regions of the mapping table. Not reported upstream.
 
-## SciPy 1.16.3: `BSpline` and `make_interp_spline` edge cases
+## SciPy 1.16.3: `BSpline`, `make_interp_spline`, `make_lsq_spline` and `make_smoothing_spline` edge cases
 
 Found while porting `scipy/interpolate/_bsplines.py` (#94) and recorded by
 `scripts/gen_interpolate_bspline_reference.py`. All were reproduced with SciPy 1.16.3 and NumPy 2.3.5 on
@@ -2192,3 +2192,43 @@ CPython 3.12. None is reported upstream.
   `splint`) and `[nan, nan]` for coefficients with a trailing axis (evaluation of the antiderivative outside its base
   interval). The documentation says the spline is taken to be zero outside the base interval.
 - **Here:** zero for every shape; no reference row covers the batch case.
+
+### `make_lsq_spline` accepts points past the base interval and then writes out of bounds
+
+- **Evidence:** `make_lsq_spline(x, y, t, 3, method="norm-eq")` with `t = [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7]` (base
+  interval `[0, 4]`, `t[-3] = 5`) and `x = linspace(0, 4.5, 19)` passes the check `x > t[-k]` and returns coefficients, then
+  the process aborts after the call returns (`double free or corruption (!prev)`). For `k = 0` the check is skipped (`if k > 0 and ...`):
+  `make_lsq_spline([0.5, 1.5, 2.5, 3.5], y, [0, 1, 2, 3], 0, method="norm-eq")` returns three coefficients for the four
+  points and the process aborts after the call returns (`corrupted size vs. prev_size`).
+- **Cause:** as for `make_interp_spline` above, the test uses `t[-k]` instead of `t[len(t) - k - 1]`;
+  `_find_interval(..., extrapolate=0)` returns `-1` for such a point and `norm_eq_lsq` (`__fitpack.cc`) indexes the band
+  and the right-hand side with `left - k + r`, a negative row. The `qr` method has the same test and its own compiled
+  loop (`data_matrix`).
+- **Here:** every point must lie in `t[k] ..= t[n]` for every `k`, otherwise `BSplineError::OutOfBounds`. The two cases
+  are rows of `lsq.csv` that record only the Rust error (SciPy is not run on them).
+
+### `make_smoothing_spline` discards the imaginary part of complex `y`
+
+- **Evidence:** `make_smoothing_spline(x, y_complex, lam=0.1)` returns a real spline and emits
+  `ComplexWarning: Casting complex values to real discards the imaginary part`
+  (`y = np.ascontiguousarray(y, dtype=float)`).
+- **Here:** `make_smoothing_spline` takes real ordinates. A complex fit is two real calls (the problem is linear and real).
+
+### `make_smoothing_spline` with batched `y` raises `AttributeError` where it means `ValueError`
+
+- **Evidence:** in `_compute_optimal_gcv_parameter`, the `y.ndim == 2` branch builds the message from
+  `gcv_est.message` where `gcv_est = np.empty(y.shape[1])` is the array of results, not the failed
+  `OptimizeResult` `est`. Forcing `minimize_scalar` to return a non-successful result gives
+  `AttributeError: 'numpy.ndarray' object has no attribute 'message'` for a two-column `y` and the intended
+  `ValueError: Unable to find minimum of the GCV function` for a one-column `y`. (Not reachable in the recorded runs: the
+  bounded minimizer converged on every row.)
+- **Here:** [`BSplineError::GcvNotConverged`] for every batch shape.
+
+### `make_smoothing_spline`: the GCV `lam` is only determined to the flatness of the criterion
+
+- **Observation, not a defect:** at the minimum, SciPy's own GCV criterion can be flat at the rounding level
+  (`gcv_batch_2x2_weighted`, fourth column: relative changes of `1e-9` over a `lam` range of `1e-3` around
+  `lam = 0.126`, with condition numbers near `1e10`). Two correct implementations then stop at `lam` values that differ
+  by `1e-4`, although both follow the same minimizer. The tests compare `lam` within Brent's tolerance plus the width
+  where the criterion changes by less than its rounding noise (measured on SciPy's own criterion by the generator), and
+  compare the coefficients through `|d c / d lam| |delta lam|`.

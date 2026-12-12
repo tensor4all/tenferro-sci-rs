@@ -279,7 +279,7 @@ impl<'a> Gcv<'a> {
         let mut res = vec![0.0; n];
         // contraction-kernel-ok: a five-banded matrix-vector product (W^{-1} E c); colmat has no banded product
         for (i, value) in res.iter_mut().enumerate() {
-            for j in 0.max((i + 3).saturating_sub(n))..5.min(i + 3) {
+            for j in (i + 3).saturating_sub(n)..5.min(i + 3) {
                 let column = i + 2 - j;
                 *value += system.we_band[j * n + column] * c[column];
             }

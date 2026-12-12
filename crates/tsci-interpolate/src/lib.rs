@@ -71,6 +71,8 @@
 //! | `BSpline.design_matrix(x, t, k, extrapolate)` | [`DesignMatrix::new`], [`DesignMatrix::to_csr`], [`DesignMatrix::to_dense`] | The CSR arrays equal SciPy's on 107 recorded rows; the packed form is the primary representation |
 //! | `BSpline.basis_element(t, extrapolate)` | [`BSpline::basis_element`] | Knots and coefficients bitwise equal on 18 recorded rows |
 //! | `make_interp_spline(x, y, k, t, bc_type, axis, check_finite)` | [`make_interp_spline`], [`InterpBc`], [`SplineEnd`] | Not-a-knot, user knots, clamped, natural, prescribed derivatives and periodic, degrees 0 to 5, real or complex batched `y`: coefficients within `16 eps cond_1(A) \|c\|_1`, values within the same times the absolute basis sum, knots bitwise equal, on 167 recorded runs (worst measured: 0.028 of the bound) |
+//! | `make_lsq_spline(x, y, t, k, w, axis, check_finite, method)` | [`make_lsq_spline`], [`LsqMethod`] | `method="norm-eq"` only (SciPy's default `"qr"` waits for a banded QR in colmat): coefficients and values within `16 eps (cond_1(N) \|c\|_1 + \|N^-1\|_1 \|A^T W^2 \|y\| \|_1)` of the banded normal equations `N = A^T W^2 A`, degrees 0 to 5, weighted, real or complex batched `y`, `cond_1(N)` up to `5e12`, on 42 recorded fits (worst measured: 0.018 of the bound); the 17 recorded error cases give the same error kind |
+//! | `make_smoothing_spline(x, y, w, lam, axis)` | [`make_smoothing_spline`], [`smoothing_spline_gcv_lambda`] | Fixed `lam`: coefficients and values within `16 eps cond_1(M) \|c\|_1` times the norm of the map to the B-spline basis, `M = X + lam W^-1 E` (`cond_1` up to `7e11` on 41 of the 42 fits; one deliberately badly scaled fit has `6.9e18`, where this bound exceeds the coefficients and checks only that they stay finite and of the right size); GCV `lam` (11 recorded fits, 5 of them batched): within Brent's tolerance plus the width where SciPy's own criterion varies by less than its rounding noise, and the coefficients through `\|dc/d lam\| \|delta lam\|` (worst measured: 0.11 of the coefficient bound, 0.019 of the `lam` bound); real `y` only; 13 recorded error cases give the same error kind |
 //!
 //!
 //! # How a caller learns that the fit did not converge
@@ -121,8 +123,24 @@
 //!   runs combined. `integrate` accepts complex coefficients (SciPy raises) and returns zero for an interval wholly outside
 //!   the base interval with extrapolation disabled, whatever the batch shape.
 //! - SciPy's `c` may carry extra trailing rows (FITPACK padding); [`BSpline::new`] keeps only the first `n`. `BSpline.tck`,
-//!   `.extrapolate` as a bare bool or `"periodic"` string, `.axis`, `.insert_knot`, `.from_power_basis`, `.integrate_antiderivative`
-//!   and `make_lsq_spline`, `make_smoothing_spline` are not provided (the last two follow in a later change).
+//!   `.extrapolate` as a bare bool or `"periodic"` string, `.axis`, `.insert_knot`, `.from_power_basis` and
+//!   `.integrate_antiderivative` are not provided.
+//! - [`make_lsq_spline`] has `method="norm-eq"` only ([`LsqMethod::NormalEquations`]); SciPy's default `"qr"` needs a
+//!   banded QR (`qr_reduce`, `fpback`) that colmat does not provide, and neither a Givens loop nor a dense QR is substituted.
+//!   The enum is non-exhaustive so `Qr` can be added later. The normal equations are assembled one knot interval at a time
+//!   with colmat products (SciPy adds one point at a time) and factored by colmat's banded Cholesky, so coefficients
+//!   agree to the rounding bound above and not bitwise. Every point must lie in `t[k] ..= t[n]` for every `k`: SciPy tests
+//!   `x[-1] > t[-k]` (and nothing for `k = 0`) and then corrupts the heap; fewer than `2 k + 2` knots are an error.
+//! - [`make_smoothing_spline`] takes real ordinates (SciPy discards an imaginary part with a `ComplexWarning`) and a scalar
+//!   `lam` (SciPy also accepts one per batch entry; the GCV choice is per batch entry here too and available as
+//!   [`smoothing_spline_gcv_lambda`]). The pentadiagonal system is solved by colmat's banded LU and the GCV system
+//!   factored by colmat's banded Cholesky in lower band storage (SciPy factors the upper band); the GCV `lam` agrees with
+//!   SciPy's only to the flatness of the criterion (`docs/upstream-issues.md`). The selected-inverse recurrence and the
+//!   banded `X^T W Y` products are loops marked `contraction-kernel-ok` in the source (colmat has no banded product or
+//!   selected inverse). The minimizer is `tsci-optimize`'s bounded Brent method, SciPy's `_minimize_scalar_bounded` with
+//!   the same `xatol = 1e-5` and `maxiter = 500`; a non-finite criterion value ends the search with
+//!   [`BSplineError::GcvNotConverged`] (SciPy's minimizer continues). `lam` must be finite, and a weight vector of the wrong
+//!   length is an error (SciPy fails with a broadcasting error).
 //! - [`DesignMatrix`] is held packed (`k + 1` values per row and a first-column offset), which is SciPy's `data_matrix`;
 //!   `to_csr` and `to_dense` produce the other layouts. There is no SciPy sparse type here.
 

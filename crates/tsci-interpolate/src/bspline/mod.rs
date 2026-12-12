@@ -1,4 +1,5 @@
-//! B-splines: `BSpline` evaluation, calculus and design matrices, and `make_interp_spline`.
+//! B-splines: `BSpline` evaluation, calculus and design matrices, `make_interp_spline`, `make_lsq_spline` and
+//! `make_smoothing_spline`.
 //!
 //! Translated from SciPy 1.16.3, commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`, BSD-3-Clause (the license text ships
 //! with the crate as `LICENSE-BSD-3-Clause-scipy`):
@@ -6,7 +7,10 @@
 //! - `scipy/interpolate/_bsplines.py`: `BSpline` (`__init__`, `basis_element`, `design_matrix`, `__call__`, `derivative`,
 //!   `antiderivative`, `integrate`), `make_interp_spline`, `_not_a_knot`, `_augknt`, `_periodic_knots`,
 //!   `_make_periodic_spline`, `_make_interp_per_full_matr`, `_woodbury_algorithm`, `_handle_lhs_derivatives`;
-//! - `scipy/interpolate/src/__fitpack.cc`: `_deBoor_D`, `_find_interval`, `_evaluate_spline`, `_coloc_matrix`, `data_matrix`;
+//! - `scipy/interpolate/_bsplines.py` also: `make_lsq_spline` (`method="norm-eq"`), `make_smoothing_spline`,
+//!   `_compute_optimal_gcv_parameter`, `_coeff_of_divided_diff` (in `lsq.rs` and `smoothing.rs`, which name their own sources);
+//! - `scipy/interpolate/src/__fitpack.cc`: `_deBoor_D`, `_find_interval`, `_evaluate_spline`, `_coloc_matrix`, `data_matrix`,
+//!   `norm_eq_lsq`;
 //! - `scipy/interpolate/_fitpack_impl.py`: `splder`, `splantider`.
 //!
 //! The translation differs from SciPy in these ways (each is also in the crate-level list of deliberate differences):

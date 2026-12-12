@@ -1122,7 +1122,67 @@ def drift(column: str):
     return compare
 
 
-def check_file(path, header, numeric, generated):
+# A GCV row (`lam_in` empty) depends on the path of Brent's minimizer, which two hosts can leave at the rounding noise of
+# the criterion (see `gcv_f`, `gcv_curv`, `gcv_kappa`). Its `lam_out` is checked within the width the Rust test allows
+# (Brent's tolerance plus where the criterion varies by less than K eps kappa f), its coefficients and the values
+# (`nu = 0` block of `eval`; the derivative blocks have no such bound here) within the same drift plus
+# `tamp ||dc/dlam||_1` times that width; the columns that are functions of `lam` (`cond1`, `c1`, `dc_dlam1`, `gcv_*`) are not
+# compared for these rows. Every other row, and every other column of a GCV row, is compared at DRIFT_RTOL.
+GCV_K = 16.0
+XATOL = 1e-5
+SQRT_EPS_SCIPY = 1.483239697419132e-8
+
+
+def vals(cell):
+    return [float(v) for v in cell.split(";")] if cell else []
+
+
+def gcv_lambda_widths(row):
+    widths = []
+    for lam, f, curv, kappa in zip(vals(row["lam_out"]), vals(row["gcv_f"]), vals(row["gcv_curv"]), vals(row["gcv_kappa"])):
+        brent = 4.0 * (SQRT_EPS_SCIPY * abs(lam) + XATOL / 3.0)
+        widths.append(brent + math.sqrt(GCV_K * 2.220446049250313e-16 * kappa * f / curv))
+    return widths
+
+
+def smoothing_drift(column: str):
+    base = drift(column)
+    derived = {"cond1", "c1", "dc_dlam1", "gcv_f", "gcv_curv", "gcv_kappa"}
+
+    def compare(old, new):
+        if old["status"] != "ok" or old["lam_in"] or new["lam_in"]:
+            return base(old, new)
+        if column in derived:
+            return None
+        widths = gcv_lambda_widths(old)
+        batch = len(widths)
+        if column == "lam_out":
+            worst = max(abs(a - b) / w for a, b, w in zip(vals(old[column]), vals(new[column]), widths))
+            return worst * DRIFT_RTOL
+        if column in ("out_c", "eval"):
+            a, b = vals(old[column]), vals(new[column])
+            if len(a) != len(b):
+                return math.inf
+            if column == "eval":
+                block = len(vals(old["query"])) * batch
+                a, b = a[:block], b[:block]
+            scale = max((abs(v) for v in a if math.isfinite(v)), default=0.0)
+            tamp, dc1 = float(old["tamp"]), vals(old["dc_dlam1"])
+            worst = 0.0
+            for i, (p, q) in enumerate(zip(a, b)):
+                if (math.isnan(p) and math.isnan(q)) or p == q:
+                    continue
+                if not (math.isfinite(p) and math.isfinite(q)):
+                    return math.inf
+                e = i % batch
+                allowed = DRIFT_RTOL * scale + tamp * dc1[e] * widths[e]
+                worst = max(worst, abs(p - q) / allowed)
+            return worst * DRIFT_RTOL
+        return base(old, new)
+    return compare
+
+
+def check_file(path, header, numeric, generated, drift_for=drift):
     if not path.is_file():
         raise SystemExit(f"missing {path}; generate the fixtures with this script")
     current_lines = path.read_text().splitlines()
@@ -1137,7 +1197,7 @@ def check_file(path, header, numeric, generated):
         column: (lambda old, new, column=column: 0.0 if old[column] == new[column] else math.inf)
         for column in header if column not in numeric and column != "id"
     }
-    comparators.update({column: drift(column) for column in numeric if column in header})
+    comparators.update({column: drift_for(column) for column in numeric if column in header})
     failures = reference_data.check(
         old_rows, new_rows, comparators, DRIFT_RTOL, {},
         labels={column: f"{column} (drift)" for column in comparators},
@@ -1186,7 +1246,7 @@ def main() -> int:
         a = check_file(SPLINE, SPLINE_HEADER, SPLINE_NUMERIC, spline_text)
         b = check_file(INTERP, INTERP_HEADER, INTERP_NUMERIC, interp_text)
         c = check_file(LSQ, LSQ_HEADER, LSQ_NUMERIC, lsq_text)
-        d = check_file(SMOOTHING, SMOOTH_HEADER, SMOOTH_NUMERIC, smoothing_text)
+        d = check_file(SMOOTHING, SMOOTH_HEADER, SMOOTH_NUMERIC, smoothing_text, drift_for=smoothing_drift)
         print(f"SciPy {scipy.__version__}, NumPy {np.__version__}, Python {platform.python_version()}")
         print(f"OK: {a} BSpline rows, {b} make_interp_spline rows, {c} make_lsq_spline rows and {d} "
               f"make_smoothing_spline rows; inputs and error rows exact, SciPy outputs within {DRIFT_RTOL:g} of the cell scale")
