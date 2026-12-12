@@ -24,6 +24,7 @@ pub(crate) mod erf;
 pub(crate) mod expint;
 pub(crate) mod gamma;
 pub(crate) mod gen_harmonic;
+pub(crate) mod hyp0f1;
 pub(crate) mod hyp1f1;
 pub(crate) mod hyp2f1;
 pub(crate) mod hyperu;

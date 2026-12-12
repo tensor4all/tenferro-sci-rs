@@ -2125,3 +2125,58 @@ calling the slow generic routine. Upstream: not reported.
   `SCIPY_DIFFERS`, which qualify only the SciPy parity check. `Df64` is written independently
   from DLMF chapters 13 and 15 and returns the `f64` kernel's value, bit for bit, only in the
   fallback regions of the mapping table. Not reported upstream.
+
+## scipy/xsf: `hyp0f1` for `x < 0` is NaN, infinite or wrong beyond `v = 171.6` and next to the poles of `v` (#15)
+
+- **Reproducer** (`uv run`, mpmath 1.3.0, SciPy 1.16.3, xsf `31177fd9a458539cf05c04d215341245d0245e53`
+  `include/xsf/cpu/hyp0f1.h`; SciPy 1.16.3 returns the same values):
+
+  ```python
+  # /// script
+  # dependencies = ["mpmath==1.3.0", "scipy==1.16.3"]
+  # ///
+  import mpmath as mp, scipy.special as sc
+  mp.mp.dps = 60
+  for args in [(200.0, -1.0), (171.7, -5.0), (171.5, -1e4), (172.5, -1e4), (-200.5, -3.0),
+               (-200.5, -1e4), (500.0, -1e5), (1e300, -1e300), (1000.0, -1e6),
+               (-1.9999999999999996, -2.969999999999999e-06), (1e-300, -1e-300)]:
+      print(args, sc.hyp0f1(*args), float(mp.hyp0f1(*args)))
+  ```
+
+  | input | xsf / SciPy 1.16.3 | mpmath |
+  | --- | --- | --- |
+  | `hyp0f1(200, -1)` | NaN | 0.9950124173117564 |
+  | `hyp0f1(171.7, -5)` | inf | 0.9712969732061368 |
+  | `hyp0f1(171.5, -1e4)` | -0.0 | -6.323264157019015e-35 |
+  | `hyp0f1(172.5, -1e4)` | NaN | -1.2788620468764994e-34 |
+  | `hyp0f1(-200.5, -3)` | NaN | 1.0150756631323303 |
+  | `hyp0f1(-200.5, -1e4)` | NaN | 4.6208286635416896e26 |
+  | `hyp0f1(500, -1e5)` | NaN | 1.4323581226092828e-118 |
+  | `hyp0f1(1e300, -1e300)` | NaN | 0.36787944117144233 |
+  | `hyp0f1(1000, -1e6)` | NaN | 7.5e-435 (`+0`) |
+  | `hyp0f1(-1.9999999999999996, -2.97e-6)` | 1.0000014850022052 | 0.9950854206606919 |
+  | `hyp0f1(1e-300, -1e-300)` | 0.0 | 5e-301 |
+
+- **Cause:** for `x < 0` xsf forms `pow(sqrt(-x), 1 - v) * gamma(v) * cyl_bessel_j(v - 1, 2 sqrt(-x))`.
+  `gamma(v)` overflows for `v > 171.62` and `pow` over- or underflows (the product is finite in all
+  the rows above), `gamma(v)` underflows for `v < -170.6` where `J_(v-1)` overflows, and the
+  product `0 * inf` is NaN. (xsf's complex overload falls back to the logarithm for this reason;
+  the real one does not.) The two-term Taylor cut `abs(x) < 1e-6 (1 + abs(v))` drops
+  `x^3 / (6 v (v+1) (v+2))`, which next to a pole of `v` is not small (0.5% at `v = -2 + 4.4e-16`);
+  its `z * z / (2 v (v+1))` underflows for `abs(z) < 1e-154` (0 for `5e-301`). `x > 0` was not
+  audited here (it needs `I_v`, issue #13).
+- **Here:** `f64` keeps xsf's wrapper (`src/xsf/hyp0f1.rs`) where the series (DLMF 16.2.1) does not
+  apply and the factors and their product are within `e^650`; elsewhere it runs the algorithms of
+  `Df64` in `f64` (`src/generic/hyp0f1.rs`: the series where it does not cancel, the relation
+  10.16.9 with the prefactor in the logarithm, and the backward recurrence in `v` where `J`
+  underflows). The Taylor cut is kept only where its next term is below `eps/4`, and its
+  `z * z` is formed as `(z/v) (z/(2(v+1)))`. Each row above is a row of `tests/data/hyp0f1.csv`
+  (the mpmath assertion) or of `f64_returns_the_correct_value_where_xsf_is_wrong` in
+  `tests/xsf_hypergeometric.rs`; the SciPy parity rows listed in `SCIPY_DIFFERS` qualify only the
+  parity check. Not reported upstream.
+- **Also (not a defect):** next to the zeros of `J_(v-1)(2 sqrt(-x))` and at a huge phase
+  (`hyp0f1(2.5, -1e150)` is `8.99e-152` in SciPy and `-8.99e-152` here: `2 sqrt(-x)` is rounded
+  to a double, and its relative rounding error `1e-16` is a phase error of `1e134` radians; mpmath
+  at the exact `sqrt` agrees with neither). The tests' `scale` column (the condition number)
+  covers this: both values are within the a priori bound, which is what the parity test checks
+  for `hyp0f1`.

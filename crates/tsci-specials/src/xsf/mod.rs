@@ -34,6 +34,7 @@ pub(crate) mod faddeeva;
 pub(crate) mod fresnl;
 pub(crate) mod gamma;
 pub(crate) mod gen_harmonic;
+pub(crate) mod hyp0f1;
 pub(crate) mod hyp2f1;
 pub(crate) mod hyp_f64;
 pub(crate) mod hyperu;
