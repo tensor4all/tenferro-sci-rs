@@ -214,11 +214,11 @@ impl<T: Scalar> CubicSpline<T> {
                 .map(|k| (y[k + batch] - y[k]).fdiv(T::from_real(dx[k / batch])))
                 .collect();
             if n == 2 {
-                // Not-a-knot and periodic both mean the secant slope here (SciPy: "this change is just a convention").
-                if matches!(start, Resolved::NotAKnot) || periodic {
+                // Not-a-knot and periodic (resolved to not-a-knot above) both mean the secant slope here (SciPy: "this change is just a convention").
+                if matches!(start, Resolved::NotAKnot) {
                     start = Resolved::Derivative(1, slope.clone());
                 }
-                if matches!(end, Resolved::NotAKnot) || periodic {
+                if matches!(end, Resolved::NotAKnot) {
                     end = Resolved::Derivative(1, slope.clone());
                 }
             }
