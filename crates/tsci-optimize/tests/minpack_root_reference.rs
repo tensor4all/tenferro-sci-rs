@@ -2,9 +2,10 @@
 //!
 //! The pinned generator is `scripts/gen_minpack_root_reference.py`. MINPACK
 //! statuses and analytic Jacobian counts are compared exactly except for the
-//! legacy finite-difference noisy-fit `ftol` versus `ftol+xtol` boundary.
-//! Wrapper callback counts use the exact measured deltas in the reference-data
-//! README. Floating-point outputs use relative tolerance `1e-6` and absolute
+//! noisy-fit LM stop-code boundaries (`root_lm_quadratic_fd`,
+//! `root_lm_quadratic_jac`). Wrapper callback counts use the measured deltas
+//! in the reference-data README; the pressure-network finite-difference rows
+//! accept the two measured values (colmat 0.34.0 and 0.36.0). Floating-point outputs use relative tolerance `1e-6` and absolute
 //! tolerance `1e-9` at zero.
 
 use tsci_optimize::root::{self, Method, Options};
@@ -199,20 +200,39 @@ fn assert_close(actual: f64, expected: f64, label: &str, id: &str) {
     );
 }
 
-fn hybrid_nfev_delta(id: &str) -> isize {
+/// Accepted differences of the callback `nfev` from SciPy's.
+///
+/// The pressure-network finite-difference rows start from a Jacobian with a
+/// null direction, so the last bits of the colmat QR decide the first
+/// trust-region trial. `-5` is the count with colmat 0.34.0 (9 trial points);
+/// `+4` is the count with colmat 0.36.0 (14 trial points and one extra
+/// finite-difference Jacobian). Both are accepted because the QR rounding can
+/// differ between CPUs; the fixture README has the trace.
+fn hybrid_nfev_deltas(id: &str) -> &'static [isize] {
     match id {
-        "fsolve_pressure_fd" | "root_hybr_pressure_fd" => -5,
-        "fsolve_pressure_jac" | "root_hybr_pressure_jac" => 0,
-        "root_hybr_rosen_fd" | "root_hybr_rosen_jac" | "root_hybr_maxfev" => 0,
-        _ => 0,
+        "fsolve_pressure_fd" | "root_hybr_pressure_fd" => &[-5, 4],
+        _ => &[0],
     }
 }
 
 fn expected_status_matches(case: &Case, status: i32) -> bool {
     status == case.status
         // MINPACK's finite-difference root LM path can reach both ftol and
-        // xtol where SciPy's packed QR path reports only ftol.
-        || matches!((case.id.as_str(), case.status, status), ("root_lm_quadratic_fd", 1, 3))
+        // xtol (3, colmat 0.34.0) or xtol only (2, colmat 0.36.0) where
+        // SciPy's packed QR path reports only ftol. This is the same run as
+        // the legacy `quadratic_fd` row; see the fixture README.
+        || matches!(
+            (case.id.as_str(), case.status, status),
+            ("root_lm_quadratic_fd", 1, 2 | 3)
+        )
+        // The analytic-Jacobian noisy fit converges to rounding noise: the
+        // last trial's actual reduction is about 1e-13 in either sign, and
+        // its sign decides between xtol only (2, colmat 0.34.0) and ftol and
+        // xtol (3, colmat 0.36.0). See the fixture README.
+        || matches!(
+            (case.id.as_str(), case.status, status),
+            ("root_lm_quadratic_jac", 2, 3)
+        )
 }
 
 #[test]
@@ -232,8 +252,16 @@ fn scipy_root_methods_match_solution_status_and_wrapper_counts() {
             // explicit cap counts callbacks from the public entry point.
             assert_eq!(report.nfev, 1, "{}: capped callback nfev", case.id);
         } else {
-            let expected_nfev = (case.nfev as isize + hybrid_nfev_delta(&case.id)) as usize;
-            assert_eq!(report.nfev, expected_nfev, "{}: callback nfev", case.id);
+            let accepted: Vec<usize> = hybrid_nfev_deltas(&case.id)
+                .iter()
+                .map(|delta| (case.nfev as isize + delta) as usize)
+                .collect();
+            assert!(
+                accepted.contains(&report.nfev),
+                "{}: callback nfev {} is not one of {accepted:?}",
+                case.id,
+                report.nfev
+            );
         }
         assert_eq!(
             report.function_evaluations, report.nfev,

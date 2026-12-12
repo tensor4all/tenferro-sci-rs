@@ -15,18 +15,20 @@
 //!
 //! | `scipy.optimize` | `tsci_optimize::least_squares` | Agreement |
 //! |---|---|---|
-//! | `least_squares(method="lm")` | [`least_squares`], [`least_squares_with_jacobian`] | SciPy 1.16.3 solutions, costs, statuses, and default wrapper `nfev` match on committed Rosenbrock, linear, and noisy quadratic cases; the noisy quadratic's final finite-difference optimality has the measured rounding difference below |
-//! | `leastsq` | [`leastsq`], [`leastsq_with_jacobian`] | Same MINPACK solver and residual/Jacobian conventions; `nfev` includes finite-difference residual probes as in SciPy's legacy wrapper; the noisy finite-difference quadratic reports ftol+xtol (info 3) where SciPy reports ftol (ier 1) |
+//! | `least_squares(method="lm")` | [`least_squares`], [`least_squares_with_jacobian`] | SciPy 1.16.3 solutions, costs, statuses, and default wrapper `nfev` match on committed Rosenbrock, linear, and noisy quadratic cases, except that the noisy finite-difference quadratic stops with status 4 (ftol and xtol) where SciPy reports 1 (gtol) with colmat 0.36.0; its final finite-difference optimality has the measured rounding difference below |
+//! | `leastsq` | [`leastsq`], [`leastsq_with_jacobian`] | Same MINPACK solver and residual/Jacobian conventions; `nfev` includes finite-difference residual probes as in SciPy's legacy wrapper; the noisy finite-difference quadratic reports xtol (info 2) with colmat 0.36.0 and ftol+xtol (info 3) with 0.34.0 where SciPy reports ftol (ier 1) |
 //!
 //! MINPACK's original packed `qrfac`/`qrsolv` work arrays are replaced by
 //! `colmat::Mat::col_piv_qr` and its least-squares solve. This changes rounding
-//! and may change iteration counts or exit codes near termination boundaries.
+//! and may change iteration counts or exit codes near termination boundaries;
+//! the reference-data README in `tests/data/minpack` records the traces for the
+//! rows that moved between colmat 0.34.0 and 0.36.0.
 //! The noisy quadratic callback evaluates `a * (x * x)`, matching the
 //! square-first arithmetic in SciPy's fixture generator. With the same callback
 //! arithmetic, the default modern `least_squares` status and counts match SciPy;
 //! its final finite-difference `optimality` can differ by less than `1e-7`.
-//! Legacy finite-difference `leastsq` still reaches both ftol and xtol (info 3)
-//! where SciPy reaches ftol only (ier 1); the analytic-Jacobian root LM fixture
+//! Legacy finite-difference `leastsq` still stops on xtol alone (info 2) or on
+//! ftol and xtol (info 3) where SciPy reaches ftol only (ier 1); the analytic-Jacobian root LM fixture
 //! matches SciPy's status. The returned quadratic parameters are checked with
 //! the analytic stationarity residual. This remaining legacy boundary reflects
 //! the different QR/damped-solve paths: this crate uses colmat instead of
