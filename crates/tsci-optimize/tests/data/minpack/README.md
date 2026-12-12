@@ -45,6 +45,10 @@ relative. It has one recorded exception, for the `optimality` of
 optimality (about `1.2e-11`) is the rounding residue of `Jᵀr`. On one Ubuntu
 24.04 GitHub runner host, it differs from the generation host by `1.8e-5`
 relative, which is `2.2e-16` absolute. Another runner host reproduces it exactly.
+The Rust test likewise bounds this row's optimality difference at the `gtol`
+floor (`1e-8`) rather than at SciPy's last bits: the same run reports `1.2e-10` on
+one GitHub runner and `1.2e-11` on the generation host (main red at
+`dff203f0`, run 48985011714), both far below `1e-8`.
 
 SciPy reports `least_squares(method="lm").nfev` excluding function calls used
 only to estimate a numerical Jacobian (since SciPy 1.16). The Rust report's
