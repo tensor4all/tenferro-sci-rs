@@ -667,7 +667,11 @@ fn check_interp_row<T: Conv>(worst: &mut Worst, r: &Row) {
     let result = make_interp_spline(&x, &y, &batch_shape, k, t, &bc);
     if r.get("status") == "error" {
         let error = result.expect_err(&id);
-        assert_eq!(variant(&error), r.get("rust_error"), "{id}: {error}");
+        // `a|b`: both errors are correct, which one depends on the rounding of a badly scaled system (see the generator)
+        assert!(
+            r.get("rust_error").split('|').any(|v| v == variant(&error)),
+            "{id}: {error}"
+        );
         return;
     }
     let spl = result.unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -846,12 +850,18 @@ fn lsq_rows_match_scipy() {
     worst.print("lsq.csv");
 }
 
-/// Brent's bounded method stops when the bracket half-width is at most `tol2 - ...` with
-/// `tol1 = sqrt(2.2e-16) |x| + xatol / 3` (xatol = 1e-5); two runs whose objective values differ by rounding can
-/// stop at different points of the final bracket, which is at most `2 tol1` wide on each side of the minimum
-/// estimate, so `lam` is compared within four times `tol1` at SciPy's `lam`.
-fn lambda_tolerance(lam_scipy: f64) -> f64 {
-    4.0 * (1.483_239_697_419_132_6e-8 * lam_scipy.abs() + 1e-5 / 3.0)
+/// The tolerance on a GCV `lam`: Brent's stopping rule plus the flatness of the criterion.
+///
+/// Brent's bounded method stops with a bracket whose half-width is at most `2 tol1`, `tol1 = sqrt(2.2e-16) lam + xatol / 3`
+/// (`xatol = 1e-5`), around its estimate; two runs that follow the same path stop at points within four times `tol1`.
+/// The runs can leave the common path, though: the criterion is evaluated with rounding noise `nu = K eps kappa f`
+/// (`kappa` the larger condition number of the two banded systems it solves, `f` its value at the minimum), and
+/// evaluations that differ by less than `nu` cannot be ordered. Any `lam` with `f(lam) - f(lam*) <= nu` can then be
+/// returned, which is `|lam - lam*| <= sqrt(nu / curv)` for the curvature `curv = f''(lam*) / 2` that the generator
+/// measures on SciPy's own criterion.
+fn lambda_tolerance(lam_scipy: f64, f: f64, curvature: f64, kappa: f64) -> f64 {
+    let brent = 4.0 * (1.483_239_697_419_132_6e-8 * lam_scipy.abs() + 1e-5 / 3.0);
+    brent + (K * EPS * kappa * f / curvature).sqrt()
 }
 
 fn check_smoothing_row(worst: &mut Worst, r: &Row) {
@@ -871,7 +881,11 @@ fn check_smoothing_row(worst: &mut Worst, r: &Row) {
     let result = make_smoothing_spline(&x, &y, &batch_shape, w_opt, lam);
     if r.get("status") == "error" {
         let error = result.expect_err(&id);
-        assert_eq!(variant(&error), r.get("rust_error"), "{id}: {error}");
+        // `a|b`: both errors are correct, which one depends on the rounding of a badly scaled system (see the generator)
+        assert!(
+            r.get("rust_error").split('|').any(|v| v == variant(&error)),
+            "{id}: {error}"
+        );
         return;
     }
     let spl = result.unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -884,6 +898,11 @@ fn check_smoothing_row(worst: &mut Worst, r: &Row) {
     assert_eq!(want_c.len(), (n + 2) * batch, "{id}");
     // the observed difference of the GCV lam, per batch entry
     let lam_scipy = r.values("lam_out");
+    let (gcv_f, gcv_curv, gcv_kappa) = (
+        r.values("gcv_f"),
+        r.values("gcv_curv"),
+        r.values("gcv_kappa"),
+    );
     let mut dlam = vec![0.0; batch];
     if lam.is_none() {
         let got = smoothing_spline_gcv_lambda(&x, &y, &batch_shape, w_opt)
@@ -892,7 +911,8 @@ fn check_smoothing_row(worst: &mut Worst, r: &Row) {
         assert_eq!(lam_scipy.len(), batch, "{id}");
         for e in 0..batch {
             dlam[e] = (got[e] - lam_scipy[e]).abs();
-            worst.record("gcv lambda", &id, dlam[e], lambda_tolerance(lam_scipy[e]));
+            let tolerance = lambda_tolerance(lam_scipy[e], gcv_f[e], gcv_curv[e], gcv_kappa[e]);
+            worst.record("gcv lambda", &id, dlam[e], tolerance);
         }
     }
     let (cond, c1, dc1) = (r.values("cond1"), r.values("c1"), r.values("dc_dlam1"));

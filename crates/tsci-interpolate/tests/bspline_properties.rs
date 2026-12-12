@@ -870,12 +870,13 @@ fn lsq_error_contract() {
     // the bound test is against the base interval t[k]..t[n], also for a point between t[n] and t[n + 1]
     // (SciPy tests `x[-1] > t[-k]` and then writes out of bounds) and for k = 0 (SciPy does not test)
     let unclamped: Vec<f64> = (0..12).map(|i| i as f64).collect();
-    let xs: Vec<f64> = (0..20).map(|i| 3.0 + 0.2 * i as f64).collect();
+    // t[n] = 8 and t[n + 1] = 9: the last point 8.32 passes SciPy's test and is outside the base interval
+    let xs: Vec<f64> = (0..20).map(|i| 3.0 + 0.28 * i as f64).collect();
     let ys = vec![0.0; 20];
-    assert_eq!(
+    assert!(matches!(
         fit(&xs, &ys, &unclamped, 3, None),
-        Err(BSplineError::OutOfBounds { value: 6.8 })
-    );
+        Err(BSplineError::OutOfBounds { value }) if value > 8.0 && value <= 8.33
+    ));
     assert_eq!(
         fit(
             &[0.5, 1.5, 2.5, 3.5],
@@ -960,18 +961,53 @@ fn smoothing_without_penalty_is_the_natural_interpolating_spline() {
     report();
 }
 
+/// `max_j sum_i |(W^{-1} E)[i, j]|` of the penalty matrix of SciPy's equations: column `j` of `E` holds the
+/// divided-difference coefficients of the five abscissae around `x[j]`, times `6 (x[j + 2] - x[j - 2])` in the interior
+/// and `6` at the four end columns, and `W^{-1}` divides row `i` by `w[i]`. An upper bound of the 1-norm, with the
+/// coefficient `1 / prod_{k != i} (x[i] - x[k])` written out.
+fn penalty_norm(x: &[f64], w: &[f64]) -> f64 {
+    let n = x.len();
+    let divided = |lo: usize, hi: usize| -> Vec<f64> {
+        (lo..hi)
+            .map(|i| {
+                1.0 / (lo..hi)
+                    .filter(|&k| k != i)
+                    .map(|k| x[i] - x[k])
+                    .product::<f64>()
+            })
+            .collect()
+    };
+    let column = |lo: usize, hi: usize, factor: f64| -> f64 {
+        divided(lo, hi)
+            .iter()
+            .enumerate()
+            .map(|(a, c)| (6.0 * factor * c / w[lo + a]).abs())
+            .sum()
+    };
+    let mut norm = column(0, 3, 1.0).max(column(0, 4, 1.0));
+    norm = norm.max(column(n - 4, n, 1.0)).max(column(n - 3, n, 1.0));
+    for j in 2..n - 2 {
+        norm = norm.max(column(j - 2, j + 3, x[j + 2] - x[j - 2]));
+    }
+    norm
+}
+
 #[test]
 fn smoothing_reproduces_lines_and_trades_misfit_for_roughness_monotonically() {
     let (x, y) = smoothing_data(24);
     let w: Vec<f64> = (0..24).map(|i| 0.5 + (i % 3) as f64 * 0.4).collect();
     // a line has no curvature to penalize: reproduced for every lam
     let line: Vec<f64> = x.iter().map(|v| 0.7 - 1.9 * v).collect();
+    // the system `X + lam W^{-1} E` has norm about `1 + lam ||W^{-1} E||_1` and an inverse of order one, so the
+    // rounding error of the solve is `K eps ||y||_inf (1 + lam ||W^{-1} E||_1)`
+    let penalty = penalty_norm(&x, &w);
+    let y_max = line.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     for lam in [0.0, 1e-3, 1.0, 1e4] {
         let s = make_smoothing_spline(&x, &line, &[], Some(&w), Some(lam)).unwrap();
         let values = s.eval(&x);
         for (g, want) in values.iter().zip(&line) {
-            // 4 is the largest |coefficient map| row sum of these abscissae times the natural-basis conditioning
-            assert_close("line", *g, *want, 4.0 * 1e4 * (1.0 + lam));
+            let magnitude = y_max * (1.0 + lam * penalty);
+            assert_close("line", *g, *want, magnitude);
         }
     }
     // the penalized objective is minimized, so as lam grows the roughness never increases and the misfit never decreases
@@ -995,18 +1031,22 @@ fn smoothing_reproduces_lines_and_trades_misfit_for_roughness_monotonically() {
         &w,
     );
     assert!(roughness < 1e-9, "{roughness}");
+    report();
 }
 
 #[test]
 fn smoothing_weights_and_lambda_scale_together_and_batches_are_independent() {
     let (x, y) = smoothing_data(20);
     let w: Vec<f64> = (0..20).map(|i| 0.5 + (i % 4) as f64 * 0.25).collect();
-    let (alpha, lam) = (4.0, 0.03);
+    let (alpha, lam) = (3.0, 0.03);
     // the objective for (alpha w, alpha lam) is alpha times that for (w, lam)
     let base = make_smoothing_spline(&x, &y, &[], Some(&w), Some(lam)).unwrap();
     let w4: Vec<f64> = w.iter().map(|v| alpha * v).collect();
     let scaled = make_smoothing_spline(&x, &y, &[], Some(&w4), Some(alpha * lam)).unwrap();
-    let scale: f64 = base.coefficients().iter().map(|v| v.abs()).sum::<f64>() * 1e4;
+    // both systems are `X + lam W^{-1} E` up to rounding, with norm about `1 + lam ||W^{-1} E||_1` (see the line test)
+    let penalty = penalty_norm(&x, &w);
+    let scale: f64 =
+        base.coefficients().iter().map(|v| v.abs()).sum::<f64>() * (1.0 + lam * penalty);
     for (g, b) in scaled.coefficients().iter().zip(base.coefficients()) {
         assert_close("alpha w, alpha lam", *g, *b, scale);
     }
@@ -1035,7 +1075,7 @@ fn smoothing_weights_and_lambda_scale_together_and_batches_are_independent() {
     let fit = make_smoothing_spline(&x, &batch_y, &[2], Some(&w), None).unwrap();
     let first = make_smoothing_spline(&x, &y, &[], Some(&w), Some(lams[0])).unwrap();
     let second = make_smoothing_spline(&x, &y2, &[], Some(&w), Some(lams[1])).unwrap();
-    let magnitude = 1e4
+    let magnitude = (1.0 + lams[0].max(lams[1]) * penalty)
         * first
             .coefficients()
             .iter()
