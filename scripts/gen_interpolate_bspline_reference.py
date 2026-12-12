@@ -302,6 +302,16 @@ def build_spline_rows() -> list[dict]:
     emit_spline_rows(rows, "complex_batch_k5", 5, clamped(5, internal, 0.0, 4.0),
                      coeffs(len(clamped(5, internal, 0, 4)) - 6, 2, complex_=True), "false")
     emit_spline_rows(rows, "complex_periodic_k2", 2, -0.7 + 0.5 * np.arange(2 + 6 + 1), coeffs(6, complex_=True), "periodic")
+    # periodic integration over many periods of 0.1: (b - a) / period is not an integer in floating point
+    # for these limits (Python's divmod then rounds it, which `py_divmod` must reproduce)
+    t_short = np.array([-0.2, -0.1, 0.0, 0.05, 0.1, 0.2, 0.3])
+    spl_short = BSpline(t_short, np.array([0.3, -1.0, 0.7, 0.2]), 2, extrapolate="periodic")
+    for lo, hi in ((0.0, 16.231), (0.0, 18.274), (0.0, 8.123), (-6.306, 0.0), (0.0, 6.306)):
+        out = spl_short.integrate(lo, hi, extrapolate="periodic")
+        re, im = pair(out)
+        rows.append(spline_row(**describe("periodic_many_periods_k2", 2, t_short, spl_short.c, "periodic"), status="ok",
+                               op="integrate", call_extrapolate="periodic", a=repr(float(lo)), b=repr(float(hi)),
+                               out_re=re, out_im=im))
     # basis elements
     for knots in ([0, 1], [0, 1, 2], [0, 1, 1, 2], [0, 1, 2, 3, 4], [-1.0, 0.0, 0.5, 2.0, 2.0, 5.0], [0, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2]):
         for mode in ("true", "false", "periodic"):
@@ -560,9 +570,16 @@ def build_interp_rows() -> list[dict]:
         add(cid=f"periodic_n60_k{k}", x=xl, y=yy, k=k, bc=("periodic",),
             query=np.concatenate([xl[:5], xl[-5:], np.linspace(xl[0] - 3.0, xl[-1] + 4.0, 23)]))
     # SciPy's periodic check is np.allclose(y[0], y[-1], atol=1e-15) with the default rtol = 1e-5
-    ycl = f(xn)
+    ycl = f(xn) + 2.0
     ycl[-1] = ycl[0] * (1 + 4e-6)
     add(cid="periodic_close_not_equal_k3", x=xn, y=ycl, k=3, bc=("periodic",))
+    ycl_dense = np.array([1.5, -0.5, 0.4, 1.5 * (1 - 9e-6)])
+    add(cid="periodic_close_not_equal_dense_k4", x=xs3, y=ycl_dense, k=4, bc=("periodic",))
+    ycl_over = f(xn) + 2.0
+    ycl_over[-1] = ycl_over[0] * (1 + 2e-5)
+    add(cid="err_periodic_just_over_rtol", x=xn, y=ycl_over, k=3, bc=("periodic",), error_kind="PeriodicEndpointMismatch")
+    add(cid="err_periodic_zero_vs_tiny", x=xn, y=np.concatenate([[0.0], f(xn)[1:-1], [1e-14]]), k=3, bc=("periodic",),
+        error_kind="PeriodicEndpointMismatch")
     # batch shapes
     yb = np.stack([f(xn), np.cos(xn), xn * xn - 1.0, 0.5 - xn], axis=1).reshape(len(xn), 2, 2)
     add(cid="batch_2x2_default_k3", x=xn, y=yb, k=3)
