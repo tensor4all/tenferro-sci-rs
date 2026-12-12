@@ -88,34 +88,64 @@ def build_cases() -> list[tuple[str, tuple[float, float], tuple[float, float], s
     def add(fn: str, re_dd: tuple[float, float], im_dd: tuple[float, float], kind: str):
         cases.append((fn, norm_dd(*re_dd), norm_dd(*im_dd), kind))
 
-    # 1. Algorithm switches for loggamma (f64 switches at 0.2, 0.1, 7; Df64 at 0.35, 0.1, 22)
-    z1_r35 = two_sum(1.0, 0.35)
-    z2_r35 = two_sum(2.0, 0.35)
+    # 1. Algorithm switches for loggamma (f64 switches at 0.2, 0.1, 7; Df64 at 0.40 / 0.80, 0.1, 22)
+    z1_l40 = two_sum(1.0, -0.40)
+    z1_r40 = two_sum(1.0, 0.40)
+    z2_r80 = two_sum(2.0, 0.80)
     lg_switches = [
-        # Near zeros at 1 and 2 (f64 radius 0.2, Df64 radius 0.35)
+        # Near zeros at 1 and 2 (f64 radius 0.2, Df64 radii 0.40 around 1 and 0.80 around 2)
         ((1.0, 1e-25), (0.0, 1e-25), "zero_1_lo"),
         ((1.0, -3e-28), (1e-26, 0.0), "zero_1_lo_neg"),
         ((2.0, 1e-25), (0.0, -1e-25), "zero_2_lo"),
         ((1.2, -1e-20), (0.0, 0.0), "switch_taylor1_f64_in"),
         ((1.2, 1e-20), (0.0, 0.0), "switch_taylor1_f64_out"),
-        ((z1_r35[0], z1_r35[1] - 1e-25), (0.0, 0.0), "switch_taylor1_df64_in"),
-        ((z1_r35[0], z1_r35[1] + 1e-25), (0.0, 0.0), "switch_taylor1_df64_out"),
-        ((z1_r35[0], z1_r35[1] - 1e-22), (1e-12, 0.0), "switch_taylor1_df64_cmplx_in"),
-        ((z1_r35[0], z1_r35[1] + 1e-22), (1e-12, 0.0), "switch_taylor1_df64_cmplx_out"),
-        ((z2_r35[0], z2_r35[1] - 1e-25), (0.0, 0.0), "switch_taylor2_df64_in"),
-        ((z2_r35[0], z2_r35[1] + 1e-25), (0.0, 0.0), "switch_taylor2_df64_out"),
-        ((z2_r35[0], z2_r35[1] - 1e-22), (-1e-12, 0.0), "switch_taylor2_df64_cmplx_in"),
-        ((z2_r35[0], z2_r35[1] + 1e-22), (-1e-12, 0.0), "switch_taylor2_df64_cmplx_out"),
-        ((1.21, 0.0), (0.279, 0.0), "taylor1_diag_in"),
-        ((1.21, 0.0), (0.281, 0.0), "taylor1_diag_out"),
-        ((2.21, 0.0), (-0.279, 0.0), "taylor2_diag_in"),
-        ((2.21, 0.0), (-0.281, 0.0), "taylor2_diag_out"),
+        # |z - 1| = 0.40 switch: left side crosses taylor1 <-> recurrence, right side crosses taylor1 <-> taylor2
+        ((z1_l40[0], z1_l40[1] + 1e-25), (0.0, 0.0), "switch_taylor1_left_df64_in"),
+        ((z1_l40[0], z1_l40[1] - 1e-25), (0.0, 0.0), "switch_taylor1_left_df64_out"),
+        ((z1_r40[0], z1_r40[1] - 1e-25), (0.0, 0.0), "switch_taylor1_df64_in"),
+        ((z1_r40[0], z1_r40[1] + 1e-25), (0.0, 0.0), "switch_taylor1_df64_out"),
+        ((z1_r40[0], z1_r40[1] - 1e-22), (1e-12, 0.0), "switch_taylor1_df64_cmplx_in"),
+        ((z1_r40[0], z1_r40[1] + 1e-22), (1e-12, 0.0), "switch_taylor1_df64_cmplx_out"),
+        # |z - 2| = 0.80 switch: crosses taylor2 <-> recurrence
+        ((z2_r80[0], z2_r80[1] - 1e-25), (0.0, 0.0), "switch_taylor2_df64_in"),
+        ((z2_r80[0], z2_r80[1] + 1e-25), (0.0, 0.0), "switch_taylor2_df64_out"),
+        ((z2_r80[0], z2_r80[1] - 1e-22), (-1e-12, 0.0), "switch_taylor2_df64_cmplx_in"),
+        ((z2_r80[0], z2_r80[1] + 1e-22), (-1e-12, 0.0), "switch_taylor2_df64_cmplx_out"),
+        ((1.24, 0.0), (0.319, 0.0), "taylor1_diag_in"),
+        ((1.24, 0.0), (0.321, 0.0), "taylor1_diag_out"),
+        ((1.52, 0.0), (0.639, 0.0), "taylor2_diag_in"),
+        ((1.52, 0.0), (0.641, 0.0), "taylor2_diag_out"),
+        # Dense coverage of the [1.35, 1.65] x [0, 0.35] region between z = 1 and z = 2
+        # (including reviewer cases 1.391+0i and 1.3768+0.01555i, plus outer corners)
+        ((1.391, 0.0), (0.0, 0.0), "gap_1p391_real"),
+        ((1.3768, 0.0), (0.01555, 0.0), "gap_1p3768_0p01555i"),
+        ((1.35, 0.0), (0.0, 0.0), "gap_1p35_0"),
+        ((1.35, 0.0), (0.15, 0.0), "gap_1p35_0p15"),
+        ((1.35, 0.0), (0.35, 0.0), "gap_1p35_0p35"),
+        ((1.42, 0.0), (0.0, 0.0), "gap_1p42_0"),
+        ((1.42, 0.0), (0.20, 0.0), "gap_1p42_0p20"),
+        ((1.4616, 0.0), (0.0, 0.0), "gap_1p4616_min"),
+        ((1.4616, 0.0), (0.05, 0.0), "gap_1p4616_0p05"),
+        ((1.4616, 0.0), (0.35, 0.0), "gap_1p4616_0p35"),
+        ((1.50, 0.0), (0.0, 0.0), "gap_1p50_0"),
+        ((1.50, 0.0), (-0.25, 0.0), "gap_1p50_m0p25"),
+        ((1.58, 0.0), (0.0, 0.0), "gap_1p58_0"),
+        ((1.58, 0.0), (0.30, 0.0), "gap_1p58_0p30"),
+        ((1.65, 0.0), (0.0, 0.0), "gap_1p65_0"),
+        ((1.65, 0.0), (0.35, 0.0), "gap_1p65_0p35"),
+        ((1.25, 0.0), (0.35, 0.0), "gap_outer_1p25_0p35"),
+        ((1.20, 0.0), (0.40, 0.0), "gap_outer_1p20_0p40"),
+        ((1.30, 0.0), (0.40, 0.0), "gap_outer_1p30_0p40"),
+        ((1.26, 0.0), (0.302, 0.0), "gap_disc_intersect_in"),
+        ((1.26, 0.0), (0.305, 0.0), "gap_disc_intersect_out"),
         # Reflection boundary Re(z) = 0.1
         ((0.1, -1e-25), (1.5, 0.0), "switch_refl_left"),
         ((0.1, 1e-25), (1.5, 0.0), "switch_refl_right"),
         ((0.1, -1e-25), (-1.5, 0.0), "switch_refl_left_negim"),
         ((0.1, 1e-25), (-1.5, 0.0), "switch_refl_right_negim"),
-        # Stirling boundaries Re(z) = 7, 22 and |Im(z)| = 7, 22
+        # Stirling boundaries Re(z) = 7, 22, |Im(z)| = 4 (Df64 recurrence target), 7, 22
+        ((3.5, 0.0), (4.0, -1e-25), "switch_rec_y4_lo"),
+        ((3.5, 0.0), (4.0, 1e-25), "switch_rec_y4_hi"),
         ((7.0, -1e-20), (2.5, 0.0), "switch_stir_x7_lo"),
         ((7.0, 1e-20), (2.5, 0.0), "switch_stir_x7_hi"),
         ((22.0, -1e-25), (3.5, 0.0), "switch_stir_x22_lo"),
@@ -176,6 +206,12 @@ def build_cases() -> list[tuple[str, tuple[float, float], tuple[float, float], s
         ((-120.25, 0.0), (0.1, 0.0), "large_neg_re_small_im"),
         ((165.0, 0.0), (5.0, 0.0), "near_overflow"),
         ((-165.5, 0.0), (1e-5, 0.0), "near_underflow_gamma_overflow_rgamma"),
+        # High-phase finite well-scaled points along x ln(y) ~ (pi/2) y where
+        # |Im loggamma(z)| is 1e4..1e6+ and phase error scales with |loggamma(z)| * 2^-106
+        ((413.0, 0.0), (2000.0, 0.0), "high_phase_2e3"),
+        ((1200.0, 0.0), (7000.0, 0.0), "high_phase_7e3"),
+        ((13650.0, 0.0), (100000.0, 0.0), "high_phase_1e5"),
+        ((13650.0, 0.0), (-100000.0, 0.0), "high_phase_m1e5"),
     ]
     for r, i, kind in gam_cases:
         add("gamma", r, i, kind)
