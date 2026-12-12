@@ -487,10 +487,13 @@ fn hyp0f1_basic_real_values_positive<T: Num>() {
     }
 }
 
+/// The `z > 0` cases of "hyp0f1 basic real values" and of "hyp0f1 poles" (xsf's `z = 1`: the pole
+/// check precedes the `z > 0` path, so the second part already holds; the first needs `cyl_bessel_i`).
 #[test]
 #[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
-fn hyp0f1_positive_x_basic_real_values_test() {
+fn hyp0f1_positive_x_basic_real_values_and_poles_test() {
     for_both!(hyp0f1_basic_real_values_positive);
+    for_both!(hyp0f1_poles_positive);
 }
 
 /// "hyp0f1 poles": a non-positive integer `v` is NaN. xsf's `z = 1`; `z = -1` is added here (the
@@ -512,12 +515,6 @@ fn hyp0f1_poles_positive<T: Num>() {
         let out = tsci_specials::hyp0f1(T::from_f64(v), T::from_f64(1.0));
         assert!(out.is_nan(), "[{}] hyp0f1({v}, 1) = {out:?}", T::NAME);
     }
-}
-
-#[test]
-#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
-fn hyp0f1_positive_x_poles_test() {
-    for_both!(hyp0f1_poles_positive);
 }
 
 /// "hyp0f1 zeros": `x = 0` is exactly 1 for every `v` that is not a pole.
@@ -698,13 +695,7 @@ fn f64_returns_the_correct_value_where_xsf_is_wrong() {
             1e-13,
             "NaN (Gamma(v) overflows for v > 171.6)",
         ),
-        (
-            "hyp0f1",
-            &[171.7, -5.0],
-            0.9712969732061368,
-            1e-13,
-            "inf",
-        ),
+        ("hyp0f1", &[171.7, -5.0], 0.9712969732061368, 1e-13, "inf"),
         (
             "hyp0f1",
             &[171.5, -1e4],

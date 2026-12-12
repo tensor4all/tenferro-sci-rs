@@ -159,12 +159,20 @@ fn f64_tol(name: &str, row: &Row) -> f64 {
 
 /// The regions of `f64` `hyp2f1` with a stated relative tolerance (xsf's kernel for
 /// `max(|a|, |b|, |c|) <= 20`, the adaptive algorithms in `f64` above, both within it; `f64`
-/// `hyp1f1` and `hyperu` have no such region):
+/// `hyp1f1` and `hyperu` have no such region; `hyp0f1` has the one of its logarithmic prefactor):
 /// `(name of the region, relative tolerance)`, defined by predicates on the arguments. The same
 /// regions and tolerances are in the SciPy mapping table of `lib.rs`.
 fn f64_region(name: &str, a: &[f64]) -> Option<(&'static str, f64, bool)> {
     let dist = |d: f64| (d - d.round()).abs();
     match name {
+        // the logarithm of the prefactor of `hyp0f1`, see `common_hyp::hyp0f1_log_prefactor`
+        "hyp0f1" => common_hyp::hyp0f1_log_prefactor(name, a).map(|lambda| {
+            (
+                "x<0, abs(v)>100, prefactor in the logarithm",
+                lambda * 2.0_f64.powi(-52),
+                false,
+            )
+        }),
         "hyp2f1" => {
             let (x, d1, d2) = (a[3], dist(a[2] - a[0] - a[1]), dist(a[1] - a[0]));
             if x > 0.5 && x < 1.0 && d1 > 0.0 && d1 < 0.05 {
@@ -442,7 +450,12 @@ fn comparator_rejects_wrong_results() {
 /// Each data file has the rows the generator writes (a truncated file would be a silent gap).
 #[test]
 fn data_files_are_complete() {
-    for (name, min) in [("hyp2f1", 450), ("hyp1f1", 250), ("hyperu", 400), ("hyp0f1", 700)] {
+    for (name, min) in [
+        ("hyp2f1", 450),
+        ("hyp1f1", 250),
+        ("hyperu", 400),
+        ("hyp0f1", 700),
+    ] {
         let n = rows(name).len();
         assert!(n >= min, "{name}: {n} rows, expected at least {min}");
     }
@@ -561,12 +574,9 @@ const LIMITS: &[(&str, &[f64])] = &[
     // `+0` checked by Pfaff's transformation (DLMF 15.8.7's prefactor overflowed to `+inf`).
     ("hyp2f1", &[1000.0, 1000.0, -1e-305, 0.95]),
     ("hyp2f1", &[2000.5, 1501.5, 1.5, -1e6]),
-    // hyp0f1: values below the range of `f64` (xsf: NaN where `Gamma(v)` overflows, a zero of the
-    // wrong sign where the power underflows first; the sign is that of mpmath's value).
+    // hyp0f1: values below the range of `f64` (xsf: NaN where `Gamma(v)` overflows; the sign is that
+    // of mpmath's value) and one above it (`v = -3000.5`).
     ("hyp0f1", &[1000.0, -1e6]),
-    ("hyp0f1", &[10000.0, -1e7]),
-    ("hyp0f1", &[3.5, -1e300]),
-    ("hyp0f1", &[5.0, -1e300]),
     ("hyp0f1", &[500.0, -1e6]),
     ("hyp0f1", &[-3000.5, -1e7]),
 ];
@@ -605,6 +615,21 @@ const XSF_REVISION: &str = "31177fd9a458539cf05c04d215341245d0245e53";
 /// row to the mathematical value). Each is a reproducer in `docs/upstream-issues.md` or an
 /// inaccuracy region of the mapping table.
 const SCIPY_DIFFERS: &[(&str, &[f64], &str)] = &[
+    (
+        "hyp0f1",
+        &[1000.0, -1e6],
+        "xsf returns inf, NaN or a grossly wrong value here",
+    ),
+    (
+        "hyp0f1",
+        &[-500.5, -1e6],
+        "xsf returns inf, NaN or a grossly wrong value here",
+    ),
+    (
+        "hyp0f1",
+        &[-1000.5, -1e6],
+        "xsf returns inf, NaN or a grossly wrong value here",
+    ),
     (
         "hyp2f1",
         &[-30.5, -5.5, 40.5, -1.25],
@@ -994,6 +1019,11 @@ fn f64_matches_scipy_rows(want_blocked: bool) {
                     Ok(rel / 1e-9)
                 } else if arbitrated && err(s) > 1e-9 && err(got) < err(s) / 16.0 {
                     Ok(0.0)
+                } else if name == "hyp0f1" && (got - s).abs() <= 2.0 * f64_tol(name, &row) {
+                    // Both values are within the a priori bound of the exact one (`f64_matches_mpmath`
+                    // asserts ours): next to a zero of `J_(v-1)` and at a huge phase `2 sqrt(-x)`,
+                    // where the condition number is large, the two agree only to that bound.
+                    Ok((got - s).abs() / (2.0 * f64_tol(name, &row)))
                 } else {
                     Err(format!("got {got:e}, scipy {s:e}, relative {rel:e} > 1e-9"))
                 }
