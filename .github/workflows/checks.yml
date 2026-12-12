@@ -370,6 +370,10 @@ jobs:
       - name: Compare the regenerated finite-difference data with the committed CSVs
         run: uv run scripts/gen_approx_derivative_reference.py --check
 
+      # linear_sum_assignment: outcome, assignment and row-order total exactly.
+      - name: Compare the regenerated linear_sum_assignment data with the committed CSV
+        run: uv run scripts/gen_linear_sum_assignment_reference.py --check
+
   # tsci-optimize must stay pure Rust at build time (REPOSITORY_RULES: no C, C++ or Fortran build dependency). colmat is pinned with
   # default-features = false because its default `npy` feature pulls npyz -> ... -> psm -> cc; Cargo unions features across the workspace, and
   # `cargo tree -p tsci-optimize` does not see a sibling crate's features, so the tree is taken with --workspace: any member that enables colmat's defaults
