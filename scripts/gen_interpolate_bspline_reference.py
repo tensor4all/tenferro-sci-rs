@@ -1048,7 +1048,8 @@ def build_smoothing_rows() -> list[dict]:
     xsc = 1000.0 + 500.0 * np.linspace(0.0, 1.0, 25)
     add(cid="large_x_scale_lam_1e-9", x=xsc, y=1e6 * (np.sin((xsc - 1000.0) / 100.0) + 0.05 * rng.standard_normal(len(xsc))), lam=1e-9)
     add(cid="large_x_scale_gcv", x=xsc, y=1e6 * (np.sin((xsc - 1000.0) / 100.0) + 0.05 * rng.standard_normal(len(xsc))))
-    add(cid="small_x_scale_lam_1e9", x=1e-3 * xu, y=noisy(xu), lam=1e9)
+    # `lam` scales as the cube of `x`; with `lam >> h^3 / eps` SciPy's result has no correct digit (docs/upstream-issues.md)
+    add(cid="small_x_scale_lam_1e-9", x=1e-3 * xu, y=noisy(xu), lam=1e-9)
     # exactly linear data: the GCV objective is rounding noise; only a fixed lam is compared
     add(cid="linear_data_lam_1", x=xu, y=2.0 * xu - 1.0, lam=1.0)
     # errors, in SciPy's order
@@ -1228,9 +1229,6 @@ def smoothing_drift(column: str):
         if gcv and column == "lam_out":
             return worst_ratio(left, right, gcv_lambda_widths(old)) * DRIFT_RTOL
         rtols = np.array([solve_rtol(cond) for cond in vals(old["cond1"])])
-        if column == "cond1" and EPS * max(vals(old["cond1"])) >= 1.0:
-            # numerically singular (`small_x_scale_lam_1e9`, 7e18): the inverse has no digits two hosts could agree on
-            return None
         if column in ("cond1", "c1"):
             return worst_ratio(left, right, rtols * np.abs(left)) * DRIFT_RTOL
         if column not in ("out_c", "eval"):

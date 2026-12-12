@@ -459,6 +459,15 @@ pub fn smoothing_spline_gcv_lambda(
 /// colmat's banded LU. With `lam = None`, `lam` is chosen for each batch entry by generalized cross-validation, see
 /// [`smoothing_spline_gcv_lambda`], and the fit uses each entry's own `lam`.
 ///
+/// # Accuracy for a large `lam`
+///
+/// The penalty is measured in units of `x`: `lam` acts through `lam / (w h^3)`, with `h` the spacing of a uniform `x` (on
+/// a nonuniform one, a value between the smallest and the mean spacing). The system
+/// `X + lam W^{-1} E` is formed in `f64`, as in SciPy, and its data part `X` is lost against the penalty part as that
+/// ratio grows. The fitted values then have a relative error of about `eps lam / (w h^3)`: `2e-8` at a ratio of `1e8`, a
+/// few percent at `1e14`. From about `1e16` on, no digit is correct, and the result tends to zero instead of to
+/// the least-squares line. No error is returned. Scale `x`, or fit the line directly, when that ratio is large.
+///
 /// # Errors
 ///
 /// In SciPy's order: [`BSplineError::NonFiniteInput`] (`x`, `y`, `w` or `lam`), [`BSplineError::DuplicateX`] and

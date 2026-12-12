@@ -2252,3 +2252,16 @@ CPython 3.12. None is reported upstream.
   `lam` is better in 9 of the 30 single-column cases and worse in 17, and in a case checked at 60 digits the two
   `f64` evaluations err by `4e-6` (SciPy) and `1.2e-5` (here) relative. The recorded GCV rows lie where the criterion
   is resolved; the documentation of `smoothing_spline_gcv_lambda` states the limitation. Not reported upstream.
+
+### `make_smoothing_spline` loses all accuracy for `lam` far above the cube of the spacing
+
+- **Evidence:** for `x = 1e-3 * np.linspace(0, 2, 40)`, data falling from about 1 to 0 and `lam = 1e9`, the fit is about `1e-6`
+  everywhere, without a warning. The minimizer is the least-squares line, which starts at `0.96`. The exact fit was computed
+  from Reinsch's equations `(R + lam Q^T W^-1 Q) g = Q^T y`, `f = y - lam W^-1 Q g` with 80 digits. Over
+  `n = 10` and `40` and `x` spans of `1` and `1e-3`, the relative error of the fitted values follows `eps lam / h^3`:
+  `9e-9` to `4e-8` at `lam / h^3 = 1e8`, `4e-3` to `4e-2` at `1e14`, and order one from `1e16`.
+- **Cause:** `X + lam * wE` is formed in `f64`. `wE` annihilates straight lines only up to rounding, and `lam` times that
+  residue outweighs `X`, which alone determines the line.
+- **Here:** the same system is solved, so the same accuracy is lost; the rustdoc of `make_smoothing_spline` states it. The
+  recorded SciPy values with a fixed `lam` were checked against the same 80-digit solution (29 unbatched rows with at most
+  45 points): the largest relative error is `2e-6` (`weighted_lam_10`).
