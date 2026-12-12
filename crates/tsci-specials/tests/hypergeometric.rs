@@ -959,6 +959,23 @@ fn df64_extreme_parameters_finish() {
     assert!(elapsed < 20.0, "{n} extreme calls took {elapsed} s");
 }
 
+/// The terminated sum at a pole of `c` (#158) runs at most 20,000 terms; a larger degree takes the
+/// `f64` kernel (review of PR #185: `hyp2f1(-1e300, 1, -1e300, -1)` looped `usize::MAX` times).
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_terminated_sum_at_a_pole_is_bounded() {
+    let t = std::time::Instant::now();
+    for m in [1e300, 1e15, 1e9, 20_001.0, 20_000.0] {
+        for (b, x) in [(1.0, -1.0), (-m, 0.5), (0.25, 0.999999), (-0.5, -3.0)] {
+            let d = Df64::from;
+            let _ = tsci_specials::hyp2f1(d(-m), d(b), d(-m), d(x));
+            let _ = tsci_specials::hyp2f1(d(b), d(-m), d(-m), d(x));
+        }
+    }
+    let elapsed = t.elapsed().as_secs_f64();
+    assert!(elapsed < 5.0, "40 calls took {elapsed} s");
+}
+
 /// `2F1(-m, b; c; x)` with `b = c + n`, `0 <= n < m`: Euler's transformation (DLMF 15.8.1) gives
 /// `(1 - x)^(m - n)` times a polynomial of degree `n`, for `n = 0` exactly `(1 - x)^m`, and so for
 /// `a` and `b` exchanged. The inputs are exact, so the value is exact, although a perturbation of `b`

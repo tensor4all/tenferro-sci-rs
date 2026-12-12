@@ -1098,6 +1098,11 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
             // `2F1(-5, 1; -5; -1) = 0` came out `0.5`, `2F1(-6, -6; -6; 0.95)` NaN): the sum
             // itself.
             let (m, other) = terminating(a, b);
+            if m > k(MAX_TERMS as f64) {
+                // A degree beyond the series' term budget (`hyp2f1(-1e300, 1, -1e300, -1)`): the
+                // declared fallback of the other long polynomials, the `f64` kernel.
+                return f64_kernel();
+            }
             return terminated_sum(c_, x, m.approx_f64() as usize, other);
         }
     }
