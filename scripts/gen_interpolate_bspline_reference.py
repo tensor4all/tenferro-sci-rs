@@ -1097,7 +1097,7 @@ def render(rows, header, title, files) -> str:
 #
 # * Cells no linear solve enters (`spline.csv`, knots, ...) are compared at 1e-10 of the cell's largest magnitude.
 # * Two hosts round the solve for the coefficients differently, which moves them by a multiple of `eps cond_1` of the
-#   system. Coefficients, and the columns derived from the same matrix (`cond1`, `ninv1`, `c1`, `dc_dlam1`), are
+#   system. Coefficients, and the columns derived from the same matrix (`cond1`, `ninv1`, `c1`), are
 #   compared at `K eps cond1`, not below 1e-10 and not above `SOLVE_RTOL_MAX`: `cond_1` overstates the effect for
 #   badly scaled rows (up to 1e28 here), and a larger tolerance would no longer detect anything.
 # * A value or derivative of order `nu` at `q` is `sum_j c_j B_j^(nu)(q)`, so its tolerance is the coefficients'
@@ -1217,7 +1217,8 @@ def smoothing_drift(column: str):
         if old["status"] != "ok":
             return base(old, new)
         gcv = not old["lam_in"]
-        if gcv and column in derived:
+        if (gcv and column in derived) or column == "dc_dlam1":
+            # with a given `lam` the tests do not use `dc/dlam`
             return None
         if old[column] == new[column]:
             return 0.0
@@ -1227,16 +1228,11 @@ def smoothing_drift(column: str):
         if gcv and column == "lam_out":
             return worst_ratio(left, right, gcv_lambda_widths(old)) * DRIFT_RTOL
         rtols = np.array([solve_rtol(cond) for cond in vals(old["cond1"])])
-        if column in ("cond1", "dc_dlam1") and EPS * max(vals(old["cond1"])) >= 1.0:
+        if column == "cond1" and EPS * max(vals(old["cond1"])) >= 1.0:
             # numerically singular (`small_x_scale_lam_1e9`, 7e18): the inverse has no digits two hosts could agree on
             return None
         if column in ("cond1", "c1"):
             return worst_ratio(left, right, rtols * np.abs(left)) * DRIFT_RTOL
-        if column == "dc_dlam1":
-            # `dc/dlam = -M^-1 wE c`, where `M^-1 (lam wE) c` cancels down from the size of `c` once `lam wE` dominates `M`
-            lam = float(old["lam_in"])
-            scale = np.array(left) + (np.array(vals(old["c1"])) / lam if lam else 0.0)
-            return worst_ratio(left, right, rtols * scale) * DRIFT_RTOL
         if column not in ("out_c", "eval"):
             return base(old, new)
         # per batch entry: the natural-spline coefficients move by `rtol c1`, the B-spline coefficients are a linear map of
@@ -1248,6 +1244,25 @@ def smoothing_drift(column: str):
         atol = DRIFT_RTOL * np.abs(out_c).max() + float(old["tamp"]) * moved
         sums = np.ones(len(out_c) // len(atol)) if column == "out_c" else basis_abs_sums(old, "out_t")
         return worst_ratio(left, right, np.outer(sums, atol).ravel()) * DRIFT_RTOL
+    return compare
+
+
+# NumPy picks its `sin` and `pow` kernels by CPU (AVX-512 or not), and they differ in the last bit. The data sampled from
+# them may move by a few ulps: the values `y` relative to the cell's largest one (they are sums), each weight by itself.
+# All other inputs are exact.
+SAMPLED = ("y", "y_re", "y_im", "w")
+INPUT_ULPS = 4.0
+
+
+def sampled_input(column):
+    def compare(old, new):
+        if old[column] == new[column]:
+            return 0.0
+        left, right = vals(old[column]), vals(new[column])
+        size = np.abs(left)
+        if column != "w" and len(left):
+            size = np.full(len(left), max((v for v in size if math.isfinite(v)), default=0.0))
+        return worst_ratio(left, right, INPUT_ULPS * EPS * size) * DRIFT_RTOL
     return compare
 
 
@@ -1282,6 +1297,7 @@ def check_file(path, header, numeric, generated, drift_for=drift):
     }
     comparators.update({column: drift_for(column) for column in numeric if column in header})
     comparators["scipy_error"] = same_error
+    comparators.update({column: sampled_input(column) for column in SAMPLED if column in header})
     failures = reference_data.check(
         old_rows, new_rows, comparators, DRIFT_RTOL, {},
         labels={column: f"{column} (drift)" for column in comparators},
@@ -1333,7 +1349,7 @@ def main() -> int:
         d = check_file(SMOOTHING, SMOOTH_HEADER, SMOOTH_NUMERIC, smoothing_text, drift_for=smoothing_drift)
         print(f"SciPy {scipy.__version__}, NumPy {np.__version__}, Python {platform.python_version()}")
         print(f"OK: {a} BSpline rows, {b} make_interp_spline rows, {c} make_lsq_spline rows and {d} "
-              f"make_smoothing_spline rows; inputs and error rows exact, SciPy outputs within the drift tolerances")
+              f"make_smoothing_spline rows; inputs and errors agree, SciPy outputs within the drift tolerances")
         return 0
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     SPLINE.write_text(spline_text)
