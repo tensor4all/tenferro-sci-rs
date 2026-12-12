@@ -5,8 +5,8 @@
 //! noisy-fit LM stop-code boundaries (`root_lm_quadratic_fd`,
 //! `root_lm_quadratic_jac`). Wrapper callback counts use the measured deltas
 //! in the reference-data README; the pressure-network finite-difference rows
-//! accept the two measured values (colmat 0.34.0 and 0.36.0). Floating-point outputs use relative tolerance `1e-6` and absolute
-//! tolerance `1e-9` at zero.
+//! accept the two measured values (colmat 0.34.0 and 0.36.0). Floating-point
+//! outputs use relative tolerance `1e-6` and absolute tolerance `1e-9` at zero.
 
 use tsci_optimize::root::{self, Method, Options};
 

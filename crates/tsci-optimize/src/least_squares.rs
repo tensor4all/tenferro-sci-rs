@@ -25,12 +25,17 @@
 //! rows that moved between colmat 0.34.0 and 0.36.0.
 //! The noisy quadratic callback evaluates `a * (x * x)`, matching the
 //! square-first arithmetic in SciPy's fixture generator. With the same callback
-//! arithmetic, the default modern `least_squares` status and counts match SciPy;
-//! its final finite-difference `optimality` can differ by less than `1e-7`.
+//! arithmetic, the default modern `least_squares` counts match SciPy, and so
+//! does its status with colmat 0.34.0; with 0.36.0 it stops one Jacobian
+//! earlier on ftol and xtol (status 4, see the table above). Its final
+//! finite-difference `optimality` can differ by less than `1e-7`.
 //! Legacy finite-difference `leastsq` still stops on xtol alone (info 2) or on
-//! ftol and xtol (info 3) where SciPy reaches ftol only (ier 1); the analytic-Jacobian root LM fixture
-//! matches SciPy's status. The returned quadratic parameters are checked with
-//! the analytic stationarity residual. This remaining legacy boundary reflects
+//! ftol and xtol (info 3) where SciPy reaches ftol only (ier 1). The
+//! analytic-Jacobian root LM fixture converges to rounding noise, and the sign
+//! of its last actual reduction decides between xtol only (SciPy's status 2,
+//! also colmat 0.34.0) and ftol and xtol (3, colmat 0.36.0). The returned
+//! quadratic parameters are checked with the analytic stationarity residual.
+//! These remaining boundaries reflect
 //! the different QR/damped-solve paths: this crate uses colmat instead of
 //! MINPACK's packed `qrfac`/`qrsolv` work arrays. The core optimizer follows
 //! MINPACK's scaled trust-region LM method and `lmpar` bracket/Newton control.
