@@ -3770,8 +3770,8 @@ pub fn hyperu<T: Real>(a: T, b: T, x: T) -> T {
 /// ```
 /// use tsci_specials::hyp0f1;
 ///
-/// // 0F1(; 1/2; -x^2/4) = cos(x)
-/// assert!((hyp0f1(0.5_f64, -1.0) - 1.0_f64.cos()).abs() < 1e-15);
+/// // 0F1(; 1/2; -z^2/4) = cos(z)
+/// assert!((hyp0f1(0.5_f64, -0.25) - 1.0_f64.cos()).abs() < 1e-15);
 /// assert_eq!(hyp0f1(2.5_f64, 0.0), 1.0);
 /// assert!(hyp0f1(-2.0_f64, -1.0).is_nan()); // a pole of v
 /// ```
