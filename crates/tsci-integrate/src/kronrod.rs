@@ -160,7 +160,8 @@ pub enum KronrodError {
 ///
 /// # Errors
 ///
-/// Returns [`KronrodError::GaussRule`] if `n` is zero,
+/// Returns [`KronrodError::GaussRule`] if `n` is zero or `tsci-specials`
+/// cannot construct the embedded Gauss rule,
 /// [`KronrodError::OrderOverflow`] if matrix dimensions cannot be represented,
 /// [`KronrodError::UnsupportedOrder`] if `n` exceeds 512,
 /// [`KronrodError::RecurrenceFailure`] if the recurrence coefficients are
