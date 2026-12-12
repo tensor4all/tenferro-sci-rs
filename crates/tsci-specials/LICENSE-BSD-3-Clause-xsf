@@ -35,3 +35,7 @@ loggamma.h, digamma.h, trig.h, zlog1.h and evalpoly.h at
 scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d) and the complex regression
 cases in tests/complex_gamma.rs derived from tests/xsf_tests/ and
 tests/scipy_special_tests/ at the same commit.
+
+Scope also includes src/xsf/amos/ (ported from include/xsf/cpu/amos/amos.h at
+scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d; see LICENSE-NOTICE-amos for
+the verbatim Sandia Laboratories / D. E. Amos notice).
