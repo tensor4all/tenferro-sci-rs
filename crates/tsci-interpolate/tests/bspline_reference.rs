@@ -23,6 +23,19 @@
 //!   is recorded by the generator from SciPy's own basis evaluation and `numpy.linalg.cond`). The values and
 //!   derivatives of the result add the sum of the absolute basis derivatives.
 //!
+//! * `make_lsq_spline` (normal equations): the matrix `N = A^T W^2 A` and the right-hand side `A^T W^2 y` are assembled
+//!   in a different summation order than SciPy's loop (colmat's products per knot interval), so two backward-stable
+//!   solves differ by `K eps (cond_1(N) ||c||_1 + ||N^-1||_1 ||A^T W^2 |y| ||_1)`: the first term is the solve, the
+//!   second the rounding of the right-hand side. (`A` has nonnegative entries, so the rounding of `N` itself is
+//!   covered by `cond_1(N) ||c||_1` as well.) The generator records `cond_1(N)`, `||N^-1||_1` and `||A^T W^2 |y| ||_1`
+//!   from SciPy's own basis evaluation and `numpy.linalg`.
+//! * `make_smoothing_spline`: for a fixed `lam` both implementations assemble the same pentadiagonal system `M = X + lam wE`
+//!   (the same formulas on the same design-matrix values, bitwise) and solve it by a backward-stable banded LU, so the
+//!   natural-spline coefficients differ by `K eps cond_1(M) ||c||_1`; the B-spline coefficients are a fixed linear
+//!   map of them with absolute row sums at most `tamp`. With the GCV choice, `lam` is compared within the stopping
+//!   tolerance of Brent's bounded method and the coefficients additionally through the sensitivity `||dc/dlam||_1` of the
+//!   solution to `lam`, times the observed `|lam - lam_scipy|`.
+//!
 //! `K` is not derived a priori; it is set from the measured worst ratio over all fixtures, printed by
 //! the two tests (run with `--nocapture` to print them), keeping at least a factor 4 of headroom.
 
@@ -31,8 +44,8 @@ use std::path::PathBuf;
 
 use num_complex::Complex;
 use tsci_interpolate::{
-    make_interp_spline, BSpline, BSplineError, DesignMatrix, Extrapolate, InterpBc, Scalar,
-    SplineEnd,
+    make_interp_spline, make_lsq_spline, make_smoothing_spline, smoothing_spline_gcv_lambda,
+    BSpline, BSplineError, DesignMatrix, Extrapolate, InterpBc, LsqMethod, Scalar, SplineEnd,
 };
 
 type C64 = Complex<f64>;
@@ -730,4 +743,209 @@ fn interp_rows_match_scipy() {
         rows.len()
     );
     worst.print("interp.csv");
+}
+
+// ----------------------------------------------------------------------------------------------
+// lsq.csv and smoothing.csv
+
+fn check_lsq_row<T: Conv>(worst: &mut Worst, r: &Row) {
+    let id = r.get("id").to_string();
+    assert_eq!(r.get("method"), "norm-eq", "{id}");
+    let k: usize = r.get("k").parse().unwrap();
+    let x = r.values("x");
+    let t = r.values("t");
+    let w = r.values("w");
+    let batch_shape = r.batch_shape();
+    let batch: usize = batch_shape.iter().product();
+    let y: Vec<T> = convert(&r.complex_values("y"));
+    let result = make_lsq_spline(
+        &x,
+        &y,
+        &batch_shape,
+        &t,
+        k,
+        if w.is_empty() { None } else { Some(&w) },
+        LsqMethod::NormalEquations,
+    );
+    if r.get("status") == "error" {
+        let error = result.expect_err(&id);
+        assert_eq!(variant(&error), r.get("rust_error"), "{id}: {error}");
+        return;
+    }
+    let spl = result.unwrap_or_else(|e| panic!("{id}: {e}"));
+    assert_eq!(spl.knots(), t.as_slice(), "{id}: the knots are the input");
+    assert_eq!(spl.degree(), k, "{id}");
+    let nt = t.len() - k - 1;
+    let want_c: Vec<T> = convert(&r.complex_values("out_c"));
+    assert_eq!(
+        spl.coefficients().len(),
+        nt * batch,
+        "{id}: coefficient count"
+    );
+    assert_eq!(want_c.len(), nt * batch, "{id}: fixture coefficient count");
+    let (cond, ninv) = (
+        r.get("cond1").parse::<f64>().unwrap(),
+        r.get("ninv1").parse::<f64>().unwrap(),
+    );
+    let rhs_abs = r.values("rhs_abs1");
+    assert_eq!(rhs_abs.len(), batch, "{id}");
+    let c1: Vec<f64> = (0..batch)
+        .map(|e| (0..nt).map(|i| want_c[i * batch + e].abs()).sum())
+        .collect();
+    let scale: Vec<f64> = (0..batch)
+        .map(|e| cond * c1[e] + ninv * rhs_abs[e])
+        .collect();
+    compare(
+        worst,
+        "lsq coefficients",
+        &id,
+        spl.coefficients(),
+        &want_c,
+        |i| Some(scale[i % batch]),
+    );
+    let q = r.values("query");
+    let nu_max: usize = r.get("nu_max").parse().unwrap();
+    let want: Vec<T> = convert(&r.complex_values("eval"));
+    let mode = spl.extrapolate();
+    let block = q.len() * batch;
+    assert_eq!(want.len(), (nu_max + 1) * block, "{id}");
+    for nu in 0..=nu_max {
+        let got = spl.eval_with(&q, nu, None);
+        compare(
+            worst,
+            "lsq values",
+            &id,
+            &got,
+            &want[nu * block..(nu + 1) * block],
+            |i| basis_sum(spl.knots(), k, q[i / batch], mode, nu).map(|s| s * scale[i % batch]),
+        );
+    }
+}
+
+#[test]
+fn lsq_rows_match_scipy() {
+    let rows = read_rows("lsq.csv");
+    let mut worst = Worst::default();
+    let (mut ok, mut errors) = (0, 0);
+    for r in &rows {
+        if r.get("status") == "error" {
+            errors += 1;
+        } else {
+            ok += 1;
+        }
+        if r.is_complex() {
+            check_lsq_row::<C64>(&mut worst, r);
+        } else {
+            check_lsq_row::<f64>(&mut worst, r);
+        }
+    }
+    eprintln!(
+        "lsq.csv: {} rows checked ({ok} results, {errors} errors)",
+        rows.len()
+    );
+    worst.print("lsq.csv");
+}
+
+/// Brent's bounded method stops when the bracket half-width is at most `tol2 - ...` with
+/// `tol1 = sqrt(2.2e-16) |x| + xatol / 3` (xatol = 1e-5); two runs whose objective values differ by rounding can
+/// stop at different points of the final bracket, which is at most `2 tol1` wide on each side of the minimum
+/// estimate, so `lam` is compared within four times `tol1` at SciPy's `lam`.
+fn lambda_tolerance(lam_scipy: f64) -> f64 {
+    4.0 * (1.483_239_697_419_132_6e-8 * lam_scipy.abs() + 1e-5 / 3.0)
+}
+
+fn check_smoothing_row(worst: &mut Worst, r: &Row) {
+    let id = r.get("id").to_string();
+    let x = r.values("x");
+    let y = r.values("y");
+    let w = r.values("w");
+    let lam_in = r.values("lam_in");
+    let batch_shape = r.batch_shape();
+    let batch: usize = batch_shape.iter().product();
+    let w_opt = if w.is_empty() {
+        None
+    } else {
+        Some(w.as_slice())
+    };
+    let lam = lam_in.first().copied();
+    let result = make_smoothing_spline(&x, &y, &batch_shape, w_opt, lam);
+    if r.get("status") == "error" {
+        let error = result.expect_err(&id);
+        assert_eq!(variant(&error), r.get("rust_error"), "{id}: {error}");
+        return;
+    }
+    let spl = result.unwrap_or_else(|e| panic!("{id}: {e}"));
+    let want_t = r.values("out_t");
+    assert_eq!(spl.knots(), want_t.as_slice(), "{id}: knots");
+    assert_eq!(spl.degree(), 3, "{id}");
+    let n = x.len();
+    let want_c = r.values("out_c");
+    assert_eq!(spl.coefficients().len(), (n + 2) * batch, "{id}");
+    assert_eq!(want_c.len(), (n + 2) * batch, "{id}");
+    // the observed difference of the GCV lam, per batch entry
+    let lam_scipy = r.values("lam_out");
+    let mut dlam = vec![0.0; batch];
+    if lam.is_none() {
+        let got = smoothing_spline_gcv_lambda(&x, &y, &batch_shape, w_opt)
+            .unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(got.len(), batch, "{id}");
+        assert_eq!(lam_scipy.len(), batch, "{id}");
+        for e in 0..batch {
+            dlam[e] = (got[e] - lam_scipy[e]).abs();
+            worst.record("gcv lambda", &id, dlam[e], lambda_tolerance(lam_scipy[e]));
+        }
+    }
+    let (cond, c1, dc1) = (r.values("cond1"), r.values("c1"), r.values("dc_dlam1"));
+    let tamp: f64 = r.get("tamp").parse().unwrap();
+    // |dc| <= tamp (K eps cond ||c||_1 + ||dc/dlam||_1 |dlam|), per batch entry; `compare` multiplies by K eps
+    let scale: Vec<f64> = (0..batch)
+        .map(|e| tamp * (cond[e] * c1[e] + dc1[e] * dlam[e] / (K * EPS)))
+        .collect();
+    compare(
+        worst,
+        "smoothing coefficients",
+        &id,
+        spl.coefficients(),
+        &want_c,
+        |i| Some(scale[i % batch]),
+    );
+    let q = r.values("query");
+    let want = r.values("eval");
+    let block = q.len() * batch;
+    assert_eq!(want.len(), 4 * block, "{id}");
+    let mode = spl.extrapolate();
+    for nu in 0..4 {
+        let got = spl.eval_with(&q, nu, None);
+        compare(
+            worst,
+            "smoothing values",
+            &id,
+            &got,
+            &want[nu * block..(nu + 1) * block],
+            |i| basis_sum(spl.knots(), 3, q[i / batch], mode, nu).map(|s| s * scale[i % batch]),
+        );
+    }
+}
+
+#[test]
+fn smoothing_rows_match_scipy() {
+    let rows = read_rows("smoothing.csv");
+    let mut worst = Worst::default();
+    let (mut ok, mut errors, mut gcv) = (0, 0, 0);
+    for r in &rows {
+        if r.get("status") == "error" {
+            errors += 1;
+        } else {
+            ok += 1;
+            if r.get("lam_in").is_empty() {
+                gcv += 1;
+            }
+        }
+        check_smoothing_row(&mut worst, r);
+    }
+    eprintln!(
+        "smoothing.csv: {} rows checked ({ok} results, {gcv} of them with the GCV lam, {errors} errors)",
+        rows.len()
+    );
+    worst.print("smoothing.csv");
 }

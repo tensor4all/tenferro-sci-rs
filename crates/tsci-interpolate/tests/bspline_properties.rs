@@ -14,7 +14,8 @@ use colmat::mat::Mat;
 use colmat::Par;
 use num_complex::Complex;
 use tsci_interpolate::{
-    make_interp_spline, BSpline, BSplineError, DesignMatrix, Extrapolate, InterpBc, SplineEnd,
+    make_interp_spline, make_lsq_spline, make_smoothing_spline, smoothing_spline_gcv_lambda,
+    BSpline, BSplineError, DesignMatrix, Extrapolate, InterpBc, LsqMethod, SplineEnd,
 };
 
 type C64 = Complex<f64>;
@@ -627,4 +628,485 @@ fn error_contract() {
     let text = s.derivative(4).unwrap_err().to_string();
     assert!(text.contains('4') && text.contains('3'), "{text}");
     report();
+}
+
+// ----------------------------------------------------------------------------------------------
+// make_lsq_spline (normal equations)
+
+/// `A^T W^2 A` (dense, `n x n`) of the collocation matrix `A` of `x` on `t` and the weights `w`, from the
+/// crate's design matrix and colmat's product.
+fn normal_matrix(x: &[f64], t: &[f64], k: usize, w: &[f64]) -> Mat<f64> {
+    let a = DesignMatrix::new(x, t, k, Extrapolate::Enabled).unwrap();
+    let (m, n) = (a.nrows(), a.ncols());
+    let dense = a.to_dense();
+    let weighted = Mat::from_fn(m, n, |i, j| dense[i * n + j] * w[i].abs());
+    let mut out = Mat::<f64>::zeros(n, n);
+    colmat::linalg::matmul::matmul(
+        out.as_mut(),
+        colmat::Accum::Replace,
+        weighted.transpose(),
+        weighted.as_ref(),
+        1.0,
+        Par::Seq,
+    );
+    out
+}
+
+/// `||A^T W^2 |y| ||_1` and `||N^{-1}||_1`, the scales of the right-hand-side rounding and of the solve.
+fn lsq_scale(x: &[f64], y: &[f64], t: &[f64], k: usize, w: &[f64], c: &[f64]) -> f64 {
+    let n = t.len() - k - 1;
+    let a = DesignMatrix::new(x, t, k, Extrapolate::Enabled).unwrap();
+    let dense = a.to_dense();
+    let rhs_abs: f64 = (0..n)
+        .map(|j| {
+            (0..x.len())
+                .map(|i| dense[i * n + j] * w[i] * w[i] * y[i].abs())
+                .sum::<f64>()
+        })
+        .sum();
+    let nm = normal_matrix(x, t, k, w);
+    let lu: PartialPivLu<f64> = nm.partial_piv_lu(Par::Seq);
+    let ninv = one_norm(&lu.inverse(Par::Seq));
+    let c1: f64 = c.iter().map(|v| v.abs()).sum();
+    cond1(&nm) * c1 + ninv * rhs_abs
+}
+
+fn data_points(m: usize) -> Vec<f64> {
+    (0..m)
+        .map(|i| {
+            let u = i as f64 / (m - 1) as f64;
+            4.0 * (u + 0.03 * (6.0 * u).sin() * u * (1.0 - u))
+        })
+        .collect()
+}
+
+fn lsq(x: &[f64], y: &[f64], t: &[f64], k: usize, w: Option<&[f64]>) -> BSpline<f64> {
+    make_lsq_spline(x, y, &[], t, k, w, LsqMethod::NormalEquations).unwrap()
+}
+
+#[test]
+fn lsq_reproduces_a_spline_of_the_space_and_leaves_an_orthogonal_residual() {
+    for k in 1..=5 {
+        let t = clamped(k, &INTERIOR);
+        let n = t.len() - k - 1;
+        let c = coefficients(n);
+        let truth = BSpline::<f64>::new(&t, &c, &[], k, Extrapolate::Enabled).unwrap();
+        let x = data_points(40);
+        let w: Vec<f64> = (0..40).map(|i| 0.5 + (i % 5) as f64 * 0.3).collect();
+        let y = truth.eval(&x);
+        let fit = lsq(&x, &y, &t, k, Some(&w));
+        let scale = lsq_scale(&x, &y, &t, k, &w, &c);
+        for (got, want) in fit.coefficients().iter().zip(&c) {
+            assert_close(&format!("k = {k}: coefficient"), *got, *want, scale);
+        }
+        // noisy data: the residual is orthogonal to every basis function in the weighted inner product
+        let noisy: Vec<f64> = y
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v + 0.1 * ((i * 13 % 7) as f64 - 3.0))
+            .collect();
+        let fit = lsq(&x, &noisy, &t, k, Some(&w));
+        let a = DesignMatrix::new(&x, &t, k, Extrapolate::Enabled)
+            .unwrap()
+            .to_dense();
+        let model = fit.eval(&x);
+        let scale = lsq_scale(&x, &noisy, &t, k, &w, fit.coefficients());
+        for j in 0..n {
+            let orthogonality: f64 = (0..x.len())
+                .map(|i| a[i * n + j] * w[i] * w[i] * (noisy[i] - model[i]))
+                .sum();
+            // `A^T W^2 r = b - N c`, which a backward-stable solve makes small relative to |N||c| + |b|
+            assert_close(
+                &format!("k = {k}: orthogonality {j}"),
+                orthogonality,
+                0.0,
+                scale,
+            );
+        }
+    }
+    report();
+}
+
+#[test]
+fn lsq_with_as_many_coefficients_as_points_is_the_interpolant() {
+    // not-a-knot knots of make_interp_spline with the same user knots: the square system is the collocation system
+    let x = [0.0, 0.3, 0.45, 1.1, 1.5, 2.0, 2.7, 3.2, 3.5, 4.0];
+    let y: Vec<f64> = x.iter().map(|v: &f64| (1.3 * v).sin() + 0.2 * v).collect();
+    let mut t = vec![x[0]; 4];
+    t.extend_from_slice(&x[2..x.len() - 2]);
+    t.extend([x[x.len() - 1]; 4]);
+    let want = make_interp_spline(&x, &y, &[], 3, Some(&t), &InterpBc::NotAKnot).unwrap();
+    let got = lsq(&x, &y, &t, 3, None);
+    let ones = vec![1.0; x.len()];
+    let scale = lsq_scale(&x, &y, &t, 3, &ones, want.coefficients());
+    for (g, w) in got.coefficients().iter().zip(want.coefficients()) {
+        assert_close("square system", *g, *w, scale);
+    }
+    report();
+}
+
+#[test]
+fn lsq_weights_signs_scales_zeros_batches_and_complex_parts() {
+    let k = 3;
+    let t = clamped(k, &INTERIOR);
+    let x = data_points(36);
+    let y: Vec<f64> = x.iter().map(|v| (1.7 * v).sin() + 0.1 * v * v).collect();
+    let w: Vec<f64> = (0..36).map(|i| 0.4 + (i % 4) as f64 * 0.35).collect();
+    let base = lsq(&x, &y, &t, k, Some(&w));
+    let ones = vec![1.0; x.len()];
+    let scale = lsq_scale(&x, &y, &t, k, &w, base.coefficients());
+    // only the square of a weight enters
+    let negated: Vec<f64> = w
+        .iter()
+        .enumerate()
+        .map(|(i, v)| if i % 3 == 0 { -v } else { *v })
+        .collect();
+    let fit = lsq(&x, &y, &t, k, Some(&negated));
+    assert_eq!(fit.coefficients(), base.coefficients(), "(-w)^2 = w^2");
+    // a common factor of the weights does not change the fit
+    let scaled: Vec<f64> = w.iter().map(|v| 3.0 * v).collect();
+    let fit = lsq(&x, &y, &t, k, Some(&scaled));
+    for (g, b) in fit.coefficients().iter().zip(base.coefficients()) {
+        assert_close("scaled weights", *g, *b, scale);
+    }
+    // unit weights are the default
+    let fit = lsq(&x, &y, &t, k, Some(&ones));
+    assert_eq!(fit.coefficients(), lsq(&x, &y, &t, k, None).coefficients());
+    // zero weights are the same as dropping the points
+    let mut zeroed = w.clone();
+    let keep: Vec<usize> = (0..36).filter(|i| i % 4 != 1).collect();
+    for i in (0..36).filter(|i| i % 4 == 1) {
+        zeroed[i] = 0.0;
+    }
+    let with_zeros = lsq(&x, &y, &t, k, Some(&zeroed));
+    let (xs, ys, ws): (Vec<f64>, Vec<f64>, Vec<f64>) = (
+        keep.iter().map(|&i| x[i]).collect(),
+        keep.iter().map(|&i| y[i]).collect(),
+        keep.iter().map(|&i| w[i]).collect(),
+    );
+    let dropped = lsq(&xs, &ys, &t, k, Some(&ws));
+    let scale_dropped = lsq_scale(&xs, &ys, &t, k, &ws, dropped.coefficients());
+    for (g, d) in with_zeros.coefficients().iter().zip(dropped.coefficients()) {
+        assert_close("zero weights", *g, *d, scale_dropped);
+    }
+    // batches: entry e of the batch is the fit of column e; a complex column is two real ones
+    let y2: Vec<f64> = x.iter().map(|v| (0.6 * v).cos()).collect();
+    let mut batch_y = Vec::new();
+    for i in 0..36 {
+        batch_y.push(y[i]);
+        batch_y.push(y2[i]);
+    }
+    let batched = make_lsq_spline(
+        &x,
+        &batch_y,
+        &[2],
+        &t,
+        k,
+        Some(&w),
+        LsqMethod::NormalEquations,
+    )
+    .unwrap();
+    let second = lsq(&x, &y2, &t, k, Some(&w));
+    let scale2 = lsq_scale(&x, &y2, &t, k, &w, second.coefficients());
+    for (j, (&c0, &c1)) in base
+        .coefficients()
+        .iter()
+        .zip(second.coefficients())
+        .enumerate()
+    {
+        assert_close("batch 0", batched.coefficients()[2 * j], c0, scale);
+        assert_close("batch 1", batched.coefficients()[2 * j + 1], c1, scale2);
+    }
+    let complex: Vec<C64> = y.iter().zip(&y2).map(|(&a, &b)| C64::new(a, b)).collect();
+    let fit = make_lsq_spline(
+        &x,
+        &complex,
+        &[],
+        &t,
+        k,
+        Some(&w),
+        LsqMethod::NormalEquations,
+    )
+    .unwrap();
+    for (j, c) in fit.coefficients().iter().enumerate() {
+        assert_close("complex re", c.re, base.coefficients()[j], scale);
+        assert_close("complex im", c.im, second.coefficients()[j], scale2);
+    }
+    assert_eq!(LsqMethod::default(), LsqMethod::NormalEquations);
+    report();
+}
+
+#[test]
+fn lsq_error_contract() {
+    let k = 3;
+    let t = clamped(k, &INTERIOR);
+    let x = data_points(30);
+    let y: Vec<f64> = x.iter().map(|v| v.sin()).collect();
+    let fit = |x: &[f64], y: &[f64], t: &[f64], k: usize, w: Option<&[f64]>| {
+        make_lsq_spline(x, y, &[], t, k, w, LsqMethod::NormalEquations)
+    };
+    // SciPy's order: finiteness, number of points, knots sorted, lengths, bounds, weights, increasing x
+    assert!(matches!(
+        fit(&x[..3], &y[..3], &t, k, None),
+        Err(BSplineError::TooFewLsqPoints { len: 3, needed: 4 })
+    ));
+    assert!(matches!(
+        fit(&x, &y[..29], &t, k, None),
+        Err(BSplineError::SampleLength { what: "y", .. })
+    ));
+    assert!(matches!(
+        fit(&x, &y, &t, k, Some(&vec![1.0; 29])),
+        Err(BSplineError::SampleLength { what: "w", .. })
+    ));
+    let mut bad_w = vec![1.0; 30];
+    bad_w[7] = f64::INFINITY;
+    assert_eq!(
+        fit(&x, &y, &t, k, Some(&bad_w)),
+        Err(BSplineError::NonFiniteInput {
+            what: "w",
+            index: 7
+        })
+    );
+    // the bound test is against the base interval t[k]..t[n], also for a point between t[n] and t[n + 1]
+    // (SciPy tests `x[-1] > t[-k]` and then writes out of bounds) and for k = 0 (SciPy does not test)
+    let unclamped: Vec<f64> = (0..12).map(|i| i as f64).collect();
+    let xs: Vec<f64> = (0..20).map(|i| 3.0 + 0.2 * i as f64).collect();
+    let ys = vec![0.0; 20];
+    assert_eq!(
+        fit(&xs, &ys, &unclamped, 3, None),
+        Err(BSplineError::OutOfBounds { value: 6.8 })
+    );
+    assert_eq!(
+        fit(
+            &[0.5, 1.5, 2.5, 3.5],
+            &[1.0; 4],
+            &[0.0, 1.0, 2.0, 3.0],
+            0,
+            None
+        ),
+        Err(BSplineError::OutOfBounds { value: 3.5 })
+    );
+    // fewer than 2k + 2 knots
+    assert!(matches!(
+        fit(&x, &y, &[0.0, 0.0, 0.0, 4.0, 4.0], k, None),
+        Err(BSplineError::TooFewKnots { .. })
+    ));
+    // the messages name what is wrong
+    let text = fit(&x[..3], &y[..3], &t, k, None).unwrap_err().to_string();
+    assert!(text.contains('3') && text.contains('4'), "{text}");
+}
+
+// ----------------------------------------------------------------------------------------------
+// make_smoothing_spline
+
+fn smoothing_data(n: usize) -> (Vec<f64>, Vec<f64>) {
+    let x: Vec<f64> = (0..n)
+        .map(|i| {
+            let u = i as f64 / (n - 1) as f64;
+            2.0 * u + 0.05 * (5.0 * u).sin()
+        })
+        .collect();
+    let y = x
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (3.0 * v).sin() + 0.4 * v + 0.1 * ((i * 7 % 5) as f64 - 2.0))
+        .collect();
+    (x, y)
+}
+
+/// `sum_i w_i (S(x_i) - y_i)^2` and `int S''^2` (`S''` is linear between the knots `x`).
+fn misfit_and_roughness(s: &BSpline<f64>, x: &[f64], y: &[f64], w: &[f64]) -> (f64, f64) {
+    let values = s.eval(x);
+    let misfit = (0..x.len())
+        .map(|i| w[i] * (values[i] - y[i]).powi(2))
+        .sum();
+    let curvature = s.eval_derivative(x, 2);
+    let roughness = (0..x.len() - 1)
+        .map(|i| {
+            let h = x[i + 1] - x[i];
+            h / 3.0
+                * (curvature[i].powi(2)
+                    + curvature[i] * curvature[i + 1]
+                    + curvature[i + 1].powi(2))
+        })
+        .sum();
+    (misfit, roughness)
+}
+
+#[test]
+fn smoothing_without_penalty_is_the_natural_interpolating_spline() {
+    for n in [5, 9, 30] {
+        let (x, y) = smoothing_data(n);
+        let smooth = make_smoothing_spline(&x, &y, &[], None, Some(0.0)).unwrap();
+        // the knots of both are [x0] * 3, x, [xn] * 3, the augmented knots of the natural interpolant
+        let natural = make_interp_spline(&x, &y, &[], 3, None, &InterpBc::natural()).unwrap();
+        assert_eq!(smooth.knots(), natural.knots(), "n = {n}");
+        let a = collocation(&x, natural.knots(), 3, &[2], &[2]);
+        let c1: f64 = natural.coefficients().iter().map(|v| v.abs()).sum();
+        let magnitude = cond1(&a) * c1;
+        for (g, w) in smooth.coefficients().iter().zip(natural.coefficients()) {
+            assert_close(&format!("n = {n}: coefficient"), *g, *w, magnitude);
+        }
+        // S'' vanishes at both ends (the natural conditions), relative to the curvature scale of the data
+        let curvature = smooth.eval_derivative(&[x[0], x[n - 1]], 2);
+        let scale: f64 = smooth
+            .eval_derivative(&x, 2)
+            .iter()
+            .fold(0.0, |m, v| m.max(v.abs()));
+        for v in curvature {
+            assert_close(&format!("n = {n}: S''(end)"), v, 0.0, scale + magnitude);
+        }
+    }
+    report();
+}
+
+#[test]
+fn smoothing_reproduces_lines_and_trades_misfit_for_roughness_monotonically() {
+    let (x, y) = smoothing_data(24);
+    let w: Vec<f64> = (0..24).map(|i| 0.5 + (i % 3) as f64 * 0.4).collect();
+    // a line has no curvature to penalize: reproduced for every lam
+    let line: Vec<f64> = x.iter().map(|v| 0.7 - 1.9 * v).collect();
+    for lam in [0.0, 1e-3, 1.0, 1e4] {
+        let s = make_smoothing_spline(&x, &line, &[], Some(&w), Some(lam)).unwrap();
+        let values = s.eval(&x);
+        for (g, want) in values.iter().zip(&line) {
+            // 4 is the largest |coefficient map| row sum of these abscissae times the natural-basis conditioning
+            assert_close("line", *g, *want, 4.0 * 1e4 * (1.0 + lam));
+        }
+    }
+    // the penalized objective is minimized, so as lam grows the roughness never increases and the misfit never decreases
+    let mut last: Option<(f64, f64)> = None;
+    for lam in [0.0, 1e-4, 1e-2, 1.0, 1e2, 1e4, 1e6] {
+        let s = make_smoothing_spline(&x, &y, &[], Some(&w), Some(lam)).unwrap();
+        let (misfit, roughness) = misfit_and_roughness(&s, &x, &y, &w);
+        if let Some((m0, r0)) = last {
+            assert!(misfit >= m0 * (1.0 - 1e-9) - 1e-18, "misfit at lam = {lam}");
+            assert!(roughness <= r0 * (1.0 + 1e-9), "roughness at lam = {lam}");
+        }
+        last = Some((misfit, roughness));
+    }
+    // lam = 0 interpolates: misfit zero; a huge lam leaves (almost) no curvature
+    let interpolant = make_smoothing_spline(&x, &y, &[], Some(&w), Some(0.0)).unwrap();
+    assert!(misfit_and_roughness(&interpolant, &x, &y, &w).0 < 1e-18);
+    let (_, roughness) = misfit_and_roughness(
+        &make_smoothing_spline(&x, &y, &[], Some(&w), Some(1e12)).unwrap(),
+        &x,
+        &y,
+        &w,
+    );
+    assert!(roughness < 1e-9, "{roughness}");
+}
+
+#[test]
+fn smoothing_weights_and_lambda_scale_together_and_batches_are_independent() {
+    let (x, y) = smoothing_data(20);
+    let w: Vec<f64> = (0..20).map(|i| 0.5 + (i % 4) as f64 * 0.25).collect();
+    let (alpha, lam) = (4.0, 0.03);
+    // the objective for (alpha w, alpha lam) is alpha times that for (w, lam)
+    let base = make_smoothing_spline(&x, &y, &[], Some(&w), Some(lam)).unwrap();
+    let w4: Vec<f64> = w.iter().map(|v| alpha * v).collect();
+    let scaled = make_smoothing_spline(&x, &y, &[], Some(&w4), Some(alpha * lam)).unwrap();
+    let scale: f64 = base.coefficients().iter().map(|v| v.abs()).sum::<f64>() * 1e4;
+    for (g, b) in scaled.coefficients().iter().zip(base.coefficients()) {
+        assert_close("alpha w, alpha lam", *g, *b, scale);
+    }
+    // scaling the ordinates scales the spline, and the GCV choice of lam does not change (a power of two keeps
+    // the objective values, hence the search, bitwise)
+    let y4: Vec<f64> = y.iter().map(|v| 4.0 * v).collect();
+    let lam_y = smoothing_spline_gcv_lambda(&x, &y, &[], Some(&w)).unwrap();
+    let lam_y4 = smoothing_spline_gcv_lambda(&x, &y4, &[], Some(&w)).unwrap();
+    assert_eq!(lam_y, lam_y4);
+    assert_eq!(lam_y.len(), 1);
+    // batch entries are independent problems, each with its own GCV lam
+    let y2: Vec<f64> = x.iter().map(|v| (2.0 * v).cos()).collect();
+    let mut batch_y = Vec::new();
+    for i in 0..20 {
+        batch_y.push(y[i]);
+        batch_y.push(y2[i]);
+    }
+    let lams = smoothing_spline_gcv_lambda(&x, &batch_y, &[2], Some(&w)).unwrap();
+    assert_eq!(
+        lams,
+        [
+            lam_y[0],
+            smoothing_spline_gcv_lambda(&x, &y2, &[], Some(&w)).unwrap()[0]
+        ]
+    );
+    let fit = make_smoothing_spline(&x, &batch_y, &[2], Some(&w), None).unwrap();
+    let first = make_smoothing_spline(&x, &y, &[], Some(&w), Some(lams[0])).unwrap();
+    let second = make_smoothing_spline(&x, &y2, &[], Some(&w), Some(lams[1])).unwrap();
+    let magnitude = 1e4
+        * first
+            .coefficients()
+            .iter()
+            .chain(second.coefficients())
+            .map(|v| v.abs())
+            .sum::<f64>();
+    for (j, (&c0, &c1)) in first
+        .coefficients()
+        .iter()
+        .zip(second.coefficients())
+        .enumerate()
+    {
+        assert_close("batch 0", fit.coefficients()[2 * j], c0, magnitude);
+        assert_close("batch 1", fit.coefficients()[2 * j + 1], c1, magnitude);
+    }
+    // the GCV choice lies in (0, n) and gives a smoother curve than the interpolant
+    assert!(lam_y[0] > 0.0 && lam_y[0] < 20.0);
+    report();
+}
+
+#[test]
+fn smoothing_error_contract() {
+    let (x, y) = smoothing_data(10);
+    let fit = |x: &[f64], y: &[f64], w: Option<&[f64]>, lam: Option<f64>| {
+        make_smoothing_spline(x, y, &[], w, lam)
+    };
+    assert!(matches!(
+        fit(&x[..4], &y[..4], None, Some(1.0)),
+        Err(BSplineError::TooFewSmoothingPoints { len: 4 })
+    ));
+    assert!(matches!(
+        fit(&x, &y[..9], None, Some(1.0)),
+        Err(BSplineError::SampleLength { what: "y", .. })
+    ));
+    assert!(matches!(
+        fit(&x, &y, Some(&vec![1.0; 9]), Some(1.0)),
+        Err(BSplineError::SampleLength { what: "w", .. })
+    ));
+    let mut w = vec![1.0; 10];
+    w[3] = f64::NAN;
+    assert_eq!(
+        fit(&x, &y, Some(&w), Some(1.0)),
+        Err(BSplineError::NonFiniteInput {
+            what: "w",
+            index: 3
+        })
+    );
+    w[3] = 0.0;
+    assert_eq!(
+        fit(&x, &y, Some(&w), Some(1.0)),
+        Err(BSplineError::InvalidWeight { index: 3 })
+    );
+    // SciPy tests `lam < 0`, which NaN passes, and then returns NaN coefficients; infinite lam gives NaN too
+    assert_eq!(
+        fit(&x, &y, None, Some(-1e-300)),
+        Err(BSplineError::NegativeLambda { value: -1e-300 })
+    );
+    for lam in [f64::NAN, f64::INFINITY] {
+        assert!(matches!(
+            fit(&x, &y, None, Some(lam)),
+            Err(BSplineError::NonFiniteInput { what: "lam", .. })
+        ));
+    }
+    // no batch entries: no coefficients, and no GCV search
+    let empty = make_smoothing_spline(&x, &[], &[0], None, None).unwrap();
+    assert!(empty.coefficients().is_empty());
+    assert!(smoothing_spline_gcv_lambda(&x, &[], &[0], None)
+        .unwrap()
+        .is_empty());
+    let text = fit(&x[..4], &y[..4], None, Some(1.0))
+        .unwrap_err()
+        .to_string();
+    assert!(text.contains('5') && text.contains('4'), "{text}");
 }
