@@ -57,7 +57,12 @@ use self::helpers::{from_c64, to_c64};
 /// For `f64`, delegates to the `xsf` port (`xsf/gamma.h` + `xsf/loggamma.h`);
 /// for `Df64` (feature `xprec`), evaluates the DLMF-based precision-adaptive
 /// algorithm (`loggamma` + complex exponential, with real-axis and small-`z`
-/// fast paths) to ~30 digits (`2e-29` relative on finite well-scaled results).
+/// fast paths) to `2e-29 + 4 ε |loggamma(z)|` (`ε = 2^-106`) relative on finite
+/// **well-scaled** results (`cexp(loggamma(z))` turns absolute error in
+/// `loggamma(z)` into phase/magnitude error scaling with `|loggamma(z)|`).
+/// `Df64` results in the subnormal range lose the low word (for example,
+/// `gamma(-170.5 + 0.5i) ≈ 1.1e-308` has ~`2.4e-16` relative error); the
+/// stated bound covers finite **well-scaled** results only.
 ///
 /// # Examples
 ///
@@ -92,8 +97,9 @@ pub fn gamma<T: Real>(z: Complex<T>) -> Complex<T> {
 ///
 /// For `f64`, delegates to the `xsf` port (`xsf/loggamma.h`); for `Df64`
 /// (feature `xprec`), evaluates the DLMF / Hare (1997) precision-adaptive
-/// algorithm (Maclaurin series near `z = 1, 2`, reflection for `Re(z) < 0.1`,
-/// backward recurrence and 30-term Stirling expansion) to `1e-29` relative.
+/// algorithm (Maclaurin series in `|z - 1| < 0.40` and `|z - 2| < 0.80`,
+/// reflection for `Re(z) < 0.1`, backward recurrence and 30-term Stirling
+/// expansion) to `1e-29` relative.
 ///
 /// # Examples
 ///
@@ -122,8 +128,10 @@ pub fn loggamma<T: Real>(z: Complex<T>) -> Complex<T> {
 ///
 /// For `f64`, delegates to the `xsf` port (`xsf/loggamma.h`); for `Df64`
 /// (feature `xprec`), evaluates the DLMF-based precision-adaptive algorithm
-/// (`exp(-loggamma(z))`, with real-axis and small-`z` fast paths) to `5e-29`
-/// relative on finite well-scaled results.
+/// (`exp(-loggamma(z))`, with real-axis and small-`z` fast paths) to
+/// `2e-29 + 4 ε |loggamma(z)|` (`ε = 2^-106`) relative on finite
+/// **well-scaled** results. `Df64` results in the subnormal range lose the low
+/// word, so the stated bound covers finite **well-scaled** results only.
 ///
 /// # Examples
 ///

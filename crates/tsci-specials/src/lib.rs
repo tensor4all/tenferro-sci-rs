@@ -39,12 +39,12 @@
 //! | `scipy.special` | `tsci-specials` | Checked accuracy against mpmath/SciPy or scalar support |
 //! | --- | --- | --- |
 //! | `gamma(x)` | [`gamma`] | 1e-29 |
-//! | `gamma(z)` (complex) | [`complex::gamma`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29` relative on finite well-scaled results |
+//! | `gamma(z)` (complex) | [`complex::gamma`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29 + 4 ε abs(loggamma(z))` (`ε = 2^-106`) relative on finite well-scaled results (subnormal results lose the low word) |
 //! | `gammaln(x)` | [`lgamma`] | 1e-29 |
 //! | `loggamma(z)` (complex) | [`complex::loggamma`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `1e-29` relative |
 //! | `gammasgn(x)` | [`gammasgn`] | exact |
 //! | `rgamma(x)` | [`rgamma`] | 1e-29 |
-//! | `rgamma(z)` (complex) | [`complex::rgamma`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `5e-29` relative on finite well-scaled results |
+//! | `rgamma(z)` (complex) | [`complex::rgamma`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29 + 4 ε abs(loggamma(z))` (`ε = 2^-106`) relative on finite well-scaled results (subnormal results lose the low word) |
 //! | `betainc(a,b,x)`, `betaincc(a,b,x)` | [`betainc`], [`betaincc`] | `3e-29 + 64 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; see [`betainc`] |
 //! | `betaincinv(a,b,p)`, `betainccinv(a,b,q)` | [`betaincinv`], [`betainccinv`] | Same bound relative to the nearer endpoint; see [`betaincinv`] |
 //! | `gammainc(a,x)`, `gammaincc(a,x)` | [`gammainc`], [`gammaincc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; see [`gammainc`] |

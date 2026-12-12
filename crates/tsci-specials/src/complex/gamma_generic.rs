@@ -27,9 +27,17 @@ use crate::real::{c, k, Real};
 /// error (far below `Df64`'s `2^-106 ≈ 1.2e-32`).
 const LOGGAMMA_STIRLING_MIN: f64 = 22.0;
 
-/// Radius around `z = 1` and `z = 2` where the Maclaurin series (DLMF 5.7.3)
-/// is used for `loggamma`. At `|w| = 0.35`, term 80 is `< 5e-39 << 2^-106`.
-const LOGGAMMA_TAYLOR_RADIUS: f64 = 0.35;
+/// Radius around `z = 1` where the Maclaurin series (DLMF 5.7.3) is used for
+/// `loggamma`. At `|w| = 0.40`, term 80 is `0.40^80 / 80 ≈ 1.8e-34 << 2^-106`.
+const LOGGAMMA_TAYLOR1_RADIUS: f64 = 0.40;
+
+/// Radius around `z = 2` where the Maclaurin series (DLMF 5.7.3) is used for
+/// `loggamma`. Because `ζ(k) - 1 ~ 2^-k`, the series converges for `|w| < 2`,
+/// and at `|w| = 0.80`, term 80 is `(0.80/2)^80 / 80 ≈ 1.8e-34 << 2^-106`.
+/// The discs `|z - 1| < 0.40` and `|z - 2| < 0.80` overlap across `(1.20, 1.40)`
+/// and cover the low-magnitude strip `[1.30, 1.70] × [-0.35, 0.35]` where
+/// backward recurrence to `Re(z) >= 22` would otherwise cancel.
+const LOGGAMMA_TAYLOR2_RADIUS: f64 = 0.80;
 
 /// Threshold for the asymptotic series of `digamma` in the right half-plane:
 /// for `Re(z) >= 0` and `|z| >= 22`, the 30-term `DIGAMMA_ASY` series reaches
@@ -129,7 +137,7 @@ fn loggamma_stirling<T: Real>(z: Complex<T>) -> Complex<T> {
     cadd(lead, tail)
 }
 
-/// Maclaurin series for `ln Γ(1 + w)` with `|w| < 0.35` (`LOGGAMMA_TAYLOR_RADIUS`,
+/// Maclaurin series for `ln Γ(1 + w)` with `|w| < 0.40` (`LOGGAMMA_TAYLOR1_RADIUS`,
 /// DLMF 5.7.3): `-γ w + Σ_{k>=2} (-1)^k ζ(k) w^k / k`, using `ζ(k) = 1 + (ζ(k) - 1)`.
 fn loggamma_taylor1<T: Real>(w: Complex<T>) -> Complex<T> {
     if w.re == T::zero() && w.im == T::zero() {
@@ -151,7 +159,7 @@ fn loggamma_taylor1<T: Real>(w: Complex<T>) -> Complex<T> {
     sum
 }
 
-/// Maclaurin series for `ln Γ(2 + w)` with `|w| < 0.35` (`LOGGAMMA_TAYLOR_RADIUS`,
+/// Maclaurin series for `ln Γ(2 + w)` with `|w| < 0.80` (`LOGGAMMA_TAYLOR2_RADIUS`,
 /// DLMF 5.7.3): `(1 - γ) w + Σ_{k>=2} (-1)^k (ζ(k) - 1) w^k / k`.
 fn loggamma_taylor2<T: Real>(w: Complex<T>) -> Complex<T> {
     if w.re == T::zero() && w.im == T::zero() {
@@ -172,13 +180,19 @@ fn loggamma_taylor2<T: Real>(w: Complex<T>) -> Complex<T> {
     sum
 }
 
-/// Backward recurrence onto `Re(z) >= LOGGAMMA_STIRLING_MIN` for `Im(z) >= 0`
-/// (Hare 1997, Proposition 2.2).
+/// Backward recurrence onto `Re(z) >= limit` for `Im(z) >= 0`
+/// (Hare 1997, Proposition 2.2). Near the real axis (`|Im(z)| <= 4`),
+/// `|arg(z)| <= atan(4/16) ≈ 0.245` so Stirling's 30th term at `Re(z) >= 16`
+/// is `< 9e-41 << 2^-106`, reducing intermediate cancellation vs shifting to 22.
 fn loggamma_recurrence<T: Real>(mut z: Complex<T>) -> Complex<T> {
     let mut signflips: i32 = 0;
     let mut sb = false;
     let mut shiftprod = z;
-    let limit = k::<T>(LOGGAMMA_STIRLING_MIN);
+    let limit = if z.im.abs() <= k(4.0) {
+        k::<T>(16.0)
+    } else {
+        k::<T>(LOGGAMMA_STIRLING_MIN)
+    };
 
     z.re = z.re + T::one();
     while z.re < limit {
@@ -207,11 +221,11 @@ pub(crate) fn loggamma<T: Real>(z: Complex<T>) -> Complex<T> {
         return loggamma_stirling(z);
     }
     let wm1 = Complex::new(z.re - T::one(), z.im);
-    if cabs(wm1) < k(LOGGAMMA_TAYLOR_RADIUS) {
+    if cabs(wm1) < k(LOGGAMMA_TAYLOR1_RADIUS) {
         return loggamma_taylor1(wm1);
     }
     let wm2 = Complex::new(z.re - k(2.0), z.im);
-    if cabs(wm2) < k(LOGGAMMA_TAYLOR_RADIUS) {
+    if cabs(wm2) < k(LOGGAMMA_TAYLOR2_RADIUS) {
         return loggamma_taylor2(wm2);
     }
     if z.re < k(0.1) {

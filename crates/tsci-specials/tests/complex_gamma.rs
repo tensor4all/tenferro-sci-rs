@@ -86,17 +86,28 @@ fn f64_matches_complex_xsref() {
 }
 
 #[cfg(feature = "xprec")]
+fn gamma_exp_tol(base: f64, z_f64: Complex<f64>) -> f64 {
+    const EPS_DD: f64 = 1.232595164407831e-32; // 2^-106
+    let lg = complex::loggamma(z_f64);
+    let lg_mag = if lg.re.is_finite() && lg.im.is_finite() {
+        lg.re.hypot(lg.im)
+    } else {
+        0.0
+    };
+    base + 4.0 * EPS_DD * lg_mag
+}
+
+#[cfg(feature = "xprec")]
 #[test]
 fn df64_matches_mpmath_on_complex_xsref_points() {
     // Tolerance for Df64 across all four complex gamma functions:
     // - loggamma: fixed 1e-29 relative.
     // - digamma: 1e-29 relative, condition-aware near negative real zeros below -1
     //   where reflection ψ(1-x) - π cot(πx) cancels by ~|ψ(1-x)| / |ψ(x)|.
-    // - gamma: fixed 2e-29 relative.
-    // - rgamma: fixed 5e-29 relative.
-    // (For gamma and rgamma, exp(±loggamma(z)) amplifies absolute error in
-    // loggamma(z) where |loggamma(z)| reaches ~750 near overflow/underflow,
-    // which fits within these fixed bounds on the xsref grid.)
+    // - gamma and rgamma: 2e-29 + 4 * 2^-106 * |loggamma(z)| relative on finite
+    //   well-scaled results.
+    // (cexp(±loggamma(z)) turns absolute error in loggamma(z) into a phase/magnitude
+    // error scaling linearly with |loggamma(z)| * 2^-106.)
     let mut failures = Vec::new();
     let mut checked = 0usize;
     for name in COMPLEX_XSREF_NAMES {
@@ -122,8 +133,7 @@ fn df64_matches_mpmath_on_complex_xsref_points() {
                         1e-29
                     }
                 }
-                "complex_gamma" => 2e-29,
-                "complex_rgamma" => 5e-29,
+                "complex_gamma" | "complex_rgamma" => gamma_exp_tol(2e-29, r.arg),
                 _ => unreachable!(),
             };
             if e.is_nan() || e > tol {
@@ -226,7 +236,7 @@ fn df64_matches_mpmath_on_df64_specific_points() {
         let e = error_complex(got, (r.ref_re, r.ref_im), 0.0);
         let tol = match r.func.as_str() {
             "loggamma" | "digamma" => 1e-29,
-            "gamma" | "rgamma" => 2e-29,
+            "gamma" | "rgamma" => gamma_exp_tol(2e-29, Complex::new(r.arg_re.0, r.arg_im.0)),
             _ => unreachable!(),
         };
         if e.is_nan() || e > tol {
