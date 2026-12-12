@@ -857,6 +857,23 @@ const SCIPY_DIFFERS: &[(&str, &[f64], &str)] = &[
         &[2.5, 1e-12, 15.0],
         "xsf returns inf, NaN or a grossly wrong value here",
     ),
+    // #158: the terminated sum at a pole of `c` is exactly 0, so the parity check cannot arbitrate
+    // against mpmath; xsf's value is not the terminated sum (`docs/upstream-issues.md`).
+    (
+        "hyp2f1",
+        &[-5.0, 1.0, -5.0, -1.0],
+        "the terminated sum is 0; xsf returns 0.5 (#158)",
+    ),
+    (
+        "hyp2f1",
+        &[-9.0, -10.0, -10.0, 1.0],
+        "the terminated sum (1 - x)^9 is 0; xsf returns NaN (#158)",
+    ),
+    (
+        "hyp2f1",
+        &[-12.0, -11.0, -12.0, 1.0],
+        "the terminated sum (1 - x)^11 is 0; xsf returns 4.1e-14 (#158)",
+    ),
 ];
 
 fn scipy_differs(name: &str, a: &[f64]) -> bool {

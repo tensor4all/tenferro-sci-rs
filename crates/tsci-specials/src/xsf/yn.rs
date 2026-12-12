@@ -781,21 +781,21 @@ fn split(a: f64) -> (f64, f64) {
 }
 
 #[inline(always)]
-fn two_sum(a: f64, b: f64) -> (f64, f64) {
+pub(super) fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let s = a + b;
     let bb = s - a;
     (s, (a - (s - bb)) + (b - bb))
 }
 
 #[inline(always)]
-fn fast_two_sum(a: f64, b: f64) -> (f64, f64) {
+pub(super) fn fast_two_sum(a: f64, b: f64) -> (f64, f64) {
     let s = a + b;
     (s, b - (s - a))
 }
 
 /// `a b = p + e` exactly (`abs(a), abs(b) < 2^996`, no underflow).
 #[inline(always)]
-fn two_prod(a: f64, b: f64) -> (f64, f64) {
+pub(super) fn two_prod(a: f64, b: f64) -> (f64, f64) {
     let p = a * b;
     let (ah, al) = split(a);
     let (bh, bl) = split(b);
@@ -803,13 +803,13 @@ fn two_prod(a: f64, b: f64) -> (f64, f64) {
 }
 
 #[inline(always)]
-fn dw_add(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+pub(super) fn dw_add(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     let (s, e) = two_sum(a.0, b.0);
     fast_two_sum(s, e + (a.1 + b.1))
 }
 
 #[inline(always)]
-fn dw_mul(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+pub(super) fn dw_mul(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     let (p, e) = two_prod(a.0, b.0);
     fast_two_sum(p, e + (a.0 * b.1 + a.1 * b.0))
 }

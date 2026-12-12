@@ -561,3 +561,40 @@ fn f64_returns_the_correct_value_where_xsf_is_wrong() {
         );
     }
 }
+
+fn polynomial_at_a_pole_of_c_is_symmetric<T: Num>() {
+    // #158: with `c` a negative integer and a polynomial that ends at or before its pole, the value
+    // is the terminated sum, which is symmetric in `a` and `b`; xsf's Cephes value is not
+    // (`hyp2f1(-10, 10, -10, -1)` is `2^-10` there, `hyp2f1(10, -10, -10, -1)` is 60172). The grid
+    // of the issue, compared bit for bit; the mpmath values of some of its points are the
+    // `pole-poly` rows of `tests/data/hyp2f1.csv`.
+    let mut bs: Vec<f64> = (-12..=12).map(f64::from).collect();
+    bs.extend([2.5, -3.5, 0.25, 7.75, -11.5]);
+    let xs = [-10.0, -3.0, -1.0, -0.5, 0.3, 0.7, 0.95, 1.0, 1.5, 10.0];
+    for c in (-12..=-1).map(f64::from) {
+        for &b in &bs {
+            for x in xs {
+                let f = |p: f64, q: f64| {
+                    tsci_specials::hyp2f1(
+                        T::from_f64(p),
+                        T::from_f64(q),
+                        T::from_f64(c),
+                        T::from_f64(x),
+                    )
+                    .to_f64()
+                };
+                let (l, r) = (f(c, b), f(b, c));
+                assert!(
+                    l.to_bits() == r.to_bits() && l.is_finite(),
+                    "[{}] hyp2f1({c}, {b}, {c}, {x}) = {l:e}, with a and b swapped {r:e}",
+                    T::NAME
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn polynomial_at_a_pole_of_c_is_symmetric_test() {
+    for_both!(polynomial_at_a_pole_of_c_is_symmetric);
+}
