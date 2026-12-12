@@ -98,6 +98,64 @@ def is_pole(x) -> bool:
     return x <= 0 and x == math.floor(x)
 
 
+def stable_complex(f, zr: float, zi: float):
+    """Complex f(zr + i*zi) evaluated at two working precisions that must agree."""
+    prev = None
+    for prec in (256, 640, 1600, 4000):
+        with mp.workprec(prec):
+            v = f(mp.mpc(mp.mpf(zr), mp.mpf(zi)))
+            if v is None:
+                return None
+            v = mp.mpc(+mp.re(v), +mp.im(v))
+        re, im = mp.re(v), mp.im(v)
+        if not (mp.isfinite(re) and mp.isfinite(im)):
+            return v
+        if prev is not None:
+            tol = abs(v) * mp.mpf(2) ** -150
+            if v == prev or abs(v - prev) <= tol:
+                return v
+        prev = v
+    raise RuntimeError(f"complex reference did not converge: {f.__name__}({zr}, {zi})")
+
+
+def is_complex_pole(z) -> bool:
+    re, im = mp.re(z), mp.im(z)
+    return im == 0 and re <= 0 and re == mp.floor(re)
+
+
+def ref_complex_loggamma(z):
+    if is_complex_pole(z):
+        return None
+    # Principal branch of log(Gamma(z)), continuous from above on (-inf, 0).
+    return mp.loggamma(z)
+
+
+def ref_complex_gamma(z):
+    if is_complex_pole(z):
+        return None
+    # When |Re(loggamma(z))| > 800, Gamma(z) overflows f64/Df64 or underflows below subnormal;
+    # for large |Im(loggamma(z))| the quadrant oscillates faster than finite precision.
+    lg = mp.loggamma(z)
+    if abs(mp.re(lg)) > 800 and abs(mp.im(lg)) > 1e10:
+        return None
+    return mp.gamma(z)
+
+
+def ref_complex_rgamma(z):
+    if is_complex_pole(z):
+        return mp.mpc(0, 0)
+    lg = mp.loggamma(z)
+    if abs(mp.re(lg)) > 800 and abs(mp.im(lg)) > 1e10:
+        return None
+    return mp.rgamma(z)
+
+
+def ref_complex_digamma(z):
+    if is_complex_pole(z):
+        return None
+    return mp.digamma(z)
+
+
 def ref_gamma(x):
     if is_pole(x):
         return None
@@ -1067,6 +1125,59 @@ def write_full_hyperu(xsref: Path, path: Path):
     print("wrote", len(inp), "rows to", path)
 
 
+# Complex-valued tables (cd-cd): (crate name, xsref name, signature, reference)
+COMPLEX_FUNCS = [
+    ("complex_gamma", "gamma", "cd-cd", ref_complex_gamma),
+    ("complex_loggamma", "loggamma", "cd-cd", ref_complex_loggamma),
+    ("complex_rgamma", "rgamma", "cd-cd", ref_complex_rgamma),
+    ("complex_digamma", "digamma", "cd-cd", ref_complex_digamma),
+]
+
+
+def import_complex_tables(xsref: Path, commit: str, only: list[str] | None = None):
+    root_tables = xsref / "src" / "xsref" / "tables"
+    for name, xname, sig, ref in COMPLEX_FUNCS:
+        if only and name not in only:
+            continue
+        group = "scipy_special_tests"
+        d = root_tables / group / xname
+        inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+        out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+        tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+        lines = [
+            f"# imported from scipy/xsref {commit} tables/{group}/{xname}/*_{sig}.parquet\n",
+            f"# by scripts/import_xsref.py on {datetime.date.today().isoformat()}; xsref is BSD-3-Clause.\n",
+            f"# dd_re_hi,dd_re_lo,dd_im_hi,dd_im_lo: mpmath {mp.__version__} at >= {BASE_PREC} bits at the same inputs (empty: pole, non-finite input, or unrepresentable phase); python {platform.python_version()}, scipy {scipy.__version__}.\n",
+            "# columns: a0_re,a0_im,desired_re,desired_im,fallback,"
+            + ",".join(f"tol_{p}" for p in PLATFORMS)
+            + ",dd_re_hi,dd_re_lo,dd_im_hi,dd_im_lo\n",
+        ]
+        for i, row in enumerate(inp):
+            zr, zi = row["in0_real"], row["in0_imag"]
+            o = out[i]
+            ddv = ("", "", "", "")
+            if ref is not None and math.isfinite(zr) and math.isfinite(zi):
+                try:
+                    v = stable_complex(ref, zr, zi)
+                except (ValueError, ZeroDivisionError, mp.libmp.NoConvergence):
+                    v = None
+                if v is not None:
+                    rhi, rlo = dd(mp.re(v))
+                    ihi, ilo = dd(mp.im(v))
+                    ddv = (fmt(rhi), fmt(rlo), fmt(ihi), fmt(ilo))
+            cells = [
+                fmt(zr),
+                fmt(zi),
+                fmt(o["out0_real"]),
+                fmt(o["out0_imag"]),
+                str(int(o["fallback"])),
+            ]
+            cells += [fmt(t[i]["err0"]) for t in tols] + list(ddv)
+            lines.append(",".join(cells) + "\n")
+        (OUT / f"{name}.csv").write_text("".join(lines))
+        print(name, len(inp))
+
+
 def main(xsref: Path, only: list[str] | None = None):
     commit = subprocess.run(
         ["git", "-C", str(xsref), "rev-parse", "HEAD"],
@@ -1079,6 +1190,7 @@ def main(xsref: Path, only: list[str] | None = None):
     mp.mp.prec = BASE_PREC
     if not only or "owens_t" in only:
         _owens_t_self_test()
+    import_complex_tables(xsref, commit, only)
     for name, xname, sig, ref, col in FUNCS:
         if only and name not in only:
             continue
