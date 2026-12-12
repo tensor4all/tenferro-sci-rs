@@ -20,16 +20,18 @@ overdetermined noisy quadratic fit. All Jacobian callbacks return column-major
 
 Rosenbrock and linear statuses/counts are checked exactly. The quadratic test
 callback evaluates `a * (x * x)`, matching the generator's square-first
-`a*x**2` arithmetic. With that operation order, modern `least_squares` matches
-SciPy's status 1 and `nfev=7`; its recomputed finite-difference `optimality`
-differs by less than `1e-7` absolute. The delivered fit's analytic-Jacobian
+`a*x**2` arithmetic. With that operation order and colmat 0.34.0, modern
+`least_squares` matches SciPy's status 1 and `nfev=7`; with colmat 0.36.0 it
+reports status 4 at the same `nfev=7` (see "colmat 0.36.0" below). Its
+recomputed finite-difference `optimality` differs by less than `1e-7` absolute. The delivered fit's analytic-Jacobian
 stationarity residual is checked below `1e-5`.
 
-The remaining status boundary is the legacy finite-difference path: Rust
-`leastsq` reports MINPACK info 3 (ftol+xtol), while SciPy reports ier 1 (ftol
-only), at the same `nfev=25`. `root(method="lm")` has the same finite-difference
-boundary, while its analytic-Jacobian noisy quadratic now matches SciPy status
-2. The LM core uses colmat QR and least-squares solves in place of MINPACK's
+The remaining status boundary is the legacy finite-difference path: with
+colmat 0.34.0 Rust `leastsq` reports MINPACK info 3 (ftol+xtol), and with
+colmat 0.36.0 info 2 (xtol only), while SciPy reports ier 1 (ftol only), at the
+same `nfev=25`. `root(method="lm")` has the same finite-difference boundary
+(status 3 with 0.34.0, 2 with 0.36.0). Its analytic-Jacobian noisy quadratic
+matches SciPy status 2 with colmat 0.34.0 and reports 3 with 0.36.0. The LM core uses colmat QR and least-squares solves in place of MINPACK's
 packed `qrfac`/`qrsolv`, so the finite-difference path can reach the same stop
 boundary differently. This status difference is retained explicitly rather
 than relabelled. Other
@@ -80,7 +82,7 @@ measured hybrid `nfev` differences are deliberately scoped to these rows:
 
 | Fixture rows | Rust `nfev` | SciPy `nfev` | Delta |
 | --- | ---: | ---: | ---: |
-| `fsolve_pressure_fd`, `root_hybr_pressure_fd` | 16 | 21 | -5 |
+| `fsolve_pressure_fd`, `root_hybr_pressure_fd` | 16 (colmat 0.34.0), 25 (colmat 0.36.0) | 21 | -5, +4 |
 | `fsolve_pressure_jac`, `root_hybr_pressure_jac` | 25 | 25 | 0 |
 | `root_hybr_rosen_fd`, `root_hybr_rosen_jac` | 28, 23 | 28, 23 | 0 |
 | `root_hybr_maxfev` | 1 | 4 | -3 |
@@ -96,5 +98,101 @@ The two zero-coordinate columns are both `[0, 0, 0, 1]` in binary64, and
 triangular factor is approximately `5.23e-17` in SciPy and `-2.61e-17` in
 colmat. Their different rounding at this near-zero pivot changes the first
 trust-region trial to approximately `[1.000000007, 6.247, 1.000000007, -4.247]`
-for SciPy and `[1.000000007, 10.494, 1.000000007, -8.494]` for Rust. SciPy
-takes 13 trial points and Rust takes 9. Both converge to `[1, 1, 1, 1]`.
+for SciPy and `[1.000000007, 10.494, 1.000000007, -8.494]` for Rust with colmat 0.34.0.
+SciPy takes 13 trial points and Rust takes 9. Both converge to
+`[1, 1, 1, 1]`. The colmat 0.36.0 outcome is described below.
+
+## colmat 0.36.0 (#186)
+
+Raising the workspace pin from colmat 0.34.0 to 0.36.0 (tensor4all/colmat-rs
+0.35.0, #269) moves the last bits of the dense QR in colmat: small QR
+factorizations take a level-2 path, and `compute_thin_Q` (up to `96 x 96`) and
+the unpivoted `qr` of a small matrix are no longer bitwise identical to
+0.34.0. SciPy did not change, so the comparison below is Rust with 0.34.0
+against Rust with 0.36.0, from a throwaway instrumented build (trial step,
+actual and predicted reduction, scaled step `delta`, and every stop test;
+not committed). The Jacobian input is bit-identical in both builds at the
+factorizations compared (checked by hash: the first two for the least-squares
+rows, the first for the pressure network). The routine that differs is the QR
+output: for the `40 x 3` noisy-fit Jacobian `R` is bit-identical and the
+thin `Q` differs, which changes `Qᵀf` by one unit in the last place; for the
+`4 x 4` pressure-network Jacobian `R` itself differs.
+
+Rows that move, with the solution, cost and residuals still inside the
+tolerances stated above (margins measured on 0.36.0):
+
+- `quadratic_fd`, `least_squares(method="lm")`: SciPy status 1 (gtol), Rust
+  0.34.0 status 1, Rust 0.36.0 status 4 (ftol+xtol), `nfev=7` in all three.
+  The first one-ulp difference is `Qᵀf[1]` at the first Jacobian; the first
+  trial step is bit-identical, the second trial step differs in the last 1-2
+  bits (`pnorm` 2.0093753067098473e2 vs 2.0093753067098476e2), and from the
+  third Jacobian on the iterates differ by about `1e-15` relative. The
+  finite-difference Jacobian (probe `h` about `1.5e-8 |x|`) amplifies that to
+  about `3e-9` relative in the third `Qᵀf`, so the trajectories separate
+  slowly: the sixth Jacobian has `gnorm` `1.05e-4` (0.34.0) against `2.07e-5`
+  (0.36.0). At the seventh trial (`nfev=7`), 0.34.0 has actual reduction
+  `1.22e-8` (`ftol` is `1e-8`) and `delta = 4.29e-5` against
+  `xtol * xnorm = 2.62e-5`, so neither test fires; it then reaches `gtol`
+  (`gnorm = 4.9e-9 <= 1e-8`) at the next Jacobian. With 0.36.0 the same trial has
+  actual reduction `9.9e-10` and predicted reduction `9.9e-10`, both below
+  `ftol`, and `delta = 2.02e-5 <= 2.62e-5`, so ftol and xtol fire together and
+  the solver stops before the `gtol` check. Margins: `x` at most `8.2e-5` of its
+  tolerance, residuals at most `0.73` (`fun[2]`, `3.2e-10` against `4.4e-10`),
+  cost `2.1e-5`, optimality `1.8e-8` against `1e-7`, exact-Jacobian
+  stationarity `2.0e-8` against `1e-5`.
+- `quadratic_fd`, legacy `leastsq` (`ftol = xtol = 1.49e-8`): SciPy ier 1,
+  Rust 0.34.0 info 3, Rust 0.36.0 info 2, `nfev=25` in all three. The traces
+  separate at the fourth trial (`nfev=5`; `pnorm` 8.102558913447859e2 vs
+  8.102558913447855e2). At the seventh trial 0.34.0 has actual reduction
+  `1.19e-8 <= ftol` and `delta = 1.19e-5 <= xtol * xnorm = 3.9e-5` (info 3),
+  while 0.36.0 has actual reduction `2.54e-8 > ftol` and
+  `delta = 1.25e-5 <= 3.9e-5` (info 2, xtol only). Residuals at most `0.21` of
+  tolerance, `x` at most `1.1e-5`.
+- `root(method="lm")` `root_lm_quadratic_fd` runs the same kernel as legacy
+  `leastsq` and moves the same way (status 3 with 0.34.0, 2 with 0.36.0).
+- `root_lm_quadratic_jac` (analytic Jacobian): SciPy status 2 (xtol), Rust
+  0.34.0 status 2, Rust 0.36.0 status 3 (ftol+xtol), `nfev=9` in all three.
+  This row is not in the failure list of #186 because it sits behind the first
+  failing row of its test. It converges to rounding noise (`gnorm` about
+  `3e-12`), the last trial's predicted reduction is `1e-23` and its actual
+  reduction is rounding noise of either sign (`+1.5e-13` with 0.34.0, `-1.5e-12`
+  with 0.36.0). `ratio = actred / prered` is then `+1.2e10` or `-8.5e10`, and
+  the `0.5 * ratio <= 1` part of the ftol test decides the status. Solution and
+  residuals agree with SciPy to at most `2.8e-4` of the tolerance.
+- `fsolve_pressure_fd` and `root_hybr_pressure_fd` (same run): callback `nfev`
+  16 with 0.34.0, 25 with 0.36.0, SciPy 21; status 1 everywhere. Both runs
+  see the same initial `4 x 4` Jacobian (hash-identical) with the null
+  direction `[0, 1, 0, -1]`, whose `R[3,3]` is `-2.61e-17` with 0.34.0 and
+  `-2.44e-17` with 0.36.0; `R[2,2]` and `R[2,3]` also differ in the last bits. The first trial
+  is `[.., 10.494, .., -8.494]` with 0.34.0 and `[.., 11.096, .., -9.096]` with
+  0.36.0; both are rejected (actual reduction `-1`). The second trial is
+  accepted in both (`ratio` 0.646 vs 0.695), the third is rejected in both, and
+  the fourth differs: `ratio = 0.149` with 0.34.0 (a success, so the Jacobian is
+  kept and updated with Broyden's rank-one formula) against `ratio = 0.0107`
+  with 0.36.0, which is below `0.1`. That is the second consecutive failure
+  (`ncfail = 2`), so MINPACK recomputes the Jacobian: 4 extra callbacks
+  (nfev 9 to 13). The trust region is then smaller (`delta = 2.3`) and the
+  run needs 10 further trial points instead of 5 (0.34.0 reaches
+  `||f|| = 5e-15` within two further trials; 0.36.0 passes through
+  `||f|| = 8.5e-2, 2e-2, 9e-3, 1.5e-3, 5e-4, 2.4e-7, ...`). The 9 extra callbacks are 4
+  (Jacobian refresh) plus 5 (more trial points). Solution agreement
+  with SciPy: `x` at most `2.2e-5` of its tolerance, residuals at most `0.043`.
+
+In none of these rows does a stop test evaluate differently on the same
+inputs: each decision follows the documented MINPACK test on slightly
+different numbers. The differences are therefore recorded as exceptions, not
+fixed (the maintainer decision in #148). The tests accept exactly these
+outcomes and nothing else, by row id:
+
+- `least_squares(method="lm")` `quadratic_fd`: status 1 or 4;
+- legacy `leastsq` `quadratic_fd`: info 1, 2 or 3 (the three successful
+  terminations; the earlier exception was 1 or 3);
+- `root_lm_quadratic_fd`: status 1 (SciPy), 2 or 3; `root_lm_quadratic_jac`:
+  status 2 (SciPy) or 3;
+- `fsolve_pressure_fd`, `root_hybr_pressure_fd`: callback `nfev` 16 or 25.
+
+Both the colmat 0.34.0 and the 0.36.0 outcomes are accepted. The workspace
+pins 0.36.0, but colmat dispatches SIMD kernels at run time and its 0.35.0
+notes say some results change their last bits only on some CPUs, so a CI
+runner host could land on either side. This was checked on one host only. No
+solution, residual, cost or optimality tolerance was changed.
