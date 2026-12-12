@@ -1376,6 +1376,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsci-integrate"
+version = "0.1.0"
+dependencies = [
+ "colmat",
+ "num-complex",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "tsci-interpolate"
 version = "0.1.0"
 dependencies = [
