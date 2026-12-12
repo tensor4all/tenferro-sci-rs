@@ -2138,3 +2138,57 @@ calling the slow generic routine. Upstream: not reported.
   `SCIPY_DIFFERS`, which qualify only the SciPy parity check. `Df64` is written independently
   from DLMF chapters 13 and 15 and returns the `f64` kernel's value, bit for bit, only in the
   fallback regions of the mapping table. Not reported upstream.
+
+## SciPy 1.16.3: `BSpline` and `make_interp_spline` edge cases
+
+Found while porting `scipy/interpolate/_bsplines.py` (#94) and recorded by
+`scripts/gen_interpolate_bspline_reference.py`. All were reproduced with SciPy 1.16.3 and NumPy 2.3.5 on
+CPython 3.12. None is reported upstream.
+
+### `make_interp_spline(..., bc_type="periodic")` discards the imaginary part of complex `y`
+
+- **Evidence:** `make_interp_spline(x, y, k=3, bc_type="periodic")` with a complex `y` (periodic: `y[-1] == y[0]`) returns
+  a spline with `c.dtype == float64` and emits `ComplexWarning: Casting complex values to real discards the imaginary part`
+  (`_bsplines.py`, `_make_periodic_spline`: `c = np.zeros((n + k - 1, extradim))` is real, and the solution of the
+  complex right-hand side is assigned into it). The same happens on the dense path for `n <= k`.
+- **Cause:** the coefficient array is allocated as `float64` regardless of the dtype of `y`. The non-periodic path allocates
+  from `y.dtype` and is correct.
+- **Here:** a complex periodic interpolant keeps both parts (the matrix is real, so the real and imaginary parts are two
+  real problems). The reference rows (`complex_periodic_*`) record SciPy's own real runs on `Re y` and `Im y` combined
+  as `c(Re y) + i c(Im y)`, not SciPy's complex run.
+
+### `BSpline.integrate` raises `ValueError` for complex coefficients
+
+- **Evidence:** `BSpline(t, c, k).integrate(a, b)` with a complex `c` raises
+  `ValueError: Expected a 2-dim C contiguous array of dtype = 12` on the extrapolating (`extrapolate=True`) and periodic
+  paths; only the 1-d, `extrapolate=False` fast path (`splint`) is reached for complex data without the error.
+- **Cause:** `_dierckx.evaluate_spline` is handed the complex antiderivative coefficients without the float view that
+  `BSpline.__call__` makes (`_bsplines.py`, `integrate`).
+- **Here:** complex coefficients are integrated. The complex integral rows are `integrate(Re c) + i integrate(Im c)` from
+  SciPy's real runs.
+
+### `BSpline.__call__(x, nu)` is undefined for `nu >= k + 2`
+
+- **Evidence:** with `k = 3`, `BSpline(t, c, 3)(x, 4)` returns zeros, but `nu = 5` aborts the process
+  (`double free or corruption (out)`).
+- **Cause:** `_deBoor_D` (`__fitpack.cc`) loops `j` from `k - nu + 1`, a non-positive number for `nu > k`, and passes
+  `j * sizeof(double)` to `memcpy`; `py_evaluate_spline` only rejects `nu < 0`.
+- **Here:** every `nu > k` evaluates to zero (the value is the zero polynomial's); the reference rows stop at `nu = k + 1`.
+
+### `make_interp_spline` accepts a last abscissa past the base interval and then writes out of bounds
+
+- **Evidence:** `make_interp_spline([0, .5, 1, 3], y, k=1, t=[0, 0, .5, 1, 2, 3])` passes the check `x[-1] > t[-k]`
+  (`t[-1] = 3`), although the base interval ends at `t[nt] = 2`. The call fails with
+  `ValueError: array must not contain infs or NaNs` (an uninitialized band) and the process then aborts with
+  `double free or corruption (!prev)`.
+- **Cause:** the test uses `t[-k]` (the `(k + 1)`-th knot from the end) instead of `t[len(t) - k - 1]`;
+  `_find_interval(..., extrapolate=0)` then returns `-1` for the last point and `_coloc_matrix` indexes with it.
+- **Here:** a last abscissa beyond `t[nt]` is `BSplineError::OutOfBounds`, and a collocation entry that the knots place
+  outside the band is `BSplineError::SingularSystem`.
+
+### `BSpline.integrate` with `extrapolate=False` on an interval wholly outside the base interval
+
+- **Evidence:** for a spline with base interval `[0, 3]`, `integrate(5, 6)` is `0.0` for 1-d coefficients (FITPACK's
+  `splint`) and `[nan, nan]` for coefficients with a trailing axis (evaluation of the antiderivative outside its base
+  interval). The documentation says the spline is taken to be zero outside the base interval.
+- **Here:** zero for every shape; no reference row covers the batch case.

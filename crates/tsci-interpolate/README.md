@@ -23,6 +23,13 @@ batch...]` order. Its evaluation, derivatives, continuous antiderivative,
 integration and real roots are shared by all local cubic interpolators. General
 polynomial roots use the `colmat` eigenvalue backend.
 
+`BSpline` evaluates splines in the B-spline basis by de Boor's recursion (values and derivatives, per-call or
+periodic extrapolation) and provides `derivative`, `antiderivative`, `integrate`, `basis_element` and a packed
+`DesignMatrix`. `make_interp_spline` builds the interpolating spline of any degree for real or complex batched
+ordinates, with not-a-knot, user knots, clamped, natural or prescribed derivative conditions at either end, or periodic
+conditions; its banded collocation systems are solved by `colmat`'s banded LU. Coefficients are stored `[coefficient,
+batch...]` and values `[x, batch...]`, row-major.
+
 Rectilinear-grid interpolation uses `RegularGridInterpolator` and `interpn`
 with `linear`, `nearest`, and degree-one `slinear` methods. AAA uses `colmat`
 for its linear algebra. Grid interpolation blends sparse grid corners directly.

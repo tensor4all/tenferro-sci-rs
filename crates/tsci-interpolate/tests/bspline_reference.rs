@@ -24,7 +24,7 @@
 //!   derivatives of the result add the sum of the absolute basis derivatives.
 //!
 //! `K` is not derived a priori; it is set from the measured worst ratio over all fixtures, printed by
-//! `scipy_reference_worst_ratios` (run with `--nocapture`), keeping at least a factor 4 of headroom.
+//! the two tests (run with `--nocapture` to print them), keeping at least a factor 4 of headroom.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

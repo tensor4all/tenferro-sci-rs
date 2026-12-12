@@ -481,7 +481,6 @@ fn antiderivative_parts<T: Scalar>(
                 next[(i + 1) * batch + b] = running.fdiv(divisor);
             }
         }
-        // the cumulative sum is divided after summing, as `np.cumsum(...) / (k + 1)` does
         c = next;
         let (first, last) = (t[0], t[t.len() - 1]);
         t.insert(0, first);

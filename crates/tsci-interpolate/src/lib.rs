@@ -64,6 +64,13 @@
 //! | `RegularGridInterpolator(points, values, method, bounds_error, fill_value)` | [`RegularGridInterpolator::new`], [`GridInterpolationOptions`], [`GridInterpolationMethod`] | Linear and slinear agree with SciPy and independent mpmath references within `2e-13` relative to `max(1, abs(reference))`; nearest agrees exactly on the recorded grid and midpoint cases |
 //! | `RegularGridInterpolator.__call__(xi)` | [`RegularGridInterpolator::evaluate`] | Same values and boundary behavior on the 13 recorded 1-D to 4-D cases; this API returns a flat point-major row-major buffer |
 //! | `interpn(points, values, xi, method, bounds_error, fill_value)` | [`interpn`] | Same contract and case-specific tolerances as `RegularGridInterpolator::evaluate` |
+//! | `BSpline(t, c, k, extrapolate)`, `BSpline.construct_fast` | [`BSpline::new`] | Validation and error kinds equal on the 6 recorded failures; knots and coefficients stored bit for bit (extra coefficient rows are dropped) |
+//! | `BSpline.__call__(x, nu, extrapolate)` | [`BSpline::eval`], [`BSpline::eval_derivative`], [`BSpline::eval_with`] | Bitwise equal to SciPy on every recorded row (values and derivatives through `nu = k`, the three extrapolation modes, real, complex and batched); the bound is `16 eps` times the absolute-value de Boor sum |
+//! | `BSpline.derivative(nu)`, `.antiderivative(nu)` | [`BSpline::derivative`], [`BSpline::antiderivative`] | Knots and coefficients bitwise equal on the recorded rows (219 rows), the 13 non-differentiable cases rejected with [`BSplineError::NotDifferentiable`] |
+//! | `BSpline.integrate(a, b, extrapolate)` | [`BSpline::integrate`] | Within `16 eps` times the absolute integrand mass on 1320 recorded rows (worst measured: 0.0125 of the bound), including periodic spans of many periods |
+//! | `BSpline.design_matrix(x, t, k, extrapolate)` | [`DesignMatrix::new`], [`DesignMatrix::to_csr`], [`DesignMatrix::to_dense`] | The CSR arrays equal SciPy's on 107 recorded rows; the packed form is the primary representation |
+//! | `BSpline.basis_element(t, extrapolate)` | [`BSpline::basis_element`] | Knots and coefficients bitwise equal on 18 recorded rows |
+//! | `make_interp_spline(x, y, k, t, bc_type, axis, check_finite)` | [`make_interp_spline`], [`InterpBc`], [`SplineEnd`] | Not-a-knot, user knots, clamped, natural, prescribed derivatives and periodic, degrees 0 to 5, real or complex batched `y`: coefficients within `16 eps cond_1(A) \|c\|_1`, values within the same times the absolute basis sum, knots bitwise equal, on 167 recorded runs (worst measured: 0.028 of the bound) |
 //!
 //!
 //! # How a caller learns that the fit did not converge
@@ -101,6 +108,23 @@
 //! - Polynomial `add_xi` recomputes all weights after validation. SciPy 1.16.3 updates prior weights with the wrong sign,
 //!   producing incorrect values and derivatives after an append; see `docs/upstream-issues.md`.
 //! - Barycentric sample values use the layout `values[node * batch_len + batch]`.
+//! - [`BSpline`] and [`make_interp_spline`]: samples are the leading axis and trailing `batch_shape` axes follow, row-major
+//!   (`[x, batch...]`, coefficients `[coefficient, batch...]`); there is no `axis` argument and no `check_finite` (non-finite
+//!   input is always an error). Collocation systems and the periodic corrections are solved with `colmat`'s banded and dense
+//!   LU, not LAPACK `gbsv`, so coefficients agree to the rounding bound above, not bitwise.
+//! - The knot interval is found by binary search, as in SciPy's `_find_interval` (the same intervals, including the
+//!   treatment of `x == t[n]`). Evaluation with `nu > k` is exactly zero; SciPy is undefined for `nu >= k + 2` (it can abort
+//!   the process, `docs/upstream-issues.md`).
+//! - `make_interp_spline` requires the last abscissa to lie in the base interval `t[k] ..= t[n]` of user knots (SciPy's test
+//!   `x[-1] > t[-k]` is too weak and then writes out of bounds). Fewer than two points are rejected.
+//! - Complex periodic interpolation keeps the imaginary part, where SciPy 1.16.3 discards it; the reference is two real SciPy
+//!   runs combined. `integrate` accepts complex coefficients (SciPy raises) and returns zero for an interval wholly outside
+//!   the base interval with extrapolation disabled, whatever the batch shape.
+//! - SciPy's `c` may carry extra trailing rows (FITPACK padding); [`BSpline::new`] keeps only the first `n`. `BSpline.tck`,
+//!   `.extrapolate` as a bare bool or `"periodic"` string, `.axis`, `.insert_knot`, `.from_power_basis`, `.integrate_antiderivative`
+//!   and `make_lsq_spline`, `make_smoothing_spline` are not provided (the last two follow in a later change).
+//! - [`DesignMatrix`] is held packed (`k + 1` values per row and a first-column offset), which is SciPy's `data_matrix`;
+//!   `to_csr` and `to_dense` produce the other layouts. There is no SciPy sparse type here.
 
 #[cfg(test)]
 extern crate self as tsci_interpolate;
