@@ -10,6 +10,11 @@
 //! `specfun.rs` and the `lqn` and `lqmn` routines of `legendre.rs` derive from the
 //! Fortran code of Zhang and Jin, through xsf's `specfun.h` (`LICENSE-NOTICE-zhang-jin-specfun`).
 //!
+//! `amos` derives from Donald E. Amos's TOMS Algorithm 644 Fortran package,
+//! through xsf's `include/xsf/cpu/amos/amos.h` at commit
+//! `92888e60c07b78ee6c6709b1d50a4f6079abf43d` (`LICENSE-NOTICE-amos`,
+//! `LICENSE-BSD-3-Clause-xsf`).
+//!
 //! `faddeeva.rs` is Steven G. Johnson's Faddeeva package as xsf carries it
 //! (MIT, `LICENSE-MIT-faddeeva`), and `owens_t.rs` Benjamin Sobotta's Owen's T
 //! code (Boost Software License 1.0, `LICENSE-BSL-1.0-boost`).
@@ -22,6 +27,7 @@
 //! without a global flag.
 
 pub(crate) mod agm;
+pub(crate) mod amos;
 pub(crate) mod beta;
 pub(crate) mod binom;
 pub(crate) mod carlson;
