@@ -9,5 +9,7 @@ Add `make_lsq_spline` (weighted least squares on given knots, real or complex ba
 only: SciPy's default `qr` waits for a banded QR in `colmat`; the enum is non-exhaustive) and `make_smoothing_spline` with
 `smoothing_spline_gcv_lambda` (the penalized cubic smoothing spline, for a given `lam` or the generalized cross-validation
 choice by `tsci-optimize`'s bounded minimizer). `tsci-interpolate` now depends on `tsci-optimize`. Both are validated
-against recorded SciPy 1.16.3 runs; `make_lsq_spline` rejects points outside the base interval for every degree, where
+against recorded SciPy 1.16.3 runs, and `make_smoothing_spline` also against high-precision solutions: it solves a different
+system than SciPy and stays accurate for a large `lam` and for nearly coincident abscissae, where SciPy returns a wrong fit
+without a warning. `make_lsq_spline` rejects points outside the base interval for every degree, where
 SciPy's compiled code corrupts the heap.

@@ -275,35 +275,6 @@ pub(crate) fn banded_solve(
     Ok(())
 }
 
-/// Factors the real symmetric positive-definite band matrix in place, `A = L L^T` (colmat's banded Cholesky, LAPACK `pbtrf`),
-/// with the layout of [`banded_cholesky_solve`]: on success `band` holds `L` in the same lower band (`L[i, j]` at row
-/// `i - j` of column `j`). A non-positive pivot is reported as `Err(index)`.
-pub(crate) fn banded_cholesky_factor(
-    band: &mut [f64],
-    rows: usize,
-    n: usize,
-    kd: usize,
-) -> Result<(), usize> {
-    use colmat::linalg::cholesky::banded::{cholesky_in_place, cholesky_in_place_scratch};
-    use colmat::linalg::cholesky::llt::factor::LltError;
-    debug_assert!(rows > kd);
-    debug_assert_eq!(band.len(), rows * n);
-    if n == 0 {
-        return Ok(());
-    }
-    let mut buffer = MemBuffer::new(cholesky_in_place_scratch());
-    cholesky_in_place(
-        MatMut::from_column_major_slice_mut(band, rows, n),
-        kd,
-        Par::Seq,
-        MemStack::new(&mut buffer),
-    )
-    .map(|_| ())
-    .map_err(|error| match error {
-        LltError::NonPositivePivot { index } => index,
-    })
-}
-
 /// Solves `A X = B` in place for a real symmetric positive-definite band matrix with `kd` sub-diagonals, by colmat's banded
 /// Cholesky factorization (LAPACK `pbtrf` / `pbtrs`). `band` is the lower band in column-major storage with at least `kd + 1`
 /// rows per column and `n` columns (`A[i, j]` for `i >= j` at row `i - j` of column `j`, so row zero is the diagonal;

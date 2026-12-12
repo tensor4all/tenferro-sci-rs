@@ -29,9 +29,10 @@
 //!   second the rounding of the right-hand side. (`A` has nonnegative entries, so the rounding of `N` itself is
 //!   covered by `cond_1(N) ||c||_1` as well.) The generator records `cond_1(N)`, `||N^-1||_1` and `||A^T W^2 |y| ||_1`
 //!   from SciPy's own basis evaluation and `numpy.linalg`.
-//! * `make_smoothing_spline`: for a fixed `lam` both implementations assemble the same pentadiagonal system `M = X + lam wE`
-//!   (the same formulas on the same design-matrix values, bitwise) and solve it by a backward-stable banded LU, so the
-//!   natural-spline coefficients differ by `K eps cond_1(M) ||c||_1`; the B-spline coefficients are a fixed linear
+//! * `make_smoothing_spline`: for a fixed `lam` SciPy solves a pentadiagonal system `M = X + lam wE` for natural-spline
+//!   coefficients `c` by a backward-stable banded LU, so its rounding error is at most `K eps cond_1(M) ||c||_1`. The crate
+//!   solves another, better conditioned system (its own error is bounded in `bspline_smoothing_exact.rs`), so the difference
+//!   is bounded by SciPy's error. The B-spline coefficients are a fixed linear
 //!   map of them with absolute row sums at most `tamp`. With the GCV choice, `lam` is compared within the stopping
 //!   tolerance of Brent's bounded method and the coefficients additionally through the sensitivity `||dc/dlam||_1` of the
 //!   solution to `lam`, times the observed `|lam - lam_scipy|`.
@@ -666,12 +667,14 @@ fn check_interp_row<T: Conv>(worst: &mut Worst, r: &Row) {
     };
     let result = make_interp_spline(&x, &y, &batch_shape, k, t, &bc);
     if r.get("status") == "error" {
+        if r.get("rust_error") == "none" {
+            // only SciPy fails here; `smoothing_exact.csv` has such fits with high-precision references
+            let spl = result.unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert!(spl.coefficients().iter().all(|c| c.is_finite()), "{id}");
+            return;
+        }
         let error = result.expect_err(&id);
-        // `a|b`: both errors are correct, which one depends on the rounding of a badly scaled system (see the generator)
-        assert!(
-            r.get("rust_error").split('|').any(|v| v == variant(&error)),
-            "{id}: {error}"
-        );
+        assert_eq!(variant(&error), r.get("rust_error"), "{id}: {error}");
         return;
     }
     let spl = result.unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -880,12 +883,14 @@ fn check_smoothing_row(worst: &mut Worst, r: &Row) {
     let lam = lam_in.first().copied();
     let result = make_smoothing_spline(&x, &y, &batch_shape, w_opt, lam);
     if r.get("status") == "error" {
+        if r.get("rust_error") == "none" {
+            // only SciPy fails here; `smoothing_exact.csv` has such fits with high-precision references
+            let spl = result.unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert!(spl.coefficients().iter().all(|c| c.is_finite()), "{id}");
+            return;
+        }
         let error = result.expect_err(&id);
-        // `a|b`: both errors are correct, which one depends on the rounding of a badly scaled system (see the generator)
-        assert!(
-            r.get("rust_error").split('|').any(|v| v == variant(&error)),
-            "{id}: {error}"
-        );
+        assert_eq!(variant(&error), r.get("rust_error"), "{id}: {error}");
         return;
     }
     let spl = result.unwrap_or_else(|e| panic!("{id}: {e}"));

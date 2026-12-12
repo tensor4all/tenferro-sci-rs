@@ -1064,12 +1064,12 @@ def build_smoothing_rows() -> list[dict]:
     add(cid="err_too_few_points_1", x=ok_x[:1], y=ok_y[:1], lam=1.0, error_kind="TooFewSmoothingPoints")
     add(cid="err_weight_zero", x=ok_x, y=ok_y, w=np.where(np.arange(10) == 2, 0.0, 1.0), lam=1.0, error_kind="InvalidWeight")
     add(cid="err_weight_negative", x=ok_x, y=ok_y, w=np.where(np.arange(10) == 7, -1.0, 1.0), lam=1.0, error_kind="InvalidWeight")
-    add(cid="err_gcv_ill_posed_tiny_weights", x=np.linspace(0.0, 1.0, 10), y=np.sin(np.linspace(0.0, 1.0, 10)), w=np.full(10, 1e-150), error_kind="GcvIllPosed")
-    add(cid="err_gcv_ill_posed_small_x_scale", x=1e-6 * np.linspace(0.0, 1.0, 10), y=np.sin(np.linspace(0.0, 1.0, 10)), error_kind="GcvIllPosed")
-    add(cid="err_gcv_singular_tiny_x_scale", x=1e-9 * np.linspace(0.0, 1.0, 10), y=np.sin(np.linspace(0.0, 1.0, 10)),
-        # LAPACK finds an exactly zero pivot in the first banded solve; whether colmat does, or reaches the Cholesky
-        # factorization of the criterion first, depends on rounding of a system scaled by 1e27: either error is right
-        error_kind="SingularSystem|GcvIllPosed")
+    # SciPy's GCV search fails on these (rounding errors make its systems singular or indefinite); the crate's does not, and
+    # its fits are checked against gen_interpolate_smoothing_exact_reference.py
+    u10 = np.linspace(0.0, 1.0, 10)
+    add(cid="scipy_fails_gcv_tiny_weights", x=u10, y=np.sin(u10), w=np.full(10, 1e-150), error_kind="none")
+    add(cid="scipy_fails_gcv_small_x_scale", x=1e-6 * u10, y=np.sin(u10), error_kind="none")
+    add(cid="scipy_fails_gcv_tiny_x_scale", x=1e-9 * u10, y=np.sin(u10), error_kind="none")
     add(cid="err_lambda_negative", x=ok_x, y=ok_y, lam=-1e-3, error_kind="NegativeLambda")
     return rows
 
@@ -1268,14 +1268,14 @@ def same_error(old, new):
     """SciPy's message must be the committed one, except where rounding picks it.
 
     On a singular system LAPACK reports the pivot at which rounding made it fail, so a `LinAlgError` is compared by type;
-    a row that admits two Rust errors for that reason (`A|B`) admits either of SciPy's.
+    a row on which only SciPy fails (`rust_error` is `none`) admits any of SciPy's errors.
     """
     left, right = old["scipy_error"], new["scipy_error"]
     if left == right:
         return 0.0
     if left.startswith("LinAlgError: ") and right.startswith("LinAlgError: "):
         return 0.0
-    return 0.0 if left and right and "|" in old["rust_error"] else math.inf
+    return 0.0 if left and right and old["rust_error"] == "none" else math.inf
 
 
 def check_file(path, header, numeric, generated, drift_for=drift):

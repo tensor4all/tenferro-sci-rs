@@ -982,53 +982,30 @@ fn smoothing_without_penalty_is_the_natural_interpolating_spline() {
     report();
 }
 
-/// `max_j sum_i |(W^{-1} E)[i, j]|` of the penalty matrix of SciPy's equations: column `j` of `E` holds the
-/// divided-difference coefficients of the five abscissae around `x[j]`, times `6 (x[j + 2] - x[j - 2])` in the interior
-/// and `6` at the four end columns, and `W^{-1}` divides row `i` by `w[i]`. An upper bound of the 1-norm, with the
-/// coefficient `1 / prod_{k != i} (x[i] - x[k])` written out.
-fn penalty_norm(x: &[f64], w: &[f64]) -> f64 {
-    let n = x.len();
-    let divided = |lo: usize, hi: usize| -> Vec<f64> {
-        (lo..hi)
-            .map(|i| {
-                1.0 / (lo..hi)
-                    .filter(|&k| k != i)
-                    .map(|k| x[i] - x[k])
-                    .product::<f64>()
-            })
-            .collect()
-    };
-    let column = |lo: usize, hi: usize, factor: f64| -> f64 {
-        divided(lo, hi)
-            .iter()
-            .enumerate()
-            .map(|(a, c)| (6.0 * factor * c / w[lo + a]).abs())
-            .sum()
-    };
-    let mut norm = column(0, 3, 1.0).max(column(0, 4, 1.0));
-    norm = norm.max(column(n - 4, n, 1.0)).max(column(n - 3, n, 1.0));
-    for j in 2..n - 2 {
-        norm = norm.max(column(j - 2, j + 3, x[j + 2] - x[j - 2]));
-    }
-    norm
-}
-
 #[test]
 fn smoothing_reproduces_lines_and_trades_misfit_for_roughness_monotonically() {
     let (x, y) = smoothing_data(24);
     let w: Vec<f64> = (0..24).map(|i| 0.5 + (i % 3) as f64 * 0.4).collect();
-    // a line has no curvature to penalize: reproduced for every lam
+    // a line has no curvature to penalize: reproduced for every lam, with an error that does not grow with lam
     let line: Vec<f64> = x.iter().map(|v| 0.7 - 1.9 * v).collect();
-    // the system `X + lam W^{-1} E` has norm about `1 + lam ||W^{-1} E||_1` and an inverse of order one, so the
-    // rounding error of the solve is `K eps ||y||_inf (1 + lam ||W^{-1} E||_1)`
-    let penalty = penalty_norm(&x, &w);
-    let y_max = line.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    for lam in [0.0, 1e-3, 1.0, 1e4] {
+    let magnitude: f64 = line.iter().map(|v| v.abs()).sum();
+    for lam in [0.0, 1e-3, 1.0, 1e4, 1e12, 1e20, 1e300] {
         let s = make_smoothing_spline(&x, &line, &[], Some(&w), Some(lam)).unwrap();
-        let values = s.eval(&x);
-        for (g, want) in values.iter().zip(&line) {
-            let magnitude = y_max * (1.0 + lam * penalty);
+        for (g, want) in s.eval(&x).iter().zip(&line) {
             assert_close("line", *g, *want, magnitude);
+        }
+    }
+    // for a large lam the fit is the weighted least-squares line of any data
+    let mean = |v: &dyn Fn(usize) -> f64| -> f64 {
+        (0..24).map(|i| w[i] * v(i)).sum::<f64>() / w.iter().sum::<f64>()
+    };
+    let (mx, my) = (mean(&|i| x[i]), mean(&|i| y[i]));
+    let slope = mean(&|i| (x[i] - mx) * (y[i] - my)) / mean(&|i| (x[i] - mx).powi(2));
+    let magnitude: f64 = y.iter().map(|v| v.abs()).sum();
+    for lam in [1e16, 1e20, 1e300] {
+        let s = make_smoothing_spline(&x, &y, &[], Some(&w), Some(lam)).unwrap();
+        for (g, xi) in s.eval(&x).iter().zip(&x) {
+            assert_close("least-squares line", *g, my + slope * (xi - mx), magnitude);
         }
     }
     // the penalized objective is minimized, so as lam grows the roughness never increases and the misfit never decreases
@@ -1064,10 +1041,7 @@ fn smoothing_weights_and_lambda_scale_together_and_batches_are_independent() {
     let base = make_smoothing_spline(&x, &y, &[], Some(&w), Some(lam)).unwrap();
     let w4: Vec<f64> = w.iter().map(|v| alpha * v).collect();
     let scaled = make_smoothing_spline(&x, &y, &[], Some(&w4), Some(alpha * lam)).unwrap();
-    // both systems are `X + lam W^{-1} E` up to rounding, with norm about `1 + lam ||W^{-1} E||_1` (see the line test)
-    let penalty = penalty_norm(&x, &w);
-    let scale: f64 =
-        base.coefficients().iter().map(|v| v.abs()).sum::<f64>() * (1.0 + lam * penalty);
+    let scale: f64 = base.coefficients().iter().map(|v| v.abs()).sum();
     for (g, b) in scaled.coefficients().iter().zip(base.coefficients()) {
         assert_close("alpha w, alpha lam", *g, *b, scale);
     }
@@ -1096,13 +1070,12 @@ fn smoothing_weights_and_lambda_scale_together_and_batches_are_independent() {
     let fit = make_smoothing_spline(&x, &batch_y, &[2], Some(&w), None).unwrap();
     let first = make_smoothing_spline(&x, &y, &[], Some(&w), Some(lams[0])).unwrap();
     let second = make_smoothing_spline(&x, &y2, &[], Some(&w), Some(lams[1])).unwrap();
-    let magnitude = (1.0 + lams[0].max(lams[1]) * penalty)
-        * first
-            .coefficients()
-            .iter()
-            .chain(second.coefficients())
-            .map(|v| v.abs())
-            .sum::<f64>();
+    let magnitude = first
+        .coefficients()
+        .iter()
+        .chain(second.coefficients())
+        .map(|v| v.abs())
+        .sum::<f64>();
     for (j, (&c0, &c1)) in first
         .coefficients()
         .iter()
@@ -1159,6 +1132,21 @@ fn smoothing_error_contract() {
             fit(&x, &y, None, Some(lam)),
             Err(BSplineError::NonFiniteInput { what: "lam", .. })
         ));
+    }
+    // lam / (w h^3) underflows over the whole search interval: every fit interpolates and the criterion is 0 / 0. The
+    // interpolant itself is still found.
+    let far: Vec<f64> = x.iter().map(|v| 1e120 * v).collect();
+    assert_eq!(
+        fit(&far, &y, None, None),
+        Err(BSplineError::GcvNotConverged)
+    );
+    assert!(fit(&far, &y, None, Some(1.0)).is_ok());
+    // a weight whose ratio to the largest one underflows is still positive: lam = 0 interpolates every point
+    let mut extreme = vec![1e300; 10];
+    extreme[4] = 1e-300;
+    let values = fit(&x, &y, Some(&extreme), Some(0.0)).unwrap().eval(&x);
+    for (got, want) in values.iter().zip(&y) {
+        assert!((got - want).abs() < 1e-13, "{got} {want}");
     }
     // no batch entries: no coefficients, and no GCV search
     let empty = make_smoothing_spline(&x, &[], &[0], None, None).unwrap();

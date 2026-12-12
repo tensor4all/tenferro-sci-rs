@@ -2242,16 +2242,18 @@ CPython 3.12. None is reported upstream.
   - `w = [1.146788266184065, 0.8132048198866852, 0.3447856626459938, 0.5354118297403947, 0.6569414152127228,
     2.184731807452683]`.
 
-  Evaluated at 60 digits on SciPy's own `f64` matrices `X` and `W^{-1} E`, the criterion rises monotonically, from
-  `161.496535` at `lam = 0.5` to `161.498156` at `lam = 6`, a relative change of `1e-5`. SciPy's `f64` evaluation is
-  off by about `8e-6` relative. SciPy 1.16.3 stops at `lam = 1.2865` and this crate at `lam = 3.3597`; the true
-  minimizer is at `lam -> 0`, and neither result is near it.
-
-  In an independent random cross-check of 344 GCV fits (`n = 5` to `300`, `x` spans `0.1` to `10`), 59 `lam` values
-  differ from SciPy's by more than `1e-4`, some by orders of magnitude. Measured by SciPy's own criterion, this crate's
-  `lam` is better in 9 of the 30 single-column cases and worse in 17, and in a case checked at 60 digits the two
-  `f64` evaluations err by `4e-6` (SciPy) and `1.2e-5` (here) relative. The recorded GCV rows lie where the criterion
-  is resolved; the documentation of `smoothing_spline_gcv_lambda` states the limitation. Not reported upstream.
+  The exact criterion rises with `lam`, from `125.88` at `lam = 1e-5` to `161.4965` at `0.5`, and then only by a relative
+  `5e-6` up to `lam = 6`, where SciPy's `f64` evaluation is off by `3e-6` to `2e-5` relative. SciPy 1.16.3 stops at
+  `lam = 1.2865`, while Brent's method on the exact criterion stops at its tolerance from the lower end, `lam = 5.1e-6`.
+- **It can make the search fail.** For `y = np.sin(np.linspace(0, 1, 10))` with `x = 1e-6 * np.linspace(0, 1, 10)`, or with
+  `w = 1e-150`, SciPy raises `ValueError`, and with `x = 1e-9 * np.linspace(0, 1, 10)` `LinAlgError`
+  (`scipy_fails_gcv_*` in `smoothing.csv`). The fit is the least-squares line for every `lam` in the interval.
+- **Here:** the criterion is evaluated from a well-conditioned system and a trace without cancellation (within
+  `64 (n eps + s)` of the exact value on 109 recorded cases, `s` the change under an input change of one unit in the last
+  place), so the search finds the minimizer of the exact criterion on the 15 recorded rows (`gcv_*` in
+  `smoothing_exact.csv`, which include the example above). The interval and `xatol` are SciPy's and do not scale with `x`, so
+  a minimizer outside `(1e-5, n)` is still not found; the documentation of `smoothing_spline_gcv_lambda` says so. Not
+  reported upstream.
 
 ### `make_smoothing_spline` loses all accuracy for `lam` far above the cube of the spacing
 
@@ -2262,6 +2264,9 @@ CPython 3.12. None is reported upstream.
   `9e-9` to `4e-8` at `lam / h^3 = 1e8`, `4e-3` to `4e-2` at `1e14`, and order one from `1e16`.
 - **Cause:** `X + lam * wE` is formed in `f64`. `wE` annihilates straight lines only up to rounding, and `lam` times that
   residue outweighs `X`, which alone determines the line.
-- **Here:** the same system is solved, so the same accuracy is lost; the rustdoc of `make_smoothing_spline` states it. The
-  recorded SciPy values with a fixed `lam` were checked against the same 80-digit solution (29 unbatched rows with at most
-  45 points): the largest relative error is `2e-6` (`weighted_lam_10`).
+- **Nonuniform abscissae make it worse:** on 20 points spaced geometrically from `1e-9` to 1, the fit is already wrong by a
+  relative `0.8` at `lam / h^3 = 1e-4`, with `h` the mean spacing (`graded_span1_ratio1e-4` in `smoothing_exact.csv`).
+- **Here:** a different system is solved, and the result is accurate for every `lam` (checked against solutions with 120 and
+  160 digits in `smoothing_exact.csv`, `scripts/gen_interpolate_smoothing_exact_reference.py`). The recorded SciPy values
+  with a fixed `lam` lie where SciPy is accurate: on the 29 unbatched rows with at most 45 points, their largest relative
+  error against an 80-digit solution is `2e-6` (`weighted_lam_10`).

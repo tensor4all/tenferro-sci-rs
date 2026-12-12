@@ -207,12 +207,6 @@ pub enum BSplineError {
         /// Number of points supplied.
         len: usize,
     },
-    /// The generalized cross-validation criterion could not be evaluated: the banded Cholesky factorization of its
-    /// system failed (SciPy: "Seems like the problem is ill-posed").
-    #[error(
-        "the generalized cross-validation problem is ill-posed (the Cholesky factorization failed)"
-    )]
-    GcvIllPosed,
     /// The bounded scalar minimizer did not converge on the generalized cross-validation criterion, or the criterion was
     /// not finite (SciPy: "Unable to find minimum of the GCV function").
     #[error("unable to find the minimum of the generalized cross-validation function")]
