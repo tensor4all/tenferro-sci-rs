@@ -135,7 +135,9 @@
 //!   `lam` (SciPy also accepts one per batch entry; the GCV choice is per batch entry here too and available as
 //!   [`smoothing_spline_gcv_lambda`]). The pentadiagonal system is solved by colmat's banded LU and the GCV system
 //!   factored by colmat's banded Cholesky in lower band storage (SciPy factors the upper band); the GCV `lam` agrees with
-//!   SciPy's only to the flatness of the criterion (`docs/upstream-issues.md`). The selected-inverse recurrence and the
+//!   SciPy's only to the flatness of the criterion, and only where the criterion is resolved in `f64`: for a short `x` span
+//!   relative to the fixed search interval `(0, n)`, rounding noise can lead the bounded search to a different `lam`,
+//!   as it leads SciPy's (`docs/upstream-issues.md`). The selected-inverse recurrence and the
 //!   banded `X^T W Y` products are loops marked `contraction-kernel-ok` in the source (colmat has no banded product or
 //!   selected inverse). The minimizer is `tsci-optimize`'s bounded Brent method, SciPy's `_minimize_scalar_bounded` with
 //!   the same `xatol = 1e-5` and `maxiter = 500`; a non-finite criterion value ends the search with

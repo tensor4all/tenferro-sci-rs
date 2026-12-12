@@ -2232,3 +2232,23 @@ CPython 3.12. None is reported upstream.
   by `1e-4`, although both follow the same minimizer. The tests compare `lam` within Brent's tolerance plus the width
   where the criterion changes by less than its rounding noise (measured on SciPy's own criterion by the generator), and
   compare the coefficients through `|d c / d lam| |delta lam|`.
+- **Rounding noise can also send the search elsewhere.** SciPy searches `lam` in `(0, n)`, a range that does not scale
+  with `x`. `W^{-1} E` grows like the inverse cube of the spacing, so for a short `x` span the criterion can change
+  across the whole range by no more than its own `f64` error. Example: `n = 6`, with
+  - `x = [0.030953831351957645, 0.06800866800362354, 0.08514093731569387, 0.08739992404643257,
+    0.08746737157794082, 0.08849929965752801]`,
+  - `y = [13.663717418006204, -26.52198779946011, -23.06730594744062, -19.296696865088222, -12.0670306442175,
+    -14.628756033614808]`,
+  - `w = [1.146788266184065, 0.8132048198866852, 0.3447856626459938, 0.5354118297403947, 0.6569414152127228,
+    2.184731807452683]`.
+
+  Evaluated at 60 digits on SciPy's own `f64` matrices `X` and `W^{-1} E`, the criterion rises monotonically, from
+  `161.496535` at `lam = 0.5` to `161.498156` at `lam = 6`, a relative change of `1e-5`. SciPy's `f64` evaluation is
+  off by about `8e-6` relative. SciPy 1.16.3 stops at `lam = 1.2865` and this crate at `lam = 3.3597`; the true
+  minimizer is at `lam -> 0`, and neither result is near it.
+
+  In an independent random cross-check of 344 GCV fits (`n = 5` to `300`, `x` spans `0.1` to `10`), 59 `lam` values
+  differ from SciPy's by more than `1e-4`, some by orders of magnitude. Measured by SciPy's own criterion, this crate's
+  `lam` is better in 9 of the 30 single-column cases and worse in 17, and in a case checked at 60 digits the two
+  `f64` evaluations err by `4e-6` (SciPy) and `1.2e-5` (here) relative. The recorded GCV rows lie where the criterion
+  is resolved; the documentation of `smoothing_spline_gcv_lambda` states the limitation. Not reported upstream.

@@ -410,6 +410,12 @@ fn column(y: &[f64], batch: usize, e: usize) -> Vec<f64> {
 /// penalized system and `A` is the influence matrix, whose trace comes from three bands of an inverse (Hutchinson and de
 /// Hoog). The result has one `lam` per entry of `batch_shape` (one for scalar-valued data).
 ///
+/// The search interval `(0, n)` does not scale with `x`. When `x` spans a short interval, `W^{-1} E` grows like the
+/// inverse cube of the spacing, and the criterion can vary across most of `(0, n)` by no more than its own floating-point
+/// error. Brent's method then follows the rounding noise: SciPy and this function can stop at different `lam`, possibly
+/// at different local minima, and neither need be near the true minimizer (`docs/upstream-issues.md`). The result
+/// matches SciPy's only where the criterion is resolved in `f64`.
+///
 /// # Errors
 ///
 /// The validation errors of [`make_smoothing_spline`], [`BSplineError::SingularSystem`] (a zero pivot of the banded LU),
