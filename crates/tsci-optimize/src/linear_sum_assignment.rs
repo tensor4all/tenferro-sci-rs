@@ -122,6 +122,199 @@ pub fn linear_sum_assignment(
     ncols: usize,
     maximize: bool,
 ) -> Result<Assignment, Error> {
-    let _ = (cost, nrows, ncols, maximize);
-    todo!("#88: port rectangular_lsap.cpp")
+    if nrows.checked_mul(ncols) != Some(cost.len()) {
+        return Err(Error::ShapeMismatch {
+            nrows,
+            ncols,
+            len: cost.len(),
+        });
+    }
+    // `solve`: trivial inputs first, as SciPy returns them before any validity test.
+    if nrows == 0 || ncols == 0 {
+        return Ok(Assignment {
+            row_ind: Vec::new(),
+            col_ind: Vec::new(),
+        });
+    }
+    // SciPy tests the (transposed, negated) matrix for NaN and -inf; on the caller's entries that is NaN and the
+    // infinity of the wrong sign for the direction. The first one in column-major order is named.
+    let forbidden_sign = if maximize {
+        f64::INFINITY
+    } else {
+        f64::NEG_INFINITY
+    };
+    if let Some(index) = cost
+        .iter()
+        .position(|&value| value.is_nan() || value == forbidden_sign)
+    {
+        return Err(Error::InvalidEntry {
+            row: index % nrows,
+            col: index / nrows,
+        });
+    }
+
+    // SciPy works on a row-major `nr x nc` matrix with `nr <= nc`, transposing a tall matrix. The caller's column-major
+    // buffer is the row-major transpose, so a tall matrix is used as it is, and a wide one is reordered.
+    let transpose = ncols < nrows;
+    let (nr, nc) = if transpose {
+        (ncols, nrows)
+    } else {
+        (nrows, ncols)
+    };
+    let sign = if maximize { -1.0 } else { 1.0 };
+    let mut work = vec![0.0; nr * nc];
+    if transpose {
+        for (w, &c) in work.iter_mut().zip(cost) {
+            *w = sign * c;
+        }
+    } else {
+        for i in 0..nr {
+            for j in 0..nc {
+                work[i * nc + j] = sign * cost[j * nrows + i];
+            }
+        }
+    }
+
+    let col4row = solve(&work, nr, nc).ok_or(Error::Infeasible)?;
+    if transpose {
+        // `argsort_iter(col4row)`: the internal rows are the caller's columns, and `col4row` (distinct values) holds the
+        // caller's rows.
+        let mut order: Vec<usize> = (0..nr).collect();
+        order.sort_unstable_by_key(|&v| col4row[v]);
+        Ok(Assignment {
+            row_ind: order.iter().map(|&v| col4row[v]).collect(),
+            col_ind: order,
+        })
+    } else {
+        Ok(Assignment {
+            row_ind: (0..nr).collect(),
+            col_ind: col4row,
+        })
+    }
+}
+
+/// No row or column yet (SciPy's `-1`).
+const NONE: usize = usize::MAX;
+
+/// The main loop of SciPy's `solve` on the row-major `nr x nc` matrix `cost` (`nr <= nc`, no NaN, no `-inf`): one
+/// shortest augmenting path per row, then the dual update and the augmentation. Returns the column of each row, or
+/// `None` if a row has no finite path (`RECTANGULAR_LSAP_INFEASIBLE`).
+fn solve(cost: &[f64], nr: usize, nc: usize) -> Option<Vec<usize>> {
+    let mut u = vec![0.0; nr];
+    let mut v = vec![0.0; nc];
+    let mut shortest_path_costs = vec![0.0; nc];
+    let mut path = vec![NONE; nc];
+    let mut col4row = vec![NONE; nr];
+    let mut row4col = vec![NONE; nc];
+    let mut sr = vec![false; nr];
+    let mut sc = vec![false; nc];
+    let mut remaining = vec![0usize; nc];
+
+    for cur_row in 0..nr {
+        let (sink, min_val) = augmenting_path(
+            nc,
+            cost,
+            &u,
+            &v,
+            &mut path,
+            &row4col,
+            &mut shortest_path_costs,
+            cur_row,
+            &mut sr,
+            &mut sc,
+            &mut remaining,
+        )?;
+
+        // Update the dual variables.
+        u[cur_row] += min_val;
+        for i in 0..nr {
+            if sr[i] && i != cur_row {
+                u[i] += min_val - shortest_path_costs[col4row[i]];
+            }
+        }
+        for j in 0..nc {
+            if sc[j] {
+                v[j] -= min_val - shortest_path_costs[j];
+            }
+        }
+
+        // Augment the previous solution.
+        let mut j = sink;
+        loop {
+            let i = path[j];
+            row4col[j] = i;
+            std::mem::swap(&mut col4row[i], &mut j);
+            if i == cur_row {
+                break;
+            }
+        }
+    }
+    Some(col4row)
+}
+
+/// SciPy's `augmenting_path`: Dijkstra-like search from row `i` over the reduced costs `cost - u - v`. Returns the sink
+/// column and the path's length, or `None` if no finite path exists.
+#[allow(clippy::too_many_arguments)] // the state of SciPy's `augmenting_path`, kept as its signature for the port
+fn augmenting_path(
+    nc: usize,
+    cost: &[f64],
+    u: &[f64],
+    v: &[f64],
+    path: &mut [usize],
+    row4col: &[usize],
+    shortest_path_costs: &mut [f64],
+    mut i: usize,
+    sr: &mut [bool],
+    sc: &mut [bool],
+    remaining: &mut [usize],
+) -> Option<(usize, f64)> {
+    let mut min_val = 0.0;
+
+    // Crouse's pseudocode uses set complements; SciPy keeps the remaining columns in a vector, filled in reverse order
+    // so that a constant cost matrix gives the identity (scipy/scipy#11602).
+    let mut num_remaining = nc;
+    for (it, slot) in remaining.iter_mut().enumerate() {
+        *slot = nc - it - 1;
+    }
+    sr.fill(false);
+    sc.fill(false);
+    shortest_path_costs.fill(f64::INFINITY);
+
+    let mut sink = NONE;
+    while sink == NONE {
+        let mut index = NONE;
+        let mut lowest = f64::INFINITY;
+        sr[i] = true;
+
+        for (it, &j) in remaining[..num_remaining].iter().enumerate() {
+            let r = min_val + cost[i * nc + j] - u[i] - v[j];
+            if r < shortest_path_costs[j] {
+                path[j] = i;
+                shortest_path_costs[j] = r;
+            }
+            // Among equal minima, prefer a column that is a new sink.
+            if shortest_path_costs[j] < lowest
+                || (shortest_path_costs[j] == lowest && row4col[j] == NONE)
+            {
+                lowest = shortest_path_costs[j];
+                index = it;
+            }
+        }
+
+        min_val = lowest;
+        if min_val == f64::INFINITY {
+            return None;
+        }
+
+        let j = remaining[index];
+        if row4col[j] == NONE {
+            sink = j;
+        } else {
+            i = row4col[j];
+        }
+        sc[j] = true;
+        num_remaining -= 1;
+        remaining[index] = remaining[num_remaining];
+    }
+    Some((sink, min_val))
 }
