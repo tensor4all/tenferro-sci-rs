@@ -717,6 +717,28 @@ pub fn complex_gamma_df64_rows() -> Vec<ComplexRow> {
         .collect()
 }
 
+/// Parse `tests/data/complex_erf_df64.csv`.
+pub fn complex_erf_df64_rows() -> Vec<ComplexRow> {
+    include_str!("../tests/data/complex_erf_df64.csv")
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|(i, l)| {
+            let f: Vec<&str> = l.split(',').collect();
+            assert_eq!(f.len(), 10, "line {}: {l}", i + 1);
+            ComplexRow {
+                func: f[0].to_string(),
+                arg_re: (num(f[1]), num(f[2])),
+                arg_im: (num(f[3]), num(f[4])),
+                ref_re: (num(f[5]), num(f[6])),
+                ref_im: (num(f[7]), num(f[8])),
+                kind: f[9].to_string(),
+                line: i + 1,
+            }
+        })
+        .collect()
+}
+
 /// Relative error of complex `got` against double-double complex `reference`:
 /// `|got - ref| / max(|ref|, floor)`.
 ///
