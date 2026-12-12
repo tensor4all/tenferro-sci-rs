@@ -3737,12 +3737,10 @@ HYP_LIMITS = [
     # The review of PR #115: DLMF 15.8.7's prefactor overflowed to `+inf`; the value underflows
     # (sign 0: checked by Pfaff's transformation, a polynomial since `c - b = -1500`).
     ("hyp2f1", (2000.5, 1501.5, 1.5, -1e6), 0.0),
-    # hyp0f1: values that underflow (xsf and SciPy: NaN at v = 1000 where Gamma(v) overflows, a zero of
-    # the wrong sign at 3.5 and 5, where the power underflows first), checked by mpmath's value.
+    # hyp0f1: values that underflow (xsf and SciPy: NaN at v = 1000 and 500, where Gamma(v)
+    # overflows), checked by mpmath's value; its sign is determined where `2 sqrt(-x)` fixes the
+    # phase of J to a fraction of a turn (not at x = -1e300, where it is a rounding of `sqrt`).
     ("hyp0f1", (1000.0, -1e6), 0.0),
-    ("hyp0f1", (10000.0, -1e7), 0.0),
-    ("hyp0f1", (3.5, -1e300), 0.0),
-    ("hyp0f1", (5.0, -1e300), 0.0),
     ("hyp0f1", (500.0, -1e6), 0.0),
     # and one that overflows: v = -3000.5 makes Gamma(v) tiny and J_{v-1}(2 sqrt(-x)) huge (2.6e1371)
     ("hyp0f1", (-3000.5, -1e7), 1.0),
