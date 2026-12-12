@@ -165,14 +165,6 @@ fn f64_tol(name: &str, row: &Row) -> f64 {
 fn f64_region(name: &str, a: &[f64]) -> Option<(&'static str, f64, bool)> {
     let dist = |d: f64| (d - d.round()).abs();
     match name {
-        // the logarithm of the prefactor of `hyp0f1`, see `common_hyp::hyp0f1_log_prefactor`
-        "hyp0f1" => common_hyp::hyp0f1_log_prefactor(name, a).map(|lambda| {
-            (
-                "x<0, abs(v)>100, prefactor in the logarithm",
-                lambda * 2.0_f64.powi(-52),
-                false,
-            )
-        }),
         "hyp2f1" => {
             let (x, d1, d2) = (a[3], dist(a[2] - a[0] - a[1]), dist(a[1] - a[0]));
             if x > 0.5 && x < 1.0 && d1 > 0.0 && d1 < 0.05 {

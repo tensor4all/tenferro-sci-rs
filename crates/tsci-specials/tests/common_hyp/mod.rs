@@ -10,6 +10,7 @@
 pub fn recurrence_steps(name: &str, a: &[f64]) -> f64 {
     let neg = |v: f64| (-v).max(0.0);
     match name {
+        "hyp0f1" => 0.0,
         "hyp1f1" => neg(if a[2] < 0.0 { a[1] - a[0] } else { a[0] }),
         "hyp2f1" => neg(a[0])
             .max(neg(a[1]))
@@ -54,33 +55,8 @@ pub const CONSTANT_DF64: f64 = 256.0;
 pub fn df64_tolerance(name: &str, args: &[f64], reference: f64, scale_104: f64) -> f64 {
     let m = recurrence_steps(name, args) + pole_cancellation(name, args);
     let a_priori = CONSTANT_DF64 * (scale_104 + 2.0_f64.powi(-104) * m * reference.abs());
-    let log_region = hyp0f1_log_prefactor(name, args)
-        .map_or(0.0, |lambda| 2.0_f64.powi(-104) * lambda * reference.abs());
     a_priori
         .max(cancelling_series_region(name, args).map_or(0.0, |r| r * reference.abs()))
-        .max(log_region)
-}
-
-/// `hyp0f1(v, x)` for `x < 0` outside the range of the series of the algorithm and `abs(v) > 100`:
-/// the value is `Γ(v) t^(1-v) J_(v-1)(2t)` with the prefactor `|Γ(v)| t^(1-v)` formed as
-/// `exp(ln|Γ(v)| + (1 - v) ln t)` (or, where `J` underflows, the backward recurrence in `v`). The
-/// two logarithms are rounded to `ε` times their size, but the value is as well conditioned as
-/// `scale` says (`J` changes with `t^(1-v)`), so the a priori bound `C ε scale` is too small there.
-/// The region is the predicate `x < 0`, `abs(x) > 2 (abs(v) + 1)` (and for `v < 0` also
-/// `4 abs(x) > (abs(v) + 1)^2`), `abs(v) > 100`. Returns `Λ = ln|Γ(v)|` plus `|(v - 1) ln t|` in
-/// absolute value (with `t = sqrt(-x)`), the bound is `ε Λ |f|`, measured to be 0.1 to 0.4 `ε Λ |f|`.
-pub fn hyp0f1_log_prefactor(name: &str, a: &[f64]) -> Option<f64> {
-    if name != "hyp0f1" {
-        return None;
-    }
-    let (v, x) = (a[0], a[1]);
-    let series = x.abs() <= 2.0 * (v.abs() + 1.0)
-        || (v < 0.0 && 4.0 * x.abs() <= (v.abs() + 1.0) * (v.abs() + 1.0));
-    if x < 0.0 && x.is_finite() && v.abs() > 100.0 && v.is_finite() && !series {
-        Some(tsci_specials::lgamma(v).abs() + ((v - 1.0) * (-x).sqrt().ln()).abs())
-    } else {
-        None
-    }
 }
 
 /// The regions of `hyp2f1` where the series that remains after the transformations alternates in its

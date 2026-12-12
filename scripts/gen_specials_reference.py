@@ -3142,7 +3142,7 @@ def fmt_scale(scale):
     return "%.6fe%+03d" % (float(m), e)
 
 
-def hyp_scale(f, args, v):
+def hyp_scale(f, args, v, inexact=()):
     """`|f| + sum_i |p_i df/dp_i|` over the arguments that are not exact small integers (and not 0).
 
     The a priori error bound of the tests is `C 2^-104 scale` (`C` in tests/hypergeometric.rs): an
@@ -3150,10 +3150,13 @@ def hyp_scale(f, args, v):
     `2^-105` relative moves the result by `2^-105 sum |p df/dp|`. The derivative is a central
     difference with the relative step 2^-100 at 500 bits (accurate to far better than the 2 digits
     that matter). Generation fails if it cannot be evaluated.
+
+    `inexact` lists the indices of arguments that are included even when they are small integers:
+    `hyp0f1` forms `sqrt(-x)`, which is rounded for every `x` (also `x = -30000`).
     """
     total = abs(v)
     for i, p in enumerate(args):
-        if p == 0 or (p == mp.floor(p) and abs(p) < 2**53):
+        if p == 0 or (p == mp.floor(p) and abs(p) < 2**53 and i not in inexact):
             continue
         d = abs(p) * mp.mpf(2) ** -100
         with mp.workprec(500):
@@ -3522,6 +3525,92 @@ def _h0_zero_points():
     return pts
 
 
+# The orders `v = nu + 1` of the large-order evaluation (`v > 100`: Debye's expansion for `2t < nu`,
+# `Gamma(nu+1) t^-nu J_nu(2t)` with the exponents combined otherwise) and, for each, the
+# `s = sqrt(1 - (2t/nu)^2)` at which the Debye sum reaches the type's epsilon within the 26 tabulated
+# terms (`nu s^3` about 37 to 56 for f64, 80 to 230 for Df64), found by bisection on the code
+# (`debye_j_amplitude`): points 1% either side of it in `s` exercise both sides of that switch for each type.
+H0_DEBYE_SWITCH = [  # (v, s of f64, s of Df64)
+    (201.0, 0.6014142050250155, 0.8419512793524307),
+    (1001.0, 0.3722912399446201, 0.5692841124974144),
+    (2500.0, 0.2780646447689691 * 0.999, 0.43429926536141383 * 0.999),
+    (10000.0, 0.17684987176840106, 0.28042963520813646),
+    (100001.0, 0.08249291356504923, 0.1318316791320748),
+    (1000001.0, 0.038330842845224256, 0.06135916991298239),
+]
+
+
+def _h0_x_of_s(v, s_):
+    """`x = -t^2` with `2t = nu X`, `X = sqrt(1 - s^2)`, as a double."""
+    nu = mp.mpf(v) - 1
+    t = nu * mp.sqrt(1 - mp.mpf(s_) ** 2) / 2
+    return -float(t * t)
+
+
+def _h0_exponent(v, x):
+    """`ln` of the size of the value, `nu g(s)` below the turning point, `nu (ln(nu/t) - 1)` above
+    (the Debye exponent and Stirling's, without the logarithmic corrections)."""
+    nu = mp.mpf(v) - 1
+    t = mp.sqrt(-mp.mpf(x))
+    X = 2 * t / nu
+    if X < 1:
+        s_ = mp.sqrt(1 - X * X)
+        return nu * (s_ - 1 - mp.log((1 + s_) / 2))
+    return nu * (mp.log(nu / t) - 1)
+
+
+def _h0_large_order_points():
+    """`v > 100` outside the series: the Debye region (value `e^(nu g)`, `g ~ -X^2/4`), both sides of
+    each switch (`v = 100`, the series box `|x| = 2 (v + 1)`, the Debye sum's convergence, the turning
+    point `2t = nu`), the oscillatory side up to where the value underflows, and the example of the
+    review of PR #15 (`hyp0f1(4166.742340074425, -1642075.0252443184) = 3.2e-181`: NaN before)."""
+    pts = []
+    keep = lambda v, x: -690 < _h0_exponent(v, x) and x < -2 * (v + 1)
+    for v in (101.0, 201.0, 1001.0, 2500.0, 10000.0, 100001.0, 1e7):
+        # |x| from the series box (2 (v + 1)) to just before the value underflows (e^(-|x|/v))
+        for r in (1.0001, 1.5, 3.0, 10.0, 40.0, 150.0, 330.0, 480.0, 600.0):
+            x = -2 * (v + 1) * r
+            if keep(v, x):
+                pts.append(("large_order", v, x))
+        for s_ in (0.99, 0.9, 0.7, 0.5, 0.3, 0.2, 0.1, 0.05, 0.02):
+            x = _h0_x_of_s(v, s_)
+            if keep(v, x):
+                pts.append(("large_order", v, x))
+        nu = v - 1
+        z = nu  # the turning point 2t = nu, exactly, and its neighbours
+        for d in (-3, -1, 0, 1, 3):
+            x = -(_hnext(z, d) / 2) ** 2
+            if keep(v, x):
+                pts.append(("turning", v, x))
+        for f_ in (1 - 1e-1, 1 - 1e-2, 1 - 1e-4, 1 - 1e-6, 1 - 1e-9, 1 + 1e-9, 1 + 1e-6, 1 + 1e-4, 1 + 1e-2, 1.1, 1.5, 2.0, 4.0):
+            x = -((f_ * nu / 2) ** 2)
+            if keep(v, x):
+                pts.append(("turning", v, x))
+    for v, s_f64, s_df64 in H0_DEBYE_SWITCH:
+        for s_ in (s_f64, s_df64):
+            for f_ in (0.99, 1.01):
+                x = _h0_x_of_s(v, s_ * f_)
+                if keep(v, x):
+                    pts.append(("debye_switch", v, x))
+    # v = 100 (the old path) and the first double above it (the large-order path), outside the series
+    for v in (100.0, _hnext(100.0, 1), _hnext(100.0, 2)):
+        for x in (-1e3, -1e4, -3e4, -4e5):
+            pts.append(("large_order_switch", v, x))
+    # the series box of the large orders: |x| = 2 (v + 1) and its neighbours
+    for v in (2500.0, 10000.0, 100001.0, 1e7):
+        b = 2.0 * (v + 1.0)
+        for x in (-_hnext(b, -1), -b, -_hnext(b, 1), -1.5 * b, -3 * b):
+            pts.append(("series_switch", v, x))
+    pts += [("large_order", 4166.742340074425, -1642075.0252443184), ("large_order", 1e5, -5e7),
+            ("large_order", 1e7, -5e9), ("large_order", 1e7, -1e8), ("large_order", 2300.5, -5e5),
+            ("large_order", 150.5, -5e4), ("large_order", 300.5, -2e5)]
+    # double-double arguments: nonzero low words of v and x
+    for v, x in [(10000.0, -3.0e6), (2500.0, -4.0e5), (1001.0, -1e5), (100001.0, -2e7)]:
+        for lo_ in (2.0**-60, -2.0**-61):
+            pts.append(("large_order_dd", ("dd", mp.mpf(v) + mp.mpf(lo_) * v), ("dd", mp.mpf(x) * (1 + mp.mpf(lo_)))))
+    return pts
+
+
 def _h0_points():
     pts = []  # (kind, v, x)
     # --- the Taylor cut |x| < 1e-6 (1 + |v|): both sides, both signs, for each |v| scale
@@ -3578,6 +3667,7 @@ def _h0_points():
         b = 2.0 * (abs(v) + 1.0)
         for x in (-_hnext(b, -1), -b, -_hnext(b, 1), _hdd(-b, 2.0**-48), _hdd(-b, -2.0**-48), -0.5 * b, -0.25 * b, -2 * b, -4 * b):
             pts.append(("series_switch", v, x))
+    pts += _h0_large_order_points()
     # --- x > 0: xsf's `arg_exp` overflow/underflow switch to `hyp0f1_asy` (arg_exp past ln(DBL_MAX) =
     # 709.78 or below ln(DBL_MIN) = -708.40) and a Bessel value that is 0 or infinite
     for v, lo_, hi_ in [(200.5, 1.0, 1e5), (400.5, 1.0, 1e6), (1000.5, 1.0, 1e7), (-50.5, 1.0, 1e14), (-170.5, 1.0, 1e15)]:
@@ -3645,7 +3735,7 @@ def write_hyp_reference(only=None):
                 continue
             ref = dd(v)
             try:
-                scale = hyp_scale(mpf, [mpv(a) for a in args], v)
+                scale = hyp_scale(mpf, [mpv(a) for a in args], v, (1,) if name == "hyp0f1" else ())
             except (ValueError, ZeroDivisionError, RuntimeError, mp.libmp.NoConvergence) as error:
                 unresolved.append((kind, args, "scale: " + str(error).splitlines()[0]))
                 continue
