@@ -15,7 +15,7 @@
 //!     reduce to the first quadrant `x > 0, y > 0`.
 //!   - For `max(x, y) > 2^54`, the leading asymptotic term `(i/√π) / z` is
 //!     accurate to `< 2^-109` relative and overflow-safe up to `f64::MAX`.
-//!   - For `y >= 8`, `(x >= 10 && y >= 0.5)`, or `x >= 28`, Laplace's
+//!   - For `y >= 8`, `(x >= 9.5 && y >= 0.5)`, or `x >= 28`, Laplace's
 //!     continued fraction (DLMF 7.9.2) evaluated by the modified Lentz method
 //!     converges to `T::epsilon()` in 2–30 steps.
 //!   - In the remaining bounded rectangle `0 < x < 28, 0 < y < 8`, Poisson
@@ -29,8 +29,9 @@
 //!   rescaling of `exp(Re(-z^2))`.
 //! * `erf(z)` uses the Maclaurin series (DLMF 7.6.1) for `|z| < 1.5`, the
 //!   exact Hermite Taylor expansion about `i y` (DLMF 7.10.2) near the
-//!   imaginary axis (`|x| < 0.25 && |2xy| < 0.5`), and `1 - erfc(z)`
-//!   (for `Re(z) >= 0`) / `erfc(-z) - 1` (for `Re(z) < 0`) elsewhere.
+//!   imaginary axis (`|x| < 0.25 && |2xy| < 0.5 && y^2 < 709`), and
+//!   `1 - erfc(z)` (for `Re(z) >= 0`) / `erfc(-z) - 1` (for `Re(z) < 0`)
+//!   elsewhere.
 //! * `erfi(z) = -i erf(i z)` (DLMF 7.2.5).
 //! * `dawsn(z)` uses the Maclaurin series (DLMF 7.6.2) for `|z| < 1.5`, the
 //!   exact ODE Taylor recurrence `D'(z) = 1 - 2 z D(z)` near the real axis
@@ -311,13 +312,72 @@ fn sinh_small<T: Real>(t: T) -> T {
     t.sinh()
 }
 
+/// Regime predicate for the 1-term large-`|z|` asymptotic in `wofz_cf_q1`
+/// and `dawsn_asymptotic_real_axis`: `max(|x|, |y|) > 2^54`.
+#[inline]
+fn use_1term_large_z<T: Real>(ax: T, ay: T) -> bool {
+    ax.max(ay) > k::<T>(2.0_f64.powi(54))
+}
+
+/// Regime predicate for `wofz_q1`: use Laplace's continued fraction instead of
+/// Poisson summation when `y >= 8`, `(x >= 9.5 && y >= 0.5)`, or `x >= 28`.
+#[inline]
+fn wofz_use_cf<T: Real>(x: T, y: T) -> bool {
+    y >= k::<T>(8.0) || (x >= k::<T>(9.5) && y >= k::<T>(0.5)) || x >= k::<T>(28.0)
+}
+
+/// Regime predicate for `wofz_poisson_q1`: full 5-sum form (`x < 9.5`) vs.
+/// `n0`-centered form (`9.5 <= x < 28, 0 < y < 0.5`).
+#[inline]
+fn wofz_poisson_use_low_x<T: Real>(x: T) -> bool {
+    x < k::<T>(9.5)
+}
+
+/// Regime predicate for `wofz_poisson_q1`: small-`x` `sinh` formulation
+/// (`x < 1e-2`) to avoid cancellation between `exp(±2 a n x)`.
+#[inline]
+fn wofz_poisson_use_small_x<T: Real>(x: T) -> bool {
+    x < k::<T>(1e-2)
+}
+
+/// Regime predicate for the Maclaurin series of `erf` and `dawsn`: `|z| < 1.5`.
+#[inline]
+fn use_maclaurin_series<T: Real>(ax: T, ay: T) -> bool {
+    ax < k::<T>(1.5) && ay < k::<T>(1.5) && add(mul(ax, ax), mul(ay, ay)) < k::<T>(2.25)
+}
+
+/// Regime predicate for `erf_taylor_imag_axis`: `|x| < 0.25 && |2xy| < 0.5 && y^2 < 709`.
+/// (When `|z| >= 1.5`, `|x| < 0.25` guards against the near-real-axis strip where
+/// `|2xy| < 0.5` also holds.)
+#[inline]
+fn erf_use_taylor_imag_axis<T: Real>(ax: T, ay: T) -> bool {
+    ax < k::<T>(0.25) && ldexp(mul(ax, ay), 1) < k::<T>(0.5) && mul(ay, ay) < k::<T>(709.0)
+}
+
+/// Regime predicate for `dawsn` on the pure imaginary axis: `|y| < 1.5`.
+#[inline]
+fn dawsn_im_axis_use_series<T: Real>(ay: T) -> bool {
+    ay < k::<T>(1.5)
+}
+
+/// Regime predicate for `dawsn_taylor_real_axis`: `|y| < 0.25 && |2xy| < 0.5 && |x| < 9.5`.
+#[inline]
+fn dawsn_use_taylor_real_axis<T: Real>(ax: T, ay: T) -> bool {
+    ay < k::<T>(0.25) && ldexp(mul(ax, ay), 1) < k::<T>(0.5) && ax < k::<T>(9.5)
+}
+
+/// Regime predicate for `dawsn_asymptotic_real_axis`: `|x| >= 9.5 && |y| <= 1 && |x| > |y|`.
+#[inline]
+fn dawsn_use_asymptotic<T: Real>(ax: T, ay: T) -> bool {
+    ax >= k::<T>(9.5) && ay <= T::one() && ax > ay
+}
+
 /// Laplace continued fraction for `w(z)` (DLMF 7.9.2) in Q1 (`x > 0, y > 0`),
 /// evaluated via the modified Lentz method:
 /// `w(z) = (i / √π) / (z - (1/2) / (z - 1 / (z - (3/2) / ...)))`.
 fn wofz_cf_q1<T: Real>(x: T, y: T) -> Complex<T> {
     let z = Complex::new(x, y);
-    let max_xy = x.approx_f64().max(y.approx_f64());
-    if max_xy > 2.0_f64.powi(54) {
+    if use_1term_large_z(x, y) {
         // 1-term asymptotic: w(z) = (i / sqrt(pi)) / z, error < 1/(2|z|^2) < 2^-109
         return cdiv(Complex::new(T::zero(), frac_1_sqrt_pi()), z);
     }
@@ -355,10 +415,9 @@ fn wofz_poisson_q1<T: Real>(x: T, y: T) -> Complex<T> {
     let a2 = k::<T>(POISSON_A2);
     let c_fac = div(ldexp(a, 1), T::PI()); // (2 / pi) * a
     let half_c = ldexp(c_fac, -1); // a / pi
-    let xf = x.approx_f64();
     let y2 = mul(y, y);
 
-    if xf < 9.5 {
+    if wofz_poisson_use_low_x(x) {
         let expx2 = exp_neg_sq(x);
         let two_a = ldexp(a, 1);
         let two_ax = mul(two_a, x);
@@ -372,7 +431,7 @@ fn wofz_poisson_q1<T: Real>(x: T, y: T) -> Complex<T> {
         let mut sum3 = T::zero();
         let mut sum4 = T::zero();
         let mut sum5 = T::zero();
-        let small_x = xf < 1e-2;
+        let small_x = wofz_poisson_use_small_x(x);
 
         for (idx, &ea_dd) in EXPA2N2_DD.iter().enumerate() {
             let nf = (idx + 1) as f64;
@@ -438,7 +497,7 @@ fn wofz_poisson_q1<T: Real>(x: T, y: T) -> Complex<T> {
     } else {
         // 9.5 <= x < 28, 0 < y < 0.5: exp(-x^2) <= 6.8e-40 << 2^-106, so sum1,
         // sum2, sum4 are negligible; sum symmetrically around n0 = round(x / a).
-        let n0_f = (xf / POISSON_A + 0.5).floor();
+        let n0_f = (x.approx_f64() / POISSON_A + 0.5).floor();
         let n0 = k::<T>(n0_f);
         let dx = add(mul(a, n0), -x);
         let mut sum3 = div(exp_neg_sq(dx), add(mul(a2, mul(n0, n0)), y2));
@@ -493,9 +552,7 @@ fn wofz_poisson_q1<T: Real>(x: T, y: T) -> Complex<T> {
 
 /// First-quadrant `w(x + i y)` for `x > 0, y > 0`.
 fn wofz_q1<T: Real>(x: T, y: T) -> Complex<T> {
-    let xf = x.approx_f64();
-    let yf = y.approx_f64();
-    if yf >= 8.0 || (xf >= 9.5 && yf >= 0.5) || xf >= 28.0 {
+    if wofz_use_cf(x, y) {
         wofz_cf_q1(x, y)
     } else {
         wofz_poisson_q1(x, y)
@@ -687,12 +744,12 @@ pub(crate) fn erf<T: Real>(z: Complex<T>) -> Complex<T> {
     if cis_nan(z) {
         return cnan();
     }
-    let ax = z.re.abs().approx_f64();
-    let ay = z.im.abs().approx_f64();
-    if ax < 1.5 && ay < 1.5 && ax * ax + ay * ay < 2.25 {
+    let ax = z.re.abs();
+    let ay = z.im.abs();
+    if use_maclaurin_series(ax, ay) {
         return erf_series(z);
     }
-    if ax < 0.25 && 2.0 * ax * ay < 0.5 && ay * ay < 709.0 {
+    if erf_use_taylor_imag_axis(ax, ay) {
         return erf_taylor_imag_axis(z.re, z.im);
     }
 
@@ -780,9 +837,8 @@ fn dawsn_taylor_real_axis<T: Real>(x: T, y: T) -> Complex<T> {
 /// Asymptotic series for `dawsn(z)` near the real axis (`|x| >= 9.5, |y| <= 1`,
 /// `|x| > |y|`), DLMF 7.12.1: `D(z) ~ (1 / (2 z)) Σ (2n - 1)!! / (2 z^2)^n`.
 fn dawsn_asymptotic_real_axis<T: Real>(z: Complex<T>) -> Complex<T> {
-    let max_xy = z.re.abs().approx_f64().max(z.im.abs().approx_f64());
     let inv_2z = cdiv(Complex::new(k::<T>(0.5), T::zero()), z);
-    if max_xy > 2.0_f64.powi(54) {
+    if use_1term_large_z(z.re.abs(), z.im.abs()) {
         return inv_2z;
     }
     let eps = T::epsilon();
@@ -817,7 +873,7 @@ pub(crate) fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
             return Complex::new(z.re, T::nan());
         }
         let ay = z.im.abs();
-        if ay.approx_f64() < 1.5 {
+        if dawsn_im_axis_use_series(ay) {
             // D(i y) = i y Σ (2 y^2)^n / (2n + 1)!! (all positive terms)
             let eps = T::epsilon();
             let two_y2 = ldexp(mul(z.im, z.im), 1);
@@ -840,15 +896,15 @@ pub(crate) fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
         return cnan();
     }
 
-    let ax = z.re.abs().approx_f64();
-    let ay = z.im.abs().approx_f64();
-    if ax < 1.5 && ay < 1.5 && ax * ax + ay * ay < 2.25 {
+    let ax = z.re.abs();
+    let ay = z.im.abs();
+    if use_maclaurin_series(ax, ay) {
         return dawsn_series(z);
     }
-    if ay < 0.25 && 2.0 * ax * ay < 0.5 && ax < 9.5 {
+    if dawsn_use_taylor_real_axis(ax, ay) {
         return dawsn_taylor_real_axis(z.re, z.im);
     }
-    if ax >= 9.5 && ay <= 1.0 && ax > ay {
+    if dawsn_use_asymptotic(ax, ay) {
         return dawsn_asymptotic_real_axis(z);
     }
 
@@ -869,5 +925,269 @@ pub(crate) fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
         Complex::new(-out.re, -out.im)
     } else {
         out
+    }
+}
+
+#[cfg(all(test, feature = "xprec"))]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use num_complex::Complex;
+    use xprec::Df64;
+
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum WofzBranch {
+        AxisX0,
+        AxisY0,
+        CfOneTerm,
+        CfLentz,
+        PoissonSmallX,
+        PoissonLowX,
+        PoissonN0,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Branch {
+        Wofz(WofzBranch),
+        ErfcAxis,
+        ErfcPosRe,
+        ErfcNegRe,
+        ErfAxis,
+        ErfSeries,
+        ErfTaylorImagAxis,
+        ErfViaWofz,
+        DawsnRealAxis,
+        DawsnImAxisSeries,
+        DawsnImAxisErfcx,
+        DawsnSeries,
+        DawsnTaylorRealAxis,
+        DawsnAsymptoticOneTerm,
+        DawsnAsymptotic,
+        DawsnViaWofz,
+    }
+
+    fn classify_wofz<T: Real>(z: Complex<T>) -> WofzBranch {
+        if z.re == T::zero() {
+            return WofzBranch::AxisX0;
+        }
+        if z.im == T::zero() {
+            return WofzBranch::AxisY0;
+        }
+        let x = z.re.abs();
+        let y = z.im.abs();
+        if wofz_use_cf(x, y) {
+            if use_1term_large_z(x, y) {
+                WofzBranch::CfOneTerm
+            } else {
+                WofzBranch::CfLentz
+            }
+        } else if wofz_poisson_use_low_x(x) {
+            if wofz_poisson_use_small_x(x) {
+                WofzBranch::PoissonSmallX
+            } else {
+                WofzBranch::PoissonLowX
+            }
+        } else {
+            WofzBranch::PoissonN0
+        }
+    }
+
+    fn classify_erf<T: Real>(z: Complex<T>) -> Branch {
+        if z.re == T::zero() || z.im == T::zero() {
+            return Branch::ErfAxis;
+        }
+        let ax = z.re.abs();
+        let ay = z.im.abs();
+        if use_maclaurin_series(ax, ay) {
+            Branch::ErfSeries
+        } else if erf_use_taylor_imag_axis(ax, ay) {
+            Branch::ErfTaylorImagAxis
+        } else {
+            Branch::ErfViaWofz
+        }
+    }
+
+    fn classify<T: Real>(func: &str, z: Complex<T>) -> Branch {
+        match func {
+            "wofz" => Branch::Wofz(classify_wofz(z)),
+            "erfcx" => Branch::Wofz(classify_wofz(Complex::new(-z.im, z.re))),
+            "erfc" => {
+                if z.re == T::zero() || z.im == T::zero() {
+                    Branch::ErfcAxis
+                } else if z.re >= T::zero() {
+                    Branch::ErfcPosRe
+                } else {
+                    Branch::ErfcNegRe
+                }
+            }
+            "erf" => classify_erf(z),
+            "erfi" => classify_erf(Complex::new(-z.im, z.re)),
+            "dawsn" => {
+                if z.im == T::zero() {
+                    return Branch::DawsnRealAxis;
+                }
+                if z.re == T::zero() {
+                    return if dawsn_im_axis_use_series(z.im.abs()) {
+                        Branch::DawsnImAxisSeries
+                    } else {
+                        Branch::DawsnImAxisErfcx
+                    };
+                }
+                let ax = z.re.abs();
+                let ay = z.im.abs();
+                if use_maclaurin_series(ax, ay) {
+                    Branch::DawsnSeries
+                } else if dawsn_use_taylor_real_axis(ax, ay) {
+                    Branch::DawsnTaylorRealAxis
+                } else if dawsn_use_asymptotic(ax, ay) {
+                    if use_1term_large_z(ax, ay) {
+                        Branch::DawsnAsymptoticOneTerm
+                    } else {
+                        Branch::DawsnAsymptotic
+                    }
+                } else {
+                    Branch::DawsnViaWofz
+                }
+            }
+            other => unreachable!("unexpected function {other}"),
+        }
+    }
+
+    #[test]
+    fn df64_switch_pairs_cross_opposite_branches() {
+        let rows = crate::refdata::complex_erf_df64_rows();
+        let mut pairs: BTreeMap<(String, String), Vec<(String, Branch)>> = BTreeMap::new();
+        let mut ser_interior_hits = 0usize;
+
+        for r in &rows {
+            let z = r.arg_as::<Df64>();
+            let branch = classify(&r.func, z);
+            if r.kind.starts_with("ser_x0p25_y0p9_") || r.kind.starts_with("rot_ser_x0p25_y0p9_") {
+                assert_eq!(
+                    branch,
+                    Branch::ErfSeries,
+                    "{} [{}] should land in ErfSeries",
+                    r.func,
+                    r.kind
+                );
+                ser_interior_hits += 1;
+                continue;
+            }
+            if !r.kind.starts_with("switch_") && !r.kind.starts_with("rot_switch_") {
+                continue;
+            }
+            let base = ["_lo", "_hi", "_in", "_out", "_neg", "_pos"]
+                .iter()
+                .find_map(|suf| r.kind.strip_suffix(suf))
+                .unwrap_or_else(|| panic!("unrecognized switch suffix: {} [{}]", r.func, r.kind));
+            pairs
+                .entry((r.func.clone(), base.to_string()))
+                .or_default()
+                .push((r.kind.clone(), branch));
+        }
+
+        assert_eq!(
+            ser_interior_hits, 4,
+            "expected erf/erfi interior series pair"
+        );
+        assert_eq!(pairs.len(), 39, "expected 39 switch pairs");
+
+        for ((func, base), entries) in &pairs {
+            assert_eq!(
+                entries.len(),
+                2,
+                "{func} [{base}]: expected a pair, got {entries:?}"
+            );
+            assert_ne!(
+                entries[0].1, entries[1].1,
+                "{func} [{base}] failed to cross switch: {} -> {:?}, {} -> {:?}",
+                entries[0].0, entries[0].1, entries[1].0, entries[1].1
+            );
+        }
+
+        // Spot-check that the key boundary transitions match the intended regimes.
+        let pair_branches = |func: &str, base: &str| {
+            let e = &pairs[&(func.to_string(), base.to_string())];
+            (e[0].1, e[1].1)
+        };
+        assert_eq!(
+            pair_branches("wofz", "switch_y8_x0p5"),
+            (
+                Branch::Wofz(WofzBranch::PoissonLowX),
+                Branch::Wofz(WofzBranch::CfLentz)
+            )
+        );
+        assert_eq!(
+            pair_branches("wofz", "switch_x9p5_y0p1"),
+            (
+                Branch::Wofz(WofzBranch::PoissonLowX),
+                Branch::Wofz(WofzBranch::PoissonN0)
+            )
+        );
+        assert_eq!(
+            pair_branches("wofz", "switch_x9p5_y5"),
+            (
+                Branch::Wofz(WofzBranch::PoissonLowX),
+                Branch::Wofz(WofzBranch::CfLentz)
+            )
+        );
+        assert_eq!(
+            pair_branches("wofz", "switch_y0p5_x9p6"),
+            (
+                Branch::Wofz(WofzBranch::PoissonN0),
+                Branch::Wofz(WofzBranch::CfLentz)
+            )
+        );
+        assert_eq!(
+            pair_branches("wofz", "switch_x28_y0p1"),
+            (
+                Branch::Wofz(WofzBranch::PoissonN0),
+                Branch::Wofz(WofzBranch::CfLentz)
+            )
+        );
+        assert_eq!(
+            pair_branches("wofz", "switch_smallx_y0p5"),
+            (
+                Branch::Wofz(WofzBranch::PoissonSmallX),
+                Branch::Wofz(WofzBranch::PoissonLowX)
+            )
+        );
+        assert_eq!(
+            pair_branches("wofz", "switch_asy_2p54"),
+            (
+                Branch::Wofz(WofzBranch::CfLentz),
+                Branch::Wofz(WofzBranch::CfOneTerm)
+            )
+        );
+        assert_eq!(
+            pair_branches("erf", "switch_ser_to_imag"),
+            (Branch::ErfSeries, Branch::ErfTaylorImagAxis)
+        );
+        assert_eq!(
+            pair_branches("erf", "switch_imag_2xy0p5"),
+            (Branch::ErfTaylorImagAxis, Branch::ErfViaWofz)
+        );
+        assert_eq!(
+            pair_branches("erfi", "rot_switch_ser_to_imag"),
+            (Branch::ErfSeries, Branch::ErfTaylorImagAxis)
+        );
+        assert_eq!(
+            pair_branches("dawsn", "switch_ser_re1p5"),
+            (Branch::DawsnSeries, Branch::DawsnTaylorRealAxis)
+        );
+        assert_eq!(
+            pair_branches("dawsn", "switch_x9p5_y0p02"),
+            (Branch::DawsnTaylorRealAxis, Branch::DawsnAsymptotic)
+        );
+        assert_eq!(
+            pair_branches("dawsn", "switch_2xy0p5_x4"),
+            (Branch::DawsnTaylorRealAxis, Branch::DawsnViaWofz)
+        );
+        assert_eq!(
+            pair_branches("dawsn", "switch_asy_2p54"),
+            (Branch::DawsnAsymptotic, Branch::DawsnAsymptoticOneTerm)
+        );
     }
 }

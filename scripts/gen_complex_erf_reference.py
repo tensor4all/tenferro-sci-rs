@@ -218,21 +218,24 @@ def build_cases() -> list[tuple[str, tuple[float, float], tuple[float, float], s
 
     # 3. erf and erfi switches
     erf_cases = [
-        # |z| = 1.5 Maclaurin switch
-        ((1.5, -1e-25), (1e-12, 0.0), "switch_ser_re1p5_in"),
-        ((1.5, 1e-25), (1e-12, 0.0), "switch_ser_re1p5_out"),
-        ((0.9, 0.0), (1.2, -1e-25), "switch_ser_diag_in"),
-        ((0.9, 0.0), (1.2, 1e-25), "switch_ser_diag_out"),
-        # Near imaginary axis Hermite Taylor switches (|x| = 0.25, 2*|x*y| = 0.5)
+        # |z| = 1.5 Maclaurin switch (erf_series <-> 1 - erfc and erf_series <-> erf_taylor_imag_axis)
+        ((1.5, -1e-25), (1e-13, 0.0), "switch_ser_re1p5_in"),
+        ((1.5, 1e-25), (1e-13, 0.0), "switch_ser_re1p5_out"),
+        ((0.9, 0.0), (1.2 - 1e-12, 0.0), "switch_ser_diag_in"),
+        ((0.9, 0.0), (1.2 + 1e-12, 0.0), "switch_ser_diag_out"),
+        ((0.125, 0.0), (1.494782592887, 0.0), "switch_ser_to_imag_in"),
+        ((0.125, 0.0), (1.494782592888, 0.0), "switch_ser_to_imag_out"),
+        # Interior erf_series pair at (0.25, 0.9) where |z|^2 = 0.8725 < 2.25
+        ((0.25, -1e-25), (0.9, 0.0), "ser_x0p25_y0p9_lo"),
+        ((0.25, 1e-25), (0.9, 0.0), "ser_x0p25_y0p9_hi"),
+        # Near imaginary axis Hermite Taylor switches (2*|x*y| = 0.5, exact dyadic boundary)
         ((1e-25, 0.0), (2.0, 0.0), "imag_axis_tinyx_y2"),
         ((1e-10, 0.0), (5.0, 0.0), "imag_axis_1e10_y5"),
         ((1e-10, 0.0), (26.5, 0.0), "imag_axis_1e10_y26p5"),
-        ((0.25, -1e-25), (0.9, 0.0), "switch_imag_x0p25_in"),
-        ((0.25, 1e-25), (0.9, 0.0), "switch_imag_x0p25_out"),
-        ((0.1, 0.0), (2.5, -1e-22), "switch_imag_2xy0p5_in"),
-        ((0.1, 0.0), (2.5, 1e-22), "switch_imag_2xy0p5_out"),
-        ((-0.05, 0.0), (-5.0, -1e-22), "switch_imag_q3_out"),
-        ((-0.05, 0.0), (-5.0, 1e-22), "switch_imag_q3_in"),
+        ((0.125, 0.0), (2.0, -1e-25), "switch_imag_2xy0p5_in"),
+        ((0.125, 0.0), (2.0, 1e-25), "switch_imag_2xy0p5_out"),
+        ((-0.0625, 0.0), (-4.0, -1e-25), "switch_imag_q3_out"),
+        ((-0.0625, 0.0), (-4.0, 1e-25), "switch_imag_q3_in"),
         # Near overflow and underflow
         ((2.0, 0.0), (26.6, 0.0), "near_overflow_im"),
         ((25.0, 0.0), (2.0, 0.0), "near_asymptote_re"),
@@ -250,7 +253,8 @@ def build_cases() -> list[tuple[str, tuple[float, float], tuple[float, float], s
     erfc_cases = [
         ((-1e-25, 0.0), (2.0, 0.0), "switch_re0_neg"),
         ((1e-25, 0.0), (2.0, 0.0), "switch_re0_pos"),
-        ((1e-25, 0.0), (-5.0, 0.0), "switch_re0_pos_negy"),
+        ((-1e-25, 0.0), (-5.0, 0.0), "switch_re0_negy_neg"),
+        ((1e-25, 0.0), (-5.0, 0.0), "switch_re0_negy_pos"),
         ((27.3, 0.0), (0.5, 0.0), "near_underflow_745"),
         ((27.5, 0.0), (0.5, 0.0), "below_underflow_756"),
         ((-27.5, 0.0), (0.5, 0.0), "neg_underflow_2"),
@@ -264,13 +268,14 @@ def build_cases() -> list[tuple[str, tuple[float, float], tuple[float, float], s
     # 5. dawsn switches and near-real-axis stability checks
     dawsn_cases = [
         # |z| = 1.5 Maclaurin switch
-        ((1.5, -1e-25), (1e-12, 0.0), "switch_ser_re1p5_in"),
-        ((1.5, 1e-25), (1e-12, 0.0), "switch_ser_re1p5_out"),
-        ((0.9, 0.0), (1.2, -1e-25), "switch_ser_diag_in"),
-        ((0.9, 0.0), (1.2, 1e-25), "switch_ser_diag_out"),
+        ((1.5, -1e-25), (1e-13, 0.0), "switch_ser_re1p5_in"),
+        ((1.5, 1e-25), (1e-13, 0.0), "switch_ser_re1p5_out"),
+        ((0.9, 0.0), (1.2 - 1e-12, 0.0), "switch_ser_diag_in"),
+        ((0.9, 0.0), (1.2 + 1e-12, 0.0), "switch_ser_diag_out"),
         # Pure imaginary axis switch |y| = 1.5
         ((0.0, 0.0), (1.5, -1e-25), "switch_im_y1p5_in"),
         ((0.0, 0.0), (1.5, 1e-25), "switch_im_y1p5_out"),
+        ((0.0, 0.0), (-1.5, 1e-25), "switch_im_ym1p5_in"),
         ((0.0, 0.0), (-1.5, -1e-25), "switch_im_ym1p5_out"),
         # Near real axis ODE Taylor vs asymptotic switch at x = 9.5
         ((9.5, -1e-25), (0.02, 0.0), "switch_x9p5_y0p02_lo"),
@@ -279,9 +284,9 @@ def build_cases() -> list[tuple[str, tuple[float, float], tuple[float, float], s
         ((9.5, 1e-25), (0.24, 0.0), "switch_x9p5_y0p24_hi"),
         ((9.5, -1e-25), (0.5, 0.0), "switch_x9p5_y0p5_lo"),
         ((9.5, 1e-25), (0.5, 0.0), "switch_x9p5_y0p5_hi"),
-        # Near real axis 2*|x*y| = 0.5 switch and ODE stability probes
-        ((5.0, 0.0), (0.05, -1e-22), "switch_2xy0p5_x5_in"),
-        ((5.0, 0.0), (0.05, 1e-22), "switch_2xy0p5_x5_out"),
+        # Near real axis 2*|x*y| = 0.5 switch (exact dyadic boundary) and ODE stability probes
+        ((4.0, 0.0), (0.0625, -1e-25), "switch_2xy0p5_x4_in"),
+        ((4.0, 0.0), (0.0625, 1e-25), "switch_2xy0p5_x4_out"),
         ((9.4, 0.0), (0.02, 0.0), "ode_stability_x9p4_y0p02"),
         ((9.4, 0.0), (0.026, 0.0), "ode_stability_x9p4_y0p026"),
         ((9.4, 0.0), (1e-25, 0.0), "ode_x9p4_tiny_y"),
@@ -290,6 +295,9 @@ def build_cases() -> list[tuple[str, tuple[float, float], tuple[float, float], s
         # y = 1.0 switch at x = 10.0
         ((10.0, 0.0), (1.0, -1e-25), "switch_y1_x10_lo"),
         ((10.0, 0.0), (1.0, 1e-25), "switch_y1_x10_hi"),
+        # 2^54 1-term asymptotic switch
+        ((float(2**54), -1.0), (0.5, 0.0), "switch_asy_2p54_lo"),
+        ((float(2**54), 1.0), (0.5, 0.0), "switch_asy_2p54_hi"),
         # Large |z|
         ((1e10, 0.0), (1e5, 0.0), "large_z_1e10"),
         ((1e20, 0.0), (-1e10, 0.0), "large_z_1e20"),
