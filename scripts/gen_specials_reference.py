@@ -3016,7 +3016,7 @@ def write_incomplete_gamma_special_values():
 
 
 # --------------------------------------------------------------------------
-# Hypergeometric functions hyp2f1, hyp1f1 and hyperu (#15).
+# Hypergeometric functions hyp2f1, hyp1f1, hyperu and hyp0f1 (#15).
 #
 # Every row is `kind` + the arguments as double-double pairs + the mpmath value
 # (`stable()`: two precisions agree to 2^-150; generation fails on an unresolved
@@ -3120,6 +3120,13 @@ def mp_hyperu_ref(a, b, x):
             b2 = 2 - b
             return +(x ** (1 - b) * (-1) ** m * _cancelling_fsum(lambda k: mp.rf(-m, k) * mp.rf(b2 + k, m - k) * x**k / mp.factorial(k), m + 1))
         return +mp.hyperu(a, b, x, maxprec=60000, maxterms=2 * 10**6)
+
+
+def mp_hyp0f1_ref(v, x):
+    if _hneg_int(v):
+        raise ValueError("pole of v")
+    with mp.workprec(mp.mp.prec + _extra_bits(v, x, 1)):
+        return +mp.hyp0f1(v, x, maxprec=60000, maxterms=2 * 10**6)
 
 
 def fmt_scale(scale):
@@ -3466,7 +3473,144 @@ def _hu_points():
     return pts
 
 
-HYP_NAMES = ["hyp2f1", "hyp1f1", "hyperu"]
+# `hyp0f1(v, x)` (the last function of #15). The points cover both signs of `x`: the tests of
+# `x <= 0` run by default, those of `x > 0` (xsf: real-order `I_v`, issue #13) are ignored until
+# that exists. `kind` names the switch of xsf's wrapper (cpu/hyp0f1.h at the pinned commit) or the
+# regime the point exercises.
+H0_TAYLOR_V = (0.5, 3.0, -0.5, 100.5, 1e-3, -2.5, 1e5 + 0.5, 1e-10)
+
+
+def _h0_thr(v):
+    """xsf's Taylor cut `1e-6 * (1 + abs(v))`, rounded as C's double arithmetic rounds it."""
+    return 1e-6 * (1.0 + abs(v))
+
+
+def _h0_log_threshold(v, target, lo, hi):
+    """The double `x` in [lo, hi] where xsf's `arg_exp = (1 - v) ln(sqrt(x)) + ln|Gamma(v)|` (x > 0)
+    crosses `target` (monotone on the interval), by bisection on the double grid."""
+    def g(x):
+        with mp.workprec(120):
+            return (1 - mp.mpf(v)) * mp.log(mp.sqrt(mp.mpf(x))) + mp.log(abs(mp.gamma(mp.mpf(v)))) - target
+    glo, ghi = g(lo), g(hi)
+    if glo * ghi > 0:
+        return None
+    for _ in range(200):
+        mid = float((mp.mpf(lo) + mp.mpf(hi)) / 2)
+        if mid in (lo, hi):
+            break
+        if g(mid) * glo > 0:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+def _h0_zero_points():
+    """`x = -(j_{v-1,k} / 2)^2` next to zeros of `J_{v-1}` (double and double-double, a few ulps
+    either side): the value is a difference of order `eps`, and the low word matters."""
+    pts = []
+    for v, ks in [(1.0, (1, 3, 10)), (1.5, (1, 4)), (2.5, (2, 8)), (3.0, (1, 5)), (10.5, (1, 3)), (50.5, (1,))]:
+        for k_ in ks:
+            with mp.workprec(300):
+                j = mp.besseljzero(mp.mpf(v) - 1, k_)
+                x0 = -(j / 2) ** 2
+            hi = float(x0)
+            pts.append(("zero", v, hi))
+            pts.append(("zero", v, _hnext(hi, 3)))
+            pts.append(("zero", v, _hnext(hi, -3)))
+            pts.append(("zero_dd", v, ("dd", x0)))  # the double-double nearest the zero
+    return pts
+
+
+def _h0_points():
+    pts = []  # (kind, v, x)
+    # --- the Taylor cut |x| < 1e-6 (1 + |v|): both sides, both signs, for each |v| scale
+    for v in H0_TAYLOR_V:
+        t = _h0_thr(v)
+        for sgn in (-1.0, 1.0):
+            for x in (_hnext(t, -1), t, _hnext(t, 1)):
+                pts.append(("taylor_cut", v, sgn * x))
+        pts.append(("taylor_cut_dd", v, _hdd(-t, 2.0**-60 * t)))
+        pts.append(("taylor_cut_dd", v, _hdd(-t, -2.0**-60 * t)))
+    for v in (0.5, -0.5, 7.25):
+        pts += [("taylor", v, -1e-9), ("taylor", v, 1e-9), ("taylor", v, 5e-324), ("taylor", v, -5e-324),
+                ("taylor", v, -1e-300), ("taylor", v, 1e-300)]
+    # --- x = 0: the value is exactly 1 for every v that is not a pole
+    for v in (0.5, -0.5, 3.0, 171.0, 1e300, 5e-324, -5e-324):
+        pts += [("x_zero", v, 0.0), ("x_zero", v, -0.0)]
+    # --- v at and next to the poles v = 0, -1, -2, ...
+    for n in (0.0, -1.0, -2.0, -3.0, -10.0):
+        for d in (-1, 1, -2, 2):
+            for x in (-0.5, 3.0, -1e-3):
+                pts.append(("near_pole", _hnext(n, d), x))
+    for n in (-1, -2, -3):
+        for s_ in (1, -1):
+            for x in (-0.75, 0.75):
+                pts.append(("near_pole_dd", ("dd", n + s_ * mp.mpf("1e-20")), x))
+    for v in (5e-324, -5e-324, 1e-300, -1e-300, 1e-20, -1e-20):
+        for x in (-0.5, -1e-310, 0.5):
+            pts.append(("tiny_v", v, x))
+    pts += [("tiny_v", 1e-300, -1e-300), ("tiny_v", 1e-20, -1e-20), ("tiny_v", -1e-20, 1e-20)]
+    # --- v > 171.6, where Gamma(v) overflows: small, moderate and large |x|, both signs
+    for v in (171.5, 171.6, 171.62, 171.63, 171.7, 172.0, 200.0, 500.5, 1000.0, 1e4, 1e5 + 0.5, 1e9):
+        for x in (-1e-3, -1.0, -10.0, -100.0, -300.0, 1.0, 100.0):
+            pts.append(("large_v", v, x))
+    for v, x in [(200.0, -1e4), (200.0, -3e4), (171.5, -1e4), (172.5, -1e4), (500.0, -1e5), (500.0, -3e5), (1000.0, -1e6),
+                 (1000.0, -2.5e5), (400.5, -4e4), (1e4, -100.0), (1e4, -1e6), (3000.5, -1e6), (1e300, -1.0), (1e300, -1e300),
+                 (1e300, -1e150), (1e10, -1e10), (1e5, -1e5), (-1e5 + 0.5, -1e4)]:
+        pts.append(("large_v_large_x", v, x))
+    # --- negative non-integer v: Gamma(v) underflows below -170.6 while J_{v-1} is huge
+    for v in (-0.5, -1.5, -2.5, -10.5, -100.5, -170.5, -171.5, -200.5, -500.5, -1000.5):
+        for x in (-1e-3, -1.0, -10.0, -100.0, -1e4, -1e6):
+            pts.append(("negative_v", v, x))
+    for v in (-0.5, -1.5, -10.5, -200.5):
+        for x in (0.5, 10.0, 100.0):
+            pts.append(("negative_v", v, x))
+    # --- the oscillatory region and large |x|
+    for v in (0.5, 1.5, 3.0, 10.5, 100.5, 2.0):
+        for x in (-30.0, -1e2, -1e3, -1e4, -1e6, -1e8, -1e10, -1e12):
+            pts.append(("oscillatory", v, x))
+    pts += [("oscillatory", 3.5, -1e300), ("oscillatory", 2.5, -1e150), ("oscillatory", 0.5, -1e18)]
+    pts += _h0_zero_points()
+    # --- the switch of the double-double code between the series and the Bessel relation:
+    # |x| = 2 (|v| + 1), the cancellation bound, and the neighbours
+    for v in (0.5, 3.0, 20.5, -2.5, 171.5, 1000.5):
+        b = 2.0 * (abs(v) + 1.0)
+        for x in (-_hnext(b, -1), -b, -_hnext(b, 1), _hdd(-b, 2.0**-48), _hdd(-b, -2.0**-48), -0.5 * b, -0.25 * b, -2 * b, -4 * b):
+            pts.append(("series_switch", v, x))
+    # --- x > 0: xsf's `arg_exp` overflow/underflow switch to `hyp0f1_asy` (arg_exp past ln(DBL_MAX) =
+    # 709.78 or below ln(DBL_MIN) = -708.40) and a Bessel value that is 0 or infinite
+    for v, lo_, hi_ in [(200.5, 1.0, 1e5), (400.5, 1.0, 1e6), (1000.5, 1.0, 1e7), (-50.5, 1.0, 1e14), (-170.5, 1.0, 1e15)]:
+        for target in (709.782712893384, -708.3964185322641):
+            xt = _h0_log_threshold(v, target, lo_, hi_)
+            if xt is None:
+                continue
+            for d in (-2, -1, 0, 1, 2):
+                pts.append(("arg_exp_switch", v, _hnext(xt, d)))
+    for v in (0.5, 2.5, 10.5):
+        for x in (1e5, 1.2e5, 1.26e5, 1.27e5, 1.3e5, 1e6, 1e10, 1e300):
+            pts.append(("bessel_overflow", v, x))
+    for v in (1.0, 2.5, 20.5, 171.5, 300.5, -0.5, -1.5):
+        for x in (1e-3, 0.5, 1.0, 10.0, 100.0, 1e3, 1e4):
+            pts.append(("positive", v, x))
+    pts += [("positive", 1e300, 1.0), ("positive", 1e5 + 0.5, 1e4), ("positive", 3.0, 5e-324), ("positive", 3.0, 1e-300)]
+    # --- double-double arguments with nonzero low words, both signs
+    for v in (THIRD, PI, ("dd", 7 * D3), MTHIRD, ("dd", -mp.mpf(7) / 3), ("dd", 100 * D3)):
+        for x in (("dd", -PI[1]), ("dd", -10 * D3), ("dd", -mp.mpf(1) / 7), ("dd", -1000 * D5), ("dd", 2 * D5), ("dd", 40 * D3)):
+            pts.append(("dd", v, x))
+    # --- fixed-seed random points
+    for _ in range(35):
+        pts.append(("random", _hrnd(-20, 20), _hrnd(-60, 0)))
+    for _ in range(15):
+        pts.append(("random", _hrnd(0.1, 40), _hrnd(-5000, -50)))
+    for _ in range(10):
+        pts.append(("random_large_v", rnd(150, 5000, log=True), ("dd", -rnd(1e-3, 1e5, log=True)[1])))
+    for _ in range(10):
+        pts.append(("random_positive", _hrnd(-20, 20), _hrnd(0.01, 80)))
+    return [p for p in pts if not (isinstance(p[1], float) and p[1] <= 0 and p[1] == math.floor(p[1]))]
+
+
+HYP_NAMES = ["hyp2f1", "hyp1f1", "hyperu", "hyp0f1"]
 
 
 def _hyp_cases():
@@ -3474,6 +3618,8 @@ def _hyp_cases():
         "hyp2f1": (4, _h2_points(), mp_hyp2f1_ref, sc.hyp2f1),
         "hyp1f1": (3, _h1_points(), mp_hyp1f1_ref, sc.hyp1f1),
         "hyperu": (3, _hu_points(), mp_hyperu_ref, sc.hyperu),
+        # last: the random draws of the tables above stay as they were
+        "hyp0f1": (2, _h0_points(), mp_hyp0f1_ref, sc.hyp0f1),
     }
 
 
@@ -3482,7 +3628,7 @@ def write_hyp_reference(only=None):
     for name, (nargs, points, mpf, scf) in _hyp_cases().items():
         if only and name not in only:
             continue
-        cols = ",".join(f"{n}_hi,{n}_lo" for n in (["a", "b", "c", "x"] if nargs == 4 else ["a", "b", "x"]))
+        cols = ",".join(f"{n}_hi,{n}_lo" for n in {4: ["a", "b", "c", "x"], 3: ["a", "b", "x"], 2: ["v", "x"]}[nargs])
         lines = [HEADER, f"# {name}: hypergeometric reference points (#15); kind is the regime the point exercises (documentation only); scale = |f| + sum |p df/dp| is the a priori error scale of tests/hypergeometric.rs\n",
                  f"# columns: kind,{cols},ref_hi,ref_lo,scale,scipy\n"]
         unresolved = []
@@ -3533,6 +3679,12 @@ HYP_SPECIAL = [
     ("hyperu", sc.hyperu, [(1.0, 1.0, 0.0), (1.0, 2.0, 0.0), (-1.5, 2.0, 0.0), (0.5, 2.0, 0.0), (1.0, 0.5, 0.0), (-1.5, 0.5, 0.0), (1.0, 1.0, math.inf), (math.inf, 1.0, 1.0),
                           (1.0, math.inf, 1.0), (math.nan, 1.0, 1.0), (1.0, math.nan, 1.0), (1.0, 1.0, math.nan), (1.0, 1.0, -1.0), (0.0, 0.0, 1.0), (1.0, 1.0, -0.0), (1.0, 1.0, 1e300),
                           (-3.0, 2.5, 0.0), (0.0, 2.0, 0.0), (-2.0, 1.5, 0.0), (-4.0, 1e306, 0.0), (-3.0, 1e306, 0.0), (-0.5, 2.0, 0.0), (-2147483648.5, 2.0, 0.0), (0.0, 1.0, 1.0)]),
+    # hyp0f1(v, x): poles v = 0, -1, ... (also at x = 0 and for x > 0), NaN arguments, x = 0 (1 for every
+    # other v), infinite v and x < 0, overflow next to the pole v = 0, and where SciPy returns 0
+    ("hyp0f1", sc.hyp0f1, [(0.0, 1.0), (-1.0, 1.0), (-2.0, -3.0), (-3.0, 0.5), (0.0, 0.0), (-1.0, 0.0), (-2.0, -0.0), (math.nan, 1.0), (1.0, math.nan),
+                           (math.nan, math.nan), (2.5, 0.0), (-2.5, 0.0), (0.5, -0.0), (5e-324, 0.0), (math.inf, 0.0), (math.inf, -1.0), (math.inf, 2.0),
+                           (-math.inf, -1.0), (1.0, -math.inf), (math.inf, -math.inf), (1e-310, -1.0), (-5e-324, -1.0),
+                           (5e-324, -1.0), (1e300, 1.0), (1e300, -1.0)]),
 ]
 
 
@@ -3585,6 +3737,15 @@ HYP_LIMITS = [
     # The review of PR #115: DLMF 15.8.7's prefactor overflowed to `+inf`; the value underflows
     # (sign 0: checked by Pfaff's transformation, a polynomial since `c - b = -1500`).
     ("hyp2f1", (2000.5, 1501.5, 1.5, -1e6), 0.0),
+    # hyp0f1: values that underflow (xsf and SciPy: NaN at v = 1000 where Gamma(v) overflows, a zero of
+    # the wrong sign at 3.5 and 5, where the power underflows first), checked by mpmath's value.
+    ("hyp0f1", (1000.0, -1e6), 0.0),
+    ("hyp0f1", (10000.0, -1e7), 0.0),
+    ("hyp0f1", (3.5, -1e300), 0.0),
+    ("hyp0f1", (5.0, -1e300), 0.0),
+    ("hyp0f1", (500.0, -1e6), 0.0),
+    # and one that overflows: v = -3000.5 makes Gamma(v) tiny and J_{v-1}(2 sqrt(-x)) huge (2.6e1371)
+    ("hyp0f1", (-3000.5, -1e7), 1.0),
 ]
 
 
@@ -3606,6 +3767,12 @@ def hyp_limit(name, args, sign):
     mpmath's functions directly at 128 bits (the sign and the binary exponent are all that is
     checked): the reference wrappers raise the working precision with the size of the argument,
     which for `x = 1e300` does not finish."""
+    if sign == 0 and name == "hyp0f1":
+        # The sign of the underflowing value, from mpmath at two precisions that must agree.
+        v = stable(lambda a, b: mp.hyp0f1(a, b, maxprec=60000), *[mp.mpf(a) for a in args])
+        if not (v != 0 and abs(v) < mp.mpf(2) ** -1075):
+            raise RuntimeError(f"{name}{args}: {mp.nstr(v, 8)} does not underflow")
+        return math.copysign(0.0, float(mp.sign(v)))
     if sign == 0:
         # An underflow to `+0` or `-0` (the sign of the value): `hyp2f1_pfaff_polynomial` at 6000 bits.
         with mp.workprec(6000):
@@ -3613,12 +3780,20 @@ def hyp_limit(name, args, sign):
         if not (v != 0 and abs(v) < mp.mpf(2) ** -1075):
             raise RuntimeError(f"{name}{args}: {mp.nstr(v, 8)} does not underflow")
         return math.copysign(0.0, float(mp.sign(v)))
-    f = {"hyp2f1": mp.hyp2f1, "hyp1f1": mp.hyp1f1}[name]
+    f = {"hyp2f1": mp.hyp2f1, "hyp1f1": mp.hyp1f1, "hyp0f1": mp.hyp0f1}[name]
     with mp.workprec(128):
         v = f(*[mp.mpf(a) for a in args])
     if not (abs(v) > mp.mpf(1.7976931348623157e308) and mp.sign(v) == sign):
         raise RuntimeError(f"{name}{args}: mpmath gives {mp.nstr(v, 8)}, not an overflow of sign {sign}")
     return math.copysign(math.inf, sign)
+
+
+def _hyp_padded(args):
+    """The columns `a, b, c, x` of the special-value file: `hyp1f1` and `hyperu` leave `c` empty,
+    `hyp0f1(v, x)` has `v` in `a` and leaves `b` and `c` empty."""
+    if len(args) == 2:
+        return [args[0], "", "", args[1]]
+    return [args[0], args[1], "", args[2]] if len(args) == 3 else list(args)
 
 
 def write_hyp_special_values():
@@ -3629,19 +3804,19 @@ def write_hyp_special_values():
                 v = float(f(*args))
             e = xsf_hyp_value(name, args, v)
             # hyp1f1 and hyperu keep the column layout: a, b, (c empty), x
-            padded = [args[0], args[1], "", args[2]] if len(args) == 3 else list(args)
+            padded = _hyp_padded(args)
             lines.append(",".join([name] + [fmt(x) if x != "" else "" for x in padded] + [fmt(e), fmt(v)]) + "\n")
     lines.append("# expected = the limit, checked against mpmath (HYP_LIMITS): xsf differs; scipy = nan where not\n")
     lines.append("# evaluated (SciPy 1.16.3's hyp1f1 at x = 1e150 did not return within 60 s; at 1e8 it returns inf at once)\n")
     for name, args, sign in HYP_LIMITS:
-        f = {"hyp2f1": sc.hyp2f1, "hyp1f1": sc.hyp1f1}[name]
+        f = {"hyp2f1": sc.hyp2f1, "hyp1f1": sc.hyp1f1, "hyp0f1": sc.hyp0f1}[name]
         if name == "hyp1f1" and abs(args[2]) > 1e100:
             v = math.nan
         else:
             with np.errstate(all="ignore"):
                 v = float(f(*args))
         e = hyp_limit(name, args, sign)
-        padded = [args[0], args[1], "", args[2]] if len(args) == 3 else list(args)
+        padded = _hyp_padded(args)
         lines.append(",".join([name] + [fmt(x) if x != "" else "" for x in padded] + [fmt(e), fmt(v)]) + "\n")
     (DATA / "hypergeometric_special_values.csv").write_text("".join(lines))
 
