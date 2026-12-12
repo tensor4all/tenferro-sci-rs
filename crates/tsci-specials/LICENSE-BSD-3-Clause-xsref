@@ -41,3 +41,5 @@ scripts/gen_chi_square_reference.py.
 Scope also includes tests/data/poisson_xsref_inputs.csv and scripts/import_poisson_inputs.py, derived from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d.
 
 Scope also includes tests/data/bessel_ratio_xsref_inputs.csv and scripts/import_bessel_ratio_inputs.py, derived from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d.
+
+Scope also includes tests/data/jv_xsref_inputs.csv and tests/data/jve.csv, derived from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d by scripts/gen_jv_reference.py and scripts/gen_jve_reference.py.

@@ -24,6 +24,7 @@ default = []
 xprec = ["dep:xprec"]
 
 [dependencies]
+astro-float-num.workspace = true
 colmat.workspace = true
 few_special_functions.workspace = true
 num-complex.workspace = true

@@ -19,6 +19,8 @@ krylov = "=0.4.0"
 # The public complex scalar of `tsci-interpolate`; the same type as `colmat::c64`, which colmat already requires (0.4.x).
 num-complex = { version = "0.4.6", default-features = false, features = ["std"] }
 num-traits = "0.2.19"
+# Extra phase bits for real-order Bessel functions; pure Rust, no native build.
+astro-float-num = { version = "=0.3.7", default-features = false, features = ["std"] }
 thiserror = "2"
 xprec = "0.2.3"
 
