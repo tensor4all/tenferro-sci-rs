@@ -13,10 +13,10 @@
 //! are `c3 = y[i]` (exact), `c2 = s[i]`, `c1 = (delta - s[i]) / h_i - t` and `c0 = t / h_i`, so the error of
 //! `c_k` is at most `K * eps * Sigma * h_i^-(2-k)`; the values, derivatives and integrals follow by summing
 //! those errors against `|t|^p`, plus the rounding of evaluating the polynomial (`K * eps * |c_k| |t|^p`).
-//! `K` is a single constant: `K = 64`. It is not derived a priori (partial pivoting growth and the
+//! `K` is a single constant: `K = 16`. It is not derived a priori (partial pivoting growth and the
 //! condition number of the end rows are not bounded in closed form here); it is set from the measured worst
 //! ratio over all fixtures, which is printed by `scipy_reference_worst_ratios` (run with `--nocapture`),
-//! with at least a factor of 4 headroom.
+//! with at least a factor of 4 headroom (the worst measured error was about 2 `K`-free units, so `K = 16` leaves a factor of about 8).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -30,7 +30,7 @@ type C64 = Complex<f64>;
 
 const EPS: f64 = f64::EPSILON;
 /// The single constant of every bound in this file; see the module documentation.
-const K: f64 = 64.0;
+const K: f64 = 16.0;
 
 struct Row(HashMap<String, String>);
 
@@ -84,8 +84,17 @@ fn rows() -> Vec<Row> {
     lines
         .map(|line| {
             let cells: Vec<&str> = line.split(',').collect();
-            assert_eq!(cells.len(), header.len(), "ragged row: {}", &line[..line.len().min(60)]);
-            Row(header.iter().zip(cells).map(|(h, c)| (h.to_string(), c.to_string())).collect())
+            assert_eq!(
+                cells.len(),
+                header.len(),
+                "ragged row: {}",
+                &line[..line.len().min(60)]
+            );
+            Row(header
+                .iter()
+                .zip(cells)
+                .map(|(h, c)| (h.to_string(), c.to_string()))
+                .collect())
         })
         .collect()
 }
@@ -181,7 +190,12 @@ impl Bounds {
         let sigma = (max_abs(y) / h_min).max(bc1).max(bc2 * h_max);
         let batch: usize = r.batch_shape().iter().product();
         let stride = h.len() * batch;
-        let c_abs = std::array::from_fn(|k| c[k * stride..(k + 1) * stride].iter().map(|z| z.norm()).collect());
+        let c_abs = std::array::from_fn(|k| {
+            c[k * stride..(k + 1) * stride]
+                .iter()
+                .map(|z| z.norm())
+                .collect()
+        });
         let ex = match r.get("extrapolate") {
             "default" => r.get("bc_start") != "periodic",
             "true" => true,
@@ -261,8 +275,16 @@ impl Bounds {
         let once = |u: f64, v: f64| -> f64 {
             let mut total = 0.0;
             for i in 0..n {
-                let lo = if i == 0 && self.extrapolate_below() { f64::NEG_INFINITY } else { self.x[i] };
-                let hi = if i == n - 1 && self.extrapolate_above() { f64::INFINITY } else { self.x[i + 1] };
+                let lo = if i == 0 && self.extrapolate_below() {
+                    f64::NEG_INFINITY
+                } else {
+                    self.x[i]
+                };
+                let hi = if i == n - 1 && self.extrapolate_above() {
+                    f64::INFINITY
+                } else {
+                    self.x[i + 1]
+                };
                 let (s, e) = (u.max(lo), v.min(hi));
                 if s >= e {
                     continue;
@@ -326,11 +348,13 @@ fn compare<T: Scalar>(
     assert_eq!(got.len(), want.len(), "{id}: {name} length");
     for (index, (&g, &w)) in got.iter().zip(want).enumerate() {
         let g = g.to_c64();
-        let nonfinite = !g.re.is_finite() || !g.im.is_finite() || !w.re.is_finite() || !w.im.is_finite();
+        let nonfinite =
+            !g.re.is_finite() || !g.im.is_finite() || !w.re.is_finite() || !w.im.is_finite();
         if nonfinite {
             // Disabled extrapolation: both are NaN; anything else non-finite must agree exactly.
             assert!(
-                (g.re.is_nan() && w.re.is_nan() && g.im.is_nan() == w.im.is_nan()) || (g.re == w.re && g.im == w.im),
+                (g.re.is_nan() && w.re.is_nan() && g.im.is_nan() == w.im.is_nan())
+                    || (g.re == w.re && g.im == w.im),
                 "{id}: {name}[{index}] = {g:?}, reference {w:?}"
             );
             continue;
@@ -345,8 +369,9 @@ fn check_case<T: Conv>(r: &Row, worst: &mut Worst) {
     let y: Vec<C64> = r.complex_values("y");
     let y_t: Vec<T> = y.iter().map(|&v| T::make(v)).collect();
     let batch_shape = r.batch_shape();
-    let spline = CubicSpline::with_options(&x, &y_t, &batch_shape, &bc_type::<T>(r), extrapolate(r))
-        .unwrap_or_else(|error| panic!("{id}: {error}"));
+    let spline =
+        CubicSpline::with_options(&x, &y_t, &batch_shape, &bc_type::<T>(r), extrapolate(r))
+            .unwrap_or_else(|error| panic!("{id}: {error}"));
     let c_ref = r.complex_values("c");
     let bounds = Bounds::new(r, &y, &c_ref);
     let batch = bounds.batch;
@@ -355,16 +380,29 @@ fn check_case<T: Conv>(r: &Row, worst: &mut Worst) {
 
     // Coefficients: c3 is y[i] itself, c2..c0 follow the slope bound.
     assert_eq!(spline.degree(), 3, "{id}");
-    assert_eq!(spline.coefficients().len(), c_ref.len(), "{id}: coefficient count");
-    compare(worst, "coefficients", id, spline.coefficients(), &c_ref, |index| {
-        let k = index / (n_int * batch);
-        let interval = (index / batch) % n_int;
-        if k == 3 {
-            // Exactly y[interval]: the same bits, so any bound will do; use rounding of one ulp.
-            return EPS * bounds.c_abs[3][interval * batch + index % batch];
-        }
-        K * EPS * (bounds.sigma / bounds.h[interval].powi(2 - k as i32) + bounds.c_abs[k][interval * batch + index % batch])
-    });
+    assert_eq!(
+        spline.coefficients().len(),
+        c_ref.len(),
+        "{id}: coefficient count"
+    );
+    compare(
+        worst,
+        "coefficients",
+        id,
+        spline.coefficients(),
+        &c_ref,
+        |index| {
+            let k = index / (n_int * batch);
+            let interval = (index / batch) % n_int;
+            if k == 3 {
+                // Exactly y[interval]: the same bits, so any bound will do; use rounding of one ulp.
+                return EPS * bounds.c_abs[3][interval * batch + index % batch];
+            }
+            K * EPS
+                * (bounds.sigma / bounds.h[interval].powi(2 - k as i32)
+                    + bounds.c_abs[k][interval * batch + index % batch])
+        },
+    );
     let entry_of = |index: usize| index % batch;
     let q_of = |index: usize| query[index / batch];
     for (name, order, key) in [
@@ -373,23 +411,41 @@ fn check_case<T: Conv>(r: &Row, worst: &mut Worst) {
         ("second derivative", 2, "d2"),
         ("third derivative", 3, "d3"),
     ] {
-        let got = if order == 0 { spline.eval(&query) } else { spline.derivative(order as usize).eval(&query) };
+        let got = if order == 0 {
+            spline.eval(&query)
+        } else {
+            spline.derivative(order as usize).eval(&query)
+        };
         compare(worst, name, id, &got, &r.complex_values(key), |index| {
             bounds.value(q_of(index), order, entry_of(index))
         });
     }
-    let anti = spline.antiderivative().unwrap_or_else(|error| panic!("{id}: {error}"));
+    let anti = spline
+        .antiderivative()
+        .unwrap_or_else(|error| panic!("{id}: {error}"));
     let x0 = x[0];
-    compare(worst, "antiderivative", id, &anti.eval(&query), &r.complex_values("anti"), |index| {
-        // The integral from the first knot to the query (either side of it).
-        let q = q_of(index);
-        bounds.integral(x0.min(q), x0.max(q), entry_of(index))
-    });
+    compare(
+        worst,
+        "antiderivative",
+        id,
+        &anti.eval(&query),
+        &r.complex_values("anti"),
+        |index| {
+            // The integral from the first knot to the query (either side of it).
+            let q = q_of(index);
+            bounds.integral(x0.min(q), x0.max(q), entry_of(index))
+        },
+    );
     if !r.get("a").is_empty() {
         let (a, b): (f64, f64) = (r.get("a").parse().unwrap(), r.get("b").parse().unwrap());
-        compare(worst, "integral", id, &spline.integrate(a, b), &r.complex_values("integral"), |entry| {
-            bounds.integral(a, b, entry)
-        });
+        compare(
+            worst,
+            "integral",
+            id,
+            &spline.integrate(a, b),
+            &r.complex_values("integral"),
+            |entry| bounds.integral(a, b, entry),
+        );
     }
 }
 
@@ -420,7 +476,9 @@ fn expected_error(kind: &str, error: &PiecewiseError) -> bool {
         "NonFiniteKnot" => matches!(error, PiecewiseError::NonFiniteKnot { .. }),
         "NonFiniteValue" => matches!(error, PiecewiseError::NonFiniteValue { .. }),
         "SampleLength" => matches!(error, PiecewiseError::SampleLength { .. }),
-        "PeriodicEndpointMismatch" => matches!(error, PiecewiseError::PeriodicEndpointMismatch { .. }),
+        "PeriodicEndpointMismatch" => {
+            matches!(error, PiecewiseError::PeriodicEndpointMismatch { .. })
+        }
         other => panic!("unknown expected error {other}"),
     }
 }
@@ -433,9 +491,19 @@ fn scipy_error_cases_are_errors_here_too() {
         let x = r.values("x");
         let y = r.complex_values("y");
         let y: Vec<f64> = y.iter().map(|z| z.re).collect();
-        let result = CubicSpline::with_options(&x, &y, &r.batch_shape(), &bc_type::<f64>(r), extrapolate(r));
-        let error = result.err().unwrap_or_else(|| panic!("{id}: SciPy raises {:?} but this succeeded", r.get("scipy_error")));
-        assert!(expected_error(r.get("rust_error"), &error), "{id}: got {error:?}, expected {}", r.get("rust_error"));
+        let result =
+            CubicSpline::with_options(&x, &y, &r.batch_shape(), &bc_type::<f64>(r), extrapolate(r));
+        let error = result.err().unwrap_or_else(|| {
+            panic!(
+                "{id}: SciPy raises {:?} but this succeeded",
+                r.get("scipy_error")
+            )
+        });
+        assert!(
+            expected_error(r.get("rust_error"), &error),
+            "{id}: got {error:?}, expected {}",
+            r.get("rust_error")
+        );
         // The message is for people: it must be nonempty and name the problem.
         assert!(!error.to_string().is_empty(), "{id}");
         seen += 1;
