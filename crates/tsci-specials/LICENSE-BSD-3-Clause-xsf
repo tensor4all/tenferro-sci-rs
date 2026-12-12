@@ -35,3 +35,10 @@ loggamma.h, digamma.h, trig.h, zlog1.h and evalpoly.h at
 scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d) and the complex regression
 cases in tests/complex_gamma.rs derived from tests/xsf_tests/ and
 tests/scipy_special_tests/ at the same commit.
+
+Scope also includes the xsf adaptations in src/xsf/faddeeva.rs (complex erf,
+erfc, erfcx, erfi, Dawson and w at scipy/xsf@31177fd9a458539cf05c04d215341245d0245e53
+plus the w overflow rescaling fix at scipy/xsf@022708892681a253b8d80c5f6eb457425a7eee0e;
+the underlying Faddeeva package is MIT-licensed in LICENSE-MIT-faddeeva) and
+the wofz regression cases in tests/complex_erf.rs derived from
+tests/xsf_tests/test_wofz.cpp at 022708892681a253b8d80c5f6eb457425a7eee0e.

@@ -632,6 +632,12 @@ pub fn complex_xsref_rows(name: &str) -> Vec<ComplexXsrefRow> {
         "complex_loggamma" => include_str!("../tests/data/xsref/complex_loggamma.csv"),
         "complex_rgamma" => include_str!("../tests/data/xsref/complex_rgamma.csv"),
         "complex_digamma" => include_str!("../tests/data/xsref/complex_digamma.csv"),
+        "complex_erf" => include_str!("../tests/data/xsref/complex_erf.csv"),
+        "complex_erfc" => include_str!("../tests/data/xsref/complex_erfc.csv"),
+        "complex_erfcx" => include_str!("../tests/data/xsref/complex_erfcx.csv"),
+        "complex_erfi" => include_str!("../tests/data/xsref/complex_erfi.csv"),
+        "complex_dawsn" => include_str!("../tests/data/xsref/complex_dawsn.csv"),
+        "complex_wofz" => include_str!("../tests/data/xsref/complex_wofz.csv"),
         _ => panic!("no complex xsref table for {name}"),
     };
     text.lines()
@@ -692,6 +698,28 @@ impl ComplexRow {
 /// Parse `tests/data/complex_gamma_df64.csv`.
 pub fn complex_gamma_df64_rows() -> Vec<ComplexRow> {
     include_str!("../tests/data/complex_gamma_df64.csv")
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|(i, l)| {
+            let f: Vec<&str> = l.split(',').collect();
+            assert_eq!(f.len(), 10, "line {}: {l}", i + 1);
+            ComplexRow {
+                func: f[0].to_string(),
+                arg_re: (num(f[1]), num(f[2])),
+                arg_im: (num(f[3]), num(f[4])),
+                ref_re: (num(f[5]), num(f[6])),
+                ref_im: (num(f[7]), num(f[8])),
+                kind: f[9].to_string(),
+                line: i + 1,
+            }
+        })
+        .collect()
+}
+
+/// Parse `tests/data/complex_erf_df64.csv`.
+pub fn complex_erf_df64_rows() -> Vec<ComplexRow> {
+    include_str!("../tests/data/complex_erf_df64.csv")
         .lines()
         .enumerate()
         .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
