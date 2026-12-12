@@ -143,7 +143,10 @@ mod scalar;
 
 pub use aaa::{Aaa, AaaConfig, AaaError, AaaReport};
 pub use barycentric::{BarycentricError, BarycentricRational};
-pub use bspline::{make_interp_spline, BSpline, BSplineError, DesignMatrix, InterpBc, SplineEnd};
+pub use bspline::{
+    make_interp_spline, make_lsq_spline, make_smoothing_spline, smoothing_spline_gcv_lambda,
+    BSpline, BSplineError, DesignMatrix, InterpBc, LsqMethod, SplineEnd,
+};
 pub use floater_hormann::FloaterHormannInterpolator;
 pub use interpolation::InterpolationError;
 pub use linalg::LinalgError;

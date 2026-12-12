@@ -24,10 +24,14 @@ mod design;
 mod error;
 mod interp;
 mod kernel;
+mod lsq;
 mod periodic;
+mod smoothing;
 mod spline;
 
 pub use design::DesignMatrix;
 pub use error::BSplineError;
 pub use interp::{make_interp_spline, InterpBc, SplineEnd};
+pub use lsq::{make_lsq_spline, LsqMethod};
+pub use smoothing::{make_smoothing_spline, smoothing_spline_gcv_lambda};
 pub use spline::BSpline;

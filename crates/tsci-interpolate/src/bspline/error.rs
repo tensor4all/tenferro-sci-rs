@@ -1,5 +1,6 @@
-/// A validation or numerical error of [`BSpline`](crate::BSpline), [`DesignMatrix`](crate::DesignMatrix) or
-/// [`make_interp_spline`](crate::make_interp_spline).
+/// A validation or numerical error of [`BSpline`](crate::BSpline), [`DesignMatrix`](crate::DesignMatrix),
+/// [`make_interp_spline`](crate::make_interp_spline), [`make_lsq_spline`](crate::make_lsq_spline) or
+/// [`make_smoothing_spline`](crate::make_smoothing_spline).
 ///
 /// Most variants correspond to a `ValueError` SciPy 1.16.3 raises for the same input (the message is quoted in
 /// the variant's documentation); the rest are conditions where SciPy returns NaN, reads out of bounds or
@@ -173,9 +174,52 @@ pub enum BSplineError {
         /// Number of batch entries.
         expected: usize,
     },
-    /// The interpolation system is singular: a zero pivot, or a row that the Schoenberg-Whitney conditions place outside
+    /// Fewer points than `k + 1` for a least-squares spline of degree `k` (SciPy: "Need more x points.").
+    #[error("need at least {needed} points for a least-squares spline of this degree, got {len}")]
+    TooFewLsqPoints {
+        /// Number of points supplied.
+        len: usize,
+        /// Points needed, `k + 1`.
+        needed: usize,
+    },
+    /// The normal equations of a least-squares fit are not positive definite: the knots and weighted data violate the
+    /// Schoenberg-Whitney conditions (SciPy: `LinAlgError`, "leading minor not positive definite").
+    #[error("the normal equations are not positive definite (non-positive pivot at row {index}); the knots and the data violate the Schoenberg-Whitney conditions")]
+    NotPositiveDefinite {
+        /// Zero-based elimination step of the first non-positive pivot.
+        index: usize,
+    },
+    /// A smoothing-spline weight is not positive (SciPy: "Invalid vector of weights").
+    #[error("weights must be positive: w[{index}] <= 0")]
+    InvalidWeight {
+        /// Index of the first weight that is not positive.
+        index: usize,
+    },
+    /// A negative regularization parameter (SciPy: "Regularization parameter should be non-negative").
+    #[error("the regularization parameter must be non-negative, got {value}")]
+    NegativeLambda {
+        /// The value supplied.
+        value: f64,
+    },
+    /// A smoothing spline needs at least five points (SciPy: "``x`` and ``y`` length must be at least 5").
+    #[error("a smoothing spline needs at least 5 points, got {len}")]
+    TooFewSmoothingPoints {
+        /// Number of points supplied.
+        len: usize,
+    },
+    /// The generalized cross-validation criterion could not be evaluated: the banded Cholesky factorization of its
+    /// system failed (SciPy: "Seems like the problem is ill-posed").
+    #[error(
+        "the generalized cross-validation problem is ill-posed (the Cholesky factorization failed)"
+    )]
+    GcvIllPosed,
+    /// The bounded scalar minimizer did not converge on the generalized cross-validation criterion, or the criterion was
+    /// not finite (SciPy: "Unable to find minimum of the GCV function").
+    #[error("unable to find the minimum of the generalized cross-validation function")]
+    GcvNotConverged,
+    /// The linear system of an interpolating or smoothing spline is singular: a zero pivot, or a row that the Schoenberg-Whitney conditions place outside
     /// the band (SciPy: `LinAlgError`, "Colocation matrix is singular.").
-    #[error("the interpolation system is singular (zero pivot or entry outside the band at row {index})")]
+    #[error("the linear system is singular (zero pivot or entry outside the band at row {index})")]
     SingularSystem {
         /// Zero-based row or elimination step.
         index: usize,

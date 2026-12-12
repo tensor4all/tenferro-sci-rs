@@ -275,6 +275,77 @@ pub(crate) fn banded_solve(
     Ok(())
 }
 
+/// Factors the real symmetric positive-definite band matrix in place, `A = L L^T` (colmat's banded Cholesky, LAPACK `pbtrf`),
+/// with the layout of [`banded_cholesky_solve`]: on success `band` holds `L` in the same lower band (`L[i, j]` at row
+/// `i - j` of column `j`). A non-positive pivot is reported as `Err(index)`.
+pub(crate) fn banded_cholesky_factor(
+    band: &mut [f64],
+    rows: usize,
+    n: usize,
+    kd: usize,
+) -> Result<(), usize> {
+    use colmat::linalg::cholesky::banded::{cholesky_in_place, cholesky_in_place_scratch};
+    use colmat::linalg::cholesky::llt::factor::LltError;
+    debug_assert!(rows > kd);
+    debug_assert_eq!(band.len(), rows * n);
+    if n == 0 {
+        return Ok(());
+    }
+    let mut buffer = MemBuffer::new(cholesky_in_place_scratch());
+    cholesky_in_place(
+        MatMut::from_column_major_slice_mut(band, rows, n),
+        kd,
+        Par::Seq,
+        MemStack::new(&mut buffer),
+    )
+    .map(|_| ())
+    .map_err(|error| match error {
+        LltError::NonPositivePivot { index } => index,
+    })
+}
+
+/// Solves `A X = B` in place for a real symmetric positive-definite band matrix with `kd` sub-diagonals, by colmat's banded
+/// Cholesky factorization (LAPACK `pbtrf` / `pbtrs`). `band` is the lower band in column-major storage with at least `kd + 1`
+/// rows per column and `n` columns (`A[i, j]` for `i >= j` at row `i - j` of column `j`, so row zero is the diagonal;
+/// `rows` is the column stride); `rhs` holds the `ncols` columns of `B` contiguously. `band` is overwritten by the factor.
+/// A non-positive pivot is reported as `Err(index)`; `rhs` is not modified in that case.
+pub(crate) fn banded_cholesky_solve(
+    band: &mut [f64],
+    rows: usize,
+    n: usize,
+    kd: usize,
+    rhs: &mut [f64],
+    ncols: usize,
+) -> Result<(), usize> {
+    use colmat::linalg::cholesky::banded::{
+        cholesky_in_place, cholesky_in_place_scratch, solve_in_place_scratch,
+    };
+    use colmat::linalg::cholesky::llt::factor::LltError;
+    debug_assert!(rows > kd);
+    debug_assert_eq!(band.len(), rows * n);
+    debug_assert_eq!(rhs.len(), n * ncols);
+    if n == 0 {
+        return Ok(());
+    }
+    let requirement = cholesky_in_place_scratch().or(solve_in_place_scratch());
+    let mut buffer = MemBuffer::new(requirement);
+    let factor = cholesky_in_place(
+        MatMut::from_column_major_slice_mut(band, rows, n),
+        kd,
+        Par::Seq,
+        MemStack::new(&mut buffer),
+    )
+    .map_err(|error| match error {
+        LltError::NonPositivePivot { index } => index,
+    })?;
+    factor.solve_in_place(
+        MatMut::from_column_major_slice_mut(rhs, n, ncols),
+        Par::Seq,
+        MemStack::new(&mut buffer),
+    );
+    Ok(())
+}
+
 /// Solves `A X = B` in place for a real dense `n x n` matrix (column-major `a`) with colmat's partially pivoted LU; `rhs` holds the
 /// `ncols` columns of `B` contiguously. An exactly zero (or non-finite) pivot of `U` is reported as `Err(index)`, as LAPACK's
 /// `gesv` reports `info > 0`; `rhs` is not modified in that case.
@@ -296,7 +367,43 @@ pub(crate) fn dense_solve(a: &[f64], n: usize, rhs: &mut [f64], ncols: usize) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{banded_solve, dense_solve};
+    use super::{banded_cholesky_solve, banded_solve, dense_solve};
+
+    #[test]
+    fn banded_cholesky_solve_matches_a_hand_solution_and_reports_a_bad_pivot() {
+        // A = [4 1 0 0; 1 4 1 0; 0 1 4 1; 0 0 1 4] (kd = 1) in the lower band, x = (1, 2, 3, 4); the column stride 3
+        // leaves one unused row per column
+        let (n, kd, rows) = (4, 1, 3);
+        let mut band = vec![0.0; rows * n];
+        for j in 0..n {
+            band[j * rows] = 4.0;
+            if j + 1 < n {
+                band[j * rows + 1] = 1.0;
+            }
+        }
+        let x = [1.0, 2.0, 3.0, 4.0];
+        let mut rhs = vec![0.0; n];
+        for i in 0..n {
+            rhs[i] = 4.0 * x[i]
+                + if i > 0 { x[i - 1] } else { 0.0 }
+                + if i + 1 < n { x[i + 1] } else { 0.0 };
+        }
+        banded_cholesky_solve(&mut band, rows, n, kd, &mut rhs, 1).unwrap();
+        for i in 0..n {
+            assert!(
+                (rhs[i] - x[i]).abs() <= 16.0 * f64::EPSILON * 4.0,
+                "{rhs:?}"
+            );
+        }
+        // the second leading minor is 1 * 1 - 2 * 2 < 0
+        let mut band = vec![1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 0.0, 0.0];
+        let mut rhs = vec![1.0, 1.0, 1.0];
+        assert_eq!(
+            banded_cholesky_solve(&mut band, 3, 3, 1, &mut rhs, 1),
+            Err(1)
+        );
+        assert_eq!(rhs, [1.0, 1.0, 1.0]);
+    }
 
     #[test]
     fn banded_solve_matches_a_hand_solution_and_reports_a_zero_pivot() {
