@@ -140,6 +140,7 @@ pub mod finite_diff;
 pub mod lbfgs;
 pub mod lbfgsb;
 pub mod least_squares;
+pub mod linear_sum_assignment;
 pub mod linesearch;
 pub mod minimize_scalar;
 mod minpack;
