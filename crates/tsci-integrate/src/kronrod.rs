@@ -160,9 +160,9 @@ pub enum KronrodError {
 ///
 /// # Errors
 ///
-/// Returns [`KronrodError::GaussRule`] if `n` is zero or unsupported by
-/// `tsci-specials`, [`KronrodError::OrderOverflow`] if matrix dimensions cannot
-/// be represented, [`KronrodError::UnsupportedOrder`] if `n` exceeds 512,
+/// Returns [`KronrodError::GaussRule`] if `n` is zero,
+/// [`KronrodError::OrderOverflow`] if matrix dimensions cannot be represented,
+/// [`KronrodError::UnsupportedOrder`] if `n` exceeds 512,
 /// [`KronrodError::RecurrenceFailure`] if the recurrence coefficients are
 /// invalid, [`KronrodError::Eigensolver`] if colmat does not converge, or
 /// [`KronrodError::InvalidEigensystem`] if a node or computed weight is invalid.
