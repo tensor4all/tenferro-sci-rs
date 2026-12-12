@@ -289,6 +289,10 @@ def render(rows: list[dict]) -> str:
 # `--check` only detects drift of the regenerated SciPy output from the committed CSV
 # (SciPy version, platform LAPACK rounding): per cell, 1e-10 of the cell's largest
 # magnitude. The strict, problem-derived bounds are the Rust test's.
+#
+# The derivative of order `m` at a knot is `m! c_m`, so a derivative cell is never compared on a
+# smaller scale than `m!` times the largest coefficient. Without that floor, a derivative that is
+# exactly zero (the third one of a parabola, `batch_n3_nak`) is rounding noise compared with itself.
 DRIFT_RTOL = 1e-10
 NUMERIC = [
     "c_re", "c_im", "eval_re", "eval_im", "d1_re", "d1_im", "d2_re", "d2_im", "d3_re", "d3_im",
@@ -297,6 +301,8 @@ NUMERIC = [
 
 
 def drift(column: str):
+    order = int(column[1]) if column[:2] in ("d1", "d2", "d3") else None
+
     def compare(old, new):
         left, right = old[column], new[column]
         if left == right:
@@ -307,6 +313,9 @@ def drift(column: str):
         pairs = [(float(a), float(b)) for a, b in zip(xs, ys) if a or b]
         finite = [abs(v) for p in pairs for v in p if math.isfinite(v)]
         scale = max(finite, default=0.0)
+        if order is not None:
+            coefficients = [abs(float(v)) for part in ("c_re", "c_im") for v in old[part].split(";") if v]
+            scale = max(scale, math.factorial(order) * max(coefficients, default=0.0))
         worst = 0.0
         for p, q in pairs:
             if (math.isnan(p) and math.isnan(q)) or p == q:
