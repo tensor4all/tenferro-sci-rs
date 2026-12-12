@@ -16,8 +16,8 @@ These barycentric APIs use one scalar type for nodes and values.
 
 Cubic Hermite, `CubicSpline` (SciPy's `bc_type` options, with the tridiagonal
 solves done by `colmat`), shape-preserving PCHIP, Akima and Makima
-interpolators share `PPoly`. PCHIP and Akima follow SciPy's real-ordinate contract. Cubic Hermite
-and `PPoly` also support complex values.
+interpolators share `PPoly`. PCHIP and Akima follow SciPy's real-ordinate
+contract. Cubic Hermite, `CubicSpline` and `PPoly` also support complex values.
 
 `PPoly` stores local power coefficients in row-major `[power, interval,
 batch...]` order. Its evaluation, derivatives, continuous antiderivative,
