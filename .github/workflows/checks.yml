@@ -155,15 +155,18 @@ jobs:
           set -o pipefail
           cargo metadata --locked --format-version 1 --no-deps | python3 scripts/check_package_metadata.py
 
-      - name: cargo package workspace without verification
-        run: cargo package --locked --workspace --no-verify
+      # `tsci-interpolate` depends on `tsci-optimize`, which is not on crates.io. cargo resolves such a dependency
+      # from the packages of the same `cargo package` call, but only if their manifests allow publishing. The
+      # committed `publish = false` stays the guard against publishing; only this checkout drops it (hence
+      # `--allow-dirty` below), and nothing here uploads.
+      - name: Allow packaging of inter-dependent cores in this checkout
+        run: sed -i '/^publish = false$/d' crates/*/Cargo.toml
 
-      - name: Verify each core package
-        run: |
-          set -euo pipefail
-          for package in tsci-specials tsci-optimize tsci-interpolate; do
-            cargo package --locked -p "$package"
-          done
+      - name: cargo package workspace without verification
+        run: cargo package --locked --allow-dirty --workspace --no-verify
+
+      - name: Verify the core packages
+        run: cargo package --locked --allow-dirty -p tsci-specials -p tsci-optimize -p tsci-interpolate
 
       - name: List packaged files and record archive sizes
         shell: bash
@@ -173,7 +176,7 @@ jobs:
           for package in tsci-specials tsci-optimize tsci-interpolate; do
             echo "## $package packaged files"
             files="target/package/${package}-files.txt"
-            cargo package --locked -p "$package" --list | tee "$files"
+            cargo package --locked --allow-dirty -p "$package" --list | tee "$files"
             case "$package" in
               tsci-specials)
                 if grep -q '^tests/' "$files"; then
