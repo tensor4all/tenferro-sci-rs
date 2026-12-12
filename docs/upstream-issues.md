@@ -2138,3 +2138,135 @@ calling the slow generic routine. Upstream: not reported.
   `SCIPY_DIFFERS`, which qualify only the SciPy parity check. `Df64` is written independently
   from DLMF chapters 13 and 15 and returns the `f64` kernel's value, bit for bit, only in the
   fallback regions of the mapping table. Not reported upstream.
+
+## SciPy 1.16.3: `BSpline`, `make_interp_spline`, `make_lsq_spline` and `make_smoothing_spline` edge cases
+
+Found while porting `scipy/interpolate/_bsplines.py` (#94) and recorded by
+`scripts/gen_interpolate_bspline_reference.py`. All were reproduced with SciPy 1.16.3 and NumPy 2.3.5 on
+CPython 3.12. None is reported upstream.
+
+### `make_interp_spline(..., bc_type="periodic")` discards the imaginary part of complex `y`
+
+- **Evidence:** `make_interp_spline(x, y, k=3, bc_type="periodic")` with a complex `y` (periodic: `y[-1] == y[0]`) returns
+  a spline with `c.dtype == float64` and emits `ComplexWarning: Casting complex values to real discards the imaginary part`
+  (`_bsplines.py`, `_make_periodic_spline`: `c = np.zeros((n + k - 1, extradim))` is real, and the solution of the
+  complex right-hand side is assigned into it). The same happens on the dense path for `n <= k`.
+- **Cause:** the coefficient array is allocated as `float64` regardless of the dtype of `y`. The non-periodic path allocates
+  from `y.dtype` and is correct.
+- **Here:** a complex periodic interpolant keeps both parts (the matrix is real, so the real and imaginary parts are two
+  real problems). The reference rows (`complex_periodic_*`) record SciPy's own real runs on `Re y` and `Im y` combined
+  as `c(Re y) + i c(Im y)`, not SciPy's complex run.
+
+### `BSpline.integrate` raises `ValueError` for complex coefficients
+
+- **Evidence:** `BSpline(t, c, k).integrate(a, b)` with a complex `c` raises
+  `ValueError: Expected a 2-dim C contiguous array of dtype = 12` on the extrapolating (`extrapolate=True`) and periodic
+  paths; only the 1-d, `extrapolate=False` fast path (`splint`) is reached for complex data without the error.
+- **Cause:** `_dierckx.evaluate_spline` is handed the complex antiderivative coefficients without the float view that
+  `BSpline.__call__` makes (`_bsplines.py`, `integrate`).
+- **Here:** complex coefficients are integrated. The complex integral rows are `integrate(Re c) + i integrate(Im c)` from
+  SciPy's real runs.
+
+### `BSpline.__call__(x, nu)` is undefined for `nu >= k + 2`
+
+- **Evidence:** with `k = 3`, `BSpline(t, c, 3)(x, 4)` returns zeros, but `nu = 5` aborts the process
+  (`double free or corruption (out)`).
+- **Cause:** `_deBoor_D` (`__fitpack.cc`) loops `j` from `k - nu + 1`, a non-positive number for `nu > k`, and passes
+  `j * sizeof(double)` to `memcpy`; `py_evaluate_spline` only rejects `nu < 0`.
+- **Here:** every `nu > k` evaluates to zero (the value is the zero polynomial's); the reference rows stop at `nu = k + 1`.
+
+### `make_interp_spline` accepts a last abscissa past the base interval and then writes out of bounds
+
+- **Evidence:** `make_interp_spline([0, .5, 1, 3], y, k=1, t=[0, 0, .5, 1, 2, 3])` passes the check `x[-1] > t[-k]`
+  (`t[-1] = 3`), although the base interval ends at `t[nt] = 2`. The call fails with
+  `ValueError: array must not contain infs or NaNs` (an uninitialized band) and the process then aborts with
+  `double free or corruption (!prev)`.
+- **Cause:** the test uses `t[-k]` (the `(k + 1)`-th knot from the end) instead of `t[len(t) - k - 1]`;
+  `_find_interval(..., extrapolate=0)` then returns `-1` for the last point and `_coloc_matrix` indexes with it.
+- **Here:** a last abscissa beyond `t[nt]` is `BSplineError::OutOfBounds`, and a collocation entry that the knots place
+  outside the band is `BSplineError::SingularSystem`.
+
+### `BSpline.integrate` with `extrapolate=False` on an interval wholly outside the base interval
+
+- **Evidence:** for a spline with base interval `[0, 3]`, `integrate(5, 6)` is `0.0` for 1-d coefficients (FITPACK's
+  `splint`) and `[nan, nan]` for coefficients with a trailing axis (evaluation of the antiderivative outside its base
+  interval). The documentation says the spline is taken to be zero outside the base interval.
+- **Here:** zero for every shape; no reference row covers the batch case.
+
+### `make_lsq_spline` accepts points past the base interval and then writes out of bounds
+
+- **Evidence:** `make_lsq_spline(x, y, t, 3, method="norm-eq")` with `t = [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7]` (base
+  interval `[0, 4]`, `t[-3] = 5`) and `x = linspace(0, 4.5, 19)` passes the check `x > t[-k]` and returns coefficients, then
+  the process aborts after the call returns (`double free or corruption (!prev)`). For `k = 0` the check is skipped (`if k > 0 and ...`):
+  `make_lsq_spline([0.5, 1.5, 2.5, 3.5], y, [0, 1, 2, 3], 0, method="norm-eq")` returns three coefficients for the four
+  points and the process aborts after the call returns (`corrupted size vs. prev_size`).
+- **Cause:** as for `make_interp_spline` above, the test uses `t[-k]` instead of `t[len(t) - k - 1]`;
+  `_find_interval(..., extrapolate=0)` returns `-1` for such a point and `norm_eq_lsq` (`__fitpack.cc`) indexes the band
+  and the right-hand side with `left - k + r`, a negative row. The `qr` method has the same test and its own compiled
+  loop (`data_matrix`).
+- **Here:** every point must lie in `t[k] ..= t[n]` for every `k`, otherwise `BSplineError::OutOfBounds`. The two cases
+  are rows of `lsq.csv` that record only the Rust error (SciPy is not run on them).
+
+### `make_smoothing_spline` discards the imaginary part of complex `y`
+
+- **Evidence:** `make_smoothing_spline(x, y_complex, lam=0.1)` returns a real spline and emits
+  `ComplexWarning: Casting complex values to real discards the imaginary part`
+  (`y = np.ascontiguousarray(y, dtype=float)`).
+- **Here:** `make_smoothing_spline` takes real ordinates. A complex fit is two real calls (the problem is linear and real).
+
+### `make_smoothing_spline` with batched `y` raises `AttributeError` where it means `ValueError`
+
+- **Evidence:** in `_compute_optimal_gcv_parameter`, the `y.ndim == 2` branch builds the message from
+  `gcv_est.message` where `gcv_est = np.empty(y.shape[1])` is the array of results, not the failed
+  `OptimizeResult` `est`. Forcing `minimize_scalar` to return a non-successful result gives
+  `AttributeError: 'numpy.ndarray' object has no attribute 'message'` for a two-column `y` and the intended
+  `ValueError: Unable to find minimum of the GCV function` for a one-column `y`. (Not reachable in the recorded runs: the
+  bounded minimizer converged on every row.)
+- **Here:** [`BSplineError::GcvNotConverged`] for every batch shape.
+
+### `make_smoothing_spline`: the GCV `lam` is only determined to the flatness of the criterion
+
+- **Observation, not a defect:** at the minimum, SciPy's own GCV criterion can be flat at the rounding level
+  (`gcv_batch_2x2_weighted`, fourth column: relative changes of `1e-9` over a `lam` range of `1e-3` around
+  `lam = 0.126`, with condition numbers near `1e10`). Two correct implementations then stop at `lam` values that differ
+  by `1e-4`, although both follow the same minimizer. The tests compare `lam` within Brent's tolerance plus the width
+  where the criterion changes by less than its rounding noise (measured on SciPy's own criterion by the generator), and
+  compare the coefficients through `|d c / d lam| |delta lam|`.
+- **Rounding noise can also send the search elsewhere.** SciPy searches `lam` in `(0, n)`, a range that does not scale
+  with `x`. `W^{-1} E` grows like the inverse cube of the spacing, so for a short `x` span the criterion can change
+  across the whole range by no more than its own `f64` error. Example: `n = 6`, with
+  - `x = [0.030953831351957645, 0.06800866800362354, 0.08514093731569387, 0.08739992404643257,
+    0.08746737157794082, 0.08849929965752801]`,
+  - `y = [13.663717418006204, -26.52198779946011, -23.06730594744062, -19.296696865088222, -12.0670306442175,
+    -14.628756033614808]`,
+  - `w = [1.146788266184065, 0.8132048198866852, 0.3447856626459938, 0.5354118297403947, 0.6569414152127228,
+    2.184731807452683]`.
+
+  The exact criterion rises with `lam`, from `125.88` at `lam = 1e-5` to `161.4965` at `0.5`, and then only by a relative
+  `5e-6` up to `lam = 6`, where SciPy's `f64` evaluation is off by `3e-6` to `2e-5` relative. SciPy 1.16.3 stops at
+  `lam = 1.2865`, while Brent's method on the exact criterion stops at its tolerance from the lower end, `lam = 5.1e-6`.
+- **It can make the search fail.** For `y = np.sin(np.linspace(0, 1, 10))` with `x = 1e-6 * np.linspace(0, 1, 10)`, or with
+  `w = 1e-150`, SciPy raises `ValueError`, and with `x = 1e-9 * np.linspace(0, 1, 10)` `LinAlgError`
+  (`scipy_fails_gcv_*` in `smoothing.csv`). The fit is the least-squares line for every `lam` in the interval.
+- **Here:** the criterion is evaluated from a well-conditioned system and a trace without cancellation (within
+  `64 (n eps + s)` of the exact value on 109 recorded cases, `s` the change under an input change of one unit in the last
+  place), so the search finds the minimizer of the exact criterion on the 15 recorded rows (`gcv_*` in
+  `smoothing_exact.csv`, which include the example above). The interval and `xatol` are SciPy's and do not scale with `x`, so
+  a minimizer outside `(1e-5, n)` is still not found; the documentation of `smoothing_spline_gcv_lambda` says so. Not
+  reported upstream.
+
+### `make_smoothing_spline` loses all accuracy for `lam` far above the cube of the spacing
+
+- **Evidence:** for `x = 1e-3 * np.linspace(0, 2, 40)`, data falling from about 1 to 0 and `lam = 1e9`, the fit is about `1e-6`
+  everywhere, without a warning. The minimizer is the least-squares line, which starts at `0.96`. The exact fit was computed
+  from Reinsch's equations `(R + lam Q^T W^-1 Q) g = Q^T y`, `f = y - lam W^-1 Q g` with 80 digits. Over
+  `n = 10` and `40` and `x` spans of `1` and `1e-3`, the relative error of the fitted values follows `eps lam / h^3`:
+  `9e-9` to `4e-8` at `lam / h^3 = 1e8`, `4e-3` to `4e-2` at `1e14`, and order one from `1e16`.
+- **Cause:** `X + lam * wE` is formed in `f64`. `wE` annihilates straight lines only up to rounding, and `lam` times that
+  residue outweighs `X`, which alone determines the line.
+- **Nonuniform abscissae make it worse:** on 20 points spaced geometrically from `1e-9` to 1, the fit is already wrong by a
+  relative `0.8` at `lam / h^3 = 1e-4`, with `h` the mean spacing (`graded_span1_ratio1e-4` in `smoothing_exact.csv`).
+- **Here:** a different system is solved, and the result is accurate for every `lam` (checked against solutions with 120 and
+  160 digits in `smoothing_exact.csv`, `scripts/gen_interpolate_smoothing_exact_reference.py`). The recorded SciPy values
+  with a fixed `lam` lie where SciPy is accurate: on the 29 unbatched rows with at most 45 points, their largest relative
+  error against an 80-digit solution is `2e-6` (`weighted_lam_10`).

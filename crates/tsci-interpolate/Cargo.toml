@@ -19,4 +19,5 @@ all-features = true
 colmat.workspace = true
 num-complex.workspace = true
 thiserror.workspace = true
+tsci-optimize.workspace = true
 xprec.workspace = true
