@@ -52,6 +52,13 @@ def norm_dd(hi: float, lo: float) -> tuple[float, float]:
     return (s, e)
 
 
+def two_sum(a: float, b: float) -> tuple[float, float]:
+    s = a + b
+    v = s - a
+    e = (a - (s - v)) + (b - v)
+    return (s, e)
+
+
 def stable_complex(f, re_dd: tuple[float, float], im_dd: tuple[float, float]):
     prev = None
     for prec in (256, 640, 1600, 4000):
@@ -81,22 +88,28 @@ def build_cases() -> list[tuple[str, tuple[float, float], tuple[float, float], s
     def add(fn: str, re_dd: tuple[float, float], im_dd: tuple[float, float], kind: str):
         cases.append((fn, norm_dd(*re_dd), norm_dd(*im_dd), kind))
 
-    # 1. Algorithm switches for loggamma (f64 switches at 0.2, 0.1, 7; Df64 at 0.25, 0.1, 22)
+    # 1. Algorithm switches for loggamma (f64 switches at 0.2, 0.1, 7; Df64 at 0.35, 0.1, 22)
+    z1_r35 = two_sum(1.0, 0.35)
+    z2_r35 = two_sum(2.0, 0.35)
     lg_switches = [
-        # Near zeros at 1 and 2 (f64 radius 0.2, Df64 radius 0.25)
+        # Near zeros at 1 and 2 (f64 radius 0.2, Df64 radius 0.35)
         ((1.0, 1e-25), (0.0, 1e-25), "zero_1_lo"),
         ((1.0, -3e-28), (1e-26, 0.0), "zero_1_lo_neg"),
         ((2.0, 1e-25), (0.0, -1e-25), "zero_2_lo"),
         ((1.2, -1e-20), (0.0, 0.0), "switch_taylor1_f64_in"),
         ((1.2, 1e-20), (0.0, 0.0), "switch_taylor1_f64_out"),
-        ((1.25, -1e-25), (0.0, 0.0), "switch_taylor1_df64_in"),
-        ((1.25, 1e-25), (0.0, 0.0), "switch_taylor1_df64_out"),
-        ((2.25, -1e-25), (0.0, 0.0), "switch_taylor2_df64_in"),
-        ((2.25, 1e-25), (0.0, 0.0), "switch_taylor2_df64_out"),
-        ((1.15, 0.0), (0.15, 0.0), "taylor1_diag_in"),
-        ((1.18, 0.0), (0.18, 0.0), "taylor1_diag_out"),
-        ((2.15, 0.0), (-0.15, 0.0), "taylor2_diag_in"),
-        ((2.18, 0.0), (-0.18, 0.0), "taylor2_diag_out"),
+        ((z1_r35[0], z1_r35[1] - 1e-25), (0.0, 0.0), "switch_taylor1_df64_in"),
+        ((z1_r35[0], z1_r35[1] + 1e-25), (0.0, 0.0), "switch_taylor1_df64_out"),
+        ((z1_r35[0], z1_r35[1] - 1e-22), (1e-12, 0.0), "switch_taylor1_df64_cmplx_in"),
+        ((z1_r35[0], z1_r35[1] + 1e-22), (1e-12, 0.0), "switch_taylor1_df64_cmplx_out"),
+        ((z2_r35[0], z2_r35[1] - 1e-25), (0.0, 0.0), "switch_taylor2_df64_in"),
+        ((z2_r35[0], z2_r35[1] + 1e-25), (0.0, 0.0), "switch_taylor2_df64_out"),
+        ((z2_r35[0], z2_r35[1] - 1e-22), (-1e-12, 0.0), "switch_taylor2_df64_cmplx_in"),
+        ((z2_r35[0], z2_r35[1] + 1e-22), (-1e-12, 0.0), "switch_taylor2_df64_cmplx_out"),
+        ((1.21, 0.0), (0.279, 0.0), "taylor1_diag_in"),
+        ((1.21, 0.0), (0.281, 0.0), "taylor1_diag_out"),
+        ((2.21, 0.0), (-0.279, 0.0), "taylor2_diag_in"),
+        ((2.21, 0.0), (-0.281, 0.0), "taylor2_diag_out"),
         # Reflection boundary Re(z) = 0.1
         ((0.1, -1e-25), (1.5, 0.0), "switch_refl_left"),
         ((0.1, 1e-25), (1.5, 0.0), "switch_refl_right"),
@@ -173,23 +186,28 @@ def build_cases() -> list[tuple[str, tuple[float, float], tuple[float, float], s
         posroot = dd(mp.findroot(mp.digamma, mp.mpf("1.4616321449683623")))
         negroot = dd(mp.findroot(mp.digamma, mp.mpf("-0.5040830082644554")))
 
+    pos_r5 = two_sum(posroot[0], 0.5)
+    neg_r25 = two_sum(negroot[0], 0.25)
+    neg_r30 = two_sum(negroot[0], 0.3)
+
     dig_cases = [
         # Around positive and negative roots (with lo-word perturbations)
         (posroot, (0.0, 1e-25), "posroot_tiny_im"),
         ((posroot[0], posroot[1] + 1e-25), (1e-25, 0.0), "posroot_lo"),
         (negroot, (0.0, 1e-25), "negroot_tiny_im"),
         ((negroot[0], negroot[1] - 1e-25), (-1e-25, 0.0), "negroot_lo"),
-        # Switch around posroot radius 0.5
-        ((posroot[0] + 0.5, posroot[1] - 1e-25), (0.0, 0.0), "switch_posroot_in"),
-        ((posroot[0] + 0.5, posroot[1] + 1e-25), (0.0, 0.0), "switch_posroot_out"),
+        # Switch around posroot radius 0.5 (tiny nonzero Im exercises complex path;
+        # delta 1e-22 >> Im^2 / (2 * 0.5) = 1e-24 so in/out strictly straddle 0.5)
+        ((pos_r5[0], pos_r5[1] + posroot[1] - 1e-22), (1e-12, 0.0), "switch_posroot_in"),
+        ((pos_r5[0], pos_r5[1] + posroot[1] + 1e-22), (1e-12, 0.0), "switch_posroot_out"),
         # Switch around negroot radius 0.25 (Df64) and 0.3 (f64)
-        ((negroot[0] + 0.25, negroot[1] - 1e-25), (0.0, 0.0), "switch_negroot_df64_in"),
-        ((negroot[0] + 0.25, negroot[1] + 1e-25), (0.0, 0.0), "switch_negroot_df64_out"),
-        ((negroot[0] + 0.3, negroot[1] - 1e-20), (0.0, 0.0), "switch_negroot_f64_in"),
-        ((negroot[0] + 0.3, negroot[1] + 1e-20), (0.0, 0.0), "switch_negroot_f64_out"),
+        ((neg_r25[0], neg_r25[1] + negroot[1] - 1e-22), (1e-12, 0.0), "switch_negroot_df64_in"),
+        ((neg_r25[0], neg_r25[1] + negroot[1] + 1e-22), (1e-12, 0.0), "switch_negroot_df64_out"),
+        ((neg_r30[0], neg_r30[1] + negroot[1] - 1e-20), (1e-12, 0.0), "switch_negroot_f64_in"),
+        ((neg_r30[0], neg_r30[1] + negroot[1] + 1e-20), (1e-12, 0.0), "switch_negroot_f64_out"),
         # Switch |z| = 0.5
-        ((0.5, -1e-25), (0.0, 0.0), "switch_origin_in"),
-        ((0.5, 1e-25), (0.0, 0.0), "switch_origin_out"),
+        ((0.5, -1e-22), (1e-12, 0.0), "switch_origin_in"),
+        ((0.5, 1e-22), (1e-12, 0.0), "switch_origin_out"),
         ((0.3, 0.0), (0.4, -1e-25), "switch_origin_diag_in"),
         ((0.3, 0.0), (0.4, 1e-25), "switch_origin_diag_out"),
         # Reflection boundary Re(z) = 0
@@ -198,10 +216,10 @@ def build_cases() -> list[tuple[str, tuple[float, float], tuple[float, float], s
         ((-1e-300, 0.0), (16.0, 0.0), "gh347_pos"),
         ((-1e-300, 0.0), (-16.0, 0.0), "gh347_neg"),
         # Asymptotic switch |z| = 16 (f64) and 22 (Df64)
-        ((16.0, -1e-20), (0.0, 0.0), "switch_asy16_in"),
-        ((16.0, 1e-20), (0.0, 0.0), "switch_asy16_out"),
-        ((22.0, -1e-25), (0.0, 0.0), "switch_asy22_in"),
-        ((22.0, 1e-25), (0.0, 0.0), "switch_asy22_out"),
+        ((16.0, -1e-20), (1e-12, 0.0), "switch_asy16_in"),
+        ((16.0, 1e-20), (1e-12, 0.0), "switch_asy16_out"),
+        ((22.0, -1e-22), (1e-12, 0.0), "switch_asy22_in"),
+        ((22.0, 1e-22), (1e-12, 0.0), "switch_asy22_out"),
         ((0.0, 0.0), (22.0, -1e-25), "switch_asy22_im_in"),
         ((0.0, 0.0), (22.0, 1e-25), "switch_asy22_im_out"),
         # Reflection with |Im(z)| crossing cotpi large-y threshold (20)
@@ -289,9 +307,15 @@ def main() -> int:
             print(f"missing {OUT}", file=sys.stderr)
             return 1
         existing = OUT.read_text()
-        # Ignore date line when checking
-        strip_date = lambda s: "\n".join(l for l in s.splitlines() if not l.startswith("# generated by "))
-        if strip_date(existing) != strip_date(text):
+        # Ignore provenance metadata lines (date and interpreter version) when checking
+        def body(s: str) -> str:
+            return "\n".join(
+                l
+                for l in s.splitlines()
+                if not l.startswith("# generated by ") and not l.startswith("# mpmath ")
+            )
+
+        if body(existing) != body(text):
             print(f"{OUT} differs from regenerated data", file=sys.stderr)
             return 1
         print(f"OK: {OUT} matches regenerated data ({len(text.splitlines()) - 3} rows)")
