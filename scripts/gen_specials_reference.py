@@ -3601,6 +3601,12 @@ def _h0_large_order_points():
         b = 2.0 * (v + 1.0)
         for x in (-_hnext(b, -1), -b, -_hnext(b, 1), -1.5 * b, -3 * b):
             pts.append(("series_switch", v, x))
+    # negative non-integer v inside the box of the series where its terms cancel by 1e2 to 1e6 (the
+    # series alone is off by up to 5e4 eps scale there: the cancellation bound of the code, 64)
+    for v, x in [(-27.84352496457108, -191.53963453887187), (-33.955437829427424, -248.6333893719403),
+                 (-24.78137080526439, -160.16103819917697), (-25.76602907339563, -174.29506864520297),
+                 (-50.61036484428846, -498.9939074232984), (-32.87845089112412, -246.27775721050972)]:
+        pts.append(("series_cancel", v, x))
     pts += [("large_order", 4166.742340074425, -1642075.0252443184), ("large_order", 1e5, -5e7),
             ("large_order", 1e7, -5e9), ("large_order", 1e7, -1e8), ("large_order", 2300.5, -5e5),
             ("large_order", 150.5, -5e4), ("large_order", 300.5, -2e5)]
