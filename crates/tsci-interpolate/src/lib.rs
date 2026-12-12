@@ -2,7 +2,7 @@
 //! [`FloaterHormannInterpolator`] rational interpolant, and polynomial
 //! [`BarycentricInterpolator`] with [`barycentric_interpolate`]. The rational
 //! interpolants share [`BarycentricRational`].
-//! Local piecewise-polynomial interpolation uses [`PPoly`], [`CubicHermiteSpline`], [`PchipInterpolator`] and
+//! Local piecewise-polynomial interpolation uses [`PPoly`], [`CubicHermiteSpline`], [`CubicSpline`], [`PchipInterpolator`] and
 //! [`Akima1DInterpolator`]. Rectilinear-grid interpolation uses [`RegularGridInterpolator`] and [`interpn`].
 //!
 //! The crate is an independent core: it depends on no tenferro crate, takes plain slices (`&[f64]` or `&[Complex<f64>]`) and
@@ -61,6 +61,7 @@
 //! | `CubicHermiteSpline` | [`CubicHermiteSpline`] | Coefficients to `2e-14` absolute + `2e-13` relative; values, derivatives, antiderivative and integration to `2e-13` absolute + `2e-12` relative, including complex batch values |
 //! | `PchipInterpolator`, `pchip_interpolate` | [`PchipInterpolator`], [`pchip_interpolate`], [`pchip_interpolate_batched`] | Coefficients to `2e-14` absolute + `2e-13` relative; values, derivatives, antiderivative and integration to `2e-13` absolute + `2e-12` relative; monotonicity checked on monotone samples |
 //! | `Akima1DInterpolator` (`method="akima"` or `method="makima"`) | [`Akima1DInterpolator`], [`AkimaMethod`] | Coefficients to `2e-14` absolute + `2e-13` relative; values, derivatives, antiderivative and integration to `2e-13` absolute + `2e-12` relative, including two-point data and disabled extrapolation |
+//! | `CubicSpline(x, y, axis, bc_type, extrapolate)` | [`CubicSpline::new`], [`CubicSpline::with_options`], [`BcType`], [`BoundaryCondition`] | Checked on 83 recorded SciPy runs and 10 recorded SciPy errors (`tests/data/cubic_spline`): every `bc_type` (not-a-knot, clamped, natural, periodic, `(1, v)` and `(2, v)` on either side, mixed) at `n = 2`, `n = 3`, `n = 4`, `n = 5`, `n = 40` and `n = 300`, nonuniform and ratio-1000 spacing, batch shapes with `axis` 0, 1, 2 and -1, complex ordinates and derivative values, `extrapolate` true, false and periodic, and the error cases. Coefficients, values, three derivatives, the antiderivative and an integral agree to `16 eps` times a bound derived from the problem (the slope scale `max abs(y) / h_min`, the boundary values and the polynomial's own term magnitudes); the worst recorded error is about 2 of those units. The `axis` argument is the caller's layout (move it to the front); `'periodic'` mixed with another condition, an unknown string and a derivative order other than 1 or 2 cannot be written with [`BcType`] |
 //! | `RegularGridInterpolator(points, values, method, bounds_error, fill_value)` | [`RegularGridInterpolator::new`], [`GridInterpolationOptions`], [`GridInterpolationMethod`] | Linear and slinear agree with SciPy and independent mpmath references within `2e-13` relative to `max(1, abs(reference))`; nearest agrees exactly on the recorded grid and midpoint cases |
 //! | `RegularGridInterpolator.__call__(xi)` | [`RegularGridInterpolator::evaluate`] | Same values and boundary behavior on the 13 recorded 1-D to 4-D cases; this API returns a flat point-major row-major buffer |
 //! | `interpn(points, values, xi, method, bounds_error, fill_value)` | [`interpn`] | Same contract and case-specific tolerances as `RegularGridInterpolator::evaluate` |
@@ -109,6 +110,10 @@
 //!   axes; Floater-Hormann evaluation gives each batch entry its own limit at infinity (SciPy 1.16.3 sums over the batch axis).
 //! - Polynomial `add_xi` recomputes all weights after validation. SciPy 1.16.3 updates prior weights with the wrong sign,
 //!   producing incorrect values and derivatives after an append; see `docs/upstream-issues.md`.
+//! - [`CubicSpline`] solves SciPy's tridiagonal systems with colmat's partially pivoted tridiagonal LU. A complex right-hand side is
+//!   solved as separate real and imaginary columns (the matrix is real). A zero pivot is [`PiecewiseError::SingularSystem`] and an
+//!   overflowing knot spacing is [`PiecewiseError::KnotSpacingOverflow`], where SciPy returns NaN or infinity. The
+//!   Hermite coefficients come from [`CubicHermiteSpline`], which retains the secant's rounding error on the first and last piece.
 //! - Barycentric sample values use the layout `values[node * batch_len + batch]`.
 //! - [`BSpline`] and [`make_interp_spline`]: samples are the leading axis and trailing `batch_shape` axes follow, row-major
 //!   (`[x, batch...]`, coefficients `[coefficient, batch...]`); there is no `axis` argument and no `check_finite` (non-finite
@@ -171,8 +176,9 @@ pub use floater_hormann::FloaterHormannInterpolator;
 pub use interpolation::InterpolationError;
 pub use linalg::LinalgError;
 pub use piecewise::{
-    pchip_interpolate, pchip_interpolate_batched, Akima1DInterpolator, AkimaMethod,
-    CubicHermiteSpline, Extrapolate, PPoly, PchipInterpolator, PiecewiseError,
+    pchip_interpolate, pchip_interpolate_batched, Akima1DInterpolator, AkimaMethod, BcType,
+    BoundaryCondition, CubicHermiteSpline, CubicSpline, Extrapolate, PPoly, PchipInterpolator,
+    PiecewiseError,
 };
 pub use polynomial::{barycentric_interpolate, BarycentricInterpolator};
 pub use regular_grid::{

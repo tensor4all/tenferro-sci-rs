@@ -432,6 +432,9 @@ jobs:
       - name: Compare the piecewise interpolation data with SciPy 1.16.3
         run: uv run scripts/gen_interpolate_piecewise_reference.py --check
 
+      - name: Compare the CubicSpline reference data with SciPy 1.16.3
+        run: uv run scripts/gen_interpolate_cubic_spline_reference.py --check
+
       - name: Compare the BSpline and make_interp_spline reference data with SciPy 1.16.3
         run: uv run scripts/gen_interpolate_bspline_reference.py --check
 
