@@ -55,8 +55,7 @@ pub const CONSTANT_DF64: f64 = 256.0;
 pub fn df64_tolerance(name: &str, args: &[f64], reference: f64, scale_104: f64) -> f64 {
     let m = recurrence_steps(name, args) + pole_cancellation(name, args);
     let a_priori = CONSTANT_DF64 * (scale_104 + 2.0_f64.powi(-104) * m * reference.abs());
-    a_priori
-        .max(cancelling_series_region(name, args).map_or(0.0, |r| r * reference.abs()))
+    a_priori.max(cancelling_series_region(name, args).map_or(0.0, |r| r * reference.abs()))
 }
 
 /// The regions of `hyp2f1` where the series that remains after the transformations alternates in its

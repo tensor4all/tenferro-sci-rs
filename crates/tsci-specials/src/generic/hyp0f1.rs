@@ -4,49 +4,62 @@
 //! Written independently from DLMF (§16.2(i) the series 16.2.1 and §10.16 the relation 10.16.9
 //! to the Bessel function); no code was translated and none of xsf's thresholds is used.
 //!
-//! For `x < 0`, with `t = sqrt(-x)`:
+//! For `x < 0`, with `t = sqrt(-x)` and `ν = v - 1`:
 //!
-//! * The series `Σ x^k / ((v)_k k!)` (DLMF 16.2.1) where it does not cancel (`series_value`): its
-//!   terms are formed by the ratio `x / ((v + k)(k + 1))` (no `Γ(v)`, no power, so nothing
-//!   overflows for `v` beyond 171.6 or below -170.6). It is run where `|x| <= 2 (|v| + 1)` and, for
-//!   `v < 0`, where the positive terms dominate (`4 |x| <= (|v| + 1)^2`), and accepted where the sum
-//!   of the absolute values of its terms is at most [`CANCELLATION_LIMIT`] times the sum and its
-//!   rounding loss is not larger than that of the next method.
-//! * Otherwise the Bessel relation (DLMF 10.16.9) `0F1(; v; -t^2) = Γ(v) t^(1-v) J_(v-1)(2t)`
-//!   (`bessel_relation`), in the real-order `J` of this crate, with the prefactor
-//!   `exp(ln|Γ(v)| + (1 - v) ln t)` formed in the logarithm and as a scaled number (neither `Γ(v)`
-//!   nor `t^(1-v)` is ever formed alone, so a value between `1e-308` and `1e308` is found although
-//!   both factors are beyond the range).
-//! * Where `J_(v-1)(2t)` underflows (`v - 1 > 2t`, `t^2 > v`: below `1e-290`) the value does not:
-//!   the backward recurrence in `v` (`recurrence`, DLMF 10.6.1), started from the series at a large
-//!   order where it does not cancel.
+//! * The series `Σ x^k / ((v)_k k!)` (DLMF 16.2.1) where it is run (`series_value`): its terms
+//!   are formed by the ratio `x / ((v + k)(k + 1))` (no `Γ(v)`, no power, so nothing overflows for
+//!   `v` beyond 171.6 or below -170.6). It is run where `|x| <= 2 (|v| + 1)` and, for `v < 0`,
+//!   where the positive terms dominate (`4 |x| <= (|v| + 1)^2`), and accepted where the sum of the
+//!   absolute values of the terms is at most [`CANCELLATION_LIMIT`] times the sum (it then loses
+//!   at most `6.5 · 64` ulps), or for `|v| <= 1` (where the other methods multiply the error of
+//!   `J_(v-1)` by `Γ(v) ~ 1/v`).
+//! * For `v > 100` (`ν >= 99`, outside the series) `0F1 = Γ(ν+1) t^(-ν) J_ν(2t)` with
+//!   `Γ(ν+1) = sqrt(2πν) e^(ν ln ν - ν + S(ν))` (Stirling, DLMF 5.11.1) is evaluated with the
+//!   exponents combined analytically, so that neither `ln Γ` nor `ln t` is formed alone (their
+//!   sum loses `ε` times their size, `Λ`, while the exponent of the result is much smaller):
+//!   * `2t < ν` (`X = 2t/ν < 1`, `s = sqrt(1 - X^2)`): Debye's expansion 10.19.3,
+//!     `J_ν(ν X) ~ e^(ν (tanh α - α)) (2πν tanh α)^(-1/2) Σ U_k(1/s)/ν^k` with `sech α = X`, so that
+//!     `α = ln((1 + s)/X)` and the exponent of `Γ(ν+1) t^(-ν) J_ν(2t)` is
+//!     `ν g(s)`, `g(s) = s - 1 - ln((1 + s)/2)`: `0F1 ~ s^(-1/2) e^(ν g(s) + S(ν)) Σ U_k(1/s)/ν^k`
+//!     (`g(s) = -w - ln(1 - w/2)`, `w = X^2/(1 + s)`, with no cancellation of `s - 1`; for small `X`
+//!     `ν g = -t^2/ν`). The sum is taken where its terms fall below `ε/8` within the 26 tabulated
+//!     ones, `ν s^3` large enough (`debye_j_amplitude`), and gives `e^(-t^2/ν)`-sized values that
+//!     are representable where `J_ν(2t)` itself underflows. No cancellation occurs.
+//!   * otherwise (`2t >= ν`, or next to the turning point, where `J_ν` is not small):
+//!     `sqrt(2πν) e^(ν (ln(ν/t) - 1) + S(ν)) J_ν(2t)` with the real-order `jv` and the exponent as
+//!     a scaled number (`exp_sc`).
+//!
+//!   The relative error of the exponent is `ε` times its conditioning (`ν |ln(ν/t) - 1|`, or
+//!   `ν |g|`), which is what `scale` of the tests contains.
+//! * Otherwise (`|v| <= 100` outside the series, and `v < -100`) the Bessel relation 10.16.9
+//!   `Γ(v) t^(1-v) J_(v-1)(2t)` with `jv` and the prefactor `exp(ln|Γ(v)| + (1 - v) ln t)` as a
+//!   scaled number (`bessel_relation`). For `v < -100` its prefactor is formed from the two
+//!   logarithms and loses up to `ε Λ` with `Λ = |ln|Γ(v)|| + |(v - 1) ln t|` (measured: within the
+//!   a priori bound `C ε scale` of the tests, whose `scale` contains the sensitivity to `x` and
+//!   `v` that the rounding of `ln t` and `ln Γ` also has; `Λ` reaches `2e4` for `v = -3000`).
 //!
 //! `x > 0` (the modified Bessel function `I_(v-1)`, DLMF 10.16.9 with `-z^2/4` replaced by `z^2/4`)
 //! is not provided: it needs the real-order `I_v` of issue #13 and returns NaN.
 //!
-//! Accuracy: about `6.5 C ε` for the series (`C` its cancellation), `0.3 Λ ε` for the Bessel
-//! relation with `Λ = |ln|Γ(v)|| + |(v - 1) ln t|` (the rounding of the two logarithms of the
-//! prefactor; the accuracy of `J_(v-1)(2t)` is that of [`jv`](super::bessel_jv::jv), absolute next
-//! to its zeros), and `C_0 ε` plus the steps' rounding for the recurrence. **Declared limits** (NaN):
-//! `J` underflows and the recurrence would take more than [`MAX_STEPS`] steps (`t^2` beyond about
-//! `1.7e6`, with `v - 1 > 2t`), and `J` overflows (a negative order below about `-170` with the
-//! series cancelling by more than [`CANCELLATION_LIMIT`]).
+//! **Declared limit** (NaN): `J_(v-1)(2t)` overflows (a negative order below about `-170`).
+//! Where `J` is small because `2t` is at one of its zeros, the value is small as well (absolute
+//! accuracy, the `scale` of the tests); `J` cannot underflow outside the Debye range for
+//! `v <= 100` (there `J_(v-1)(2t)` exceeds `1e-100`, the Debye exponent `ν g` being above `-100`).
 
+use super::bessel::debye_j_amplitude;
 use super::bessel_jv::jv;
-use super::gamma::{gammasgn, lgamma};
-use super::hyp2f1::{exp_sc, rescale, Sc};
+use super::elementary::log1p;
+use super::gamma::{gammasgn, lgamma, stirling_tail};
+use super::hyp2f1::exp_sc;
+use super::tables::SQRT_2PI;
 use super::{add, div, ln, mul, sqrt};
-use crate::real::{k, Real};
+use crate::real::{c, k, Real};
 
-/// The sum of the absolute values of the terms of the series may exceed the sum at most by this
-/// factor (the series then loses at most 6 bits).
-pub(crate) const CANCELLATION_LIMIT: f64 = 64.0;
+/// From this `v` on (exclusive) the large-order evaluation ([`large_order`]) is used.
+pub(crate) const LARGE_ORDER: f64 = 100.0;
 
 /// Terms of the series before it is given up.
 const MAX_TERMS: usize = 4096;
-
-/// Longest backward recurrence in the order ([`recurrence`], work `O(steps)`).
-const MAX_STEPS: f64 = 1_048_576.0;
 
 /// `v` is a pole of `0F1(; v; x)` (`v = 0, -1, -2, ...`, also `-inf`).
 pub(crate) fn is_pole<T: Real>(v: T) -> bool {
@@ -83,81 +96,59 @@ pub(crate) fn series<T: Real>(v: T, x: T) -> Option<(T, T)> {
     None
 }
 
-/// `0F1(; v; x)` for `v > 2` and `x < 0` by the backward recurrence in the order
-/// `F_(n-1) = F_n + x / (n (n - 1)) F_(n+1)` (DLMF 10.6.1 for `F_n = Γ(n) t^(1-n) J_(n-1)(2t)`,
-/// `x = -t^2`), from the two values `F_V` and `F_(V+1)` of the series at `V = v + m`, `m` the
-/// smallest integer with `V >= 0.8 |x|` (where the series loses at most a factor `e^2.5`).
-///
-/// This is the regime in which `J_(v-1)(2t)` underflows (`v - 1 > 2t`, `t^2 > v`) while the value
-/// does not: `F_n` is the dominant solution going down (the other one, `Γ(n) t^(1-n) Y_(n-1)(2t)`,
-/// falls by `t^2 / (n (n - 1)) < 1/4` per step), and `n (n - 1) > t^2` keeps every step free of
-/// cancellation, so the rounding errors grow at most linearly with the number of steps. The scaled
-/// value is returned (`F_v` is below the range of `f64` for `t^2 > 100 v`). `None` beyond
-/// [`MAX_STEPS`] steps.
-fn recurrence<T: Real>(v: T, x: T) -> Option<Sc<T>> {
-    let steps = (k::<T>(0.8) * x.abs()).approx_f64() - v.approx_f64();
-    if v.approx_f64() <= 2.0 || steps.is_nan() || steps > MAX_STEPS {
-        return None;
-    }
-    let m = steps.max(0.0).ceil();
-    let start = v + k::<T>(m);
-    let (f_hi, abs_hi) = series(start, x)?;
-    let (f_lo, abs_lo) = series(start + T::one(), x)?;
-    if abs_hi > k::<T>(CANCELLATION_LIMIT) * f_hi.abs()
-        || abs_lo > k::<T>(CANCELLATION_LIMIT) * f_lo.abs()
-    {
-        return None;
-    }
-    // `f1 = F_n`, `f0 = F_(n+1)`, from `n = V` down to `n = v + 1`.
-    let (mut f0, mut f1) = (f_lo, f_hi);
-    let mut e = 0i64;
-    let mut n = start;
-    for _ in 0..(m as u64) {
-        let next = add(f1, mul(div(x, mul(n, n - T::one())), f0));
-        f0 = f1;
-        f1 = next;
-        n = n - T::one();
-        rescale(&mut f0, &mut f1, &mut e);
-    }
-    Some(Sc { m: f1, e }.norm())
-}
-
-/// The Bessel relation for `x < 0` (finite) and a `v` that is not a pole, see the module header.
+/// The Bessel relation for `x < 0` (finite) and a `v` that is not a pole, see the module header:
+/// `Γ(v) t^(1-v) J_(v-1)(2t)`, the prefactor as a scaled number from the logarithms.
 pub(crate) fn bessel_relation<T: Real>(v: T, x: T) -> T {
     let one = T::one();
     let t = sqrt(-x);
     let j = jv(v - one, t + t);
-    if j.is_nan() {
-        return j;
-    }
-    let j_abs = j.abs();
-    if j_abs <= k(1e-290) {
-        // `J` underflows: the value is still representable where `t^2 > v` (see `recurrence`).
-        return match recurrence(v, x) {
-            Some(r) => r.value(),
-            None => T::nan(),
-        };
-    }
-    if !j_abs.is_finite() {
+    if !j.is_finite() {
+        // Declared limit: `J` overflows (a negative order below about -170).
         return T::nan();
     }
-    // `|Γ(v)| t^(1-v)` as `e^l`, formed in the logarithm (neither factor alone is in range for
-    // `v > 171.6` or `v < -170.6`), and the sign of `Γ(v)`.
+    // `|Γ(v)| t^(1-v)` as `e^l` (neither factor alone is in range for `v > 171.6` or
+    // `v < -170.6`), and the sign of `Γ(v)`.
     let l = add(lgamma(v), mul(one - v, ln(t)));
     exp_sc(l).scale(j * gammasgn(v)).value()
 }
 
-/// The series where it can be used and accepted (see the module header), for `x < 0`: used for
+/// `v > 100` (`ν = v - 1 >= 99`): `0F1 = Γ(ν+1) t^(-ν) J_ν(2t)` with the exponents combined, see
+/// the module header. `x < 0` is finite.
+pub(crate) fn large_order<T: Real>(v: T, x: T) -> T {
+    let one = T::one();
+    let nu = v - one;
+    let t = sqrt(-x);
+    let z = t + t;
+    let stirling = stirling_tail(nu);
+    if z < nu {
+        // `s^2 = 1 - X^2 = (ν - z)/ν (ν + z)/ν`, `X = z/ν` (no overflow of `ν^2`).
+        let s = sqrt(mul(div(nu - z, nu), div(nu + z, nu)));
+        if let Some(amp) = debye_j_amplitude(div(one, s), nu) {
+            let xx = div(z, nu);
+            let w = div(mul(xx, xx), one + s);
+            let g = -w - log1p(-w / k(2.0));
+            let e = add(mul(nu, g), stirling);
+            return exp_sc(e).scale(div(amp, sqrt(s))).value();
+        }
+    }
+    let j = jv(nu, z);
+    if !j.is_finite() {
+        return T::nan();
+    }
+    let e = add(mul(nu, div(nu, t).ln() - one), stirling);
+    exp_sc(e).scale(mul(c::<T>(SQRT_2PI) * sqrt(nu), j)).value()
+}
+
+/// The sum of the absolute values of the terms of the series may exceed the sum at most by this
+/// factor (the series then loses at most `6.5 C` units of `ε`, about 9 bits).
+const CANCELLATION_LIMIT: f64 = 64.0;
+
+/// The series where it is run and accepted (see the module header), for `x < 0`: run for
 /// `|x| <= 2 (|v| + 1)` (its terms fall like `2^k / k!`) and, for `v < 0`, where the terms of one
 /// sign (`x < 0`, `v + k < 0`) dominate, `4 |x| <= (|v| + 1)^2`; accepted where its cancellation
-/// `C` (the sum of the absolute values of the terms over the sum) is at most 4, or at most
-/// [`CANCELLATION_LIMIT`] and no larger than the Bessel relation's loss (below), or `|v| <= 1`.
-///
-/// The series loses about `6.5 C` units of `ε` (the rounding of the term recurrence), the Bessel
-/// relation about `0.3 Λ` with `Λ = |ln|Γ(v)|| + |(v - 1) ln t|` (the rounding of the two logarithms
-/// of its prefactor): the series is taken where it loses less. A small `|v|` (the pole's `1 + x/v`)
-/// cancels exactly where the Bessel relation has no better absolute accuracy, so `|v| <= 1` is
-/// accepted whatever the cancellation.
+/// `C` (the sum of the absolute values of the terms over the sum) is at most
+/// [`CANCELLATION_LIMIT`], or `|v| <= 1` (where the other methods multiply the error of
+/// `J_(v-1)` by `Γ(v) ~ 1/v` and the series is the better).
 pub(crate) fn series_value<T: Real>(v: T, x: T) -> Option<T> {
     let (xa, va) = (x.abs().approx_f64(), v.abs().approx_f64());
     let attempt = xa <= 2.0 * (va + 1.0) || (v < T::zero() && 4.0 * xa <= (va + 1.0) * (va + 1.0));
@@ -165,15 +156,7 @@ pub(crate) fn series_value<T: Real>(v: T, x: T) -> Option<T> {
         return None;
     }
     let (sum, abs_sum) = series(v, x)?;
-    let c = (abs_sum / sum.abs()).approx_f64();
-    if va <= 1.0 || c <= 4.0 {
-        return Some(sum);
-    }
-    if c > CANCELLATION_LIMIT {
-        return None;
-    }
-    let lambda = (lgamma(v).abs() + (mul(v - T::one(), ln(sqrt(-x)))).abs()).approx_f64();
-    (6.5 * c <= 0.3 * lambda + 8.0).then_some(sum)
+    (va <= 1.0 || (abs_sum / sum.abs()).approx_f64() <= CANCELLATION_LIMIT).then_some(sum)
 }
 
 /// `0F1(; v; x)` for real `x`; NaN for `x > 0` (needs the real-order `I_v`, issue #13).
@@ -194,5 +177,11 @@ pub(crate) fn hyp0f1<T: Real>(v: T, x: T) -> T {
     if v.is_infinite() {
         return T::one();
     }
-    series_value(v, x).unwrap_or_else(|| bessel_relation(v, x))
+    if let Some(f) = series_value(v, x) {
+        return f;
+    }
+    if v > k(LARGE_ORDER) {
+        return large_order(v, x);
+    }
+    bessel_relation(v, x)
 }

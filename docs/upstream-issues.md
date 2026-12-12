@@ -2165,15 +2165,16 @@ calling the slow generic routine. Upstream: not reported.
   `x^3 / (6 v (v+1) (v+2))`, which next to a pole of `v` is not small (0.5% at `v = -2 + 4.4e-16`);
   its `z * z / (2 v (v+1))` underflows for `abs(z) < 1e-154` (0 for `5e-301`). `x > 0` was not
   audited here (it needs `I_v`, issue #13).
-- **Here:** `f64` keeps xsf's wrapper (`src/xsf/hyp0f1.rs`) where the series (DLMF 16.2.1) does not
-  apply and the factors and their product are within `e^650`; elsewhere it runs the algorithms of
-  `Df64` in `f64` (`src/generic/hyp0f1.rs`: the series where it does not cancel, the relation
-  10.16.9 with the prefactor in the logarithm, and the backward recurrence in `v` where `J`
-  underflows). The Taylor cut is kept only where its next term is below `eps/4`, and its
-  `z * z` is formed as `(z/v) (z/(2(v+1)))`. Each row above is a row of `tests/data/hyp0f1.csv`
-  (the mpmath assertion) or of `f64_returns_the_correct_value_where_xsf_is_wrong` in
-  `tests/xsf_hypergeometric.rs`; the SciPy parity rows listed in `SCIPY_DIFFERS` qualify only the
-  parity check. Not reported upstream.
+- **Here:** for `v > 100` outside the series `f64` and `Df64` evaluate `Γ(ν+1) t^(-ν) J_ν(2t)`
+  with the exponents combined analytically (`src/generic/hyp0f1.rs`, `large_order`: Debye's
+  expansion for `2t < ν`, so that `exp(ν g(s))` is representable where `J_ν(2t)` underflows, and
+  `sqrt(2πν) exp(ν (ln(ν/t) - 1) + S(ν)) J_ν(2t)` otherwise). For `v <= 100`, `f64` keeps xsf's
+  wrapper (`src/xsf/hyp0f1.rs`) where the series (DLMF 16.2.1) does not apply and the factors and
+  their product are within `e^650`, and runs the algorithms of `Df64` elsewhere (`v < -170.6`).
+  The Taylor cut is kept only where its next term is below `eps/4`, and its `z * z` is formed as
+  `(z/v) (z/(2(v+1)))`. Each row above is a row of `tests/data/hyp0f1.csv` (the mpmath assertion) or
+  of `f64_returns_the_correct_value_where_xsf_is_wrong` in `tests/xsf_hypergeometric.rs`; the SciPy
+  parity rows listed in `SCIPY_DIFFERS` qualify only the parity check. Not reported upstream.
 - **Also (not a defect):** next to the zeros of `J_(v-1)(2 sqrt(-x))` and at a huge phase
   (`hyp0f1(2.5, -1e150)` is `8.99e-152` in SciPy and `-8.99e-152` here: `2 sqrt(-x)` is rounded
   to a double, and its relative rounding error `1e-16` is a phase error of `1e134` radians; mpmath

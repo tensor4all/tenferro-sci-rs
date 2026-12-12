@@ -13,11 +13,17 @@
 //! Deviations from xsf where it returns NaN, an infinity or a grossly wrong value (each with its
 //! reproducer in `docs/upstream-issues.md`):
 //!
-//! * the product is formed only where `pow(sqrt(-x), 1 - v)`, `gamma(v)` and their product are in
-//!   the range of `f64` and `J_(v-1)(2 sqrt(-x))` is a normal number; elsewhere the series and
-//!   the logarithmic product of [`generic::hyp0f1`](crate::generic::hyp0f1) answer (xsf: NaN or
-//!   infinity for `v > 171.6` where `gamma(v)` overflows, a zero where the power underflows
-//!   first, NaN for `v < -170.6`);
+//! * for `v > 100` the product is not formed: `gamma(v) pow(sqrt(-x), 1 - v) J` loses `eps` times
+//!   the size of the two logarithms of its prefactor, `J` underflows where the value does not,
+//!   and `gamma(v)` overflows for `v > 171.6` (xsf: NaN or infinity there, a zero where the power
+//!   underflows first). [`generic::hyp0f1::large_order`](crate::generic::hyp0f1) combines the
+//!   exponents analytically (Debye's expansion, DLMF 10.19.3, and Stirling's series 5.11.1);
+//! * the series (DLMF 16.2.1) is tried first where it does not cancel (`series_value`): the
+//!   real-order `J_(v-1)` of this crate loses relative accuracy for a small `v` (a negative
+//!   order next to `-1`, times `gamma(v) ~ 1/v`), which xsf's product inherits;
+//! * for `v <= 100` the product is formed only where `pow(sqrt(-x), 1 - v)`, `gamma(v)` and their
+//!   product are in the range of `f64`; elsewhere (`v < -170.6`: xsf returns NaN) the logarithmic
+//!   product of [`generic::hyp0f1`](crate::generic::hyp0f1) answers;
 //! * the two-term Taylor cut `abs(x) < 1e-6 (1 + abs(v))` is kept only where its truncation
 //!   error, the next term, is below `eps/4` of its value (xsf: 0.5% off at `v = -2 + 4.4e-16`,
 //!   whose term `x^3 / (6 v (v+1) (v+2))` is the pole's); the product `x * x` that underflows
@@ -64,6 +70,11 @@ pub(crate) fn hyp0f1(v: f64, x: f64) -> f64 {
     if let Some(s) = generic::hyp0f1::series_value::<f64>(v, x) {
         return s;
     }
+    // `gamma(v) pow(t, 1 - v) J` loses `eps` times the size of the two logarithms; the exponents
+    // combined analytically do not (and `J` underflows where the value does not).
+    if v > generic::hyp0f1::LARGE_ORDER {
+        return generic::hyp0f1::large_order::<f64>(v, x);
+    }
     let arg = (-x).sqrt();
     let log_pow = (1.0 - v) * arg.ln();
     let log_gamma = gammaln(v);
@@ -72,7 +83,7 @@ pub(crate) fn hyp0f1(v: f64, x: f64) -> f64 {
         && (log_pow + log_gamma).abs() <= LOG_RANGE
     {
         let j = generic::bessel_jv::jv::<f64>(v - 1.0, 2.0 * arg);
-        if j.is_finite() && j.abs() >= 1e-250 && j.abs() <= 1e250 {
+        if j.is_finite() {
             return arg.powf(1.0 - v) * gamma(v) * j;
         }
     }

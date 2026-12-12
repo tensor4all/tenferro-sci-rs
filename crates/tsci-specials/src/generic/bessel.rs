@@ -60,6 +60,7 @@
 //! module (xprec returns NaN where a double-double product overflows).
 
 mod debye;
+pub(super) use debye::debye_j_amplitude;
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod ik_tables;
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
