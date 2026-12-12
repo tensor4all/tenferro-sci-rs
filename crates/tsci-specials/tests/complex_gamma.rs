@@ -89,11 +89,14 @@ fn f64_matches_complex_xsref() {
 #[test]
 fn df64_matches_mpmath_on_complex_xsref_points() {
     // Tolerance for Df64 across all four complex gamma functions:
-    // - loggamma and digamma: 1e-29 relative (condition-aware near negative real
-    //   zeros of digamma below -1 where reflection cancels).
-    // - gamma and rgamma: 1e-29 relative on finite well-scaled results, allowing
-    //   extra ULP of phase proportional to |loggamma(z)| (since exp(lg) amplifies
-    //   absolute error in lg by 1 and |lg| can reach ~750 near overflow/underflow).
+    // - loggamma: fixed 1e-29 relative.
+    // - digamma: 1e-29 relative, condition-aware near negative real zeros below -1
+    //   where reflection ψ(1-x) - π cot(πx) cancels by ~|ψ(1-x)| / |ψ(x)|.
+    // - gamma: fixed 2e-29 relative.
+    // - rgamma: fixed 5e-29 relative.
+    // (For gamma and rgamma, exp(±loggamma(z)) amplifies absolute error in
+    // loggamma(z) where |loggamma(z)| reaches ~750 near overflow/underflow,
+    // which fits within these fixed bounds on the xsref grid.)
     let mut failures = Vec::new();
     let mut checked = 0usize;
     for name in COMPLEX_XSREF_NAMES {
@@ -188,9 +191,9 @@ fn df64_matches_xsref_where_mpmath_is_undefined() {
                 let ok = if desired_zero {
                     got64.re == 0.0 && got64.im == 0.0
                 } else if desired_inf {
-                    got64.re.is_infinite()
-                        || got64.im.is_infinite()
-                        || (r.tol.is_infinite() && got64.re.is_nan() && got64.im.is_nan())
+                    (got64.re.is_infinite() || got64.im.is_infinite())
+                        && !got64.re.is_nan()
+                        && !got64.im.is_nan()
                 } else {
                     extended_relative_error_complex(got64, r.desired) <= adjust_tolerance(r.tol)
                 };

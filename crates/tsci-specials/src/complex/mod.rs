@@ -2,9 +2,9 @@
 //!
 //! # API and naming rule
 //!
-//! Complex-argument special functions live in this module under the **same
-//! function names** as their real counterparts at the crate root (for example
-//! [`gamma`], [`loggamma`], [`rgamma`], [`digamma`]), taking and returning
+//! Complex-argument special functions live in this module under their
+//! **SciPy names** (for example `gamma`, `loggamma`, `rgamma`, `digamma`,
+//! matching `scipy.special.<name>`), taking and returning
 //! [`num_complex::Complex<T>`] for `T: Real` (`f64` always, and `xprec::Df64`
 //! when the `xprec` feature is enabled):
 //!
@@ -12,14 +12,18 @@
 //! tsci_specials::complex::<name>(z: Complex<T>) -> Complex<T>
 //! ```
 //!
-//! * The real-valued API at the crate root is unchanged.
+//! * The real-valued API at the crate root (such as [`crate::gamma`],
+//!   [`crate::lgamma`], [`crate::rgamma`], [`crate::digamma`]) is unchanged.
+//!   In particular, `complex::loggamma` follows `scipy.special.loggamma`
+//!   (principal complex `ln Γ(z)`), whereas [`crate::lgamma`] computes real
+//!   `ln |Γ(x)|`.
 //! * Functions do **not** carry a `_complex` suffix.
 //! * There is **no** trait overloading across real and complex arguments.
 //!
 //! Every future complex family added to `tsci-specials` (error functions,
 //! exponential integrals, Bessel and Airy functions, hypergeometric functions,
 //! and miscellaneous complex specials) follows this same module layout and
-//! naming convention.
+//! SciPy-name convention.
 //!
 //! # Evaluation strategies
 //!

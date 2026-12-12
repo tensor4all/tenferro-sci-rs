@@ -129,8 +129,8 @@ fn loggamma_stirling<T: Real>(z: Complex<T>) -> Complex<T> {
     cadd(lead, tail)
 }
 
-/// Maclaurin series for `ln Γ(1 + w)` with `|w| <= 0.25` (DLMF 5.7.3):
-/// `-γ w + Σ_{k>=2} (-1)^k ζ(k) w^k / k`, using `ζ(k) = 1 + (ζ(k) - 1)`.
+/// Maclaurin series for `ln Γ(1 + w)` with `|w| < 0.35` (`LOGGAMMA_TAYLOR_RADIUS`,
+/// DLMF 5.7.3): `-γ w + Σ_{k>=2} (-1)^k ζ(k) w^k / k`, using `ζ(k) = 1 + (ζ(k) - 1)`.
 fn loggamma_taylor1<T: Real>(w: Complex<T>) -> Complex<T> {
     if w.re == T::zero() && w.im == T::zero() {
         return Complex::new(T::zero(), T::zero().copysign(w.im));
@@ -151,8 +151,8 @@ fn loggamma_taylor1<T: Real>(w: Complex<T>) -> Complex<T> {
     sum
 }
 
-/// Maclaurin series for `ln Γ(2 + w)` with `|w| <= 0.25` (DLMF 5.7.3):
-/// `(1 - γ) w + Σ_{k>=2} (-1)^k (ζ(k) - 1) w^k / k`.
+/// Maclaurin series for `ln Γ(2 + w)` with `|w| < 0.35` (`LOGGAMMA_TAYLOR_RADIUS`,
+/// DLMF 5.7.3): `(1 - γ) w + Σ_{k>=2} (-1)^k (ζ(k) - 1) w^k / k`.
 fn loggamma_taylor2<T: Real>(w: Complex<T>) -> Complex<T> {
     if w.re == T::zero() && w.im == T::zero() {
         return Complex::new(T::zero(), T::zero().copysign(w.im));
@@ -253,6 +253,9 @@ pub(crate) fn gamma<T: Real>(z: Complex<T>) -> Complex<T> {
     {
         return Complex::new(T::neg_infinity(), T::infinity().copysign(z.im));
     }
+    if lg.re.approx_f64() > 800.0 && !lg.im.is_finite() {
+        return Complex::new(T::infinity(), T::infinity().copysign(lg.im));
+    }
     cexp(lg)
 }
 
@@ -277,6 +280,12 @@ pub(crate) fn rgamma<T: Real>(z: Complex<T>) -> Complex<T> {
     let lg = loggamma(z);
     if lg.re.approx_f64() > 800.0 {
         return Complex::new(T::zero(), T::zero().copysign(z.im));
+    }
+    if lg.re.approx_f64() < -800.0 && !lg.im.is_finite() {
+        // |1/Γ(z)| = exp(-Re(loggamma(z))) overflows unambiguously while the
+        // phase Im(loggamma(z)) overflowed beyond f64::MAX. Return an infinite
+        // result rather than NaN.
+        return Complex::new(T::infinity(), T::infinity().copysign(-lg.im));
     }
     cexp(Complex::new(-lg.re, -lg.im))
 }
