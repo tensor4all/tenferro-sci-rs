@@ -3,6 +3,7 @@
 Pure Rust optimization algorithms on caller-defined vectors and scalar
 functions. The crate provides bounded and unconstrained L-BFGS, BFGS,
 Nelder–Mead, nonlinear conjugate gradient, strong-Wolfe line searches, MINPACK Levenberg–Marquardt least squares,
+nonlinear curve fitting with SVD covariance estimation (`curve_fit`),
 nonlinear systems, scalar root finding, fixed-point iteration, scalar
 minimization, and finite-difference derivatives.
 

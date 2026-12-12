@@ -431,6 +431,28 @@ where
     run(fun, Some(jac), x0, options, Api::Leastsq)
 }
 
+/// Internal entry point for [`crate::curve_fit`], reusing the LM solver and
+/// returning the final Jacobian evaluated at `report.x` when available.
+pub(crate) fn least_squares_with_final_jacobian<F, J>(
+    mut fun: F,
+    mut jac: Option<J>,
+    x0: &[f64],
+    options: &Options,
+) -> Result<(Report, Option<Vec<f64>>), Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+    J: FnMut(&[f64]) -> Vec<f64>,
+{
+    match jac.as_mut() {
+        Some(jac) => {
+            minpack::lm_with_final_jacobian(&mut fun, Some(jac), x0, options, Api::LeastSquares)
+        }
+        None => {
+            minpack::lm_with_final_jacobian::<F>(&mut fun, None, x0, options, Api::LeastSquares)
+        }
+    }
+}
+
 /// Internal entry point for SciPy's root LM wrapper, where `diag` contains
 /// MINPACK's direct variable scales rather than `least_squares`'s `x_scale`.
 pub(crate) fn leastsq_with_minpack_diag<F, J>(
