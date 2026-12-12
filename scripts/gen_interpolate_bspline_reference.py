@@ -855,9 +855,9 @@ def build_lsq_rows() -> list[dict]:
 
 SMOOTH_HEADER = [
     "id", "status", "x", "batch_shape", "y", "w", "lam_in", "out_t", "out_c", "lam_out", "query", "eval",
-    "cond1", "c1", "dc_dlam1", "tamp", "scipy_error", "rust_error",
+    "cond1", "c1", "dc_dlam1", "tamp", "gcv_f", "gcv_curv", "gcv_kappa", "scipy_error", "rust_error",
 ]
-SMOOTH_NUMERIC = ["out_t", "out_c", "lam_out", "eval", "cond1", "c1", "dc_dlam1", "tamp"]
+SMOOTH_NUMERIC = ["out_t", "out_c", "lam_out", "eval", "cond1", "c1", "dc_dlam1", "tamp", "gcv_f", "gcv_curv", "gcv_kappa"]
 
 
 class _Captured(Exception):
@@ -901,22 +901,30 @@ def make_smoothing_row(*, cid, x, y, w=None, lam=None, query=None, error_kind=No
                w=cells(w) if w is not None else "", lam_in=repr(float(lam)) if lam is not None else "")
     row["w"] = cells(w) if w is not None else ""
     wa = None if w is None else np.asarray(w, dtype=float)
-    captured = {}
+    captured = {"objectives": []}
     original = _bsplines._compute_optimal_gcv_parameter
+    original_min = _bsplines.minimize_scalar
 
     def spy(X, wE, yy, ww):
         out = original(X, wE, yy, ww)
         captured["lam"] = np.atleast_1d(out)
         return out
 
+    def spy_min(fun, **kwargs):
+        # the GCV criterion SciPy minimizes, with its arguments, to measure its flatness at the minimum
+        captured["objectives"].append((fun, kwargs["args"]))
+        return original_min(fun, **kwargs)
+
     def call():
         _bsplines._compute_optimal_gcv_parameter = spy
+        _bsplines.minimize_scalar = spy_min
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("error")
                 return make_smoothing_spline(x, y, w=wa, lam=lam)
         finally:
             _bsplines._compute_optimal_gcv_parameter = original
+            _bsplines.minimize_scalar = original_min
 
     if error_kind is not None:
         try:
@@ -954,6 +962,26 @@ def make_smoothing_row(*, cid, x, y, w=None, lam=None, query=None, error_kind=No
         c1s.append(np.abs(c).sum())
         dc1s.append(np.abs(dc).sum())
     row["cond1"], row["c1"], row["dc_dlam1"] = cells(conds), cells(c1s), cells(dc1s)
+    if lam is None:
+        # The GCV criterion near its minimum: f(lam*), its curvature (half the second difference at a step of 10% of lam*)
+        # and the condition number kappa of the two banded systems each evaluation solves (X + lam wE, and the Cholesky
+        # system X^T W X + lam X^T E). Evaluations that differ by less than the rounding noise of f cannot be ordered,
+        # so the minimizer may stop anywhere with f(lam) - f(lam*) below it.
+        Xd, wEd = banded_to_dense(X, 2, 2), banded_to_dense(wE, 2, 2)
+        Wd = np.diag(wa if wa is not None else np.ones(n))
+        fs, curvs, kappas = [], [], []
+        for i in range(cols):
+            fun, args = captured["objectives"][i]
+            lam_star = float(lams[i])
+            h = 0.1 * lam_star
+            f0 = fun(lam_star, *args)
+            curv = (fun(lam_star + h, *args) + fun(lam_star - h, *args) - 2.0 * f0) / (2.0 * h * h)
+            assert curv > 0.0, f"{cid}: the GCV criterion is not convex around its minimum (column {i})"
+            lhs = Xd.T @ Wd @ Xd + lam_star * (Xd.T @ Wd @ wEd)
+            fs.append(f0)
+            curvs.append(curv)
+            kappas.append(max(conds[i], np.linalg.cond(lhs, 1)))
+        row["gcv_f"], row["gcv_curv"], row["gcv_kappa"] = cells(fs), cells(curvs), cells(kappas)
     t = spl.t
     amp = [abs(t[5] + t[4] - 2 * t[3]) + 1, abs(t[5] - t[3]) + 1, 1.0, abs(t[-4] - t[-6]) + 1, abs(2 * t[-4] - t[-5] - t[-6]) + 1]
     row["tamp"] = repr(float(max(amp)))
@@ -1037,7 +1065,10 @@ def build_smoothing_rows() -> list[dict]:
     add(cid="err_weight_negative", x=ok_x, y=ok_y, w=np.where(np.arange(10) == 7, -1.0, 1.0), lam=1.0, error_kind="InvalidWeight")
     add(cid="err_gcv_ill_posed_tiny_weights", x=np.linspace(0.0, 1.0, 10), y=np.sin(np.linspace(0.0, 1.0, 10)), w=np.full(10, 1e-150), error_kind="GcvIllPosed")
     add(cid="err_gcv_ill_posed_small_x_scale", x=1e-6 * np.linspace(0.0, 1.0, 10), y=np.sin(np.linspace(0.0, 1.0, 10)), error_kind="GcvIllPosed")
-    add(cid="err_gcv_singular_tiny_x_scale", x=1e-9 * np.linspace(0.0, 1.0, 10), y=np.sin(np.linspace(0.0, 1.0, 10)), error_kind="SingularSystem")
+    add(cid="err_gcv_singular_tiny_x_scale", x=1e-9 * np.linspace(0.0, 1.0, 10), y=np.sin(np.linspace(0.0, 1.0, 10)),
+        # LAPACK finds an exactly zero pivot in the first banded solve; whether colmat does, or reaches the Cholesky
+        # factorization of the criterion first, depends on rounding of a system scaled by 1e27: either error is right
+        error_kind="SingularSystem|GcvIllPosed")
     add(cid="err_lambda_negative", x=ok_x, y=ok_y, lam=-1e-3, error_kind="NegativeLambda")
     return rows
 
