@@ -2,7 +2,8 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["scipy==1.16.3", "numpy==2.3.5"]
 # ///
-"""Generate and check the SciPy fixtures for `scipy.interpolate.BSpline` and `make_interp_spline`.
+"""Generate and check the SciPy fixtures for `scipy.interpolate.BSpline`, `make_interp_spline`,
+`make_lsq_spline` (`method="norm-eq"`) and `make_smoothing_spline`.
 
 Run from the repository root:
 
@@ -16,7 +17,7 @@ SciPy target: v1.16.3, commit b9105ccc2237f57acb1060202cd77f6dd264fb34,
 `_deBoor_D`, `_find_interval`, `_coloc_matrix`, `data_matrix`), plus `_fitpack_impl.py`
 (`splder`, `splantider`).
 
-Two files are written under `crates/tsci-interpolate/tests/data/bspline/`:
+Four files are written under `crates/tsci-interpolate/tests/data/bspline/`:
 
 * `spline.csv`: one row per operation on a `BSpline` (`eval`, `derivative`,
   `antiderivative`, `integrate`, `design_matrix`, `basis_element`) or per construction
@@ -27,6 +28,18 @@ Two files are written under `crates/tsci-interpolate/tests/data/bspline/`:
   and values of the result, the 1-norm condition number of the collocation system
   (`cond1`, computed with numpy from SciPy's own basis evaluation) and, for error rows,
   SciPy's message and the Rust error variant.
+
+* `lsq.csv`: one row per `make_lsq_spline(x, y, t, k, w, method="norm-eq")` call: inputs, SciPy's
+  coefficients and values, and the scales of the Rust test's bound for the normal-equations solve: the 1-norm
+  condition number `cond1` of `N = A^T W^2 A` (`A` the collocation matrix from SciPy's own basis evaluation),
+  `ninv1 = ||N^-1||_1` and, per batch entry, `rhs_abs1 = ||A^T W^2 |y| ||_1`. `method="qr"` is not
+  implemented in Rust (it needs a banded QR that colmat does not provide) and has no rows.
+* `smoothing.csv`: one row per `make_smoothing_spline(x, y, w, lam)` call (`lam_in` empty for the GCV choice;
+  `lam_out` is then SciPy's own per-batch-entry `lam`, captured from `_compute_optimal_gcv_parameter`), with the
+  coefficients and values, and the scales of the bound: the 1-norm condition number of SciPy's own banded
+  system `X + lam wE` (`cond1`, per batch entry), the 1-norm of its solution (`c1`), the 1-norm of
+  `d c / d lam` (`dc_dlam1`, to translate a `lam` difference into coefficients) and `tamp`, the largest
+  absolute row sum of the map from natural-spline to B-spline coefficients (SciPy's equations (2.2.10)).
 
 `SciPy` raises a `ComplexWarning` and discards the imaginary part in the periodic path of
 `make_interp_spline` for complex `y` (it allocates a real `c`). A complex periodic row therefore
@@ -52,13 +65,16 @@ from pathlib import Path
 
 import numpy as np
 import scipy
-from scipy.interpolate import BSpline, make_interp_spline
+import scipy.linalg
+from scipy.interpolate import BSpline, _bsplines, make_interp_spline, make_lsq_spline, make_smoothing_spline
 import reference_data
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "crates" / "tsci-interpolate" / "tests" / "data" / "bspline"
 SPLINE = DATA_DIR / "spline.csv"
 INTERP = DATA_DIR / "interp.csv"
+LSQ = DATA_DIR / "lsq.csv"
+SMOOTHING = DATA_DIR / "smoothing.csv"
 SCIPY_VERSION = "1.16.3"
 NUMPY_VERSION = "2.3.5"
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
@@ -643,6 +659,389 @@ def build_interp_rows() -> list[dict]:
     return rows
 
 
+# ------------------------------------------------------------------ make_lsq_spline
+
+LSQ_HEADER = [
+    "id", "status", "method", "k", "x", "batch_shape", "y_re", "y_im", "t", "w", "out_c_re", "out_c_im",
+    "query", "nu_max", "eval_re", "eval_im", "cond1", "ninv1", "rhs_abs1", "scipy_error", "rust_error",
+]
+LSQ_NUMERIC = ["out_c_re", "out_c_im", "eval_re", "eval_im", "cond1", "ninv1", "rhs_abs1"]
+
+
+def lsq_row(**kw) -> dict:
+    row = {key: "" for key in LSQ_HEADER}
+    row.update(kw)
+    return row
+
+
+def clamped_knots(x0, x1, interior, k):
+    return np.concatenate([[x0] * (k + 1), np.asarray(interior, dtype=float), [x1] * (k + 1)])
+
+
+def make_lsq_row(*, cid, x, y, t, k=3, w=None, query=None, error_kind=None, not_run=None):
+    """One `make_lsq_spline(..., method="norm-eq")` call.
+
+    `not_run` is the reason SciPy is not called (its compiled code corrupts the heap on that input; see
+    `docs/upstream-issues.md`); the row then only asserts the Rust error.
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y)
+    t = np.asarray(t, dtype=float)
+    row = lsq_row(id=cid, method="norm-eq", k=str(k), x=cells(x), batch_shape=";".join(str(s) for s in y.shape[1:]),
+                  t=cells(t), w=cells(w) if w is not None else "")
+    row["y_re"], row["y_im"] = pair(y)
+    if not_run is not None:
+        row["status"] = "error"
+        row["scipy_error"] = clean(not_run)
+        row["rust_error"] = error_kind
+        return row
+
+    def call():
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            return make_lsq_spline(x, y, t, k, w=None if w is None else np.asarray(w, dtype=float), method="norm-eq")
+
+    if error_kind is not None:
+        try:
+            call()
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            row["status"] = "error"
+            row["scipy_error"] = clean(f"{type(exc).__name__}: {exc}")
+            row["rust_error"] = error_kind
+            return row
+        raise AssertionError(f"{cid}: SciPy did not raise")
+    spl = call()
+    n = len(t) - k - 1
+    row["status"] = "ok"
+    row["out_c_re"], row["out_c_im"] = pair(spl.c)
+    if query is None:
+        qs = np.concatenate([x, 0.5 * (x[:-1] + x[1:]), [t[k] - 0.2 * (t[n] - t[k]), t[n] + 0.3 * (t[n] - t[k])]])
+    else:
+        qs = np.asarray(query, dtype=float)
+    nu_max = min(k, 2)
+    row["query"] = cells(qs)
+    row["nu_max"] = str(nu_max)
+    row["eval_re"], row["eval_im"] = pair(np.concatenate([np.ravel(spl(qs, nu)) for nu in range(nu_max + 1)]))
+    # the normal-equations matrix N = A^T W^2 A, from SciPy's own basis evaluation, and the scales of the bound
+    A = BSpline(t, np.eye(n), k, extrapolate=True)(x)
+    w2 = (np.ones(len(x)) if w is None else np.asarray(w, dtype=float)) ** 2
+    N = A.T @ (w2[:, None] * A)
+    row["cond1"] = repr(float(np.linalg.cond(N, 1)))
+    row["ninv1"] = repr(float(np.linalg.norm(np.linalg.inv(N), 1)))
+    ya = np.abs(y).reshape(len(x), -1)
+    row["rhs_abs1"] = cells(np.abs(A.T @ (w2[:, None] * ya)).sum(axis=0))
+    return row
+
+
+def build_lsq_rows() -> list[dict]:
+    rows: list[dict] = []
+    rng = np.random.default_rng(SEED + 2)
+
+    def add(**kw):
+        try:
+            rows.append(make_lsq_row(**kw))
+        except Exception as exc:
+            raise SystemExit(f"{kw['cid']}: {type(exc).__name__}: {exc}")
+
+    def f(x):
+        return np.sin(2.0 * x) + 0.3 * x
+
+    xu = np.linspace(0.0, 3.0, 31)
+    xn = np.concatenate([[0.0], np.sort(3.0 * rng.random(38)), [3.0]])
+    for k in range(0, 6):
+        yu = f(xu) + 0.05 * rng.standard_normal(len(xu))
+        yn = f(xn) + 0.05 * rng.standard_normal(len(xn))
+        add(cid=f"uniform_k{k}", x=xu, y=yu, t=clamped_knots(0.0, 3.0, [0.7, 1.5, 2.2], k), k=k)
+        wn = 0.5 + rng.random(len(xn))
+        add(cid=f"nonuniform_weighted_k{k}", x=xn, y=yn, t=clamped_knots(0.0, 3.0, [0.9, 1.4, 2.1], k), k=k, w=wn)
+    # the single-argument form of SciPy: no weights is weights of one
+    add(cid="no_interior_k3", x=xu, y=f(xu), t=clamped_knots(0.0, 3.0, [], 3), k=3)
+    # weights: zeros drop points, negative weights count as their square, large dynamic range
+    wz = 0.5 + rng.random(len(xn))
+    wz[[3, 4, 5, 20]] = 0.0
+    add(cid="zero_weights_k3", x=xn, y=f(xn) + 0.05 * rng.standard_normal(len(xn)), t=clamped_knots(0.0, 3.0, [0.9, 1.4, 2.1], 3), k=3, w=wz)
+    wneg = 0.5 + rng.random(len(xn))
+    wneg[::3] *= -1.0
+    add(cid="negative_weights_k3", x=xn, y=f(xn), t=clamped_knots(0.0, 3.0, [0.9, 1.4, 2.1], 3), k=3, w=wneg)
+    wrange = 10.0 ** rng.uniform(-4.0, 4.0, len(xn))
+    add(cid="weights_eight_decades_k3", x=xn, y=f(xn) + 0.05 * rng.standard_normal(len(xn)),
+        t=clamped_knots(0.0, 3.0, [0.9, 1.4, 2.1], 3), k=3, w=wrange)
+    # knots that are not clamped: the data lie in t[k]..t[n], the knots reach beyond them
+    for k in (1, 2, 3, 4):
+        lead = np.linspace(-0.6, 0.0, k + 1)
+        trail = np.linspace(3.0, 3.6, k + 1)
+        add(cid=f"unclamped_k{k}", x=xu, y=f(xu) + 0.02 * rng.standard_normal(len(xu)),
+            t=np.concatenate([lead, [0.8, 1.6, 2.2], trail]), k=k,
+            query=np.concatenate([np.linspace(-0.4, 3.4, 17), xu[:3]]))
+    # data on the knots, a multiple interior knot, an interior knot with data only on one side
+    add(cid="data_on_knots_k3", x=xu, y=f(xu), t=clamped_knots(0.0, 3.0, [0.9, 1.5, 2.1], 3), k=3)
+    add(cid="double_interior_knot_k3", x=xn, y=f(xn) + 0.05 * rng.standard_normal(len(xn)),
+        t=clamped_knots(0.0, 3.0, [1.2, 1.2, 2.0], 3), k=3)
+    add(cid="triple_interior_knot_k2", x=xn, y=f(xn) + 0.05 * rng.standard_normal(len(xn)),
+        t=clamped_knots(0.0, 3.0, [1.2, 1.2, 1.2], 2), k=2)
+    # a large problem: 400 points, 53 coefficients
+    xl = np.concatenate([[0.0], np.sort(10.0 * rng.random(398)), [10.0]])
+    add(cid="large_k3", x=xl, y=np.sin(xl) * np.exp(-0.1 * xl) + 0.02 * rng.standard_normal(len(xl)),
+        t=clamped_knots(0.0, 10.0, np.linspace(0.2, 9.8, 49), 3), k=3, w=0.5 + rng.random(len(xl)))
+    add(cid="large_k5", x=xl, y=np.cos(xl) + 0.02 * rng.standard_normal(len(xl)),
+        t=clamped_knots(0.0, 10.0, np.linspace(0.5, 9.5, 30), 5), k=5)
+    # ill-conditioned: as many coefficients as points (square collocation system), and nearly-violated
+    # Schoenberg-Whitney conditions (a basis function that sees one point close to the end of its support)
+    xs = np.linspace(0.0, 1.0, 12)
+    add(cid="square_k3", x=xs, y=f(xs), t=clamped_knots(0.0, 1.0, np.linspace(0.0, 1.0, 12)[2:-2], 3), k=3)
+    xsw = np.array([0.0, 0.1, 0.2, 0.3, 0.45, 0.5, 0.52, 0.8, 0.9, 1.0])
+    add(cid="near_schoenberg_whitney_k3", x=xsw, y=f(xsw), t=clamped_knots(0.0, 1.0, [0.5001, 0.51, 0.5101], 3), k=3)
+    add(cid="near_schoenberg_whitney_k2", x=xsw, y=f(xsw), t=clamped_knots(0.0, 1.0, [0.45001, 0.4501, 0.7], 2), k=2)
+    xc = np.concatenate([np.linspace(0.0, 0.4, 15), np.linspace(0.6, 1.0, 15), [0.5]])
+    xc.sort()
+    add(cid="gap_in_the_data_k3", x=xc, y=f(xc), t=clamped_knots(0.0, 1.0, [0.2, 0.45, 0.55, 0.8], 3), k=3)
+    # ill-conditioned normal equations: nearly zero weights where one basis function has its data
+    xw = np.linspace(0.0, 1.0, 40)
+    for tag, weak in (("1e-3", 1e-3), ("1e-5", 1e-5), ("1e-6", 1e-6)):
+        ww = np.where((xw > 0.38) & (xw < 0.62), weak, 1.0)
+        add(cid=f"weak_weights_{tag}_k3", x=xw, y=f(xw), t=clamped_knots(0.0, 1.0, [0.2, 0.4, 0.45, 0.5, 0.55, 0.6, 0.8], 3), k=3, w=ww)
+    xg = np.array([0.0, 1e-4, 3e-4, 1e-3, 1e-2, 0.1, 0.35, 0.6, 0.9, 1.0])
+    add(cid="graded_k3", x=xg, y=f(xg), t=clamped_knots(0.0, 1.0, [1e-3, 0.1], 3), k=3)
+    # batches and complex ordinates
+    yb = np.stack([f(xn), np.cos(xn), xn * xn - 1.0, 0.5 - xn], axis=1).reshape(len(xn), 2, 2)
+    yb = yb + 0.03 * rng.standard_normal(yb.shape)
+    add(cid="batch_2x2_k3", x=xn, y=yb, t=clamped_knots(0.0, 3.0, [0.9, 1.4, 2.1], 3), k=3)
+    add(cid="batch_2x2_weighted_k2", x=xn, y=yb, t=clamped_knots(0.0, 3.0, [0.9, 1.4, 2.1], 2), k=2, w=0.5 + rng.random(len(xn)))
+    add(cid="batch_3_k0", x=xn, y=np.stack([f(xn), xn, -xn], axis=1), t=clamped_knots(0.0, 3.0, [0.9, 1.4, 2.1], 0), k=0)
+    yc = f(xn) + 0.05 * rng.standard_normal(len(xn)) + 1j * (np.cos(xn) + 0.05 * rng.standard_normal(len(xn)))
+    add(cid="complex_k3", x=xn, y=yc, t=clamped_knots(0.0, 3.0, [0.9, 1.4, 2.1], 3), k=3)
+    add(cid="complex_weighted_k4", x=xn, y=yc, t=clamped_knots(0.0, 3.0, [0.9, 1.4, 2.1], 4), k=4, w=0.5 + rng.random(len(xn)))
+    ycb = np.stack([yc, 2.0 * yc - 1j, np.conj(yc)], axis=1)
+    add(cid="complex_batch_3_k3", x=xn, y=ycb, t=clamped_knots(0.0, 3.0, [0.9, 1.4, 2.1], 3), k=3)
+    # minimal sizes
+    add(cid="k1_two_points_no_interior", x=[0.0, 1.0], y=[1.0, 3.0], t=[0.0, 0.0, 1.0, 1.0], k=1)
+    add(cid="k0_four_points", x=[0.5, 1.5, 2.5, 3.5], y=[1.0, 3.0, 5.0, 7.0], t=[0.0, 1.0, 2.0, 3.0, 4.0], k=0)
+    add(cid="k0_points_on_the_knots", x=[0.0, 1.0, 2.0, 3.0, 4.0], y=[1.0, 3.0, 5.0, 7.0, 9.0], t=[0.0, 1.0, 2.0, 3.0, 4.0], k=0)
+    # errors: validation in SciPy's order
+    ok_x = np.linspace(0.0, 3.0, 12)
+    ok_y = f(ok_x)
+    ok_t = clamped_knots(0.0, 3.0, [1.0, 2.0], 3)
+    add(cid="err_x_nan", x=np.where(np.arange(12) == 4, np.nan, ok_x), y=ok_y, t=ok_t, error_kind="NonFiniteInput")
+    add(cid="err_y_inf", x=ok_x, y=np.where(np.arange(12) == 4, np.inf, ok_y), t=ok_t, error_kind="NonFiniteInput")
+    add(cid="err_t_nan", x=ok_x, y=ok_y, t=np.where(np.arange(len(ok_t)) == 5, np.nan, ok_t), error_kind="NonFiniteInput")
+    add(cid="err_w_nan", x=ok_x, y=ok_y, t=ok_t, w=np.where(np.arange(12) == 4, np.nan, 1.0), error_kind="NonFiniteInput")
+    add(cid="err_too_few_points", x=ok_x[:3], y=ok_y[:3], t=ok_t, error_kind="TooFewLsqPoints")
+    add(cid="err_t_unsorted", x=ok_x, y=ok_y, t=np.array([0.0] * 4 + [2.0, 1.0] + [3.0] * 4), error_kind="KnotsNotSorted")
+    add(cid="err_y_length", x=ok_x, y=ok_y[:-1], t=ok_t, error_kind="SampleLength")
+    add(cid="err_x_below_t", x=ok_x, y=ok_y, t=clamped_knots(0.5, 3.0, [1.0, 2.0], 3), error_kind="OutOfBounds")
+    add(cid="err_x_above_t_end", x=ok_x, y=ok_y, t=clamped_knots(0.0, 2.5, [1.0, 2.0], 3), error_kind="OutOfBounds")
+    add(cid="err_w_length", x=ok_x, y=ok_y, t=ok_t, w=np.ones(11), error_kind="SampleLength")
+    add(cid="err_x_duplicate", x=np.concatenate([ok_x[:5], ok_x[4:5], ok_x[6:]]), y=ok_y, t=ok_t, error_kind="DuplicateX")
+    add(cid="err_x_decreasing", x=ok_x[::-1], y=ok_y, t=ok_t, error_kind="XNotIncreasing")
+    # SciPy's bound test is `x[-1] > t[-k]`, which admits points in t[n]..t[n + 1]; its compiled code then writes
+    # outside its arrays (heap corruption, a process abort in the probe). Not run.
+    t_weak = np.array([0.0] * 4 + [1.0, 2.0, 3.0] + [4.0, 5.0, 6.0, 7.0])
+    add(cid="err_x_between_tn_and_tn1", x=np.linspace(0.0, 4.5, 19), y=np.sin(np.linspace(0.0, 4.5, 19)), t=t_weak, k=3,
+        error_kind="OutOfBounds", not_run="SciPy writes out of bounds here (heap corruption); not run")
+    add(cid="err_k0_x_beyond_last_knot", x=[0.5, 1.5, 2.5, 3.5], y=[1.0, 3.0, 5.0, 7.0], t=[0.0, 1.0, 2.0, 3.0], k=0,
+        error_kind="OutOfBounds", not_run="SciPy does not check the bounds for k = 0 and writes out of bounds here (heap corruption); not run")
+    # numerical failures: a basis function with no data in its support makes N singular (zero pivot);
+    # fewer points than coefficients makes N singular
+    add(cid="err_no_data_in_support", x=np.concatenate([np.linspace(0.0, 1.0, 8), np.linspace(2.0, 3.0, 8)]),
+        y=np.zeros(16), t=clamped_knots(0.0, 3.0, [1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9], 3), error_kind="NotPositiveDefinite")
+    add(cid="err_more_coefficients_than_points", x=np.linspace(0.0, 1.0, 6), y=np.arange(6.0),
+        t=clamped_knots(0.0, 1.0, np.linspace(0.1, 0.9, 6), 3), error_kind="NotPositiveDefinite")
+    add(cid="err_all_weights_zero", x=ok_x, y=ok_y, t=ok_t, w=np.zeros(12), error_kind="NotPositiveDefinite")
+    return rows
+
+
+# ------------------------------------------------------------ make_smoothing_spline
+
+
+SMOOTH_HEADER = [
+    "id", "status", "x", "batch_shape", "y", "w", "lam_in", "out_t", "out_c", "lam_out", "query", "eval",
+    "cond1", "c1", "dc_dlam1", "tamp", "scipy_error", "rust_error",
+]
+SMOOTH_NUMERIC = ["out_t", "out_c", "lam_out", "eval", "cond1", "c1", "dc_dlam1", "tamp"]
+
+
+class _Captured(Exception):
+    pass
+
+
+def smoothing_system(x, w):
+    """SciPy's own `X` and `wE` (the arguments of its GCV helper), captured by calling it with `lam=None`."""
+    holder = {}
+    original = _bsplines._compute_optimal_gcv_parameter
+
+    def spy(X, wE, y, ww):
+        holder["X"], holder["wE"] = np.array(X), np.array(wE)
+        raise _Captured
+
+    _bsplines._compute_optimal_gcv_parameter = spy
+    try:
+        try:
+            make_smoothing_spline(x, np.ones(len(x)), w=w, lam=None)
+        except _Captured:
+            pass
+    finally:
+        _bsplines._compute_optimal_gcv_parameter = original
+    return holder["X"], holder["wE"]
+
+
+def banded_to_dense(ab, lower, upper):
+    n = ab.shape[1]
+    out = np.zeros((n, n))
+    for j in range(n):
+        for i in range(max(0, j - upper), min(n, j + lower + 1)):
+            out[i, j] = ab[upper + i - j, j]
+    return out
+
+
+def make_smoothing_row(*, cid, x, y, w=None, lam=None, query=None, error_kind=None):
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    row = {key: "" for key in SMOOTH_HEADER}
+    row.update(id=cid, x=cells(x), batch_shape=";".join(str(s) for s in y.shape[1:]), y=cells(y),
+               w=cells(w) if w is not None else "", lam_in=repr(float(lam)) if lam is not None else "")
+    row["w"] = cells(w) if w is not None else ""
+    wa = None if w is None else np.asarray(w, dtype=float)
+    captured = {}
+    original = _bsplines._compute_optimal_gcv_parameter
+
+    def spy(X, wE, yy, ww):
+        out = original(X, wE, yy, ww)
+        captured["lam"] = np.atleast_1d(out)
+        return out
+
+    def call():
+        _bsplines._compute_optimal_gcv_parameter = spy
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                return make_smoothing_spline(x, y, w=wa, lam=lam)
+        finally:
+            _bsplines._compute_optimal_gcv_parameter = original
+
+    if error_kind is not None:
+        try:
+            call()
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            row["status"] = "error"
+            row["scipy_error"] = clean(f"{type(exc).__name__}: {exc}")
+            row["rust_error"] = error_kind
+            return row
+        raise AssertionError(f"{cid}: SciPy did not raise")
+    spl = call()
+    n = len(x)
+    row["status"] = "ok"
+    row["out_t"] = cells(spl.t)
+    row["out_c"] = cells(spl.c)
+    if query is None:
+        wd = x[-1] - x[0]
+        query = np.concatenate([x, 0.5 * (x[:-1] + x[1:]), [x[0] - 0.2 * wd, x[-1] + 0.3 * wd]])
+    q = np.asarray(query, dtype=float)
+    row["query"] = cells(q)
+    row["eval"] = cells(np.concatenate([np.ravel(spl(q, nu)) for nu in range(4)]))
+    # conditioning of the solve SciPy did, from its own X and wE
+    X, wE = smoothing_system(x, wa)
+    cols = 1 if y.ndim == 1 else int(np.prod(y.shape[1:]))
+    lams = captured["lam"] if lam is None else np.full(cols, float(lam))
+    if lam is None:
+        row["lam_out"] = cells(lams)
+    ymat = y.reshape(n, cols)
+    conds, c1s, dc1s = [], [], []
+    for i in range(cols):
+        M = banded_to_dense(X + lams[i] * wE, 2, 2)
+        c = scipy.linalg.solve_banded((2, 2), X + lams[i] * wE, ymat[:, i])
+        dc = -np.linalg.solve(M, banded_to_dense(wE, 2, 2) @ c)
+        conds.append(np.linalg.cond(M, 1))
+        c1s.append(np.abs(c).sum())
+        dc1s.append(np.abs(dc).sum())
+    row["cond1"], row["c1"], row["dc_dlam1"] = cells(conds), cells(c1s), cells(dc1s)
+    t = spl.t
+    amp = [abs(t[5] + t[4] - 2 * t[3]) + 1, abs(t[5] - t[3]) + 1, 1.0, abs(t[-4] - t[-6]) + 1, abs(2 * t[-4] - t[-5] - t[-6]) + 1]
+    row["tamp"] = repr(float(max(amp)))
+    return row
+
+
+def build_smoothing_rows() -> list[dict]:
+    rows: list[dict] = []
+    rng = np.random.default_rng(SEED + 3)
+
+    def add(**kw):
+        try:
+            rows.append(make_smoothing_row(**kw))
+        except Exception as exc:
+            raise SystemExit(f"{kw['cid']}: {type(exc).__name__}: {exc}")
+
+    def f(x):
+        return np.sin(3.0 * x) + 0.5 * x
+
+    def noisy(x, sigma=0.1):
+        return f(x) + sigma * rng.standard_normal(np.shape(x))
+
+    xu = np.linspace(0.0, 2.0, 40)
+    xn = np.concatenate([[0.0], np.sort(2.0 * rng.random(38)), [2.0]])
+    xg = np.array([0.0, 1e-3, 3e-3, 0.01, 0.05, 0.2, 0.5, 0.9, 1.5, 2.0])
+    xs5 = np.array([0.0, 0.3, 0.5, 1.1, 1.4])
+    xs6 = np.array([0.0, 0.3, 0.5, 1.1, 1.4, 2.5])
+    # fixed lam, plain
+    for lam in (0.0, 1e-8, 1e-4, 1e-2, 1.0, 1e2, 1e5):
+        add(cid=f"lam_{lam:g}_uniform", x=xu, y=noisy(xu), lam=lam)
+    for lam in (1e-6, 1e-2, 1.0):
+        add(cid=f"lam_{lam:g}_nonuniform", x=xn, y=noisy(xn), lam=lam)
+        add(cid=f"lam_{lam:g}_graded", x=xg, y=f(xg), lam=lam)
+        add(cid=f"lam_{lam:g}_n5", x=xs5, y=f(xs5) + np.array([0.1, -0.1, 0.05, 0.0, 0.1]), lam=lam)
+        add(cid=f"lam_{lam:g}_n6", x=xs6, y=f(xs6) + np.array([0.1, -0.1, 0.05, 0.0, 0.1, -0.2]), lam=lam)
+    # weights
+    ww = 0.5 + rng.random(len(xn))
+    for lam in (1e-4, 1e-1, 10.0):
+        add(cid=f"weighted_lam_{lam:g}", x=xn, y=noisy(xn), w=ww, lam=lam)
+    add(cid="weights_six_decades_lam_0.01", x=xn, y=noisy(xn), w=10.0 ** rng.uniform(-3.0, 3.0, len(xn)), lam=1e-2)
+    # batches
+    yb = np.stack([noisy(xn), np.cos(xn) + 0.1 * rng.standard_normal(len(xn)), xn * xn - 1.0], axis=1)
+    add(cid="batch_3_lam_0.05", x=xn, y=yb, lam=0.05)
+    add(cid="batch_2x2_weighted_lam_0.2", x=xn, y=np.concatenate([yb, -yb[:, :1] + 0.3], axis=1).reshape(len(xn), 2, 2), w=ww, lam=0.2)
+    # GCV (lam = None)
+    add(cid="gcv_uniform", x=xu, y=noisy(xu, 0.2))
+    add(cid="gcv_uniform_small_noise", x=xu, y=noisy(xu, 0.02))
+    add(cid="gcv_nonuniform", x=xn, y=noisy(xn, 0.15))
+    add(cid="gcv_weighted", x=xn, y=noisy(xn, 0.15), w=ww)
+    add(cid="gcv_graded", x=xg, y=f(xg) + 0.05 * rng.standard_normal(len(xg)))
+    add(cid="gcv_n6", x=xs6, y=f(xs6) + np.array([0.1, -0.1, 0.05, 0.0, 0.1, -0.2]))
+    xm = np.linspace(0.0, 4.0, 120)
+    add(cid="gcv_n120", x=xm, y=np.sin(2 * xm) * np.exp(-0.2 * xm) + 0.1 * rng.standard_normal(len(xm)))
+    add(cid="gcv_batch_3", x=xn, y=np.stack([noisy(xn, 0.1), noisy(xn, 0.4), np.cos(2 * xn) + 0.2 * rng.standard_normal(len(xn))], axis=1))
+    add(cid="gcv_batch_2x2_weighted", x=xn, y=np.stack([noisy(xn, 0.1), noisy(xn, 0.3), noisy(xn, 0.2), np.cos(xn) + 0.1 * rng.standard_normal(len(xn))], axis=1).reshape(len(xn), 2, 2), w=ww)
+    # near-singular: two abscissae 1e-7 apart (the penalty matrix is nearly singular), tiny and huge weights
+    xnear = np.array([0.0, 0.4, 0.4 + 1e-7, 0.9, 1.3, 2.0, 2.4])
+    add(cid="near_duplicate_x_lam_1e-3", x=xnear, y=f(xnear), lam=1e-3)
+    add(cid="near_duplicate_x_lam_0", x=xnear, y=f(xnear), lam=0.0)
+    add(cid="near_duplicate_x_gcv", x=xnear, y=f(xnear) + 0.05 * rng.standard_normal(len(xnear)))
+    xwide = np.array([0.0, 1e-5, 2.0, 2.00001, 4.0, 4.5, 4.50002])
+    add(cid="clustered_x_lam_1e-2", x=xwide, y=f(xwide), lam=1e-2)
+    # scale: x in the thousands, y of order 1e6
+    xsc = 1000.0 + 500.0 * np.linspace(0.0, 1.0, 25)
+    add(cid="large_x_scale_lam_1e-9", x=xsc, y=1e6 * (np.sin((xsc - 1000.0) / 100.0) + 0.05 * rng.standard_normal(len(xsc))), lam=1e-9)
+    add(cid="large_x_scale_gcv", x=xsc, y=1e6 * (np.sin((xsc - 1000.0) / 100.0) + 0.05 * rng.standard_normal(len(xsc))))
+    add(cid="small_x_scale_lam_1e9", x=1e-3 * xu, y=noisy(xu), lam=1e9)
+    # exactly linear data: the GCV objective is rounding noise; only a fixed lam is compared
+    add(cid="linear_data_lam_1", x=xu, y=2.0 * xu - 1.0, lam=1.0)
+    # errors, in SciPy's order
+    ok_x = xu[:10]
+    ok_y = f(ok_x)
+    add(cid="err_x_duplicate", x=np.concatenate([ok_x[:4], ok_x[3:4], ok_x[5:]]), y=ok_y, lam=1.0, error_kind="DuplicateX")
+    add(cid="err_x_decreasing", x=ok_x[::-1], y=ok_y, lam=1.0, error_kind="XNotIncreasing")
+    add(cid="err_x_nan", x=np.where(np.arange(10) == 4, np.nan, ok_x), y=ok_y, lam=1.0, error_kind="NonFiniteInput")
+    add(cid="err_y_inf", x=ok_x, y=np.where(np.arange(10) == 4, np.inf, ok_y), lam=1.0, error_kind="NonFiniteInput")
+    add(cid="err_y_length", x=ok_x, y=ok_y[:-1], lam=1.0, error_kind="SampleLength")
+    add(cid="err_too_few_points_4", x=ok_x[:4], y=ok_y[:4], lam=1.0, error_kind="TooFewSmoothingPoints")
+    add(cid="err_too_few_points_1", x=ok_x[:1], y=ok_y[:1], lam=1.0, error_kind="TooFewSmoothingPoints")
+    add(cid="err_weight_zero", x=ok_x, y=ok_y, w=np.where(np.arange(10) == 2, 0.0, 1.0), lam=1.0, error_kind="InvalidWeight")
+    add(cid="err_weight_negative", x=ok_x, y=ok_y, w=np.where(np.arange(10) == 7, -1.0, 1.0), lam=1.0, error_kind="InvalidWeight")
+    add(cid="err_gcv_ill_posed_tiny_weights", x=np.linspace(0.0, 1.0, 10), y=np.sin(np.linspace(0.0, 1.0, 10)), w=np.full(10, 1e-150), error_kind="GcvIllPosed")
+    add(cid="err_gcv_ill_posed_small_x_scale", x=1e-6 * np.linspace(0.0, 1.0, 10), y=np.sin(np.linspace(0.0, 1.0, 10)), error_kind="GcvIllPosed")
+    add(cid="err_gcv_singular_tiny_x_scale", x=1e-9 * np.linspace(0.0, 1.0, 10), y=np.sin(np.linspace(0.0, 1.0, 10)), error_kind="SingularSystem")
+    add(cid="err_lambda_negative", x=ok_x, y=ok_y, lam=-1e-3, error_kind="NegativeLambda")
+    return rows
+
+
 # ------------------------------------------------------------------ rendering
 
 
@@ -738,23 +1137,36 @@ def main() -> int:
         )
     spline_rows = unique_ids(build_spline_rows())
     interp_rows = build_interp_rows()
+    lsq_rows = build_lsq_rows()
+    smoothing_rows = build_smoothing_rows()
     spline_text = render(
         spline_rows, SPLINE_HEADER, "SciPy BSpline reference fixtures",
         "scipy/interpolate/_bsplines.py (BSpline), src/__fitpack.cc, _fitpack_impl.py (splder, splantider)")
     interp_text = render(
         interp_rows, INTERP_HEADER, "SciPy make_interp_spline reference fixtures",
         "scipy/interpolate/_bsplines.py (make_interp_spline, _not_a_knot, _augknt, _periodic_knots, _make_periodic_spline)")
+    lsq_text = render(
+        lsq_rows, LSQ_HEADER, "SciPy make_lsq_spline (norm-eq) reference fixtures",
+        "scipy/interpolate/_bsplines.py (make_lsq_spline), src/__fitpack.cc (norm_eq_lsq)")
+    smoothing_text = render(
+        smoothing_rows, SMOOTH_HEADER, "SciPy make_smoothing_spline reference fixtures",
+        "scipy/interpolate/_bsplines.py (make_smoothing_spline, _compute_optimal_gcv_parameter, _coeff_of_divided_diff)")
     if args.check:
         a = check_file(SPLINE, SPLINE_HEADER, SPLINE_NUMERIC, spline_text)
         b = check_file(INTERP, INTERP_HEADER, INTERP_NUMERIC, interp_text)
+        c = check_file(LSQ, LSQ_HEADER, LSQ_NUMERIC, lsq_text)
+        d = check_file(SMOOTHING, SMOOTH_HEADER, SMOOTH_NUMERIC, smoothing_text)
         print(f"SciPy {scipy.__version__}, NumPy {np.__version__}, Python {platform.python_version()}")
-        print(f"OK: {a} BSpline rows and {b} make_interp_spline rows; inputs and error rows exact, "
-              f"SciPy outputs within {DRIFT_RTOL:g} of the cell scale")
+        print(f"OK: {a} BSpline rows, {b} make_interp_spline rows, {c} make_lsq_spline rows and {d} "
+              f"make_smoothing_spline rows; inputs and error rows exact, SciPy outputs within {DRIFT_RTOL:g} of the cell scale")
         return 0
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     SPLINE.write_text(spline_text)
     INTERP.write_text(interp_text)
-    print(f"wrote {len(spline_rows)} rows to {SPLINE.relative_to(ROOT)} and {len(interp_rows)} to {INTERP.relative_to(ROOT)}")
+    LSQ.write_text(lsq_text)
+    SMOOTHING.write_text(smoothing_text)
+    print(f"wrote {len(spline_rows)} rows to {SPLINE.relative_to(ROOT)}, {len(interp_rows)} to {INTERP.relative_to(ROOT)}, "
+          f"{len(lsq_rows)} to {LSQ.relative_to(ROOT)} and {len(smoothing_rows)} to {SMOOTHING.relative_to(ROOT)}")
     return 0
 
 
