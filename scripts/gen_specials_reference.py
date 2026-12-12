@@ -3014,6 +3014,638 @@ def write_incomplete_gamma_special_values():
     (DATA / "incomplete_gamma_special_values.csv").write_text("".join(lines))
 
 
+
+# --------------------------------------------------------------------------
+# Hypergeometric functions hyp2f1, hyp1f1 and hyperu (#15).
+#
+# Every row is `kind` + the arguments as double-double pairs + the mpmath value
+# (`stable()`: two precisions agree to 2^-150; generation fails on an unresolved
+# value). `kind` names the regime the point exercises (documentation only: the tolerance of
+# tests/hypergeometric.rs is a priori, from `scale`, and never depends on it). The points cover:
+#
+# * both sides of every switch of the double-double code: hyp2f1 at x = 0
+#   (series / Pfaff), x = -1 and x = 1/2 (series / transformation to 1 - x), with the
+#   closest doubles and double-double pairs where only `lo` crosses; hyp1f1 at
+#   |x| = 30 (series / asymptotic series) and 85; hyperu at x = 1 and 40
+#   (small x series / quadrature / asymptotic series) and at the integer b of the
+#   logarithmic case;
+# * poles c = 0, -1, -2, ... (c at +-1e-20 from them), x -> 1^- with c - a - b near and at
+#   integers, x < -1 with b - a near and at integers, negative integer a and b
+#   (polynomials), large |a|, |b|, |x|, subnormal and overflow transitions;
+# * fixed-seed random double-double arguments from the module's generator RNG (`_hrnd`): only
+#   the `hyp` mode writes these tables, and it draws from RNG's seed, before any other table.
+# --------------------------------------------------------------------------
+
+HYP_DIR = DATA
+D3, D5 = mp.mpf(1) / 3, mp.mpf(1) / 5
+
+
+def _hnext(x, k):
+    """k doubles above (k > 0) or below (k < 0) x."""
+    for _ in range(abs(k)):
+        x = math.nextafter(x, math.inf if k > 0 else -math.inf)
+    return x
+
+
+def _hdd(x, lo):
+    """A normalized pair whose value is x + lo (lo tiny, so only `lo` crosses a threshold)."""
+    return ("dd", mp.mpf(x) + mp.mpf(lo))
+
+
+def _hrnd(lo, hi):
+    return rnd(lo, hi)
+
+
+def _hneg_int(v):
+    return v <= 0 and v == mp.floor(v)
+
+
+def _cancelling_fsum(term, n):
+    """`sum(term(j) for j < n)` to the working precision although the terms cancel: repeated with
+    the bits they cancel by added (the polynomial `2F1(-2000, -600.25; -1200.5; 1) = 2.4e53` has
+    terms up to `1e250`; at 500 bits, the precision of `hyp_scale`, its central difference was
+    noise and gave a scale of `3e250`). An exact zero is returned after 4096 extra bits."""
+    extra = 0
+    while True:
+        with mp.workprec(mp.mp.prec + extra):
+            ts = [term(j) for j in range(n)]
+            total = mp.fsum(ts)
+            big = max(abs(t) for t in ts)
+        if total == 0:
+            if extra >= 4096:
+                return total
+            extra = max(64, 2 * extra)
+            continue
+        lost = int(mp.ceil(mp.log(big / abs(total), 2))) if big > abs(total) else 0
+        if lost + 16 <= extra:
+            return +total
+        extra = lost + 64
+
+
+def mp_hyp2f1_ref(a, b, c, x):
+    if x > 1 and not (_hneg_int(a) or _hneg_int(b)):
+        raise ValueError("complex value")
+    # `a = c` (or `b = c`) ends the series together with the pole: the terminated sum (the
+    # convention of xsf, SciPy and the implementation).
+    if _hneg_int(c) and not ((_hneg_int(a) and a >= c) or (_hneg_int(b) and b >= c)):
+        raise ValueError("pole of c")
+    if x == 1 and not (_hneg_int(a) or _hneg_int(b)) and c - a - b <= 0:
+        raise ValueError("divergent at x = 1")
+    with mp.workprec(mp.mp.prec + _extra_bits(a, b, c, x, 1)):
+        # Both terminate: the one nearer to zero ends the series first (and before a pole of c).
+        for p, q in sorted(((a, b), (b, a)), key=lambda pq: -pq[0]):
+            if _hneg_int(p) and -p <= 4000:
+                # The terminating sum: exact zeros (mpmath's hypsum cannot return one) and no hypsum failures.
+                m = int(-p)
+                return _cancelling_fsum(lambda j: mp.rf(-m, j) * mp.rf(q, j) / (mp.rf(c, j) * mp.factorial(j)) * x**j, m + 1)
+        return +mp.hyp2f1(a, b, c, x, maxprec=60000, maxterms=2 * 10**6)
+
+
+def mp_hyp1f1_ref(a, b, x):
+    if _hneg_int(b) and not (_hneg_int(a) and a > b):
+        raise ValueError("pole of b")
+    with mp.workprec(mp.mp.prec + _extra_bits(a, b, x, 1)):
+        return +mp.hyp1f1(a, b, x, maxprec=60000, maxterms=2 * 10**6)
+
+
+def mp_hyperu_ref(a, b, x):
+    if x <= 0:
+        raise ValueError("x <= 0")
+    with mp.workprec(mp.mp.prec + _extra_bits(a, b, x, 1) + 64):
+        if _hneg_int(a) and -a <= 4000:
+            m = int(-a)
+            return (-1) ** m * _cancelling_fsum(lambda k: mp.rf(-m, k) * mp.rf(b + k, m - k) * x**k / mp.factorial(k), m + 1)
+        if _hneg_int(a - b + 1) and (b - a - 1) <= 4000:
+            m = int(b - a - 1)
+            b2 = 2 - b
+            return +(x ** (1 - b) * (-1) ** m * _cancelling_fsum(lambda k: mp.rf(-m, k) * mp.rf(b2 + k, m - k) * x**k / mp.factorial(k), m + 1))
+        return +mp.hyperu(a, b, x, maxprec=60000, maxterms=2 * 10**6)
+
+
+def fmt_scale(scale):
+    """`scale` with 7 digits, also beyond the range of `f64` (`hyp1f1(1.5, 1.5, 709.78)` has
+    `1.27e311`): the tests multiply it by `2^-52` or `2^-104` before it becomes a double."""
+    scale = mp.mpf(scale)
+    if scale == 0:
+        return "0.000000e+00"
+    e = int(mp.floor(mp.log10(scale)))
+    m = scale / mp.mpf(10) ** e
+    if m >= 9.9999995:
+        m, e = m / 10, e + 1
+    return "%.6fe%+03d" % (float(m), e)
+
+
+def hyp_scale(f, args, v):
+    """`|f| + sum_i |p_i df/dp_i|` over the arguments that are not exact small integers (and not 0).
+
+    The a priori error bound of the tests is `C 2^-104 scale` (`C` in tests/hypergeometric.rs): an
+    algorithm that rounds an argument-derived quantity (`c - a - b`, `x / (x - 1)`, ...) by
+    `2^-105` relative moves the result by `2^-105 sum |p df/dp|`. The derivative is a central
+    difference with the relative step 2^-100 at 500 bits (accurate to far better than the 2 digits
+    that matter). Generation fails if it cannot be evaluated.
+    """
+    total = abs(v)
+    for i, p in enumerate(args):
+        if p == 0 or (p == mp.floor(p) and abs(p) < 2**53):
+            continue
+        d = abs(p) * mp.mpf(2) ** -100
+        with mp.workprec(500):
+            hi = f(*[q + d if j == i else q for j, q in enumerate(args)])
+            lo = f(*[q - d if j == i else q for j, q in enumerate(args)])
+            if hi is None or lo is None or isinstance(hi, mp.mpc) or isinstance(lo, mp.mpc):
+                raise RuntimeError(f"condition number undefined: {f.__name__}{args}")
+            total += abs(p) * abs(hi - lo) / (2 * d)
+    return total
+
+
+# Points of the mid-size benchmark of #15 (tenferro-sci-benchmark, `data/hypergeometric-v2`, the
+# random set R: parameters log-uniform up to 1e3) where specials 343de70 returned NaN, an infinity or
+# a value wrong by more than 1e-2, four per region, now held to the a priori bound in both types.
+HYP_BENCH_H2 = [
+    (-0.0015915978063566652, -0.0057291790221353734, -68.92258605451312, 0.8183770978931383),
+    (-0.0012793997338563067, 148.30462505421355, -164.33336827529976, 0.6692983939817886),
+    (0.09561185173538092, 0.5516736431020164, -265.2025784735511, 0.6241977928309937),
+    (0.618709443766312, 158.52992961543686, 105.68930457636404, 0.8162117352577818),
+    (-1.4510915420071142, -224.7059059852978, -92.90737203707089, 0.9999999998867152),
+    (-12.705379810624732, 0.007403863154511359, -77.35443026885152, 0.9257562014039746),
+    (0.006614949295457696, -3.0885579988009577, -284.71541549236304, 0.9109047569960026),
+    (-819.9692014815927, 65.8191468247645, 20.01945861162291, 0.9999999999993432),
+    (887.4052534631644, -0.015393720898355648, -14.525305572920736, -0.09120367233783944),
+    (33.28797969888033, 343.4485063053455, -15.111131704843169, 0.0017563308074958206),
+    (-0.05237713385203026, 2.6429410672679055, -154.9689700466762, 0.3017060048661432),
+    (-159.8626529622976, 159.41874247667346, -55.515049983288094, -0.05349911704788757),
+    (25.785884596422907, 0.16510016133002825, -339.62757158508487, -0.535829861628328),
+    (-119.60468670244383, -0.9304135109225155, -62.107716247318955, -0.7282542538243117),
+    (0.05180840917410055, -100.70136359135493, -450.95415406610215, -0.5022429593298905),
+    (0.0010716228285552476, -414.52054464625434, 420.5016978892767, -0.7690759725166625),
+    (-18.945154701351573, 9.903317177683894, -121.98744221641665, -34.17222615885768),
+    (14.340841411504691, 40.05123623884155, -0.0011873795760835091, -15.45321012015559),
+    (-0.008530099559668046, -36.06184987111308, -86.7341607508431, -683.6056026982727),
+    (-0.005217853534292282, -0.5805042358601026, -476.26280005091934, -8.744132268886396),
+]
+# Points next to x = 1 where xsf's `hyp2f1` (the f64 route for parameters up to 20 at 343de70 and
+# f6093a9) is wrong beyond the conditioning: four of the mid-size benchmark, then the eight worst of
+# 1,200 random points with 1 - x log-uniform in [1e-15, 1e-2] and |a|, |b|, |c| log-uniform in
+# [10^-2.5, 20] (random.Random(7)).
+HYP_NEAR_ONE_H2 = [
+    (-0.026169081819776906, -0.04371205063698415, 0.005955809443338202, 0.9999999999999277),
+    (0.07461794523296846, -0.19875531302604685, 0.04962517575815343, 0.9999999999999565),
+    (-0.12732058196133278, 0.00665474654579676, -0.006891097693118816, 0.9999999999999983),
+    (-0.025849458313335783, -0.03567158816276328, -0.005557246852885348, 0.9999999999999986),
+    (-16.592426416974085, 11.683756406218924, -0.047922549004935484, 0.9997884544847854),
+    (8.395933096344818, -15.910652629263236, -0.004376198823091014, 0.999999999986159),
+    (0.00726480168941045, 0.005911684380167614, 0.06665782878538655, 0.9999999999999265),
+    (-0.03105116442040798, -0.034736498025843845, 0.01166183541079801, 0.9999999999999395),
+    (0.014280712639823919, -0.050989037716550244, 0.09426865754139581, 0.9999999999999137),
+    (15.205817785264712, -13.909138864492105, -15.633573364016273, 0.9996142547027952),
+    (-0.10216586542995566, -0.055000183213052584, -0.012359838671096543, 0.9999999999999452),
+    (0.0036671890360662016, -0.10041820298010833, 0.014621211449610908, 0.9999999999999638),
+]
+# Points of the same benchmark's rerun (`7b0f820`, specials at ade47da) where `hyp2f1` was still
+# NaN, an infinity or wrong by more than 1e-2, five per region with a failure (every k-th of those
+# now within `16 2^-52 (1 + κ)` in f64), and three of `df64_extreme_parameters_finish` that were
+# NaN or an infinity there: `c - a` an integer that puts the pole of the recurrence in `a` next to
+# its start, and two of `b = 3000.5` with `x < 0`.
+HYP_BENCH2_H2 = [
+    (-86.975885426838, 57.80793837947765, -0.0016351651354611278, 0.5597011096825829),
+    (-299.2047865029909, 790.6207357399246, 0.2597354963856761, 0.5774689452553576),
+    (-7.074744162523011, -141.2525595816484, -83.08624632270794, 0.6942848890398984),
+    (0.003586098706931463, -845.5645626111093, -198.82855561326707, 0.5642871051742432),
+    (-1.6165246669912237, -143.8447781108641, -119.0204330124899, 0.5982281088080372),
+    (-2.0619608830559444, -620.806810229539, -113.12775412009954, 0.19286143504119624),
+    (151.2236240831876, -66.62505645098717, 0.07755105048303383, 0.4543979573946443),
+    (910.1734333690526, -163.42630968471886, -7.1709527589501745, 0.2859310888323313),
+    (229.949020778623, -193.56305761683268, 0.06791604134148646, 0.25383105770730263),
+    (-678.2364841608792, 595.3440834739753, -72.1635389401533, 0.3579390837083918),
+    (-214.09529429229445, 912.7873197134012, 103.76672876811675, -0.8474786892363522),
+    (-520.1152897156486, -226.1375486451675, 0.12334374227915262, -0.533337125331182),
+    (72.52540238685965, 178.12143202729732, 1.401685208195464, -0.9515924454548175),
+    (-715.9343939981333, -884.3422939032407, 0.017989139892429184, -0.5193028646869929),
+    (903.1439663065204, -37.71965705976873, 0.00279306347053584, -0.921763735632156),
+    (-10.934440186085114, 551.4051520772517, 21.608879312219003, -3.313689183103853),
+    (-245.6840549740109, -260.6324554162266, 0.028798246953929227, -1.651646148327486),
+    (-0.020145664042864712, 162.4392497611555, -860.0557805986681, -28.32024995889543),
+    (-468.6151869665548, -226.1033307728686, 1.5341002954849965, -1.8162943488854926),
+    (-0.04952510067166065, 0.08157503291143085, 434.0651054876622, -12.196898587445606),
+    (-12345.5, 0.75, 1.5, 0.5),
+    (0.5, 3000.5, 1.5, -3.0),
+    (-0.5, 3000.5, 1.5, -0.999999),
+]
+
+# Points of the third rerun (`00a900f`, specials at e98428a) where f64 `hyp2f1` was wrong by about
+# 1e200 ulps (the f64 kernel's value, as SciPy's): a large negative `a` and a positive `b` with
+# `0.5 < x < 0.9`. In Euler's form the term ratio of the Gauss series dips near `n = c - b` and then
+# rises above 1 again; the f64 sum ended in the dip without the dominant tail, looked cancelled, and
+# every algorithm was rejected.
+HYP_BENCH3_H2 = [
+    (-914.1018763092108, 217.49589072132093, -0.010037272790789592, 0.8884136754810963),
+    (-794.2653234782119, 234.6406635884343, 0.798955671598632, 0.8636350354464819),
+]
+
+# `c` next to 0 (the full-run rehearsal of tenferro-sci-benchmark, #15, B set at the pin's
+# threshold 0): below `2^-1000` the series' first term `a b x / c` overflows; the values are near
+# the top of the range, finite.
+# The counterexamples of the cross-provider review of PR #115 (round 1, at 00838bb) that specials got
+# wrong: the polynomial recurrence across the zero of `c + k`, the logarithmic case with `m >= 171`
+# (`m!` overflowed), Chu-Vandermonde through a pole of `c` and with an underflowing product, the
+# Gamma quotient of a tiny `c`, and the Gauss series with an underflowing first product.
+HYP_REVIEW_H2 = [(-100.0, -10.3, -40.5, 0.8), (2000.5, -170.5, 2001.0, 0.91), (5000.5, -170.5, 5001.0, 0.91),
+                 (-5.0, -2.0, -3.0, 1.0), (-2000.0, -600.25, -1200.5, 1.0), (-20.3, -19.2, 1e-270, 1.0),
+                 (1e-162, 1e-162, 1e-323, 0.5)]
+# `hyp1f1`: the asymptotic expansion outside its regime (`a` or `b - a` a small integer, `b >> x`).
+HYP_REVIEW_H1 = [(1.0, 100.5, 25.0), (2.0, 100.5, 25.0), (3.0, 100.5, 25.0), (99.0, 100.0, -25.0), (499.5, 500.5, -25.0)]
+# `hyperu`: the large-x expansion stopped at its first term for a tiny `a`; the integer-`b` sum and
+# the polynomial with factorials beyond the range of the type.
+HYP_REVIEW_HU = [
+    (1e-20, 150.5, 40.0), (-1e-20, 150.5, 40.0), (0.5, -175.0, 1e-4), (-200.0, -20.0, 1e-10),
+    # Round 2: x < b < 2x, where the terms of the large-x series grow after a smaller one.
+    (1e-20, 600.5, 350.0), (-1e-20, 600.5, 350.0), (1e-35, 700.5, 370.0), (-1e-35, 700.5, 370.0),
+    (1e-20, 199.5, 100.0), (1e-20, 1300.5, 1000.0), (1e-35, 1990.5, 1000.0), (-1e-35, 1600.5, 1000.0),
+    # #143: the Taylor step of the integration downwards ended on one small term (f64: 14 times the
+    # a priori bound).
+    (-35.93792478486097, 0.002265608042022965, 0.2200708533750322),
+]
+
+HYP_TINY_C_H2 = [(0.25, 0.75, c, x) for c in (1e-305, -1e-305, -(2.0**-1010), 2.0**-1020) for x in (0.5, -0.75)]
+
+HYP_BENCH_H1 = [
+    (120.83344026501187, 0.04146116967083291, -156.38546966806902),
+    (200.61678399987863, -0.08129421904598728, -864.2747554934557),
+    (0.35498373651426673, 280.24265350550337, -28.91437894712564),
+    (96.43010574568544, 1.6734557982818064, -56.83811055943273),
+    (969.4307444135409, -0.12977830944654165, -2.624647603926123),
+    (52.20964697054462, 445.1510594679358, -2.0689036746219895),
+    (146.948715206005, -1.1418879185257849, -6.334788731954302),
+    (0.026730614245558004, 705.7271801286769, -1.4031732618686723),
+    (-0.3392540084151494, 218.95762194295887, -0.07168246892828845),
+    (0.49845014030243545, 777.5948006887854, -0.41214074119146105),
+    (-171.26093857042957, -36.3530427371751, -0.6042610670313591),
+    (-0.14396743660072966, 457.8178473854943, -0.31617223976528774),
+    (-61.737559735284336, 277.0242186627373, 607.8233715437462),
+    (-82.02233005104846, -0.0650651156652038, 59.32099790560519),
+    (-147.51391352253953, -4.193205571121428, 24.717175780891807),
+    (-506.70049374325254, 0.22216968899018413, 107.08309323830944),
+    (-641.7517648525072, -0.010862395465774513, 6.741483853620277),
+    (36.59356933193922, 205.89458653917137, 3.0598907723757707),
+    (195.2141373803019, 144.5247854204236, 2.8163317695265397),
+    (60.22074144007873, -652.620951779272, 1.5293629090664218),
+]
+HYP_BENCH_HU = [
+    (-57.94881862735879, 0.02793877419092291, 13.504337092940442),
+    (101.80711821030157, -109.87117945116692, 10.737189942262804),
+    (121.00669735518753, -80.8314273345841, 13.8106067896237),
+    (-100.92855373640718, 68.33621720137936, 33.31135638812571),
+    (-155.16230852909874, 0.08307338817900285, 3.818464995511644),
+    (151.77282922624053, -0.19388671006343702, 0.3213853031373762),
+    (-119.30141996475376, -12.578168379403984, 6.678604879040876),
+    (149.20658481200948, 0.21076466801504765, 0.41506453597930343),
+    (17.832234556360365, -277.96579173095887, 0.0010007138858017205),
+    (21.554478359309094, -355.5182712912527, 0.010001701862166618),
+    (22.72408420753719, -223.54909096887152, 0.005487641268664605),
+    (12.209217279734425, -327.1237845170244, 0.004302249794646883),
+    (23.225417796993256, -199.7375244447884, 3.497565509251485e-06),
+    (10.248901664679984, -166.9781870621543, 0.0001680559011842194),
+    (14.875557678526624, -440.1475613471517, 5.870916667077081e-06),
+    (4.529997044399833, -387.8848894205062, 4.1324001991300534e-06),
+    (-99.61440448483945, 207.23106800867106, 512.4307111190651),
+    (-71.23675045457352, 215.40731735335356, 540.764496914275),
+    (-24.475233355654417, 186.8608441265047, 351.8547271802135),
+    (-66.17015578451235, -1.0192311574749047, 61.399554411935235),
+]
+
+
+def _h2_points():
+    pts = []  # (kind, a, b, c, x)
+    base = [(0.5, 1.5, 2.5), (1.25, -0.75, 3.5), (-2.5, 1.5, 0.75), (("dd", D3), ("dd", 2 * D3), 1.0), (0.1, 0.2, 0.3), (3.0, 4.0, 5.0), (1.0, 1.0, 2.0)]
+    for (a, b, c) in base:
+        for x in (-0.9, -0.5, -0.1, 0.1, 0.5, 0.9):
+            pts.append(("regular", a, b, c, x))
+    # Switches: x = 0 (series / Pfaff), -1 (Pfaff z = 1/2 / second transformation), 1/2.
+    for (a, b, c) in [(0.5, 1.5, 2.5), (1.25, -0.75, 3.5), (2.5, 3.5, 1.25)]:
+        for x in (-1e-300, -5e-324, 1e-300, 5e-324, _hnext(-1.0, 1), -1.0, _hnext(-1.0, -1), _hnext(0.5, -1), 0.5, _hnext(0.5, 1),
+                  _hdd(0.5, 2.0**-60), _hdd(0.5, -2.0**-60), _hdd(-1.0, 2.0**-60), _hdd(-1.0, -2.0**-60), _hdd(0.0, 0.0)):
+            pts.append(("switch", a, b, c, x))
+    # x -> 1^-: c - a - b = m + delta, a and b dyadic so that c is exact.
+    a, b = 0.3125, 0.4375
+    for m in (-2, -1, 0, 1, 2):
+        for delta in (0.0, 2.0**-30, -(2.0**-30), 1e-3, -1e-3, 0.25):
+            c = a + b + m + delta
+            if c <= 0 and c == math.floor(c):
+                continue
+            for x in (0.55, 0.9, 0.999, _hnext(1.0, -1), 1 - 2.0**-40, _hdd(1.0, -2.0**-80)):
+                pts.append(("degenerate", a, b, c, x))
+    # Integer c - a - b for integer a, b and for c = 2b (the logarithmic cases of 15.8.10)
+    for (a, b, c) in [(1.0, 1.0, 3.0), (2.0, 3.0, 5.0), (1.0, 2.0, 1.5), (0.5, 0.5, 1.0), (0.5, 0.5, 2.0), (1.5, 2.5, 2.0), (2.5, 1.5, 1.0), (4.0, 3.0, 1.5)]:
+        for x in (0.6, 0.95, 0.9999):
+            pts.append(("degenerate", a, b, c, x))
+    # x = 1 exactly: Gauss's sum (c - a - b > 0).
+    for (a, b, c) in [(0.5, 0.5, 1.5), (1.0, 1.0, 3.0), (-0.5, 2.5, 3.25), (2.0, 3.0, 9.5)]:
+        pts.append(("at_one", a, b, c, 1.0))
+    # x < -1: b - a near and at integers.
+    for (a, b, c) in [(0.5, 1.5, 2.25), (0.5, 1.5 + 2.0**-30, 2.25), (0.5, 1.5 - 1e-3, 2.25), (1.0, 3.0, 2.5), (2.0, 2.0, 3.5), (0.25, 0.75, 1.5), (2.5, 0.5, 1.75)]:
+        for x in (-1.5, -3.0, -50.0, -1e5, -1e10, -1e100):
+            pts.append(("pfaff2", a, b, c, x))
+    # Poles of c.
+    for n in range(0, 4):
+        for sgn in (1, -1):
+            c = ("dd", -n + sgn * mp.mpf("1e-20"))
+            for x in (0.3, -0.5, 0.75):
+                pts.append(("pole_near", 0.7, 1.3, c, x))
+    for c in (-2.5, -0.5, -1e-300, 1e-300):
+        pts.append(("pole_near", 0.7, 1.3, c, 0.3))
+    # Polynomials (negative integer a or b), including x > 1 and c a negative integer past the end.
+    for (a, b, c) in [(-3.0, 2.5, 1.5), (-10.0, 0.5, 3.0), (-4.0, -2.5, 0.5), (-5.0, 1.5, -7.0), (-5.0, -3.0, -5.5), (-1.0, 2.0, 1.0), (-2.0, 1.0, 2.0), (-20.0, 20.5, 1.0),
+                      (2.5, -3.0, 1.25), (-60.0, 1.5, 2.5)]:
+        for x in (-30.0, -2.0, -0.5, 0.25, 0.75, 1.0, 3.0, 20.0):
+            pts.append(("poly", a, b, c, x))
+    pts.append(("poly", -1.0, 2.0, 1.0, 0.5))  # exact zero
+    pts += [("poly", -1.0, 2.0, 1.0, _hdd(0.5, 2.0**-60)), ("poly", -1.0, 2.0, 1.0, _hdd(0.5, -2.0**-60))]
+    # Large parameters and arguments.
+    for (a, b, c, x) in [(100.5, 50.25, 200.75, 0.3), (100.5, 50.25, 200.75, 0.99), (1e3 + 0.5, 2.5, 1e3 + 3.5, -0.5), (25.5, 30.25, 80.75, 0.99),
+                         (1e4 + 0.25, 1e4 + 0.75, 2e4 + 3.5, 0.4), (1e5 + 0.5, 3.5, 1e5 + 5.5, -0.5), (0.5, 0.75, 1.25, -1e300), (0.5, 0.75, 1.25, _hnext(1.0, -1)),
+                         (2.5, 3.5, 1e6 + 0.5, 0.75), (1e6 + 0.5, 2.5, 1e6 + 3.25, 0.5)]:
+        pts.append(("large", a, b, c, x))
+    # Subnormal and overflow transitions: 2F1 ~ (-x)^-a for x -> -inf.
+    for (a, b, c, x) in [(31.5, 33.5, 40.25, -1e10), (31.25, 33.5, 40.25, -1e10), (32.0, 33.5, 40.25, -1e10), (150.5, 152.5, 160.25, -1e2), (1.5, 2.5, 3.5, -1e300),
+                         (-31.5, 0.5, 1.25, -1e10), (-30.0, 0.5, 1.25, -1e10), (-31.75, 0.75, 1.25, -1e10)]:
+        pts.append(("range", a, b, c, x))
+    # Fixed-seed random double-double arguments.
+    for _ in range(40):
+        pts.append(("random", _hrnd(-30, 30), _hrnd(-30, 30), _hrnd(0.05, 40), _hrnd(-5, 0.98)))
+    for _ in range(10):
+        pts.append(("random", _hrnd(0.05, 12), _hrnd(0.05, 12), _hrnd(0.05, 20), _hrnd(0.5, 0.999)))
+    for _ in range(10):
+        pts.append(("random", _hrnd(-12, -0.05), _hrnd(0.05, 12), _hrnd(-20, -0.05), _hrnd(-0.9, 0.9)))
+    # a and b non-integers below -1: the Gauss series converges geometrically for |x| <= 1/2 and
+    # the first terms alternate (appended after the random rows so as not to move them).
+    for (a, b, c, x) in [(-1.5, -2.5, 1.0, 0.3), (-1.5, -2.5, 1.0, -0.3), (-3.7, -2.2, 0.5, 0.25), (-1.5, -2.5, 1.0, -5.0),
+                         (-6.25, -4.75, 2.5, 0.45), (-6.25, -4.75, 2.5, -0.45), (-8.5, -10.25, 3.5, -2.0), (-12.5, -9.75, 15.5, -1.5),
+                         (-7.5, -8.25, 12.5, -0.5), (-20.5, -6.25, 30.5, -3.5), (-9.25, -15.75, 5.5, -4.5), (-30.5, -5.5, 40.5, -1.25), (-6.5, -6.5, 0.75, -2.0), (-5.5, -7.5, 9.5, -0.9)]:
+        pts.append(("neg_ab", a, b, c, x))
+    pts += [("benchmark", *p) for p in HYP_BENCH_H2]
+    pts += [("near-one", *p) for p in HYP_NEAR_ONE_H2]
+    pts += [("benchmark", *p) for p in HYP_BENCH2_H2]
+    pts += [("benchmark", *p) for p in HYP_BENCH3_H2]
+    pts += [("tiny-c", *p) for p in HYP_TINY_C_H2]
+    pts += [("review", *p) for p in HYP_REVIEW_H2]
+    return pts
+
+
+def _h1_points():
+    pts = []  # (kind, a, b, x)
+    for (a, b) in [(0.5, 1.5), (1.25, -0.75), (-2.5, 1.5), (("dd", D3), ("dd", 2 * D3)), (0.1, 0.2), (3.0, 4.0), (1.0, 2.0), (5.5, 1.5), (50.5, 10.25)]:
+        for x in (-20.0, -5.0, -1.0, -0.1, 0.1, 1.0, 5.0, 20.0):
+            pts.append(("regular", a, b, x))
+    # Switches: |x| = 30 (series / asymptotic) and the cap of the series.
+    for (a, b) in [(0.5, 1.5), (2.5, 4.5), (-0.5, 3.5), (1.5, 0.5)]:
+        for x in (_hnext(30.0, -1), 30.0, _hnext(30.0, 1), _hdd(30.0, 2.0**-48), _hdd(30.0, -2.0**-48), -30.0, _hnext(-30.0, 1), _hnext(-30.0, -1),
+                  60.0, 85.0, _hnext(85.0, -1), _hnext(85.0, 1), -85.0, 200.0, -200.0, 700.0, -700.0, 705.0):
+            pts.append(("switch", a, b, x))
+    # Polynomials: negative integer a.
+    for (a, b) in [(-3.0, 2.5), (-10.0, 0.5), (-4.0, -2.5), (-60.0, 1.5), (-2.0, -5.0)]:
+        for x in (-700.0, -50.0, -2.0, -0.5, 0.25, 3.0, 50.0, 300.0):
+            pts.append(("poly", a, b, x))
+    # a = b (exp), a = 0, b = a + 1, b = 2a.
+    for x in (-10.0, -0.5, 0.5, 10.0, 100.0):
+        pts += [("elementary", 2.5, 2.5, x), ("elementary", 1.0, 2.0, x), ("elementary", 0.5, 1.0, x), ("elementary", 1.5, 3.0, x), ("elementary", 1.0, 1.0, x)]
+    # Tiny and huge parameters and arguments.
+    for (a, b, x) in [(1e-17, 2e-17, 1.0), (0.5, 1e-10, 2.0), (1e-300, 1.5, 3.0), (0.5, 1e10, 5.0), (1e5 + 0.5, 1e5 + 2.5, 3.0), (1e5 + 0.5, 1.5, -3.0), (30.5, 1.5, -40.0),
+                      (0.5, 1.5, 1e-300), (0.5, 1.5, -1e-300), (0.5, 1.5, 5e-324), (2.5, 1.5, -1e300), (0.5, 1.5, -1e10), (-0.5, 1.5, -1e10),
+                      (0.5, 1.5, 709.0), (0.5, 1.5, 709.7), (1.5, 1.5, 709.78), (1.5, 2.5, 709.78), (1.5, 0.5, 709.5)]:
+        pts.append(("large", a, b, x))
+    # Cancellation: a > b > 0 with x < 0 (oscillatory region).
+    for (a, b, x) in [(10.5, 3.5, -5.0), (20.5, 5.5, -2.0), (50.5, 20.5, -8.0), (6.5, 2.5, -30.0)]:
+        pts.append(("cancel", a, b, x))
+    for _ in range(40):
+        pts.append(("random", _hrnd(-15, 15), _hrnd(0.1, 20), _hrnd(-25, 25)))
+    for _ in range(20):
+        pts.append(("random", _hrnd(0.05, 8), _hrnd(0.05, 8), _hrnd(-120, 120)))
+    pts += [("benchmark", *p) for p in HYP_BENCH_H1]
+    pts += [("review", *p) for p in HYP_REVIEW_H1]
+    return pts
+
+
+def _hu_points():
+    pts = []  # (kind, a, b, x)
+    for (a, b) in [(0.5, 0.5), (0.5, 1.5), (2.5, 1.5), (1.25, -0.75), (-0.5, 2.5), (("dd", D3), ("dd", 2 * D3)), (3.0, 0.25), (0.1, 3.7), (5.5, 9.25)]:
+        for x in (1e-3, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0):
+            pts.append(("regular", a, b, x))
+    # Integer b: the logarithmic cases, both signs, and b near an integer.
+    for b in (1.0, 2.0, 3.0, 0.0, -1.0, -2.0, 5.0, 12.0):
+        for a in (0.5, 1.5, 2.0, 0.25, -0.5, 7.0):
+            for x in (0.01, 0.7, 3.0):
+                pts.append(("integer_b", a, b, x))
+    for b in (1.0, 2.0, 0.0, -1.0):
+        for delta in (2.0**-30, -(2.0**-30), 1e-6, -1e-6, 1e-3):
+            for x in (0.3, 2.0):
+                pts.append(("near_integer_b", 0.75, b + delta, x))
+    # Both sides of the switches in x: 1 (series / quadrature), 40 (quadrature / asymptotic).
+    for (a, b) in [(0.5, 1.5), (2.5, 4.5), (-0.5, 3.5), (1.5, 0.5), (3.0, 3.0)]:
+        for x in (_hnext(1.0, -1), 1.0, _hnext(1.0, 1), _hdd(1.0, 2.0**-60), _hdd(1.0, -2.0**-60),
+                  _hnext(40.0, -1), 40.0, _hnext(40.0, 1), _hdd(40.0, 2.0**-48), _hdd(40.0, -2.0**-48), 100.0, 700.0):
+            pts.append(("switch", a, b, x))
+    # Negative integer a (polynomials) and 1 + a - b a nonpositive integer; a = 0.
+    for (a, b) in [(-3.0, 2.5), (-10.0, 0.5), (-4.0, -2.5), (-60.0, 1.5), (-2.0, 1.0), (-1.0, 3.0), (0.0, 1.5), (0.5, 1.5), (-0.5, -0.5), (2.5, 4.5)]:
+        for x in (1e-3, 0.5, 3.0, 50.0):
+            pts.append(("poly", a, b, x))
+    # Large and small x, parameters, subnormal results.
+    for (a, b, x) in [(0.5, 1.5, 1e-300), (0.5, 1.5, 1e-10), (1.5, 0.5, 1e-300), (2.5, 3.5, 1e-300), (1.0, 1.0, 1e5), (1.0, 1.0, 1e300), (0.5, 1.5, 1e300), (0.5, 1.5, 700.0),
+                      (30.5, 1.5, 700.0), (2.5, 0.5, 1e10), (1e-17, 0.5, 100.0), (-1e-17, 0.5, 100.0), (-0.9999999999999999, 0.5, 200.0), (1e-15, 0.5, 50.0), (-1e-12, 2.5, 25.0),
+                      (1e-20, 10.0, 0.01), (-1e-20, 15.0, 0.1), (1e-40, 20.0, 0.002), (2.5, -1e-12, 15.0), (0.75, -1e-13, 3.0), (2.5, 1e-12, 15.0), (1.0, 1.0, 5e-324), (0.5, 2.5, 1e-320)]:
+        pts.append(("large", a, b, x))
+    # gh-15650: b = 1, small x, a near 0.
+    for a in (0.21581740448533887, 0.0030949064301273865, -0.010678995342969011, -0.06556622211831487, -0.21628242470175185, 1e-5, -1e-5):
+        for x in (1e-5, 1e-3, 0.1, 0.9):
+            pts.append(("b_one", a, 1.0, x))
+    for _ in range(40):
+        pts.append(("random", _hrnd(-6, 12), _hrnd(-6, 12), _hrnd(0.01, 60)))
+    for _ in range(10):
+        pts.append(("random", _hrnd(0.01, 40), _hrnd(0.01, 40), _hrnd(1.0, 900)))
+    pts += [("benchmark", *p) for p in HYP_BENCH_HU]
+    pts += [("review", *p) for p in HYP_REVIEW_HU]
+    return pts
+
+
+HYP_NAMES = ["hyp2f1", "hyp1f1", "hyperu"]
+
+
+def _hyp_cases():
+    return {
+        "hyp2f1": (4, _h2_points(), mp_hyp2f1_ref, sc.hyp2f1),
+        "hyp1f1": (3, _h1_points(), mp_hyp1f1_ref, sc.hyp1f1),
+        "hyperu": (3, _hu_points(), mp_hyperu_ref, sc.hyperu),
+    }
+
+
+def write_hyp_reference(only=None):
+    DATA.mkdir(parents=True, exist_ok=True)
+    for name, (nargs, points, mpf, scf) in _hyp_cases().items():
+        if only and name not in only:
+            continue
+        cols = ",".join(f"{n}_hi,{n}_lo" for n in (["a", "b", "c", "x"] if nargs == 4 else ["a", "b", "x"]))
+        lines = [HEADER, f"# {name}: hypergeometric reference points (#15); kind is the regime the point exercises (documentation only); scale = |f| + sum |p df/dp| is the a priori error scale of tests/hypergeometric.rs\n",
+                 f"# columns: kind,{cols},ref_hi,ref_lo,scale,scipy\n"]
+        unresolved = []
+        for p in points:
+            kind, rest = p[0], p[1:]
+            args = [arg(a) for a in rest]
+            try:
+                v = stable(mpf, *[mpv(a) for a in args])
+            except (ValueError, ZeroDivisionError, RuntimeError, mp.libmp.NoConvergence) as error:
+                unresolved.append((kind, args, str(error).splitlines()[0]))
+                continue
+            if v is None or isinstance(v, mp.mpc):
+                unresolved.append((kind, args, "complex or undefined"))
+                continue
+            ref = dd(v)
+            try:
+                scale = hyp_scale(mpf, [mpv(a) for a in args], v)
+            except (ValueError, ZeroDivisionError, RuntimeError, mp.libmp.NoConvergence) as error:
+                unresolved.append((kind, args, "scale: " + str(error).splitlines()[0]))
+                continue
+            if all(lo == 0.0 for _, lo in args):
+                with np.errstate(all="ignore"):
+                    sv = fmt(scf(*[hi for hi, _ in args]))
+            else:
+                sv = ""
+            row = [kind] + [fmt(c) for a in args for c in a] + [fmt(ref[0]), fmt(ref[1]), fmt_scale(scale), sv]
+            lines.append(",".join(row) + "\n")
+        if unresolved:
+            for u in unresolved:
+                print("UNRESOLVED", name, *u, flush=True)
+            raise RuntimeError(f"{len(unresolved)} unresolved references for {name}: generation fails")
+        (DATA / f"{name}.csv").write_text("".join(lines))
+        print(name, len(points))
+
+
+# SciPy's non-finite and zero results. `expected` is the value of xsf at the pinned commit
+# (the `f64` kernels are ports of it, `Df64` returns the same), `scipy` that of SciPy 1.16.3.
+# xsf's hyperu at x = 0 is newer than SciPy 1.16.3 (gh-542: for b > 1 and a = -m, (-1)^m (b)_m,
+# and the sign of 1/Gamma(a) otherwise), the cases are listed in XSF_HYP_OVERRIDES.
+HYP_SPECIAL = [
+    ("hyp2f1", sc.hyp2f1, [(1.0, 1.0, 0.0, 0.5), (1.0, 1.0, -1.0, 0.5), (-2.0, 1.0, -1.0, 0.5), (1.0, 1.0, 1.0, 1.0), (1.0, 1.0, 2.0, math.inf),
+                           (1.0, 1.0, 2.0, -math.inf), (math.nan, 1.0, 1.0, 0.5), (1.0, math.nan, 1.0, 0.5), (1.0, 1.0, math.nan, 0.5), (1.0, 1.0, 1.0, math.nan),
+                           (math.inf, 1.0, 2.0, 0.5), (1.0, 2.0, 3.0, 1.0), (0.5, 0.5, 1.0, 1.0), (-7.0, 1.0, -5.0, 0.5),
+                           (-3.0, 1.0, 0.0, 0.5), (0.0, 1.0, 0.0, 0.5)]),
+    ("hyp1f1", sc.hyp1f1, [(1.0, -1.0, 0.5), (1.0, 0.0, 0.5), (0.0, 0.0, 1.0), (0.0, -1.0, 1.0), (1.0, 2.0, math.inf), (1.0, 2.0, -math.inf), (-1.0, 2.0, math.inf),
+                           (1.0, 2.0, 1000.0), (1.0, 2.0, 800.0), (math.inf, 2.0, 1.0), (math.nan, 2.0, 1.0), (1.0, math.nan, 1.0), (1.0, 2.0, math.nan), (1.0, 2.0, 0.0),
+                           (0.0, 2.0, 5.0), (-3.0, 2.5, 0.0)]),
+    ("hyperu", sc.hyperu, [(1.0, 1.0, 0.0), (1.0, 2.0, 0.0), (-1.5, 2.0, 0.0), (0.5, 2.0, 0.0), (1.0, 0.5, 0.0), (-1.5, 0.5, 0.0), (1.0, 1.0, math.inf), (math.inf, 1.0, 1.0),
+                          (1.0, math.inf, 1.0), (math.nan, 1.0, 1.0), (1.0, math.nan, 1.0), (1.0, 1.0, math.nan), (1.0, 1.0, -1.0), (0.0, 0.0, 1.0), (1.0, 1.0, -0.0), (1.0, 1.0, 1e300),
+                          (-3.0, 2.5, 0.0), (0.0, 2.0, 0.0), (-2.0, 1.5, 0.0), (-4.0, 1e306, 0.0), (-3.0, 1e306, 0.0), (-0.5, 2.0, 0.0), (-2147483648.5, 2.0, 0.0), (0.0, 1.0, 1.0)]),
+]
+
+
+# Values of the pinned xsf kernels (traced by hand through the C source of chgm, cephes hyp2f1 and
+# hyperu) where SciPy 1.16.3 differs: SciPy's ufuncs special-case poles and infinite arguments.
+XSF_HYP_OVERRIDES = {
+    ("hyp1f1", (1.0, -1.0, 0.5)): -math.inf,
+    ("hyp1f1", (0.0, 0.0, 1.0)): math.nan,
+    ("hyp1f1", (0.0, -1.0, 1.0)): 1.0,
+    ("hyp1f1", (1.0, 2.0, math.inf)): math.nan,
+    ("hyp1f1", (-1.0, 2.0, math.inf)): math.nan,
+    ("hyp1f1", (math.inf, 2.0, 1.0)): math.inf,
+    ("hyperu", (1.0, 1.0, math.inf)): 0.0,
+}
+
+
+def xsf_hyp_value(name, args, scipy_value):
+    """xsf's value at the pinned commit where it differs from SciPy 1.16.3 (hyperu at x = 0, gh-542; poles)."""
+    if (name, tuple(args)) in XSF_HYP_OVERRIDES:
+        return XSF_HYP_OVERRIDES[(name, tuple(args))]
+    if name == "hyperu" and args[2] == 0.0 and args[1] > 1.0:
+        a, b = args[0], args[1]
+        fa = math.floor(a)
+        odd = a < 0.0 and math.isfinite(a) and math.fmod(fa, 2.0) != 0.0
+        if a <= 0.0 and a == fa and math.isfinite(a):
+            r = 1.0
+            k = 0.0
+            while k < -a and k < 171.0 and math.isfinite(r):
+                r *= b + k
+                k += 1.0
+            return -r if odd else r
+        return -math.inf if odd else math.inf
+    return scipy_value
+
+
+# Overflowing values where `specials` returns the limit and xsf does not (found by the full-run
+# rehearsal of tenferro-sci-benchmark, #15): `2F1(0.25, 0.75; -5e-324; 0.5)` is `a b x / c` and
+# beyond, `-inf` (xsf takes a `c` within `1e-13` of 0 for its pole, `+inf`); `M(0.25, 2.5, x)`
+# grows like `e^x` (the scaled sum of `specials` dropped the infinite `e^x` term and returned
+# `2.6e-38`). The generation checks each sign and overflow against mpmath.
+HYP_LIMITS = [
+    ("hyp2f1", (0.25, 0.75, -5e-324, 0.5), -1.0),
+    ("hyp2f1", (0.25, 0.75, 5e-324, 0.5), 1.0),
+    ("hyp2f1", (0.25, 0.75, -5e-324, -0.75), 1.0),
+    ("hyp1f1", (0.25, 2.5, 1e150), 1.0),
+    ("hyp1f1", (0.25, 2.5, 1e300), 1.0),
+    ("hyp1f1", (-0.25, 2.5, 1e150), -1.0),  # Gamma(b)/Gamma(a) e^x x^(a-b) with Gamma(-0.25) < 0
+    # The review of PR #115: `tiny_c` gave up where `h(0)` overflows and xsf's `+inf` was returned.
+    ("hyp2f1", (1000.0, 1000.0, -1e-305, 0.95), -1.0),
+    # The review of PR #115: DLMF 15.8.7's prefactor overflowed to `+inf`; the value underflows
+    # (sign 0: checked by Pfaff's transformation, a polynomial since `c - b = -1500`).
+    ("hyp2f1", (2000.5, 1501.5, 1.5, -1e6), 0.0),
+]
+
+
+def hyp2f1_pfaff_polynomial(a, b, c, x):
+    """`2F1(a, b; c; x) = (1 - x)^(-a) 2F1(a, c - b; c; x / (x - 1))` (DLMF 15.8.1) for `c - b` a
+    non-positive integer `-n`, where the second factor is a polynomial of degree `n`: exact where
+    mpmath's `hyp2f1` cannot converge (`b - a` an integer at `x = -1e6`)."""
+    a, b, c, x = (mp.mpf(v) for v in (a, b, c, x))
+    n = int(b - c)
+    assert c - b == -n and n >= 0
+    z = x / (x - 1)
+    poly = mp.fsum(mp.rf(a, j) * mp.rf(-n, j) / (mp.rf(c, j) * mp.factorial(j)) * z**j for j in range(n + 1))
+    return (1 - x) ** (-a) * poly
+
+
+def hyp_limit(name, args, sign):
+    """The overflowing value of `name(args)` as `copysign(inf, sign)`, checked against mpmath.
+
+    mpmath's functions directly at 128 bits (the sign and the binary exponent are all that is
+    checked): the reference wrappers raise the working precision with the size of the argument,
+    which for `x = 1e300` does not finish."""
+    if sign == 0:
+        # An underflow to `+0` or `-0` (the sign of the value): `hyp2f1_pfaff_polynomial` at 6000 bits.
+        with mp.workprec(6000):
+            v = hyp2f1_pfaff_polynomial(*args)
+        if not (v != 0 and abs(v) < mp.mpf(2) ** -1075):
+            raise RuntimeError(f"{name}{args}: {mp.nstr(v, 8)} does not underflow")
+        return math.copysign(0.0, float(mp.sign(v)))
+    f = {"hyp2f1": mp.hyp2f1, "hyp1f1": mp.hyp1f1}[name]
+    with mp.workprec(128):
+        v = f(*[mp.mpf(a) for a in args])
+    if not (abs(v) > mp.mpf(1.7976931348623157e308) and mp.sign(v) == sign):
+        raise RuntimeError(f"{name}{args}: mpmath gives {mp.nstr(v, 8)}, not an overflow of sign {sign}")
+    return math.copysign(math.inf, sign)
+
+
+def write_hyp_special_values():
+    lines = [HEADER, "# columns: function,a,b,c,x,expected,scipy  (expected: xsf at the pinned commit; hyp1f1 and hyperu leave unused arguments empty)\n"]
+    for name, f, cases in HYP_SPECIAL:
+        for args in cases:
+            with np.errstate(all="ignore"):
+                v = float(f(*args))
+            e = xsf_hyp_value(name, args, v)
+            # hyp1f1 and hyperu keep the column layout: a, b, (c empty), x
+            padded = [args[0], args[1], "", args[2]] if len(args) == 3 else list(args)
+            lines.append(",".join([name] + [fmt(x) if x != "" else "" for x in padded] + [fmt(e), fmt(v)]) + "\n")
+    lines.append("# expected = the limit, checked against mpmath (HYP_LIMITS): xsf differs; scipy = nan where not\n")
+    lines.append("# evaluated (SciPy 1.16.3's hyp1f1 at x = 1e150 did not return within 60 s; at 1e8 it returns inf at once)\n")
+    for name, args, sign in HYP_LIMITS:
+        f = {"hyp2f1": sc.hyp2f1, "hyp1f1": sc.hyp1f1}[name]
+        if name == "hyp1f1" and abs(args[2]) > 1e100:
+            v = math.nan
+        else:
+            with np.errstate(all="ignore"):
+                v = float(f(*args))
+        e = hyp_limit(name, args, sign)
+        padded = [args[0], args[1], "", args[2]] if len(args) == 3 else list(args)
+        lines.append(",".join([name] + [fmt(x) if x != "" else "" for x in padded] + [fmt(e), fmt(v)]) + "\n")
+    (DATA / "hypergeometric_special_values.csv").write_text("".join(lines))
+
+
 if __name__ == "__main__":
     import sys
 
@@ -3058,6 +3690,19 @@ if __name__ == "__main__":
     if only == ["kelvin"]:
         write_reference(KELVIN)
         write_kelvin_special_values()
+        raise SystemExit(0)
+    if only == ["hyp"]:
+        write_hyp_reference()
+        write_hyp_special_values()
+        raise SystemExit(0)
+    if only and all(n in HYP_NAMES for n in only):
+        # One or more of the tables by name (`hyp1f1`): only those reference files. Before #143
+        # these names fell through to `write_reference`, which has no hypergeometric table, and
+        # wrote nothing.
+        write_hyp_reference(only)
+        raise SystemExit(0)
+    if only == ["hyp_special"]:
+        write_hyp_special_values()
         raise SystemExit(0)
     if only == ["tables"]:
         write_tables()

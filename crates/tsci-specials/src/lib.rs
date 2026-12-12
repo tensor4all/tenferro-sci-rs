@@ -3,14 +3,15 @@
 //! Generic functions at the crate root accept [`Real`], implemented for `f64`
 //! and, only with the opt-in `xprec` feature (`tsci-specials = { features = ["xprec"] }`; off by
 //! default), for `xprec::Df64`. New scalar APIs explicitly marked `f64` only
-//! are exceptions. Without the feature `Df64` is not a `Real`, so code that
-//! passes a `Df64` does not compile; it never silently runs in `f64`. Turning
-//! the feature on adds the `Df64` instances of the generic functions (about 32
-//! significant digits, checked against mpmath at 1e-29 to 1e-30) and the
-//! `xprec` dependency; nothing else changes. The two types use different
-//! algorithms ([`Strategy`]):
+//! are exceptions; the convenience functions in the mapping table remain `f64`
+//! only with or without `xprec`. Without the feature `Df64` is not a `Real`, so
+//! code that passes a `Df64` to a generic special function does not compile; it
+//! never silently runs in `f64`. Turning the feature on adds the `Df64` instances
+//! of the generic functions (about 32 significant digits, checked against
+//! mpmath at 1e-29 to 1e-30) and the `xprec` dependency. The two types use
+//! different algorithms ([`Strategy`]):
 //!
-//! * **`f64`** runs kernels ported from SciPy's
+//! * **`f64`** generally runs kernels ported from SciPy's
 //!   [xsf](https://github.com/scipy/xsf) (Cephes). Per-function documentation
 //!   states accuracy bounds and the range corrections that differ from SciPy.
 //!   Where xsf's kernel was inaccurate
@@ -18,7 +19,8 @@
 //!   DLMF (its documentation and module header say so; for example the
 //!   polynomial approximations of [`exp1`] and the tables of [`i0`]).
 //!   The real-order modified Bessel ratios use a shared Perron fraction
-//!   evaluated directly in the caller's arithmetic.
+//!   evaluated directly in the caller's arithmetic. Incomplete beta
+//!   uses independent precision-adaptive formulas for both scalar types.
 //! * **`Df64`** (feature `xprec` only) runs algorithms for its own precision,
 //!   because Cephes' rational approximations stop at double precision: series,
 //!   asymptotic expansions and recurrences truncated at the type's epsilon, and
@@ -40,6 +42,8 @@
 //! | `gammaln(x)` | [`lgamma`] | 1e-29 |
 //! | `gammasgn(x)` | [`gammasgn`] | exact |
 //! | `rgamma(x)` | [`rgamma`] | 1e-29 |
+//! | `betainc(a,b,x)`, `betaincc(a,b,x)` | [`betainc`], [`betaincc`] | `3e-29 + 64 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; see [`betainc`] |
+//! | `betaincinv(a,b,p)`, `betainccinv(a,b,q)` | [`betaincinv`], [`betainccinv`] | Same bound relative to the nearer endpoint; see [`betaincinv`] |
 //! | `gammainc(a,x)`, `gammaincc(a,x)` | [`gammainc`], [`gammaincc`] | `2e-29 + 32 ε abs(ln(result))`, `ε=2^-106`, plus 4 minimum-subnormal units; see [`gammainc`] |
 //! | `gammaincinv(a,p)`, `gammainccinv(a,q)` | [`gammaincinv`], [`gammainccinv`] | `2e-29` relative, plus 4 minimum-subnormal units |
 //! | `_iv_ratio(v,x)` | [`iv_ratio`] | `2e-29` relative plus four minimum-subnormal units; real order `v >= 1/2` |
@@ -95,6 +99,17 @@
 //! | `logit(x)` | [`logit`] | 1e-30 |
 //! | `expit(x)` | [`expit`] | 1e-30 |
 //! | `log_expit(x)` | [`log_expit`] | 1e-30 |
+//! | `logsumexp(a, b=None, return_sign=False)` | [`logsumexp`], [`logsumexp_with_weights`], [`logsumexp_with_sign`] | f64 only; SciPy parity and mpmath `rtol=5e-15`, `atol=2e-15`; signed empty and infinite sums preserve SciPy's signs (-1 and NaN), which differ from the mathematical signs (0 and ±1) |
+//! | `softmax`, `log_softmax` | [`softmax`], [`log_softmax`] | f64 only; `rtol=5e-15`, `atol=2e-15`; empty slices return empty vectors (SciPy raises `ValueError`) |
+//! | `softplus(x)` | [`softplus`] | f64 only; `rtol=3e-15`, `atol=2e-16` |
+//! | `comb(N, k, exact=False, repetition=False)` | [`comb`], [`comb_exact`] | f64 path: `rtol=8e-14`, `atol=2e-14`; exact integer path returns `u128` or a typed overflow error |
+//! | `perm(N, k, exact=False)` | [`perm`], [`perm_exact`] | f64 path: `rtol=8e-14`, `atol=2e-14`; exact integer path returns `u128` or a typed overflow error |
+//! | `factorial(n, exact=False)` | [`factorial`], [`factorial_exact`] | f64 path: `rtol=8e-15`, `atol=2e-15`; exact integer path returns `u128` or a typed overflow error |
+//! | `factorial2(n, exact=False)`, `factorialk(n, k, exact=False)` | [`factorial2`], [`factorial2_exact`], [`factorialk`], [`factorialk_exact`] | f64 paths require finite integer `n` and use `rtol=2e-14`, `atol=2e-14`; exact paths return `u128` or typed errors |
+//! | `entr(x)`, `rel_entr(x, y)`, `kl_div(x, y)` | [`entr`], [`rel_entr`], [`kl_div`] | f64 only; `rtol=5e-15` for `entr` and `8e-15` for the other two, `atol=2e-15`; near `x=y`, `kl_div` uses a cancellation-free series and is checked with `rtol=8e-15`, `atol=0`; SciPy 1.16.3 returns zero for the recorded near-equality cases; infinite positive operands follow SciPy's NaN result |
+//! | `huber(delta, r)`, `pseudo_huber(delta, r)` | [`huber`], [`pseudo_huber`] | f64 only; `huber`: `rtol=5e-15`, `atol=2e-15`; `pseudo_huber`: `rtol=8e-15`, `atol=2e-15` |
+//! | `powm1(x, y)` | [`powm1`] | f64 only; Boost.Math behavior, SciPy parity and mpmath `rtol=8e-15`, `atol=2e-15`; negative bases with even integer `y` use the stable positive-base `log1p`/`expm1` path near `x=-1` |
+//! | `diric(x, n)` | [`diric`] | f64 only; positive integer `n`, `rtol=5e-14`, `atol=2e-15`; SciPy 1.16.3 returns 1 for the recorded small-nonzero-`x`, large-`n` probes, which are checked against mpmath instead |
 //! | `sinpi(x)` (xsf `sinpi`) | [`sinpi`] | 1e-30 |
 //! | `cospi(x)` (xsf `cospi`) | [`cospi`] | 1e-30 |
 //! | `sindg(x)` | [`sindg`] | 1e-30 |
@@ -159,13 +174,21 @@
 //! | `k0(x)`, `k1(x)`, `k0e(x)`, `k1e(x)` | [`k0`], [`k1`], [`k0e`], [`k1e`] | 1e-30 (measured within `6 2^-106`, 7.4e-32, against Arb; results below 1e-292 have a subnormal low word: `f64` accuracy there) |
 //! | `kn(n, x)` | [`kn`] | `(3.5 abs(n) + 40) 2^-106`, about `4.3e-32 abs(n) + 4.9e-31` (linear cost below `abs(n) = 1000`, then constant-work Debye; results below about 1e-292 have a subnormal low word); `f64` is xsf's series for `x <= 2`, `abs(n) <= 31`, a stable recurrence for `x > 2`, within `abs(n)/2 + 4` ulp, and Debye's expansion for `abs(n) >= 32`, within 4 ulp at a cost independent of `n` (`docs/upstream-issues.md`) |
 //! | `yn(n, x)` | [`yn`] | `Df64`: `(4 abs(n) + 128) 2^-106`, about `4.9e-32 abs(n) + 1.6e-30`, times the modulus `M_n(x) = sqrt(J_n(x)^2 + Y_n(x)^2)` for `abs(n) >= 2`: relative for `x <= n` (`M_n` within 16 % of `abs(Y_n)` there), absolute in units of the amplitude `M_n >= sqrt(2/(π x))` next to the zeros (see [`yn`]); linear below `abs(n) = 1000`, bounded transition recurrence up to `abs(n) < 16384`, then constant-work Debye/Airy; `f64`: at most 66 ULP of `M_n` on 9,637 Arb points for `2 <= n <= 1000` (xsf: 98), no sign or class failures, and no per-order maximum above xsf's (see [`yn`]); `n = 0`, `±1` as `y0`, `y1` |
+//! | `hyp2f1(a, b, c, x)` | [`hyp2f1`] | **`Df64`**, a priori (independent of the measured result): `C 2^-104 (scale + (m + 1/dist) abs(f))`, `C = 256`, `scale = abs(f) + sum abs(p df/dp)` over the arguments that are not exact integers (the condition number times `abs(f)`, `tests/data`), `m` the length of the recurrence (the most negative of `a`, `b`, `c - a`, `c - b`) and `dist` the distance of `c - a - b` (`1/2 < x < 1`) or `b - a` (`x < -1`) from an integer where it is not zero (the two terms of DLMF 15.8.4 and 15.8.2 carry `1/sin(π dist)` and cancel); relative `5e-24` where the series cancels by up to `1e8` (`c` a negative non-integer with `x < 0`, or `a`/`b` a non-integer below `-1` with `x < 1`) and where a recurrence or the integration below gives the value (they keep 78 of 104 bits; on the random points of the mid-size benchmark two values of 18,690 exceed it, by 2 and 13 times, with condition numbers 0.12 and 54). Algorithms: DLMF 15.2.1 for `x <= 1/2` and, above, where it cancels by at most 16 up to `x = 0.9` (all parameters positive up to `x = 0.92`, or `c - a - b` within 0.1 of an integer up to `x = 0.99`), 15.8.4 and the logarithmic case 15.8.10 otherwise, Euler 15.8.1 for a negative integer `c - a - b`, Pfaff 15.8.1 for `x < 0` (the form with positive parameters), the polynomial recurrence in the degree (15.5.11) for `a` or `b` a non-positive integer (`c > 0` or degree above `abs(c)`; accepted where its own forward error bound stays within the bits it may lose, else 15.8.7, Pfaff or the series with their cancellation checks; for `c - b = -n` with `n` below the degree Euler 15.8.1 first, `(1 - x)^(m - n)` times a polynomial of degree `n`, where the wanted solution is minimal), the same recurrence in a negative non-integer `a` or `b`, also in Euler's form 15.8.1 (`negative_parameter_recurrence`, accepted only where the errors of its two start values are amplified by less than the bits it may lose and a second run from a neighbouring start agrees: past `a = c` the wanted solution can turn minimal, which the first measure does not see), the Gauss series in `x`, in Euler's form or in Pfaff's `x/(x-1)` with the term on its own binary exponent where the others fail (`direct_series`: a large negative `c` passes the terms far beyond the range of the type), the relation in `c` (15.5.18) run down from a large positive `c` for a negative non-integer `c` (`c_recurrence`, with the same two checks), and last the hypergeometric equation (15.10.1) integrated in Taylor steps from a point near 0 where the series does not cancel (`ode`, accepted where the amplification of its errors, estimated with the transfer matrix of the solutions and the Wronskian 15.10.3, stays within the bits it may lose; at most 8,000 steps), 15.8.7 and Chu-Vandermonde at `x = 1`. **Declared `Df64` fallbacks (the `f64` kernel, tested bit for bit):** `a` and `b` both non-integers below `-5` with `x < 0` where the recurrence in `a` amplifies errors by more than `2^48` (or its second run disagrees) (the tests accept the kernel's value or the recurrence's value within `1e-16`; with a growth of `2^26` to `2^48` the recurrence keeps `1e-23` to `1e-16`, better than the kernel's `1e-12` there; the three rows of the data with `a`, `b` near `-24` and `x` near `-2` lose `2^39` to `2^58`), a series that cancels by more than `1e8`, more than 20,000 series terms, an integer `c - a - b` above 2,000, `x > 1` other than `(1 - x)^(-n)` (NaN and `±∞` as xsf), `c = 0` with `a = 0` or `b = 0`, non-finite arguments, and the large-parameter points where no algorithm passes its check (below). **`f64`:** for `max(abs(a), abs(b), abs(c)) > 20` the adaptive algorithms evaluated in `f64` (xsf's Cephes kernel returns NaN, an infinity or a grossly wrong value on 8% of random points with parameters up to `1e3`; the adaptive algorithms on 0.25%, `Df64` on 0.18%: the points where none of them passes its check and the kernel's value is returned, in every range of `x` but `0.9 < x < 1`, most often `1/2 < x < 0.9` with large `a` and `b` of opposite signs and `-1 < x < -1/2` with `a` and `b` of the same sign: the remaining region of #15, measured by the mid-size benchmark). Below: xsf's `cephes::hyp2f1` with the `a priori` bound `64 2^-52 (scale + m abs(f))`; where xsf is wrong it is routed to the adaptive algorithms (evaluated in `f64`): `0.9 < x < 1` (xsf is wrong there beyond the conditioning: 212 for 8.56 and `∞` for 8.7 at `x = 1 - 2^-53` with `c - a - b` within 0.05 of an integer, 29% at `hyp2f1(-0.0258, -0.0357, -0.00556, 1 - 1.4e-15)` where `64 2^-52 (1 + κ)` is 16%, `2e-8` at `hyp2f1(-16.6, 11.7, -0.048, 1 - 2.1e-4)` with `κ = 94`; the `near-one` rows of the data), `0 < abs(c) < 2^-1000` with `x < 1` (the limit in `c` of the adaptive code: xsf's series returned `1` for `hyp2f1(1e-162, 1e-162, 1e-323, 0.5) = 1.07`), a non-finite value, and a NaN for a polynomial that ends before the pole of `c` (`hyp2f1(10, -1, -10, -1) = 0`); for `a` and `b` non-integers below `-5` with `x < 0` (the oscillating region: xsf is wrong by up to 48% at `hyp2f1(-30.5, -5.5, 40.5, -1.25)` and `1e-10` elsewhere) the adaptive recurrence is used when it amplifies errors by less than `2^16` and its second run agrees, else xsf's value (tolerance `1e-9 scale`). Whatever the algorithm, these regions have relative tolerances: `1/2 < x < 1` with `c - a - b` near an integer (`2^-52/dist`, at most `1e-6`), `x < -1` with `b - a` near an integer (`2^-52/dist`, at most `1e-6`, `1e-7` at an integer), and `0.9 < x < 1` (`1e-12`); on the xsref rows `f64` passes xsf's criterion or `64 2^-52 (1 + κ)` with `κ` the condition number (central differences) |
+//! | `hyp1f1(a, b, x)` | [`hyp1f1`] | **`Df64`**, a priori: `C 2^-104 (scale + m abs(f))`, `C = 256`, `m = -a` for `x >= 0` and `-(b - a)` for `x < 0` where negative (the recurrence length). Algorithms: Kummer's transformation 13.2.39 for `x < 0`; the asymptotic expansion 13.7.2 for `abs(x) >= 20` where the first sum reaches `ε` (and, for `x < 0`, the second sum's truncation error times `e^(-abs(x))` is below `ε abs(f)`); for a non-positive integer `a` the Laguerre recurrence in the degree (18.9.1, up to 4,194,304); otherwise the series with the term on its own binary exponent (`series_sc`) where it cancels by at most 16, else, checked against the series wherever the series' own error bound is below `1e-2`: for `b > 0`, `a < 0`, `x >= b` the recurrence in `a` and then jointly in `a` and `b` and in `b` (13.3.1, 13.3.4, 13.3.2; the design of Boost 1.92's `hypergeometric_1F1_backwards_recursion_on_b_for_negative_a`), for `x >= 10` the differential equation integrated forwards in Taylor steps from `x0 = 5` (stable: `M` grows like `e^x`), else the recurrence in `a` downwards from `a0` in `(0, 1)` (13.3.1; `downward_recurrence`); for `b < 0` and `a > 0` the Wronskian with `M(a+n, b+n)` by Miller's algorithm (13.2.33, 13.3.3), else the recurrence in `b` downwards from `b0` in `(0, 1]` (13.3.2). **Declared `Df64` fallbacks:** a pole of `b` before the series terminates, non-finite arguments, and where neither the expansion, the series (20,000 terms) nor a recurrence applies (`abs(a)` above 4,194,304, `abs(x)` beyond 709 without the expansion, a cancelling series whose recurrences all fail their checks). **`f64`:** the adaptive algorithms evaluated in `f64`, with the same a priori bound for `C 2^-52`; xsf's `chgm` only for the declared fallbacks and non-finite arguments (it is grossly wrong on 10% of random points with parameters up to `1e3`: NaN at `hyp1f1(100000.5, 1.5, -3)`, the wrong sign at `hyp1f1(50.5, 10.25, -20)`) |
+//! | `hyperu(a, b, x)` | [`hyperu`] | **`Df64`**, a priori: `C 2^-104 (scale + m abs(f))`, `C = 256`, `m` the larger of `-a` and `-(a - b + 1)` where negative. Algorithms: the polynomials `a = -m` and `a - b + 1 = -m` (13.2.7, 13.2.40) by the Laguerre recurrence (`U(-m, b, x) = (-1)^m (b)_m M(-m, b, x)`) up to 20,000; the asymptotic expansion 13.7.3 for `x >= 40` where it reaches `ε`; where Miller's algorithm applies cheaply (a start index up to 4,096), the Wronskian `W{M, U} = -Γ(b)/Γ(a) x^(-b) e^x` (13.2.34) with `U(a+1, b)/U(a, b)` from the recurrence in `a` (13.3.7) run backwards (in the form `(a, b)` or `(a - b + 1, 2 - b)` of 13.2.40 where the two roots of its characteristic equation do not exchange roles between `a` and infinity, `miller_valid`); the Kummer series 13.2.42 (non-integer `b`, with `M` from `hyp1f1`) or the logarithmic series 13.2.9 (integer `b`) where their cancellation is below 64 (exactly zero where both parts lie below the subnormal range); the Wronskian with a longer recurrence (up to 8,192); and, where it is not, the differential equation `x u'' + (b - x) u' - a u = 0` integrated downwards in Taylor steps (at most 8 long) from the expansion at `x0` in `80, 160, ..., 5120` (U is the dominant solution going down, so the integration is stable); for `abs(a) < 1e-3` the origin series with a cancellation up to `1e9`; where nothing else applies the non-integer `b` series with a cancellation up to `1e6`. **Declared `Df64` fallbacks:** where none of these applies (an integer `b` whose logarithmic series cancels by more than 64 with `x` too small for the Wronskian, a non-integer `b` series cancelling by more than `1e6`), integer `abs(b)` above 200, `abs(a)` or `abs(a - b + 1)` so large that the expansion does not start by `x0 = 5120`, non-finite arguments, `x = 0` with `b` other than the xsf conventions, `x < 0` (NaN). **`f64`:** the adaptive algorithms evaluated in `f64`, with the same a priori bound for `C 2^-52` (and on the xsref rows xsf's criterion or `64 2^-52 (1 + κ)`, `κ` by central differences, near a zero of `U`); xsf's wrapper only for `x <= 0`, non-finite arguments and the declared fallbacks (`chgu` is wrong or non-finite on 2.5% of random points with parameters up to `1e3`, `chgu` and `chgubi` take 110 to 270 us per call on average over each range of `x` there); the full xsref hyperu table (250,639 rows) passes |
+//! | `hyp0f1(v, x)` | not provided: xsf computes it through the real-order `cyl_bessel_i` and `cyl_bessel_j`, which this crate does not have yet (real-order `J_v` is open under #13) | - |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
 //!
 //! The `roots_*` Gauss quadrature constructors always use `f64`, including when
 //! the `xprec` feature is enabled. Each [`GaussRule`] includes its nodes,
-//! weights, and the weight-function integral `mu`. Their supported order range
-//! is `1..=4096`.
+//! weights, and the weight-function integral `mu`. The order limit is per family:
+//! the nine eigensolve-backed constructors (Legendre, Jacobi, Laguerre, generalized
+//! Laguerre, Hermite, normalized Hermite, Gegenbauer, shifted Legendre, shifted Jacobi)
+//! accept `1..=4096`; the six Chebyshev constructors use a closed form with cost linear in
+//! `n` and accept any `n >= 1` whose output can be allocated (SciPy has no cap either). Both
+//! return `InvalidOrder` outside their range.
 //!
 //! The polynomials and Legendre functions of integer degree evaluate a forward recurrence in the
 //! degree (work linear in `n`; Miller's backward recurrence for `lqn`, `lqmn` at `abs(x) > 1`), and
@@ -200,9 +223,10 @@
 //!
 //! The modules [`fermi_dirac`], [`bose_einstein`], [`clausen`], [`debye`],
 //! [`coulomb`], [`whittaker`], [`marcum_q`], [`dawson`], [`fresnel`](mod@fresnel),
-//! [`voigt`] and [`parabolic_cylinder`] are re-exported from
+//! [`voigt`], [`parabolic_cylinder`], [`struve`], [`jahnke_emden`] and [`mathieu`]
+//! are re-exported from
 //! [`few_special_functions`](https://crates.io/crates/few_special_functions)
-//! 0.2.1, pinned exactly in the workspace manifest. They take `f64` (some also
+//! 0.2.2, pinned exactly in the workspace manifest. They take `f64` (some also
 //! `Complex64` from `num-complex` 0.4) and have no `Df64` form. Domain errors
 //! give NaN, as above. Each function that iterates also has a `*_checked` form
 //! that returns [`SpecialError`] when an iteration reaches its cap; the plain
@@ -230,6 +254,13 @@
 //! | [`voigt`] | `K(x, y)` | 400 | 1.2e-15 |
 //! | [`parabolic_cylinder`] | `U`, `V`, `D_ν` and derivatives | 176, 54 | 1.8e-13 |
 //! | [`parabolic_cylinder`] | `W` and its derivative | 48 | 4.6e-11 |
+//! | [`struve`] | `H_ν(x)`, `L_ν(x)` of real order | 162, 150 | 3.7e-13 (6.6e-14 for \|ν\| ≤ 50) |
+//! | [`jahnke_emden`] | `Λ_ν(x)` and its derivative | 124 | 1.4e-13 |
+//! | [`mathieu`] | `a_m(q)`, `b_m(q)` (error / max(\|a\|, m², \|q\|)) | 936 | 6.7e-16 |
+//! | [`mathieu`] | `ce_m`, `se_m` (error / max(\|value\|, 1)) and derivatives | 936 | 9.5e-15, 2.4e-14 |
+//!
+//! The [`mathieu`] functions take `x` in radians; SciPy's `mathieu_cem` and
+//! `mathieu_sem` take degrees.
 //!
 //! `tests/few_special_functions.rs` checks one mpmath value per family through
 //! these re-exports.
@@ -291,12 +322,13 @@ pub use bessel_real::{jv, jve};
 
 mod bessel_ratio;
 mod chi_square;
+mod convenience;
 mod extra_specials;
-
 mod gauss_roots;
 mod generic;
 mod legendre_derivatives;
 mod poisson;
+mod powm1;
 mod real;
 mod wrightomega;
 // Coefficients keep upstream's digits, so later xsf changes can be diffed.
@@ -305,8 +337,13 @@ mod xsf;
 
 pub use bessel_ratio::{iv_ratio, iv_ratio_c};
 pub use chi_square::{chdtr, chdtrc, chdtri};
+pub use convenience::{
+    comb, comb_exact, diric, entr, factorial, factorial2, factorial2_exact, factorial_exact,
+    factorialk, factorialk_exact, huber, kl_div, log_softmax, logsumexp, logsumexp_with_sign,
+    logsumexp_with_weights, perm, perm_exact, pseudo_huber, rel_entr, softmax, softplus,
+    ConvenienceError,
+};
 pub use extra_specials::{bernoulli, euler, multigammaln, polygamma, SpecialFunctionError};
-
 pub use gauss_roots::{
     roots_chebyc, roots_chebys, roots_chebyt, roots_chebyu, roots_gegenbauer, roots_genlaguerre,
     roots_hermite, roots_hermitenorm, roots_jacobi, roots_laguerre, roots_legendre,
@@ -318,12 +355,13 @@ pub use legendre_derivatives::{
     sph_legendre_p_all, LegendreAllError,
 };
 pub use poisson::{pdtr, pdtrc, pdtri};
+pub use powm1::powm1;
 pub use real::{Real, Strategy};
 pub use wrightomega::wrightomega;
 
 pub use few_special_functions::{
-    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, marcum_q,
-    parabolic_cylinder, voigt, whittaker, SpecialError,
+    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
+    mathieu, parabolic_cylinder, struve, voigt, whittaker, SpecialError,
 };
 
 /// Γ(x), the gamma function (DLMF 5.2.1).
@@ -3626,6 +3664,97 @@ pub fn yn<T: Real>(n: i64, x: T) -> T {
     )
 }
 
+/// Gauss hypergeometric function `2F1(a, b; c; x)` for real arguments
+/// (`scipy.special.hyp2f1` with a real `x`, DLMF 15.2.1).
+///
+/// The series is `Σ (a)ₙ (b)ₙ / ((c)ₙ n!) xⁿ`, continued to `x < 1` by the transformations of
+/// DLMF 15.8. `f64` is xsf's: `+∞` for `x > 1` (the real `(1 - x)^(-n)` where `b = c` or `a = c` and the other
+/// parameter is an integer `n`) and for the poles `c = 0, -1, ...` that are
+/// reached before `a` or `b` terminates the series, `1` for `x = 0` or `a = 0` or `b = 0`
+/// (with `c != 0`). For `max(|a|, |b|, |c|) > 20`, and where xsf returns an infinity, NaN or a
+/// grossly wrong value for a finite result, `f64` evaluates the precision-adaptive algorithm in
+/// `f64` instead (the regions, with their reproducers, are in the SciPy mapping table above and in
+/// `docs/upstream-issues.md`). `Df64` has the a priori accuracy of that table; its fallbacks to
+/// the `f64` kernel are listed there.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::hyp2f1;
+///
+/// // 2F1(1, 1; 2; x) = -ln(1 - x) / x
+/// assert!((hyp2f1(1.0_f64, 1.0, 2.0, 0.5) - 1.3862943611198906).abs() < 1e-15);
+/// // A polynomial: 2F1(-2, b; c; x)
+/// assert!((hyp2f1(-2.0_f64, 1.0, 2.0, 1.0) - 1.0 / 3.0).abs() < 1e-15);
+/// assert_eq!(hyp2f1(1.0_f64, 1.0, 1.0, 0.0), 1.0);
+/// assert_eq!(hyp2f1(1.0_f64, 1.0, 1.0, 1.0), f64::INFINITY);
+/// ```
+pub fn hyp2f1<T: Real>(a: T, b: T, c: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::hyp_f64::hyp2f1_f64(
+            a.approx_f64(),
+            b.approx_f64(),
+            c.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::hyp2f1::hyp2f1(a, b, c, x),
+    }
+}
+
+/// Kummer's confluent hypergeometric function `M(a, b, x) = 1F1(a; b; x)` for real arguments
+/// (`scipy.special.hyp1f1` with a real `x`, DLMF 13.2.2).
+///
+/// `f64` is the adaptive algorithm evaluated in `f64` (xsf's `chgm` is grossly wrong for large
+/// parameters; it answers only for non-finite arguments and the declared fallbacks). `Df64` has
+/// the a priori accuracy and fallbacks of the SciPy mapping table above.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::hyp1f1;
+///
+/// // 1F1(1; 2; x) = (e^x - 1) / x
+/// assert!((hyp1f1(1.0_f64, 2.0, 1.0) - 1.718281828459045).abs() < 1e-15);
+/// ```
+pub fn hyp1f1<T: Real>(a: T, b: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::hyp_f64::hyp1f1_f64(
+            a.approx_f64(),
+            b.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::hyp1f1::hyp1f1(a, b, x),
+    }
+}
+
+/// Tricomi's confluent hypergeometric function `U(a, b, x)` for real `x >= 0`
+/// (`scipy.special.hyperu`, DLMF 13.2.6).
+///
+/// `f64` is the adaptive algorithm evaluated in `f64` (xsf's `chgu` and `chgubi` are wrong or
+/// non-finite for large parameters and slow; xsf answers only for `x <= 0`, non-finite arguments
+/// and the declared fallbacks). `Df64` has the a priori accuracy and fallbacks of the SciPy
+/// mapping table above.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::hyperu;
+///
+/// // U(1, 1, x) = e^x E1(x)
+/// assert!((hyperu(1.0_f64, 1.0, 1.0) - 0.5963473623231941).abs() < 1e-14);
+/// assert!(hyperu(1.0_f64, 1.0, -1.0).is_nan());
+/// ```
+pub fn hyperu<T: Real>(a: T, b: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::hyp_f64::hyperu_f64(
+            a.approx_f64(),
+            b.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::hyperu::hyperu(a, b, x),
+    }
+}
+
 #[inline]
 fn k64<T: Real>(x: f64) -> T {
     T::from_dd(x, 0.0)
@@ -3738,4 +3867,83 @@ pub fn gammainccinv<T: Real>(a: T, q: T) -> T {
         )),
         Strategy::Adaptive => generic::incomplete_gamma::inverse(a, q, true),
     }
+}
+
+/// Regularized lower incomplete beta I_x(a,b) (DLMF 8.17.2).
+///
+/// For a,b>0 and 0<=x<=1. Negative shapes, x outside `[0,1]`, NaN inputs,
+/// (a,b)=(0,0) and (infinity,infinity) return NaN. Zero and infinite shapes
+/// follow SciPy's pointwise distribution limits: a=0 or b=infinity is a
+/// point mass at zero; b=0 or a=infinity is a point mass at one. Endpoints
+/// are evaluated after those indeterminate-shape checks.
+///
+/// Both f64 and Df64 independently evaluate the DLMF hypergeometric series,
+/// continued fraction, or a scaled defining integral in the caller's arithmetic.
+/// Direct complementary tails avoid subtracting a near-one result. The tested
+/// relative error budget is `4e-13 + 64*f64::EPSILON*abs(ln(result))` for f64,
+/// or `3e-29 + 64*2^-106*abs(ln(result))` for Df64, plus four minimum-subnormal
+/// units in absolute error. A Df64 low word loses relative precision near
+/// underflow; the exponent range is f64's. SciPy parity is checked separately.
+///
+/// Series and fractions have a 20,000-iteration cap; the integral compares
+/// 32/64-point Gauss rules with at most five panel subdivisions. Nonconvergence
+/// returns NaN. No heap allocation or native build dependency is used.
+///
+/// # Examples
+/// ```
+/// assert!((tsci_specials::betainc(2.0_f64, 4.0, 0.25) - 0.3671875).abs() < 1e-14);
+/// ```
+pub fn betainc<T: Real>(a: T, b: T, x: T) -> T {
+    generic::incomplete_beta::ratio(a, b, x, false)
+}
+/// Complementary regularized incomplete beta, 1-I_x(a,b).
+///
+/// Evaluates the upper tail directly. Domain, pointwise boundary limits,
+/// accuracy and convergence conventions are those of [`betainc`].
+///
+/// # Examples
+/// ```
+/// assert!((tsci_specials::betaincc(2.0_f64, 4.0, 0.25) - 0.6328125).abs() < 1e-14);
+/// ```
+pub fn betaincc<T: Real>(a: T, b: T, x: T) -> T {
+    generic::incomplete_beta::ratio(a, b, x, true)
+}
+/// Inverse of [`betainc`] with respect to x, for a,b>0 and 0<=p<=1.
+///
+/// Zero or negative shapes, invalid probabilities, NaN and interior
+/// probabilities with two infinite shapes return NaN. Returns zero at p=0
+/// and one at p=1 for positive shapes, including infinite shapes. With an
+/// interior p, a=infinity alone returns one and b=infinity alone returns zero.
+///
+/// A bracketed Newton solve retains both complementary probabilities during
+/// reflection and evaluates subnormal lower-tail residuals in logarithmic form.
+/// Gamma concentration bounds enclose large-shape quantiles; geometric
+/// bisection spans tiny roots without walking linearly from one. The solve
+/// has a 192-step cap and returns NaN on unresolved nonconvergence. A bracket
+/// narrower than the scalar resolution returns its rounded midpoint. The tested error
+/// bound is relative to the distance from the nearer endpoint: `4e-13 +
+/// 64*f64::EPSILON*abs(ln(distance))` for f64, or `3e-29 +
+/// 64*2^-106*abs(ln(distance))` for Df64, plus four minimum-subnormal units and two ulps of the stored last word.
+/// The latter accounts for endpoint complements held entirely in a Df64 low word.
+///
+/// # Examples
+/// ```
+/// let x = tsci_specials::betaincinv(2.0_f64, 4.0, 0.5);
+/// assert!((x - 0.3138101704556974).abs() < 1e-14);
+/// ```
+pub fn betaincinv<T: Real>(a: T, b: T, p: T) -> T {
+    generic::incomplete_beta::inverse(a, b, p, false)
+}
+/// Inverse of [`betaincc`] with respect to x, for a,b>0 and 0<=q<=1.
+///
+/// Returns one at q=0 and zero at q=1. The shape-domain, accuracy and
+/// convergence conventions are those of [`betaincinv`].
+///
+/// # Examples
+/// ```
+/// let x = tsci_specials::betainccinv(2.0_f64, 4.0, 0.5);
+/// assert!((tsci_specials::betaincc(2.0, 4.0, x) - 0.5).abs() < 1e-14);
+/// ```
+pub fn betainccinv<T: Real>(a: T, b: T, q: T) -> T {
+    generic::incomplete_beta::inverse(a, b, q, true)
 }

@@ -24,6 +24,9 @@ pub(crate) mod erf;
 pub(crate) mod expint;
 pub(crate) mod gamma;
 pub(crate) mod gen_harmonic;
+pub(crate) mod hyp1f1;
+pub(crate) mod hyp2f1;
+pub(crate) mod hyperu;
 pub(crate) mod kelvin;
 pub(crate) mod lambertw;
 pub(crate) mod legendre;
@@ -185,3 +188,7 @@ pub(crate) fn power_series<T: Real>(coef: &[(f64, f64)], z: T, init: T) -> T {
 pub(crate) mod incomplete_gamma;
 #[rustfmt::skip]
 pub(crate) mod incomplete_gamma_coefficients;
+
+pub(crate) mod incomplete_beta;
+#[rustfmt::skip]
+pub(crate) mod incomplete_beta_quadrature;

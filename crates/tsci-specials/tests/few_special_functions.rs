@@ -1,12 +1,12 @@
 //! The families re-exported from `few_special_functions`, one mpmath value
 //! each. The values come from the reference tables of `few_special_functions`
-//! 0.2.1 (`tests/reference/*.tsv`, mpmath 1.3.0 at 50 digits), rounded to the
+//! 0.2.2 (`tests/reference/*.tsv`, mpmath 1.3.0 at 50 digits), rounded to the
 //! nearest `f64`. Each family is validated in full there; these cases check
 //! that every re-export resolves to the pinned implementation.
 
 use tsci_specials::{
-    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, marcum_q,
-    parabolic_cylinder, voigt, whittaker,
+    bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
+    mathieu, parabolic_cylinder, struve, voigt, whittaker,
 };
 
 /// Relative tolerance. Every family's measured maximum over its full table
@@ -87,6 +87,57 @@ fn re_exported_families_match_mpmath() {
         "parabolic_cylinder::v(0.5, 1)",
         parabolic_cylinder::v(0.5, 1.0),
         1.0245040556536147,
+    );
+    check(
+        "struve_h(0, 2)",
+        struve::struve_h(0.0, 2.0),
+        0.7908588495080959,
+    );
+    check(
+        "struve_l(0, 2)",
+        struve::struve_l(0.0, 2.0),
+        1.9374337579914456,
+    );
+    check(
+        "lambda(1, 2.4)",
+        jahnke_emden::lambda(1.0, 2.4),
+        0.4334877234849426,
+    );
+    check(
+        "lambda'(1, 2.4)",
+        jahnke_emden::lambda_derivative(1.0, 2.4),
+        -0.35915003348974894,
+    );
+    check(
+        "mathieu_a(2, 10)",
+        mathieu::mathieu_a(2, 10.0),
+        7.717369849779622,
+    );
+    check(
+        "ce_2(1.2, 10)",
+        mathieu::mathieu_ce(2, 10.0, 1.2),
+        0.3281135139294197,
+    );
+    check(
+        "ce_2'(1.2, 10)",
+        mathieu::mathieu_ce_derivative(2, 10.0, 1.2),
+        -4.518459232727815,
+    );
+    let three = std::num::NonZeroU32::new(3).unwrap();
+    check(
+        "mathieu_b(3, 2.5)",
+        mathieu::mathieu_b(three, 2.5),
+        9.185709970139655,
+    );
+    check(
+        "se_3(0.37, 2.5)",
+        mathieu::mathieu_se(three, 2.5, 0.37),
+        0.8006002549014232,
+    );
+    check(
+        "se_3'(0.37, 2.5)",
+        mathieu::mathieu_se_derivative(three, 2.5, 0.37),
+        1.6502645120618165,
     );
 }
 

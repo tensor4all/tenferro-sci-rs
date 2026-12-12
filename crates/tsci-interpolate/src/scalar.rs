@@ -26,10 +26,38 @@ use crate::linalg;
 #[allow(non_camel_case_types)]
 pub type c64 = Complex<f64>;
 
+/// Construct 2^exponent for -1023 through 1023.
+pub(crate) fn power_of_two(exponent: i32) -> f64 {
+    if exponent == -1023 {
+        f64::from_bits(1 << 51)
+    } else {
+        f64::from_bits(((exponent + 1023) as u64) << 52)
+    }
+}
+
+/// Error-free tail of an already rounded finite subtraction.
+pub(crate) fn difference_tail<T: Scalar>(a: T, b: T, difference: T) -> T {
+    let virtual_b = a - difference;
+    (a - (difference + virtual_b)) + (virtual_b - b)
+}
+
 /// numpy's complex division `a / b` (Smith's algorithm), including its results for a zero or non-finite divisor.
 pub(crate) fn cdiv(a: c64, b: c64) -> c64 {
     let (ar, ai, br, bi) = (a.re, a.im, b.re, b.im);
     let (abs_br, abs_bi) = (br.abs(), bi.abs());
+    // Smith's reciprocal scaling overflows for a subnormal real divisor even
+    // when the component-wise quotients are representable. Restrict this path
+    // to that finite case so the established NaN, infinity, and zero behavior
+    // below remains unchanged.
+    if bi == 0.0
+        && br != 0.0
+        && br.is_finite()
+        && ar.is_finite()
+        && ai.is_finite()
+        && abs_br <= 1.0 / f64::MAX
+    {
+        return Complex::new(ar / br, ai / br);
+    }
     if abs_br >= abs_bi {
         if abs_br == 0.0 && abs_bi == 0.0 {
             // division by zero: numpy returns (ar / 0, ai / 0)
@@ -51,6 +79,12 @@ pub(crate) mod sealed {
 
     /// The operations that go through colmat, one implementation per scalar type.
     pub trait Sealed: Sized {
+        /// Reconstruct the scalar from its independently evaluated components.
+        fn from_parts(real: f64, imaginary: f64) -> Self;
+
+        /// Fused multiplication by a real scale and addition.
+        fn mul_add_real(self, scale: f64, addend: Self) -> Self;
+
         /// `lhs (rows x k) * rhs (k x cols)`, all column-major.
         fn matmul(lhs: &[Self], rows: usize, k: usize, rhs: &[Self], cols: usize) -> Vec<Self>;
 
@@ -201,6 +235,14 @@ impl Scalar for c64 {
 }
 
 impl sealed::Sealed for f64 {
+    fn from_parts(real: f64, _: f64) -> Self {
+        real
+    }
+
+    fn mul_add_real(self, scale: f64, addend: Self) -> Self {
+        self.mul_add(scale, addend)
+    }
+
     fn matmul(lhs: &[f64], rows: usize, k: usize, rhs: &[f64], cols: usize) -> Vec<f64> {
         linalg::matmul_generic::<f64>(lhs, rows, k, rhs, cols)
     }
@@ -217,6 +259,17 @@ impl sealed::Sealed for f64 {
 }
 
 impl sealed::Sealed for c64 {
+    fn from_parts(real: f64, imaginary: f64) -> Self {
+        Self::new(real, imaginary)
+    }
+
+    fn mul_add_real(self, scale: f64, addend: Self) -> Self {
+        Self::new(
+            self.re.mul_add(scale, addend.re),
+            self.im.mul_add(scale, addend.im),
+        )
+    }
+
     fn matmul(lhs: &[c64], rows: usize, k: usize, rhs: &[c64], cols: usize) -> Vec<c64> {
         linalg::matmul_generic::<c64>(lhs, rows, k, rhs, cols)
     }

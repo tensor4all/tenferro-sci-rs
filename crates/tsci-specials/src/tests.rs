@@ -255,3 +255,52 @@ fn generic_orthogonal_algorithms_in_f64_match_mpmath() {
         }
     }
 }
+
+/// #143: a term of the Gauss series (and of Kummer's series) that exceeds the running sums by more
+/// than `2^1024` overflowed `ldexp(t, d)` and ended the series as non-convergent. A double-double
+/// parameter `-100 + 1e-120` (`-100 + 1e-210`) makes the factor `1 / (c + 100)` of the term past
+/// it `1e120` while the sums are near `1e250`, where they are rescaled. References: mpmath 1.3.0
+/// at 3000 and 5000 bits (agreeing), as `m 2^e`.
+#[cfg(feature = "xprec")]
+#[test]
+fn series_rebase_onto_a_term_beyond_the_sums() {
+    use generic::hyp2f1::Sc;
+    use xprec::Df64;
+    let check = |name: &str, got: Option<(Sc<Df64>, f64)>, m: (f64, f64), e: i64| {
+        let (got, _) = got.unwrap_or_else(|| panic!("{name}: no value"));
+        let want = Sc {
+            m: Df64::new_full(m.0, m.1),
+            e,
+        };
+        let diff = got.add(Sc {
+            m: -want.m,
+            e: want.e,
+        });
+        let rel = diff.value_rel(want);
+        assert!(
+            rel <= 1e-28,
+            "{name}: {got:?} for {want:?}, relative {rel:e}"
+        );
+    };
+    check(
+        "2F1(500, 500; -100 + 1e-120; 0.5)",
+        generic::hyp2f1::gauss_series_sc(
+            Df64::from(500.0),
+            Df64::from(500.0),
+            Df64::new_full(-100.0, 1e-120),
+            Df64::from(0.5),
+        ),
+        (1.6297816699041185, 4.3794197765025384e-17),
+        2675,
+    );
+    check(
+        "M(1000, -100 + 1e-210, 50)",
+        generic::hyp1f1::series_sc(
+            Df64::from(1000.0),
+            Df64::new_full(-100.0, 1e-210),
+            Df64::from(50.0),
+        ),
+        (1.2288076564881676, 1.0527351065751945e-17),
+        1641,
+    );
+}

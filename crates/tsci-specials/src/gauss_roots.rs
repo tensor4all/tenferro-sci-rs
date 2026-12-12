@@ -1,10 +1,31 @@
-//! Gauss quadrature rules ported from SciPy's orthogonal-polynomial module.
+//! Gauss quadrature rules for classical orthogonal polynomials.
 //!
 //! Ported from SciPy v1.16.3, `scipy/special/_orthogonal.py`, commit
 //! `b9105ccc2237f57acb1060202cd77f6dd264fb34`. The shared Golub–Welsch and
 //! Hermite asymptotic routines follow `_gen_roots_and_weights` and
 //! `_roots_hermite_asy`; the symmetric tridiagonal eigensolve is provided by
-//! `colmat`. The SciPy BSD-3-Clause license covers this module.
+//! `colmat`. The six Chebyshev constructors use direct formulas from DLMF
+//! 3.5.23–24 and interval transformations. The SciPy BSD-3-Clause license
+//! covers the ported portions of this module.
+//!
+//! # Order limits
+//!
+//! The limit on the order `n` is per family. The nine eigensolve-backed
+//! constructors (`roots_legendre`, `roots_jacobi`, `roots_laguerre`,
+//! `roots_genlaguerre`, `roots_hermite`, `roots_hermitenorm`,
+//! `roots_gegenbauer`, `roots_sh_legendre`, `roots_sh_jacobi`) accept
+//! `1..=4096`: the Golub–Welsch path costs superlinear time and memory in `n`,
+//! and the validated accuracy range ends there. The six Chebyshev constructors
+//! (`roots_chebyt`, `roots_chebyu`, `roots_chebyc`, `roots_chebys`,
+//! `roots_sh_chebyt`, `roots_sh_chebyu`) use the closed form of DLMF
+//! 3.5.23–24, whose cost is linear in `n`, and accept every `n >= 1` whose
+//! two output vectors can be allocated. Zero, and an order whose vectors
+//! cannot be allocated, return [`GaussRuleErrorKind::InvalidOrder`].
+//!
+//! Passing the order check does not guarantee a rule. `roots_laguerre` and
+//! `roots_genlaguerre` already return [`GaussRuleErrorKind::NumericalFailure`]
+//! at `n = 512` (checked for `alpha = 0` and `0.5`): the Newton polishing
+//! step overflows. Orders up to 256 succeed.
 
 use colmat::diag::Diag;
 use colmat::dyn_stack::{MemBuffer, MemStack};
@@ -106,7 +127,9 @@ impl GaussRule {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum GaussRuleErrorKind {
-    /// The order is zero or greater than the supported maximum of 4096.
+    /// The order is zero or unsupported for the family: above 4096 for the
+    /// eigensolve-backed constructors, or too large to allocate for the
+    /// closed-form Chebyshev constructors.
     ///
     /// # Examples
     ///
@@ -213,13 +236,7 @@ enum Family {
     Gegenbauer {
         alpha: f64,
     },
-    ChebyT,
-    ChebyU,
-    ChebyC,
-    ChebyS,
     ShiftedLegendre,
-    ShiftedChebyT,
-    ShiftedChebyU,
 }
 
 impl Family {
@@ -232,14 +249,8 @@ impl Family {
             }
             Self::Laguerre => 2.0 * k as f64 + 1.0,
             Self::GeneralizedLaguerre { alpha } => 2.0 * k as f64 + alpha + 1.0,
-            Self::Hermite
-            | Self::HermiteNorm
-            | Self::Gegenbauer { .. }
-            | Self::ChebyT
-            | Self::ChebyU
-            | Self::ChebyC
-            | Self::ChebyS => 0.0,
-            Self::ShiftedLegendre | Self::ShiftedChebyT | Self::ShiftedChebyU => 0.5,
+            Self::Hermite | Self::HermiteNorm | Self::Gegenbauer { .. } => 0.0,
+            Self::ShiftedLegendre => 0.5,
         }
     }
 
@@ -262,32 +273,15 @@ impl Family {
             Self::Hermite => (kf / 2.0).sqrt(),
             Self::HermiteNorm => kf.sqrt(),
             Self::Gegenbauer { alpha } => {
-                (kf * (kf + 2.0 * alpha - 1.0) / (4.0 * (kf + alpha) * (kf + alpha - 1.0))).sqrt()
-            }
-            Self::ChebyT => {
                 if k == 1 {
-                    std::f64::consts::FRAC_1_SQRT_2
+                    // 2 alpha / (4 alpha (1 + alpha)): cancel alpha analytically
+                    // so that a small parameter is not lost in `1 + 2 alpha - 1`.
+                    (0.5 / (1.0 + alpha)).sqrt()
                 } else {
-                    0.5
+                    (kf * (kf + 2.0 * alpha - 1.0) / (4.0 * (kf + alpha) * (kf + alpha - 1.0)))
+                        .sqrt()
                 }
             }
-            Self::ChebyU => 0.5,
-            Self::ChebyC => {
-                if k == 1 {
-                    std::f64::consts::SQRT_2
-                } else {
-                    1.0
-                }
-            }
-            Self::ChebyS => 1.0,
-            Self::ShiftedChebyT => {
-                if k == 1 {
-                    0.5 * std::f64::consts::FRAC_1_SQRT_2
-                } else {
-                    0.25
-                }
-            }
-            Self::ShiftedChebyU => 0.25,
         }
     }
 
@@ -301,13 +295,7 @@ impl Family {
             Self::Hermite => crate::eval_hermite(n, x),
             Self::HermiteNorm => crate::eval_hermitenorm(n, x),
             Self::Gegenbauer { alpha } => crate::eval_gegenbauer_int(n, alpha, x),
-            Self::ChebyT => crate::eval_chebyt_int(n, x),
-            Self::ChebyU => crate::eval_chebyu_int(n, x),
-            Self::ChebyC => crate::eval_chebyc_int(n, x),
-            Self::ChebyS => crate::eval_chebys_int(n, x),
             Self::ShiftedLegendre => crate::eval_sh_legendre_int(n, x),
-            Self::ShiftedChebyT => crate::eval_sh_chebyt_int(n, x),
-            Self::ShiftedChebyU => crate::eval_sh_chebyu_int(n, x),
         }
     }
 
@@ -331,15 +319,9 @@ impl Family {
             Self::Gegenbauer { alpha } => {
                 2.0 * alpha * crate::eval_gegenbauer_int(n - 1, alpha + 1.0, x)
             }
-            Self::ChebyT => n as f64 * crate::eval_chebyu_int(n - 1, x),
-            Self::ChebyU => 2.0 * crate::eval_gegenbauer_int(n - 1, 2.0, x),
-            Self::ChebyC => n as f64 * crate::eval_chebys_int(n - 1, x),
-            Self::ChebyS => crate::eval_gegenbauer_int(n - 1, 2.0, 0.5 * x),
             Self::ShiftedLegendre => {
                 (n as f64 + 1.0) * crate::eval_jacobi_int(n - 1, 1.0, 1.0, 2.0 * x - 1.0)
             }
-            Self::ShiftedChebyT => 2.0 * n as f64 * crate::eval_sh_chebyu_int(n - 1, x),
-            Self::ShiftedChebyU => 4.0 * crate::eval_gegenbauer_int(n - 1, 2.0, 2.0 * x - 1.0),
         }
     }
 
@@ -355,26 +337,16 @@ impl Family {
             Self::Hermite => std::f64::consts::PI.sqrt(),
             Self::HermiteNorm => (2.0 * std::f64::consts::PI).sqrt(),
             Self::Gegenbauer { alpha } => crate::lbeta(alpha + 0.5, 0.5).exp(),
-            Self::ChebyT | Self::ShiftedChebyT => std::f64::consts::PI,
-            Self::ChebyU => 0.5 * std::f64::consts::PI,
-            Self::ChebyC => 2.0 * std::f64::consts::PI,
-            Self::ChebyS => std::f64::consts::PI,
             Self::ShiftedLegendre => 1.0,
-            Self::ShiftedChebyU => std::f64::consts::PI / 8.0,
         }
     }
 
     fn symmetry_center(self) -> Option<f64> {
         match self {
-            Self::Legendre
-            | Self::Hermite
-            | Self::HermiteNorm
-            | Self::Gegenbauer { .. }
-            | Self::ChebyT
-            | Self::ChebyU
-            | Self::ChebyC
-            | Self::ChebyS => Some(0.0),
-            Self::ShiftedLegendre | Self::ShiftedChebyT | Self::ShiftedChebyU => Some(0.5),
+            Self::Legendre | Self::Hermite | Self::HermiteNorm | Self::Gegenbauer { .. } => {
+                Some(0.0)
+            }
+            Self::ShiftedLegendre => Some(0.5),
             Self::Jacobi { alpha, beta } if alpha == beta => Some(0.0),
             Self::ShiftedJacobi { alpha, beta, .. } if alpha == beta => Some(0.5),
             _ => None,
@@ -422,6 +394,16 @@ fn invalid_parameter(name: &str, value: f64, requirement: &str) -> GaussRuleErro
 
 fn numerical_failure(message: &str) -> GaussRuleError {
     GaussRuleError::new(GaussRuleErrorKind::NumericalFailure, message)
+}
+
+fn validate_chebyshev_order(n: usize) -> Result<(), GaussRuleError> {
+    if n == 0 {
+        return Err(GaussRuleError::new(
+            GaussRuleErrorKind::InvalidOrder,
+            "quadrature order must be at least 1; received 0",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_order(n: usize) -> Result<i64, GaussRuleError> {
@@ -760,7 +742,8 @@ fn _roots_hermite_asy(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is outside `1..=4096`,
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is outside `1..=4096`
+/// (the eigensolve limit),
 /// or [`GaussRuleErrorKind::NumericalFailure`]
 /// if the eigensolver or weight calculation fails.
 ///
@@ -786,7 +769,7 @@ pub fn roots_legendre(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order,
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit),
 /// [`GaussRuleErrorKind::InvalidParameter`] unless both parameters are finite
 /// and greater than `-1`, or [`GaussRuleErrorKind::NumericalFailure`] if the
 /// eigensolver or weight calculation fails.
@@ -827,7 +810,7 @@ pub fn roots_jacobi(n: usize, alpha: f64, beta: f64) -> Result<GaussRule, GaussR
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit) or
 /// [`GaussRuleErrorKind::NumericalFailure`] if the eigensolver or weights fail.
 ///
 /// # Examples
@@ -850,7 +833,7 @@ pub fn roots_laguerre(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order,
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit),
 /// [`GaussRuleErrorKind::InvalidParameter`] unless `alpha` is finite and greater
 /// than `-1`, or [`GaussRuleErrorKind::NumericalFailure`] if the mass, EVD or
 /// weights are not representable.
@@ -879,7 +862,7 @@ pub fn roots_genlaguerre(n: usize, alpha: f64) -> Result<GaussRule, GaussRuleErr
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit) or
 /// [`GaussRuleErrorKind::NumericalFailure`] if node polishing or weight
 /// normalization fails.
 ///
@@ -910,7 +893,7 @@ pub fn roots_hermite(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit) or
 /// [`GaussRuleErrorKind::NumericalFailure`] if node polishing or weights fail.
 ///
 /// # Examples
@@ -949,7 +932,7 @@ pub fn roots_hermitenorm(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order,
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit),
 /// [`GaussRuleErrorKind::InvalidParameter`] unless `alpha` is finite and above
 /// `-1/2`, or [`GaussRuleErrorKind::NumericalFailure`] if the EVD or weights
 /// fail.
@@ -976,14 +959,96 @@ pub fn roots_gegenbauer(n: usize, alpha: f64) -> Result<GaussRule, GaussRuleErro
     _gen_roots_and_weights(n, Family::Gegenbauer { alpha })
 }
 
+#[derive(Clone, Copy)]
+enum ChebyshevKind {
+    First,
+    Second,
+}
+
+#[derive(Clone, Copy)]
+enum ChebyshevInterval {
+    Unit,
+    Doubled,
+    Shifted,
+}
+
+// DLMF 3.5.23–24. Construct one half and reflect it so symmetric
+// nodes and weights agree even at odd orders. The shifted left edge
+// uses sin²(theta/2) to avoid cancellation in (1-cos(theta))/2.
+fn chebyshev_rule(
+    n: usize,
+    kind: ChebyshevKind,
+    interval: ChebyshevInterval,
+) -> Result<GaussRule, GaussRuleError> {
+    validate_chebyshev_order(n)?;
+    use std::f64::consts::PI;
+    let (shift, divisor, base_mass) = match kind {
+        ChebyshevKind::First => (0.5, n as f64, PI),
+        ChebyshevKind::Second => (1.0, n as f64 + 1.0, PI / 2.0),
+    };
+    let mu = match (interval, kind) {
+        (ChebyshevInterval::Unit, _) | (ChebyshevInterval::Shifted, ChebyshevKind::First) => {
+            base_mass
+        }
+        (ChebyshevInterval::Doubled, _) => 2.0 * base_mass,
+        (ChebyshevInterval::Shifted, ChebyshevKind::Second) => base_mass / 4.0,
+    };
+    let mut nodes = Vec::new();
+    let mut weights = Vec::new();
+    for buffer in [&mut nodes, &mut weights] {
+        buffer.try_reserve_exact(n).map_err(|_| {
+            GaussRuleError::new(
+                GaussRuleErrorKind::InvalidOrder,
+                format!("quadrature order {n} is too large to allocate the rule"),
+            )
+        })?;
+        buffer.resize(n, 0.0);
+    }
+    for i in 0..n.div_ceil(2) {
+        let j = n - 1 - i;
+        let theta = PI * ((i as f64 + shift) / divisor);
+        let (left, right) = if i == j {
+            let center = match interval {
+                ChebyshevInterval::Unit | ChebyshevInterval::Doubled => 0.0,
+                ChebyshevInterval::Shifted => 0.5,
+            };
+            (center, center)
+        } else {
+            match interval {
+                ChebyshevInterval::Unit => {
+                    let x = theta.cos();
+                    (-x, x)
+                }
+                ChebyshevInterval::Doubled => {
+                    let x = 2.0 * theta.cos();
+                    (-x, x)
+                }
+                ChebyshevInterval::Shifted => {
+                    let x = (0.5 * theta).sin().powi(2);
+                    (x, 1.0 - x)
+                }
+            }
+        };
+        let weight = match kind {
+            ChebyshevKind::First => mu / divisor,
+            ChebyshevKind::Second => (2.0 * mu / divisor) * theta.sin().powi(2),
+        };
+        nodes[i] = left;
+        nodes[j] = right;
+        weights[i] = weight;
+        weights[j] = weight;
+    }
+    Ok(GaussRule { nodes, weights, mu })
+}
+
 /// Gauss–Chebyshev first-kind rule for `(1-x^2)^(-1/2)` on `[-1, 1]`.
 ///
 /// `mu` is `pi`.
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
-/// [`GaussRuleErrorKind::NumericalFailure`] if the eigensolver or weights fail.
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is zero or too large
+/// to allocate; there is no fixed upper bound (closed form, cost linear in `n`).
 ///
 /// # Examples
 ///
@@ -996,7 +1061,7 @@ pub fn roots_gegenbauer(n: usize, alpha: f64) -> Result<GaussRule, GaussRuleErro
 /// assert!((rule.weights()[0] - std::f64::consts::PI).abs() < 2e-14);
 /// ```
 pub fn roots_chebyt(n: usize) -> Result<GaussRule, GaussRuleError> {
-    _gen_roots_and_weights(n, Family::ChebyT)
+    chebyshev_rule(n, ChebyshevKind::First, ChebyshevInterval::Unit)
 }
 
 /// Gauss–Chebyshev second-kind rule for `(1-x^2)^(1/2)` on `[-1, 1]`.
@@ -1005,8 +1070,8 @@ pub fn roots_chebyt(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
-/// [`GaussRuleErrorKind::NumericalFailure`] if the eigensolver or weights fail.
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is zero or too large
+/// to allocate; there is no fixed upper bound (closed form, cost linear in `n`).
 ///
 /// # Examples
 ///
@@ -1019,7 +1084,7 @@ pub fn roots_chebyt(n: usize) -> Result<GaussRule, GaussRuleError> {
 /// assert!((rule.mu() - std::f64::consts::PI / 2.0).abs() < 2e-14);
 /// ```
 pub fn roots_chebyu(n: usize) -> Result<GaussRule, GaussRuleError> {
-    _gen_roots_and_weights(n, Family::ChebyU)
+    chebyshev_rule(n, ChebyshevKind::Second, ChebyshevInterval::Unit)
 }
 
 /// Gauss–Chebyshev C rule for `1/sqrt(1-(x/2)^2)` on `[-2, 2]`.
@@ -1028,8 +1093,8 @@ pub fn roots_chebyu(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
-/// [`GaussRuleErrorKind::NumericalFailure`] if the eigensolver or weights fail.
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is zero or too large
+/// to allocate; there is no fixed upper bound (closed form, cost linear in `n`).
 ///
 /// # Examples
 ///
@@ -1042,7 +1107,7 @@ pub fn roots_chebyu(n: usize) -> Result<GaussRule, GaussRuleError> {
 /// assert!((rule.mu() - 2.0 * std::f64::consts::PI).abs() < 4e-14);
 /// ```
 pub fn roots_chebyc(n: usize) -> Result<GaussRule, GaussRuleError> {
-    _gen_roots_and_weights(n, Family::ChebyC)
+    chebyshev_rule(n, ChebyshevKind::First, ChebyshevInterval::Doubled)
 }
 
 /// Gauss–Chebyshev S rule for `sqrt(1-(x/2)^2)` on `[-2, 2]`.
@@ -1051,8 +1116,8 @@ pub fn roots_chebyc(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
-/// [`GaussRuleErrorKind::NumericalFailure`] if the eigensolver or weights fail.
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is zero or too large
+/// to allocate; there is no fixed upper bound (closed form, cost linear in `n`).
 ///
 /// # Examples
 ///
@@ -1065,7 +1130,7 @@ pub fn roots_chebyc(n: usize) -> Result<GaussRule, GaussRuleError> {
 /// assert!((rule.mu() - std::f64::consts::PI).abs() < 2e-14);
 /// ```
 pub fn roots_chebys(n: usize) -> Result<GaussRule, GaussRuleError> {
-    _gen_roots_and_weights(n, Family::ChebyS)
+    chebyshev_rule(n, ChebyshevKind::Second, ChebyshevInterval::Doubled)
 }
 
 /// Shifted Gauss–Legendre rule for the constant weight on `[0, 1]`.
@@ -1074,7 +1139,7 @@ pub fn roots_chebys(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit) or
 /// [`GaussRuleErrorKind::NumericalFailure`] if the eigensolver or weights fail.
 ///
 /// # Examples
@@ -1098,7 +1163,7 @@ pub fn roots_sh_legendre(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order,
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] for `n` outside `1..=4096` (the eigensolve limit),
 /// [`GaussRuleErrorKind::InvalidParameter`] unless both parameters are finite,
 /// `p-q > -1` and `q > 0`, or [`GaussRuleErrorKind::NumericalFailure`] if the
 /// mass, EVD or weights fail.
@@ -1137,8 +1202,8 @@ pub fn roots_sh_jacobi(n: usize, p: f64, q: f64) -> Result<GaussRule, GaussRuleE
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
-/// [`GaussRuleErrorKind::NumericalFailure`] if the eigensolver or weights fail.
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is zero or too large
+/// to allocate; there is no fixed upper bound (closed form, cost linear in `n`).
 ///
 /// # Examples
 ///
@@ -1151,7 +1216,7 @@ pub fn roots_sh_jacobi(n: usize, p: f64, q: f64) -> Result<GaussRule, GaussRuleE
 /// assert!((rule.mu() - std::f64::consts::PI).abs() < 2e-14);
 /// ```
 pub fn roots_sh_chebyt(n: usize) -> Result<GaussRule, GaussRuleError> {
-    _gen_roots_and_weights(n, Family::ShiftedChebyT)
+    chebyshev_rule(n, ChebyshevKind::First, ChebyshevInterval::Shifted)
 }
 
 /// Shifted Gauss–Chebyshev second-kind rule for `(x(1-x))^(1/2)` on `[0, 1]`.
@@ -1160,8 +1225,8 @@ pub fn roots_sh_chebyt(n: usize) -> Result<GaussRule, GaussRuleError> {
 ///
 /// # Errors
 ///
-/// Returns [`GaussRuleErrorKind::InvalidOrder`] for an unsupported order or
-/// [`GaussRuleErrorKind::NumericalFailure`] if the eigensolver or weights fail.
+/// Returns [`GaussRuleErrorKind::InvalidOrder`] when `n` is zero or too large
+/// to allocate; there is no fixed upper bound (closed form, cost linear in `n`).
 ///
 /// # Examples
 ///
@@ -1174,5 +1239,5 @@ pub fn roots_sh_chebyt(n: usize) -> Result<GaussRule, GaussRuleError> {
 /// assert!((rule.mu() - std::f64::consts::PI / 8.0).abs() < 2e-14);
 /// ```
 pub fn roots_sh_chebyu(n: usize) -> Result<GaussRule, GaussRuleError> {
-    _gen_roots_and_weights(n, Family::ShiftedChebyU)
+    chebyshev_rule(n, ChebyshevKind::Second, ChebyshevInterval::Shifted)
 }

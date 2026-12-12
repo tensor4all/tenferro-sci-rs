@@ -1,14 +1,15 @@
 //! The barycentric rational function shared by every method of SciPy's `_bary_rational.py`.
 //!
 //! Source: SciPy v1.16.3 (commit b9105ccc2237f57acb1060202cd77f6dd264fb34), `scipy/interpolate/_bary_rational.py`, class
-//! `_BarycentricRational` (`__call__`, `poles`, `residues`, `roots`). `AAA` and, in a later PR,
-//! `FloaterHormannInterpolator` are built on it.
+//! `_BarycentricRational` (`__call__`, `poles`, `residues`, `roots`). `AAA` and
+//! `FloaterHormannInterpolator` use it for rational evaluation; the polynomial
+//! interpolator also reuses its Cauchy-matrix evaluation kernel.
 //!
 //! `r(z) = (sum_k w_k f_k / (z - z_k)) / (sum_k w_k / (z - z_k))` with support points `z_k`, support values `f_k` and weights
 //! `w_k`.
 
 use crate::linalg::LinalgError;
-use crate::scalar::{c64, cdiv, Scalar};
+use crate::scalar::{c64, cdiv, power_of_two, Scalar};
 use num_complex::Complex;
 
 /// Errors of [`BarycentricRational`].
@@ -60,7 +61,8 @@ pub enum BarycentricError {
 /// `batch_len` (an empty shape: one scalar function, `batch_len == 1`). [`eval`](Self::eval) returns `z.len() * batch_len`
 /// values, `out[i * batch_len + b]` for the point `i` and the batch entry `b`; to restore the shape, read it as
 /// `z.shape + batch_shape` in row-major order. `AAA` is scalar-valued (SciPy's `AAA` refuses `y.ndim != 1`), so its
-/// `batch_shape` is empty; the batch axes exist for `FloaterHormannInterpolator`.
+/// `batch_shape` is empty; the rational and polynomial interpolation wrappers
+/// accept trailing batch axes.
 ///
 /// ```
 /// use tsci_interpolate::BarycentricRational;
@@ -164,6 +166,11 @@ impl<T: Scalar> BarycentricRational<T> {
         self.weights = weights;
     }
 
+    pub(crate) fn set_support_values(&mut self, support_values: Vec<T>) {
+        debug_assert_eq!(support_values.len(), self.support_values.len());
+        self.support_values = support_values;
+    }
+
     /// Evaluates the function at every point of `z`; the result has `z.len() * batch_len` entries, `out[i * batch_len + b]`.
     ///
     /// At a support point the value is the support value (the `inf / inf` of the formula is replaced, as in SciPy); at an
@@ -179,6 +186,11 @@ impl<T: Scalar> BarycentricRational<T> {
     /// assert!((v[0] - 0.25).abs() < 1e-15 && (v[1] - 0.5).abs() < 1e-15);
     /// ```
     pub fn eval(&self, z: &[T]) -> Vec<T> {
+        self.eval_with_values(z, &self.support_values)
+    }
+
+    pub(crate) fn eval_with_values(&self, z: &[T], support_values: &[T]) -> Vec<T> {
+        debug_assert_eq!(support_values.len(), self.support_values.len());
         let n = self.support_points.len();
         let bl = self.batch_len;
         let nz = z.len();
@@ -193,7 +205,7 @@ impl<T: Scalar> BarycentricRational<T> {
         let mut rhs = Vec::with_capacity(n * (bl + 1));
         for b in 0..bl {
             for k in 0..n {
-                rhs.push(self.weights[k] * self.support_values[k * bl + b]);
+                rhs.push(self.weights[k] * support_values[k * bl + b]);
             }
         }
         rhs.extend_from_slice(&self.weights);
@@ -203,7 +215,7 @@ impl<T: Scalar> BarycentricRational<T> {
         let limit: Vec<T> = (0..bl)
             .map(|b| {
                 let swf = (0..n).fold(T::zero(), |a, k| {
-                    a + self.weights[k] * self.support_values[k * bl + b]
+                    a + self.weights[k] * support_values[k * bl + b]
                 });
                 swf.fdiv(sum_w)
             })
@@ -222,7 +234,7 @@ impl<T: Scalar> BarycentricRational<T> {
                     let r = prod[b * nz + i].fdiv(prod[bl * nz + i]);
                     match hit {
                         // `inf / inf` at a support point: the value is the support value
-                        Some(k) if r.is_nan() => self.support_values[k * bl + b],
+                        Some(k) if r.is_nan() => support_values[k * bl + b],
                         _ => r,
                     }
                 };
@@ -230,6 +242,161 @@ impl<T: Scalar> BarycentricRational<T> {
             }
         }
         out
+    }
+
+    /// Evaluates a polynomial or Floater–Hormann interpolant with a bounded
+    /// Cauchy buffer. The AAA evaluator keeps its separate support semantics.
+    pub(crate) fn eval_interpolant(&self, queries: &[T], values: &[T]) -> Vec<T> {
+        let n = self.support_points.len();
+        let batch = self.batch_len;
+        if queries.is_empty() || batch == 0 {
+            return Vec::new();
+        }
+
+        let first = &values[..batch];
+        if first.iter().all(|value| value.is_finite())
+            && values.chunks_exact(batch).all(|row| row == first)
+        {
+            // A constant interpolant does not need a barycentric denominator.
+            let mut output = Vec::with_capacity(queries.len() * batch);
+            for &query in queries {
+                if query.is_nan() {
+                    output.extend(std::iter::repeat_n(T::from_real(f64::NAN), batch));
+                } else {
+                    output.extend_from_slice(first);
+                }
+            }
+            return output;
+        }
+
+        let mut rhs = Vec::with_capacity(n * (batch + 1));
+        for b in 0..batch {
+            for k in 0..n {
+                rhs.push(self.weights[k] * values[k * batch + b]);
+            }
+        }
+        rhs.extend_from_slice(&self.weights);
+        let limit = queries.iter().any(|q| q.is_inf()).then(|| {
+            let sum = |column: &[T]| column.iter().copied().fold(T::zero(), |a, b| a + b);
+            let denominator = sum(&self.weights);
+            rhs.chunks_exact(n)
+                .take(batch)
+                .map(|column| sum(column).fdiv(denominator))
+                .collect::<Vec<_>>()
+        });
+
+        // INVARIANT: call colmat on query blocks so the Cauchy scratch is
+        // bounded by 32 Ki entries or one row when the node count exceeds it.
+        let block_size = (32_768 / n).max(1).min(queries.len());
+        let mut cauchy = Vec::with_capacity(n * block_size);
+        let mut output = Vec::with_capacity(queries.len() * batch);
+        for block in queries.chunks(block_size) {
+            let rows = block.len();
+            cauchy.clear();
+            for &point in &self.support_points {
+                cauchy.extend(block.iter().map(|&query| (query - point).recip()));
+            }
+            let prod = T::matmul(&cauchy, rows, n, &rhs, batch + 1);
+            for (row, &query) in block.iter().enumerate() {
+                let denominator = prod[batch * rows + row];
+                if !denominator.is_finite() && query.is_finite() {
+                    if let Some(node) = self.support_points.iter().position(|&point| point == query)
+                    {
+                        output.extend_from_slice(&values[node * batch..(node + 1) * batch]);
+                        continue;
+                    }
+                    if let Some(recovered) = self.rescaled_interpolant_row(query, &rhs) {
+                        output.extend(recovered);
+                        continue;
+                    }
+                }
+                if query.is_inf()
+                    && let Some(limit) = &limit
+                {
+                    output.extend_from_slice(limit);
+                    continue;
+                }
+                for b in 0..batch {
+                    let numerator = prod[b * rows + row];
+                    if !numerator.is_finite()
+                        && query.is_finite()
+                        && denominator.is_finite()
+                        && let Some(recovered) = self.rescaled_interpolant_row(query, &rhs)
+                    {
+                        output.truncate(output.len() - b);
+                        output.extend(recovered);
+                        break;
+                    }
+                    let result = numerator.fdiv(denominator);
+                    if denominator == T::zero()
+                        && first[b].is_finite()
+                        && values
+                            .chunks_exact(batch)
+                            .all(|samples| samples[b] == first[b])
+                    {
+                        output.push(first[b]);
+                    } else {
+                        output.push(result);
+                    }
+                }
+            }
+        }
+        output
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rescaled_interpolant_row(&self, query: T, rhs: &[T]) -> Option<Vec<T>> {
+        let n = self.support_points.len();
+        let batch = self.batch_len;
+        let anchor = self
+            .support_points
+            .iter()
+            .map(|&node| query - node)
+            .min_by(|a, b| a.abs().total_cmp(&b.abs()))?;
+        if !anchor.is_finite() || anchor == T::zero() {
+            return None;
+        }
+        let scaled_row: Vec<T> = self
+            .support_points
+            .iter()
+            .map(|&node| {
+                let distance = query - node;
+                if !distance.is_finite() {
+                    let half = T::from_real(0.5);
+                    (anchor * half).fdiv(query * half - node * half)
+                } else if distance.abs() < f64::MIN_POSITIVE {
+                    let scale = T::from_real(power_of_two(512));
+                    (anchor * scale).fdiv(distance * scale)
+                } else {
+                    anchor.fdiv(distance)
+                }
+            })
+            .collect();
+        let (numerators, weights) = rhs.split_at(n * batch);
+        let magnitude = numerators
+            .iter()
+            .map(|v| v.re().abs().max(v.im().abs()))
+            .fold(1.0, f64::max);
+        let exponent = (((magnitude.to_bits() >> 52) & 0x7ff) as i32 - 1023).min(1023);
+        let mut scaled_rhs = Vec::new();
+        let rhs = if exponent > 0 {
+            // Scale the ordinate columns independently of the denominator.
+            let scale = T::from_real(power_of_two(-exponent));
+            scaled_rhs.extend(numerators.iter().map(|&v| v * scale));
+            scaled_rhs.extend_from_slice(weights);
+            &scaled_rhs
+        } else {
+            rhs
+        };
+        let prod = T::matmul(&scaled_row, 1, n, rhs, batch + 1);
+        let scale = T::from_real(power_of_two(exponent));
+        Some(
+            prod[..batch]
+                .iter()
+                .map(|&v| v.fdiv(prod[batch]) * scale)
+                .collect(),
+        )
     }
 
     /// The poles, repeated according to multiplicity, in no particular order: the finite generalized eigenvalues of the pencil

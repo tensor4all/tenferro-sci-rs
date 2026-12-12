@@ -5,6 +5,119 @@ against. Each entry records the evidence, what this repository does about it,
 and whether it has been reported upstream. Not reporting is a valid state:
 SciPy's AI policy asks that issues there be written by a human.
 
+## SciPy 1.16.3: numerical edge cases in optimize
+
+The optimizer acceptance compared SciPy against analytic results and mpmath
+1.3.0 at 90 decimal digits. The cases below start from finite IEEE-754 binary64 inputs and analytic objectives.
+The findings have been recorded locally.
+
+### Bounded numerical differentiation can lose the derivative
+
+- **Affects:** `scipy.optimize._numdiff.approx_derivative` in SciPy 1.16.3.
+- **Evidence:** On the constant `f(x)=1e308`, a three-point stencil at the
+  lower endpoint of `[0, 1]` produced NaN where the derivative is 0.
+  Two-point differentiation of `f(x)=1e308*x` at −1 with absolute step 2
+  produced Inf where the derivative is `1e308`. For `f(x)=x`, three-point
+  differentiation in `[1, next_up(1)]` at 1 produced −1 where the derivative is
+  +1.
+- **Cause:** The first two cases overflow in the numerator. In the last case
+  rounding merges the first probe into the base point, and the equally spaced
+  three-point weights still apply.
+- **Here:** The regressions assert the mathematical derivatives. The
+  one-ULP interval only supplies two distinct representable points.
+
+### Scalar minimization can overflow a midpoint or stopping scale
+
+- **Affects:** `scipy.optimize.minimize_scalar` with methods `brent`, `golden`
+  and `bounded` in SciPy 1.16.3.
+- **Evidence:** The objective `((x - 1e308) / 1e307)**2` has its minimum
+  exactly at `1e308` with value 0. Using the triple
+  `(8e307, 1.03e308, 1.3e308)`, Golden reported success after five objective
+  calls and zero iterations with value 0.09. Brent used the full 500
+  iterations on the same triple. Bounded reached its 500-call limit on the
+  outer pair.
+- **Cause:** Summing two large endpoints can overflow before multiplication
+  by one half. Golden's absolute coordinate sum can overflow before
+  multiplication by the relative tolerance.
+- **Here:** Tests use a normalized coordinate error against the known
+  minimizer, with a threshold that exceeds representable spacing.
+
+### Ridder can overflow its correction or use a negative stopping tolerance
+
+- **Affects:** `scipy.optimize.root_scalar(method="ridder")` in SciPy 1.16.3.
+- **Evidence:** For `f(x)=x-0.25` in `[-1.7e308, 1.7e308]`, SciPy reached a
+  NaN at a trial point, while SciPy's TOMS 748 returned 0.25. For the equation
+  `(x/1e100)**2-2=0`, Ridder converged in 5 iterations on `[1e100, 2e100]`.
+  On `[-2e100, -1e100]` it reached the 100-iteration limit even though its
+  returned point was accurate to the relative tolerance.
+- **Cause:** Ridder forms a product on the residual scale and a product in
+  the correction. The stopping tolerance uses the signed iterate in its
+  relative term.
+- **Here:** The finite bracket regression requires the analytic root and a
+  converged report. A mirrored bracket test checks convergence independently
+  of the returned coordinate.
+
+### Nelder–Mead can return a vertex paired with an old objective in a shrink
+
+- **Affects:** `scipy.optimize.minimize(method="Nelder-Mead")` in SciPy 1.16.3
+  when the evaluation budget ends during shrink.
+- **Evidence:** Start with simplex `[[0,0],[2,0],[0,2]]` and objective values
+  `[0,4,5]`. Give reflection at `[2,-2]` and contraction at `[0.5,1]` a
+  value of 9. Give the shrink candidates `[1,0]` and `[0,1]` values 1 and 2.
+  At `maxfev=5`, SciPy returned `([1,0],4)` in `final_simplex`. At
+  `maxfev=6` it returned `([0,1],5)`. Both mismatches are absent at
+  `maxfev=7`.
+- **Cause:** The shrink loop updates the vertex coordinates before the
+  evaluation-budget check can prevent obtaining the objective there.
+- **Here:** The regression checks every reported vertex against its
+  objective while preserving the evaluation limit and status.
+
+### MINPACK wrappers can exceed a small function-evaluation limit
+
+- **Affects:** SciPy 1.16.3's MINPACK-backed `least_squares(method="lm")`,
+  `leastsq`, `fsolve` and `root`. CMinpack 1.3.6 also checks its native
+  `maxfev` after some work has already been done.
+- **Evidence:** On the residual `[x[0]**2 - 2, x[1]**2 - 3]` from `[1, 1]`,
+  SciPy's finite-difference LM with `max_nfev=1` reports `nfev=2` and calls
+  the residual six times. SciPy's finite-difference `fsolve` with
+  `maxfev=1` also calls the residual six times. In a separate two-variable
+  manufactured system, the native CMinpack `lmdif` and `hybrd` routines
+  both call the residual four times with `maxfev=1`.
+- **Cause:** Wrapper startup and finite-difference function calls are
+  accounted for differently across APIs. MINPACK can build a Jacobian and
+  evaluate a trial before testing the limit, and LM can evaluate extra
+  residuals to report the final gradient norm.
+- **Here:** An explicit `Some(max)` counts actual residual callbacks,
+  including finite-difference probes and report work. The default paths
+  retain their historical callback conventions. Regression tests check
+  the callback count independently and verify the residual at the returned
+  point. The raw SciPy outputs remain in the reference fixtures.
+
+## scipy: `kl_div` cancels near equality and `diric` mishandles small x with large n
+
+- **Affects:** SciPy 1.16.3, `scipy.special.kl_div(x, y)` for positive `x` near
+  `y`, and `scipy.special.diric(x, n)` for small nonzero `x` and large integer
+  `n`.
+- **Evidence** (SciPy 1.16.3; mpmath 1.3.0 at 256/640 bits):
+  `kl_div(1 + 1e-8, 1)` through `kl_div(1 + 1e-14, 1)` all return `0.0` in
+  SciPy, while the mathematical values are respectively approximately
+  `4.999999922558624e-17`, `5.0000008272370776e-21`,
+  `5.000889045338311e-25`, and `4.9920104158516985e-29`.
+  `diric(2e-14, 1e14)` and `diric(1e-15, 1e16)` return `1.0` in SciPy, while
+  the mathematical values are `0.8414709848078965` and
+  `-0.19178485493262765`.
+- **Cause:** `kl_div` loses the quadratic remainder after cancellation of the
+  linear terms near `x = y`; the `diric` near-zero shortcut ignores the size of
+  `n * sin(x/2)`.
+- **Upstream:** not reported.
+- **Here:** `scripts/gen_specials_convenience_reference.py` records the
+  two-precision mpmath values and the SciPy outputs separately. The regression
+  tests require the mathematical values with `rtol=8e-15`, `atol=0` for the
+  near-equality `kl_div` cases, and mark the known SciPy parity divergence for
+  those rows and the two `diric` probes. The Rust `kl_div` uses a cancellation-
+  free series near equality; `diric` evaluates the ratio unless its denominator
+  is itself negligible.
+
 ## scipy/xsref: inaccurate `iv_ratio` and `iv_ratio_c` reference rows
 
 - **Affects:** xsref `c5fde949`, `iv_ratio` and `iv_ratio_c` real-valued tables.
@@ -1402,6 +1515,105 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
   (`tests/aaa_properties.rs::batch_evaluation_matches_the_columns`). `AAA` has no batch axis; this concerns the
   `FloaterHormannInterpolator` that follows.
 
+## scipy: rounding and overflow in interpolation at extreme finite inputs
+
+- **Affects:** SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`).
+- **Barycentric evaluation:** `BarycentricInterpolator` and
+  `FloaterHormannInterpolator` return NaN at the smallest positive
+  binary64 number for samples of `1+x²` at `[0, 0.5, 1, 1.5]`. The
+  expected value rounds to 1. Rust rescales distances before dividing
+  if a reciprocal at a nearby node overflows.
+- **PCHIP:** for `x=[0,1,2]`, `y=[0,1e-310,2e-310]`, SciPy computes a zero
+  interior tangent and gives `6.25e-311` at `0.5`. The line's tangent is
+  `1e-310` and its midpoint is approximately `5e-311`. Rust scales the
+  harmonic mean when the direct evaluation underflows or overflows.
+- **Nearest regular grid:** for `[-1,1]`, SciPy chooses the lower point at
+  `1e-17`. The normalized position rounds to a midpoint even though the
+  higher point is closer. Rust compares coordinates at the midpoint and
+  resolves the exact tie separately.
+- **Distant extrapolation:** the samples `[0,1]` at nodes `[0,1]`
+  represent the line `p(x)=x`. SciPy's polynomial barycentric and degree-one
+  Floater–Hormann interpolators give infinity at `1e16`. Rust evaluates
+  distant polynomial queries via divided differences and pairs the blending
+  windows for distant real Floater–Hormann queries.
+- **Ill-conditioned polynomial weights:** for integer nodes `-32` through
+  `31` and samples `y = x^2`, SciPy 1.16.3 on Linux with `rng=0` returns
+  about `749.7142857142857` at `-31.5` and `-19968` for the derivative at
+  `-32`. The polynomial gives exactly `992.25` and `-64`. Rust switches to
+  a compensated Newton polynomial on real nodes with widely unequal
+  weights. The same polynomial supplies values and derivatives.
+- **Polynomial extrapolation near the nodes:** for the 64 Chebyshev
+  extreme points `x_j = -cos(pi j/63)` and samples `y = 2x`, SciPy 1.16.3
+  on Linux returns about `4.333` at `-3`, `0` at `1.2` and `-197.3` for
+  the derivative at `100`; the polynomial gives `-6`, `2.4` and `2`.
+  Outside the node hull the second barycentric form cancels even for
+  well-spread weights, and extrapolated nodal derivatives amplify their
+  rounding errors. SciPy's degree-63 Floater–Hormann interpolator, the same
+  polynomial, returns `-inf` at `-3` and `1` at `1.2`. Rust uses the compensated Newton
+  polynomial at every finite real query outside the hull of real nodes, for
+  both, ordering the nodes from the side of the query.
+- **Complex Floater–Hormann nodes:** with nodes and values `[0,1,i]` and
+  degree 2, SciPy 1.16.3 on Linux returns about `0.5690+0.0976i` at
+  `0.5+0.5i`. The unique degree-two interpolating polynomial is `p(z)=z`.
+  Rust keeps the complex phase of each window product for non-real nodes.
+- **Piecewise roots:** SciPy 1.16.3 on Linux returns `[1,1.5,0.5,1]` for
+  `(x-1.5)(x-1)` and `(x-1)(x-0.5)` over descending knots `[2,1,0]`.
+  It reports only zero for `17x²-10^200 x+1` on `[0,10^200]`, whereas the
+  two roots round to `10^-200` and approximately `5.88235e198`. Rust sorts
+  in traversal order and preserves the roots from the scaled quadratic formula.
+- **Akima slope range:** scaling the ordinates `[0,1,4,10,19]` on knots
+  `[0,1,2,3,4]` by `s=1e-170` gives a zero derivative at 2 in SciPy
+  1.16.3 on Linux. For `s=1e160` construction raises a non-finite slope
+  error. The weights at 2 are `3s` and `2s`, yielding derivative `4.2s`.
+  Rust normalizes the weights before multiplying when the intermediate
+  weighted sum leaves the normal range.
+- **Hermite coefficient overflow:** with knots `[0,2^-700]`, values
+  `[0,1]` and zero slopes, SciPy constructs infinite coefficients and returns
+  NaN at the midpoint. The mathematical value there is exactly `0.5`.
+  Rust returns `PiecewiseError::UnrepresentableCoefficients` when finite
+  Hermite data cannot be represented in the public power basis. With
+  `m = 2^1023`, knots `[0,4]`, values `[-m,m]` and slopes `[m/2,m/2]`,
+  SciPy 1.16.3 on Linux instead overflows the sample difference even though
+  the exact coefficients are `[0,0,m/2,-m]`. Rust scales the coefficient
+  calculation on retry and uses fused evaluation when the unrounded
+  product is too large but its sum with the constant term is finite.
+- **Hermite extrapolation precision:** for knots
+  `[-1,-0.9999993678504467]`, values `[-0.40625,-0.40624956539730706]`,
+  and slopes `[0.6875,0.6874996049066041]`, SciPy 1.16.3 on Linux returns
+  approximately `-0.5201945295265882` at `-1.06`. Evaluating the Hermite
+  basis with the exact binary64 inputs at 180 decimal digits gives
+  `-0.5201944352535215`. Rust retains the secant division residual at
+  boundary intervals to keep it from being amplified during extrapolation.
+- **Evidence:** the corresponding closed-form tests are in
+  `crates/tsci-interpolate/tests/audit_regressions.rs` and
+  `crates/tsci-interpolate/tests/extrapolation_regressions.rs`.
+
+## scipy: `BarycentricInterpolator.add_xi` updates prior weights with the wrong sign
+
+- **Affects:** SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),
+  `scipy/interpolate/_polyint.py`, `BarycentricInterpolator.add_xi`.
+- **Evidence:** the source multiplies each prior denominator by
+  `(x_new - x_prior)`, while the constructor's denominator uses
+  `(x_prior - x_new)`. This reverses the sign of every prior weight when a node
+  is appended. With `BarycentricInterpolator([0., 1.], [0., 1.], rng=0)` and
+  `add_xi([2.], [4.])`, SciPy returns `p(0.5) = 0.9999999999999999` and
+  `p'(0.5) = 0.2`. A fresh SciPy interpolator with all three samples returns
+  `0.25000000000000006` and `1.0000000000000002`; the independent polynomial
+  `x²` gives exactly `0.25` and `1`. SciPy's second derivative after append is
+  `-4.6`, versus the exact `2`. The pinned reproducer is the
+  `bary_x2_add_xi_scipy_bug` row in
+  `crates/tsci-interpolate/tests/data/barycentric/cases.csv`; its generator
+  verifies the SciPy source hashes
+  `5fbaad29bf2fc497d71d0d105e7bb026f58a720a6963df1c1a2c01e55ac70f02`
+  (`_bary_rational.py`) and
+  `2b4a3c15c45e1de662da82144e781864356e81f9be89559367973e15dbf3b83c`
+  (`_polyint.py`).
+- **Upstream:** not reported.
+- **Here:** `BarycentricInterpolator::add_xi` validates the complete appended
+  state, recomputes polynomial weights from every node, and commits the new
+  state atomically. The regression test compares values and first and second
+  derivatives against the independent `x²` polynomial.
+
 ## scipy: `AAA` warns "failed to converge" also when it converged at the last allowed iteration
 
 - **Affects:** SciPy v1.16.3, `AAA._compute_weights`, lines 511-516: the loop `break`s when `max_error <= atol`, and the
@@ -1653,6 +1865,73 @@ checks are separately qualified because of the upstream truncated sums.
 Reproduce with `cargo test -p tsci-specials --features xprec --test real_bessel
 -- --nocapture`. Findings are recorded locally; nothing was submitted upstream.
 
+## SciPy 1.16.3 incomplete beta: extreme shapes and inverse range
+
+Measured with an x86_64 Python process on macOS and SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),
+whose public functions use `special/boost_special_functions.h` / Boost.Math.
+The generated beta CSVs preserve its raw parity values; independent mpmath
+references remain mandatory at every input. These qualifications are keyed to
+exact binary inputs and that upstream version in the tests and generator.
+
+| Call | SciPy | Mathematical result / this implementation |
+| --- | --- | --- |
+| `betainc(1e300,1e300,0.5)` and `betainc(1e300,3e300,0.25)` | NaN | rounds to 0.5; the first is exact by symmetry |
+| `betaincc` at those same two triples | did not return within isolated 5-second limits; the first generator also stalled for over four minutes | rounds to 0.5; parity calls are omitted for these exact inputs to keep regeneration bounded |
+| `betainc(2,3,1e-155)` | 0 | about `6e-310`, representable |
+| `betainc(1e-310,1e-310,0.25)` | 0 | about 0.5; SciPy's complement is already correct |
+| `betaincinv(0.05,0.1,1e-100)` and `betaincinv(0.01,2,1e-100)` | approximately minimum normal (`2.225073858507201e-308`) | round to zero |
+| `betaincinv(2,3,1e-310)` | `4.306075059919418e-155` | `4.082482904638624e-156` |
+| `betainccinv(0.05,0.1,1-2^-52)` | approximately minimum normal | `2.43324828170963e-310` |
+| `betaincinv(2,3,2^-1074)` / `betainccinv(2,3,2^-1074)` | NaN / NaN | finite, independently checked roots |
+| `betaincinv(1e-310,2,1e-310)` / `betainccinv(1e-310,2,1e-310)` | `1.8189894035458565e-12` / approximately minimum normal | zero / `0.15859433956303937` (the latter independently checked by the small-shape limit) |
+
+Our kernels avoid factor flushing, clipped inverse seeds and lost complementary
+probabilities; the generic inverse uses logarithmic residuals for subnormal
+probabilities. The huge-shape defining-integral oracle is checked independently
+against positive binomial sums at 256/640 bits in the generator's self-test.
+These findings have not been submitted upstream.
+
+
+## SciPy 1.16.3: incomplete-beta inverse large-shape failures and hangs
+
+Measured on x86_64 Python 3.14.2/macOS against SciPy 1.16.3
+(`b9105ccc2237f57acb1060202cd77f6dd264fb34`), during PR #103 review fixes.
+Inputs below mean their exact binary64 values. The reference script evaluates
+all mathematical values at two independent working precisions (at least
+1456/1840 bits for these inverses), and checks Gaussian and Cornish-Fisher
+limits separately. These findings extend the earlier beta findings above.
+
+For **each** p in {1e-300, 1e-100, 1e-10}, both inverse APIs show the following:
+
+| (a,b) | SciPy result | Mathematical result |
+| --- | --- | --- |
+| (1e20,1e20) | lower/upper return approximately 0.49999999995568867 / 0.5000000000443113 for all three p | p-dependent quantiles, e.g. 0.49999999869018735 / 0.5000000013098127 at p=1e-300 |
+| (1e20,1e100), (1e20,1e300), (1e100,1e20), (1e100,1e100), (1e300,1e20), (1e300,1e300) | NaN | finite quantiles; fixtures retain the endpoint complements for Df64 |
+| (1e100,1e300) | 9.999999773488032e-201 for all three p | rounds to 1e-200 in f64 |
+| (2,1e300) | NaN | finite or correctly rounded zero, depending on tail/probability |
+
+Both inverses at (1e60,1e300,1e-199) return approximately
+9.999999916730416e-241, while the correctly rounded f64 root is approximately
+9.999999999999998e-241. Both tails concentrate near a/(a+b); the complementary
+inverse is also near 1e-240, rather than near one. The pair (1e300,1e100)
+from the full 3-by-3 shape grid returns the correct rounded f64 value one and
+is not parity-qualified.
+
+Each inverse also exceeded an isolated five-second subprocess limit at p=0.1,
+a=b, for **each** of these six exact shapes:
+4.36333966053355e31, 4.363339660533551e31, 4.363339660533552e31,
+3.539961689391993e63, 3.539961689391994e63, 3.5399616893919945e63.
+The first stalled fixture-generation process ran for several minutes before
+termination. These points straddle the scalar-resolution concentration switch;
+the independently computed roots are near one half. Only these twelve exact
+SciPy calls are omitted to keep regeneration bounded. Their mathematical rows
+remain mandatory for both types, including neighboring Df64 inputs.
+
+The CSVs retain all other raw SciPy outputs, and exact-input/version parity
+qualifications follow the tables above. No mathematical assertion is skipped
+or relaxed. Upstream: not reported; these isolated reproducers and finite
+reference values are suitable evidence for an upstream report.
+
 ## SciPy/xsf: Poisson large counts and minimum-subnormal inverse targets
 
 - **Affects:** SciPy 1.16.3, xsf `31177fd9a458539cf05c04d215341245d0245e53`,
@@ -1739,3 +2018,110 @@ for a<1e-100. Its omitted relative correction is below 1e-96 over the generated
 range, beyond the 150-bit agreement target. Positive defining-integral checks
 in logarithmic coordinates validate this limit at two precisions without
 calling the slow generic routine. Upstream: not reported.
+
+## scipy/xsf: the real `hyp2f1`, `hyp1f1` and `hyperu` kernels are wrong or non-finite on large parts of their domain
+
+- **Affects:** xsf `31177fd9` (`cephes::hyp2f1`, `specfun::chgm`, `cpu/hyperu.h`),
+  SciPy 1.16.3 (`hyp2f1`, `hyperu`; its real `hyp1f1` is a different kernel and is
+  right where `chgm` is not). Every row below is in
+  `crates/tsci-specials/tests/data/{hyp2f1,hyp1f1,hyperu}.csv` (mpmath values at 60 digits) and
+  is held to the mathematical value by `f64_matches_mpmath`; where SciPy differs from the `f64`
+  result by more than 1e-9 the row is in `SCIPY_DIFFERS` (parity check only) of
+  `crates/tsci-specials/tests/hypergeometric.rs`.
+- **Findings** (reproducer below; SciPy's value, then mpmath's):
+  - `hyp2f1(2, 2, 3.5, -1e100)` is `inf`, the value is 8.574e-198; the same for
+    `hyp2f1(0.5, 0.75, 1.25, -1e300)` and for `x = 1 - 2^-53` with `c - a - b` within
+    1e-9 of an integer (`hyp2f1(.3125, .4375, .75, 1 - 2**-53)` is `inf`, the value is
+    8.7096; `hyp2f1(.3125, .4375, .7500000009313226, .9999999999999999)` is 2.27e8, the value is 8.7096).
+  - `hyp2f1(.7, 1.3, -1e-300, .3)` is `inf`, the value is -5.49e299 (`c` next to a pole,
+    finite).
+  - `hyp1f1(-2, -5, -2)` (xsf `chgm`) is 0.3969835, the value is 0.4: `a` and `b` negative
+    integers with `a > b` terminate the series before `b`'s pole; `hyp1f1(-60, 1.5, 50)` is
+    -2.0e19 where the value is -3.27e8 (SciPy: right); `hyp1f1(-.5, 3.5, 700)` is
+    -1.5e278 where the value is -3.99e292 (SciPy: right); `hyp1f1(1.5, 2.5, 709.78)` is
+    `inf` where the value is 3.79e305 (SciPy: right).
+  - `hyp1f1(1e5 + .5, 1.5, -3)` is NaN in xsf; SciPy gives 1.68418065360e-4 where the value is
+    1.68418065359876e-4 (relative error 1.6e-12 of SciPy). `hyp1f1(50.5, 10.25, -20)` is
+    -2.12e-13 where the value is 5.72e-14 (wrong sign; SciPy: right) and `hyp1f1(30.5, 1.5, -40)`
+    is 2.89744e-11 where the value is 2.89792e-11 (the 500-term series of `chgm` cancels after
+    Kummer's transformation). `hyp1f1(.5, 1.5, 60)` and `(2.5, 4.5, 60)` have relative errors of
+    7.9e-12 and 2.6e-11.
+  - `hyp2f1(10, -1, -10, -1)` and `hyp2f1(1, -1, -1, -1)` are NaN in xsf, the values are `0`
+    (the polynomial `1 + a b x / c` ends before the pole of `c`); `hyp2f1(.3125, .4375, .751,
+    1 - 2**-53)` is 212.0 where the value is 8.5648.
+  - `hyperu` with a non-integer `b`: relative errors of 3.5e-7 at `hyperu(1.25, -.75, 10)`, 7e-10
+    at `hyperu(.1, 3.7, 25)`, 1e-9 at `hyperu(.75, 1.000001, 2)` (`b` next to an integer: the
+    two terms of DLMF 13.2.42 carry `1/sin(pi b)`); `hyperu(7, 1, 3)` has 4.2e-9 (integer `b`,
+    kept). SciPy 1.16.3 differs: `hyperu(1e-20, 10, .01)` is 1.0 where the value is 408.76
+    (xsf: right).
+  - `hyperu(-.5, 0, .01)` is NaN (SciPy 1.16.3 too), the value is 0.5823; likewise
+    `hyperu(1.5, 12, .01)` (NaN; 4.13e28); `hyperu(1.5, 0, .01)` is 0.7092996 where the
+    value is 0.7092776 (relative error 3e-5); `hyperu(-60, 1.5, 50)` is 4.9e101 where the value is -2.4e91.
+  - The xsref `hyperu` table rows with `x = 0` and `b > 1` hold SciPy's value before
+    the fix of gh-542 (`gh-542` in xsf's tests; `inf`, also for a negative integer `a`, where `U(a, b, 0)` is
+    the finite polynomial `(-1)^|a| (b)_|a|`). xsf returns the value, so those 175 of 250,814 rows
+    are skipped by the full-table test.
+- **Unbounded work:** `chgm` with `a >= 2` runs the recurrence DLMF 13.3.1 `(int) a` times, up to 2^31
+  steps (`hyp1f1(1e9, -2, 0.999999)` runs for minutes); cephes `hyp2f1`'s `aid` recurrences
+  loop up to 2^31 times (`hyp2f1(0.5, 1e300, 3000.5, 0.999999)` takes 21 s in a debug build); `(int)`
+  casts of out-of-range doubles are undefined behaviour in C (`INT_MIN` on x86, which this port
+  reproduces). Here: `f64` returns NaN beyond 2^22 / 2^20 steps, which no digit survives.
+- **Also:** `chgu` computes `bn && (~il1)` (bitwise not of 0 or 1: always true),
+  equal to `bn`; the hyperu table of xsref has no xsf test, so these rows are tested
+  only by SciPy's suite.
+- **Reproducer** (`uv run`, mpmath 1.3.0, SciPy 1.16.3):
+
+  ```python
+  # /// script
+  # dependencies = ["mpmath==1.3.0", "scipy==1.16.3"]
+  # ///
+  import mpmath as mp, scipy.special as sc
+  mp.mp.dps = 60
+  for f, g, args in [(sc.hyp2f1, mp.hyp2f1, (2, 2, 3.5, -1e100)),
+                     (sc.hyp2f1, mp.hyp2f1, (.7, 1.3, -1e-300, .3)),
+                     (sc.hyp1f1, mp.hyp1f1, (-2, -5, -2)),
+                     (sc.hyperu, mp.hyperu, (-.5, 0, .01)),
+                     (sc.hyperu, mp.hyperu, (1.5, 12, .01)),
+                     (sc.hyperu, mp.hyperu, (-60, 1.5, 50))]:
+      print(args, f(*args), g(*args))
+  ```
+
+- **Large parameters** (the mid-size benchmark of #15, random points with `abs(a)`, `abs(b)`,
+  `abs(c)` log-uniform up to `1e3`, against Arb): xsf returns NaN, an infinity or a value wrong by
+  more than `1e-2` on 8% of the `hyp2f1` points (`hyp2f1(-49.54, 0.049, -908.1, 0.379)` is
+  `-5.6e280` where the value is 1.001; SciPy the same), 10% of the `hyp1f1` points (`chgm`; SciPy's
+  Boost-based `hyp1f1` is right on most of them) and 2.5% of the `hyperu` points (`chgu`, which also
+  takes 110 to 270 us per call on average over each range of `x`; `hyperu(1.348, -494.6, 6.46e-5)` is `3.6e-119` where the value is
+  `2.3e-4`).
+- **Next to `x = 1`** (Cephes `hyp2f1`, parameters up to 20): wrong beyond the conditioning of the
+  problem, not only at `c - a - b` near an integer. `hyp2f1(-0.025849458313335783,
+  -0.03567158816276328, -0.005557246852885348, 0.9999999999999986)` is -1.968 where the value is
+  -1.529 (29%; the condition number is 1.1e13, so `64 2^-52 (1 + κ)` allows 16%);
+  `hyp2f1(-16.592426416974085, 11.683756406218924, -0.047922549004935484, 0.9997884544847854)`
+  has a relative error of 2.3e-8 with a condition number of 94. On 1,200 random points with
+  `1 - x` log-uniform in `[1e-15, 1e-2]` and parameters up to 20, 51 values exceed that bound;
+  4 of the mid-size benchmark's `0.9 < x < 1` points are wrong by more than `1e-2`.
+- **Here:** `f64` keeps a port of the pinned xsf kernels (`src/xsf/{hyp2f1,hyperu,specfun}.rs`)
+  as the fallback; `src/xsf/hyp_f64.rs` routes by predicates on the arguments (the regions and
+  their tolerances are in the SciPy mapping table of `lib.rs`):
+  - `hyp1f1` and `hyperu`: the precision-adaptive algorithms evaluated in `f64` for every finite
+    argument (`x > 0` for `hyperu`); xsf only for non-finite arguments and where the adaptive
+    algorithms have none (the declared fallbacks).
+  - `hyp2f1`: the adaptive algorithms for `max(abs(a), abs(b), abs(c)) > 20`; below that xsf, with a
+    non-finite xsf value for finite arguments (`hyp2f1(2, 2, 3.5, -1e100)`,
+    `hyp2f1(.7, 1.3, -1e-300, .3)`), `0.9 < x < 1` (`hyp2f1(.3125, .4375, .75, 1 - 2**-53)`,
+    `.751`, and the points above; the `near-one` rows of `hyp2f1.csv`), a NaN for a polynomial `a` or `b >= c`
+    with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`) and the oscillating region
+    (`a`, `b` non-integers below `-5`, `x < 0`) routed to them. On the benchmark's random points
+    they return the kernel's value, wrong by more than `1e-2` or not finite, on 0.25% (`Df64`
+    0.18%; 2.00% and 1.87% before the second-run check of the recurrences, Euler's forms, the
+    recurrence in `c` and the integration of the equation): every range of `x` but `0.9 < x < 1`, most often `1/2 < x < 0.9` with large `a` and
+    `b` of opposite signs and `-1 < x < -1/2` with `a` and `b` of the same sign, where every
+    algorithm here fails its check. Stated in the mapping table, a follow-up after this PR.
+  Each is a regression test in `tests/xsf_hypergeometric.rs`
+  (`f64_returns_the_correct_value_where_xsf_is_wrong`; the unmodified kernel returns the values listed
+  above, which the SciPy column of the data files shows) and a row of `tests/hypergeometric.rs`. The
+  `hyp2f1` regions with a stated tolerance are `f64_region` in that test. The mathematical value is asserted for every row, including those in
+  `SCIPY_DIFFERS`, which qualify only the SciPy parity check. `Df64` is written independently
+  from DLMF chapters 13 and 15 and returns the `f64` kernel's value, bit for bit, only in the
+  fallback regions of the mapping table. Not reported upstream.

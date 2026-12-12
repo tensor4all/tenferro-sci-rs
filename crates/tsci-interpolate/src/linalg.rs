@@ -7,7 +7,7 @@
 
 use colmat::diag::Diag;
 use colmat::dyn_stack::{MemBuffer, MemStack};
-use colmat::linalg::evd::ComputeEigenvectors;
+use colmat::linalg::evd::{evd_real, evd_scratch, ComputeEigenvectors};
 use colmat::linalg::gevd::{gevd_cplx, gevd_real, gevd_scratch};
 use colmat::linalg::matmul::matmul;
 use colmat::mat::{Mat, MatRef};
@@ -28,7 +28,7 @@ use crate::scalar::{c64, cdiv};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{operation} did not converge")]
 pub struct LinalgError {
-    /// The operation: `"svd"` or `"generalized eigenvalue problem"`.
+    /// The operation that failed.
     pub operation: &'static str,
 }
 
@@ -81,6 +81,58 @@ pub(crate) fn svd_right_generic<S: ComplexField + Copy>(
         }
     }
     Ok((sv, out))
+}
+
+/// Reusable colmat workspace for the standard real eigenvalue problem.
+pub(crate) struct RealEigenvalues {
+    real: Diag<f64>,
+    imaginary: Diag<f64>,
+    scratch: MemBuffer,
+}
+
+impl RealEigenvalues {
+    pub(crate) fn new(order: usize) -> Self {
+        let req = evd_scratch::<f64>(
+            order,
+            ComputeEigenvectors::No,
+            ComputeEigenvectors::No,
+            Par::Seq.shape(),
+            Default::default(),
+        );
+        Self {
+            real: Diag::zeros(order),
+            imaginary: Diag::zeros(order),
+            scratch: MemBuffer::new(req),
+        }
+    }
+
+    pub(crate) fn order(&self) -> usize {
+        self.real.column_vector().nrows()
+    }
+
+    pub(crate) fn compute(
+        &mut self,
+        matrix: &[f64],
+        eigenvalues: &mut Vec<c64>,
+    ) -> Result<(), LinalgError> {
+        let order = self.order();
+        evd_real(
+            MatRef::from_column_major_slice(matrix, order, order),
+            self.real.as_mut(),
+            self.imaginary.as_mut(),
+            None,
+            None,
+            Par::Seq,
+            MemStack::new(&mut self.scratch),
+            Default::default(),
+        )
+        .map_err(|_| LinalgError {
+            operation: "eigenvalue problem",
+        })?;
+        let (real, imaginary) = (self.real.column_vector(), self.imaginary.column_vector());
+        eigenvalues.extend((0..order).map(|i| Complex::new(real[i], imaginary[i])));
+        Ok(())
+    }
 }
 
 /// SciPy's `_make_eigvals`: `alpha / beta`, `inf` where only `beta` is zero, `nan` where both are.

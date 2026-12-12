@@ -1,16 +1,59 @@
 # tsci-interpolate
 
-Pure Rust AAA rational approximation and barycentric evaluation for `f64` and
-`Complex<f64>` samples. It includes support-point selection, evaluation, poles,
-residues, roots and cleanup operations, using `colmat` for its linear algebra.
+Pure Rust interpolation and rational approximation for `f64` and
+`Complex<f64>` data. The crate provides AAA rational approximation with support
+selection, evaluation, poles, residues, roots and cleanup operations; the
+Floater-Hormann rational interpolator; and polynomial barycentric interpolation
+with reusable weights, derivatives, and append or value-update methods.
+`colmat` provides its matrix products and linear algebra.
+
+Floater-Hormann samples are filtered for non-finite value rows, sorted by node
+(real part, then imaginary part for complex nodes), and deduplicated while
+retaining the first surviving sample. Polynomial nodes must be finite and
+distinct; custom weights must correspond to those nodes. Values use sample-major
+storage with trailing batch entries, `values[node * batch_len + batch]`.
+These barycentric APIs use one scalar type for nodes and values.
+
+Cubic Hermite, shape-preserving PCHIP, Akima and Makima interpolators share
+`PPoly`. PCHIP and Akima follow SciPy's real-ordinate contract. Cubic Hermite
+and `PPoly` also support complex values.
+
+`PPoly` stores local power coefficients in row-major `[power, interval,
+batch...]` order. Its evaluation, derivatives, continuous antiderivative,
+integration and real roots are shared by all local cubic interpolators. General
+polynomial roots use the `colmat` eigenvalue backend.
+
+Rectilinear-grid interpolation uses `RegularGridInterpolator` and `interpn`
+with `linear`, `nearest`, and degree-one `slinear` methods. AAA uses `colmat`
+for its linear algebra. Grid interpolation blends sparse grid corners directly.
 
 See the [SciPy mapping table](https://docs.rs/tsci-interpolate/latest/tsci_interpolate/#scipy-mapping)
-for the function mapping and documented accuracy bounds.
+for the function mapping and documented accuracy bounds. The piecewise fixtures
+are checked against SciPy 1.16.3 by `scripts/gen_interpolate_piecewise_reference.py`.
 
-## Accuracy
+## Grid layout and accuracy
+
+Grid axes use `f64`. The full `values_shape` is supplied explicitly, and the
+flat values buffer is row-major (C-order): the leading dimensions match the
+grid axes and trailing dimensions hold value components. Evaluation accepts a
+slice of coordinate slices, one point per slice, and returns a flat
+point-major result whose trailing shape is available from
+`RegularGridInterpolator::component_shape`.
+
+Reference tests replay 13 SciPy 1.16.3 cases on 1-D through 4-D grids. Linear
+and slinear outputs are checked against SciPy and independent mpmath references
+within `2e-13` relative to `max(1, |reference|)`; nearest outputs match exactly
+on the recorded grid and midpoint cases. NaN classification is checked
+separately. These bounds describe the recorded cases, not a uniform guarantee
+for every input.
+
+## AAA accuracy
 
 Reference tests replay recorded SciPy 1.16.3 runs and check mathematical
 properties against closed-form poles and residues. The mapping table states
 the tolerances by quantity: for example, finite-point evaluation is checked to
 `1e-11`, poles to `1e-6`, and residues and roots to `1e-5`. These bounds apply
 to the documented test cases and are not a uniform guarantee for every input.
+
+Coding agents choosing or calling this crate should load the repository's
+[downstream-usage skill](../../.agents/skills/tenferro-sci-rs-usage/SKILL.md).

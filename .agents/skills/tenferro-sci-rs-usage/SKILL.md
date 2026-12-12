@@ -13,10 +13,11 @@ For detailed package boundaries and numerical contracts, read
 ## Choose a crate
 
 - Use `tsci-specials` for scalar functions corresponding to `scipy.special`.
-- Use `tsci-optimize` for the currently supported unconstrained optimizers and
-  scalar line searches corresponding to `scipy.optimize`.
-- Use `tsci-interpolate` for AAA rational approximation on one-dimensional
-  real or complex samples corresponding to `scipy.interpolate`.
+- Use `tsci-optimize` for the currently supported optimizers and scalar line
+  searches corresponding to `scipy.optimize`.
+- Use `tsci-interpolate` for AAA rational approximation, one-dimensional
+  polynomial, rational and piecewise interpolation, and interpolation on
+  rectilinear grids corresponding to `scipy.interpolate`.
 - The tensor-facing `tenferro-*` wrappers are planned; the current crates are
   independent cores and do not accept tenferro tensors.
 
@@ -29,11 +30,29 @@ Cargo package names use hyphens; Rust crate identifiers use underscores:
 - `tsci-specials` uses `f64` by default. Add the `xprec` feature to use
   `xprec::Df64`; without it, `Df64` does not implement the crate's `Real`
   trait.
-- `tsci-optimize` currently covers unconstrained L-BFGS and BFGS. It does not
-  implement bounded L-BFGS-B. `Vec<f64>` implements its `Vector` trait.
-- `tsci-interpolate` supports `f64` and `Complex<f64>` samples. `x` and `y`
-  must use the same scalar type; convert real `x` values when fitting complex
-  data. Its `Scalar` trait is sealed to those supported types.
+- `tsci-optimize` provides unconstrained L-BFGS (`lbfgs`) and BFGS (`bfgs`),
+  bounded L-BFGS-B (`lbfgsb`, on host `f64` slices), and the Moré–Thuente
+  (`wolfe1`) and zoom (`wolfe2`) strong-Wolfe line searches. `Vec<f64>`
+  implements its `Vector` trait.
+- AAA, `BarycentricInterpolator`, and `FloaterHormannInterpolator` use the
+  same scalar type for nodes and values, either `f64` or `Complex<f64>`.
+  Convert real nodes to complex when the values are complex. Use
+  `barycentric_interpolate` for a one-shot value or derivative.
+- `PPoly` and `CubicHermiteSpline` take real knots and real or complex
+  coefficients or samples, respectively. Hermite requires sample slopes.
+  `PchipInterpolator` and `Akima1DInterpolator` take real samples and
+  estimate slopes. Use `AkimaMethod::Makima` for modified Akima. The
+  spline wrappers expose the shared `PPoly` representation.
+- Grid interpolation uses `f64` axes and `f64` or `Complex<f64>` values. Pass
+  the full `values_shape`; the leading dimensions match the axes and trailing
+  dimensions are value components. Both the input buffer and returned values
+  use flat row-major (C-order) layout. Queries are one coordinate slice per
+  point, and `component_shape()` reports the trailing output dimensions.
+- Grid methods are typed as `Linear`, `Nearest`, or `Slinear`. `Slinear`
+  requires at least two finite knots per axis. `bounds_error = true` returns a
+  typed error before using `fill_value`; `Some(NaN)` fills out-of-bounds
+  points, while `None` extrapolates for linear methods and extends to the
+  nearest endpoint for `Nearest`.
 - `Aaa::fit` reports non-convergence as `AaaError::NotConverged`; use
   `Aaa::fit_best_effort` only when the caller can inspect and accept a
   non-converged report.
@@ -45,6 +64,9 @@ tolerances. Treat those tolerances as case-specific evidence, not a uniform
 error guarantee for every input. For special functions, mathematical accuracy
 against reference values and SciPy parity are checked separately.
 
-For repeated interpolation queries, fit once and reuse the resulting `Aaa` or
-`BarycentricRational`. For optimization loops that need caller-controlled
-evaluation, use the ask/tell state APIs; `minimize` is the convenience driver.
+For repeated one-dimensional queries, construct the fit or interpolator
+once and reuse it.
+For repeated grid queries, construct one `RegularGridInterpolator`; use
+`interpn` for one-shot evaluation. For optimization loops that need
+caller-controlled evaluation, use the ask/tell state APIs; `minimize` is the
+convenience driver.

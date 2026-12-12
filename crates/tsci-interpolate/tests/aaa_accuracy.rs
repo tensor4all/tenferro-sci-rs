@@ -65,11 +65,12 @@ fn runge_poles_residues_and_roots() {
         assert!((p - pole).norm() < 1e-12, "pole {p} vs {pole}");
         assert!((r - residue).norm() < 1e-11, "residue {r} vs {residue}");
     }
-    // the numerator is a constant: the only root the pencil can return is the eigenvalue at infinity, which is dropped
-    // an empty list is the right answer here (colmat returns exact infinities), a root below 1e8 would be a wrong one; the
-    // test of a fit that has a root is `a_known_root_is_found` in aaa_properties.rs
+    // the numerator is a constant: the pencil has a double eigenvalue at infinity (c2 = c1 = 0). An O(eps) rounding
+    // perturbation in the SVD weights (e.g. under pulp/x86-v4) shifts a double infinite eigenvalue by O(eps^(-1/2)) ~ 1e7
+    // (a simple infinite eigenvalue shifts to O(eps^(-1)) ~ 1e14), so cut below 1e6 rather than 1e8; the test of a fit
+    // that has a finite root is `a_known_root_is_found` in aaa_properties.rs.
     assert!(
-        fit.roots().unwrap().iter().all(|r| r.norm() > 1e8),
+        fit.roots().unwrap().iter().all(|r| r.norm() > 1e6),
         "a finite root of a constant numerator"
     );
 }

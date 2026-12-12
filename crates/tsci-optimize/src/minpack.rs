@@ -1,0 +1,1563 @@
+//! Shared dense MINPACK-style kernels for nonlinear least squares and root finding.
+//!
+//! Algorithm and driver behavior follow SciPy v1.16.3, `scipy/optimize/__minpack.c`
+//! (`lmdif`, `lmder`, `hybrd`, `hybrj`, `dogleg`) and its Python wrappers at
+//! commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`. The implementation is
+//! written in Rust around colmat's QR decompositions and solves; the packed
+//! MINPACK `qrfac`/`qrsolv` representation is not copied. The solver state
+//! reuses these residual, Jacobian, norm and trust-region helpers.
+//!
+//! MINPACK's notice is in `LICENSE-NOTICE-minpack`; SciPy's BSD-3-Clause text
+//! is in `LICENSE-BSD-3-Clause-scipy`.
+
+use colmat::linalg::jacobi::JacobiRotation;
+use colmat::linalg::matmul::matmul;
+use colmat::linalg::solvers::SolveLstsq;
+use colmat::mat::{Mat, MatMut, MatRef};
+use colmat::prelude::ReborrowMut;
+use colmat::{Accum, Par};
+
+use crate::least_squares::{Error, LeastSquaresStatus, Options, Report};
+
+const EPS: f64 = f64::EPSILON;
+pub(crate) type JacobianCallback<'a> = &'a mut dyn FnMut(&[f64]) -> Vec<f64>;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Api {
+    LeastSquares,
+    Leastsq,
+}
+
+pub(crate) fn lm<F>(
+    fun: &mut F,
+    jac_fun: Option<JacobianCallback<'_>>,
+    x0: &[f64],
+    options: &Options,
+    api: Api,
+) -> Result<Report, Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+{
+    lm_with_diag(fun, jac_fun, x0, options, api, None)
+}
+
+pub(crate) fn lm_with_diag<F>(
+    fun: &mut F,
+    mut jac_fun: Option<JacobianCallback<'_>>,
+    x0: &[f64],
+    options: &Options,
+    api: Api,
+    minpack_diag: Option<&[f64]>,
+) -> Result<Report, Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+{
+    let analytic_jac = jac_fun.is_some();
+    validate_options(x0, options, analytic_jac, api)?;
+    if minpack_diag.is_some_and(|diag| {
+        diag.len() != x0.len() || diag.iter().any(|value| !value.is_finite() || *value <= 0.0)
+    }) {
+        return Err(Error::InvalidOption(
+            "diag must contain n positive finite scales",
+        ));
+    }
+
+    let mut x = x0.to_vec();
+    let mut residual = eval_residual(fun, &x, None)?;
+    let m = residual.len();
+    let n = x.len();
+    if m < n {
+        return Err(Error::TooFewResiduals {
+            residuals: m,
+            variables: n,
+        });
+    }
+
+    let mut function_evaluations = 1usize;
+    let mut nfev = 1usize;
+    let mut njev = 0usize;
+    let mut total_jacobians = 0usize;
+    let mut damping = 0.0;
+    let mut scales = minpack_diag.map(<[f64]>::to_vec).or_else(|| {
+        options
+            .x_scale
+            .as_ref()
+            .map(|scale| scale.iter().map(|v| 1.0 / v).collect::<Vec<_>>())
+    });
+    let mut delta = 0.0;
+    let mut xnorm = 0.0;
+    let max_nfev = options.max_nfev.unwrap_or_else(|| match api {
+        Api::LeastSquares => 100 * n.max(1),
+        Api::Leastsq if analytic_jac => 100 * (n + 1),
+        Api::Leastsq => 200 * (n + 1),
+    });
+    let max_uses_total = matches!(api, Api::Leastsq);
+    let epsfcn = options.epsfcn.max(EPS);
+    let sqrt_eps = epsfcn.sqrt();
+    let mut fnorm = norm2(&residual);
+
+    // A zero residual is stationary for every finite Jacobian, so an explicit
+    // callback budget of one can still report a completed solution.
+    if options.max_nfev.is_some() && fnorm == 0.0 {
+        return report(
+            x,
+            residual,
+            Some(0.0),
+            api,
+            EvaluationCounts {
+                nfev,
+                njev,
+                function_evaluations,
+                jacobian_evaluations: total_jacobians,
+            },
+            LeastSquaresStatus::Gtol,
+        );
+    }
+
+    loop {
+        let jac = if let Some(jac_fn) = jac_fun.as_deref_mut() {
+            njev += 1;
+            let values = jac_fn(&x);
+            validate_jacobian(values, m, n)?
+        } else {
+            match finite_difference_jacobian(
+                fun,
+                &x,
+                &residual,
+                sqrt_eps,
+                api,
+                &mut function_evaluations,
+                options.max_nfev,
+            )? {
+                Some(jac) => jac,
+                None => {
+                    return report(
+                        x,
+                        residual,
+                        None,
+                        api,
+                        EvaluationCounts {
+                            nfev,
+                            njev,
+                            function_evaluations,
+                            jacobian_evaluations: total_jacobians,
+                        },
+                        LeastSquaresStatus::MaxNfev,
+                    );
+                }
+            }
+        };
+        total_jacobians += 1;
+
+        let factor = factor_jacobian(&jac, m, n, &residual);
+        let column_norms = factor.column_norms.clone();
+        if let Some(scale) = scales.as_mut() {
+            if options.x_scale.is_none() && minpack_diag.is_none() {
+                for j in 0..n {
+                    scale[j] = scale[j].max(if column_norms[j] == 0.0 {
+                        1.0
+                    } else {
+                        column_norms[j]
+                    });
+                }
+            }
+        } else {
+            scales = Some(
+                column_norms
+                    .iter()
+                    .map(|&v| if v == 0.0 { 1.0 } else { v })
+                    .collect(),
+            );
+        }
+        let diag = scales.as_deref().unwrap_or(&[]);
+        if total_jacobians == 1 {
+            xnorm = scaled_norm(&x, diag);
+            delta = options.factor * xnorm;
+            if delta == 0.0 {
+                delta = options.factor;
+            }
+        }
+
+        let r_t_qtf = factor.r_transpose_qtf();
+        let gnorm = factor.gradient_norm(&r_t_qtf, fnorm);
+        let gradient = transpose_matvec(&jac, m, n, &residual);
+        let optimality = norm_inf(&gradient);
+        if gnorm <= options.gtol {
+            return report(
+                x,
+                residual,
+                Some(optimality),
+                api,
+                EvaluationCounts {
+                    nfev,
+                    njev,
+                    function_evaluations,
+                    jacobian_evaluations: total_jacobians,
+                },
+                LeastSquaresStatus::Gtol,
+            );
+        }
+
+        loop {
+            if options
+                .max_nfev
+                .is_some_and(|max_nfev| function_evaluations >= max_nfev)
+            {
+                return report(
+                    x,
+                    residual,
+                    Some(optimality),
+                    api,
+                    EvaluationCounts {
+                        nfev,
+                        njev,
+                        function_evaluations,
+                        jacobian_evaluations: total_jacobians,
+                    },
+                    LeastSquaresStatus::MaxNfev,
+                );
+            }
+
+            let step = lmpar_step(&factor, diag, delta, damping, &r_t_qtf)?;
+            damping = step.damping;
+            let p = step.p;
+            let pnorm = scaled_norm(&p, diag);
+            if total_jacobians == 1 && nfev == 1 {
+                delta = delta.min(pnorm);
+            }
+
+            let mut candidate = x.clone();
+            for j in 0..n {
+                candidate[j] += p[j];
+            }
+            let new_residual = eval_residual(fun, &candidate, Some(m))?;
+            function_evaluations += 1;
+            nfev += 1;
+            let new_norm = norm2(&new_residual);
+            let actred = if 0.1 * new_norm < fnorm {
+                1.0 - (new_norm / fnorm).powi(2)
+            } else {
+                -1.0
+            };
+
+            let jp = matvec(&jac, m, n, &p);
+            let temp1 = norm2(&jp) / fnorm;
+            let temp2 = damping.sqrt() * pnorm / fnorm;
+            let prered = temp1 * temp1 + temp2 * temp2 / 0.5;
+            let dirder = -(temp1 * temp1 + temp2 * temp2);
+            let ratio = if prered != 0.0 { actred / prered } else { 0.0 };
+            if ratio <= 0.25 {
+                let mut shrink = if actred < 0.0 {
+                    (0.5 * dirder) / (dirder + 0.5 * actred)
+                } else {
+                    0.5
+                };
+                if 0.1 * new_norm >= fnorm || shrink < 0.1 {
+                    shrink = 0.1;
+                }
+                delta = shrink * delta.min(pnorm / 0.1);
+                damping /= shrink;
+            } else if damping == 0.0 || ratio >= 0.75 {
+                delta = pnorm / 0.5;
+                damping *= 0.5;
+            }
+
+            let accepted = ratio >= 1e-4;
+            if accepted {
+                x = candidate;
+                residual = new_residual;
+                fnorm = new_norm;
+                xnorm = scaled_norm(&x, diag);
+            }
+
+            // This exact test establishes stationarity without requiring a
+            // new Jacobian or spending another residual callback.
+            if options.max_nfev.is_some() && accepted && fnorm == 0.0 {
+                return report(
+                    x,
+                    residual,
+                    Some(0.0),
+                    api,
+                    EvaluationCounts {
+                        nfev,
+                        njev,
+                        function_evaluations,
+                        jacobian_evaluations: total_jacobians,
+                    },
+                    LeastSquaresStatus::Gtol,
+                );
+            }
+
+            let ftol_satisfied =
+                actred.abs() <= options.ftol && prered <= options.ftol && 0.5 * ratio <= 1.0;
+            let xtol_satisfied = delta <= options.xtol * xnorm;
+            let step_status = match (ftol_satisfied, xtol_satisfied) {
+                (true, true) => Some(LeastSquaresStatus::FtolAndXtol),
+                (true, false) => Some(LeastSquaresStatus::Ftol),
+                (false, true) => Some(LeastSquaresStatus::Xtol),
+                (false, false) => None,
+            };
+            let count = if max_uses_total {
+                function_evaluations
+            } else {
+                nfev
+            };
+            let precision_status =
+                precision_limited_status(actred, prered, ratio, delta, xnorm, gnorm);
+            let status = step_status.or_else(|| {
+                if options.max_nfev.is_some() && function_evaluations >= max_nfev {
+                    Some(LeastSquaresStatus::MaxNfev)
+                } else {
+                    precision_status
+                        .or_else(|| (count >= max_nfev).then_some(LeastSquaresStatus::MaxNfev))
+                }
+            });
+            if let Some(status) = status {
+                let final_optimality = if accepted && matches!(api, Api::LeastSquares) {
+                    result_optimality(
+                        fun,
+                        &mut jac_fun,
+                        &x,
+                        &residual,
+                        sqrt_eps,
+                        &mut function_evaluations,
+                        options.max_nfev,
+                    )?
+                } else {
+                    Some(optimality)
+                };
+                return report(
+                    x,
+                    residual,
+                    final_optimality,
+                    api,
+                    EvaluationCounts {
+                        nfev,
+                        njev,
+                        function_evaluations,
+                        jacobian_evaluations: total_jacobians,
+                    },
+                    status,
+                );
+            }
+            if ratio >= 1e-4 {
+                break;
+            }
+        }
+    }
+}
+
+fn validate_options(
+    x0: &[f64],
+    options: &Options,
+    analytic_jac: bool,
+    api: Api,
+) -> Result<(), Error> {
+    if x0.is_empty() {
+        return Err(Error::EmptyX0);
+    }
+    for (i, &v) in x0.iter().enumerate() {
+        if !v.is_finite() {
+            return Err(Error::NonFiniteInput { index: i });
+        }
+    }
+    for (name, value) in [
+        ("ftol", options.ftol),
+        ("xtol", options.xtol),
+        ("gtol", options.gtol),
+        ("epsfcn", options.epsfcn),
+        ("factor", options.factor),
+    ] {
+        if !value.is_finite() || value < 0.0 {
+            return Err(Error::InvalidOption(name));
+        }
+    }
+    if options.factor == 0.0 {
+        return Err(Error::InvalidOption("factor"));
+    }
+    if options.max_nfev == Some(0) {
+        return Err(Error::InvalidOption("max_nfev"));
+    }
+    if matches!(api, Api::LeastSquares)
+        && (options.ftol < EPS || options.xtol < EPS || options.gtol < EPS)
+    {
+        return Err(Error::InvalidOption(
+            "least_squares tolerances must exceed machine epsilon",
+        ));
+    }
+    if let Some(scale) = &options.x_scale {
+        if scale.len() != x0.len() {
+            return Err(Error::InvalidOption("x_scale length"));
+        }
+        if scale.iter().any(|x| !x.is_finite() || *x <= 0.0) {
+            return Err(Error::InvalidOption(
+                "x_scale entries must be positive and finite",
+            ));
+        }
+    }
+    let _ = analytic_jac;
+    Ok(())
+}
+
+fn eval_residual<F>(fun: &mut F, x: &[f64], expected: Option<usize>) -> Result<Vec<f64>, Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+{
+    if let Some(index) = x.iter().position(|value| !value.is_finite()) {
+        return Err(Error::NonFiniteInput { index });
+    }
+    validate_residual(fun(x), expected, x.len())
+}
+
+fn validate_residual(
+    residual: Vec<f64>,
+    expected: Option<usize>,
+    variables: usize,
+) -> Result<Vec<f64>, Error> {
+    if let Some(expected) = expected
+        && residual.len() != expected
+    {
+        return Err(Error::ResidualDimension {
+            expected,
+            actual: residual.len(),
+        });
+    }
+    if residual.is_empty() {
+        return Err(Error::TooFewResiduals {
+            residuals: 0,
+            variables,
+        });
+    }
+    if let Some(index) = residual.iter().position(|v| !v.is_finite()) {
+        return Err(Error::NonFiniteResidual { index });
+    }
+    Ok(residual)
+}
+
+fn validate_jacobian(jac: Vec<f64>, rows: usize, cols: usize) -> Result<Vec<f64>, Error> {
+    let expected = rows * cols;
+    if jac.len() != expected {
+        return Err(Error::JacobianDimension {
+            expected,
+            actual: jac.len(),
+        });
+    }
+    if let Some(index) = jac.iter().position(|v| !v.is_finite()) {
+        return Err(Error::NonFiniteJacobian { index });
+    }
+    Ok(jac)
+}
+
+fn finite_difference_jacobian<F>(
+    fun: &mut F,
+    x: &[f64],
+    f0: &[f64],
+    sqrt_eps: f64,
+    api: Api,
+    function_evaluations: &mut usize,
+    max_function_evaluations: Option<usize>,
+) -> Result<Option<Vec<f64>>, Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+{
+    let (m, n) = (f0.len(), x.len());
+    if max_function_evaluations.is_some_and(|max| n > max.saturating_sub(*function_evaluations)) {
+        return Ok(None);
+    }
+    let mut jac = vec![0.0; m * n];
+    let mut perturbed = x.to_vec();
+    for j in 0..n {
+        let h = match api {
+            Api::LeastSquares => {
+                let sign = if x[j] < 0.0 { -1.0 } else { 1.0 };
+                sqrt_eps * sign * x[j].abs().max(1.0)
+            }
+            Api::Leastsq => {
+                let step = sqrt_eps * x[j].abs();
+                if step == 0.0 {
+                    sqrt_eps
+                } else {
+                    step
+                }
+            }
+        };
+        perturbed[j] = x[j] + h;
+        let denominator = match api {
+            Api::LeastSquares => perturbed[j] - x[j],
+            Api::Leastsq => h,
+        };
+        if denominator == 0.0 {
+            return Err(Error::InvalidOption(
+                "finite-difference probe rounded to the input value",
+            ));
+        }
+        let values = eval_residual(fun, &perturbed, Some(m))?;
+        *function_evaluations += 1;
+        for i in 0..m {
+            jac[i + j * m] = (values[i] - f0[i]) / denominator;
+        }
+        perturbed[j] = x[j];
+    }
+    Ok(Some(validate_jacobian(jac, m, n)?))
+}
+
+fn precision_limited_status(
+    actred: f64,
+    prered: f64,
+    ratio: f64,
+    delta: f64,
+    xnorm: f64,
+    gradient_norm: f64,
+) -> Option<LeastSquaresStatus> {
+    let mut status = None;
+    if actred.abs() <= EPS && prered <= EPS && 0.5 * ratio <= 1.0 {
+        status = Some(LeastSquaresStatus::FtolTooSmall);
+    }
+    if delta <= EPS * xnorm {
+        status = Some(LeastSquaresStatus::XtolTooSmall);
+    }
+    if gradient_norm <= EPS {
+        status = Some(LeastSquaresStatus::GtolTooSmall);
+    }
+    status
+}
+
+fn result_optimality<F>(
+    fun: &mut F,
+    jac_fun: &mut Option<JacobianCallback<'_>>,
+    x: &[f64],
+    residual: &[f64],
+    sqrt_eps: f64,
+    function_evaluations: &mut usize,
+    max_function_evaluations: Option<usize>,
+) -> Result<Option<f64>, Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+{
+    if max_function_evaluations.is_some() && norm2(residual) == 0.0 {
+        return Ok(Some(0.0));
+    }
+    let m = residual.len();
+    let n = x.len();
+    let jac = if let Some(jac_fun) = jac_fun.as_mut() {
+        validate_jacobian(jac_fun(x), m, n)?
+    } else {
+        match finite_difference_jacobian(
+            fun,
+            x,
+            residual,
+            sqrt_eps,
+            Api::LeastSquares,
+            function_evaluations,
+            max_function_evaluations,
+        )? {
+            Some(jac) => jac,
+            None => return Ok(None),
+        }
+    };
+    Ok(Some(norm_inf(&transpose_matvec(&jac, m, n, residual))))
+}
+
+struct LmFactor {
+    /// Upper triangle of the pivoted QR factorization, with `J[:, permutation] = Q R`.
+    r: Mat<f64>,
+    /// `Qᵀ f` for the first `n` rows of the transformed residual.
+    qtf: Vec<f64>,
+    /// MINPACK-style pivot order: pivot position to original variable index.
+    permutation: Vec<usize>,
+    /// Original Jacobian column norms.
+    column_norms: Vec<f64>,
+}
+
+impl LmFactor {
+    fn r_transpose_qtf(&self) -> Vec<f64> {
+        let n = self.permutation.len();
+        let mut product = vec![0.0; n];
+        matmul(
+            MatMut::from_column_major_slice_mut(&mut product, n, 1),
+            Accum::Replace,
+            self.r.as_ref().transpose(),
+            MatRef::from_column_major_slice(&self.qtf, n, 1),
+            1.0,
+            Par::Seq,
+        );
+        product
+    }
+
+    fn gradient_norm(&self, r_t_qtf: &[f64], fnorm: f64) -> f64 {
+        if fnorm == 0.0 {
+            return 0.0;
+        }
+        let n = self.permutation.len();
+        let mut max = 0.0_f64;
+        for j in 0..n {
+            let colnorm = self.column_norms[self.permutation[j]];
+            if colnorm == 0.0 {
+                continue;
+            }
+            max = max.max((r_t_qtf[j] / fnorm / colnorm).abs());
+        }
+        max
+    }
+}
+
+fn factor_jacobian(jac: &[f64], m: usize, n: usize, residual: &[f64]) -> LmFactor {
+    let a = MatRef::from_column_major_slice(jac, m, n);
+    let qr = a.col_piv_qr(Par::Seq);
+    let q = qr.compute_thin_Q(Par::Seq);
+    let r = qr.thin_R().to_owned();
+    let mut qtf = vec![0.0; n];
+    matmul(
+        MatMut::from_column_major_slice_mut(&mut qtf, n, 1),
+        Accum::Replace,
+        q.as_ref().transpose(),
+        MatRef::from_column_major_slice(residual, m, 1),
+        1.0,
+        Par::Seq,
+    );
+    let permutation = qr.P().arrays().0.to_vec();
+    LmFactor {
+        r,
+        qtf,
+        permutation,
+        column_norms: column_norms(jac, m, n),
+    }
+}
+
+struct LmStep {
+    /// The negative LM solution, ready to add to `x`.
+    p: Vec<f64>,
+    damping: f64,
+}
+
+/// MINPACK's `lmpar` bracket, acceptance test and Newton correction. The QR factors and each
+/// damped least-squares solve use colmat; the `qrsolv`-equivalent damping factor is the upper
+/// triangle from a colmat QR of `[R; sqrt(par) D P]`.
+fn lmpar_step(
+    factor: &LmFactor,
+    diag: &[f64],
+    delta: f64,
+    current_damping: f64,
+    r_t_qtf: &[f64],
+) -> Result<LmStep, Error> {
+    let n = factor.permutation.len();
+    let r = &factor.r;
+    let perm = &factor.permutation;
+
+    // Solve the leading nonsingular triangular block, as MINPACK does for rank deficiency.
+    let nsing = (0..n).find(|&j| r[(j, j)] == 0.0).unwrap_or(n);
+    let mut pivoted_gn = vec![0.0; n];
+    if nsing > 0 {
+        pivoted_gn[..nsing].copy_from_slice(&factor.qtf[..nsing]);
+        let upper = r.as_ref().submatrix(0, 0, nsing, nsing);
+        let mut rhs = MatMut::from_column_major_slice_mut(&mut pivoted_gn[..nsing], nsing, 1);
+        upper.solve_upper_triangular_in_place(&mut rhs, Par::Seq);
+    }
+    let mut gn = vec![0.0; n];
+    for j in 0..n {
+        gn[perm[j]] = pivoted_gn[j];
+    }
+    let mut dx = vec![0.0; n];
+    for i in 0..n {
+        dx[i] = diag[i] * gn[i];
+    }
+    let dxnorm = norm2(&dx);
+    let mut fp = dxnorm - delta;
+    if fp <= 0.1 * delta {
+        return Ok(LmStep {
+            p: gn.into_iter().map(|x| -x).collect(),
+            damping: 0.0,
+        });
+    }
+
+    let mut parl = 0.0;
+    let mut scaled = vec![0.0; n];
+    if nsing == n {
+        // MINPACK's lower bound: ||R⁻ᵀ D² x / ||Dx||||⁻² * fp/delta.
+        for j in 0..n {
+            let original = perm[j];
+            scaled[j] = diag[original] * dx[original] / dxnorm;
+        }
+        let mut rhs = MatMut::from_column_major_slice_mut(&mut scaled, n, 1);
+        r.as_ref()
+            .transpose()
+            .solve_lower_triangular_in_place(&mut rhs, Par::Seq);
+        let temp_norm = norm2(&scaled);
+        if temp_norm != 0.0 {
+            parl = ((fp / delta) / temp_norm) / temp_norm;
+        }
+    }
+
+    // MINPACK's upper bound ||Rᵀ qtf / D|| / delta.
+    for j in 0..n {
+        scaled[j] = r_t_qtf[j] / diag[perm[j]];
+    }
+    let gnorm = norm2(&scaled);
+    let mut paru = gnorm / delta;
+    if paru == 0.0 {
+        paru = f64::MIN_POSITIVE / delta.min(0.1);
+    }
+    let mut par = current_damping.max(parl).min(paru);
+    if par == 0.0 {
+        par = gnorm / dxnorm;
+    }
+
+    let mut best_p = vec![0.0; n];
+    for iter in 1..=10 {
+        if par == 0.0 {
+            par = (f64::MIN_POSITIVE).max(paru * 0.001);
+        }
+        let sqrt_par = par.sqrt();
+        let mut augmented = Mat::<f64>::zeros(2 * n, n);
+        for j in 0..n {
+            for i in 0..n {
+                augmented[(i, j)] = r[(i, j)];
+            }
+            augmented[(n + j, j)] = sqrt_par * diag[perm[j]];
+        }
+        let mut rhs = vec![0.0; 2 * n];
+        rhs[..n].copy_from_slice(&factor.qtf);
+        let damped_qr = augmented.col_piv_qr(Par::Seq);
+        let mut rhs_matrix = MatMut::from_column_major_slice_mut(&mut rhs, 2 * n, 1);
+        damped_qr.solve_lstsq_in_place(&mut rhs_matrix, Par::Seq);
+        // `SolveLstsq` applies the inverse pivot internally, so rows are already in
+        // the augmented matrix's original (MINPACK pivoted-Jacobian) variable order.
+        let mut gn_damped = vec![0.0; n];
+        for j in 0..n {
+            gn_damped[perm[j]] = rhs[j];
+        }
+        best_p = gn_damped.iter().map(|&x| -x).collect();
+        for i in 0..n {
+            dx[i] = diag[i] * gn_damped[i];
+        }
+        let new_dxnorm = norm2(&dx);
+        let old_fp = fp;
+        fp = new_dxnorm - delta;
+        if fp.abs() <= 0.1 * delta || (parl == 0.0 && fp <= old_fp && old_fp < 0.0) || iter == 10 {
+            return Ok(LmStep {
+                p: best_p,
+                damping: par,
+            });
+        }
+
+        // A QR of the augmented factor gives S such that SᵀS=RᵀR+par*D².
+        let s_qr = augmented.qr(Par::Seq);
+        let mut correction = vec![0.0; n];
+        for j in 0..n {
+            let original = perm[j];
+            correction[j] = diag[original] * dx[original] / new_dxnorm;
+        }
+        let mut correction_matrix = MatMut::from_column_major_slice_mut(&mut correction, n, 1);
+        s_qr.thin_R()
+            .transpose()
+            .solve_lower_triangular_in_place(&mut correction_matrix, Par::Seq);
+        let temp_norm = norm2(&correction);
+        if temp_norm == 0.0 {
+            return Ok(LmStep {
+                p: best_p,
+                damping: par,
+            });
+        }
+        let parc = ((fp / delta) / temp_norm) / temp_norm;
+        if fp > 0.0 {
+            parl = parl.max(par);
+        } else {
+            paru = paru.min(par);
+        }
+        par = parl.max(par + parc);
+    }
+    Ok(LmStep {
+        p: best_p,
+        damping: par,
+    })
+}
+
+fn matvec(a: &[f64], rows: usize, cols: usize, x: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; rows];
+    matmul(
+        MatMut::from_column_major_slice_mut(&mut out, rows, 1),
+        Accum::Replace,
+        MatRef::from_column_major_slice(a, rows, cols),
+        MatRef::from_column_major_slice(x, cols, 1),
+        1.0,
+        Par::Seq,
+    );
+    out
+}
+
+fn transpose_matvec(a: &[f64], rows: usize, cols: usize, x: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; cols];
+    matmul(
+        MatMut::from_column_major_slice_mut(&mut out, cols, 1),
+        Accum::Replace,
+        MatRef::from_column_major_slice(a, rows, cols).transpose(),
+        MatRef::from_column_major_slice(x, rows, 1),
+        1.0,
+        Par::Seq,
+    );
+    out
+}
+
+fn column_norms(a: &[f64], rows: usize, cols: usize) -> Vec<f64> {
+    (0..cols)
+        .map(|j| norm2(&a[j * rows..(j + 1) * rows]))
+        .collect()
+}
+
+fn scaled_norm(x: &[f64], scale: &[f64]) -> f64 {
+    norm2_iter(x.iter().zip(scale).map(|(&xi, &di)| xi * di))
+}
+
+fn norm2(x: &[f64]) -> f64 {
+    norm2_iter(x.iter().copied())
+}
+
+fn norm2_iter(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut scale = 0.0;
+    let mut sum = 1.0;
+    for value in values {
+        let a = value.abs();
+        if a == 0.0 {
+            continue;
+        }
+        if scale < a {
+            let r = scale / a;
+            sum = 1.0 + sum * r * r;
+            scale = a;
+        } else {
+            let r = a / scale;
+            sum += r * r;
+        }
+    }
+    scale * sum.sqrt()
+}
+
+fn norm_inf(x: &[f64]) -> f64 {
+    x.iter().fold(0.0_f64, |max, value| max.max(value.abs()))
+}
+
+struct EvaluationCounts {
+    nfev: usize,
+    njev: usize,
+    function_evaluations: usize,
+    jacobian_evaluations: usize,
+}
+
+fn report(
+    x: Vec<f64>,
+    fun: Vec<f64>,
+    optimality: Option<f64>,
+    api: Api,
+    counts: EvaluationCounts,
+    status: LeastSquaresStatus,
+) -> Result<Report, Error> {
+    let norm = norm2(&fun);
+    let cost = 0.5 * norm * norm;
+    let optimality = match optimality {
+        Some(optimality) if optimality.is_finite() => optimality,
+        None => f64::NAN,
+        _ => return Err(Error::NonFiniteResult),
+    };
+    if !cost.is_finite() {
+        return Err(Error::NonFiniteResult);
+    }
+    Ok(Report {
+        x,
+        fun,
+        cost,
+        optimality,
+        status,
+        nfev: match api {
+            Api::LeastSquares => counts.nfev,
+            Api::Leastsq => counts.function_evaluations,
+        },
+        njev: (matches!(api, Api::LeastSquares) && counts.njev > 0).then_some(counts.njev),
+        function_evaluations: counts.function_evaluations,
+        jacobian_evaluations: counts.jacobian_evaluations,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HybridInfo {
+    Converged,
+    MaxEvaluations,
+    XtolTooSmall,
+    SlowJacobianProgress,
+    SlowIterationProgress,
+}
+
+pub(crate) struct HybridOptions<'a> {
+    pub xtol: f64,
+    pub max_nfev: Option<usize>,
+    pub epsfcn: f64,
+    pub factor: f64,
+    pub diag: Option<&'a [f64]>,
+}
+
+pub(crate) struct HybridReport {
+    pub x: Vec<f64>,
+    pub fun: Vec<f64>,
+    pub info: HybridInfo,
+    pub nfev: usize,
+    pub njev: usize,
+    pub function_evaluations: usize,
+}
+
+struct HybridFactor {
+    q: Mat<f64>,
+    r: Mat<f64>,
+    qtf: Vec<f64>,
+    column_norms: Vec<f64>,
+}
+
+fn factor_hybrid_jacobian(jac: &[f64], n: usize, residual: &[f64]) -> HybridFactor {
+    let a = MatRef::from_column_major_slice(jac, n, n);
+    let qr = a.qr(Par::Seq);
+    let q = qr.compute_thin_Q(Par::Seq);
+    let r = qr.thin_R().to_owned();
+    let mut qtf = vec![0.0; n];
+    matmul(
+        MatMut::from_column_major_slice_mut(&mut qtf, n, 1),
+        Accum::Replace,
+        q.as_ref().transpose(),
+        MatRef::from_column_major_slice(residual, n, 1),
+        1.0,
+        Par::Seq,
+    );
+    HybridFactor {
+        q,
+        r,
+        qtf,
+        column_norms: column_norms(jac, n, n),
+    }
+}
+
+/// MINPACK's `r1updt` update for the lower-triangular transpose of R.
+///
+/// The returned work vector, together with the mutated `v`, encodes the two
+/// Givens-rotation families consumed by `r1mpyq`. The lower-triangular matrix
+/// is represented in-place as the upper triangle of R, matching MINPACK's
+/// packed transpose without allocating a second matrix.
+fn minpack_r1updt(r: &mut Mat<f64>, u: &[f64], v: &mut [f64]) -> Vec<f64> {
+    let n = r.nrows();
+    let mut w = vec![0.0; n];
+    let last = n - 1;
+    w[last] = r[(last, last)];
+
+    // Rotate v into a multiple of the last unit vector while introducing a
+    // spike into the last column of S.
+    for j in (0..last).rev() {
+        w[j] = 0.0;
+        if v[j] != 0.0 {
+            let (cos, sin, tau) = if v[last].abs() < v[j].abs() {
+                let ccotan = v[last] / v[j];
+                let sin = 0.5 / (0.25 + 0.25 * ccotan * ccotan).sqrt();
+                let cos = sin * ccotan;
+                let tau = if cos.abs() * f64::MAX > 1.0 {
+                    1.0 / cos
+                } else {
+                    1.0
+                };
+                (cos, sin, tau)
+            } else {
+                let ttan = v[j] / v[last];
+                let cos = 0.5 / (0.25 + 0.25 * ttan * ttan).sqrt();
+                let sin = cos * ttan;
+                (cos, sin, sin)
+            };
+            v[last] = sin * v[j] + cos * v[last];
+            v[j] = tau;
+            for row in j..n {
+                let sij = r[(j, row)];
+                let temp = cos * sij - sin * w[row];
+                w[row] = sin * sij + cos * w[row];
+                r[(j, row)] = temp;
+            }
+        }
+    }
+
+    for row in 0..n {
+        w[row] += v[last] * u[row];
+    }
+
+    // Eliminate the spike and store the second Givens family in w.
+    for j in 0..last {
+        if w[j] != 0.0 {
+            let (cos, sin, tau) = if r[(j, j)].abs() < w[j].abs() {
+                let ccotan = r[(j, j)] / w[j];
+                let sin = 0.5 / (0.25 + 0.25 * ccotan.powi(2)).sqrt();
+                let cos = sin * ccotan;
+                let tau = if cos.abs() * f64::MAX > 1.0 {
+                    1.0 / cos
+                } else {
+                    1.0
+                };
+                (cos, sin, tau)
+            } else {
+                let ttan = w[j] / r[(j, j)];
+                let cos = 0.5 / (0.25 + 0.25 * ttan.powi(2)).sqrt();
+                let sin = cos * ttan;
+                (cos, sin, sin)
+            };
+            for row in j..n {
+                let sij = r[(j, row)];
+                let temp = cos * sij + sin * w[row];
+                w[row] = -sin * sij + cos * w[row];
+                r[(j, row)] = temp;
+            }
+            w[j] = tau;
+        }
+    }
+
+    r[(last, last)] = w[last];
+    w
+}
+
+fn minpack_rotation(encoded: f64) -> JacobiRotation<f64> {
+    if encoded.abs() > 1.0 {
+        let cos = 1.0 / encoded;
+        JacobiRotation {
+            c: cos,
+            s: (1.0 - cos * cos).sqrt(),
+        }
+    } else {
+        JacobiRotation {
+            c: (1.0 - encoded * encoded).sqrt(),
+            s: encoded,
+        }
+    }
+}
+
+/// Applies the Givens transformations encoded by `r1updt` to A from the right.
+fn minpack_r1mpyq_matrix(a: &mut Mat<f64>, v: &[f64], w: &[f64]) {
+    let n = a.ncols();
+    if n < 2 {
+        return;
+    }
+    for (j, &encoded) in v.iter().take(n - 1).enumerate().rev() {
+        minpack_rotation(encoded)
+            .transpose()
+            .apply_on_the_right_in_place(a.rb_mut().two_cols_mut(j, n - 1));
+    }
+    for (j, &encoded) in w.iter().take(n - 1).enumerate() {
+        minpack_rotation(encoded).apply_on_the_right_in_place(a.rb_mut().two_cols_mut(j, n - 1));
+    }
+}
+
+fn minpack_r1mpyq_vector(a: &mut [f64], v: &[f64], w: &[f64]) {
+    let n = a.len();
+    if n < 2 {
+        return;
+    }
+    for (j, &encoded) in v.iter().take(n - 1).enumerate().rev() {
+        let JacobiRotation { c, s } = minpack_rotation(encoded);
+        let first = a[j];
+        let last = a[n - 1];
+        a[j] = c * first - s * last;
+        a[n - 1] = s * first + c * last;
+    }
+    for (j, &encoded) in w.iter().take(n - 1).enumerate() {
+        let JacobiRotation { c, s } = minpack_rotation(encoded);
+        let first = a[j];
+        let last = a[n - 1];
+        a[j] = c * first + s * last;
+        a[n - 1] = -s * first + c * last;
+    }
+}
+
+fn update_hybrid_factor(
+    factor: &mut HybridFactor,
+    r1_u: &[f64],
+    r1_v: &mut [f64],
+    accepted_qtf: Option<&[f64]>,
+) {
+    let rotations = minpack_r1updt(&mut factor.r, r1_u, r1_v);
+    if let Some(qtf) = accepted_qtf {
+        factor.qtf.copy_from_slice(qtf);
+    }
+    minpack_r1mpyq_matrix(&mut factor.q, r1_v, &rotations);
+    minpack_r1mpyq_vector(&mut factor.qtf, r1_v, &rotations);
+}
+
+fn matref_vecmul(a: MatRef<'_, f64>, x: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; a.nrows()];
+    matmul(
+        MatMut::from_column_major_slice_mut(&mut out, a.nrows(), 1),
+        Accum::Replace,
+        a,
+        MatRef::from_column_major_slice(x, x.len(), 1),
+        1.0,
+        Par::Seq,
+    );
+    out
+}
+
+/// MINPACK's dogleg construction with colmat triangular solves and products.
+fn dogleg(factor: &HybridFactor, diag: &[f64], delta: f64) -> Vec<f64> {
+    let n = diag.len();
+    let mut regularized_r = None;
+    for j in 0..n {
+        if factor.r[(j, j)] == 0.0 {
+            let r = regularized_r.get_or_insert_with(|| factor.r.clone());
+            let mut largest = 0.0_f64;
+            for i in 0..=j {
+                largest = largest.max(r[(i, j)].abs());
+            }
+            let replacement = EPS * largest;
+            r[(j, j)] = if replacement == 0.0 { EPS } else { replacement };
+        }
+    }
+    let mut gn = factor.qtf.clone();
+    let mut gn_rhs = MatMut::from_column_major_slice_mut(&mut gn, n, 1);
+    let r = regularized_r.as_ref().unwrap_or(&factor.r);
+    r.as_ref()
+        .solve_upper_triangular_in_place(&mut gn_rhs, Par::Seq);
+    let qnorm = scaled_norm(&gn, diag);
+    if qnorm <= delta {
+        return gn;
+    }
+
+    let mut scaled_gradient = matref_vecmul(factor.r.as_ref().transpose(), &factor.qtf);
+    for j in 0..n {
+        scaled_gradient[j] /= diag[j];
+    }
+    let gradient_norm = norm2(&scaled_gradient);
+    let mut scaled_gradient_norm = 0.0;
+    let mut direction = vec![0.0; n];
+    let mut alpha = if qnorm == 0.0 { 0.0 } else { delta / qnorm };
+    if gradient_norm != 0.0 {
+        for j in 0..n {
+            direction[j] = scaled_gradient[j] / gradient_norm / diag[j];
+        }
+        let r_direction = matref_vecmul(factor.r.as_ref(), &direction);
+        let r_direction_norm = norm2(&r_direction);
+        if r_direction_norm != 0.0 {
+            scaled_gradient_norm = (gradient_norm / r_direction_norm) / r_direction_norm;
+        }
+        alpha = 0.0;
+        if scaled_gradient_norm < delta && qnorm != 0.0 {
+            let bnorm = norm2(&factor.qtf);
+            let delta_ratio = delta / qnorm;
+            let gradient_ratio = scaled_gradient_norm / delta;
+            let t1 = (bnorm / gradient_norm) * (bnorm / qnorm) * gradient_ratio;
+            let t2 = t1 - delta_ratio * gradient_ratio.powi(2)
+                + ((t1 - delta_ratio).powi(2)
+                    + (1.0 - delta_ratio.powi(2)) * (1.0 - gradient_ratio.powi(2)))
+                .max(0.0)
+                .sqrt();
+            if t2 != 0.0 {
+                alpha = delta_ratio * (1.0 - gradient_ratio.powi(2)) / t2;
+            }
+        }
+    }
+    let gradient_weight = (1.0 - alpha) * scaled_gradient_norm.min(delta);
+    for j in 0..n {
+        gn[j] = gradient_weight * direction[j] + alpha * gn[j];
+    }
+    gn
+}
+
+/// MINPACK's `hybrd`/`hybrj` Powell hybrid driver, with colmat QR refreshes and
+/// Broyden rank-one Jacobian updates between refreshes.
+pub(crate) fn hybrid<F>(
+    fun: &mut F,
+    mut jac_fun: Option<JacobianCallback<'_>>,
+    x0: &[f64],
+    options: &HybridOptions<'_>,
+) -> Result<HybridReport, Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+{
+    let n = x0.len();
+    if n == 0 {
+        return Err(Error::EmptyX0);
+    }
+    if let Some(index) = x0.iter().position(|v| !v.is_finite()) {
+        return Err(Error::NonFiniteInput { index });
+    }
+    if !options.xtol.is_finite() || options.xtol < 0.0 {
+        return Err(Error::InvalidOption("xtol"));
+    }
+    if !options.factor.is_finite() || options.factor <= 0.0 {
+        return Err(Error::InvalidOption("factor"));
+    }
+    if !options.epsfcn.is_finite() || options.epsfcn < 0.0 {
+        return Err(Error::InvalidOption("epsfcn"));
+    }
+    if options.max_nfev == Some(0) {
+        return Err(Error::InvalidOption("max_nfev"));
+    }
+    if let Some(diag) = options.diag
+        && (diag.len() != n || diag.iter().any(|v| !v.is_finite() || *v <= 0.0))
+    {
+        return Err(Error::InvalidOption(
+            "diag must contain n positive finite scales",
+        ));
+    }
+
+    let analytic_jac = jac_fun.is_some();
+    let max_nfev = options.max_nfev.unwrap_or_else(|| {
+        if analytic_jac {
+            100usize.saturating_mul(n.saturating_add(1))
+        } else {
+            200usize.saturating_mul(n.saturating_add(1))
+        }
+    });
+    let mut x = x0.to_vec();
+    let mut residual = eval_residual(fun, &x, Some(n))?;
+    let mut function_evaluations = 1usize;
+    let mut nfev = 1usize;
+    let mut njev = 0usize;
+    let mut iter = 1usize;
+    let mut ncsuc = 0usize;
+    let mut ncfail = 0usize;
+    let mut nslow1 = 0usize;
+    let mut nslow2 = 0usize;
+    let mut scales = options.diag.map(<[f64]>::to_vec);
+    let mut delta = 0.0;
+    let mut xnorm = 0.0;
+    let mut fnorm = norm2(&residual);
+
+    // A zero residual is already a root and avoids spending the explicit
+    // callback budget on a Jacobian that cannot change that conclusion.
+    if options.max_nfev.is_some() && fnorm == 0.0 {
+        return Ok(HybridReport {
+            x,
+            fun: residual,
+            info: HybridInfo::Converged,
+            nfev,
+            njev,
+            function_evaluations,
+        });
+    }
+
+    loop {
+        let jac = if let Some(jac_fn) = jac_fun.as_deref_mut() {
+            njev += 1;
+            validate_jacobian(jac_fn(&x), n, n)?
+        } else {
+            if options
+                .max_nfev
+                .is_some_and(|max| n > max.saturating_sub(function_evaluations))
+            {
+                return Ok(HybridReport {
+                    x,
+                    fun: residual,
+                    info: HybridInfo::MaxEvaluations,
+                    nfev,
+                    njev,
+                    function_evaluations,
+                });
+            }
+            let mut values = vec![0.0; n * n];
+            let step_size = options.epsfcn.max(EPS).sqrt();
+            let mut perturbed = x.clone();
+            for j in 0..n {
+                let mut h = step_size * x[j].abs();
+                if h == 0.0 {
+                    h = step_size;
+                }
+                perturbed[j] = x[j] + h;
+                let shifted = eval_residual(fun, &perturbed, Some(n))?;
+                function_evaluations += 1;
+                nfev += 1;
+                for i in 0..n {
+                    values[i + j * n] = (shifted[i] - residual[i]) / h;
+                }
+                perturbed[j] = x[j];
+            }
+            validate_jacobian(values, n, n)?
+        };
+
+        let mut factor = factor_hybrid_jacobian(&jac, n, &residual);
+        let diag = scales.get_or_insert_with(|| {
+            factor
+                .column_norms
+                .iter()
+                .map(|&v| if v == 0.0 { 1.0 } else { v })
+                .collect()
+        });
+        if iter == 1 {
+            xnorm = scaled_norm(&x, diag);
+            delta = options.factor * xnorm;
+            if delta == 0.0 {
+                delta = options.factor;
+            }
+        }
+        if options.diag.is_none() {
+            for (d, &colnorm) in diag.iter_mut().zip(&factor.column_norms) {
+                *d = d.max(if colnorm == 0.0 { 1.0 } else { colnorm });
+            }
+        }
+
+        let mut jeval = true;
+        loop {
+            if options
+                .max_nfev
+                .is_some_and(|max| function_evaluations >= max)
+            {
+                return Ok(HybridReport {
+                    x,
+                    fun: residual,
+                    info: HybridInfo::MaxEvaluations,
+                    nfev,
+                    njev,
+                    function_evaluations,
+                });
+            }
+            let direction = dogleg(&factor, diag, delta);
+            let p: Vec<_> = direction.iter().map(|v| -v).collect();
+            let pnorm = scaled_norm(&p, diag);
+            let mut candidate = x.clone();
+            for j in 0..n {
+                candidate[j] += p[j];
+            }
+            if iter == 1 {
+                delta = delta.min(pnorm);
+            }
+            let new_residual = eval_residual(fun, &candidate, Some(n))?;
+            function_evaluations += 1;
+            nfev += 1;
+            let new_norm = norm2(&new_residual);
+            let actred = if new_norm < fnorm {
+                1.0 - (new_norm / fnorm).powi(2)
+            } else {
+                -1.0
+            };
+            let rp = matref_vecmul(factor.r.as_ref(), &p);
+            let predicted: Vec<_> = factor.qtf.iter().zip(rp).map(|(f, jp)| f + jp).collect();
+            let predicted_norm = norm2(&predicted);
+            let prered = if predicted_norm < fnorm {
+                1.0 - (predicted_norm / fnorm).powi(2)
+            } else {
+                0.0
+            };
+            let ratio = if prered > 0.0 { actred / prered } else { 0.0 };
+
+            if ratio < 0.1 {
+                ncsuc = 0;
+                ncfail += 1;
+                delta *= 0.5;
+            } else {
+                ncfail = 0;
+                ncsuc += 1;
+                if ratio >= 0.5 || ncsuc > 1 {
+                    delta = delta.max(pnorm / 0.5);
+                }
+                if (ratio - 1.0).abs() <= 0.1 {
+                    delta = pnorm / 0.5;
+                }
+            }
+
+            let accepted = ratio >= 1e-4;
+            if accepted {
+                x = candidate;
+                residual = new_residual.clone();
+                fnorm = new_norm;
+                xnorm = scaled_norm(&x, diag);
+                iter += 1;
+            }
+
+            nslow1 += 1;
+            if actred >= 0.001 {
+                nslow1 = 0;
+            }
+            if jeval {
+                nslow2 += 1;
+            }
+            if actred >= 0.1 {
+                nslow2 = 0;
+            }
+
+            let info = if delta <= options.xtol * xnorm || fnorm == 0.0 {
+                Some(HybridInfo::Converged)
+            } else if nfev >= max_nfev {
+                Some(HybridInfo::MaxEvaluations)
+            } else if 0.1 * (0.1 * delta).max(pnorm) <= EPS * xnorm {
+                Some(HybridInfo::XtolTooSmall)
+            } else if nslow2 == 5 {
+                Some(HybridInfo::SlowJacobianProgress)
+            } else if nslow1 == 10 {
+                Some(HybridInfo::SlowIterationProgress)
+            } else {
+                None
+            };
+            if let Some(info) = info {
+                return Ok(HybridReport {
+                    x,
+                    fun: residual,
+                    info,
+                    nfev,
+                    njev,
+                    function_evaluations,
+                });
+            }
+
+            if ncfail == 2 {
+                break;
+            }
+            if pnorm == 0.0 {
+                // No finite rank-one update can be formed; a fresh Jacobian is
+                // the MINPACK recovery path after repeated failed trials.
+                ncfail = 2;
+                break;
+            }
+
+            // MINPACK forms the rank-one update in Q coordinates. Keeping the
+            // same r1updt/r1mpyq rotation order is significant for singular
+            // Jacobians, where a different valid QR factor can select a
+            // different trust-region step.
+            let mut projected_new = vec![0.0; n];
+            matmul(
+                MatMut::from_column_major_slice_mut(&mut projected_new, n, 1),
+                Accum::Replace,
+                factor.q.as_ref().transpose(),
+                MatRef::from_column_major_slice(&new_residual, n, 1),
+                1.0,
+                Par::Seq,
+            );
+            let r1_u: Vec<_> = (0..n)
+                .map(|j| diag[j] * ((diag[j] * p[j]) / pnorm))
+                .collect();
+            let mut r1_v: Vec<_> = (0..n)
+                .map(|j| (projected_new[j] - predicted[j]) / pnorm)
+                .collect();
+            let accepted_qtf = accepted.then_some(projected_new.as_slice());
+            update_hybrid_factor(&mut factor, &r1_u, &mut r1_v, accepted_qtf);
+            jeval = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hybrid_rank_one_update_preserves_qr_and_transformed_residual() {
+        let n = 3;
+        let jac = vec![2.0, -1.0, 0.5, 0.25, 3.0, -2.0, 1.5, 0.75, 4.0];
+        let u = [0.2, -0.5, 0.7];
+        let v = [0.4, 0.1, -0.3];
+        let residual = [0.8, -0.25, 1.2];
+        let mut expected_jac = jac.clone();
+        matmul(
+            MatMut::from_column_major_slice_mut(&mut expected_jac, n, n),
+            Accum::Add,
+            MatRef::from_column_major_slice(&u, n, 1),
+            MatRef::from_column_major_slice(&v, n, 1).transpose(),
+            1.0,
+            Par::Seq,
+        );
+
+        let mut factor = factor_hybrid_jacobian(&jac, n, &residual);
+        let mut projected_u = vec![0.0; n];
+        matmul(
+            MatMut::from_column_major_slice_mut(&mut projected_u, n, 1),
+            Accum::Replace,
+            factor.q.as_ref().transpose(),
+            MatRef::from_column_major_slice(&u, n, 1),
+            1.0,
+            Par::Seq,
+        );
+        update_hybrid_factor(&mut factor, &v, &mut projected_u, None);
+
+        let mut reconstructed = vec![0.0; n * n];
+        matmul(
+            MatMut::from_column_major_slice_mut(&mut reconstructed, n, n),
+            Accum::Replace,
+            factor.q.as_ref(),
+            factor.r.as_ref(),
+            1.0,
+            Par::Seq,
+        );
+        for (index, (&actual, &expected)) in reconstructed.iter().zip(&expected_jac).enumerate() {
+            let tolerance = 64.0 * EPS * actual.abs().max(expected.abs()).max(1.0);
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "updated QR entry {index}: {actual} vs {expected}"
+            );
+        }
+
+        let mut expected_qtf = vec![0.0; n];
+        matmul(
+            MatMut::from_column_major_slice_mut(&mut expected_qtf, n, 1),
+            Accum::Replace,
+            factor.q.as_ref().transpose(),
+            MatRef::from_column_major_slice(&residual, n, 1),
+            1.0,
+            Par::Seq,
+        );
+        for (index, (&actual, &expected)) in factor.qtf.iter().zip(&expected_qtf).enumerate() {
+            let tolerance = 64.0 * EPS * actual.abs().max(expected.abs()).max(1.0);
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "updated qtf entry {index}: {actual} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn least_squares_finite_difference_uses_rounded_probe_delta_but_leastsq_uses_h() {
+        let x = [0.3];
+        let f0 = [x[0] * x[0]];
+        let sqrt_eps = 0.1;
+        let mut fun = |x: &[f64]| vec![x[0] * x[0]];
+
+        let mut least_squares_calls = 0;
+        let least_squares_jac = finite_difference_jacobian(
+            &mut fun,
+            &x,
+            &f0,
+            sqrt_eps,
+            Api::LeastSquares,
+            &mut least_squares_calls,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let least_squares_probe = x[0] + sqrt_eps;
+        let actual_dx = least_squares_probe - x[0];
+        assert_ne!(actual_dx, sqrt_eps);
+        let expected_least_squares =
+            (least_squares_probe * least_squares_probe - f0[0]) / actual_dx;
+        let nominal_h_result = (least_squares_probe * least_squares_probe - f0[0]) / sqrt_eps;
+        assert_ne!(expected_least_squares, nominal_h_result);
+        assert_eq!(least_squares_jac[0], expected_least_squares);
+        assert_eq!(least_squares_calls, 1);
+
+        let mut legacy_calls = 0;
+        let legacy_h = sqrt_eps * x[0].abs();
+        let legacy_probe = x[0] + legacy_h;
+        let legacy_jac = finite_difference_jacobian(
+            &mut fun,
+            &x,
+            &f0,
+            sqrt_eps,
+            Api::Leastsq,
+            &mut legacy_calls,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let expected_legacy = (legacy_probe * legacy_probe - f0[0]) / legacy_h;
+        assert_eq!(legacy_jac[0], expected_legacy);
+        assert_eq!(legacy_calls, 1);
+    }
+
+    #[test]
+    fn precision_limited_info_checks_use_minpack_sequential_priority() {
+        assert_eq!(
+            precision_limited_status(0.0, 0.0, 0.0, 2.0 * EPS, 1.0, 2.0 * EPS),
+            Some(LeastSquaresStatus::FtolTooSmall)
+        );
+        assert_eq!(
+            precision_limited_status(0.0, 0.0, 0.0, EPS, 1.0, 2.0 * EPS),
+            Some(LeastSquaresStatus::XtolTooSmall)
+        );
+        assert_eq!(
+            precision_limited_status(0.0, 0.0, 0.0, EPS, 1.0, EPS),
+            Some(LeastSquaresStatus::GtolTooSmall)
+        );
+    }
+}

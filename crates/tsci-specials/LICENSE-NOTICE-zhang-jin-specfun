@@ -1,5 +1,6 @@
 Notice for the code ported from xsf's include/xsf/cpu/specfun/specfun.h
-(chgm, cgama, gamma2, psi_spec, lpmv, lpmv0 in src/xsf/specfun.rs) and from
+(chgm, cgama, gamma2, psi_spec, lpmv, lpmv0, and hypu (chgu) with chgus,
+chgul, chgubi and chguit, in src/xsf/specfun.rs) and from
 include/xsf/cpu/legendre.h (lqn, lqmn, after Zhang and Jin's LQNA and LQMNA in
 src/xsf/legendre.rs) and include/xsf/cpu/kelvin.h (klvna, after Zhang and Jin's
 KLVNA, in src/xsf/kelvin.rs; kelvin.h carries no header of its own and is part

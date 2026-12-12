@@ -391,6 +391,8 @@ pub struct XsrefRow {
     pub tol_darwin: f64,
     /// mpmath value as a double-double pair, if defined.
     pub dd: Option<(f64, f64)>,
+    /// `|f| + Σ |p ∂f/∂p|` (the hypergeometric tables only), the a priori error scale.
+    pub dd_scale: Option<f64>,
     /// 1-based line in the CSV file.
     pub line: usize,
 }
@@ -500,6 +502,11 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         "beip" => (include_str!("../tests/data/xsref/beip.csv"), 1),
         "kerp" => (include_str!("../tests/data/xsref/kerp.csv"), 1),
         "keip" => (include_str!("../tests/data/xsref/keip.csv"), 1),
+        // Hypergeometric functions (#15): hyp2f1 has the scipy_special_tests table and the
+        // transform_cancellation table, hyperu a subset (see its CSV header).
+        "hyp2f1" => (include_str!("../tests/data/xsref/hyp2f1.csv"), 4),
+        "hyp2f1_cancel" => (include_str!("../tests/data/xsref/hyp2f1_cancel.csv"), 4),
+        "hyperu" => (include_str!("../tests/data/xsref/hyperu.csv"), 3),
         _ => panic!("no xsref table for {name}"),
     };
     text.lines()
@@ -507,7 +514,12 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
         .map(|(i, l)| {
             let f: Vec<&str> = l.split(',').collect();
-            assert_eq!(f.len(), nargs + 7, "line {}: {l}", i + 1);
+            // The hypergeometric tables carry one more column, `dd_scale`.
+            assert!(
+                f.len() == nargs + 7 || f.len() == nargs + 8,
+                "line {}: {l}",
+                i + 1
+            );
             let n = nargs;
             XsrefRow {
                 args: f[..n].iter().map(|s| num(s)).collect(),
@@ -517,6 +529,7 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
                 tol: num(f[n + 2 + TOL_COLUMN]),
                 tol_darwin: num(f[n + 2]),
                 dd: (!f[n + 5].is_empty()).then(|| (num(f[n + 5]), num(f[n + 6]))),
+                dd_scale: f.get(n + 7).filter(|s| !s.is_empty()).map(|s| num(s)),
                 line: i + 1,
             }
         })
