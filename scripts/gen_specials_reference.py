@@ -3264,6 +3264,13 @@ HYP_REVIEW_HU = [
     # #143: the Taylor step of the integration downwards ended on one small term (f64: 14 times the
     # a priori bound).
     (-35.93792478486097, 0.002265608042022965, 0.2200708533750322),
+    # #155: a negative `a` of a few tens to a hundred and more with `x` below 1, where the
+    # integration downwards passes the oscillating region and amplified its errors by up to 1e12
+    # (`f64` 1.5e5 times the a priori bound at the first, `Df64` 4.6e4 times).
+    (-132.8797984190361, 0.253407318722314, 0.5118574162551801),
+    (-141.97590514532897, -0.015483704520186051, 0.577363718548995),
+    (-113.65073211795016, 8.962487127585838, 0.2520525812289929),
+    (-57.69378218704928, -2.31832995289123, 0.2503226728810051),
 ]
 
 HYP_TINY_C_H2 = [(0.25, 0.75, c, x) for c in (1e-305, -1e-305, -(2.0**-1010), 2.0**-1020) for x in (0.5, -0.75)]

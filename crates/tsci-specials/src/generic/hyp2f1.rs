@@ -1914,7 +1914,7 @@ fn quick_series(a: f64, b: f64, c: f64, z: f64) -> bool {
 const QUICK_TERMS: usize = 256;
 
 /// `log2(2^p + 2^q)` (an upper bound of the log2 of `|P| + |Q|`); `-inf` terms are ignored.
-fn log2_sum(p: f64, q: f64) -> f64 {
+pub(crate) fn log2_sum(p: f64, q: f64) -> f64 {
     let (hi, lo) = if p >= q { (p, q) } else { (q, p) };
     if lo == f64::NEG_INFINITY {
         return hi;
