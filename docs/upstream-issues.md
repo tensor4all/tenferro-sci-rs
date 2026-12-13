@@ -2185,3 +2185,24 @@ calling the slow generic routine. Upstream: not reported.
     (`df = 1e8`) is `1.0000000908e8`, the value is `9.9999988e7`; and returns its bounds where no
     `df` solves the equation (`stdtridf(0.3, -1e-3)` is `1e10`; here NaN).
   - `stdtr(1, -1)` is `0.24999999999999978`, the value is `1/4` (4 ulp).
+
+## scipy/xsf: `modified_fresnel_plus` / `modified_fresnel_minus` give a wrong `Im F±(x)` for `x < 0`
+
+- **Affects:** xsf `92888e60` (`include/xsf/cpu/fresnel.h`, `detail::ffk`), SciPy
+  1.16.3's `scipy.special.modified_fresnel_plus` and `modified_fresnel_minus`, and
+  xsref `67a39858` (`modified_fresnel_plus`, `modified_fresnel_minus`: their rows are
+  SciPy values, `fallback = True`).
+- **Cause:** for `x < 0`, `ffk` first overwrites `Re F±` with `√(π/2) - Re F±(|x|)`
+  and then sets `Im F± = ±√(π/2) - Re F±` from the overwritten real part. The
+  reflection is `F±(-x) = √π e^{±iπ/4} - F±(x)` (DLMF 7.2.6 and
+  `∫_{-∞}^{∞} e^{±it²} dt = √π e^{±iπ/4}`), so `Im F±(-x) = ±√(π/2) - Im F±(x)`.
+  `K±` is reflected correctly.
+- **Evidence** (mpmath 1.3.0, `F±(x) = (√π/2) e^{±iπ/4} erfc(e^{∓iπ/4} x)`):
+  `F₊(-1) = 1.5311813065580222 + 0.9369253703811312i`; xsf and SciPy give
+  `1.5311813065580218 - 0.27786716924252186i`. `F₋(-1)` is the conjugate; xsf gives
+  `1.5311813065580218 - 2.7844954438735217i`.
+- **Upstream:** not reported.
+- **Here:** `complex::modified_fresnel_plus` / `_minus` use the correct reflection.
+  `tests/complex_misc.rs` checks the four xsref rows with `x < 0` against mpmath
+  instead of xsref's value (`known_xsf_disagreement`) and every other row against
+  both.

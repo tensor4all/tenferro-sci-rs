@@ -35,17 +35,21 @@
 //! * **`Df64`** (`Strategy::Adaptive`, behind the opt-in `xprec` feature) runs
 //!   independent precision-adaptive algorithms written from the DLMF (or a
 //!   documented `f64` fallback where double-double accuracy is out of reach;
-//!   all gamma-family and erf-family functions here use genuine adaptive
-//!   double-double algorithms).
+//!   the gamma-family and erf-family functions, `sinpi`, `cospi`, `log1p`,
+//!   `expm1`, `xlogy`, `xlog1py`, `lambertw` and `kelvin` use genuine adaptive
+//!   double-double algorithms; `riemann_zeta`, `modified_fresnel_plus` and
+//!   `modified_fresnel_minus` are documented `f64` fallbacks).
 
 mod erf_generic;
 mod gamma_generic;
 pub(crate) mod helpers;
+mod misc_generic;
 
 use num_complex::Complex;
 
 use crate::real::{Real, Strategy};
 use crate::xsf::complex_gamma as xsf_cg;
+use crate::xsf::complex_misc as xsf_misc;
 use crate::xsf::faddeeva as xsf_fad;
 
 use self::helpers::{from_c64, to_c64};
@@ -370,4 +374,337 @@ pub fn wofz<T: Real>(z: Complex<T>) -> Complex<T> {
         Strategy::F64Kernels => from_c64(xsf_fad::wofz_complex(to_c64(z))),
         Strategy::Adaptive => erf_generic::wofz(z),
     }
+}
+
+/// Complex `sin(π z)` (DLMF 4.28.7 with `z ↦ π z`).
+///
+/// Entire on `ℂ`; exact zeros at the integers on the real axis (the reduction of
+/// `x` modulo 2 is exact), `sinpi(conj(z)) = conj(sinpi(z))`. Where `cosh(π y)`
+/// overflows the parts are `±∞` (or a signed zero where `sin(π x)` or `cos(π x)`
+/// is zero), as `xsf::sinpi`.
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/trig.h`); for `Df64` (feature
+/// `xprec`), evaluates `sin(π x) cosh(π y) + i cos(π x) sinh(π y)` in
+/// double-double with the crate's exactly reduced real `sinpi`/`cospi`, to
+/// `2e-29 + 4 ε |π y|` (`ε = 2^-106`) relative (the rounding of `π y` enters
+/// `cosh` and `sinh` multiplied by `|π y|`).
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::sinpi;
+///
+/// assert_eq!(sinpi(Complex::new(3.0_f64, 0.0)).re, 0.0);
+/// // sin(π (1/2 + i)) = cosh(π)
+/// let v = sinpi(Complex::new(0.5_f64, 1.0));
+/// assert!((v.re - core::f64::consts::PI.cosh()).abs() < 1e-13);
+/// assert!(v.im.abs() < 1e-15);
+/// ```
+pub fn sinpi<T: Real>(z: Complex<T>) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_cg::sinpi_complex(to_c64(z))),
+        Strategy::Adaptive => helpers::csinpi(z),
+    }
+}
+
+/// Complex `cos(π z)` (DLMF 4.28.8 with `z ↦ π z`).
+///
+/// Entire on `ℂ`; exact zeros at the half-integers on the real axis,
+/// `cospi(conj(z)) = conj(cospi(z))`.
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/trig.h`); for `Df64` (feature
+/// `xprec`), evaluates `cos(π x) cosh(π y) - i sin(π x) sinh(π y)` in
+/// double-double to `2e-29 + 4 ε |π y|` (`ε = 2^-106`) relative.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::{cospi, sinpi};
+///
+/// assert_eq!(cospi(Complex::new(0.5_f64, 0.0)).re, 0.0);
+/// // cos²(π z) + sin²(π z) = 1
+/// let z = Complex::new(0.3_f64, -0.7);
+/// let (c, s) = (cospi(z), sinpi(z));
+/// assert!((c * c + s * s - Complex::new(1.0, 0.0)).norm() < 1e-14);
+/// ```
+pub fn cospi<T: Real>(z: Complex<T>) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_cg::cospi_complex(to_c64(z))),
+        Strategy::Adaptive => helpers::ccospi(z),
+    }
+}
+
+/// Complex `log(1 + z)`, principal branch (DLMF 4.2.3 at `1 + z`).
+///
+/// Analytic on `ℂ \ (-∞, -1]`; for real `z >= -1` the real `log1p` (imaginary
+/// part `+0`). `log1p(-1) = -∞`.
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/log.h`, with `|1 + z|² - 1` in
+/// double-double where it cancels); for `Df64` (feature `xprec`), sums
+/// `|1 + z|² - 1 = 2x + x² + y²` exactly from the words of `z` and returns
+/// `(1/2) log1p(|1 + z|² - 1) + i ph(1 + z)` (or `ln(1 + z)` directly where
+/// `|1 + z| < 1/2` or `|z| >= 4`) to `4e-30` relative, also next to the circle
+/// `|1 + z| = 1` where the real part cancels.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::log1p;
+///
+/// // log(1 + i) = ln(2)/2 + iπ/4
+/// let v = log1p(Complex::new(0.0_f64, 1.0));
+/// assert!((v.re - 0.5 * core::f64::consts::LN_2).abs() < 1e-16);
+/// assert!((v.im - core::f64::consts::FRAC_PI_4).abs() < 1e-16);
+/// // accurate for tiny |z|
+/// let t = log1p(Complex::new(1e-20_f64, 1e-20));
+/// assert!((t.re - 1e-20).abs() < 1e-35 && (t.im - 1e-20).abs() < 1e-35);
+/// ```
+pub fn log1p<T: Real>(z: Complex<T>) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_misc::log1p_complex(to_c64(z))),
+        Strategy::Adaptive => misc_generic::log1p(z),
+    }
+}
+
+/// Complex `exp(z) - 1` (DLMF 4.2.19).
+///
+/// Entire on `ℂ`: `Re = expm1(x) cos y + (cos y - 1)` and `Im = e^x sin y`, which
+/// keeps the relative accuracy of both parts for small `|z|`. The real part has an
+/// inherent cancellation where `e^x cos y = 1` (`x = -ln cos y`), as in xsf.
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/cpu/exp.h`); for `Df64` (feature
+/// `xprec`), evaluates the same formula in double-double to
+/// `1e-30 · (|expm1(x) cos y| + |cos y - 1| + |e^x sin y|) / |expm1(z)|`
+/// relative (`1e-30` where the real part does not cancel).
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::expm1;
+///
+/// // exp(iπ) - 1 = -2
+/// let v = expm1(Complex::new(0.0_f64, core::f64::consts::PI));
+/// assert!((v.re + 2.0).abs() < 1e-15 && v.im.abs() < 1e-15);
+/// let t = expm1(Complex::new(1e-20_f64, -1e-20));
+/// assert!((t.re - 1e-20).abs() < 1e-35 && (t.im + 1e-20).abs() < 1e-35);
+/// ```
+pub fn expm1<T: Real>(z: Complex<T>) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_misc::expm1_complex(to_c64(z))),
+        Strategy::Adaptive => misc_generic::expm1(z),
+    }
+}
+
+/// Complex `x log(y)` with the principal `log` (DLMF 4.2.3), and `0` at `x = 0`
+/// for every `y` that is not NaN (`scipy.special.xlogy`).
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/log.h`); for `Df64` (feature
+/// `xprec`), multiplies `x` by a double-double `log(y)` whose real part is
+/// computed from an exactly summed `|y|² - 1` next to `|y| = 1`, to `4e-30`
+/// relative.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::xlogy;
+///
+/// let zero = Complex::new(0.0_f64, 0.0);
+/// assert_eq!(xlogy(zero, zero), zero);
+/// // 2 log(-1) = 2πi
+/// let v = xlogy(Complex::new(2.0_f64, 0.0), Complex::new(-1.0, 0.0));
+/// assert!(v.re.abs() < 1e-15 && (v.im - 2.0 * core::f64::consts::PI).abs() < 1e-15);
+/// ```
+pub fn xlogy<T: Real>(x: Complex<T>, y: Complex<T>) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_misc::xlogy_complex(to_c64(x), to_c64(y))),
+        Strategy::Adaptive => misc_generic::xlogy(x, y),
+    }
+}
+
+/// Complex `x log(1 + y)` with the principal `log`, and `0` at `x = 0` for every
+/// `y` that is not NaN (`scipy.special.xlog1py`).
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/log.h`); for `Df64` (feature
+/// `xprec`), multiplies `x` by [`log1p`]`(y)` to `4e-30` relative.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::{log1p, xlog1py};
+///
+/// let x = Complex::new(1.5_f64, -0.5);
+/// let y = Complex::new(-0.25_f64, 0.75);
+/// assert!((xlog1py(x, y) - x * log1p(y)).norm() < 1e-15);
+/// ```
+pub fn xlog1py<T: Real>(x: Complex<T>, y: Complex<T>) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_misc::xlog1py_complex(to_c64(x), to_c64(y))),
+        Strategy::Adaptive => misc_generic::xlog1py(x, y),
+    }
+}
+
+/// Complex Riemann zeta function `ζ(z)` (DLMF 25.2.1, continued by DLMF 25.4.2).
+///
+/// Meromorphic with a simple pole at `z = 1`. Real `z` (imaginary part `±0`) gives
+/// the real `ζ` with imaginary part `+0`, so `riemann_zeta(1) = (+∞, 0)` as xsf.
+/// xsf returns `(NaN, NaN)` where its
+/// Euler–Maclaurin error estimate exceeds `0.1` and for `0 <= Re(z) < 2.5`,
+/// `|Im(z)| > 1e9`; so does this port.
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/zeta.h`: Borwein's algorithm,
+/// Euler–Maclaurin summation for `|Im(z)| > 50`, the reflection formula for
+/// `Re(z) < 0.5` and a Taylor series for `|z| < 0.5`). For `Df64` (feature `xprec`)
+/// this is the **`f64` fallback**: the `f64` value lifted to `Df64` (about `1e-15`
+/// relative where the `f64` path is accurate, as checked against xsref's table).
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::riemann_zeta;
+///
+/// // ζ(2) = π²/6, and the first non-trivial zero 1/2 + 14.134725141734693 i
+/// let v = riemann_zeta(Complex::new(2.0_f64, 0.0));
+/// assert!((v.re - core::f64::consts::PI.powi(2) / 6.0).abs() < 1e-15);
+/// let r = riemann_zeta(Complex::new(0.5_f64, 14.134725141734693));
+/// assert!(r.norm() < 1e-13);
+/// ```
+pub fn riemann_zeta<T: Real>(z: Complex<T>) -> Complex<T> {
+    // Df64: documented f64 fallback.
+    from_c64(xsf_misc::riemann_zeta_complex(to_c64(z)))
+}
+
+/// Branch `k` of the complex Lambert W function, the solution of `w e^w = z`
+/// (DLMF 4.13.1), as `scipy.special.lambertw(z, k, tol)`.
+///
+/// `W_k(0) = -∞` for `k != 0` and `W₀(0) = 0`; `W_k(±∞ + iy)` follows xsf
+/// (`z + 2πik` and `-z + (2k + 1)πi`). For real `z` on the real branches
+/// (`k = 0`, `z > -1/e`; `k = -1`, `-1/e < z < 0`) the crate's real
+/// [`crate::lambertw`] is used (imaginary part `+0`).
+///
+/// `tol` is the relative step at which xsf's `f64` Halley iteration stops
+/// (`1e-8` in SciPy; the iteration converges cubically, so the value is normally
+/// accurate to a few ulp). For `f64`, delegates to the `xsf` port
+/// (`xsf/lambertw.h`); for `Df64` (feature `xprec`), refines the `f64` value by
+/// Halley's iteration in double-double until the step is below `2^-104` relative,
+/// to `1e-30 + 4 ε / |1 + W|` relative (`ε = 2^-106`; the second term, from the
+/// conditioning `dW/dz = W / (z (1 + W))` (DLMF 4.13.4), matters only next to the
+/// branch point `z = -1/e`, `W = -1`).
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::{expm1, lambertw};
+///
+/// // W(1) is the omega constant; check w e^w = z on another branch
+/// let w0 = lambertw(Complex::new(1.0_f64, 0.0), 0, 1e-8);
+/// assert!((w0.re - 0.5671432904097838).abs() < 1e-15 && w0.im == 0.0);
+/// let z = Complex::new(-2.0_f64, 3.0);
+/// let w = lambertw(z, 2, 1e-8);
+/// assert!((w * w.exp() - z).norm() < 1e-13);
+/// ```
+pub fn lambertw<T: Real>(z: Complex<T>, k: i64, tol: f64) -> Complex<T> {
+    match T::STRATEGY {
+        Strategy::F64Kernels => from_c64(xsf_misc::lambertw_complex(to_c64(z), k, tol)),
+        Strategy::Adaptive => misc_generic::lambertw(z, k, tol),
+    }
+}
+
+/// Kelvin functions of a real argument as complex numbers,
+/// `(ber x + i bei x, ker x + i kei x, ber' x + i bei' x, ker' x + i kei' x)`
+/// (DLMF 10.61.1-2), as `scipy.special.kelvin`.
+///
+/// For `x < 0`: `Be(x) = Be(-x)`, `Be'(x) = -Be'(-x)` and the `K` functions are
+/// `(NaN, NaN)`. At `x = 0`, `Ke = (+∞, -π/4)` and `Ke' = (-∞, 0)` as xsf; at
+/// `x = +∞`, `Ke = Ke' = 0` (their limit; xsf returns NaN).
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/cpu/kelvin.h` with the crate's
+/// `klvna` port); for `Df64` (feature `xprec`), combines the crate's real `Df64`
+/// [`crate::ber`], [`crate::bei`], [`crate::ker`], [`crate::kei`],
+/// [`crate::berp`], [`crate::beip`], [`crate::kerp`] and [`crate::keip`] (whose
+/// accuracy is documented there).
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::complex::kelvin;
+/// use tsci_specials::{bei, ber};
+///
+/// let (be, ke, bep, kep) = kelvin(2.0_f64);
+/// assert_eq!((be.re, be.im), (ber(2.0), bei(2.0)));
+/// assert!((ke.re + 0.041664513991509534).abs() < 1e-15);
+/// assert!(bep.norm() > 0.0 && kep.norm() > 0.0);
+/// assert!(kelvin(-1.0_f64).1.re.is_nan());
+/// ```
+pub fn kelvin<T: Real>(x: T) -> (Complex<T>, Complex<T>, Complex<T>, Complex<T>) {
+    match T::STRATEGY {
+        Strategy::F64Kernels => {
+            let (a, b, c, d) = xsf_misc::kelvin(x.approx_f64());
+            (from_c64(a), from_c64(b), from_c64(c), from_c64(d))
+        }
+        Strategy::Adaptive => {
+            let [a, b, c, d] = misc_generic::kelvin(x);
+            (a, b, c, d)
+        }
+    }
+}
+
+/// Modified Fresnel integrals `F₊(x) = ∫_x^∞ e^{it²} dt` and
+/// `K₊(x) = e^{-i(x² + π/4)} F₊(x) / √π` (DLMF 7.2.6-7 in xsf's normalization), as
+/// `scipy.special.modified_fresnel_plus`; returns `(F₊(x), K₊(x))`.
+///
+/// For `x < 0` the reflection `F₊(-x) = √π e^{iπ/4} - F₊(x)`. xsf (and SciPy
+/// 1.16.3) get the imaginary part of `F₊(x)` wrong for `x < 0`; this crate does
+/// not (`docs/upstream-issues.md`).
+///
+/// For `f64`, delegates to the `xsf` port (`xsf/cpu/fresnel.h`, `ffk`), whose
+/// accuracy is limited by its 13-digit constant `√(π/2) = 1.2533141373155`
+/// (about `1e-14` relative); for `Df64` (feature `xprec`) this is the **`f64`
+/// fallback** (the `f64` value lifted to `Df64`).
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::complex::modified_fresnel_plus;
+///
+/// // F₊(0) = (√π / 2) e^{iπ/4}, K₊(0) = 1/2
+/// let (f, k) = modified_fresnel_plus(0.0_f64);
+/// let h = 0.5 * (0.5 * core::f64::consts::PI).sqrt();
+/// assert!((f.re - h).abs() < 1e-15 && (f.im - h).abs() < 1e-15);
+/// assert_eq!((k.re, k.im), (0.5, 0.0));
+/// ```
+pub fn modified_fresnel_plus<T: Real>(x: T) -> (Complex<T>, Complex<T>) {
+    // Df64: documented f64 fallback.
+    let (f, k) = xsf_misc::ffk(0, x.approx_f64());
+    (from_c64(f), from_c64(k))
+}
+
+/// Modified Fresnel integrals `F₋(x) = ∫_x^∞ e^{-it²} dt` and
+/// `K₋(x) = e^{i(x² + π/4)} F₋(x) / √π`, as `scipy.special.modified_fresnel_minus`;
+/// returns `(F₋(x), K₋(x))`, the complex conjugates of [`modified_fresnel_plus`].
+///
+/// For `f64`, delegates to the `xsf` port (`ffk`, with the `x < 0` reflection
+/// corrected as for [`modified_fresnel_plus`]); for `Df64` (feature `xprec`) this
+/// is the **`f64` fallback**.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::complex::{modified_fresnel_minus, modified_fresnel_plus};
+///
+/// let (fp, kp) = modified_fresnel_plus(-1.5_f64);
+/// let (fm, km) = modified_fresnel_minus(-1.5_f64);
+/// assert_eq!((fm, km), (fp.conj(), kp.conj()));
+/// ```
+pub fn modified_fresnel_minus<T: Real>(x: T) -> (Complex<T>, Complex<T>) {
+    // Df64: documented f64 fallback.
+    let (f, k) = xsf_misc::ffk(1, x.approx_f64());
+    (from_c64(f), from_c64(k))
 }

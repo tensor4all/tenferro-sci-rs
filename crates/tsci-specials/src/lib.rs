@@ -58,6 +58,7 @@
 //! | `digamma(x)`, `psi(x)`, `polygamma(0, x)` | [`digamma`] | 1e-29 for `Df64`; `f64` mpmath tolerance `5e-13` on the other references and `6e-9` within `2e-8` of a negative integer pole; SciPy parity `3e-12` |
 //! | `digamma(z)`, `psi(z)` (complex) | [`complex::digamma`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: 1e-29 (condition-limited near negative real zeros below `-1`) |
 //! | `zeta(x, q)` | [`zeta`] | 1e-29 |
+//! | `zeta(z)`, `riemann_zeta(z)` (complex) | [`complex::riemann_zeta`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `f64` fallback (the `f64` value) |
 //! | `beta(a, b)` | [`beta`] | 1e-29 (`5e-30 · max(1, abs(ln B))` for huge arguments) |
 //! | `betaln(a, b)` | [`lbeta`] | 2e-29 |
 //! | `poch(a, m)` | [`poch`] | 1e-29 (grows like `ε m ln a` for `a` beyond 1e10) |
@@ -98,8 +99,11 @@
 //! | `spence(x)` | [`spence`] | 1e-30 |
 //! | `exprel(x)` | [`exprel`] | 1e-30 |
 //! | `lambertw(x, k)`, `k` = 0 or -1, real values (the real branches only) | [`lambertw`] | 1e-30 (up to `x + 1/e = 1e-33` from the branch point) |
+//! | `lambertw(z, k, tol)` (complex, every branch) | [`complex::lambertw`] | `f64`: xsref `cd_p_d-cd` (`gcc-linux-x86_64`); `Df64`: `1e-30 + 4 ε / abs(1 + W)` (`ε = 2^-106`) relative |
 //! | `xlogy(x, y)` | [`xlogy`] | 1e-30 |
+//! | `xlogy(x, y)` (complex) | [`complex::xlogy`] | `f64`: xsref `cd_cd-cd` (`gcc-linux-x86_64`); `Df64`: `4e-30` relative |
 //! | `xlog1py(x, y)` | [`xlog1py`] | 1e-30 |
+//! | `xlog1py(x, y)` (complex) | [`complex::xlog1py`] | `f64`: xsref `cd_cd-cd` (`gcc-linux-x86_64`); `Df64`: `4e-30` relative |
 //! | `logit(x)` | [`logit`] | 1e-30 |
 //! | `expit(x)` | [`expit`] | 1e-30 |
 //! | `log_expit(x)` | [`log_expit`] | 1e-30 |
@@ -115,7 +119,9 @@
 //! | `powm1(x, y)` | [`powm1`] | f64 only; Boost.Math behavior, SciPy parity and mpmath `rtol=8e-15`, `atol=2e-15`; negative bases with even integer `y` use the stable positive-base `log1p`/`expm1` path near `x=-1` |
 //! | `diric(x, n)` | [`diric`] | f64 only; positive integer `n`, `rtol=5e-14`, `atol=2e-15`; SciPy 1.16.3 returns 1 for the recorded small-nonzero-`x`, large-`n` probes, which are checked against mpmath instead |
 //! | `sinpi(x)` (xsf `sinpi`) | [`sinpi`] | 1e-30 |
+//! | `sinpi(z)` (complex, xsf `sinpi`) | [`complex::sinpi`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29 + 4 ε abs(π Im z)` (`ε = 2^-106`) relative |
 //! | `cospi(x)` (xsf `cospi`) | [`cospi`] | 1e-30 |
+//! | `cospi(z)` (complex, xsf `cospi`) | [`complex::cospi`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29 + 4 ε abs(π Im z)` (`ε = 2^-106`) relative |
 //! | `sindg(x)` | [`sindg`] | 1e-30 |
 //! | `cosdg(x)` | [`cosdg`] | 1e-30 |
 //! | `tandg(x)` | [`tandg`] | 1e-30 |
@@ -125,7 +131,9 @@
 //! | `exp10(x)` | [`exp10`] | 1e-30 |
 //! | `cbrt(x)` | [`cbrt`] | 1e-30 |
 //! | `expm1(x)` | [`expm1`] | 1e-30 |
+//! | `expm1(z)` (complex) | [`complex::expm1`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `1e-30` times the cancellation factor of the real part (see [`complex::expm1`]) |
 //! | `log1p(x)` | [`log1p`] | 1e-30 |
+//! | `log1p(z)` (complex) | [`complex::log1p`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `4e-30` relative |
 //! | `erf(x)` | [`erf`] | 1e-30 |
 //! | `erf(z)` (complex) | [`complex::erf`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29 + 8 ε abs(z)^2` (`ε = 2^-106`) relative where `exp(-z^2)` is active, `2e-29` in the asymptotic regime |
 //! | `erfc(x)` | [`erfc`] | 5e-30 (`1 - erf` below `x = 1.5` cancels by up to 30x) |
@@ -148,6 +156,8 @@
 //! | `ker(x)`, `kei(x)` | [`ker`], [`kei`] | `8 ε (1 + x)` of `abs(ker x + i kei x)`, excluding underflow-limited precision (see [`ber`]); `f64`: xsf's, down to 5e-10 next to `x = 10` |
 //! | `berp(x)`, `beip(x)` | [`berp`], [`beip`] | `8 ε (1 + abs(x))` of `abs(ber' x + i bei' x)`; `f64`: xsf's, down to 5e-10 next to `abs(x) = 10` |
 //! | `kerp(x)`, `keip(x)` | [`kerp`], [`keip`] | `8 ε (1 + x)` of `abs(ker' x + i kei' x)`, excluding underflow-limited precision (see [`ber`]); `f64`: xsf's, down to 5e-10 next to `x = 10` |
+//! | `kelvin(x)` (the four complex values) | [`complex::kelvin`] | `f64`: xsref `d-cd_cd_cd_cd`, and against mpmath at xsf's accuracy (5e-10 next to `abs(x) = 10`); `Df64`: the real functions above |
+//! | `modified_fresnel_plus(x)`, `modified_fresnel_minus(x)` | [`complex::modified_fresnel_plus`], [`complex::modified_fresnel_minus`] | `f64`: xsref `d-cd_cd` except xsf's wrong `Im F±(x)` for `x < 0` (corrected here, see `docs/upstream-issues.md`), and against mpmath at `4 ε` (`ε = 2^-53`); `Df64`: `f64` fallback |
 //! | `owens_t(h, a)` | [`owens_t`] | `f64` only, 1e-14 (9.7e-15 measured); no `Df64` version |
 //! | `voigt_profile(x, σ, γ)` | [`voigt_profile`] | `f64` only, 5e-14 (1.1e-14 measured); no `Df64` version |
 //! | `stdtr(df, t)` | [`stdtr`] | `f64` only, `1e-12 + 64 ε abs(ln p)` relative to the smaller tail `p` (`ε = 2^-52`), plus 4 minimum-subnormal units; no `Df64` version |
@@ -211,15 +221,16 @@
 //! kernels (xsf's, with its overflow and cancellation) are in `docs/upstream-issues.md`. The
 //! scalar Legendre entrypoints remain value-only; the `_all` entrypoints return derivatives through
 //! second order. Not provided: complex-argument Legendre overloads, the older `sph_harm` spelling,
-//! SciPy's `kelvin` (the four complex Kelvin values at once), or the Kelvin zeros (`ber_zeros`, ...).
+//! or the Kelvin zeros (`ber_zeros`, ...). SciPy's `kelvin` (the four complex Kelvin values at
+//! once) is [`complex::kelvin`].
 //! The Kelvin functions cost a fixed number of terms in
 //! `f64` (at most 60 per series, 18 asymptotic terms); in `Df64` at most 20 series terms, 75
 //! (first kind) or 92 (second kind) quadrature nodes, or at most 42 Hankel terms (13 at x = 1100).
 //!
 //! The exponential integral family takes real arguments only: `sici` and `shichi` return the real
 //! part of `Ci` and `Chi` for `x < 0` as xsf's Cephes kernels (`Df64` too), `lambertw` covers the
-//! branches `k = 0` and `k = -1` where they are real (the complex branches are
-//! tenferro-sci-rs#17), and `exp1` and `spence` are NaN where SciPy's real loops are (except that `Df64`
+//! branches `k = 0` and `k = -1` where they are real (every complex branch is
+//! [`complex::lambertw`]), and `exp1` and `spence` are NaN where SciPy's real loops are (except that `Df64`
 //! returns the limit `spence(+∞) = -∞`). Every `Df64`
 //! function in the family has its own algorithm (series, generated double-double Chebyshev tables,
 //! continued fractions and Newton or Halley iterations); none falls back to the `f64` kernel
@@ -1377,7 +1388,7 @@ pub fn spence<T: Real>(x: T) -> T {
 /// This is the real-valued part of SciPy's complex `lambertw`: the result is
 /// NaN wherever the branch is not real, that is for `k = 0` and `x < -1/e`, for
 /// `k = -1` and `x < -1/e` or `x > 0`, for `x = -∞`, and for every other `k`
-/// (the complex branches belong to tenferro-sci-rs#17). `W₀(+∞) = +∞`,
+/// (every complex branch is [`complex::lambertw`]). `W₀(+∞) = +∞`,
 /// `W₀(±0) = +0` and `W₋₁(±0) = -∞`, as SciPy; `W(-1/e) = -1` on both branches.
 /// `f64` follows xsf, which takes the `f64` nearest `-1/e` (`-0.36787944117144233`,
 /// 1.2e-17 below the true value) for the branch point, and returns `-1` for it: the real part

@@ -652,6 +652,11 @@ pub fn complex_xsref_rows(name: &str) -> Vec<ComplexXsrefRow> {
         "complex_erfi" => include_str!("../tests/data/xsref/complex_erfi.csv"),
         "complex_dawsn" => include_str!("../tests/data/xsref/complex_dawsn.csv"),
         "complex_wofz" => include_str!("../tests/data/xsref/complex_wofz.csv"),
+        "complex_riemann_zeta" => include_str!("../tests/data/xsref/complex_riemann_zeta.csv"),
+        "complex_cospi" => include_str!("../tests/data/xsref/complex_cospi.csv"),
+        "complex_sinpi" => include_str!("../tests/data/xsref/complex_sinpi.csv"),
+        "complex_log1p" => include_str!("../tests/data/xsref/complex_log1p.csv"),
+        "complex_expm1" => include_str!("../tests/data/xsref/complex_expm1.csv"),
         _ => panic!("no complex xsref table for {name}"),
     };
     text.lines()
@@ -668,6 +673,86 @@ pub fn complex_xsref_rows(name: &str) -> Vec<ComplexXsrefRow> {
                 // Columns 5..8: clang-darwin-aarch64, gcc-linux-x86_64, other.
                 tol: num(f[5 + TOL_COLUMN]),
                 tol_darwin: num(f[5]),
+                dd,
+                line: i + 1,
+            }
+        })
+        .collect()
+}
+
+/// One row of a complex xsref table with several inputs, or a real input and
+/// several complex outputs (`tests/data/xsref/complex_{xlogy,xlog1py,lambertw,kelvin_*,modified_fresnel_*}.csv`).
+#[derive(Debug, Clone)]
+pub struct ComplexMultiRow {
+    /// The inputs as `(re, im)` pairs (`im = 0` for a real or integer input).
+    pub args: Vec<Complex<f64>>,
+    /// xsref's complex reference value, rounded to `f64`.
+    pub desired: Complex<f64>,
+    /// True where xsref used an older SciPy instead of an arbitrary-precision reference.
+    pub fallback: bool,
+    /// xsref's canonical `gcc-linux-x86_64` tolerance (`TOL_COLUMN`).
+    pub tol: f64,
+    /// mpmath value as a pair of double-doubles `((re_hi, re_lo), (im_hi, im_lo))`, if defined.
+    pub dd: Option<((f64, f64), (f64, f64))>,
+    /// 1-based line in the CSV file.
+    pub line: usize,
+}
+
+/// The rows of a complex xsref table with `nin` inputs (see [`ComplexMultiRow`]).
+pub fn complex_xsref_multi_rows(name: &str) -> Vec<ComplexMultiRow> {
+    let (text, nin) = match name {
+        "complex_xlogy" => (include_str!("../tests/data/xsref/complex_xlogy.csv"), 2),
+        "complex_xlog1py" => (include_str!("../tests/data/xsref/complex_xlog1py.csv"), 2),
+        "complex_lambertw" => (include_str!("../tests/data/xsref/complex_lambertw.csv"), 3),
+        "complex_kelvin_be" => (include_str!("../tests/data/xsref/complex_kelvin_be.csv"), 1),
+        "complex_kelvin_ke" => (include_str!("../tests/data/xsref/complex_kelvin_ke.csv"), 1),
+        "complex_kelvin_bep" => (
+            include_str!("../tests/data/xsref/complex_kelvin_bep.csv"),
+            1,
+        ),
+        "complex_kelvin_kep" => (
+            include_str!("../tests/data/xsref/complex_kelvin_kep.csv"),
+            1,
+        ),
+        "complex_modified_fresnel_plus_f" => (
+            include_str!("../tests/data/xsref/complex_modified_fresnel_plus_f.csv"),
+            1,
+        ),
+        "complex_modified_fresnel_plus_k" => (
+            include_str!("../tests/data/xsref/complex_modified_fresnel_plus_k.csv"),
+            1,
+        ),
+        "complex_modified_fresnel_minus_f" => (
+            include_str!("../tests/data/xsref/complex_modified_fresnel_minus_f.csv"),
+            1,
+        ),
+        "complex_modified_fresnel_minus_k" => (
+            include_str!("../tests/data/xsref/complex_modified_fresnel_minus_k.csv"),
+            1,
+        ),
+        _ => panic!("no complex multi-input xsref table for {name}"),
+    };
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|(i, l)| {
+            let f: Vec<&str> = l.split(',').collect();
+            assert_eq!(f.len(), 2 * nin + 10, "line {}: {l}", i + 1);
+            let args = (0..nin)
+                .map(|j| Complex::new(num(f[2 * j]), num(f[2 * j + 1])))
+                .collect();
+            let o = 2 * nin;
+            let dd = (!f[o + 6].is_empty()).then(|| {
+                (
+                    (num(f[o + 6]), num(f[o + 7])),
+                    (num(f[o + 8]), num(f[o + 9])),
+                )
+            });
+            ComplexMultiRow {
+                args,
+                desired: Complex::new(num(f[o]), num(f[o + 1])),
+                fallback: f[o + 2] == "1",
+                tol: num(f[o + 3 + TOL_COLUMN]),
                 dd,
                 line: i + 1,
             }
@@ -747,6 +832,50 @@ pub fn complex_erf_df64_rows() -> Vec<ComplexRow> {
                 ref_re: (num(f[5]), num(f[6])),
                 ref_im: (num(f[7]), num(f[8])),
                 kind: f[9].to_string(),
+                line: i + 1,
+            }
+        })
+        .collect()
+}
+
+/// One row of `tests/data/complex_misc_df64.csv` (#178): up to two double-double complex
+/// inputs and an integer branch.
+#[derive(Debug, Clone)]
+pub struct ComplexMiscRow {
+    /// Function name (`sinpi`, `cospi`, `log1p`, `expm1`, `xlogy`, `xlog1py`, `lambertw`,
+    /// `kelvin_be`, `kelvin_ke`, `kelvin_bep`, `kelvin_kep`).
+    pub func: String,
+    /// First input `((re_hi, re_lo), (im_hi, im_lo))`.
+    pub a0: ((f64, f64), (f64, f64)),
+    /// Second input (zero where unused).
+    pub a1: ((f64, f64), (f64, f64)),
+    /// Branch of `lambertw` (0 elsewhere).
+    pub k: i64,
+    /// Reference `((re_hi, re_lo), (im_hi, im_lo))`.
+    pub reference: ((f64, f64), (f64, f64)),
+    /// Case label.
+    pub kind: String,
+    /// 1-based line in the CSV file.
+    pub line: usize,
+}
+
+/// Parse `tests/data/complex_misc_df64.csv`.
+pub fn complex_misc_df64_rows() -> Vec<ComplexMiscRow> {
+    include_str!("../tests/data/complex_misc_df64.csv")
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|(i, l)| {
+            let f: Vec<&str> = l.split(',').collect();
+            assert_eq!(f.len(), 15, "line {}: {l}", i + 1);
+            let pair = |j: usize| (num(f[j]), num(f[j + 1]));
+            ComplexMiscRow {
+                func: f[0].to_string(),
+                a0: (pair(1), pair(3)),
+                a1: (pair(5), pair(7)),
+                k: f[9].parse().expect("integer branch"),
+                reference: (pair(10), pair(12)),
+                kind: f[14].to_string(),
                 line: i + 1,
             }
         })
