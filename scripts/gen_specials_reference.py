@@ -2839,6 +2839,131 @@ def write_kelvin_special_values():
 
 
 # --------------------------------------------------------------------------
+# besselpoly (#65): int_0^1 t^lam J_nu(2 a t) dt. The reference is the closed form of
+# scripts/besselpoly_reference.py under stable(), checked against the defining integral by
+# quadrature wherever that converges (lam + n + 1 > 0) and a <= 400.
+# --------------------------------------------------------------------------
+import besselpoly_reference
+
+RNGP = random.Random(20261212)
+
+
+def mp_besselpoly(a, lam, nu):
+    v = besselpoly_reference.closed_form(a, lam, nu)
+    if v is not None and mp.mp.prec == 256:
+        besselpoly_reference.check(a, lam, nu, v)
+    return v
+
+
+def _rp(lo, hi, log=False, dd_word=False):
+    """A random value in [lo, hi] (log-uniform if log); with dd_word a double-double."""
+    u = mp.mpf(RNGP.random())
+    v = mp.exp(mp.log(lo) + (mp.log(hi) - mp.log(lo)) * u) if log else lo + (hi - lo) * u
+    if dd_word:
+        return ("dd", v * (1 + mp.mpf(RNGP.random()) * mp.mpf(2) ** -60))
+    return float(v)
+
+
+BESSELPOLY_POINTS = [
+    # xsf tests/xsf_tests/test_besselpoly.cpp (gh-452: the power series in -a^2 lost digits for
+    # a > 3; integer orders where cephes::jv overflowed).
+    (7.0, 0.0, 0.0), (30.0, 1.0, 0.5), (42.23, 0.0, 484.0), (43.75, 0.0, 490.0),
+    # Where the power series alone fails (#65 triage), and ordinary points.
+    (3.0, 0.0, 0.0), (15.0, 0.0, 0.0), (100.0, 0.0, 0.0), (0.5, 0.0, 0.0), (1.0, 1.0, 1.0),
+    (2.0, 0.5, 1.5), (0.25, -0.5, -0.25), (10.0, 3.0, -2.0), (10.0, 2.0, 7.0),
+    (("dd", mp.mpf(10) / 3), PI, THIRD),
+]
+# The Neumann series from a = 1.5 (both types), xsf's switch back to the power series at
+# a = 500 (f64), and the work limit of the Neumann series: b + mu0 <= 65536, mu0 = nu + 1.
+for lam, nu in [(0.0, 0.0), (2.5, 1.25), (-0.5, 0.3)]:
+    BESSELPOLY_POINTS += [(a, lam, nu) for a in _f64_around(1.5) + around(1.5)]
+BESSELPOLY_POINTS += [(a, lam, nu) for a in _f64_around(500.0) for lam, nu in [(0.0, 0.0), (1.0, 3.5)]]
+BESSELPOLY_POINTS += [(a, 0.0, 0.5) for a in (32767.0, 32767.25)]
+# n = a^2 - 1 (Neumann series below), lam = -1 (Neumann series at and above, recurrence in lam
+# below), nu = -1 (a negative integer, n = 1; non-integer next to it: terms of negative order).
+BESSELPOLY_POINTS += [(10.0, 0.5, n) for n in _f64_around(99.0) + around(99)]
+BESSELPOLY_POINTS += [(5.0, lam, 0.5) for lam in _f64_around(-1.0) + around(-1)]
+BESSELPOLY_POINTS += [(5.0, 0.5, nu) for nu in _f64_around(-1.0) + around(-1)]
+# f64: the power series' first term in factors up to nu + 1 = 171, the checked path above.
+BESSELPOLY_POINTS += [(3.0, 1.0, nu) for nu in _f64_around(170.0)]
+# Numeric range: tiny a, large lam, results near and below the smallest normal number.
+BESSELPOLY_POINTS += [
+    (1e-300, 0.0, 0.5), (5e-324, 1.0, 0.0), (1e-10, -0.999, 0.0), (2.0, 1e10, 0.0), (2.0, 1e300, 1.0),
+    (1.0, 0.0, 171.5), (1.0, 0.0, 168.0), (0.5, 2.0, 160.25), (25.0, 3.5, 658.9),
+    (20.0, -8000.5, 1.0), (50.0, -7.3, 2.5), (40.0, 1.0, -7.5), (2000.0, 1.0, 3.0),
+]
+# Fixed-seed sweep per regime: power series (a < 1.5), Neumann series, lam < -1 (recurrence),
+# non-integer nu < -1, negative integer nu, a >= 500, n >= a^2 - 1; each also with a random low word.
+for dd_word in (False, True):
+    for _ in range(12):
+        BESSELPOLY_POINTS += [
+            (_rp(1e-3, 1.5, True, dd_word), _rp(-0.99, 10), _rp(-0.99, 30)),
+            (_rp(1.5, 500, True, dd_word), _rp(-1, 10), _rp(-0.99, 40)),
+            (_rp(0.01, 100, True, dd_word), _rp(-6, -1.01), _rp(0, 20)),
+            (_rp(0.01, 50, True, dd_word), _rp(-0.99, 10), -_rp(1.01, 10)),
+            (_rp(0.01, 200, True, dd_word), _rp(-0.99, 10), -float(RNGP.randint(1, 60))),
+            (_rp(500, 4000, True, dd_word), _rp(-1, 10), _rp(0, 50)),
+        ]
+        a = _rp(1.5, 30, True)
+        BESSELPOLY_POINTS.append((a, _rp(-0.99, 10), a * a - 1 + _rp(1e-3, 50, True)))
+
+FUNCS["besselpoly"] = (3, BESSELPOLY_POINTS, mp_besselpoly, sc.besselpoly)
+
+
+def besselpoly_rule(a, lam, nu):
+    """The documented special value of besselpoly (xsf's real path, except a = +inf: NaN)."""
+    if any(math.isnan(x) for x in (a, lam, nu)) or a < 0 or math.isinf(nu) or a == math.inf:
+        return math.nan
+    if a == 0:
+        if nu != 0:
+            return 0.0
+        return math.inf if lam == -1 else 1 / (lam + 1)
+    if math.isinf(lam):
+        return 0.0
+    n = -nu if nu < 0 and nu == math.floor(nu) else nu
+    l1 = lam + n + 1
+    if l1 <= 0 and (l1 / 2) == math.floor(l1 / 2):
+        m = -l1 / 2
+        sign = (-1) ** int(m) * (1 if n + m + 1 > 0 or math.ceil(-(n + m + 1)) % 2 == 0 else -1)
+        if n != nu and int(n) % 2 == 1:
+            sign = -sign
+        return sign * math.inf
+    raise ValueError(f"besselpoly{(a, lam, nu)} is not a special value")
+
+
+BESSELPOLY_SPECIAL = [
+    (NAN, 0.0, 0.0), (1.0, NAN, 0.0), (1.0, 0.0, NAN), (-1.0, 0.0, 0.0), (-10.0, 1.0, 1.0), (-1e-300, 0.0, 0.0),
+    (0.0, 0.0, 0.0), (-0.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 2.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, -1.0),
+    (0.0, 0.0, -0.5), (0.0, 0.0, 2.5), (INF, 0.0, 0.0), (INF, 1.0, 0.5), (-INF, 0.0, 0.0),
+    (1.0, INF, 0.0), (1.0, -INF, 0.0), (1.0, 0.0, INF), (1.0, 0.0, -INF), (3.0, 0.0, INF), (40.0, INF, 2.0),
+    # Poles lam + n + 1 = 0, -2, -4, ...
+    (1.0, -1.0, 0.0), (1.0, -3.0, 2.0), (1.0, -2.0, -1.0), (2.0, -3.0, 2.0), (10.0, -10.0, 1.0),
+    (10.0, -10.0, -1.0), (1.0, -10.0, 1.0), (30.0, -5.5, 2.5), (0.5, -0.5, -2.5), (7.0, -4.0, -3.0),
+]
+
+
+def write_besselpoly_special_values():
+    lines = [
+        HEADER,
+        "# columns: a,lambda,nu,expected,scipy  (besselpoly_rule: NaN, a = 0, lambda = +-inf, poles)\n",
+        "# expected = xsf's real path (scipy/xsf@31177fd9), except a = +inf: NaN (xsf: the power series,\n",
+        "# NaN or +-inf) and the poles lam + n + 1 = -2, -4, ... at a > 0: +-inf (xsf and SciPy: the\n",
+        "# power series' partial sum up to the pole, where its stopping test turns NaN); scipy = SciPy 1.16.3.\n",
+    ]
+    for args in BESSELPOLY_SPECIAL:
+        expected = besselpoly_rule(*args)
+        with np.errstate(all="ignore"):
+            s = float(sc.besselpoly(*args))
+        same = (math.isnan(s) and math.isnan(expected)) or s == expected
+        n = abs(args[2]) if math.isfinite(args[2]) and args[2] == round(args[2]) else args[2]
+        deep_pole = args[0] > 0 and args[1] + n + 1 < 0
+        if not same and not (args[0] == INF or args[0] < 0 or deep_pole):
+            raise SystemExit(f"besselpoly{args}: SciPy {s} differs from the rule {expected}")
+        lines.append(",".join(fmt(x) for x in args) + f",{fmt(expected)},{fmt(s)}\n")
+    (DATA / "besselpoly_special_values.csv").write_text("".join(lines))
+
+
+# --------------------------------------------------------------------------
 # Constant tables for the precision-adaptive (generic) algorithms.
 # --------------------------------------------------------------------------
 
@@ -3709,6 +3834,10 @@ if __name__ == "__main__":
     if only == ["kelvin_special"]:
         write_kelvin_special_values()
         raise SystemExit(0)
+    if only == ["besselpoly"]:
+        write_reference(["besselpoly"])
+        write_besselpoly_special_values()
+        raise SystemExit(0)
     if only == ["kelvin"]:
         write_reference(KELVIN)
         write_kelvin_special_values()
@@ -3746,6 +3875,7 @@ if __name__ == "__main__":
                 and n not in ORTHO
                 and n not in ERF_FAMILY
                 and n not in KELVIN_FAMILY
+                and n != "besselpoly"
                 and n not in INCOMPLETE_GAMMA
             ]
             if only
@@ -3756,6 +3886,7 @@ if __name__ == "__main__":
         write_ortho_special_values()
         write_erf_special_values()
         write_kelvin_special_values()
+        write_besselpoly_special_values()
         write_incomplete_gamma_special_values()
         write_tables()
     print(

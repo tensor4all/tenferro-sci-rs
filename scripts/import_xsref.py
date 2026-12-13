@@ -42,6 +42,7 @@ from pathlib import Path
 
 import mpmath as mp
 from incomplete_gamma_reference import gamma_ratio, gamma_inverse, record_cases
+import besselpoly_reference
 import pyarrow.parquet as pq
 
 BASE_PREC = 256
@@ -1209,6 +1210,20 @@ FUNCS += [
         0,
     ),
 ]
+
+
+def ref_besselpoly(a, lam, nu):
+    """besselpoly (#65): the closed form of `besselpoly_reference`, checked against the defining
+    integral where that converges (None at a pole and for a < 0)."""
+    if a < 0:
+        return None
+    v = besselpoly_reference.closed_form(a, lam, nu)
+    if v is not None and mp.mp.prec == 256:
+        besselpoly_reference.check(a, lam, nu, v)
+    return v
+
+
+FUNCS += [("besselpoly", "besselpoly", "d_d_d-d", ref_besselpoly, 0)]
 
 
 def write_full_hyperu(xsref: Path, path: Path):
