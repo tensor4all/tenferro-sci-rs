@@ -4,7 +4,8 @@ Pure Rust optimization algorithms on caller-defined vectors and scalar
 functions. The crate provides bounded and unconstrained L-BFGS, BFGS,
 Nelder–Mead, nonlinear conjugate gradient, strong-Wolfe line searches, MINPACK Levenberg–Marquardt least squares,
 nonlinear systems, scalar root finding, fixed-point iteration, scalar
-minimization, and finite-difference derivatives.
+minimization, finite-difference derivatives, and the rectangular linear sum
+assignment problem.
 
 `finite_diff::approx_fprime` and `finite_diff::approx_derivative` return a typed Jacobian with
 column-major storage. They support scalar and vector objectives, two-point and three-point
@@ -39,6 +40,15 @@ SciPy's `fminbound` scalar-only return is represented by the same richer report.
 
 Nelder–Mead tests replay objective requests, accepted best points, final simplex
 values, counts, and statuses against SciPy.
+
+## Linear sum assignment
+
+`tsci_optimize::linear_sum_assignment` is SciPy's `linear_sum_assignment`, ported
+from `rectangular_lsap.cpp`: a column-major `f64` cost matrix of any shape,
+minimization or maximization, `inf` entries as forbidden assignments, and typed
+errors. It returns SciPy's assignment exactly on the recorded cases
+(`tests/data/linear_sum_assignment/README.md`). `LICENSE-NOTICE-rectangular-lsap`
+contains the notice of the ported file.
 
 ## Nonlinear conjugate gradient
 

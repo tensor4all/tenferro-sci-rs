@@ -1,0 +1,19 @@
+[package]
+name = "tsci-integrate"
+description = "Pure Rust numerical integration on sampled data"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
+readme = "README.md"
+documentation = "https://docs.rs/tsci-integrate"
+keywords = ["integration", "quadrature", "simpson", "trapezoid", "romberg"]
+categories = ["mathematics", "science"]
+publish = false
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+thiserror.workspace = true

@@ -36,6 +36,13 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
         // falls back to it only where it has no algorithm.
         return generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
     }
+    if let Some(m) = terminates_before_pole(a, b, c) {
+        // A negative integer `c` and a polynomial that ends at or before its pole (#158):
+        // the terminated sum, the convention of `Df64` and of the mpmath references. xsf's Cephes
+        // value is often not that sum and not symmetric in `a` and `b` (`2F1(-10, 10; -10; -1)`
+        // is `60172`; xsf returns `(1 - x)^(-b) = 2^-10`, and `60172` with `a` and `b` swapped).
+        return terminated_sum(a, b, c, x, m);
+    }
     if c != 0.0 && c.abs() < 2.0_f64.powi(-1000) && x < 1.0 {
         // `c` next to 0: the limit `a b x 2F1(a+1, b+1; 2; x) / c` of `generic` (xsf's series
         // returned `1` for `2F1(1e-162, 1e-162; 1e-323; 0.5) = 1.07`, its first term underflowing).
@@ -78,6 +85,76 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
     } else {
         g
     }
+}
+
+/// The degree `m` of `2F1(a, b; c; x)` where `c` is a negative integer and `a` or `b` is a
+/// non-positive integer at or above `c` (the series ends at or before the pole of `c`): the
+/// smaller of `-a`, `-b` over those that end it. `None` elsewhere, and for `c = 0`, whose `0/0`
+/// keeps xsf's limit.
+fn terminates_before_pole(a: f64, b: f64, c: f64) -> Option<usize> {
+    if !nonpos_int(c) || c == 0.0 {
+        return None;
+    }
+    let ends = |p: f64| nonpos_int(p) && p >= c;
+    let m = match (ends(a), ends(b)) {
+        (true, true) => -a.max(b),
+        (true, false) => -a,
+        (false, true) => -b,
+        (false, false) => return None,
+    };
+    Some(m as usize)
+}
+
+/// `sum_{k=0}^{m} (a)_k (b)_k / ((c)_k k!) x^k` for a series that ends at `k = m` with
+/// `c + k != 0` for `k < m` ([`terminates_before_pole`]).
+///
+/// The terms and their sum are carried in two words (relative error about `4 k 2^-104` per term),
+/// so a sum that cancels by up to about `2^45` still comes out within a few ulps: the polynomial
+/// vanishes at `x = 1` for `b = c` (`(1 - x)^m`), and `2F1(-11.5, -12; -12; 0.7) = -6.4e-5` is
+/// the sum of terms whose absolute values add to 447 (in one word, compensated, it was 360 times
+/// beyond the a priori bound). Where a term leaves the range of the exact products (`2^900`) the
+/// same sum in one word, compensated, answers.
+fn terminated_sum(a: f64, b: f64, c: f64, x: f64, m: usize) -> f64 {
+    use super::yn::{dw_add, dw_mul, fast_two_sum, two_prod, two_sum};
+    // `(hi + lo) / d` for a double `d`, one correction step.
+    let div = |n: (f64, f64), d: f64| -> (f64, f64) {
+        let q = n.0 / d;
+        let (p, e) = two_prod(q, d);
+        fast_two_sum(q, ((n.0 - p) - e + n.1) / d)
+    };
+    let limit = 2.0_f64.powi(900);
+    let (mut t, mut sum) = ((1.0, 0.0), (1.0, 0.0));
+    for k in 0..m {
+        let kf = k as f64;
+        // `c + k` and `k + 1` are small integers (exact); `a + k`, `b + k` exact in two words,
+        // and their product is formed first, so the sum is the same with `a` and `b` swapped.
+        t = dw_mul(t, dw_mul(two_sum(a, kf), two_sum(b, kf)));
+        t = dw_mul(t, (x, 0.0));
+        t = div(div(t, c + kf), kf + 1.0);
+        if !(t.0.abs() < limit && x.abs() < limit) {
+            return terminated_sum_f64(a, b, c, x, m);
+        }
+        sum = dw_add(sum, t);
+    }
+    sum.0 + sum.1
+}
+
+/// [`terminated_sum`] in one word with Neumaier's compensated summation (error about
+/// `5 k 2^-53 |t_k|` per term), for terms beyond the range of the two-word products.
+fn terminated_sum_f64(a: f64, b: f64, c: f64, x: f64, m: usize) -> f64 {
+    let (mut t, mut sum, mut comp) = (1.0_f64, 1.0_f64, 0.0_f64);
+    for k in 0..m {
+        let kf = k as f64;
+        t *= (a + kf) * (b + kf) / (c + kf) / (kf + 1.0) * x;
+        let s = sum + t;
+        comp += if sum.abs() >= t.abs() {
+            (sum - s) + t
+        } else {
+            (t - s) + sum
+        };
+        sum = s;
+    }
+    sum + comp
 }
 
 /// `M(a, b, x)`: the algorithms of `generic` evaluated in `f64` (xsf's `chgm` is grossly wrong for
