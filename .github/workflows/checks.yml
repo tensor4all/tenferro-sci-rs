@@ -254,6 +254,18 @@ jobs:
       - name: Check the oracle against independent integral and Poisson identities
         run: uv run scripts/gen_chi_square_reference.py --self-test
 
+  student-t-reference:
+    name: Student's t reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical fixtures and separate SciPy parity
+        run: uv run scripts/gen_student_t_reference.py --check
+      - name: Check the oracle against closed forms at df = 1, 2, 4
+        run: uv run scripts/gen_student_t_reference.py --self-test
+
   tsci-specials-convenience-reference:
     name: tsci-specials convenience references (SciPy 1.16.3)
     if: inputs.tenferro == 'release'
