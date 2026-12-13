@@ -274,8 +274,10 @@ fn f_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     let ax = mul(a, x);
     // The two tails are I_w(a/2, b/2) and I_{1-w}(b/2, a/2), w = ax/(b + ax).
     let (w, cw) = if ax.is_infinite() {
-        let cw = div(div(b, a), x);
-        (T::one() - cw, cw)
+        // r = b/(ax) remains finite here; normalize both tails without ax.
+        let r = div(div(b, x), a);
+        let s = add(T::one(), r);
+        (div(T::one(), s), div(r, s))
     } else {
         let s = add(b, ax);
         if s.is_infinite() {
