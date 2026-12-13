@@ -52,6 +52,11 @@ pub fn expi<T: Real>(z: Complex<T>) -> Complex<T> {
 /// Si is entire; Ci has its logarithmic cut on the negative real axis.
 /// At zero Ci returns `(-∞, NaN)`, following the xsf convention.
 ///
+/// For `|z| >= 0.8`, Ci is formed as `(Ei(iz) + Ei(-iz))/2 ± iπ/2`, so its
+/// error is absolute (about `1e-16` times the O(1) terms), not relative: near
+/// its real zeros and where it decays like `1/z`, relative accuracy is lost
+/// (4.0e-9 relative error measured at `z = 1e8 + 1.67i`, where `|Ci| ≈ 2.7e-8`).
+///
 /// With `xprec`, this is an **f64 fallback**, evaluating components converted
 /// through [`Real::approx_f64`]. Results have f64-level accuracy, not
 /// double-double accuracy; a low-word displacement from a cut can be lost.
@@ -118,7 +123,10 @@ pub fn hyp2f1<T: Real>(a: T, b: T, c: T, z: Complex<T>) -> Complex<T> {
 /// Confluent hypergeometric function ₁F₁(a;b;z), for real parameters (DLMF 13.2).
 ///
 /// Singular parameters follow the xsf public wrapper's special-value
-/// convention; no global error flag is set.
+/// convention; no global error flag is set. For `|z| > 100` the large-argument
+/// expansion (DLMF 13.7.2) or an extended-precision Maclaurin sum is used
+/// instead of xsf's, so a large `|Re z|` gives finite values or signed
+/// infinities rather than `inf * 0 = NaN`.
 ///
 /// With `xprec`, this is an **f64 fallback**: **both real parameters and both
 /// components of z** are converted using [`Real::approx_f64`]. Results have

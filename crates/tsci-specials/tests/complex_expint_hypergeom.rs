@@ -39,11 +39,37 @@ fn eval<T: Real>(name: &str, p: &[T], z: Complex<T>) -> Complex<T> {
 }
 
 // Fixed mathematical targets, independent of xsref's observed implementation
-// error: 2e-12 relative to the modulus, with a unit absolute scale only for
-// Ei/Ci/Chi (their logarithmic series cancel near their real zeros).
+// error: 2e-12 relative to the modulus, except for a unit absolute scale in
+// exactly two places, where the result is a difference of O(1) terms:
+// * Ci everywhere: for |z| >= 0.8 it is (Ei(iz) + Ei(-iz))/2 ± i pi/2, so its
+//   error is absolute; its infinitely many real zeros and its 1/z decay lose
+//   relative accuracy (measured 4.0e-9 relative at z = 1e8 + 1.67i).
+// * Ei and Chi only for |z| < 0.8, where gamma + log z cancels near their single
+//   real zeros (0.3725..., 0.5238...); elsewhere they are held to 2e-12 relative.
 // Subnormal components get at most TWO smallest-subnormal units, never the
 // broad MIN_POSITIVE underflow allowance of refdata::error_complex.
+fn accurate_at(got: Complex<f64>, reference: Complex<f64>, name: &str, z: Complex<f64>) -> bool {
+    let floor = match name {
+        "complex_sici_ci" => 1.0,
+        "complex_expi" | "complex_shichi_chi" if z.norm() < 0.8 => 1.0,
+        _ => 0.0,
+    };
+    within(got, reference, floor)
+}
+
+/// [`accurate_at`] for the hypergeometric and entire functions (no floor).
 fn accurate(got: Complex<f64>, reference: Complex<f64>, name: &str) -> bool {
+    assert!(
+        !matches!(
+            name,
+            "complex_expi" | "complex_sici_ci" | "complex_shichi_chi"
+        ),
+        "{name} needs its argument: use accurate_at"
+    );
+    within(got, reference, 0.0)
+}
+
+fn within(got: Complex<f64>, reference: Complex<f64>, floor: f64) -> bool {
     let mut g = [got.re, got.im];
     let mut r = [reference.re, reference.im];
     for k in 0..2 {
@@ -63,14 +89,6 @@ fn accurate(got: Complex<f64>, reference: Complex<f64>, name: &str) -> bool {
             r[k] = 0.0;
         }
     }
-    let floor = if matches!(
-        name,
-        "complex_expi" | "complex_sici_ci" | "complex_shichi_chi"
-    ) {
-        1.0
-    } else {
-        0.0
-    };
     let scale = r[0].abs().max(r[1].abs()).max(floor);
     if scale == 0.0 {
         return g == r;
@@ -97,7 +115,7 @@ fn mathematical_tables<T: Real>() {
             let value = eval(name, &p, z);
             let got = Complex::new(value.re.approx_f64(), value.im.approx_f64());
             checked += 1;
-            if !accurate(got, reference, name) {
+            if !accurate_at(got, reference, name, row.arg) {
                 failed += 1;
                 if failed <= 5 {
                     failures.push(format!(
@@ -218,6 +236,56 @@ fn hypergeometric_identities_preserve_finite_components_and_poles() {
         let y = complex::hyp2f1(t(1.0), t(1.0), t(1.0), Complex::new(t(1.0), t(0.0)));
         exact_component(y.re, f64::INFINITY);
         exact_component(y.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
+
+#[test]
+fn hyp1f1_large_real_part_is_finite_not_nan() {
+    // Pinned xsf's cchg multiplies exp(z) and exp(-z) as separate factors, so
+    // for |Re z| >= 710 it returned NaN (inf * 0) at these finite values.
+    // References: mpmath 1.4.1 hyp1f1 at 200 and 600 bits (identical).
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        let eval = |a: f64, b: f64, re: f64, im: f64| {
+            let y = complex::hyp1f1(t(a), t(b), Complex::new(t(re), t(im)));
+            Complex::new(y.re.approx_f64(), y.im.approx_f64())
+        };
+        for (a, b, z, reference) in [
+            // M(1/2,3/2,-x) = sqrt(pi) erf(sqrt(x)) / (2 sqrt(x)).
+            (0.5, 1.5, (-710.0, 0.0), (0.033259503849793585, 0.0)),
+            (0.5, 1.5, (-1000.0, 0.0), (0.028024956081989644, 0.0)),
+            (
+                0.5,
+                1.5,
+                (-710.0, 3.0),
+                (0.03325928117698223, 7.026577337076301e-05),
+            ),
+            // Transformed a = b - a < 0 previously took the divergent series.
+            (3.7, 1.2, (-800.0, 0.0), (-1.790533235004042e-11, 0.0)),
+            (-0.5, 1.5, (700.0, 0.0), (-5.196950030510183e297, 0.0)),
+            // Parameters comparable to |z|: the expansion does not converge.
+            (10.5, 250.0, (-1000.0, 0.0), (3.912100588600088e-08, 0.0)),
+        ] {
+            let got = eval(a, b, z.0, z.1);
+            let reference = Complex::new(reference.0, reference.1);
+            assert!(
+                accurate(got, reference, "complex_hyp1f1"),
+                "hyp1f1({a},{b},{z:?}) = {got:?}, expected {reference:?}"
+            );
+            if z.1 == 0.0 {
+                // Real axis: an exactly zero imaginary part, not inf*0.
+                assert_eq!(got.im, 0.0, "{a},{b},{z:?}");
+            }
+        }
+        // Overflow is a signed infinity with exact zero imaginary part.
+        for (a, b, x) in [(0.5, 1.5, 720.0), (2.5, 1.5, 710.0), (3.7, 1.2, 709.0)] {
+            let got = eval(a, b, x, 0.0);
+            assert_eq!(got.re, f64::INFINITY, "hyp1f1({a},{b},{x})");
+            assert_eq!(got.im, 0.0, "hyp1f1({a},{b},{x})");
+        }
     }
     check::<f64>();
     #[cfg(feature = "xprec")]
@@ -345,7 +413,7 @@ fn generated_switch_cut_and_transformation_probes() {
         let reference = Complex::new(n(11), n(12));
         let got = eval(f[0], &p, z);
         assert!(
-            accurate(got, reference, f[0]),
+            accurate_at(got, reference, f[0], z),
             "line {} [{}]: {got:?} vs {reference:?}",
             line + 1,
             f[13]
@@ -362,7 +430,7 @@ fn generated_switch_cut_and_transformation_probes() {
             let value = eval(f[0], &p, z);
             let value64 = Complex::new(value.re.approx_f64(), value.im.approx_f64());
             assert!(
-                accurate(value64, reference, f[0]),
+                accurate_at(value64, reference, f[0], rounded_z),
                 "Df64 line {} [{}]: {value:?} vs {reference:?}",
                 line + 1,
                 f[13]

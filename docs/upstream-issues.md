@@ -31,6 +31,25 @@ SciPy's AI policy asks that issues there be written by a human.
   and upward recurrence also lose accuracy at `(0.1,1,7-24i)` and
   `(-10,10,10+i)`. Here the moderate-argument defining series is evaluated
   with cancellation-aware precision before those paths.
+- **Kummer at large |z|:** `cchg` multiplies `exp(z)` and, after Kummer's
+  transformation, `exp(-z)` as separate factors, so for `|Re z| >= 710` it
+  returns NaN (`inf * 0`) at finite values, e.g. `M(1/2,3/2,-710)`, whose
+  value is `sqrt(pi) erf(sqrt(710))/(2 sqrt(710)) = 0.0332595038497935…`, and
+  `(inf, NaN)` on the real axis where the value overflows. It also uses its
+  500-term series whenever the transformed `a` is negative, which is wrong
+  already below that range (`M(-0.5,1.5,700)`: about `-1.0e283` instead of
+  `-5.196950030510183e297`). Here, for `|z| > 100`, the DLMF 13.7.2 expansion
+  is summed until both series reach binary64 rounding, with every exponential,
+  power and gamma ratio in one exponent; where it does not converge
+  (parameters comparable to `|z|`, up to `|z| = 2000`) the defining series of
+  `M(b-a,b,-z)` is summed at up to 4096 bits. Against 1,236 mpmath values at
+  `100 <= |z| <= 3e4`, the pinned path gave 542 NaNs and 161 errors of at
+  least `1e-3`; this one has no NaN and agrees to `2e-12` except at three
+  inputs where `b-a` is a negative integer, so the value is
+  `exp(z)` times a polynomial (below `1e-470`) and both this code and an
+  explicit Kummer evaluation give an underflowed value, while mpmath 1.4.1's
+  `hyp1f1` returns, e.g., `-6.6e-41` at `(8.9,-1.1,-4353.57)`. The fixed regressions
+  are in `hyp1f1_large_real_part_is_finite_not_nan`.
 - **Signed-zero cut:** `sici.h` selects the upper Ci bank using `Im(z)>=0`
   for `|z|>=0.8`, giving `+pi` at `-0.8-0i`, inconsistent with the
   logarithm used below the switch. Here the sign bit consistently selects

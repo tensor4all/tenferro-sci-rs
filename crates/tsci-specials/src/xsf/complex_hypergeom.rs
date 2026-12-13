@@ -33,6 +33,9 @@
 //! fixed eight-term asymptotic. Tail majorants exclude isolated/parity zeros
 //! and early small terms before negative parameters. The c=a/c=b power
 //! identities are applied after pole/termination handling (DLMF 15.4.6).
+//! For |z| > 100, 1F1 uses an independently written DLMF 13.7.2 expansion or
+//! an extended-precision Kummer-reflected series before `cchg`, whose separate
+//! exp(z)/exp(-z) factors return NaN for |Re z| >= 710.
 
 use core::f64::consts::{FRAC_1_PI, PI};
 
@@ -257,6 +260,18 @@ fn precise_series_with(
     z: Complex<f64>,
     inputs: impl Fn(usize) -> (B, Option<B>, B, WideComplex),
 ) -> Option<Complex<f64>> {
+    precise_series_at(a, b, c, z, inputs, &[256, 512, 1024])
+}
+
+/// [`precise_series_with`] at the given working precisions (bits).
+fn precise_series_at(
+    a: f64,
+    b: Option<f64>,
+    c: f64,
+    z: Complex<f64>,
+    inputs: impl Fn(usize) -> (B, Option<B>, B, WideComplex),
+    precisions: &[usize],
+) -> Option<Complex<f64>> {
     if !a.is_finite()
         || !c.is_finite()
         || b.is_some_and(|b| !b.is_finite())
@@ -264,7 +279,7 @@ fn precise_series_with(
     {
         return None;
     }
-    for p in [256, 512, 1024] {
+    for &p in precisions {
         let (aa, bb, cc, zz) = inputs(p);
         let mut term = WideComplex::new(ONE, p);
         let mut sum = term.clone();
@@ -862,6 +877,172 @@ pub(crate) fn hyp1f1(a: f64, b: f64, z: Complex<f64>) -> Complex<f64> {
     result
 }
 
+/// `exp(e) * w`, applying the phase before the magnitude: neither an
+/// intermediate overflow nor an `inf * 0` component turns a representable or
+/// signed-infinite product into NaN, and a zero component stays zero.
+fn exp_times(e: Complex<f64>, w: Complex<f64>) -> Complex<f64> {
+    let scale = w.re.abs().max(w.im.abs());
+    if scale == 0.0 {
+        return ZERO;
+    }
+    let direction = Complex::new(0.0, e.im).exp() * (w / scale);
+    let component = |v: f64| {
+        if v == 0.0 {
+            v
+        } else {
+            (v.abs().ln() + scale.ln() + e.re).exp().copysign(v)
+        }
+    };
+    Complex::new(component(direction.re), component(direction.im))
+}
+
+/// Large-|z| expansion of M(a,b,z), DLMF 13.7.2, independently written (not
+/// xsf). Upstream `cchg` sums a fixed eight terms, multiplies exp(z) and, after
+/// Kummer's transformation (DLMF 13.2.39), exp(-z) as separate factors, and
+/// uses the 500-term Maclaurin series whenever the transformed `a` is negative.
+/// For |Re z| >= 710 that returns NaN (inf * 0) at finite values such as
+/// M(1/2,3/2,-710) = sqrt(pi) erf(sqrt(710)) / (2 sqrt(710)), and for negative
+/// transformed `a` a wrong finite value already below that. Here both sums
+/// must converge to binary64 rounding, and every exponential, power and
+/// gamma ratio is combined in one exponent before scaling. Returns `None`
+/// otherwise, leaving the xsf path unchanged.
+fn kummer_asymptotic(a: f64, b: f64, z: Complex<f64>) -> Option<Complex<f64>> {
+    if !z.re.is_finite() || !z.im.is_finite() || !a.is_finite() || !b.is_finite() {
+        return None;
+    }
+    // Work with Re z >= 0, where the exp(z) part dominates; the exp(-z)
+    // factor of Kummer's transformation joins the exponent below.
+    let (a, z, shift) = if z.re < 0.0 {
+        (b - a, -z, -z)
+    } else {
+        (a, z, ZERO)
+    };
+    let pole = |x: f64| x <= 0.0 && x == x.trunc();
+    if pole(b) {
+        return None;
+    }
+    // 1/Gamma(b-a) = 0 or 1/Gamma(a) = 0 removes that term entirely.
+    let (first, second) = (!pole(b - a), !pole(a));
+    let inverse = cdiv(ONE, z);
+    let mut s1 = ONE;
+    let mut s2 = ONE;
+    let mut t1 = ONE;
+    let mut t2 = ONE;
+    let mut converged = (!first, !second);
+    for k in 0..200 {
+        let k = f64::from(k);
+        if !converged.0 {
+            let next = -t1 * inverse * ((a + k) * (a - b + 1.0 + k) / (k + 1.0));
+            if next.norm() > t1.norm() {
+                return None;
+            }
+            t1 = next;
+            s1 += t1;
+            converged.0 = t1.norm() <= 0.25 * f64::EPSILON * s1.norm();
+        }
+        if !converged.1 {
+            let next = t2 * inverse * ((b - a + k) * (1.0 - a + k) / (k + 1.0));
+            if next.norm() > t2.norm() {
+                return None;
+            }
+            t2 = next;
+            s2 += t2;
+            converged.1 = t2.norm() <= 0.25 * f64::EPSILON * s2.norm();
+        }
+        if converged.0 && converged.1 {
+            break;
+        }
+    }
+    if !(converged.0 && converged.1) {
+        return None;
+    }
+    let log_z = cln(z);
+    let lgb = gammaln(b);
+    // e^{+-i pi a} z^{-a} / Gamma(b-a): the phase sign follows arg z (DLMF
+    // 13.7.2); on the positive real axis, as in xsf, the average cos(pi a).
+    let (phase, cfac) = if z.im == 0.0 {
+        (0.0, (PI * a).cos())
+    } else {
+        ((if z.im > 0.0 { PI } else { -PI }) * a, 1.0)
+    };
+    // Rotate by the (possibly huge) exact Im z and Im shift separately, so
+    // their rounding is not added to the small phase terms first.
+    let cis = |t: f64| Complex::new(t.cos(), t.sin());
+    let e1 = Complex::new(
+        lgb - gammaln(b - a) - a * log_z.re - shift.re,
+        phase - a * log_z.im,
+    );
+    let w1 = s1 * cis(-shift.im) * (cfac * gammasgn(b) * gammasgn(b - a));
+    let e2 = Complex::new(
+        lgb - gammaln(a) + (z.re - shift.re) + (a - b) * log_z.re,
+        (a - b) * log_z.im,
+    );
+    let w2 = s2 * cis(z.im - shift.im) * (gammasgn(b) * gammasgn(a));
+    let value = match (first, second) {
+        (true, true) => exp_times(e1, w1) + exp_times(e2, w2),
+        (true, false) => exp_times(e1, w1),
+        (false, true) => exp_times(e2, w2),
+        (false, false) => return None,
+    };
+    (!value.re.is_nan() && !value.im.is_nan()).then_some(value)
+}
+
+/// Where the large-|z| expansion does not converge (parameters comparable to
+/// |z|), sum the defining series of M(b-a,b,-z) for Re z < 0 (DLMF 13.2.39)
+/// at up to 4096 bits, and apply exp(z) last without forming exp(-z). The
+/// series, its tail bound and the precision check are those of 2F1/1F1 above.
+fn kummer_reflected_series(a: f64, b: f64, z: Complex<f64>) -> Option<Complex<f64>> {
+    if z.norm() > 2000.0 || a.abs().max(b.abs()) > f64::from(MAX_RECURRENCE) {
+        return None;
+    }
+    let precisions = [256, 512, 1024, 2048, 4096];
+    let direct = || {
+        precise_series_at(
+            a,
+            None,
+            b,
+            z,
+            |p| {
+                (
+                    B::from_f64(a, p),
+                    None,
+                    B::from_f64(b, p),
+                    WideComplex::new(z, p),
+                )
+            },
+            &precisions,
+        )
+    };
+    if z.re >= 0.0 {
+        return direct();
+    }
+    let reflected = precise_series_at(
+        b - a,
+        None,
+        b,
+        -z,
+        |p| {
+            let bb = B::from_f64(b, p);
+            (
+                bb.sub(&B::from_f64(a, p), p, R::ToEven),
+                None,
+                bb,
+                WideComplex::new(-z, p),
+            )
+        },
+        &precisions,
+    );
+    match reflected {
+        Some(value) if value.re.is_finite() && value.im.is_finite() => {
+            let turn = Complex::new(z.im.cos(), z.im.sin());
+            Some(exp_times(Complex::new(z.re, 0.0), value * turn))
+        }
+        // M(b-a,b,-z) itself overflows binary64: sum the cancelling series
+        // directly, whose small value is representable.
+        _ => direct(),
+    }
+}
+
 fn cchg(mut a: f64, b: f64, mut z: Complex<f64>) -> Complex<f64> {
     let mut a0 = a;
     if b == 0.0 || (b < 0.0 && b == b.trunc()) {
@@ -877,7 +1058,12 @@ fn cchg(mut a: f64, b: f64, mut z: Complex<f64>) -> Complex<f64> {
         return cexp(z);
     }
     if a - b == 1.0 {
-        return (1.0 + z / b) * cexp(z);
+        let value = (1.0 + z / b) * cexp(z);
+        if value.re.is_nan() || value.im.is_nan() {
+            // exp(z) overflowed: (inf, 0) * w forms inf * 0 = NaN.
+            return exp_times(z, 1.0 + z / b);
+        }
+        return value;
     }
     if a == 1.0 && b == 2.0 {
         if z.re > 709.0 && z.re.is_finite() && z.im.is_finite() {
@@ -910,6 +1096,14 @@ fn cchg(mut a: f64, b: f64, mut z: Complex<f64>) -> Complex<f64> {
             chg += cr;
         }
         return chg;
+    }
+    if z.norm() > 100.0 {
+        if let Some(value) = kummer_asymptotic(a, b, z) {
+            return value;
+        }
+        if let Some(value) = kummer_reflected_series(a, b, z) {
+            return value;
+        }
     }
     let x0 = z.re;
     if x0 < 0.0 {

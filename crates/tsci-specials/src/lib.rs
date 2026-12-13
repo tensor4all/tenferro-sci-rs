@@ -239,9 +239,12 @@
 //!
 //! These complex APIs pass all 29,084 pinned xsref rows at the original GCC
 //! tolerance column, independently checked against mathematical references at
-//! `2e-12` relative error (unit absolute scale for Ei/Ci/Chi near zeros;
-//! at most two subnormal units for subnormal components). This is measured
-//! reference coverage, not a uniform error guarantee over arbitrary parameters.
+//! `2e-12` relative error, with at most two subnormal units for subnormal
+//! components and a unit absolute scale in two places: Ci everywhere (for
+//! `|z| >= 0.8` it is a sum of two O(1) terms, so its error is absolute, and its
+//! relative error grows where `|Ci| << 1`: 4.0e-9 measured at `z = 1e8 + 1.67i`),
+//! and Ei/Chi for `|z| < 0.8` near their real zeros. This is measured reference
+//! coverage, not a uniform error guarantee over arbitrary parameters.
 //!
 //! `exp2`, `exp10`, `cbrt`, `expm1` and `log1p` are `std`'s functions for
 //! `f64` (they pass xsref's tables); the crate provides them for the `Df64`
