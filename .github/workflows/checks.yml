@@ -97,6 +97,10 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: python3 scripts/check-crate-boundaries.py
 
+      # Unit tests of the scripts under scripts/ci (stdlib only; no network, no GPU, nothing dispatched or published).
+      - name: Test the CI scripts
+        run: python3 -m unittest discover -s scripts/ci/tests
+
   wasm32-unknown-unknown:
     name: core crates (wasm32-unknown-unknown)
     if: inputs.tenferro == 'release'
