@@ -3247,9 +3247,40 @@ def mp_hyperu_ref(a, b, x):
         return +mp.hyperu(a, b, x, maxprec=60000, maxterms=2 * 10**6)
 
 
+def _hyp0f1_full_series(v, x):
+    """`0F1(; v; x)` by its series (DLMF 16.2.1), not ended before the index `k = -v`, repeated with the
+    bits its terms cancel by added.
+
+    For `v < 0` the terms can fall far below the sum and rise again at `k = -v`, where `v + k` is
+    small. mpmath 1.3.0's `hyp0f1` stops in between and returns a wrong value at any precision that
+    does not resolve the dip (`v = -4040.645193317868`, `x = 1999533.8398618563`: 3.1e-204 for
+    -9.1e26 at 500 bits), and two precisions can agree on it."""
+    n = int(mp.ceil(-v)) + 1
+    prec, extra = mp.mp.prec, 64
+    while True:
+        with mp.workprec(prec + extra):
+            term = total = big = mp.mpf(1)
+            k = 0
+            while not (k > n and abs(term) < abs(total) * mp.mpf(2) ** -(prec + 8) and 2 * abs(x) < (v + k) * (k + 1)):
+                term = term * x / ((v + k) * (k + 1))
+                k += 1
+                total += term
+                big = max(big, abs(term))
+                if k > 200000:
+                    raise RuntimeError("hyp0f1: more than 200000 terms")
+        lost = int(mp.ceil(mp.log(big / abs(total), 2))) + 16
+        if lost <= extra:
+            return +total
+        extra = lost + 64
+
+
 def mp_hyp0f1_ref(v, x):
     if _hneg_int(v):
         raise ValueError("pole of v")
+    # Also for a huge `v` with a moderate `x / v` (a few thousand terms at most), where
+    # `_extra_bits` and mpmath raise the working precision by the size of the arguments.
+    if (-20000 < v < 0 and abs(x) <= 1e8) or (v > 1e200 and abs(x) <= 1000 * v):
+        return _hyp0f1_full_series(v, x)
     with mp.workprec(mp.mp.prec + _extra_bits(v, x, 1)):
         return +mp.hyp0f1(v, x, maxprec=60000, maxterms=2 * 10**6)
 
@@ -3623,9 +3654,7 @@ def _hu_points():
     return pts
 
 
-# `hyp0f1(v, x)` (the last function of #15). The points cover both signs of `x`: the tests of
-# `x <= 0` run by default, those of `x > 0` (xsf: real-order `I_v`, issue #13) are ignored until
-# that exists. `kind` names the switch of xsf's wrapper (cpu/hyp0f1.h at the pinned commit) or the
+# `hyp0f1(v, x)` (the last function of #15). The points cover both signs of `x`. `kind` names the switch of xsf's wrapper (cpu/hyp0f1.h at the pinned commit) or the
 # regime the point exercises.
 H0_TAYLOR_V = (0.5, 3.0, -0.5, 100.5, 1e-3, -2.5, 1e5 + 0.5, 1e-10)
 
@@ -3764,6 +3793,76 @@ def _h0_large_order_points():
     return pts
 
 
+def _h0_bisect(f, lo, hi, steps):
+    """The sign change of `f` in [lo, hi], to `2^-steps` of the interval."""
+    lo, hi = mp.mpf(lo), mp.mpf(hi)
+    s_ = mp.sign(f(lo))
+    if s_ == mp.sign(f(hi)):
+        raise RuntimeError("no sign change")
+    for _ in range(steps):
+        mid = (lo + hi) / 2
+        if mp.sign(f(mid)) == s_:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def _h0_pole_term_points():
+    """`v` next to a negative integer `-n`: the term `k = n + 1` of the series has the factor
+    `1/(v + n)` and is the largest of those left long after the terms first fell below `eps` of
+    the sum (a series that ends there is off by up to 1e8 times the tolerance), for both signs of `x`."""
+    pts = []
+    for v, x in [(-15.999999964925285, -4.024272460604472), (-26.000000000000043, -5.940120011029922), (-10.999999999729496, -0.5367888962473758),
+                 (-13.000000000000226, 0.06214376977099291), (-30.00000000026171, 30.178686429171922), (-36.999999999658684, 21.658255761880508)]:
+        pts += [("pole_term", v, x), ("pole_term", v, -x)]
+    for x in (1e-3, 0.05, 0.5, 2.0, 8.0, 30.0):  # from a negligible term to a dominant one
+        pts += [("pole_term", -20.0000000000001, x), ("pole_term", -20.0000000000001, -x)]
+    for x in (-0.2, 0.2):
+        pts.append(("pole_term_dd", ("dd", -15 + mp.mpf("1e-25")), x))
+    return pts
+
+
+def _h0_huge_v_points():
+    """`v` where `(v + k)(k + 1)` overflows, and both sides of the switch of the code at `2^900`."""
+    big, s_ = 1.7976931348623157e308, 2.0**900
+    pts = [("huge_v", big, big), ("huge_v", big, -big), ("huge_v", 1e308, 1e308), ("huge_v", 1e308, -1.5e308), ("huge_v", 5e307, big),
+           ("huge_v", big, 5e-324)]
+    for v in (_hnext(s_, -1), s_, _hnext(s_, 1)):
+        pts += [("huge_v", v, 2.0**907), ("huge_v", v, -(2.0**907))]
+    return pts
+
+
+def _h0_positive_x_points():
+    """`x > 0`: the zeros (`v < 0` only), the switch to Debye's expansions at `1 - v = 100`, the switch
+    from the series to the connection formula, large negative `v` (where `K` and `I` parts of
+    very different size take turns), and the overflow and underflow of the value."""
+    pts = []
+    for v, lo_, hi_ in [(-0.5, 0.1, 10), (-2.9, 0.1, 10), (-2.5, 0.1, 50), (-10.5, 1, 1000), (-50.75, 10, 1e4)]:
+        x0 = _h0_bisect(lambda x: mp_hyp0f1_ref(mp.mpf(v), x), lo_, hi_, 130)
+        for d in (-3, 0, 3):
+            pts.append(("positive_zero", v, _hnext(float(x0), d)))
+        pts.append(("positive_zero_dd", v, ("dd", x0)))
+    for v in (_hnext(-99.0, -1), _hnext(-99.0, 1), -98.5, -99.5):
+        for x in (1.0, 1e3, 1e4, 1e5):
+            pts.append(("positive_order_switch", v, x))
+    for v in (-7.25, -40.5):
+        for x in (1.0, 5.0, 15.0, 30.0, 60.0, 200.0, 800.0):
+            pts.append(("positive_connection", v, x))
+    pts += [("positive_large_order", v, x) for v, x in
+            [(-4040.645193317868, 1999533.8398618563), (-3924.6008038332507, 1814782.7741720874), (-2300.5, 3e5), (-2300.5, 1.5e6), (-150.25, 3e3),
+             (-19999.5, 1e7), (-1000000.5, 7e8), (-1000000.5, 7.2e8), (-1000000000000000.5, 7.2e17), (1e6 + 0.5, 7e8)]]
+    for v, x in [(-4040.645193317868, 1999533.8398618563), (-250.5, 2e4), (3.25, 5e3)]:
+        for lo_ in (2.0**-60, -(2.0**-61)):
+            pts.append(("positive_dd", ("dd", mp.mpf(v) * (1 + mp.mpf(lo_))), ("dd", mp.mpf(x) * (1 + mp.mpf(lo_)))))
+    top = mp.log(mp.mpf(1.7976931348623157e308))
+    for v, lo_, hi_ in [(0.5, 1e5, 2e5), (2.5, 1e5, 2e5), (1000.5, 1e5, 1e7), (-0.5, 1e5, 2e5), (-200.5, 1e3, 1e7)]:
+        x0 = _h0_bisect(lambda x: mp.log(abs(mp_hyp0f1_ref(mp.mpf(v), x))) - top, lo_, hi_, 60)
+        for d in (-1e-9, 1e-9):  # e^(+-4e-7) times the largest double
+            pts.append(("positive_overflow", v, float(x0 * (1 + mp.mpf(d)))))
+    return pts
+
+
 def _h0_points():
     pts = []  # (kind, v, x)
     # --- the Taylor cut |x| < 1e-6 (1 + |v|): both sides, both signs, for each |v| scale
@@ -3850,6 +3949,7 @@ def _h0_points():
         pts.append(("random_large_v", rnd(150, 5000, log=True), ("dd", -rnd(1e-3, 1e5, log=True)[1])))
     for _ in range(10):
         pts.append(("random_positive", _hrnd(-20, 20), _hrnd(0.01, 80)))
+    pts += _h0_pole_term_points() + _h0_huge_v_points() + _h0_positive_x_points()
     return [p for p in pts if not (isinstance(p[1], float) and p[1] <= 0 and p[1] == math.floor(p[1]))]
 
 
@@ -3927,7 +4027,7 @@ HYP_SPECIAL = [
     ("hyp0f1", sc.hyp0f1, [(0.0, 1.0), (-1.0, 1.0), (-2.0, -3.0), (-3.0, 0.5), (0.0, 0.0), (-1.0, 0.0), (-2.0, -0.0), (math.nan, 1.0), (1.0, math.nan),
                            (math.nan, math.nan), (2.5, 0.0), (-2.5, 0.0), (0.5, -0.0), (5e-324, 0.0), (math.inf, 0.0), (math.inf, -1.0), (math.inf, 2.0),
                            (-math.inf, -1.0), (1.0, -math.inf), (math.inf, -math.inf), (1e-310, -1.0), (-5e-324, -1.0),
-                           (5e-324, -1.0), (1e300, 1.0), (1e300, -1.0)]),
+                           (5e-324, -1.0), (1e300, 1.0), (1e300, -1.0), (0.5, math.inf), (-0.5, math.inf)]),
 ]
 
 
@@ -3985,6 +4085,7 @@ HYP_LIMITS = [
     # phase of J to a fraction of a turn (not at x = -1e300, where it is a rounding of `sqrt`).
     ("hyp0f1", (1000.0, -1e6), 0.0),
     ("hyp0f1", (500.0, -1e6), 0.0),
+    ("hyp0f1", (-1000000.5, 7.6e8), 0.0),
     # and one that overflows: v = -3000.5 makes Gamma(v) tiny and J_{v-1}(2 sqrt(-x)) huge (2.6e1371)
     ("hyp0f1", (-3000.5, -1e7), 1.0),
 ]
@@ -4021,7 +4122,7 @@ def hyp_limit(name, args, sign):
         if not (v != 0 and abs(v) < mp.mpf(2) ** -1075):
             raise RuntimeError(f"{name}{args}: {mp.nstr(v, 8)} does not underflow")
         return math.copysign(0.0, float(mp.sign(v)))
-    f = {"hyp2f1": mp.hyp2f1, "hyp1f1": mp.hyp1f1, "hyp0f1": mp.hyp0f1}[name]
+    f = {"hyp2f1": mp.hyp2f1, "hyp1f1": mp.hyp1f1, "hyp0f1": mp_hyp0f1_ref}[name]
     with mp.workprec(128):
         v = f(*[mp.mpf(a) for a in args])
     if not (abs(v) > mp.mpf(1.7976931348623157e308) and mp.sign(v) == sign):
