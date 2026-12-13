@@ -301,6 +301,44 @@ cases:
 | `sindg`, `tandg`, `cotdg` | scipy/scipy#20731 (xsf `tests/xsf_tests/test_trig.cpp`) | signed zeros and infinities: `sindg(-0) = +0`, `tandg(-0) = +0`, `tandg(-90) = +inf`, `tandg(540) = +0`, `cotdg(-0) = +inf`, `cotdg(270) = +0`, ... (18 rows of `tests/data/elementary_special_values.csv`, whose `expected` column follows xsf's tests and whose `scipy` column keeps SciPy's value) |
 
 
+## SciPy 1.16.3: `bdtr`, `nbdtr`, `fdtr`, `gdtr` families narrow counts to `int` and lose tails
+
+Not a bug in this repository. Found while checking the distribution wrappers
+(#14) against the mpmath reference in `tests/data/{bdtr,…,gdtrc}.csv`:
+
+- **Counts narrowed to C `int`.** SciPy's loops take C `long` (`dld->d`,
+  `lld->d`), but the xsf kernels convert the counts to `int`. Outside
+  `[-2^31, 2^31 - 1]` the `bdtr` family returns NaN (`bdtr(0, 2**31, 0.5)`)
+  and the `nbdtr` family wraps modulo `2^32`: `nbdtr(0, 1099511627777, 0.3)`
+  is `0.3` (`n = 1`), where the value is `0.3^n = 0`. The parity check in
+  `tests/distributions.rs` skips such rows by rule.
+- **Other differences (294 rows).** These are listed one per row, with a
+  reason, in `tests/data/distribution_scipy_differences.csv`. Every row
+  passes the mathematical check against the two-precision mpmath oracle:
+  - Accuracy: relative errors of 1e-11 to 1e-8 around `n = 10^6` and for
+    small `F` shapes. For example, `bdtr(0, 10^6, 1e-10)` is
+    `0.9999000049915552` (mpmath `0.9999000049998283`).
+  - Wrong values in tails, underflow and inverses near an endpoint:
+    - `gdtr(0.3, 0.01, 5e-324)` is `0` (mpmath `5.810056135337088e-4`),
+      because `a x` underflows;
+    - `fdtr(0.1, 0.1, 5e-324)` is `0` (mpmath `3.43e-17`);
+    - `nbdtri(1, 1, 1 - 2^-53)` is `1 - 2^-53` (mpmath `1 - 2^-26.5 =
+      0.99999998946`);
+    - `fdtri(0.1, 1e8, 0.999999999999)` is `6.7e7` (mpmath `434`).
+  - NaN where the value is defined, e.g. `fdtr(2, 0.01, 1e308)` (mpmath
+    `0.9719…`) and `fdtr(a, b, inf)` (`1`).
+  - Values outside the domain, e.g. `nbdtri(0, -1, y)` and `fdtr` with an
+    infinite shape, where this repository returns NaN.
+
+Not reported upstream.
+
+The work also fixed a bug in this repository's own reference generator.
+`forward` in `scripts/gen_incomplete_beta_reference.py` truncated its
+large-`b` integral at `start + 512`, so `I_x(500, 5e7)` at `x = 1.03e-6` came
+out as `3e-3`; the true value is about `1e-300`. The integral now extends to
+`a + 60 sqrt(a) + 512` past its start. `--check` reproduces every committed
+incomplete-beta row, so no committed fixture was affected.
+
 ## xprec: `Df64::ln` and `ln_1p` return NaN for `x >= 2^1023`
 
 - **Affects:** xprec 0.2.3, `Df64::ln` and `Df64::ln_1p` for finite arguments
