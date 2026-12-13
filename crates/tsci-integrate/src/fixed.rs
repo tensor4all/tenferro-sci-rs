@@ -34,7 +34,7 @@ fn legendre_with_derivative(n: usize, x: f64) -> (f64, f64) {
 }
 
 /// Gauss-Legendre nodes (increasing) and weights on `[-1, 1]`.
-fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
     let mut nodes = vec![0.0; n];
     let mut weights = vec![0.0; n];
     let nf = n as f64;

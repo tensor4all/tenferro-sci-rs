@@ -77,6 +77,7 @@
 //! | `quad(..., points=[...])` (`dqagpe`) | [`quad`] with non-empty [`QuadOptions::points`] | as above for 6 cases; points are sorted, de-duplicated and clipped to `(a, b)` as SciPy does |
 //! | `quad(..., full_output=1)` `infodict` | [`QuadResult`] (`neval`, `last`, `alist`, `blist`, `rlist`, `elist`, `iord`) | `neval` and `last` equal to SciPy; the lists have `last` entries |
 //! | `fixed_quad(func, a, b, n=5)` | [`fixed_quad`] | `1e-13` relative to SciPy for 9 cases; exact cases agree with mpmath to `1e-14` |
+//! | (none in SciPy; QuadGK.jl `kronrod(n)`) | [`kronrod`], `n` in `1..=`[`MAX_KRONROD_ORDER`] | Kronrod and embedded Gauss rules of orders 1–20, 25 and 30 against 50-digit mpmath within `1e-13` absolute (nodes) and `2e-12` relative (weights); orders 31, 64, 128, 256 and 512 against 80-digit mpmath within `5e-14` and `max(2e-12, n² ε)`; exact through degree `3n + 1` within `2e-13` for monomials (orders 1–30) and `4e-15` for Legendre polynomials (orders 31–512); QUADPACK's 15- to 61-point Kronrod and Gauss tables and tensor4all-rs' 15- to 61-point Kronrod tables within `5e-14` and `2e-12`. The mpmath tables are checked at two precisions and for exactness at high precision; CI compares the binary64 output of Ubuntu and macOS hosts within `5e-14` and `2e-12` |
 //! | `newton_cotes(rn, equal=0)` | [`newton_cotes`] | orders 1 to 14 equal to SciPy's table (exact); the general path to `1e-11` of `max \|w\|` (orders 15 and 20: `6e-13`, `1e-11`) of SciPy and mpmath; `B` to mpmath within `1e-4` relative at order 20 |
 //!
 //! # Deliberate differences
@@ -130,6 +131,7 @@
 
 mod error;
 mod fixed;
+mod kronrod;
 mod newton_cotes;
 mod quad;
 mod quadpack;
@@ -137,6 +139,7 @@ mod samples;
 
 pub use error::{IntegrateError, QuadratureError};
 pub use fixed::{fixed_quad, MAX_GAUSS_ORDER};
+pub use kronrod::{kronrod, GaussKronrodRule, KronrodError, MAX_KRONROD_ORDER};
 pub use newton_cotes::{newton_cotes, NewtonCotes, NewtonCotesNodes};
 pub use quad::{pointwise, quad, Integrand, QuadIer, QuadOptions, QuadResult};
 pub use samples::{
