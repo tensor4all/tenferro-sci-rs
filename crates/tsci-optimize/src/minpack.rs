@@ -448,7 +448,7 @@ fn validate_jacobian(jac: Vec<f64>, rows: usize, cols: usize) -> Result<Vec<f64>
     Ok(jac)
 }
 
-fn finite_difference_jacobian<F>(
+pub(crate) fn finite_difference_jacobian<F>(
     fun: &mut F,
     x: &[f64],
     f0: &[f64],
@@ -590,12 +590,12 @@ impl LmFactor {
         }
         let n = self.permutation.len();
         let mut max = 0.0_f64;
-        for j in 0..n {
+        for (j, &value) in r_t_qtf.iter().enumerate().take(n) {
             let colnorm = self.column_norms[self.permutation[j]];
             if colnorm == 0.0 {
                 continue;
             }
-            max = max.max((r_t_qtf[j] / fnorm / colnorm).abs());
+            max = max.max((value / fnorm / colnorm).abs());
         }
         max
     }
