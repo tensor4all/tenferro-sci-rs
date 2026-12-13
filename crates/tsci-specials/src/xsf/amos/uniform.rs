@@ -8,11 +8,14 @@
 //! approved for unlimited release). See `LICENSE-NOTICE-amos` and
 //! `LICENSE-BSD-3-Clause-xsf`.
 //!
-//! Deviation from upstream: in `unk1` and `unk2`, when an underflow occurs on
-//! the first analytic-continuation step (`s2 == 0`), `iflag` has not yet been
-//! assigned (`0`), so multiplying `s2 * csr[iflag - 1]` would read out of
-//! bounds in C++; we guard that multiplication with `if iflag > 0` since `s2`
-//! is zero on that path.
+//! Deviation from upstream: in `unk1` and `unk2` the pinned amos.h declares
+//! `iflag = 0` once (amos.h:5459, 5846) and assigns it only on a non-jump pass
+//! with `kdflg == 1`. When the first element jumps to `L110` (`|rs1| > elim`,
+//! `rs1 <= 0`), `L100` evaluates `s2 *= csr[iflag - 1]` with `iflag == 0`, i.e.
+//! `csr[-1]` in the C++ (undefined behaviour; a Rust index would panic). That
+//! path always sets `s2 = 0`, so we guard the multiply with `if iflag > 0`:
+//! values, `nz` and comparisons are unchanged (at most the sign of a zero).
+//! No `iflag = 1` reset is added at loop entry because upstream has none.
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
@@ -41,6 +44,8 @@ pub(super) fn buni(
     let nz = 0;
     let xx = z.re;
     let yy = z.im;
+    // `sqrt(3.)` here and in `uoik`, the literal `1.7321` in `bunk`: both
+    // spellings are verbatim from the pinned amos.h (3639, 6354 vs 3792).
     let mut ax = xx.abs() * 3.0_f64.sqrt();
     let mut ay = yy.abs();
     let iform = if ay > ax { 2 } else { 1 };
@@ -178,6 +183,8 @@ pub(super) fn bunk(
     elim: f64,
     alim: f64,
 ) -> i32 {
+    // Literal `1.7321` as in the pinned amos.h:3792 (`buni`/`uoik` use
+    // `sqrt(3.)` there; kept verbatim, see `buni`).
     let ax = z.re.abs() * 1.7321;
     let ay = z.im.abs();
     if ay <= ax {
@@ -1806,6 +1813,12 @@ pub(super) fn uoik(
                     }
                     ax = rcz.exp() / tol;
                     ay = cz.im;
+                    // Real-valued `ax * exp(ay)`, verbatim from the pinned amos.h:6420
+                    // (Fortran ZUOIK and the loop below use the polar form). With a
+                    // real `cz`, `uchk` returns 0, so this pre-test falls through to
+                    // the normal computation; the `else` arm below is the refined
+                    // `rcz <= -elim` whole-vector underflow (Fortran label 110), not a
+                    // duplicate of this arm. See `mod.rs` ("`uoik` pre-test").
                     cz = C64::from(ax * ay.exp());
                     if uchk(cz, ascle, tol) != 0 {
                         for item in y.iter_mut().take(nn as usize) {

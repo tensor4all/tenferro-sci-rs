@@ -103,6 +103,8 @@ pub(super) fn besh_c64(z: C64, fnu: f64, kode: i32, m: i32, cy: &mut [C64]) -> (
 
     // Test for proper range
     let az = z.abs();
+    // `f64::MAX * 0.5` (not `I1MACH(9) / 2`), as the pinned amos.h:1358-1359;
+    // see the module docs in `mod.rs` ("Range gates").
     let bb = f64::MAX * 0.5;
     aa = (0.5 / tol).min(bb);
     if az > aa || fn_val > aa {
@@ -251,6 +253,8 @@ fn besi_c64(z: C64, fnu: f64, kode: i32, cy: &mut [C64]) -> (i32, i32) {
     aa = 0.5 / tol;
     let bb = f64::from(i32::MAX) * 0.5;
     aa = aa.min(bb);
+    // ierr = 4 gate: unclamped `0.5 / tol`, as the pinned amos.h (amos.h:1711-1715); see
+    // the module docs in `mod.rs` ("Range gates").
     if az > 0.5 / tol || fn_val > 0.5 / tol {
         return (0, 4);
     }
@@ -350,6 +354,8 @@ fn besj_c64(z: C64, fnu: f64, kode: i32, cy: &mut [C64]) -> (i32, i32) {
     let fn_val = fnu + f64::from(n - 1);
 
     aa = 0.5 / tol;
+    // `f64::MAX * 0.5` (not `I1MACH(9) / 2`), as the pinned amos.h:1972-1974;
+    // see the module docs in `mod.rs` ("Range gates").
     let bb = f64::MAX * 0.5;
     aa = aa.min(bb);
     if az > aa || fn_val > aa {
@@ -463,6 +469,8 @@ fn besk_c64(z: C64, fnu: f64, kode: i32, cy: &mut [C64]) -> (i32, i32) {
     aa = 0.5 / tol;
     let bb = f64::from(i32::MAX) * 0.5;
     aa = aa.min(bb);
+    // ierr = 4 gate: unclamped `0.5 / tol`, as the pinned amos.h (amos.h:2247-2251); see
+    // the module docs in `mod.rs` ("Range gates").
     if az > 0.5 / tol || fn_val > 0.5 / tol {
         return (0, 4);
     }

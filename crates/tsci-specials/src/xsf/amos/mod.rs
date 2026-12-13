@@ -9,6 +9,31 @@
 //!
 //! Deviation from upstream: this port returns `(nz, ierr)` status values
 //! directly and never sets any process-global `sf_error`.
+//!
+//! Status codes (`ierr`) are AMOS's: 0 normal, 1 invalid input, 2 overflow,
+//! 3 partial loss of significance, 4 complete loss of significance, 5
+//! algorithm did not converge. One port-only code: `besy` returns `ierr = 6`
+//! when its `n > 2` work buffer cannot be allocated (`try_reserve_exact`
+//! failed); AMOS has no such code and never allocates (`n <= 2` uses a stack
+//! buffer here).
+//!
+//! Transcription notes, places where the pinned C++ differs from Fortran
+//! TOMS 644 and this port follows the pinned C++ (the fixture in
+//! `tests/data/amos_reference.csv`, generated from the pinned header by
+//! `scripts/gen_amos_reference.py`, pins each one):
+//!
+//! - Range gates. Fortran builds `AA = MIN(0.5/TOL, 0.5*I1MACH(9))` and
+//!   returns `ierr = 4` for `|z| > AA` (Airy: `AA**(2/3)`). xsf commit
+//!   102de34 (scipy/xsf#509, "fix `0` and `nan` for large `abs(z)`") changed
+//!   the gates of `besi`, `besk`, `airy` and `biry` to compare against the
+//!   unclamped `0.5/tol`, and `besh`/`besj` build `bb` from `f64::MAX * 0.5`,
+//!   so `ierr = 4` starts at about `2.25e15` (Airy `1.7e10`); the clamped `aa`
+//!   still drives the `ierr = 3` test. Restoring the Fortran clamp would undo
+//!   that upstream fix.
+//! - `uoik` pre-test. The pinned C++ forms `cz = ax * exp(ay)` (real) where
+//!   Fortran uses `ax * (cos(ay) + i sin(ay))`. With a real `cz` the `uchk`
+//!   pre-test never reports underflow, so arguments in the
+//!   `-elim < rcz <= -alim` band fall through to the normal computation.
 
 // Internal AMOS port staged ahead of the public complex Bessel and Airy
 // wrappers; remove this allow once the wrappers wire up all entry points.

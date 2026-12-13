@@ -139,6 +139,8 @@ pub(crate) fn airy(z: Complex<f64>, id: i32, kode: i32) -> (Complex<f64>, i32, i
     let bb = f64::from(i32::MAX) * 0.5;
     aa = aa.min(bb);
     aa = aa.powf(tth);
+    // ierr = 4 gate: unclamped `0.5 / tol`, as the pinned amos.h (amos.h:895-901); see
+    // the module docs in `mod.rs` ("Range gates").
     if az > (0.5 / tol).powf(tth) {
         return (Complex::new(0.0, 0.0), 0, 4);
     }
@@ -325,6 +327,8 @@ pub(crate) fn biry(z: Complex<f64>, id: i32, kode: i32) -> (Complex<f64>, i32) {
     let mut bb = f64::from(i32::MAX) * 0.5;
     aa = aa.min(bb);
     aa = aa.powf(tth);
+    // ierr = 4 gate: unclamped `0.5 / tol`, as the pinned amos.h (amos.h:3033-3039); see
+    // the module docs in `mod.rs` ("Range gates").
     if az > (0.5 / tol).powf(tth) {
         return (Complex::new(0.0, 0.0), 4);
     }

@@ -504,3 +504,58 @@ fn error_and_underflow_status_codes() {
     assert!(nz > 0 && nz < 6);
     assert_complex_rel("seri seq[0]", seq[0], Complex::new(1.0, 0.0), 1e-12);
 }
+
+/// Branch fixture generated from the pinned upstream C++ (`amos.h` at scipy/xsf
+/// `92888e60c07b78ee6c6709b1d50a4f6079abf43d`) by
+/// `scripts/gen_amos_reference.py`: `bknu` small-|z| series, the `uoik`
+/// underflow band, exact `z == 0`, the `ierr = 3/4` gates, and the `iform`
+/// boundary. Status codes must match exactly, values to `1e-12` relative
+/// (`1e-9` for `ierr = 3`, where upstream itself reports partial loss).
+#[test]
+fn pinned_upstream_branch_fixture() {
+    let data = include_str!("../../../tests/data/amos_reference.csv");
+    let mut rows = 0;
+    let mut branches = std::collections::BTreeSet::new();
+    let mut cy = [Complex::new(0.0, 0.0); 8];
+    for line in data.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = line.split(',').collect();
+        let int = |i: usize| f[i].parse::<i32>().unwrap();
+        let num = |i: usize| f[i].parse::<f64>().unwrap();
+        let (func, m, kode, n) = (f[1], int(2), int(3), int(4) as usize);
+        let (fnu, z, k) = (num(5), Complex::new(num(6), num(7)), int(8) as usize);
+        let (nz, ierr) = (int(9), int(10));
+        let want = Complex::new(num(11), num(12));
+        cy.iter_mut().for_each(|c| *c = Complex::new(0.0, 0.0));
+        let (got_nz, got_ierr) = match func {
+            "besi" => besi(z, fnu, kode, &mut cy[..n]),
+            "besj" => besj(z, fnu, kode, &mut cy[..n]),
+            "besk" => besk(z, fnu, kode, &mut cy[..n]),
+            "besy" => besy(z, fnu, kode, &mut cy[..n]),
+            "besh" => besh(z, fnu, kode, m, &mut cy[..n]),
+            "airy" => {
+                let (v, nz, ierr) = airy(z, m, kode);
+                cy[0] = v;
+                (nz, ierr)
+            }
+            "biry" => {
+                let (v, ierr) = biry(z, m, kode);
+                cy[0] = v;
+                (0, ierr)
+            }
+            other => panic!("unknown function {other}"),
+        };
+        assert_eq!((got_nz, got_ierr), (nz, ierr), "status: {line}");
+        let got = cy[k];
+        if want == Complex::new(0.0, 0.0) {
+            assert_eq!(got.norm(), 0.0, "{line}: got {got:?}");
+        } else {
+            let rtol = if ierr == 3 { 1e-9 } else { 1e-12 };
+            let rel = (got - want).norm() / want.norm();
+            assert!(rel <= rtol, "{line}: got {got:?}, rel {rel:.3e}");
+        }
+        branches.insert(f[0]);
+        rows += 1;
+    }
+    assert!(rows > 300, "{rows} rows");
+    assert_eq!(branches.len(), 6, "{branches:?}");
+}

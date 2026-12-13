@@ -1313,6 +1313,8 @@ pub(super) fn seri(
 ) -> i32 {
     let mut nz = 0;
     let az = z.abs();
+    // `z == 0` returns `nz = 0` (Fortran ZSERI label 160 and the pinned
+    // amos.h:4325-4337 alike); only `0 < |z| < arm` reports `nz = n - (fnu == 0)`.
     if az == 0.0 {
         y[0] = if fnu == 0.0 { C64::ONE } else { C64::ZERO };
         if n == 1 {
