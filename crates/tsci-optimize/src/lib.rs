@@ -33,6 +33,7 @@
 //! | `scipy.optimize._optimize.approx_fprime` | [`finite_diff::approx_fprime`] | Scalar and vector outputs, signed absolute steps, rounded displacement, and objective call order match recorded SciPy runs within `2e-8` scaled componentwise |
 //! | `scipy.optimize._optimize.check_grad` | [`finite_diff::check_grad`] | Full-gradient norm and caller-supplied direction match recorded SciPy runs within `2e-8` scaled componentwise; the explicit direction makes the random-direction case reproducible |
 //! | `minimize(method="Nelder-Mead")`, `fmin` (`_optimize._minimize_neldermead`) | [`nelder_mead::NelderMeadState`], [`nelder_mead::minimize`], [`nelder_mead::fmin`] | Recorded requests, accepted best points, final simplex, status, iterations and evaluation counts match SciPy 1.16.3; values are within `2e-10 * max(1, abs(a), abs(b))` (`tests/data/nelder_mead/README.md`) |
+//! | `linear_sum_assignment(cost_matrix, maximize)` (`rectangular_lsap.cpp`, `_lsap.c`) | [`linear_sum_assignment::linear_sum_assignment`] | The assignment (ties included), the outcome and the row-order total equal SciPy's exactly on 104 recorded cases; the optimal total equals exhaustive search on every shape up to `6 x 6` (`tests/data/linear_sum_assignment/README.md`). The cost matrix is column-major |
 //!
 //! `maxcor`, `gtol`, `ftol`, `maxiter`, `maxfun` and `maxls` are the fields of [`lbfgs::LbfgsConfig`] of the same
 //! meaning; `LbfgsConfig::scipy_default()` has SciPy's defaults. SciPy's `ftol` is the relative tolerance of the
@@ -140,6 +141,7 @@ pub mod finite_diff;
 pub mod lbfgs;
 pub mod lbfgsb;
 pub mod least_squares;
+pub mod linear_sum_assignment;
 pub mod linesearch;
 pub mod minimize_scalar;
 mod minpack;

@@ -6,11 +6,13 @@
 //! [`pencil_eigenvalues_real`] / [`pencil_eigenvalues_cplx`] form `alpha / beta` the way SciPy's `_make_eigvals` does.
 
 use colmat::diag::Diag;
+use colmat::dyn_stack::StackReq;
 use colmat::dyn_stack::{MemBuffer, MemStack};
 use colmat::linalg::evd::{evd_real, evd_scratch, ComputeEigenvectors};
 use colmat::linalg::gevd::{gevd_cplx, gevd_real, gevd_scratch};
+use colmat::linalg::lu::tridiagonal::{solve_in_place, solve_in_place_scratch};
 use colmat::linalg::matmul::matmul;
-use colmat::mat::{Mat, MatRef};
+use colmat::mat::{Mat, MatMut, MatRef};
 use colmat::traits::ComplexField;
 use colmat::{Accum, Par};
 use num_complex::Complex;
@@ -227,4 +229,68 @@ pub(crate) fn pencil_eigenvalues_cplx(
     Ok((0..n)
         .map(|i| homogeneous_to_value(alpha[i], beta[i]))
         .collect())
+}
+
+/// Solves `T X = B` in place for the real tridiagonal `T` with sub-, main and super-diagonals `lower`, `diagonal` and `upper`
+/// (colmat's partially pivoted tridiagonal LU), where `rhs` holds the `ncols` columns of `B` contiguously
+/// (column-major, `diagonal.len()` rows). The diagonals are overwritten by the factorization. A zero pivot is reported as
+/// `Err(index)` and leaves `rhs` untouched.
+pub(crate) fn tridiagonal_solve(
+    lower: &mut [f64],
+    diagonal: &mut [f64],
+    upper: &mut [f64],
+    rhs: &mut [f64],
+    ncols: usize,
+) -> Result<(), usize> {
+    let n = diagonal.len();
+    debug_assert_eq!(rhs.len(), n * ncols);
+    let requirement: StackReq = solve_in_place_scratch::<f64>(n, ncols);
+    let mut buffer = MemBuffer::new(requirement);
+    solve_in_place(
+        lower,
+        diagonal,
+        upper,
+        MatMut::from_column_major_slice_mut(rhs, n, ncols),
+        Par::Seq,
+        MemStack::new(&mut buffer),
+    )
+    .map_err(|error| match error {
+        colmat::linalg::lu::tridiagonal::TridiagonalError::SingularPivot { index } => index,
+        // `TridiagonalError` is non-exhaustive; any future variant is also a failed solve.
+        _ => 0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tridiagonal_solve;
+
+    #[test]
+    fn tridiagonal_solve_matches_a_hand_solution_and_reports_a_zero_pivot() {
+        // [2 1 0; 1 3 1; 0 1 4] x = [4; 10; 14] has the solution x = (1, 2, 3).
+        let (mut l, mut d, mut u) = (vec![1.0, 1.0], vec![2.0, 3.0, 4.0], vec![1.0, 1.0]);
+        let mut rhs = vec![4.0, 10.0, 14.0, 2.0, 5.0, 7.0];
+        tridiagonal_solve(&mut l, &mut d, &mut u, &mut rhs, 2).unwrap();
+        for (got, want) in rhs.iter().zip([1.0, 2.0, 3.0, 0.5, 1.0, 1.5]) {
+            assert!(
+                (got - want).abs() <= 8.0 * f64::EPSILON * 3.0,
+                "{got} vs {want}"
+            );
+        }
+        // A zero first column is singular: the pivot at step 0 is zero after pivoting.
+        let (mut l, mut d, mut u) = (vec![0.0, 1.0], vec![0.0, 1.0, 1.0], vec![1.0, 1.0]);
+        let mut rhs = vec![1.0, 2.0, 3.0];
+        assert_eq!(
+            tridiagonal_solve(&mut l, &mut d, &mut u, &mut rhs, 1),
+            Err(0)
+        );
+        assert_eq!(rhs, [1.0, 2.0, 3.0]);
+        // A zero last pivot is reported at the last index.
+        let (mut l, mut d, mut u) = (vec![0.0, 0.0], vec![1.0, 1.0, 0.0], vec![0.0, 0.0]);
+        let mut rhs = vec![1.0, 2.0, 3.0];
+        assert_eq!(
+            tridiagonal_solve(&mut l, &mut d, &mut u, &mut rhs, 1),
+            Err(2)
+        );
+    }
 }

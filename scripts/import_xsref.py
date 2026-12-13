@@ -42,6 +42,7 @@ from pathlib import Path
 
 import mpmath as mp
 from incomplete_gamma_reference import gamma_ratio, gamma_inverse, record_cases
+import besselpoly_reference
 import pyarrow.parquet as pq
 
 BASE_PREC = 256
@@ -154,6 +155,107 @@ def ref_complex_digamma(z):
     if is_complex_pole(z):
         return None
     return mp.digamma(z)
+
+
+def _wofz_upper_large(z):
+    """w(z) for Im(z) >= 0 and |z| > 100 via asymptotic series (remainder < e^-10000)."""
+    # w(z) ~ (i / (sqrt(pi) * z)) * sum_{n>=0} (2n-1)!! / (2 z^2)^n (DLMF 7.12.1)
+    # Valid in Im(z) >= 0 with exponentially small remainder e^(-z^2) when Re(z^2) > 0;
+    # for |z| > 100 and Im(z) >= 0, if Re(z^2) = x^2 - y^2 < 0 then e^(-z^2) is absent
+    # in the upper half-plane anyway (Stokes sector |arg(-iz)| < 3pi/4).
+    u = 1 / (2 * z * z)
+    s = mp.mpc(1, 0)
+    t = mp.mpc(1, 0)
+    tol = mp.mpf(2) ** -(mp.mp.prec + 16)
+    for n in range(1, 500):
+        nt = t * (2 * n - 1) * u
+        if abs(nt) >= abs(t):
+            break
+        s += nt
+        t = nt
+        if abs(t) < abs(s) * tol:
+            break
+    return 1j * s / (mp.sqrt(mp.pi) * z)
+
+
+def ref_complex_wofz(z):
+    x, y = mp.re(z), mp.im(z)
+    if y < 0:
+        expo = (y - x) * (x + y)
+        if expo > 800:
+            if abs(2 * x * y) > 1e10:
+                return None
+            return None
+        w_neg = ref_complex_wofz(-z)
+        if w_neg is None:
+            return None
+        if expo < -800 and abs(z) > 100:
+            # 2*exp(-z^2) < 2*e^-800 is far below w(-z) ~ 1/(sqrt(pi)*|z|)
+            return -w_neg
+        return 2 * mp.exp(-z * z) - w_neg
+    if abs(z) > 100:
+        return _wofz_upper_large(z)
+    return mp.exp(-z * z) * mp.erfc(-1j * z)
+
+
+def ref_complex_erfcx(z):
+    return ref_complex_wofz(1j * z)
+
+
+def ref_complex_erf(z):
+    x, y = mp.re(z), mp.im(z)
+    expo = (y - x) * (x + y)  # Re(-z^2)
+    if expo > 800:
+        return None
+    if expo < -800:
+        return mp.mpc(1, 0) if x > 0 else mp.mpc(-1, 0)
+    if abs(2 * x * y) > 1e10:
+        return None
+    return mp.erf(z)
+
+
+def ref_complex_erfc(z):
+    x, y = mp.re(z), mp.im(z)
+    expo = (y - x) * (x + y)  # Re(-z^2)
+    if expo > 800:
+        return None
+    if expo < -800:
+        return mp.mpc(0, 0) if x > 0 else mp.mpc(2, 0)
+    if abs(2 * x * y) > 1e10:
+        return None
+    return mp.erfc(z)
+
+
+def ref_complex_erfi(z):
+    x, y = mp.re(z), mp.im(z)
+    expo = (x - y) * (x + y)  # Re(z^2)
+    if expo > 800:
+        return None
+    if expo < -800:
+        return mp.mpc(0, 1) if y > 0 else mp.mpc(0, -1)
+    if abs(2 * x * y) > 1e10:
+        return None
+    return -1j * mp.erf(1j * z)
+
+
+def ref_complex_dawsn(z):
+    x, y = mp.re(z), mp.im(z)
+    if abs(z) <= 100:
+        return mp.sqrt(mp.pi) / 2 * mp.exp(-z * z) * (-1j * mp.erf(1j * z))
+    expo = (y - x) * (x + y)
+    if expo > 800:
+        return None
+    if y < 0:
+        v = ref_complex_dawsn(-z)
+        return None if v is None else -v
+    w = ref_complex_wofz(z)
+    if w is None:
+        return None
+    if expo < -800:
+        return mp.sqrt(mp.pi) / 2 * (-1j * w)
+    if abs(2 * x * y) > 1e10:
+        return None
+    return mp.sqrt(mp.pi) / 2 * 1j * (mp.exp(-z * z) - w)
 
 
 def ref_gamma(x):
@@ -1110,6 +1212,20 @@ FUNCS += [
 ]
 
 
+def ref_besselpoly(a, lam, nu):
+    """besselpoly (#65): the closed form of `besselpoly_reference`, checked against the defining
+    integral where that converges (None at a pole and for a < 0)."""
+    if a < 0:
+        return None
+    v = besselpoly_reference.closed_form(a, lam, nu)
+    if v is not None and mp.mp.prec == 256:
+        besselpoly_reference.check(a, lam, nu, v)
+    return v
+
+
+FUNCS += [("besselpoly", "besselpoly", "d_d_d-d", ref_besselpoly, 0)]
+
+
 def write_full_hyperu(xsref: Path, path: Path):
     """All rows of the hyperu table: `a,b,x,desired,tol_gcc-linux-x86_64`, for the ignored
     `hyperu_f64_matches_the_full_xsref_table` test (not committed: 250,814 rows)."""
@@ -1131,6 +1247,12 @@ COMPLEX_FUNCS = [
     ("complex_loggamma", "loggamma", "cd-cd", ref_complex_loggamma),
     ("complex_rgamma", "rgamma", "cd-cd", ref_complex_rgamma),
     ("complex_digamma", "digamma", "cd-cd", ref_complex_digamma),
+    ("complex_erf", "erf", "cd-cd", ref_complex_erf),
+    ("complex_erfc", "erfc", "cd-cd", ref_complex_erfc),
+    ("complex_erfcx", "erfcx", "cd-cd", ref_complex_erfcx),
+    ("complex_erfi", "erfi", "cd-cd", ref_complex_erfi),
+    ("complex_dawsn", "dawsn", "cd-cd", ref_complex_dawsn),
+    ("complex_wofz", "wofz", "cd-cd", ref_complex_wofz),
 ]
 
 

@@ -17,12 +17,14 @@
 
 mod akima;
 mod cubic_hermite;
+mod cubic_spline;
 mod error;
 mod pchip;
 mod ppoly;
 
 pub use akima::{Akima1DInterpolator, AkimaMethod};
 pub use cubic_hermite::CubicHermiteSpline;
+pub use cubic_spline::{BcType, BoundaryCondition, CubicSpline};
 pub use error::PiecewiseError;
 pub use pchip::{pchip_interpolate, pchip_interpolate_batched, PchipInterpolator};
 pub use ppoly::PPoly;
