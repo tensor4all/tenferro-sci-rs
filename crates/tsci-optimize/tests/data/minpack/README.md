@@ -34,7 +34,8 @@ same `nfev=25`. `root(method="lm")` has the same finite-difference boundary
 matches SciPy status 2 with colmat 0.34.0 and reports 3 with 0.36.0. The LM core uses colmat QR and least-squares solves in place of MINPACK's
 packed `qrfac`/`qrsolv`, so the finite-difference path can reach the same stop
 boundary differently. This status difference is retained explicitly rather
-than relabelled. Other
+than relabelled; the trace on both sides is in "Legacy finite-difference stop
+code (#148)" below. Other
 floating-point columns use relative tolerance `1e-7` with absolute tolerance
 `1e-12` for zero values; noisy finite-difference residuals use `1e-6` relative
 tolerance.
@@ -200,3 +201,76 @@ pins 0.36.0, but colmat dispatches SIMD kernels at run time and its 0.35.0
 notes say some results change their last bits only on some CPUs, so a CI
 runner host could land on either side. This was checked on one host only. No
 solution, residual, cost or optimality tolerance was changed.
+
+## Legacy finite-difference stop code (#148)
+
+This section compares SciPy 1.16.3 with Rust at the pinned colmat 0.36.0 on
+`quadratic_fd` (legacy `leastsq`) and `root_lm_quadratic_fd`.
+
+SciPy's side is SciPy 1.16.3's `scipy/optimize/__minpack.c` (the C MINPACK
+that `leastsq` and `root(method="lm")` call). It was compiled standalone with
+`gcc -O2`, with print statements after the QR factorization and before the
+convergence tests, and run with `leastsq`'s defaults: `ftol = xtol = 1.49012e-8`,
+`gtol = 0`, `maxfev = 800`, `epsfcn` equal to machine epsilon, `factor = 100`
+and internal scaling (`mode = 1`). Its `x`, `fvec`, `ier = 1` and `nfev = 25`
+are bit-identical to SciPy 1.16.3's own `leastsq` on the same input.
+`root(method="lm")` returns the same `x` and `fun` bit for bit (its `nfev = 27`
+adds the wrapper's calls), so one trace covers both rows.
+
+Rust's side is a build with the same print statements; that patch is not
+committed. `leastsq` and `root(..., Method::LevenbergMarquardt, ...)` print
+the same kernel trace.
+
+How the runs separate:
+
+- The first finite-difference Jacobian is bit-identical (equal hash of all
+  entries). Both factorizations choose the pivot order `[0, 1, 2]`. MINPACK's
+  `qrfac` and colmat's `col_piv_qr` give `R` and `Qᵀf` that differ by at most
+  one unit in the last place (`R[1,1]` 9.1833563207419431 against
+  9.1833563207419449; `Qᵀf[2]` 673.61611425194792 against 673.61611425194803).
+- The first trial has the same `pnorm`. The accepted point then differs by 2,
+  6 and 119 units in the last place in its three coordinates. The `par = 5.17`
+  damped solve is MINPACK's Givens `qrsolv` on one side and a colmat QR of
+  `[R; sqrt(par) D P]` on the other.
+- The forward-difference Jacobian amplifies this. Its probe is
+  `h = sqrt(eps) |x_j|`, so a rounding change in `x` moves a column by about
+  `eps |f| / h`. At the second Jacobian `R[1,1]` and `R[2,2]` already differ by
+  `9.2e-8` and `2.8e-7` relative.
+- Both runs accept all six trials, each after a new Jacobian (6 Jacobians of
+  3 probes each, plus the start and the 6 trials: `nfev = 25`). The last two steps have `par = 0`. The model is
+  linear in its parameters, so the Gauss-Newton step at `nfev = 21` lands on
+  the minimizer except for the error of the finite-difference Jacobian. That
+  remaining distance sets the size of the last step.
+
+The last trial (`nfev = 25`), with `ftol = xtol = 1.49012e-8`:
+
+| | SciPy 1.16.3 | Rust, colmat 0.36.0 |
+| --- | ---: | ---: |
+| `pnorm` (scaled step) | `2.0902e-5` | `6.2261e-6` |
+| actual reduction | `9.8246e-9` | `2.5351e-8` |
+| predicted reduction | `9.8247e-9` | `2.5352e-8` |
+| `ratio` | `0.99998` | `0.99996` |
+| `delta` (`pnorm / 0.5`, since `ratio >= 0.75`) | `4.1803e-5` | `1.2452e-5` |
+| `xtol * xnorm` | `3.9090e-5` | `3.9090e-5` |
+| ftol test | passes | fails: the actual reduction is `1.70 ftol` |
+| xtol test | fails: `delta` is `1.07 xtol * xnorm` | passes |
+| MINPACK info | 1 | 2 |
+
+The final parameters agree within `1.2e-12` relative. Both sides evaluate the
+same MINPACK expressions:
+
+- ftol: `|actred| <= ftol`, `prered <= ftol` and `0.5 * ratio <= 1`;
+- xtol: `delta <= xtol * xnorm`.
+
+Each side applies them to its own numbers, so no stop test evaluates
+differently. Under the maintainer decision on #148, the difference stays a
+documented exception and the returned status is unchanged.
+
+The flag depends on rounding noise on SciPy's side too. A one-ulp change to a
+single `y` value was tried for each of the 40 points, in both directions (80
+runs). SciPy's kernel returned info 1 in 32 runs, 2 in 11 and 3 in 37. Rust
+returned 1 in 16, 2 in 38 and 3 in 26. Both reported `nfev` 25 or 29. The two
+codes agree in 23 of the 80 runs. Two independent draws with these
+frequencies would agree in about 24. The tests therefore accept info 1, 2 or 3
+for these two rows. The solution, residual and evaluation-count checks are
+unchanged.

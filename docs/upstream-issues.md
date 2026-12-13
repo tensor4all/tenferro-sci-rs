@@ -2139,6 +2139,33 @@ calling the slow generic routine. Upstream: not reported.
   from DLMF chapters 13 and 15 and returns the `f64` kernel's value, bit for bit, only in the
   fallback regions of the mapping table. Not reported upstream.
 
+## scipy/xsf: `besselpoly` deviations (#65, 2026-12-12)
+
+- **Affects:** xsf `31177fd9` (`cpu/besselpoly.h`, `specfun.h` `msta2`), SciPy 1.16.3
+  (which predates xsf #485 and runs the power series for every `a`). The rows are in
+  `crates/tsci-specials/tests/data/{besselpoly.csv,besselpoly_special_values.csv,xsref/besselpoly.csv}`
+  and are checked by `crates/tsci-specials/tests/besselpoly.rs`.
+- **Miller start (`msta2`):** where `n` lies above about `2a`, the start order that
+  `msta2(2a, ceil(n + 1), 15)` gives keeps only about half of the 15 requested digits
+  (the recessive solution is resolved to `mp/2` digits). The `f64` port asks for 30
+  digits; the rest of xsf's Neumann series is unchanged.
+- **`a >= 500`:** xsf switches back to the power series in `-a^2`, which diverges there
+  (`besselpoly(2000, 1, 3)`: xsf -1.31e306, the value is -2.9648e-6). The port keeps xsf's
+  switch and routes to the adaptive algorithms when the power series' loss estimate
+  exceeds `2^20 eps`.
+- **`nu + 1 > 171`:** xsf's power series computes `Gamma(nu + 1)` in `f64`, overflows and
+  returns 0 (`besselpoly(1, 0, 171.5)`: xsf 0, the value is 3.544e-313); the port uses the adaptive algorithms.
+- **`a < 0`:** xsf returns NaN (its own check `a < 0`), while 32 rows of the xsref table
+  `besselpoly` expect the value of `J_nu(-x) = (-1)^nu J_nu(x)` for integer `nu`, with an
+  infinite tolerance, so xsf's own test accepts NaN there. The port keeps NaN, and
+  `f64_matches_xsref` requires it on those rows.
+- **`a = +inf`:** xsf runs the power series (NaN or `±inf`); the port returns NaN.
+- **Poles `lambda + n + 1 = -2, -4, ...`:** the power series divides by zero in the step that
+  reaches the pole; its stopping test `abs((Sm - Sol)/Sm) > eps` is then false for the NaN, and the
+  loop returns the partial sum before the pole: `besselpoly(10, -10, 1)` is 32720.97 in xsf and SciPy,
+  `besselpoly(30, -5.5, 2.5)` is -741.6. The integral diverges there; the port returns `±inf` at
+  every pole (xsf does at `lambda + n + 1 = 0`), with the sign of the limit from above in `lambda`.
+
 ## SciPy 1.16.3: `BSpline`, `make_interp_spline`, `make_lsq_spline` and `make_smoothing_spline` edge cases
 
 Found while porting `scipy/interpolate/_bsplines.py` (#94) and recorded by

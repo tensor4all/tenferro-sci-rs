@@ -22,6 +22,7 @@
 //! without a global flag.
 
 pub(crate) mod agm;
+pub(crate) mod besselpoly;
 pub(crate) mod beta;
 pub(crate) mod binom;
 pub(crate) mod carlson;
@@ -62,6 +63,7 @@ pub(crate) mod shichi;
 pub(crate) mod sici;
 pub(crate) mod sindg;
 pub(crate) mod specfun;
+pub(crate) mod specfun_msta;
 pub(crate) mod spence;
 pub(crate) mod stirling2;
 pub(crate) mod tandg;

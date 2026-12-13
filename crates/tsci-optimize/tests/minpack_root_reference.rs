@@ -219,8 +219,9 @@ fn expected_status_matches(case: &Case, status: i32) -> bool {
     status == case.status
         // MINPACK's finite-difference root LM path can reach both ftol and
         // xtol (3, colmat 0.34.0) or xtol only (2, colmat 0.36.0) where
-        // SciPy's packed QR path reports only ftol. This is the same run as
-        // the legacy `quadratic_fd` row; see the fixture README.
+        // SciPy reports only ftol. This is the same run as the legacy
+        // `quadratic_fd` row: its last trial sits on both thresholds, and the
+        // code follows rounding noise on SciPy's side too (#148, fixture README).
         || matches!(
             (case.id.as_str(), case.status, status),
             ("root_lm_quadratic_fd", 1, 2 | 3)

@@ -6,7 +6,7 @@
 //! SciPy's modern `least_squares` statuses and default evaluation counts
 //! match exactly. A Rust explicit limit covers the actual residual callbacks,
 //! with a separate count check for the capped fixture. The legacy finite-difference `leastsq` quadratic has a documented
-//! ftol/ftol+xtol boundary difference. Floating-point outputs use relative
+//! stop-code difference: its last trial sits on the ftol and xtol thresholds (#148, fixture README). Floating-point outputs use relative
 //! tolerance `1e-7`, with absolute tolerance `1e-12` at zero; the finite-
 //! difference quadratic's reported gradient norm uses an absolute `1e-7`
 //! bound because it is sensitive to floating-point finite-difference arithmetic.
@@ -457,7 +457,9 @@ fn legacy_leastsq_matches_scipy_info_and_kernel_evaluation_counts() {
         if case.id == "quadratic_fd" || case.id == "quadratic_jac" {
             // `quadratic_fd`: SciPy ier 1 (ftol). Rust reports info 3 with
             // colmat 0.34.0 and info 2 (xtol only) with colmat 0.36.0; all
-            // three are MINPACK's successful terminations. See the fixture README.
+            // three are MINPACK's successful terminations. The last trial sits
+            // on both thresholds, and a one-ulp change in the data moves
+            // SciPy's own result among 1, 2 and 3 (#148, fixture README).
             assert!(
                 (case.id == "quadratic_fd" && matches!(report.status.minpack_info(), 1..=3))
                     || (case.id == "quadratic_jac"
