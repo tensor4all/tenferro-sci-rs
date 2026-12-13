@@ -150,6 +150,9 @@
 //! | `kerp(x)`, `keip(x)` | [`kerp`], [`keip`] | `8 ε (1 + x)` of `abs(ker' x + i kei' x)`, excluding underflow-limited precision (see [`ber`]); `f64`: xsf's, down to 5e-10 next to `x = 10` |
 //! | `owens_t(h, a)` | [`owens_t`] | `f64` only, 1e-14 (9.7e-15 measured); no `Df64` version |
 //! | `voigt_profile(x, σ, γ)` | [`voigt_profile`] | `f64` only, 5e-14 (1.1e-14 measured); no `Df64` version |
+//! | `stdtr(df, t)` | [`stdtr`] | `f64` only, `1e-12 + 64 ε abs(ln p)` relative to the smaller tail `p` (`ε = 2^-52`), plus 4 minimum-subnormal units; no `Df64` version |
+//! | `stdtrit(df, p)` | [`stdtrit`] | `f64` only, `1e-12 (1 + κ)` relative, `κ` the quantile's condition number; `±∞` at `p = 0, 1` (SciPy: NaN); no `Df64` version |
+//! | `stdtridf(p, t)` | [`stdtridf`] | `f64` only, backward error `1e-12` of the smaller tail and forward `1e-12 (1 + κ)`; NaN where no `df` solves it (SciPy: CDFLIB's search bounds); no `Df64` version |
 //! | `eval_jacobi(n, α, β, x)`, integer `n` | [`eval_jacobi_int`] | 1e-28 away from zeros, in general `(n + 1) ε` times the largest term of the recurrence over the result (`α + β` not a negative integer below `-1`; NaN there) |
 //! | `eval_sh_jacobi(n, p, q, x)`, integer `n` | [`eval_sh_jacobi_int`] | 1e-28 |
 //! | `eval_gegenbauer(n, α, x)`, integer `n` | [`eval_gegenbauer_int`] | 1e-28 |
@@ -342,6 +345,7 @@ mod legendre_derivatives;
 mod poisson;
 mod powm1;
 mod real;
+mod student_t;
 mod wrightomega;
 // Coefficients keep upstream's digits, so later xsf changes can be diffed.
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
@@ -369,6 +373,7 @@ pub use legendre_derivatives::{
 pub use poisson::{pdtr, pdtrc, pdtri};
 pub use powm1::powm1;
 pub use real::{Real, Strategy};
+pub use student_t::{stdtr, stdtridf, stdtrit};
 pub use wrightomega::wrightomega;
 
 pub use few_special_functions::{

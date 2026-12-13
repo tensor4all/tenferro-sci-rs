@@ -2165,3 +2165,23 @@ calling the slow generic routine. Upstream: not reported.
   loop returns the partial sum before the pole: `besselpoly(10, -10, 1)` is 32720.97 in xsf and SciPy,
   `besselpoly(30, -5.5, 2.5)` is -741.6. The integral diverges there; the port returns `±inf` at
   every pole (xsf does at `lambda + n + 1 = 0`), with the sign of the limit from above in `lambda`.
+
+## SciPy 1.16.3: Student's t (`stdtr`, `stdtrit`, `stdtridf`) from CDFLIB `cdft` (#96)
+
+- **Affects:** SciPy 1.16.3 (`b9105ccc`, `special/cdflib.c`). The rows are in
+  `crates/tsci-specials/tests/data/{stdtr,stdtrit,stdtridf}.csv` (mpmath at two precisions,
+  `scripts/gen_student_t_reference.py`); every one passes the mpmath check of
+  `crates/tsci-specials/tests/student_t.rs`, and the 29 where SciPy differs by more than `1e-9`
+  are listed in its `SCIPY_DIFFERS` (parity only).
+- **Findings** (SciPy's value, then the mathematical one):
+  - `stdtr` underflows to 0 in the far tail for small `df`: `stdtr(1e-300, -1e300)` is 0, the
+    value is 1/2 (with `df -> 0` the distribution keeps half its mass in each tail);
+    `stdtr(1, -1e300)` is 0, the value is `3.183e-301` (Cauchy, `1/(π |t|)`).
+  - `stdtrit` stops at its search bound `±1e100`: `stdtrit(1, 1e-300)` is `-1e100`, the value is
+    `-3.183e299`; and loses digits for tiny `p`: `stdtrit(10, 1e-300)` is `-4.42e30`, the value
+    is `-2.5645e30`. At `p = 0` and `p = 1` it returns NaN (here `∓∞`); at `p = 1/2` its search
+    stops near 0 (`8.2e-17` at `df = 1`; here exactly 0).
+  - `stdtridf` stops at the search's relative tolerance (about `1e-8`): `stdtridf(0.1587, -1)`
+    (`df = 1e8`) is `1.0000000908e8`, the value is `9.9999988e7`; and returns its bounds where no
+    `df` solves the equation (`stdtridf(0.3, -1e-3)` is `1e10`; here NaN).
+  - `stdtr(1, -1)` is `0.24999999999999978`, the value is `1/4` (4 ulp).
