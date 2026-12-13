@@ -578,16 +578,15 @@ fn f_distribution_huge_shape_underflowing_argument_regressions() {
         (3.0, 1e300, 1e-20, 1.3819765978853418e-30, 1.0),
         (3.0, 1e300, 10.0, 0.9999986199429687, 1.3800570312932547e-06),
     ];
-    // The relative bound of `check` for f64: exp of a logarithm of size
-    // |ln F| carries an error of order ε |ln F|.
-    let relative = |want: f64| 4e-13 + 64. * f64::EPSILON * want.ln().abs();
+    // Against mpmath rounded to f64, the measured worst case is 295.5 eps (fdtr(2, 1e200, 1e-130)); 512 eps is the smallest round bound with ~1.7x headroom that still catches a regression.
+    let relative = 512. * f64::EPSILON;
     for (a, b, x, lower, upper) in cases {
         for (name, got, want) in [
             ("fdtr", fdtr(a, b, x), lower),
             ("fdtrc", fdtrc(a, b, x), upper),
         ] {
             assert!(
-                (got / want - 1.0).abs() <= relative(want),
+                (got / want - 1.0).abs() <= relative,
                 "{name}({a:e}, {b:e}, {x:e}) = {got:e}, want {want:e}"
             );
         }
