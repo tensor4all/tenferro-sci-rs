@@ -35,10 +35,6 @@
 //!   pre-test never reports underflow, so arguments in the
 //!   `-elim < rcz <= -alim` band fall through to the normal computation.
 
-// Internal AMOS port staged ahead of the public complex Bessel and Airy
-// wrappers; remove this allow once the wrappers wire up all entry points.
-#![allow(dead_code, unused_imports)]
-
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use num_complex::Complex;

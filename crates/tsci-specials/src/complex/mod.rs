@@ -36,8 +36,36 @@
 //!   independent precision-adaptive algorithms written from the DLMF (or a
 //!   documented `f64` fallback where double-double accuracy is out of reach;
 //!   all gamma-family and erf-family functions here use genuine adaptive
-//!   double-double algorithms).
+//!   double-double algorithms; the Bessel, Hankel and Airy functions use the
+//!   documented `f64` fallback, see their module documentation).
+//!
+//! # Bessel, Hankel and Airy functions
+//!
+//! Complex Bessel, Hankel and Airy functions (`scipy.special.jv`, `yv`, `iv`,
+//! `kv`, `hankel1`, `hankel2`, their exponentially scaled `…e` variants, and
+//! `airy`, `airye`) of a real order `v` and a complex argument `z`.
+//!
+//! **`f64`** runs the port of xsf's `cpu/bessel.h` and `cpu/airy.h` complex
+//! wrappers (`crate::xsf::bessel_complex`) over the AMOS port
+//! (`crate::xsf::amos`, TOMS Algorithm 644 through xsf's `cpu/amos/amos.h`),
+//! both at scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d.
+//!
+//! **`Df64`** (feature `xprec`) uses the documented `f64` fallback: the order
+//! and argument are rounded to `f64` (the low words are dropped), the `f64`
+//! path is evaluated, and the result is lifted with a zero low word. Its
+//! accuracy is therefore the `f64` accuracy (xsref's `gcc-linux-x86_64`
+//! tolerance column), not double-double accuracy.
+//!
+//! Error reporting follows xsf without its global `sf_error` flag: where AMOS
+//! reports an invalid input, overflow (except in the cases xsf maps to a signed
+//! infinity), complete loss of significance or non-convergence, the result is
+//! `(NaN, NaN)`; underflow and partial loss of significance keep the computed
+//! value. NaN in `v` or `z` gives `(NaN, NaN)`.
+//! In particular, for `|z|` or `|v|` above `0.5 / tol ≈ 2.25e15` AMOS reports
+//! complete loss of significance and the result is `(NaN, NaN)`, as in xsf
+//! and SciPy, although the function is finite (or infinite) there.
 
+mod bessel;
 mod erf_generic;
 mod gamma_generic;
 pub(crate) mod helpers;
@@ -48,6 +76,9 @@ use crate::real::{Real, Strategy};
 use crate::xsf::complex_gamma as xsf_cg;
 use crate::xsf::faddeeva as xsf_fad;
 
+pub use self::bessel::{
+    airy, airye, hankel1, hankel1e, hankel2, hankel2e, iv, ive, jv, jve, kv, kve, yv, yve,
+};
 use self::helpers::{from_c64, to_c64};
 
 /// Complex gamma function `Γ(z)` (DLMF 5.2.1).
