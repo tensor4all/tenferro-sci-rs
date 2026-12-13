@@ -97,6 +97,10 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: python3 scripts/check-crate-boundaries.py
 
+      # Unit tests of the scripts under scripts/ci (stdlib only; no network, no GPU, nothing dispatched or published).
+      - name: Test the CI scripts
+        run: python3 -m unittest discover -s scripts/ci/tests
+
   wasm32-unknown-unknown:
     name: core crates (wasm32-unknown-unknown)
     if: inputs.tenferro == 'release'
@@ -136,6 +140,10 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: cargo build --locked --target wasm32-unknown-unknown -p tsci-interpolate
 
+      - name: cargo build tsci-integrate
+        if: steps.ws.outputs.present == 'true'
+        run: cargo build --locked --target wasm32-unknown-unknown -p tsci-integrate
+
   package:
     name: package independent cores
     if: inputs.tenferro == 'release'
@@ -165,15 +173,16 @@ jobs:
       - name: cargo package workspace without verification
         run: cargo package --locked --allow-dirty --workspace --no-verify
 
+      # One call, so that tsci-interpolate resolves tsci-optimize from the packages of the same call.
       - name: Verify the core packages
-        run: cargo package --locked --allow-dirty -p tsci-specials -p tsci-optimize -p tsci-interpolate
+        run: cargo package --locked --allow-dirty -p tsci-specials -p tsci-optimize -p tsci-interpolate -p tsci-integrate
 
       - name: List packaged files and record archive sizes
         shell: bash
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for package in tsci-specials tsci-optimize tsci-interpolate; do
+          for package in tsci-specials tsci-optimize tsci-interpolate tsci-integrate; do
             echo "## $package packaged files"
             files="target/package/${package}-files.txt"
             cargo package --locked --allow-dirty -p "$package" --list | tee "$files"
@@ -184,7 +193,7 @@ jobs:
                   exit 1
                 fi
                 ;;
-              tsci-optimize|tsci-interpolate)
+              tsci-optimize|tsci-interpolate|tsci-integrate)
                 if ! grep -q '^tests/data/' "$files"; then
                   echo "$package reference data is missing from the package archive"
                   exit 1
@@ -544,3 +553,28 @@ jobs:
         run: uv run scripts/gen_bessel_ratio_reference.py --self-test
       - name: Regenerate Bessel-ratio references
         run: uv run scripts/gen_bessel_ratio_reference.py --check
+
+  tsci-integrate-reference:
+    name: tsci-integrate reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Compare sample integration reference data with SciPy 1.16.3 and mpmath
+        run: uv run scripts/gen_integrate_samples_reference.py --check
+
+  tsci-integrate-pure-rust:
+    name: tsci-integrate has no native build dependency
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: No cc, cmake, bindgen or *-sys crate in the normal and build tree
+        run: |
+          cargo tree --locked -p tsci-integrate -e normal,build --prefix none > tree.txt
+          if grep -E '^(cc|cmake|bindgen|[A-Za-z0-9_-]+-sys) ' tree.txt; then
+            echo "::error::a native-build crate is in tsci-integrate's dependency tree (see the lines above)"; exit 1
+          fi
+          echo "no native-build crate among $(sort -u tree.txt | wc -l) unique packages"
