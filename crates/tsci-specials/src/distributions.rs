@@ -11,7 +11,9 @@
 //! `1 - p` is rounded. Integer counts are combined in `i128` before the one
 //! conversion to the scalar type. Below `2^-800` the transformed argument of
 //! `fdtr`/`gdtr` is replaced by its logarithm and the leading term of
-//! DLMF 8.17.22 / 8.7.1, independently of xsf.
+//! DLMF 8.17.22 / 8.7.1, independently of xsf; for `fdtr` this needs
+//! `(a + b) w / 2 < 2^-200`, decided in logarithms, and above it a shape
+//! `b/2 > 2^599` gives the gamma limit `P(a/2, b w / 2)`.
 
 use crate::generic::elementary::{expm1, log1p};
 use crate::generic::incomplete_gamma::exp;
@@ -210,7 +212,7 @@ fn half<T: Real>(x: T) -> T {
     mul(x, k(0.5))
 }
 
-/// `ln I_z(p, q)` from `ln z` for `z < 2^-800`, `p + q < 2^600`:
+/// `ln I_z(p, q)` from `ln z` for `z < 2^-800`, `(p + q) z < 2^-200`:
 /// `p ln z - ln(p B(p, q))`, with relative error in `I_z` below `(p + q) z`.
 /// `ln(p B(p, q))` is formed in one piece so that it keeps its `O(p)` size
 /// at tiny `p`, where `1 - I_z = -expm1(..)` is itself `O(p)`.
@@ -225,6 +227,36 @@ fn small_beta<T: Real>(ln_z: T, p: T, q: T, complement: bool) -> T {
         -expm1(log_lower)
     } else {
         exp(log_lower)
+    }
+}
+
+/// `I_z(p, q)` (or `1 - I_z(p, q)` if `complement`) for `0 < z < 2^-800`
+/// from `ln z` and `y = q z`, both formed without rounding `z` itself, which
+/// may be subnormal or zero; `None` leaves the case to the incomplete beta.
+///
+/// The branch is chosen on the true magnitude of `(p + q) z` in logarithms:
+/// - below `2^-200`, the leading term [`small_beta`];
+/// - otherwise `p + q > 2^600`. For `p <= 2^200`, so `q > 2^599`, the
+///   integrand `t^(p-1) (1 - t)^(q-1)` on `t <= z` is `t^(p-1) e^(-q t)` to
+///   relative `O(q z^2 + z)` (and the complement's mass, at
+///   `t = O((p + q z) / q)`, likewise) and `Gamma(p + q) / (Gamma(q) q^p) = 1 + O(p^2 / q)`,
+///   so `I_z(p, q) = P(p, q z)` to relative `2^-198` (the limit of
+///   DLMF 8.18.1 as `q -> inf`);
+/// - for `p > 2^200`, `z` lies below the mean `p / (p + q) >= 2^-824` by far
+///   more than the spread of the distribution, so the tail is far below the
+///   smallest subnormal whenever `z` is itself subnormal and its rounding is
+///   harmless.
+fn small_argument<T: Real>(ln_z: T, p: T, q: T, y: T, complement: bool) -> Option<T> {
+    if ln(add(p, q)) + ln_z < k(-200.0 * core::f64::consts::LN_2) {
+        Some(small_beta(ln_z, p, q, complement))
+    } else if p <= k(2.0_f64.powi(200)) {
+        Some(if complement {
+            crate::gammaincc(p, y)
+        } else {
+            crate::gammainc(p, y)
+        })
+    } else {
+        None
     }
 }
 
@@ -255,15 +287,20 @@ fn f_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
             (div(ax, s), div(b, s))
         }
     };
-    let bounded = add(ha, hb) < k(2.0_f64.powi(600));
-    if x > T::zero() && w < tiny() && bounded {
-        // ln w = ln a + ln x - ln b - ln(1 + ax/b), with ax/b < 2^-799.
+    if x > T::zero() && w < tiny() {
+        // ln w = ln a + ln x - ln b - ln(1 + ax/b), with ax/b < 2^-799, and
+        // (b/2) w = (ax/2) / (1 + ax/b) = ax/2 to relative 2^-799.
         let ln_w = ln(a) + ln(x) - ln(b) - log1p(div(ax, b));
-        return small_beta(ln_w, ha, hb, upper);
+        if let Some(v) = small_argument(ln_w, ha, hb, half(ax), upper) {
+            return v;
+        }
     }
-    if cw < tiny() && bounded {
+    if x > T::zero() && cw < tiny() {
+        // Likewise (a/2) cw = (b/2) / (x (1 + b/(ax))) = b/(2x) to 2^-799.
         let ln_cw = ln(b) - ln(a) - ln(x) - log1p(div(div(b, a), x));
-        return small_beta(ln_cw, hb, ha, !upper);
+        if let Some(v) = small_argument(ln_cw, hb, ha, div(half(b), x), !upper) {
+            return v;
+        }
     }
     if w <= k(0.5) {
         if upper {
@@ -284,9 +321,11 @@ fn f_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
 /// For finite `a > 0`, `b > 0` and `x >= 0`; other inputs and NaNs return
 /// NaN. `x = inf` returns one (SciPy returns NaN there). The smaller of
 /// `w` and `1 - w` is formed directly from `a`, `b` and `x` and passed to
-/// [`crate::betainc`] or [`crate::betaincc`]; below `2^-800` its logarithm is
-/// used instead. The rounding of `w` makes the error proportional to the
-/// condition number `x f(x) / F(x)`; the tests state that bound.
+/// [`crate::betainc`] or [`crate::betaincc`]; below `2^-800` its logarithm
+/// (or, at a shape above `2^600`, the gamma limit) is used instead, so a `w`
+/// that underflows keeps its tail. The rounding of `w` makes the error
+/// proportional to the condition number `x f(x) / F(x)`; the tests state that
+/// bound.
 ///
 /// # Examples
 /// ```

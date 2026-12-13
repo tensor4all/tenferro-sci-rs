@@ -554,3 +554,42 @@ fn scipy_test_bdtr_regressions() {
     }
     assert!(bdtri(2., 2, bdtr(2., 2, half)).is_nan());
 }
+
+#[test]
+fn f_distribution_huge_shape_underflowing_argument_regressions() {
+    // b/2 > 2^600 while w = ax/(b + ax) is subnormal or zero, so the branch is
+    // chosen on (a + b) w / 2 in logarithms. References: mpmath 1.3.0 at 4000
+    // bits, I_w(a/2, b/2) with w formed exactly from the f64 inputs, rounded
+    // once to f64. The first three (the PR #167 review probes) take the
+    // leading term, (a + b) w / 2 < 2^-200; the last three the q -> inf gamma
+    // limit, (a + b) w / 2 >= 2^-200 with w zero, subnormal or below 2^-800.
+    let cases = [
+        // (a, b, x, fdtr, fdtrc)
+        (2.0, 1e200, 1e-130, 1e-130, 1.0),
+        (
+            1e-10,
+            1e200,
+            1e-300,
+            0.9999999643041351,
+            3.5695864880095284e-08,
+        ),
+        (1.0, 1e200, 1e-120, 7.978845608028653e-61, 1.0),
+        (2.0, 1e300, 1e-30, 1e-30, 1.0),
+        (3.0, 1e300, 1e-20, 1.3819765978853418e-30, 1.0),
+        (3.0, 1e300, 10.0, 0.9999986199429687, 1.3800570312932547e-06),
+    ];
+    // The relative bound of `check` for f64: exp of a logarithm of size
+    // |ln F| carries an error of order ε |ln F|.
+    let relative = |want: f64| 4e-13 + 64. * f64::EPSILON * want.ln().abs();
+    for (a, b, x, lower, upper) in cases {
+        for (name, got, want) in [
+            ("fdtr", fdtr(a, b, x), lower),
+            ("fdtrc", fdtrc(a, b, x), upper),
+        ] {
+            assert!(
+                (got / want - 1.0).abs() <= relative(want),
+                "{name}({a:e}, {b:e}, {x:e}) = {got:e}, want {want:e}"
+            );
+        }
+    }
+}
