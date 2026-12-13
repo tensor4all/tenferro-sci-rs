@@ -1088,3 +1088,108 @@ fn pfaff_prefactor_keeps_the_low_word_of_x() {
         "got {got:?} for {want:?}: relative {rel:e} > {bound:e}"
     );
 }
+
+/// #138: `hyp1f1(a, b, x)` with `|a| > 2^22` returned NaN in both `f64` and `Df64`, and just below
+/// `2^22` `f64` lost accuracy (`rel = 1.3e-7`, 2.2x the a priori bound). Reference: mpmath 1.3.0
+/// (2000 bits). Also checks explicit overflow (`±inf`) and `NaN` / pole cases for large `|a|`.
+#[test]
+fn issue138_hyp1f1_large_a_f64() {
+    let cases = [
+        (
+            -(2.0_f64.powi(22) + 2.0_f64.powi(-30)),
+            2.5_f64,
+            0.5_f64,
+            -4.462276479150152e-7_f64,
+            1e-10_f64,
+        ),
+        (
+            -(2.0_f64.powi(22) - 2.0_f64.powi(-31)),
+            2.5_f64 + 2.0_f64.powi(-32),
+            0.5_f64,
+            -4.462276471922378e-7_f64,
+            1e-10_f64,
+        ),
+    ];
+    for (a, b, x, want, rtol) in cases {
+        let got = tsci_specials::hyp1f1(a, b, x);
+        assert!(
+            got.is_finite(),
+            "hyp1f1({a:e}, {b:e}, {x:e}) = {got:?}, want {want:e}"
+        );
+        let rel = ((got - want) / want).abs();
+        assert!(
+            rel <= rtol,
+            "hyp1f1({a:e}, {b:e}, {x:e}) = {got:e}, want {want:e} (rel {rel:e} > {rtol:e})"
+        );
+    }
+    // Explicit overflow and non-finite / pole cases at large |a|.
+    assert_eq!(tsci_specials::hyp1f1(1e10_f64, 2.5, 0.5), f64::INFINITY);
+    assert_eq!(
+        tsci_specials::hyp1f1(1e10_f64, -2.5, 0.5),
+        f64::NEG_INFINITY
+    );
+    assert_eq!(tsci_specials::hyp1f1(-1e10_f64, 2.5, -0.5), f64::INFINITY);
+    assert!(tsci_specials::hyp1f1(f64::NAN, 2.5, 0.5).is_nan());
+    assert!(tsci_specials::hyp1f1(-1e7_f64, 2.5, f64::NAN).is_nan());
+    assert!(tsci_specials::hyp1f1(-1e7_f64, 0.0, 0.5).is_nan());
+}
+
+/// #138 in `Df64`: `|a| > 2^22` must not return NaN and must hold `Df64` accuracy.
+#[cfg(feature = "xprec")]
+#[test]
+fn issue138_hyp1f1_large_a_df64() {
+    let a = Df64::from(-(2.0_f64.powi(22) + 2.0_f64.powi(-30)));
+    let b = Df64::from(2.5);
+    let x = Df64::from(0.5);
+    let got = tsci_specials::hyp1f1(a, b, x);
+    let want = Df64::new_full(-4.462276479150152e-7, 7.8565066668885e-24);
+    assert!(got.is_finite(), "hyp1f1({a:?}, {b:?}, {x:?}) = {got:?}");
+    let rel = ((got - want) / want).abs().hi();
+    assert!(
+        rel <= 1e-24,
+        "hyp1f1({a:?}, {b:?}, {x:?}) = {got:?}, want {want:?} (rel {rel:e})"
+    );
+    assert_eq!(
+        tsci_specials::hyp1f1(Df64::from(1e10), Df64::from(2.5), Df64::from(0.5)).hi(),
+        f64::INFINITY
+    );
+    assert!(tsci_specials::hyp1f1(Df64::from(f64::NAN), Df64::from(2.5), Df64::from(0.5)).is_nan());
+}
+
+/// #139: `f64` `hyp2f1(a, b, c, x)` with `|c| << 1` lost the low bits of `c` when recurring down
+/// from `c + n` (2.1% off at `c = 1e-14`). Reference: mpmath 1.3.0. Also checks explicit `NaN` and
+/// pole/overflow (`±inf`) cases around `c = 0`.
+#[test]
+fn issue139_hyp2f1_small_c_f64() {
+    let got = tsci_specials::hyp2f1(0.25_f64, 0.75, 1e-14, 0.5);
+    let want = 1.9849721357881182e13_f64;
+    assert!(got.is_finite(), "got non-finite {got:?}");
+    let rel = ((got - want) / want).abs();
+    assert!(
+        rel <= 1e-13,
+        "hyp2f1(0.25, 0.75, 1e-14, 0.5) = {got:.17e}, want {want:.17e} (rel {rel:e})"
+    );
+    // Explicit pole, overflow, and NaN cases near c = 0.
+    assert_eq!(
+        tsci_specials::hyp2f1(0.25_f64, 0.75, 0.0, 0.5),
+        f64::INFINITY
+    );
+    assert_eq!(
+        tsci_specials::hyp2f1(0.25_f64, 0.75, -5e-324, 0.5),
+        f64::NEG_INFINITY
+    );
+    assert_eq!(
+        tsci_specials::hyp2f1(0.25_f64, 0.75, 5e-324, 0.5),
+        f64::INFINITY
+    );
+    assert!(tsci_specials::hyp2f1(0.25_f64, 0.75, f64::NAN, 0.5).is_nan());
+    assert!(tsci_specials::hyp2f1(f64::INFINITY, 0.75, 1e-14, 0.5).is_nan());
+    assert_eq!(
+        tsci_specials::hyp2f1(0.25_f64, 0.75, 1e-14, f64::NEG_INFINITY),
+        0.0
+    );
+    assert_eq!(
+        tsci_specials::hyp2f1(0.25_f64, 0.75, 1e-14, 1.5),
+        f64::INFINITY
+    );
+}

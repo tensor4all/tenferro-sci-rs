@@ -3377,8 +3377,17 @@ HYP_BENCH3_H2 = [
 HYP_REVIEW_H2 = [(-100.0, -10.3, -40.5, 0.8), (2000.5, -170.5, 2001.0, 0.91), (5000.5, -170.5, 5001.0, 0.91),
                  (-5.0, -2.0, -3.0, 1.0), (-2000.0, -600.25, -1200.5, 1.0), (-20.3, -19.2, 1e-270, 1.0),
                  (1e-162, 1e-162, 1e-323, 0.5)]
-# `hyp1f1`: the asymptotic expansion outside its regime (`a` or `b - a` a small integer, `b >> x`).
-HYP_REVIEW_H1 = [(1.0, 100.5, 25.0), (2.0, 100.5, 25.0), (3.0, 100.5, 25.0), (99.0, 100.0, -25.0), (499.5, 500.5, -25.0)]
+# `hyp1f1`: the asymptotic expansion outside its regime (`a` or `b - a` a small integer, `b >> x`),
+# and #138: large `|a|` at and just below the former `2^22` recurrence cap.
+HYP_REVIEW_H1 = [
+    (1.0, 100.5, 25.0),
+    (2.0, 100.5, 25.0),
+    (3.0, 100.5, 25.0),
+    (99.0, 100.0, -25.0),
+    (499.5, 500.5, -25.0),
+    (-(2.0**22 + 2.0**-30), 2.5, 0.5),
+    (-(2.0**22 - 2.0**-31), 2.5 + 2.0**-32, 0.5),
+]
 # `hyperu`: the large-x expansion stopped at its first term for a tiny `a`; the integer-`b` sum and
 # the polynomial with factorials beyond the range of the type.
 HYP_REVIEW_HU = [
@@ -3399,6 +3408,21 @@ HYP_REVIEW_HU = [
 ]
 
 HYP_TINY_C_H2 = [(0.25, 0.75, c, x) for c in (1e-305, -1e-305, -(2.0**-1010), 2.0**-1020) for x in (0.5, -0.75)]
+
+# #139: `|c|` in `[1e-18, 1e-12]` where xsf's `c + n` recurrence in `f64` dropped the low bits of `c`
+# (2.1% off at `(0.25, 0.75, 1e-14, 0.5)`, up to 19.2% on the scan points).
+HYP_SMALL_C_H2 = [
+    (0.25, 0.75, 1e-14, 0.5),
+    (0.25, 0.75, -1e-18, 0.5),
+    (0.25, 0.75, 1e-18, 0.75),
+    (0.25, 0.75, 1e-16, -0.5),
+    (0.25, 0.75, -1e-12, 0.5),
+    (-9.2125, -12.2933, -1.1479e-14, -0.3909),
+    (7.0571, 13.5190, -7.32e-14, -0.8306),
+    (13.5430, 14.0134, -5.3689e-14, -0.6053),
+    (-10.4164, -9.7256, -7.7566e-13, -0.9313),
+    (1.8613, 1.5728, 1.0141e-14, -1.3959),
+]
 
 # #158: a negative integer `c` and a polynomial that ends at or before its pole, where xsf's Cephes
 # value (and SciPy 1.16.3's) is not the terminated sum: the four rows of the issue (`a = c` alone
@@ -3533,6 +3557,7 @@ def _h2_points():
     pts += [("benchmark", *p) for p in HYP_BENCH2_H2]
     pts += [("benchmark", *p) for p in HYP_BENCH3_H2]
     pts += [("tiny-c", *p) for p in HYP_TINY_C_H2]
+    pts += [("small-c", *p) for p in HYP_SMALL_C_H2]
     pts += [("pole-poly", *p) for p in HYP_POLE_POLY_H2]
     pts += [("review", *p) for p in HYP_REVIEW_H2]
     return pts

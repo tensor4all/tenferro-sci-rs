@@ -25,10 +25,80 @@ fn nonpos_int(v: f64) -> bool {
 /// above it the algorithms of `generic` answer.
 const LARGE_PARAMETER: f64 = 20.0;
 
+/// Threshold of `|c|` below which `f64` `hyp2f1` uses Gauss's contiguous relation
+/// `2F1(a, b; c; x) = 2F1(a, b; c + 1; x) + (a b x / (c (c + 1))) 2F1(a + 1, b + 1; c + 2; x)`
+/// so that `c` never loses its low bits in `c + n` recurrences or `c - a - b` shifts (#139).
+const SMALL_C: f64 = 0.25;
+
+/// `2F1(a, b; c; x)` for `0 < |c| < SMALL_C` and `x < 1` via the exact contiguous identity
+/// `F(a, b; c; x) = F(a, b; c + 1; x) + (a b x / (c (c + 1))) F(a + 1, b + 1; c + 2; x)`.
+///
+/// The third parameters `c + 1` and `c + 2` lie in `(0.75, 2.25)`, away from the pole at `0`,
+/// while `c` itself enters the prefactor `a b x / (c (c + 1))` directly without adding an integer.
+/// The product is assembled in scaled arithmetic ([`generic::hyp2f1::Sc`]) so tiny `c` or tiny
+/// `a * b` do not overflow or underflow prematurely. Returns `None` if either sub-evaluation is
+/// non-finite in a way that cannot be combined unambiguously (e.g. `inf - inf`).
+fn hyp2f1_small_c_f64(a: f64, b: f64, c: f64, x: f64) -> Option<f64> {
+    use generic::hyp2f1::Sc;
+    let c1 = c + 1.0;
+    let c2 = c + 2.0;
+    let f1 = hyp2f1_f64(a, b, c1, x);
+    let f2 = hyp2f1_f64(a + 1.0, b + 1.0, c2, x);
+    if f1.is_nan() || f2.is_nan() {
+        return None;
+    }
+    let sc_c = Sc::new(c);
+    let inv_c = Sc {
+        m: 1.0 / sc_c.m,
+        e: -sc_c.e,
+    }
+    .norm();
+    let sc_c1 = Sc::new(c1);
+    let inv_c1 = Sc {
+        m: 1.0 / sc_c1.m,
+        e: -sc_c1.e,
+    }
+    .norm();
+    let term2 = Sc::new(a)
+        .mul(Sc::new(b))
+        .mul(Sc::new(x))
+        .mul(inv_c)
+        .mul(inv_c1)
+        .mul(Sc::new(f2));
+    if !f1.is_finite() || !term2.m.is_finite() {
+        // Only combine if they do not produce inf - inf.
+        let sum = Sc::new(f1).add(term2).value();
+        return (!sum.is_nan()).then_some(sum);
+    }
+    Some(Sc::new(f1).add(term2).value())
+}
+
 /// `2F1(a, b; c; x)`.
 pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
     if !(finite(a) && finite(b) && finite(c) && finite(x)) {
         return hyp2f1::hyp2f1(a, b, c, x);
+    }
+    if x == 0.0 || ((a == 0.0 || b == 0.0) && c != 0.0) {
+        return 1.0;
+    }
+    if c != 0.0 && c.abs() < 2.0_f64.powi(-1000) && x < 1.0 {
+        // `c` next to 0: the limit `a b x 2F1(a+1, b+1; 2; x) / c` of `generic` handles cases
+        // where `F(a, b; 1; x)` and `F(a+1, b+1; 2; x)` both overflow (e.g. `a = b = 1000`).
+        // Where `tiny_c` declines (e.g. `a = b = 1e-162`, `c = 1e-323`), fall through to the
+        // contiguous relation below.
+        let v = generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
+        if !v.is_nan() && (v != 1.0 || a.abs().min(b.abs()) == 0.0) {
+            return v;
+        }
+    }
+    if c != 0.0
+        && c.abs() < SMALL_C
+        && x < 1.0
+        && a != c
+        && b != c
+        && let Some(v) = hyp2f1_small_c_f64(a, b, c, x)
+    {
+        return v;
     }
     if a.abs().max(b.abs()).max(c.abs()) > LARGE_PARAMETER {
         // xsf's Cephes kernel returns NaN, an infinity or a grossly wrong value for 8% of the
@@ -42,11 +112,6 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
         // value is often not that sum and not symmetric in `a` and `b` (`2F1(-10, 10; -10; -1)`
         // is `60172`; xsf returns `(1 - x)^(-b) = 2^-10`, and `60172` with `a` and `b` swapped).
         return terminated_sum(a, b, c, x, m);
-    }
-    if c != 0.0 && c.abs() < 2.0_f64.powi(-1000) && x < 1.0 {
-        // `c` next to 0: the limit `a b x 2F1(a+1, b+1; 2; x) / c` of `generic` (xsf's series
-        // returned `1` for `2F1(1e-162, 1e-162; 1e-323; 0.5) = 1.07`, its first term underflowing).
-        return generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
     }
     if x > 0.9 && x < 1.0 {
         // Next to x = 1 xsf's Cephes kernel is wrong beyond the conditioning of the problem: by
