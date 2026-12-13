@@ -299,6 +299,8 @@ cases:
 | `ndtri_exp` | gh-458 | relative error up to 6.6e-13 for `-2^35 < y < -2048` (no Newton step after the `P2/Q2` rational function) |
 | `fresnel` | gh-386 | NaN once `x * x` overflows (`abs(x) >= 2^512`); xsf: `±1/2` (2 rows of `tests/data/erf_special_values.csv`) |
 | `sindg`, `tandg`, `cotdg` | scipy/scipy#20731 (xsf `tests/xsf_tests/test_trig.cpp`) | signed zeros and infinities: `sindg(-0) = +0`, `tandg(-0) = +0`, `tandg(-90) = +inf`, `tandg(540) = +0`, `cotdg(-0) = +inf`, `cotdg(270) = +0`, ... (18 rows of `tests/data/elementary_special_values.csv`, whose `expected` column follows xsf's tests and whose `scipy` column keeps SciPy's value) |
+| `kolmogorov`, `kolmogc`, `kolmogp` (and the inverses through them) | gh-483 | the `x > 0.82` series stops at `v^7`: `kolmogp(0.8200000000000001)` has relative error 3e-8 and `kolmogorov` 1e-14 just above `x = 0.82` (skipped in `tests/kolmogorov.rs` by `scipy_short_series`, only where SciPy is farther from mpmath) |
+| `smirnovp` | gh-320 | `n (v - 1)` and `(n - v) n` overflow C `int` once `n^2 > 2^31 - 1`: `smirnovp(1000000, 1.5e-6) = -7.9076` (mpmath: -6.6702011562090; skipped by `scipy_int_overflow`) |
 
 
 ## SciPy 1.16.3: `bdtr`, `nbdtr`, `fdtr`, `gdtr` families narrow counts to `int` and lose tails
@@ -338,6 +340,29 @@ large-`b` integral at `start + 512`, so `I_x(500, 5e7)` at `x = 1.03e-6` came
 out as `3e-3`; the true value is about `1e-300`. The integral now extends to
 `a + 60 sqrt(a) + 512` past its start. `--check` reproduces every committed
 incomplete-beta row, so no committed fixture was affected.
+
+## scipy/xsf: `smirnovc` and `smirnovp` lose relative accuracy at large `n`, and `kolmogc`/`kolmogp` flush tiny values to 0
+
+Design limits of xsf's `cephes/kolmogorov.h`, kept by the port
+(`src/xsf/kolmogorov.rs`) and stated in the crate's mapping table:
+
+- Where `n d > 1` and the lower Birnbaum-Tingey sum is used, `smirnovc` is
+  formed as `1 - smirnov`, so its relative error is about `ε smirnov/smirnovc`:
+  `smirnovc(300000, 5/300000)` (1.8e-4) has relative error 5.5e-12 (24,846 ε),
+  `smirnovc(1000000, 5e-6)` (5.3e-5) 2.4e-11. The absolute error stays below
+  about 11 ε in every measured case (n up to 10^6).
+- `smirnovp` sums the derivatives of the same terms, whose coefficients have
+  both signs and size `O(n)`: relative error 6.3e-12 (28,440 ε) at
+  `smirnovp(300000, 5/300000)` and 1.1e-12 at `smirnovp(1000000, 5e-6)`,
+  an absolute error of at most about `2 n ε smirnov(n, d)` (the tests allow
+  `4 n ε smirnov(n, d)`).
+- Above `n = 10^6` the sum is replaced by `exp(-(6 n d + 1)^2/(18 n))`, which
+  is not accurate to `f64` precision; it is not checked against mathematics
+  here.
+- For `x <= π/√5968 = 0.0406…`, `kolmogc` returns 0 and `kolmogp` returns
+  `-0`, and `kolmogp` stays 0 up to `x = 0.0406900…` (where
+  `exp(-π²/(8x²))` underflows). The true values there are subnormal, below
+  1e-317 in magnitude (`kolmogc(0.04066637540590976) = 6.4e-323`).
 
 ## xprec: `Df64::ln` and `ln_1p` return NaN for `x >= 2^1023`
 

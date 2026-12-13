@@ -262,6 +262,18 @@ jobs:
       - name: Check the oracle against independent integral and Poisson identities
         run: uv run scripts/gen_chi_square_reference.py --self-test
 
+  kolmogorov-reference:
+    name: Kolmogorov/Smirnov reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical fixtures and separate SciPy parity
+        run: uv run scripts/gen_kolmogorov_reference.py --check
+      - name: Check the oracle against closed forms, both theta series and the full sum
+        run: uv run scripts/gen_kolmogorov_reference.py --self-test
+
   student-t-reference:
     name: Student's t reference data (SciPy 1.16.3)
     if: inputs.tenferro == 'release'
