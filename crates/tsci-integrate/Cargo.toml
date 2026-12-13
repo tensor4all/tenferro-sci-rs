@@ -1,11 +1,11 @@
 [package]
 name = "tsci-integrate"
-description = "Pure Rust numerical integration: sampled data, QUADPACK adaptive quadrature (quad), fixed_quad and newton_cotes"
+description = "Pure Rust numerical integration: sampled data, QUADPACK adaptive quadrature (quad), Gauss-Kronrod rules, fixed_quad and newton_cotes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause AND MIT"
 readme = "README.md"
 documentation = "https://docs.rs/tsci-integrate"
 keywords = ["integration", "quadrature", "quadpack", "simpson", "scipy"]

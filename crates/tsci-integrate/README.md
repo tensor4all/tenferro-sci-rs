@@ -18,6 +18,8 @@ Functions:
   rule's nodes (21, 15 or 30), so a caller can evaluate them as one tensor.
 - `fixed_quad`: Gauss-Legendre quadrature of a given order.
 - `newton_cotes`: weights and error coefficient of Newton-Cotes rules.
+- `kronrod`: Legendre Gauss-Kronrod rules with `2n + 1` points for `n = 1..=512`, by Laurie's
+  algorithm as translated from QuadGK.jl's `kronrod`.
 
 The weighted QUADPACK routines (`weight="cos"`, `"sin"`, `"alg"`, `"cauchy"`) are a follow-up.
 
@@ -31,13 +33,15 @@ See the [SciPy mapping table](https://docs.rs/tsci-integrate/latest/tsci_integra
 
 - Sampled data: fixtures are generated and checked by `scripts/gen_integrate_samples_reference.py` against pinned SciPy 1.16.3 and two-precision `mpmath` 1.3.0 values. All 78 recorded cases agree with SciPy 1.16.3 within `1e-14` absolute + `1e-13` relative tolerance, and exact polynomial and smooth-function cases agree with independent `mpmath` integrals within their case-specific bounds.
 - `quad`, `fixed_quad`, `newton_cotes`: the reference data in `tests/data/quad/` is generated and checked by `scripts/gen_integrate_quad_reference.py` (pinned SciPy 1.16.3, NumPy 2.3.5, mpmath 1.3.0).
+- `kronrod`: SciPy has no Gauss-Kronrod generator. The reference data in `tests/data/kronrod/` is generated and checked by `scripts/gen_integrate_kronrod_reference.py` (mpmath 1.3.0, two precisions, with an exactness check through degree `3n + 1` at high precision) and `scripts/gen_integrate_kronrod_static_reference.py` (the static rules of QUADPACK and tensor4all-rs, each compared with mpmath). `tests/data/kronrod/README.md` states the tolerances.
 
 These bounds describe the documented test cases and are not a uniform guarantee for every input.
 
 ## Licenses
 
-`(MIT OR Apache-2.0) AND BSD-3-Clause`. Ported SciPy code keeps SciPy's BSD-3-Clause text
+`(MIT OR Apache-2.0) AND BSD-3-Clause AND MIT`. Ported SciPy code keeps SciPy's BSD-3-Clause text
 (`LICENSE-BSD-3-Clause-scipy`); the QUADPACK port also ships the QUADPACK notice
-(`LICENSE-NOTICE-quadpack`).
+(`LICENSE-NOTICE-quadpack`). The Gauss-Kronrod generator is translated from QuadGK.jl and keeps
+its MIT license (`LICENSE-MIT-QuadGK`).
 
 Coding agents choosing or calling this crate should load the repository's [downstream-usage skill](../../.agents/skills/tenferro-sci-rs-usage/SKILL.md).
