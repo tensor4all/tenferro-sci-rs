@@ -49,7 +49,7 @@ fn cnan() -> Complex<f64> {
 /// Overflow-safe complex division matching C99/libstdc++ `std::complex<double>`
 /// division (Smith's algorithm with rescaling).
 #[inline]
-fn cdiv(a: Complex<f64>, b: Complex<f64>) -> Complex<f64> {
+pub(super) fn cdiv(a: Complex<f64>, b: Complex<f64>) -> Complex<f64> {
     let br = b.re.abs();
     let bi = b.im.abs();
     if br == 0.0 && bi == 0.0 {
@@ -70,7 +70,7 @@ fn cdiv(a: Complex<f64>, b: Complex<f64>) -> Complex<f64> {
 /// uses `0.5 * ln_1p((hi - 1)(hi + 1) + lo^2)` near the unit circle `|z| ≈ 1`
 /// so `ln(hypot(x, y))` does not amplify rounding error by `1 / |ln|z||`.
 #[inline]
-fn cln(z: Complex<f64>) -> Complex<f64> {
+pub(super) fn cln(z: Complex<f64>) -> Complex<f64> {
     let im = z.im.atan2(z.re);
     let a = z.re.abs();
     let b = z.im.abs();
@@ -86,7 +86,7 @@ fn cln(z: Complex<f64>) -> Complex<f64> {
 /// Complex exponential matching C99/libstdc++ `std::exp` (avoiding `inf * 0 = NaN`
 /// when `im == 0`, and rescaling near the overflow/subnormal boundaries).
 #[inline]
-fn cexp(z: Complex<f64>) -> Complex<f64> {
+pub(super) fn cexp(z: Complex<f64>) -> Complex<f64> {
     if z.re.is_nan() || z.im.is_nan() {
         return cnan();
     }

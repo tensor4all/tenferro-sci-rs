@@ -27,7 +27,8 @@
 //!
 //! # Evaluation strategies
 //!
-//! As at the crate root, each function dispatches on `<T as Real>::STRATEGY`:
+//! As at the crate root, functions with an adaptive implementation dispatch on
+//! `<T as Real>::STRATEGY`. Documented f64-only fallbacks share one kernel:
 //!
 //! * **`f64`** (`Strategy::F64Kernels`) runs kernels ported closely from
 //!   SciPy's [xsf](https://github.com/scipy/xsf) and validated against xsref's
@@ -36,9 +37,13 @@
 //!   independent precision-adaptive algorithms written from the DLMF (or a
 //!   documented `f64` fallback where double-double accuracy is out of reach;
 //!   all gamma-family and erf-family functions here use genuine adaptive
-//!   double-double algorithms).
+//!   double-double algorithms). The exponential integrals and hypergeometric
+//!   functions use the documented f64 fallback for all input components and
+//!   real parameters.
 
 mod erf_generic;
+mod expint_hypergeom;
+pub use expint_hypergeom::{exp1, expi, hyp1f1, hyp2f1, shichi, sici};
 mod gamma_generic;
 pub(crate) mod helpers;
 

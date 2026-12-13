@@ -216,14 +216,32 @@
 //! `f64` (at most 60 per series, 18 asymptotic terms); in `Df64` at most 20 series terms, 75
 //! (first kind) or 92 (second kind) quadrature nodes, or at most 42 Hankel terms (13 at x = 1100).
 //!
-//! The exponential integral family takes real arguments only: `sici` and `shichi` return the real
+//! The crate-root exponential integral functions take real arguments: `sici` and `shichi` return the real
 //! part of `Ci` and `Chi` for `x < 0` as xsf's Cephes kernels (`Df64` too), `lambertw` covers the
 //! branches `k = 0` and `k = -1` where they are real (the complex branches are
 //! tenferro-sci-rs#17), and `exp1` and `spence` are NaN where SciPy's real loops are (except that `Df64`
 //! returns the limit `spence(+∞) = -∞`). Every `Df64`
 //! function in the family has its own algorithm (series, generated double-double Chebyshev tables,
 //! continued fractions and Newton or Halley iterations); none falls back to the `f64` kernel
-//! except that `lambertw` uses it as the starting value.
+//! except that `lambertw` uses it as the starting value. The separate complex APIs
+//! below intentionally use a documented f64 fallback for `Df64`: all parameters
+//! and complex components are converted through [`Real::approx_f64`] before
+//! evaluation, so low-word distances from poles and cuts are not retained.
+//!
+//! | SciPy complex function | Rust complex API | Accuracy / strategy |
+//! | --- | --- | --- |
+//! | `exp1(z)` | [`complex::exp1`] | f64 kernel; `Df64` f64 fallback |
+//! | `expi(z)` | [`complex::expi`] | f64 kernel; `Df64` f64 fallback |
+//! | `sici(z)` | [`complex::sici`] | f64 kernel; `Df64` f64 fallback |
+//! | `shichi(z)` | [`complex::shichi`] | f64 kernel; `Df64` f64 fallback |
+//! | `hyp2f1(a,b,c,z)` | [`complex::hyp2f1`] | f64 output, cancellation-aware series; `Df64` f64 fallback |
+//! | `hyp1f1(a,b,z)` | [`complex::hyp1f1`] | f64 output, cancellation-aware series; `Df64` f64 fallback |
+//!
+//! These complex APIs pass all 29,084 pinned xsref rows at the original GCC
+//! tolerance column, independently checked against mathematical references at
+//! `2e-12` relative error (unit absolute scale for Ei/Ci/Chi near zeros;
+//! at most two subnormal units for subnormal components). This is measured
+//! reference coverage, not a uniform error guarantee over arbitrary parameters.
 //!
 //! `exp2`, `exp10`, `cbrt`, `expm1` and `log1p` are `std`'s functions for
 //! `f64` (they pass xsref's tables); the crate provides them for the `Df64`

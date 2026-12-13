@@ -47,3 +47,11 @@ Scope also includes tests/data/jv_xsref_inputs.csv and tests/data/jve.csv, deriv
 Scope also includes tests/data/xsref/complex_gamma.csv, complex_loggamma.csv, complex_rgamma.csv and complex_digamma.csv, imported from scipy/xsref 67a3985835510842802f65343f611af58d84e860 (tables/scipy_special_tests/{gamma,loggamma,rgamma,digamma}/*_cd-cd.parquet) by scripts/import_xsref.py.
 
 Scope also includes tests/data/xsref/complex_erf.csv, complex_erfc.csv, complex_erfcx.csv, complex_erfi.csv, complex_dawsn.csv and complex_wofz.csv, imported from scipy/xsref 67a3985835510842802f65343f611af58d84e860 (tables/scipy_special_tests/{erf,erfc,erfcx,erfi,dawsn,wofz}/*_cd-cd.parquet) by scripts/import_xsref.py.
+
+Scope also includes tests/data/xsref/complex_exp1.csv, complex_expi.csv,
+complex_sici_si.csv, complex_sici_ci.csv, complex_shichi_shi.csv,
+complex_shichi_chi.csv, complex_hyp1f1.csv, complex_hyp2f1.csv and
+complex_hyp2f1_cancel.csv, imported by scripts/import_xsref.py from scipy/xsref
+c5fde949accb98bcad515b19af1cd64bed8cb19d, including the
+transform_cancellation/hyp2f1 table. Mathematical oracle columns are generated
+independently with mpmath; original inputs, outputs and tolerances are retained.

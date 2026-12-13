@@ -5,6 +5,62 @@ against. Each entry records the evidence, what this repository does about it,
 and whether it has been reported upstream. Not reporting is a valid state:
 SciPy's AI policy asks that issues there be written by a human.
 
+## Complex exponential integrals and hypergeometric functions (#175, #177)
+
+- **Sources:** xsf `92888e60c07b78ee6c6709b1d50a4f6079abf43d`,
+  `expint.h`, `sici.h`, `hyp2f1.h`, `cpu/specfun/specfun.h`; xsref
+  `c5fde949accb98bcad515b19af1cd64bed8cb19d`. Not reported upstream.
+- **Near-one divergence:** the complex xsf 2F1 wrapper tests
+  `abs(1-Re(z)) < 1e-15` rather than equality. At
+  `a=b=1, c=2, z=1-2^-53` it returns infinity although
+  `2F1(1,1;2;z) = -log(1-z)/z = 36.73680056967711…`.
+  Here the divergence shortcut applies only at exactly one; the identity is
+  an explicit regression, not an exemption from a mathematical assertion.
+- **Cancellation and premature termination:** xsf's Euler polynomial
+  transformation gives approximately `-8.29e29` for `(1,200;101;0.5)`, whose
+  value is `17.746707942830703…`. Its López–Temme expansion can stop at an
+  isolated zero odd term when `c=2b`, although later even terms are nonzero.
+  Here the defining series is preferred inside the disk, and cancelling
+  transformed/terminating sums use bounded extra precision from the existing
+  `astro-float-num` dependency. Series tails and cancellation are checked;
+  parameters of transformed sums are reconstructed at working precision.
+- **Kummer recurrence/asymptotics:** the upstream complex 1F1 path gives
+  approximately `-0.2930789517695113-1.791715379466666i` for
+  `(a,b,z)=(10,250,10-15i)` instead of
+  `1.1985998416598884-0.8613474402403436i`. The fixed eight-term expansion
+  and upward recurrence also lose accuracy at `(0.1,1,7-24i)` and
+  `(-10,10,10+i)`. Here the moderate-argument defining series is evaluated
+  with cancellation-aware precision before those paths.
+- **Signed-zero cut:** `sici.h` selects the upper Ci bank using `Im(z)>=0`
+  for `|z|>=0.8`, giving `+pi` at `-0.8-0i`, inconsistent with the
+  logarithm used below the switch. Here the sign bit consistently selects
+  the bank; both sides of the switch and off-axis approaches are tested.
+- **Overflow before the final result:** complex products involving overflowing
+  exponentials can produce NaNs instead of correctly signed infinities.
+  E1 now scales each output component before exponentiation and Si/Ci uses
+  componentwise multiplication by i. Shi/Chi carries its factor of one half
+  through the exponential scaling (the results at `717` are still finite).
+- **Reference convention:** mpmath 1.3.0 gives `inf-i*pi` for complex
+  `e1(0)`; the importer explicitly records the API pole convention `(inf,0)`
+  for the mathematical assertion while retaining the original xsref value.
+- **Hypergeometric identity range handling:** `(exp(z)-1)/z` for
+  `1F1(1;2;z)` is evaluated with the division inside the exponential when
+  necessary; at `z=710` the result is finite. Complex power identities apply
+  phase before the final exponential scale, preserving both finite components
+  of `2F1(1,-682.75;1;-1-2i)` even though its modulus exceeds `f64::MAX`.
+  The exact-one divergence convention precedes those power identities.
+  All three cases have fixed identity regressions for both scalar types.
+- **Known range limitation outside the reference coverage:** an extremely
+  small imaginary phase (for example the smallest subnormal at real part
+  `-1420`) can lose relative component accuracy in E1's scaled continued
+  fraction before exponential amplification. The measured fixture bounds
+  are not a uniform guarantee over such inputs.
+- **Evidence here:** `tests/complex_expint_hypergeom.rs` checks every one of
+  29,084 xsref inputs mathematically, independently of the unchanged original
+  GCC parity tolerance, and checks 328 generated cut/switch/transformation
+  probes. Both scalar types use the documented rounded-input f64 path.
+  No existing fixture or tolerance was changed to accommodate these defects.
+
 ## SciPy 1.16.3: numerical edge cases in optimize
 
 The optimizer acceptance compared SciPy against analytic results and mpmath
