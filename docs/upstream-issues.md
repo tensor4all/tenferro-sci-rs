@@ -2104,6 +2104,13 @@ calling the slow generic routine. Upstream: not reported.
   Boost-based `hyp1f1` is right on most of them) and 2.5% of the `hyperu` points (`chgu`, which also
   takes 110 to 270 us per call on average over each range of `x`; `hyperu(1.348, -494.6, 6.46e-5)` is `3.6e-119` where the value is
   `2.3e-4`).
+- **Tiny `c`, negative numerator parameters:** SciPy 1.18.1 returns infinity for
+  `hyp2f1(-14.2746, 12.8641, -5.804065879971913e-18, 0.8715)`; mpmath 1.4.1
+  at 100 and 150 digits gives `5.316896183857929e16`. The generator
+  `scripts/gen_hyp2f1_small_c_regressions.py` records three more fixed cases and
+  SciPy parity separately from mathematical accuracy. Here the original f64
+  routes meet the a priori bound on these cases; the small-c contiguous shift
+  does not, so negative numerator parameters at positive `x` retain those routes.
 - **Next to `x = 1`** (Cephes `hyp2f1`, parameters up to 20): wrong beyond the conditioning of the
   problem, not only at `c - a - b` near an integer. `hyp2f1(-0.025849458313335783,
   -0.03567158816276328, -0.005557246852885348, 0.9999999999999986)` is -1.968 where the value is

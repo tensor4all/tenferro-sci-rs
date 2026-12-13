@@ -25,9 +25,10 @@ fn nonpos_int(v: f64) -> bool {
 /// above it the algorithms of `generic` answer.
 const LARGE_PARAMETER: f64 = 20.0;
 
-/// Threshold of `|c|` below which `f64` `hyp2f1` uses Gauss's contiguous relation
+/// Threshold of `|c|` below which `f64` `hyp2f1` can use Gauss's contiguous relation
 /// `2F1(a, b; c; x) = 2F1(a, b; c + 1; x) + (a b x / (c (c + 1))) 2F1(a + 1, b + 1; c + 2; x)`
 /// so that `c` never loses its low bits in `c + n` recurrences or `c - a - b` shifts (#139).
+/// Negative numerator parameters with positive `x` retain the original evaluation below.
 const SMALL_C: f64 = 0.25;
 
 /// `2F1(a, b; c; x)` for `0 < |c| < SMALL_C` and `x < 1` via the exact contiguous identity
@@ -91,9 +92,15 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
             return v;
         }
     }
+    // With a negative numerator parameter and positive x, the shifted kernels can
+    // suffer cancellation absent from the original evaluation (e.g. a=-14.2746,
+    // b=12.8641, c=-5.804065879971913e-18, x=0.8715). The generic shifted kernels
+    // also lose accuracy in this region. Keep the original routes there rather
+    // than amplify that loss through the small-c contiguous identity.
     if c != 0.0
         && c.abs() < SMALL_C
         && x < 1.0
+        && (x <= 0.0 || (a >= 0.0 && b >= 0.0))
         && a != c
         && b != c
         && let Some(v) = hyp2f1_small_c_f64(a, b, c, x)
