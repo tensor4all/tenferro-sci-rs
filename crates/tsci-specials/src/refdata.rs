@@ -202,6 +202,7 @@ pub fn data(name: &str) -> (&'static str, usize) {
         "kn" => (include_str!("../tests/data/kn.csv"), 2),
         "yn" => (include_str!("../tests/data/yn.csv"), 2),
         "ber" => (include_str!("../tests/data/ber.csv"), 1),
+        "besselpoly" => (include_str!("../tests/data/besselpoly.csv"), 3),
         "bei" => (include_str!("../tests/data/bei.csv"), 1),
         "ker" => (include_str!("../tests/data/ker.csv"), 1),
         "kei" => (include_str!("../tests/data/kei.csv"), 1),
@@ -286,6 +287,18 @@ pub fn kelvin_special_values() -> Vec<(String, f64, f64, f64)> {
         .map(|l| {
             let f: Vec<&str> = l.split(',').collect();
             (f[0].to_string(), num(f[1]), num(f[4]), num(f[5]))
+        })
+        .collect()
+}
+
+/// The special values of `besselpoly` (#65): `(args, expected, scipy)`.
+pub fn besselpoly_special_values() -> Vec<([f64; 3], f64, f64)> {
+    include_str!("../tests/data/besselpoly_special_values.csv")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| {
+            let f: Vec<&str> = l.split(',').collect();
+            ([num(f[0]), num(f[1]), num(f[2])], num(f[3]), num(f[4]))
         })
         .collect()
 }
@@ -497,6 +510,7 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         "k1" => (include_str!("../tests/data/xsref/k1.csv"), 1),
         "k1e" => (include_str!("../tests/data/xsref/k1e.csv"), 1),
         "ber" => (include_str!("../tests/data/xsref/ber.csv"), 1),
+        "besselpoly" => (include_str!("../tests/data/xsref/besselpoly.csv"), 3),
         "bei" => (include_str!("../tests/data/xsref/bei.csv"), 1),
         "ker" => (include_str!("../tests/data/xsref/ker.csv"), 1),
         "kei" => (include_str!("../tests/data/xsref/kei.csv"), 1),

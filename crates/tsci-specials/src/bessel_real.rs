@@ -64,3 +64,56 @@ pub fn jv<T: Real>(v: T, x: T) -> T {
 pub fn jve<T: Real>(v: T, x: T) -> T {
     jv(v, x)
 }
+
+/// The integral `∫_0^1 t^λ J_ν(2 a t) dt` (SciPy's `besselpoly(a, lmb, nu)`).
+///
+/// It equals `a^ν / (Γ(ν + 1) (λ + ν + 1)) 1F2(c; ν + 1, c + 1; -a^2)` with
+/// `c = (λ + ν + 1)/2`, and has poles at `λ + n + 1 = 0, -2, -4, ...`
+/// (`n = abs(ν)` for a negative integer `ν`, where `J_{-n} = (-1)^n J_n`), where
+/// it is `±∞`.
+///
+/// **`f64`** follows xsf's public path (scipy/xsf `31177fd9`, `besselpoly.h`):
+/// for `1.5 <= a < 500`, `ν > -1`, `ν < a^2 - 1` and `λ >= -1` the Neumann
+/// series (DLMF 10.22.10) with the Bessel functions by Miller's recurrence
+/// started at Zhang and Jin's `msta2`, elsewhere the power series in `-a^2`.
+/// Where that power series would cancel by more than `2^20` (large `a`) or its
+/// `Γ(ν + 1)` overflows (`ν + 1 > 171`), the algorithms of `Df64` are used in
+/// `f64` instead (xsf's values there are wrong: `docs/upstream-issues.md`).
+///
+/// **`Df64`** estimates the loss of each of three methods and uses the best:
+/// the power series, the Neumann series (for any `ν`; terms of negative order
+/// from [`jv`]), and for `λ < -1` the Neumann series at `λ + 2k >= -1` followed
+/// by the recurrence in `λ` from Bessel's equation, `I(μ - 2) = -((n + 1 - μ)
+/// J_n(2a) - 2a J_{n+1}(2a) + 4 a^2 I(μ)) / ((μ - 1)^2 - n^2)`.
+///
+/// **Accuracy** (relative, against mpmath at the generated points and the
+/// xsref table, `tests/besselpoly.rs`): `128 ε (1 + a)`, `ε = 2^-52` for
+/// `f64` and `2^-104` for `Df64`. For `λ < -1` or a non-integer `ν < -1` at
+/// `a >= 1.5`, where the value can cancel, the result is returned only if its
+/// estimated loss is below `2^20` (`f64`) or `2^24` (`Df64`), and is then
+/// within `64 ε` times that; otherwise NaN.
+///
+/// **Special values:** NaN for a NaN argument, `a < 0` (as xsf), `a = +∞` and
+/// `ν = ±∞`; at `a = 0` the value `1/(λ + 1)` for `ν = 0` and 0 otherwise;
+/// 0 for `λ = ±∞`.
+///
+/// **Work:** about `2a + ν` recurrence steps, each with a [`jv`] call's
+/// worth of setup (`Df64`: about 1 to 5 ms at moderate `a`). NaN beyond the
+/// limits: `2a + ν + 1 > 65,536` for the Neumann series, more than 4,096
+/// steps of the recurrence in `λ`, or 20,000 terms of the power series, when no
+/// other method applies.
+///
+/// ```
+/// let v = tsci_specials::besselpoly(7.0_f64, 0.0, 0.0);
+/// assert!((v - 0.08004841666588781).abs() < 1e-15);
+/// ```
+pub fn besselpoly<T: Real>(a: T, lambda: T, nu: T) -> T {
+    match T::STRATEGY {
+        crate::Strategy::F64Kernels => crate::real::k(crate::xsf::besselpoly::besselpoly(
+            a.approx_f64(),
+            lambda.approx_f64(),
+            nu.approx_f64(),
+        )),
+        _ => crate::generic::besselpoly::besselpoly(a, lambda, nu),
+    }
+}
