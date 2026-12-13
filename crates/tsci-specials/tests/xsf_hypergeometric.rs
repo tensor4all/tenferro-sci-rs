@@ -3,9 +3,7 @@
 //! `test_hypergeometric.cpp`, and `tests/scipy_special_tests/test_hyp2f1.cpp`,
 //! `test_hyp1f1.cpp` at commit `31177fd9a458539cf05c04d215341245d0245e53`).
 //!
-//! `hyp0f1` is provided for `x <= 0` (the real-order Bessel `J`); xsf's cases with `x > 0` need
-//! the real-order `I_v` (issue #13) and are in separate `#[ignore]`d tests. The complex cases of
-//! `test_hyp0f1.cpp` and its `float` overloads are not ported.
+//! The complex cases of `test_hyp0f1.cpp` and its `float` overloads are not ported.
 //!
 //! The xsf sources are BSD-3-Clause licensed; see `LICENSE-BSD-3-Clause-xsf` in this crate.
 //! Reference values, tolerances and regression-issue comments are kept as in xsf. Every case
@@ -452,7 +450,7 @@ fn hyperu_x_zero_b_above_one_test() {
 
 // ------------------------------------------------------------------ hyp0f1
 
-/// `test_hyp0f1.cpp` "hyp0f1 basic real values", the cases with `z <= 0` (relative error 1e-12).
+/// `test_hyp0f1.cpp` "hyp0f1 basic real values" (relative error 1e-12).
 fn hyp0f1_basic_real_values<T: Num>() {
     let cases = [
         (3.0, -1.5, 0.58493659229143),
@@ -460,6 +458,10 @@ fn hyp0f1_basic_real_values<T: Num>() {
         (3.0, 0.0, 1.0),
         (2.5, 0.0, 1.0),
         (0.5, 0.0, 1.0),
+        (2.5, 0.5, 1.21482702689997),
+        (3.0, 1.0, 1.37789689539747),
+        (3.0, 1.5, 1.60373685288480),
+        (1.5, 1.0, 1.8134302039235093),
     ];
     for (v, z, expected) in cases {
         let out = tsci_specials::hyp0f1(T::from_f64(v), T::from_f64(z));
@@ -472,49 +474,19 @@ fn hyp0f1_basic_real_values_test() {
     for_both!(hyp0f1_basic_real_values);
 }
 
-/// The same test's cases with `z > 0` (they need `cyl_bessel_i`).
-fn hyp0f1_basic_real_values_positive<T: Num>() {
-    let cases = [
-        (2.5, 0.5, 1.21482702689997),
-        (3.0, 1.0, 1.37789689539747),
-        (3.0, 1.5, 1.60373685288480),
-        (1.5, 1.0, 1.8134302039235093),
-        (2.5, 0.5, 1.21482702689997),
-    ];
-    for (v, z, expected) in cases {
-        let out = tsci_specials::hyp0f1(T::from_f64(v), T::from_f64(z));
-        check(&format!("hyp0f1({v}, {z})"), out, expected, 1e-12);
-    }
-}
-
-/// The `z > 0` cases of "hyp0f1 basic real values" and of "hyp0f1 poles" (xsf's `z = 1`: the pole
-/// check precedes the `z > 0` path, so the second part already holds; the first needs `cyl_bessel_i`).
-#[test]
-#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
-fn hyp0f1_positive_x_basic_real_values_and_poles_test() {
-    for_both!(hyp0f1_basic_real_values_positive);
-    for_both!(hyp0f1_poles_positive);
-}
-
-/// "hyp0f1 poles": a non-positive integer `v` is NaN. xsf's `z = 1`; `z = -1` is added here (the
-/// `z > 0` cases are in the ignored test below).
+/// "hyp0f1 poles": a non-positive integer `v` is NaN. xsf's `z = 1`; `z = -1` is added here.
 fn hyp0f1_poles<T: Num>() {
     for v in [-3.0, -2.0, -1.0, 0.0] {
-        let out = tsci_specials::hyp0f1(T::from_f64(v), T::from_f64(-1.0));
-        assert!(out.is_nan(), "[{}] hyp0f1({v}, -1) = {out:?}", T::NAME);
+        for z in [1.0, -1.0] {
+            let out = tsci_specials::hyp0f1(T::from_f64(v), T::from_f64(z));
+            assert!(out.is_nan(), "[{}] hyp0f1({v}, {z}) = {out:?}", T::NAME);
+        }
     }
 }
 
 #[test]
 fn hyp0f1_poles_test() {
     for_both!(hyp0f1_poles);
-}
-
-fn hyp0f1_poles_positive<T: Num>() {
-    for v in [-3.0, -2.0, -1.0, 0.0] {
-        let out = tsci_specials::hyp0f1(T::from_f64(v), T::from_f64(1.0));
-        assert!(out.is_nan(), "[{}] hyp0f1({v}, 1) = {out:?}", T::NAME);
-    }
 }
 
 /// "hyp0f1 zeros": `x = 0` is exactly 1 for every `v` that is not a pole.
@@ -562,8 +534,7 @@ fn hyp0f1_gh_1609_large_v<T: Num>() {
 }
 
 #[test]
-#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
-fn hyp0f1_positive_x_gh_1609_large_v_test() {
+fn hyp0f1_gh_1609_large_v_test() {
     for_both!(hyp0f1_gh_1609_large_v);
 }
 

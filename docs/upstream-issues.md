@@ -2214,8 +2214,8 @@ calling the slow generic routine. Upstream: not reported.
   product `0 * inf` is NaN. (xsf's complex overload falls back to the logarithm for this reason;
   the real one does not.) The two-term Taylor cut `abs(x) < 1e-6 (1 + abs(v))` drops
   `x^3 / (6 v (v+1) (v+2))`, which next to a pole of `v` is not small (0.5% at `v = -2 + 4.4e-16`);
-  its `z * z / (2 v (v+1))` underflows for `abs(z) < 1e-154` (0 for `5e-301`). `x > 0` was not
-  audited here (it needs `I_v`, issue #13).
+  its `z * z / (2 v (v+1))` underflows for `abs(z) < 1e-154` (0 for `5e-301`). For `x > 0` see
+  the next section.
 - **Here:** for `v > 100` outside the series `f64` and `Df64` evaluate `Γ(ν+1) t^(-ν) J_ν(2t)`
   with the exponents combined analytically (`src/generic/hyp0f1.rs`, `large_order`: Debye's
   expansion for `2t < ν`, so that `exp(ν g(s))` is representable where `J_ν(2t)` underflows, and
@@ -2232,6 +2232,58 @@ calling the slow generic routine. Upstream: not reported.
   at the exact `sqrt` agrees with neither). The tests' `scale` column (the condition number)
   covers this: both values are within the a priori bound, which is what the parity test checks
   for `hyp0f1`.
+
+## scipy/xsf: `hyp0f1` for `x > 0` is wrong for a huge `v`, for some large negative `v` and next to the poles of `v` (#15)
+
+- **Reproducer** (`uv run`, SciPy 1.16.3, xsf `31177fd9a458539cf05c04d215341245d0245e53`
+  `include/xsf/cpu/hyp0f1.h`); each row is a row of `tests/data/hyp0f1.csv`, whose `scipy` column has
+  SciPy's value, except the one marked (found by a random sweep):
+
+  | input | SciPy 1.16.3 | reference |
+  | --- | --- | --- |
+  | `hyp0f1(8.452712498170644e270, 1.0819471997658424e273)` | 0.0 | 3.887708405994595e55 |
+  | `hyp0f1(1e308, 1e308)` | NaN | 2.718281828459045 |
+  | `hyp0f1(-2300.5, 1.5e6)` | 6.607789320501422e-254 | -3e994 (`-inf`) |
+  | `hyp0f1(-1000000000000000.5, 7.2e17)` | -4.06446160484e-313 | 2.03223080296e-313 |
+  | `hyp0f1(5e-324, 3)`, `hyp0f1(-5e-324, 3)` | NaN | `inf`, `-inf` |
+  | `hyp0f1(-1.9999999999999984, 8.832587146878881e-07)` (sweep) | 0.9999995583708378 | 1.0000365024101467 |
+
+- **Cause:** the last row is the two-term Taylor cut of the previous section. The others are in the
+  branch that uses `cyl_bessel_i(v - 1, 2 sqrt(x))` or, where the prefactor leaves the range of a
+  double, the uniform expansion `hyp0f1_asy`; which step fails was not traced.
+- **Here:** xsf's `x > 0` branch is not ported. `f64` and `Df64` use `src/generic/hyp0f1.rs`
+  (`positive_x`). The rows where the parity test cannot arbitrate are in `SCIPY_DIFFERS`. Not reported
+  upstream.
+
+## mpmath 1.3.0: `hyp0f1` and `besselk` return wrong values without an error for a large negative `v` (#15)
+
+- **Reproducer** (`uv run`, mpmath 1.3.0):
+
+  ```python
+  # /// script
+  # dependencies = ["mpmath==1.3.0"]
+  # ///
+  import mpmath as mp
+  v, x = mp.mpf(-4040.645193317868), mp.mpf(1999533.8398618563)
+  for prec in (300, 500, 700, 9000):
+      mp.mp.prec = prec
+      m, t = 1 - v, mp.sqrt(x)
+      print(prec, mp.nstr(mp.hyp0f1(v, x, maxprec=100000, maxterms=10**6), 12),
+            mp.nstr(2 * t**m * mp.besselk(m, 2 * t) / mp.gamma(m), 12))
+  ```
+
+  The value is `-9.10190575466e26`: the series summed in fixed point with 20,000 bits and 30,000
+  terms, SciPy 1.16.3 and this crate agree. `hyp0f1` gives `3.08925196422e-204` at 300 and 500 bits,
+  also with `maxprec` raised, and the right value from 700 bits on. The second column (the `K` part,
+  `3.08925196422e-204`) is wrong from 300 to 700 bits (`9.1e26`) and right at 9000.
+- **Cause (inferred from the values, the code was not traced):** the terms of the series fall to about
+  `e^-470` of their start and rise again at `k = -v`, where the factor `v + k` is small; a sum
+  that ends where the terms first fall below the working precision misses them, and the cancellation
+  check does not notice.
+- **Here:** the references of `hyp0f1` for `-20000 < v < 0` and `abs(x) <= 1e8` are the series summed past
+  `k = -v` (`_hyp0f1_full_series` in `scripts/gen_specials_reference.py`). The 930 rows generated before
+  with `mp.hyp0f1` are unchanged by it. The same early end was a defect of this crate's own series
+  (`pole_terms` in `src/generic/hyp0f1.rs`, the `pole_term` rows). Not reported upstream.
 
 ## scipy/xsf: `besselpoly` deviations (#65, 2026-12-12)
 

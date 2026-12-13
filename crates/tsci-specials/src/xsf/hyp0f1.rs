@@ -6,9 +6,8 @@
 //! `pow(sqrt(-x), 1 - v) * gamma(v) * cyl_bessel_j(v - 1, 2 sqrt(-x))`, with `cyl_bessel_j` the
 //! real-order [`jv`](crate::generic::bessel_jv::jv) of this crate.
 //!
-//! **Not ported: `x > 0`** (`cyl_bessel_i` and `hyp0f1_asy`): it needs the real-order `I_v` of
-//! issue #13, so NaN is returned for every `x > 0` (a deliberate deviation: xsf also answers the
-//! `x > 0` inside its Taylor cut).
+//! **Not ported: `x > 0`** (`cyl_bessel_i`, the real-order `I_v`, and `hyp0f1_asy`): the algorithms of
+//! [`generic::hyp0f1`](crate::generic::hyp0f1), evaluated in `f64`, answer for every `x > 0`.
 //!
 //! Deviations from xsf where it returns NaN, an infinity or a grossly wrong value (each with its
 //! reproducer in `docs/upstream-issues.md`):
@@ -45,12 +44,12 @@ pub(crate) fn hyp0f1(v: f64, x: f64) -> f64 {
         return 1.0;
     }
     if x > 0.0 {
-        // BLOCKED(#13): needs real-order I_v
-        return f64::NAN;
+        return generic::hyp0f1::hyp0f1::<f64>(v, x);
     }
     if x == f64::NEG_INFINITY {
         return f64::NAN;
     }
+    let (v, x) = generic::hyp0f1::scale_huge(v, x);
     // Both v and x small: truncate the Taylor series at O(x^2).
     if x.abs() < 1e-6 * (1.0 + v.abs()) {
         let a = x / v;

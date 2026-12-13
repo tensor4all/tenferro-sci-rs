@@ -2,12 +2,6 @@
 //! `hyperu.csv`, `hyp0f1.csv`, written by `scripts/gen_specials_reference.py hyp`) and SciPy's
 //! non-finite and zero results (`tests/data/hypergeometric_special_values.csv`).
 //!
-//! `hyp0f1(v, x)` is provided for `x <= 0` only (the Bessel relation with the real-order `J`);
-//! xsf's `x > 0` path needs the real-order `I_v` (issue #13). Every row with `x > 0` is therefore
-//! asserted by a separate `#[ignore]`d test (`hyp0f1_positive_x_*`, run them with `--ignored`):
-//! `blocked` selects them, and the default tests select the other rows, so each row is in exactly
-//! one of the two sets.
-//!
 //! Every row carries the arguments as double-double pairs, the mpmath value, and `scale = |f| +
 //! Σ |p ∂f/∂p|` (the generator evaluates the derivatives at 500 bits, skipping arguments that are
 //! exact integers). A row with `lo == 0` in every argument is also an `f64` row and carries SciPy's
@@ -66,6 +60,12 @@ fn scaled_num(s: &str, factor: f64) -> f64 {
     let s = s.trim();
     match s.split_once(['e', 'E']) {
         Some((m, e)) => {
+            // An exponent beyond `i32` (an overflowing reference): the scale is infinite. A finite
+            // reference then fails on its non-finite tolerance (`compare`).
+            let digits = e.trim_start_matches('+');
+            if digits.len() > 9 && digits.bytes().all(|c| c.is_ascii_digit()) {
+                return f64::INFINITY;
+            }
             let e: i32 = e
                 .parse()
                 .unwrap_or_else(|err| panic!("bad exponent {s:?}: {err}"));
@@ -117,17 +117,6 @@ fn eval<T: Real>(name: &str, a: &[T]) -> T {
         "hyp0f1" => tsci_specials::hyp0f1(a[0], a[1]),
         _ => unreachable!("{name}"),
     }
-}
-
-/// The rows that need xsf's `x > 0` path (real-order `I_v`, issue #13): `hyp0f1` with `x > 0`.
-/// They are asserted only by the `#[ignore]`d tests.
-fn blocked(name: &str, a: &[f64]) -> bool {
-    name == "hyp0f1" && a[1] > 0.0
-}
-
-/// Whether a default test (`want_blocked == false`) or an ignored one (`true`) asserts the row.
-fn selected(name: &str, a: &[f64], want_blocked: bool) -> bool {
-    blocked(name, a) == want_blocked
 }
 
 /// Absolute tolerance of the `Df64` result (`common_hyp::df64_tolerance`).
@@ -307,23 +296,11 @@ const NAMES: [&str; 4] = ["hyp2f1", "hyp1f1", "hyperu", "hyp0f1"];
 
 #[test]
 fn f64_matches_mpmath() {
-    f64_matches_mpmath_rows(false);
-}
-
-/// `hyp0f1` for `x > 0` (xsf: `cyl_bessel_i`, `hyp0f1_asy`) is not provided until real-order `I_v`
-/// exists (issue #13): the function returns NaN there.
-#[test]
-#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
-fn hyp0f1_positive_x_f64_matches_mpmath() {
-    f64_matches_mpmath_rows(true);
-}
-
-fn f64_matches_mpmath_rows(want_blocked: bool) {
     let mut report = Report::default();
     let mut checked = 0;
     for name in NAMES {
         for row in rows(name) {
-            if !row.is_f64() || !selected(name, &row.hi(), want_blocked) {
+            if !row.is_f64() {
                 continue; // not an f64 row: the arguments are not doubles
             }
             checked += 1;
@@ -344,26 +321,11 @@ fn f64_matches_mpmath_rows(want_blocked: bool) {
 #[cfg(feature = "xprec")]
 #[test]
 fn df64_matches_mpmath() {
-    df64_matches_mpmath_rows(false);
-}
-
-#[cfg(feature = "xprec")]
-#[test]
-#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
-fn hyp0f1_positive_x_df64_matches_mpmath() {
-    df64_matches_mpmath_rows(true);
-}
-
-#[cfg(feature = "xprec")]
-fn df64_matches_mpmath_rows(want_blocked: bool) {
     let mut report = Report::default();
     let mut fallbacks: std::collections::BTreeMap<String, usize> = Default::default();
     let mut checked = 0;
     for name in NAMES {
         for row in rows(name) {
-            if !selected(name, &row.hi(), want_blocked) {
-                continue;
-            }
             checked += 1;
             let a: Vec<Df64> = row.args.iter().map(|&(h, l)| Df64::from_dd(h, l)).collect();
             let got = eval::<Df64>(name, &a);
@@ -446,7 +408,7 @@ fn data_files_are_complete() {
         ("hyp2f1", 450),
         ("hyp1f1", 250),
         ("hyperu", 400),
-        ("hyp0f1", 700),
+        ("hyp0f1", 1000),
     ] {
         let n = rows(name).len();
         assert!(n >= min, "{name}: {n} rows, expected at least {min}");
@@ -502,15 +464,12 @@ fn same<T: Real>(got: T, expected: f64) -> bool {
         && (expected != 0.0 || got == T::zero())
 }
 
-fn special_values_for<T: Real>(want_blocked: bool) {
+fn special_values_for<T: Real>() {
     let rows = special_values();
     let mut bad = vec![];
     assert!(rows.len() > 40, "{} special-value rows", rows.len());
     let mut checked = 0;
     for (name, args, expected, _scipy) in rows {
-        if !selected(&name, &args, want_blocked) {
-            continue;
-        }
         checked += 1;
         let a: Vec<T> = args.iter().map(|&v| T::from_dd(v, 0.0)).collect();
         let got = eval::<T>(&name, &a);
@@ -531,26 +490,13 @@ fn special_values_for<T: Real>(want_blocked: bool) {
 
 #[test]
 fn special_values_f64() {
-    special_values_for::<f64>(false);
-}
-
-#[test]
-#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
-fn hyp0f1_positive_x_special_values_f64() {
-    special_values_for::<f64>(true);
+    special_values_for::<f64>();
 }
 
 #[cfg(feature = "xprec")]
 #[test]
 fn special_values_df64() {
-    special_values_for::<Df64>(false);
-}
-
-#[cfg(feature = "xprec")]
-#[test]
-#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
-fn hyp0f1_positive_x_special_values_df64() {
-    special_values_for::<Df64>(true);
+    special_values_for::<Df64>();
 }
 
 /// Overflowing values where this crate returns the limit and xsf does not (`HYP_LIMITS` in the
@@ -607,6 +553,41 @@ const XSF_REVISION: &str = "31177fd9a458539cf05c04d215341245d0245e53";
 /// row to the mathematical value). Each is a reproducer in `docs/upstream-issues.md` or an
 /// inaccuracy region of the mapping table.
 const SCIPY_DIFFERS: &[(&str, &[f64], &str)] = &[
+    (
+        "hyp0f1",
+        &[-5e-324, 3.0],
+        "xsf gives NaN next to the pole v = 0, the value is infinite",
+    ),
+    (
+        "hyp0f1",
+        &[5e-324, 3.0],
+        "xsf gives NaN next to the pole v = 0, the value is infinite",
+    ),
+    (
+        "hyp0f1",
+        &[-1e-323, 3.0],
+        "xsf gives NaN next to the pole v = 0, the value is infinite",
+    ),
+    (
+        "hyp0f1",
+        &[1e-323, 3.0],
+        "xsf gives NaN next to the pole v = 0, the value is infinite",
+    ),
+    (
+        "hyp0f1",
+        &[5e-324, 0.5],
+        "xsf gives NaN next to the pole v = 0, the value is infinite",
+    ),
+    (
+        "hyp0f1",
+        &[-5e-324, 0.5],
+        "xsf gives NaN next to the pole v = 0, the value is infinite",
+    ),
+    (
+        "hyp0f1",
+        &[-2300.5, 1.5e6],
+        "xsf loses the dominant I part (6.6e-254 for -3e994)",
+    ),
     (
         "hyp0f1",
         &[1000.0, -1e6],
@@ -994,22 +975,12 @@ fn scipy_differs(name: &str, a: &[f64]) -> bool {
 /// where SciPy is non-finite for a finite mpmath value and this crate is within 1e-9 of it.
 #[test]
 fn f64_matches_scipy() {
-    f64_matches_scipy_rows(false);
-}
-
-#[test]
-#[ignore = "hyp0f1 x > 0 needs real-order I_v (#13)"]
-fn hyp0f1_positive_x_f64_matches_scipy() {
-    f64_matches_scipy_rows(true);
-}
-
-fn f64_matches_scipy_rows(want_blocked: bool) {
     let mut report = Report::default();
     let mut compared = 0;
     for name in NAMES {
         for row in rows(name) {
             let Some(s) = row.scipy else { continue };
-            if !selected(name, &row.hi(), want_blocked) || scipy_differs(name, &row.hi()) {
+            if scipy_differs(name, &row.hi()) {
                 continue;
             }
             let got = eval::<f64>(name, &row.hi());
@@ -1044,10 +1015,7 @@ fn f64_matches_scipy_rows(want_blocked: bool) {
             report.add(format!("{name}/scipy"), &row, name, r);
         }
     }
-    assert!(
-        compared > if want_blocked { 20 } else { 500 },
-        "{compared} rows compared"
-    );
+    assert!(compared > 500, "{compared} rows compared");
     report.assert_empty(&format!("f64 against SciPy (xsf {XSF_REVISION})"));
 }
 
