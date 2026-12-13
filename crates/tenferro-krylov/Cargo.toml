@@ -1,0 +1,21 @@
+[package]
+name = "tenferro-krylov"
+description = "Krylov solvers (Lanczos eigsolve, CG and GMRES linsolve) over tenferro tensors, built on the krylov crate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license = "MIT OR Apache-2.0"
+keywords = ["krylov", "lanczos", "gmres", "tensor", "scipy"]
+categories = ["mathematics", "science"]
+publish = false
+
+[dependencies]
+krylov.workspace = true
+num-complex.workspace = true
+num-traits.workspace = true
+tenferro-tensor.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tenferro-cpu.workspace = true

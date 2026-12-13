@@ -1820,6 +1820,51 @@ uniform branch covers these large-shape cases. Both P and Q at both inputs
 have mathematical assertions for f64 and Df64. Their SciPy 1.16.3 parity
 checks are separately qualified because of the upstream truncated sums.
 
+## Real J reference limitations and parity (#13, 2026-12-04)
+
+- **mpmath 1.4.1 pole sign:** `besselj(-1.5, 0)` is `+inf` while
+  the positive-side limit is `-inf` (DLMF 10.4.2, since `sin(1.5*pi)=-1`).
+  The generator explicitly computes the signed divergence for negative
+  fractional orders. Both supported scalar types assert it.
+- **mpmath 1.4.1 convergence:** direct `besselj(16384,16384)` can raise
+  `NoConvergence` at the requested precision even after increasing its
+  working precision. `scripts/gen_jv_reference.py` uses python-flint 0.9.0
+  Arb balls, requiring more than 220 certified relative bits, for this
+  transition regime; no source rows are removed. `--selftest` cross-checks
+  Arb against direct mpmath and the half-order closed form.
+- **SciPy 1.16.3 / xsref huge order range:** `jv(1e100,1e8)` is NaN,
+  whereas its mathematical result rounds to +0. The xsref snapshot
+  `c5fde949accb98bcad515b19af1cd64bed8cb19d` contains 16 such signed/order
+  variants (orders `1e100` and `3.162277660168379e50`; arguments
+  `31622.776601683792` and `1e8`). We return the mathematical underflow.
+- **SciPy zero signs:** `jv(1.6666666666666667,0)` is -0, despite the
+  positive-side limit being +0; `jv(301,-1)` underflows to +0, despite
+  odd-order parity. We use limiting/parity signs, checked separately from
+  the source metric (which equates zero signs).
+- **astro-float-num 0.3.7 comparison:** `BigFloat::abs_cmp` compares signed
+  finite values internally: `(-0.1).abs_cmp(-1)` returns positive although
+  its documented magnitude comparison should return negative. The former
+  multiprecision f64 path used `a.abs().cmp(&b.abs())` instead; the full
+  public J fixture caught premature Hankel truncation when the documented
+  abs_cmp was used. That path is now two-word arithmetic, and the remaining
+  Debye phase does not compare magnitudes. This is a dependency finding; no
+  upstream issue was prepared or posted.
+- **mpmath 1.4.1 subnormal conversion:** `float()` of an `mpf` rounds to
+  53 bits before the subnormal grid, so it double-rounds. The exact
+  `J_228.83379808497017(7.608735462428907)` is 85387576671829.496 units of
+  2^-1074; `float()` gives ...830 units, while correct rounding gives ...829.
+  `scripts/gen_jv_binary64.py` rounds subnormal references once with
+  `mp.nint` at 400 bits and the test requires them exactly. All 7 subnormal
+  references of `tests/data/jv.csv` were rechecked this way and are
+  unaffected. No upstream issue was prepared or posted.
+- The first f64 recurrence implementation exceeded xsref's original
+  tolerance on 18 finite rows. Two-word extra precision now makes those rows
+  pass the unmodified criterion, without parity exemptions. Only the 16 AMOS
+  range failures above qualify source parity.
+
+Reproduce with `cargo test -p tsci-specials --features xprec --test real_bessel
+-- --nocapture`. Findings are recorded locally; nothing was submitted upstream.
+
 ## SciPy 1.16.3 incomplete beta: extreme shapes and inverse range
 
 Measured with an x86_64 Python process on macOS and SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),
@@ -2016,6 +2061,17 @@ calling the slow generic routine. Upstream: not reported.
     the fix of gh-542 (`gh-542` in xsf's tests; `inf`, also for a negative integer `a`, where `U(a, b, 0)` is
     the finite polynomial `(-1)^|a| (b)_|a|`). xsf returns the value, so those 175 of 250,814 rows
     are skipped by the full-table test.
+- **A polynomial at a pole of `c`** (#158): where `c` is a negative integer and `a` or `b` is a
+  non-positive integer at or above it, the series ends at or before the pole and the terminated
+  sum is the value (the convention of `Df64` and of mpmath). Cephes `hyp2f1` (and SciPy 1.16.3) returns a
+  value that is often not that sum and is not symmetric in `a` and `b`: `hyp2f1(-10, 10, -10, -1)` is
+  `2^-10 = (1 - x)^(-b)` where the value is 60172 (and `hyp2f1(10, -10, -10, -1)` is 60172);
+  `hyp2f1(-10, 1, -10, -1)` is 0.5 (value 1); `hyp2f1(-2, -12, -2, -1)` is 4096 (value 79);
+  `hyp2f1(-5, 1, -5, -1)` is 0.5 (value 0); `hyp2f1(-6, -6, -6, 0.95)` is NaN (value
+  `0.05^6 = 1.5625e-8`). On a grid of 7,200 such points (`c` from -1 to -12, `b` every integer
+  in `[-12, 12]` and five non-integers, both orders, ten values of `x` in `[-10, 10]`), 1,102 of
+  xsf's values are off by more than `1e-12` relative and 41 are NaN. The rows `pole-poly` of
+  `hyp2f1.csv`; reproducer: `print(sc.hyp2f1(-10, 10, -10, -1), sc.hyp2f1(10, -10, -10, -1))`.
 - **Unbounded work:** `chgm` with `a >= 2` runs the recurrence DLMF 13.3.1 `(int) a` times, up to 2^31
   steps (`hyp1f1(1e9, -2, 0.999999)` runs for minutes); cephes `hyp2f1`'s `aid` recurrences
   loop up to 2^31 times (`hyp2f1(0.5, 1e300, 3000.5, 0.999999)` takes 21 s in a debug build); `(int)`
@@ -2066,7 +2122,9 @@ calling the slow generic routine. Upstream: not reported.
     non-finite xsf value for finite arguments (`hyp2f1(2, 2, 3.5, -1e100)`,
     `hyp2f1(.7, 1.3, -1e-300, .3)`), `0.9 < x < 1` (`hyp2f1(.3125, .4375, .75, 1 - 2**-53)`,
     `.751`, and the points above; the `near-one` rows of `hyp2f1.csv`), a NaN for a polynomial `a` or `b >= c`
-    with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`) and the oscillating region
+    with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`), the terminated sum itself for
+    such a polynomial with `c` negative (#158: summed in two words, so exact zeros at `x = 1` stay
+    zero; every point of the grid above within `64 2^-52 (scale + m abs(f))`) and the oscillating region
     (`a`, `b` non-integers below `-5`, `x < 0`) routed to them. On the benchmark's random points
     they return the kernel's value, wrong by more than `1e-2` or not finite, on 0.25% (`Df64`
     0.18%; 2.00% and 1.87% before the second-run check of the recurrences, Euler's forms, the
@@ -2080,3 +2138,50 @@ calling the slow generic routine. Upstream: not reported.
   `SCIPY_DIFFERS`, which qualify only the SciPy parity check. `Df64` is written independently
   from DLMF chapters 13 and 15 and returns the `f64` kernel's value, bit for bit, only in the
   fallback regions of the mapping table. Not reported upstream.
+
+## scipy/xsf: `besselpoly` deviations (#65, 2026-12-12)
+
+- **Affects:** xsf `31177fd9` (`cpu/besselpoly.h`, `specfun.h` `msta2`), SciPy 1.16.3
+  (which predates xsf #485 and runs the power series for every `a`). The rows are in
+  `crates/tsci-specials/tests/data/{besselpoly.csv,besselpoly_special_values.csv,xsref/besselpoly.csv}`
+  and are checked by `crates/tsci-specials/tests/besselpoly.rs`.
+- **Miller start (`msta2`):** where `n` lies above about `2a`, the start order that
+  `msta2(2a, ceil(n + 1), 15)` gives keeps only about half of the 15 requested digits
+  (the recessive solution is resolved to `mp/2` digits). The `f64` port asks for 30
+  digits; the rest of xsf's Neumann series is unchanged.
+- **`a >= 500`:** xsf switches back to the power series in `-a^2`, which diverges there
+  (`besselpoly(2000, 1, 3)`: xsf -1.31e306, the value is -2.9648e-6). The port keeps xsf's
+  switch and routes to the adaptive algorithms when the power series' loss estimate
+  exceeds `2^20 eps`.
+- **`nu + 1 > 171`:** xsf's power series computes `Gamma(nu + 1)` in `f64`, overflows and
+  returns 0 (`besselpoly(1, 0, 171.5)`: xsf 0, the value is 3.544e-313); the port uses the adaptive algorithms.
+- **`a < 0`:** xsf returns NaN (its own check `a < 0`), while 32 rows of the xsref table
+  `besselpoly` expect the value of `J_nu(-x) = (-1)^nu J_nu(x)` for integer `nu`, with an
+  infinite tolerance, so xsf's own test accepts NaN there. The port keeps NaN, and
+  `f64_matches_xsref` requires it on those rows.
+- **`a = +inf`:** xsf runs the power series (NaN or `±inf`); the port returns NaN.
+- **Poles `lambda + n + 1 = -2, -4, ...`:** the power series divides by zero in the step that
+  reaches the pole; its stopping test `abs((Sm - Sol)/Sm) > eps` is then false for the NaN, and the
+  loop returns the partial sum before the pole: `besselpoly(10, -10, 1)` is 32720.97 in xsf and SciPy,
+  `besselpoly(30, -5.5, 2.5)` is -741.6. The integral diverges there; the port returns `±inf` at
+  every pole (xsf does at `lambda + n + 1 = 0`), with the sign of the limit from above in `lambda`.
+
+## SciPy 1.16.3: Student's t (`stdtr`, `stdtrit`, `stdtridf`) from CDFLIB `cdft` (#96)
+
+- **Affects:** SciPy 1.16.3 (`b9105ccc`, `special/cdflib.c`). The rows are in
+  `crates/tsci-specials/tests/data/{stdtr,stdtrit,stdtridf}.csv` (mpmath at two precisions,
+  `scripts/gen_student_t_reference.py`); every one passes the mpmath check of
+  `crates/tsci-specials/tests/student_t.rs`, and the 29 where SciPy differs by more than `1e-9`
+  are listed in its `SCIPY_DIFFERS` (parity only).
+- **Findings** (SciPy's value, then the mathematical one):
+  - `stdtr` underflows to 0 in the far tail for small `df`: `stdtr(1e-300, -1e300)` is 0, the
+    value is 1/2 (with `df -> 0` the distribution keeps half its mass in each tail);
+    `stdtr(1, -1e300)` is 0, the value is `3.183e-301` (Cauchy, `1/(π |t|)`).
+  - `stdtrit` stops at its search bound `±1e100`: `stdtrit(1, 1e-300)` is `-1e100`, the value is
+    `-3.183e299`; and loses digits for tiny `p`: `stdtrit(10, 1e-300)` is `-4.42e30`, the value
+    is `-2.5645e30`. At `p = 0` and `p = 1` it returns NaN (here `∓∞`); at `p = 1/2` its search
+    stops near 0 (`8.2e-17` at `df = 1`; here exactly 0).
+  - `stdtridf` stops at the search's relative tolerance (about `1e-8`): `stdtridf(0.1587, -1)`
+    (`df = 1e8`) is `1.0000000908e8`, the value is `9.9999988e7`; and returns its bounds where no
+    `df` solves the equation (`stdtridf(0.3, -1e-3)` is `1e10`; here NaN).
+  - `stdtr(1, -1)` is `0.24999999999999978`, the value is `1/4` (4 ulp).

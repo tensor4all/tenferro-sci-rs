@@ -1,4 +1,4 @@
-//! Fixed-input regressions for tensor4all/tenferro-sci-rs#123-#128.
+//! Fixed-input regressions for tensor4all/tenferro-sci-rs#123-#128 and #171.
 //!
 //! The expected constants are printed by `scripts/gen_specials_defects_reference.py`
 //! (`uv run scripts/gen_specials_defects_reference.py`): mpmath 1.3.0 evaluated
@@ -32,6 +32,59 @@ fn issue_123_diric_near_multiples_of_two_pi_and_huge_phase() {
     // Removable-singularity limit signs are preserved: (-1)^(k(n-1)).
     assert_eq!(diric(2.0 * core::f64::consts::PI, 2.0), -1.0);
     assert_eq!(diric(2.0 * core::f64::consts::PI, 3.0), 1.0);
+}
+
+// n x/2 = p + e with a rounding residual e that is not small (0.25 rad at
+// 2^53, about 1.5e230 rad for the third input), and a product that overflows.
+// The tolerance covers the conditioning of sin(n x/2) near its zeros; the
+// values here are not near a zero.
+#[test]
+fn issue_171_diric_large_residual_and_overflowing_phase() {
+    assert_rel(
+        "residual 0.25 rad",
+        diric(1.5, 9_007_199_254_740_991.0),
+        1.1395918843057072e-16,
+        1e-13,
+    );
+    assert_rel(
+        "residual far above 1 rad",
+        diric(8.342843216738219e246, 12_244_583.0),
+        1.1159860162227035e-07,
+        1e-13,
+    );
+    assert_rel(
+        "overflowing product",
+        diric(1e308, 1e20),
+        1.0153341071401494e-20,
+        1e-13,
+    );
+    assert_rel(
+        "overflowing product, large n",
+        diric(6.337205552524944e184, 1.5593242118512062e263),
+        1.9532786943488205e-264,
+        1e-13,
+    );
+}
+
+// |x| < 2 * MIN_POSITIVE, where x/2 is subnormal or rounds to zero, and the
+// first input above that switch, each next to a zero of sin(n x/2).
+#[test]
+fn issue_171_diric_tiny_x() {
+    // n x/2 <= 2.5e-16 here, so 1 - (n x/2)^2/6 rounds to 1.
+    assert_eq!(diric(f64::from_bits(1), 2.0), 1.0);
+    assert_eq!(diric(-f64::from_bits(1), 1e308), 1.0);
+    assert_rel(
+        "x/2 subnormal",
+        diric(4.4501477170144023e-308, 1.4119048864730644e308),
+        8.646034944886458e-18,
+        1e-13,
+    );
+    assert_rel(
+        "x = 2 * MIN_POSITIVE",
+        diric(4.450147717014403e-308, 1.4119048864730642e308),
+        3.8981718325193755e-17,
+        1e-13,
+    );
 }
 
 #[test]

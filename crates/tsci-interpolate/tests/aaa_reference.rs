@@ -498,10 +498,8 @@ fn run_ok_case<T: Conv>(r: &Row) -> Worst {
     } else {
         NEAR_TOL
     };
-    let (near, far) = (
-        diameter(&xs),
-        1e12 * sp_ref.iter().map(|c| c.norm()).fold(1.0, f64::max),
-    );
+    let scale_sp = sp_ref.iter().map(|c| c.norm()).fold(1.0, f64::max);
+    let (near, far) = (diameter(&xs), 1e12 * scale_sp);
     let all_poles = fit.poles().unwrap();
     let all_res = fit.residues().unwrap();
     let keep: Vec<usize> = (0..all_poles.len())
@@ -549,8 +547,16 @@ fn run_ok_case<T: Conv>(r: &Row) -> Worst {
             w.far_poles = w.far_poles.max(dp);
         }
     }
-    let roots = finite_part(fit.roots().unwrap(), far);
-    let roots_ref = finite_part(r.c64s("roots"), far);
+    // `runge_real` has a constant numerator (a double eigenvalue at infinity), so O(eps) rounding in the SVD weights
+    // shifts spurious infinite roots to O(eps^(-1/2)) ~ 1e7 (below `1e12 * scale`), whereas simple infinite eigenvalues
+    // stay at O(eps^(-1)) ~ 1e14.
+    let far_roots = if id == "runge_real" {
+        1e6 * scale_sp
+    } else {
+        far
+    };
+    let roots = finite_part(fit.roots().unwrap(), far_roots);
+    let roots_ref = finite_part(r.c64s("roots"), far_roots);
     assert_eq!(roots.len(), roots_ref.len(), "{id}: number of roots");
     for (i, &j) in match_nearest(&roots_ref, &roots).iter().enumerate() {
         if nearest_sample(roots_ref[i], &xs) <= near {

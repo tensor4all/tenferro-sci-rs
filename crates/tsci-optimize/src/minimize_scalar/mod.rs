@@ -35,6 +35,71 @@
 //!   within a documented relative tolerance; it compares call and iteration
 //!   counts and discrete statuses exactly.
 //!
+//! # Tolerances in the caller's coordinate
+//!
+//! Each method stops on a test in `x` itself, as SciPy does, so the tolerance
+//! has the units of `x` and, except for bounded's `xatol`, scales with `|x|`.
+//! None of the methods knows the width over which the objective changes.
+//!
+//! | Method | Stops when | Width it can stop at |
+//! |---|---|---|
+//! | Brent | `\|x - m\| < 2·tol1 - (b - a)/2`, with `tol1 = xtol·\|x\| + 1e-11` and `m` the midpoint of the bracket `[a, b]` | half-width about `2·(xtol·\|x\| + 1e-11)`: relative to `\|x\|`, with an absolute `1e-11` near zero |
+//! | Golden | `\|x3 - x0\| <= xtol·(\|x1\| + \|x2\|)` for the outer points `x0, x3` and inner points `x1, x2` | width about `2·xtol·\|x\|`, relative, with no absolute floor |
+//! | Bounded | `\|x - m\| <= 2·tol1 - (b - a)/2`, with `tol1 = sqrt(eps)·\|x\| + xatol/3` | half-width about `2·(1.48e-8·\|x\| + xatol/3)`: `xatol` is absolute, but the floor `sqrt(eps)·\|x\|` grows with the coordinate and no option lowers it |
+//!
+//! Binary64 sets a limit below all of these: adjacent `f64` values near `x` are
+//! about `2.2e-16·|x|` apart, so no tolerance locates a minimum more finely
+//! than that spacing.
+//!
+//! When the minimum sits at a location `c` much larger than the scale `s` of
+//! the problem, these coordinate-relative terms can exceed `s`. A method may
+//! then stop on its first test and still report
+//! [`ScalarTermination::Converged`]. With `c = 1e308`, `s = 1e294`, objective
+//! `((x - c)/s)²` and `xtol = 1e-9`, Brent and golden from the bracket
+//! `(c - 2s, c + 0.3s, c + 3s)` stop at `(x - c)/s ≈ 0.299`, and bounded on
+//! `[c - 2s, c + 3s]` stops at `(x - c)/s ≈ -0.0998`. The `f64` spacing near
+//! `c` is itself about `0.02·s`. The stopping tests are SciPy 1.16.3's, and
+//! golden stops where SciPy does. SciPy's Brent and bounded overflow forming
+//! the bracket midpoint near `1e308` and run to their iteration limits
+//! instead; this module forms the midpoint without overflow and stops on the
+//! same test (see `docs/upstream-issues.md`).
+//!
+//! Minimize instead in the dimensionless coordinate `t = (x - c)/s`, where `c`
+//! estimates the location and `s` the scale, and map the result back with
+//! `x = c + s·t`. The tolerances then apply to `t`. Mapping back rounds to the
+//! `f64` spacing at `c`, so the returned `x` resolves the minimum only to about
+//! half that spacing, `ulp(c)/(2s)` in units of `t`. Keep `t` when that is not
+//! enough:
+//!
+//! ```
+//! use tsci_optimize::minimize_scalar::{
+//!     bounded, brent, golden, MinimizeScalarConfig, ScalarInput, ScalarMethod,
+//! };
+//!
+//! let (c, s) = (1e308_f64, 1e294_f64);
+//! // The minimum of ((x - c)/s)² is x = c, that is t = 0.
+//! let in_t = |t: f64| t * t;
+//! let bracket = ScalarInput::Bracket3(-2.0, 0.3, 3.0);
+//! let reports = [
+//!     brent(in_t, &MinimizeScalarConfig::new(ScalarMethod::Brent, bracket).with_xtol(1e-9))?,
+//!     golden(in_t, &MinimizeScalarConfig::new(ScalarMethod::Golden, bracket).with_xtol(1e-9))?,
+//!     bounded(
+//!         in_t,
+//!         &MinimizeScalarConfig::new(ScalarMethod::Bounded, ScalarInput::Bounds(-2.0, 3.0))
+//!             .with_xtol(1e-9),
+//!     )?,
+//! ];
+//! let spacing = c.next_up() - c; // about 2e292, that is 0.02·s
+//! for report in reports {
+//!     // In t the minimum is found to the tolerance.
+//!     assert!(report.x.abs() <= 1e-8, "t = {}", report.x);
+//!     // Back in x it is exact to the f64 spacing at c.
+//!     let x = c + s * report.x;
+//!     assert!((x - c).abs() <= spacing);
+//! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
 //! # Example
 //!
 //! ```

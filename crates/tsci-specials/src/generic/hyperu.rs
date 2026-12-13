@@ -19,9 +19,13 @@
 //!   (sum of the absolute parts over the result) is below [`MAX_LOSS`] (`1e9` for `abs(a) < 1e-3`).
 //! * where it is not, the differential equation `x u'' + (b - x) u' - a u = 0` integrated
 //!   downwards from the asymptotic expansion at `x0 = 80, 160, ...` in Taylor steps (`ode_down`):
-//!   `U` is the dominant solution in that direction, so the integration does not amplify rounding
-//!   errors (the steps are at most [`ODE_STEP`] long, because the starting values excite the
-//!   other solution by `e^step`).
+//!   where `x` is large against `abs(a)`, `U` is the dominant solution in that direction, so the
+//!   integration does not amplify rounding errors (the steps are at most [`ODE_STEP`] long,
+//!   because the starting values excite the other solution by `e^step`); for a negative `a` with
+//!   `x` below about `4 abs(a)` the solutions oscillate and it can (#155). Its error is estimated,
+//!   as is that of the recurrence in `a` run downwards from a positive `a + n`
+//!   (`recurrence_down`, 13.3.7), and the one with the smaller estimate is used within
+//!   [`checked_loss`].
 //! * the remainder (`x < 1e-3` where the series cancels, an integer `b` of modulus above
 //!   [`MAX_N`], huge `abs(a)`) has no double-double algorithm here: the `f64` kernel is
 //!   evaluated and converted (documented in the SciPy mapping table of the crate).
@@ -29,7 +33,7 @@
 use super::digamma::digamma;
 use super::gamma::rgamma;
 use super::hyp1f1::{hyp1f1_positive_sc, laguerre_recurrence};
-use super::hyp2f1::{exp_sc, gamma_quotient, is_nonpos_int, pow_sc, Sc, MAX_TERMS};
+use super::hyp2f1::{exp_sc, gamma_quotient, is_nonpos_int, log2_sum, pow_sc, Sc, MAX_TERMS};
 use super::tables::EULER_GAMMA;
 use super::{div, ldexp, ln, mul};
 use crate::real::{c, k, Real};
@@ -561,13 +565,35 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     }
     // ... else the differential equation, integrated from the asymptotic expansion; where it does
     // not apply either, the series with its cancellation (at most [`LAST_LOSS`]) as its error factor.
-    ode_down(a, b, x).or_else(|| {
-        if b == b.floor() {
-            None
+    // The candidates with an error estimate (log2 of the amplification of rounding errors): the
+    // integration of the equation and the recurrence in `a`, also in the representation
+    // `x^(1-b) U(a - b + 1, 2 - b, x)` (DLMF 13.2.40); the one with the smallest estimate, if it is
+    // within [`checked_loss`] ([`ode_down`] alone where its estimate is below [`ODE_PREFERRED`]).
+    let transformed = || {
+        if exact_difference(a, b) && !is_nonpos_int(two - b) {
+            recurrence_down(a2, two - b, x).map(|(u, l)| (u.mul(pow_sc(x, one - b)), l))
         } else {
-            within(non_integer_b_once, LAST_LOSS)
+            None
         }
-    })
+    };
+    let ode = ode_down(a, b, x);
+    let best = if ode.is_some_and(|(u, l)| u.m.is_finite() && l <= ODE_PREFERRED) {
+        ode
+    } else {
+        [ode, recurrence_down(a, b, x), transformed()]
+            .into_iter()
+            .flatten()
+            .filter(|(u, _)| u.m.is_finite())
+            .min_by(|p, q| p.1.total_cmp(&q.1))
+    };
+    best.and_then(|(u, l)| (l <= checked_loss::<T>()).then_some(u))
+        .or_else(|| {
+            if b == b.floor() {
+                None
+            } else {
+                within(non_integer_b_once, LAST_LOSS)
+            }
+        })
 }
 
 /// Starting points `x0` of [`ode_down`]: the asymptotic expansion reaches `epsilon` there for moderate
@@ -594,15 +620,84 @@ fn rgamma_sc<T: Real>(a: T) -> Sc<T> {
     r
 }
 
-/// `U(a, b, x)` by integrating Kummer's equation `x u'' + (b - x) u' - a u = 0` from the
-/// asymptotic expansion (DLMF 13.7.3, `U` and `U' = -a U(a+1, b+1, x)`) at `x0 > x` down to `x`.
+/// One Taylor step of Kummer's equation `x u'' + (b - x) u' - a u = 0` from `xc` to `xc + h`
+/// (`|h| <= xc / 2`) for the values `(u, u')` at `xc`: the value and derivative at `xc + h` and the
+/// cancellation of the value's sum (sum of absolute terms over the value). `None` where the series
+/// does not converge within [`ODE_TERMS`] terms or overflows.
 ///
-/// Towards smaller `x` the solution `U` dominates the other solution `e^x x^(a-b) ...` of the
-/// equation (it decays like `e^(-x)` relative to `U`), so the integration is stable, unlike the
-/// series at the origin, which loses `e^x`. Each step is a Taylor series at the current point
-/// `x_c` (radius `x_c`, the singularity is at `0`) with step `-x_c/2`, so about `log2(x0/x)`
-/// steps of at most [`ODE_TERMS`] terms (DLMF 13.2.1 gives the recurrence of the coefficients).
-fn ode_down<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
+/// The series is summed in the scaled coefficients `d_j = c_j xc^j`, so that the powers are `r^j`,
+/// `r = h / xc`, `|r| <= 1/2`, and cannot overflow: `d_0 = u`, `d_1 = xc u'`,
+/// `d_(j+2) = [(xc - b - j)(j + 1) d_(j+1) + (j + a) xc d_j] / ((j + 2)(j + 1))` (DLMF 13.2.1).
+fn taylor_step<T: Real>(a: T, b: T, xc: T, h: T, u: T, du: T) -> Option<(T, T, f64)> {
+    let one = T::one();
+    let r = div(h, xc);
+    let mut d0 = u;
+    let mut d1 = mul(xc, du);
+    let mut rp = one; // r^j
+    let mut val = u;
+    let mut dval = T::zero();
+    let mut abs = u.abs();
+    let mut small = 0;
+    let tol = T::epsilon() * k(1.0 / 64.0);
+    for j in 0..ODE_TERMS {
+        let jf = k::<T>(j as f64);
+        let d2 = div(
+            mul(mul(xc - b - jf, jf + one), d1) + mul(mul(jf + a, xc), d0),
+            mul(jf + k(2.0), jf + one),
+        );
+        let rold = rp;
+        rp = mul(rp, r); // r^(j+1)
+        let t1 = mul(d1, rp); // d_(j+1) r^(j+1)
+        val = val + t1;
+        abs = abs + t1.abs();
+        dval = dval + mul(mul(jf + one, d1), rold);
+        d0 = d1;
+        d1 = d2;
+        if !val.is_finite() {
+            return None;
+        }
+        // Ended on two consecutive terms below `tol` of the value and of the derivative (in
+        // value units, `r u'`; its term is `(j + 1) t1`): a single small term can be followed by
+        // a large one (#143: `hyperu(-35.94, 0.00227, 0.2201)` in `f64` stopped on one, 14
+        // times beyond the a priori bound).
+        let scale = val.abs().max(mul(dval, r).abs());
+        if mul(jf + one, t1).abs() <= tol * scale {
+            small += 1;
+            if small >= 2 && j > 4 {
+                if !dval.is_finite() {
+                    return None;
+                }
+                // u' = sum (j+1) c_(j+1) h^j = sum (j+1) d_(j+1) r^j / xc
+                let rho = (abs / val.abs()).approx_f64();
+                return Some((val, div(dval, xc), rho));
+            }
+        } else {
+            small = 0;
+        }
+    }
+    None
+}
+
+/// `U(a, b, x)` by integrating Kummer's equation `x u'' + (b - x) u' - a u = 0` from the
+/// asymptotic expansion (DLMF 13.7.3, `U` and `U' = -a U(a+1, b+1, x)`) at `x0 > x` down to `x`,
+/// in Taylor steps ([`taylor_step`]) of at most `x_c / 2` (the singularity is at `0`) and
+/// [`ODE_STEP`].
+///
+/// Where `x` is large against `|a|` the solution `U` dominates the other solution
+/// `e^x x^(a-b) ...` towards smaller `x`, so the integration is stable, unlike the series at the
+/// origin, which loses `e^x`. For a negative `a` below `x / 4` or so the solutions oscillate and `U`
+/// is no longer dominant (#155: `hyperu(-132.88, 0.2534, 0.5119)` in `f64` was wrong by `1.8e-4`,
+/// `1.5e5` times the a priori bound). So the error is estimated, as in `hyp2f1`'s `ode`: an error
+/// `rho_k eps (|U(x_k)|, |U'(x_k)|)` made at the point `x_k` (`rho_k` the cancellation of the step's
+/// Taylor sum) reaches the result as `|r_k| . (|U(x_k)|, |U'(x_k)|)`, where `r_k` is the first row
+/// of the transfer matrix from `x_k` to `x`. It is the product of the steps' own matrices (the
+/// solutions with `(1, 0)` and `(0, 1)` at the start of each step, two more Taylor sums per step),
+/// carried backwards from `r = (1, 0)` at `x`; one long-range basis would turn parallel to `U`
+/// where `U` dominates and overstate the transfer by its growth. The start values (the asymptotic
+/// expansion, relative error `eps`) reach the result through `r_0`. The result is returned with
+/// the log2 of the sum over the steps and the start, relative to `|U(x)|` (in units of `eps`); the
+/// caller compares it with [`checked_loss`].
+fn ode_down<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
     let one = T::one();
     let xf = x.approx_f64();
     if xf < ODE_FROM {
@@ -625,7 +720,12 @@ fn ode_down<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     let mut u = u0.m;
     let ratio = Sc::new(-a).mul(u1);
     let mut du = ldexp(ratio.m, (ratio.e - s).clamp(-3000, 3000) as i32);
-    let eps = T::epsilon();
+    // log2 |U(x0)|, |U'(x0)|.
+    let lg = |m: T, e: i64| m.approx_f64().abs().log2() + e as f64;
+    let (lu0, ldu0) = (lg(u, s), lg(du, s));
+    // Per point x_k after a step: the step's matrix (the values at x_k of the solutions with
+    // (1, 0) and (0, 1) at x_(k-1); rows u, u'), scaled by 2^-em, and log2 rho_k, |U|, |U'|.
+    let mut path: Vec<([f64; 4], i32, f64, f64, f64)> = Vec::new();
     let mut steps = 0;
     while xc > x {
         steps += 1;
@@ -638,58 +738,18 @@ fn ode_down<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
         let h_max = (xc * k(0.5)).min(k(ODE_STEP));
         let xn = if xc - x <= h_max { x } else { xc - h_max };
         let h = xn - xc;
-        // Taylor series at xc in the scaled coefficients d_j = c_j xc^j (so that the powers are
-        // r^j, |r| <= 1/2, and cannot overflow): d_0 = u, d_1 = xc u',
-        // d_(j+2) = [(xc - b - j)(j + 1) d_(j+1) + (j + a) xc d_j] / ((j + 2)(j + 1)).
-        let r = div(h, xc);
-        let mut d0 = u;
-        let mut d1 = mul(xc, du);
-        let mut rp = one; // r^j
-        let mut val = u;
-        let mut dval = T::zero();
-        let mut abs = u.abs();
-        let mut converged = false;
-        let mut small = 0;
-        let tol = eps * k(1.0 / 64.0);
-        for j in 0..ODE_TERMS {
-            let jf = k::<T>(j as f64);
-            let d2 = div(
-                mul(mul(xc - b - jf, jf + one), d1) + mul(mul(jf + a, xc), d0),
-                mul(jf + k(2.0), jf + one),
-            );
-            let rold = rp;
-            rp = mul(rp, r); // r^(j+1)
-            let t1 = mul(d1, rp); // d_(j+1) r^(j+1)
-            val = val + t1;
-            abs = abs + t1.abs();
-            dval = dval + mul(mul(jf + one, d1), rold);
-            d0 = d1;
-            d1 = d2;
-            if !val.is_finite() {
-                return None;
-            }
-            // Ended on two consecutive terms below `tol` of the value and of the derivative (in
-            // value units, `r u'`; its term is `(j + 1) t1`): a single small term can be followed by
-            // a large one (#143: `hyperu(-35.94, 0.00227, 0.2201)` in `f64` stopped on one, 14
-            // times beyond the a priori bound).
-            let scale = val.abs().max(mul(dval, r).abs());
-            if mul(jf + one, t1).abs() <= tol * scale {
-                small += 1;
-                if small >= 2 && j > 4 {
-                    converged = true;
-                    break;
-                }
-            } else {
-                small = 0;
-            }
-        }
-        if !converged || !dval.is_finite() {
+        let (val, dval, rho) = taylor_step(a, b, xc, h, u, du)?;
+        if rho > 1e12 {
             return None;
         }
-        let dval = div(dval, xc); // u' = sum (j+1) c_(j+1) h^j = sum (j+1) d_(j+1) r^j / xc
-        if abs.approx_f64() > 1e12 * val.abs().approx_f64() {
-            return None;
-        }
+        let (p, dp, _) = taylor_step(a, b, xc, h, one, T::zero())?;
+        let (q, dq, _) = taylor_step(a, b, xc, h, T::zero(), one)?;
+        let m = [p, q, dp, dq].map(|v| v.approx_f64());
+        let em = m
+            .iter()
+            .fold(0.0f64, |acc, v| acc.max(v.abs()))
+            .log2()
+            .floor() as i32;
         u = val;
         du = dval;
         xc = xn;
@@ -701,14 +761,172 @@ fn ode_down<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
             du = ldexp(du, -ex);
             s += i64::from(ex);
         }
+        path.push((
+            m.map(|v| ldexp::<f64>(v, -em)),
+            em,
+            rho.max(1.0).log2(),
+            lg(u, s),
+            lg(du, s),
+        ));
     }
-    Some(Sc { m: u, e: s }.norm())
+    let result = Sc { m: u, e: s }.norm();
+    if !result.m.is_finite() || result.m == T::zero() {
+        return None;
+    }
+    // The error estimate (see above), in log2: the row r of the transfer matrix from x_k to x,
+    // carried backwards through the steps' matrices (r = (1, 0) at x), scaled by 2^lr.
+    let lux = path.last()?.3;
+    let (mut r0, mut r1, mut lr) = (1.0f64, 0.0f64, 0.0f64);
+    let mut lost = f64::NEG_INFINITY;
+    for &(m, em, lrho, luk, lduk) in path.iter().rev() {
+        let lak = log2_sum(r0.abs().log2() + luk, r1.abs().log2() + lduk) + lr + lrho - lux;
+        if lak.is_nan() {
+            return None;
+        }
+        lost = log2_sum(lost, lak);
+        // r M (the matrix maps (u, u') at x_(k-1) to x_k).
+        (r0, r1) = (r0 * m[0] + r1 * m[2], r0 * m[1] + r1 * m[3]);
+        lr += f64::from(em);
+        let big = r0.abs().max(r1.abs());
+        if !(big > 0.0 && big.is_finite()) {
+            return None;
+        }
+        let er = big.log2().floor() as i32;
+        (r0, r1) = (ldexp::<f64>(r0, -er), ldexp::<f64>(r1, -er));
+        lr += f64::from(er);
+    }
+    // The start values at x0 (the asymptotic expansion, relative error eps).
+    lost = log2_sum(
+        lost,
+        log2_sum(r0.abs().log2() + lu0, r1.abs().log2() + ldu0) + lr - lux,
+    );
+    if lost.is_nan() {
+        return None;
+    }
+    Some((result, lost))
+}
+
+/// `U(a, b, x)` for a negative non-integer `a` by the recurrence in `a` (DLMF 13.3.7,
+/// `U(a' - 1) = (2a' + x - b) U(a') - a' (a' - b + 1) U(a' + 1)`) run downwards from `a0 = a + n`,
+/// the first `n > -a` where [`ratio_in_a`] applies, with `U(a0)` from [`wronskian`] and
+/// `U(a0 + 1) = U(a0) U(a0 + 1) / U(a0)`.
+///
+/// For a negative `a` with `x` well below `4 |a|` both solutions of the recurrence oscillate with
+/// comparable size, so the errors grow slowly (#155: there [`ode_down`] amplifies its errors by up
+/// to `1e12`). Where the roles of the solutions change on the way (the product `a' (a' - b + 1)`
+/// negative, `a'` between `0` and `b - 1`) they can grow fast, so the error is estimated as in
+/// [`ode_down`]: the first row `r` of the transfer matrix from the state `(U(a'), U(a' + 1))` to
+/// `U(a)` is carried backwards through the step matrices `[[2a' + x - b, -a' (a' - b + 1)], [1, 0]]`;
+/// the error of a step (the cancellation `rho_k` of its two terms times the new value) reaches the
+/// result through `r_0`, and the start values (a few `eps`) through the row at `a0`. The result is
+/// returned with the log2 of the sum relative to `|U(a)|`.
+fn recurrence_down<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
+    let one = T::one();
+    if a >= T::zero() || a.is_nan() || a == a.floor() {
+        return None;
+    }
+    let (af, bf, xf) = (a.approx_f64(), b.approx_f64(), x.approx_f64());
+    // At most [`MAX_TERMS`] steps (the work and the path of the estimate are `O(n)`).
+    if -af > MAX_TERMS as f64 {
+        return None;
+    }
+    let n0 = (-af).ceil() as usize + 1;
+    let n = (n0..n0 + 64).find(|&n| {
+        let a0 = af + n as f64;
+        miller_valid(a0, bf, xf) && miller_start::<T>(a0, xf) <= MAX_MILLER
+    })?;
+    let a0 = a + k::<T>(n as f64);
+    let start = wronskian(a0, b, x)?;
+    let r = ratio_in_a(a0, b, x)?;
+    // U(a') and U(a' + 1) in units of 2^s.
+    let (mut u0, mut u1, mut s) = (start.m, start.m * r, start.e);
+    let lg = |m: T, e: i64| m.approx_f64().abs().log2() + e as f64;
+    let (lua0, lua1) = (lg(u0, s), lg(u1, s));
+    // Per step: (alpha, beta, log2 rho, log2 |U_new|).
+    let mut path: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let ap = a0 - k::<T>(i as f64);
+        let alpha = ap + ap + x - b;
+        let beta = -(ap * (ap - b + one));
+        let (t0, t1) = (mul(alpha, u0), mul(beta, u1));
+        let um = t0 + t1;
+        let rho = ((t0.abs() + t1.abs()) / um.abs()).approx_f64();
+        (u1, u0) = (u0, um);
+        if !u0.is_finite() || u0 == T::zero() || !rho.is_finite() {
+            return None;
+        }
+        let h = u0.abs().approx_f64().max(u1.abs().approx_f64());
+        if !(1e-100..=1e100).contains(&h) {
+            let ex = h.log2().floor() as i32;
+            u0 = ldexp(u0, -ex);
+            u1 = ldexp(u1, -ex);
+            s += i64::from(ex);
+        }
+        path.push((
+            alpha.approx_f64(),
+            beta.approx_f64(),
+            rho.max(1.0).log2(),
+            lg(u0, s),
+        ));
+    }
+    let result = Sc { m: u0, e: s }.norm();
+    if !result.m.is_finite() {
+        return None;
+    }
+    // The row r of the transfer matrix from the state (U(a'), U(a' + 1)) to U(a), carried backwards
+    // through the step matrices [[alpha, beta], [1, 0]] (r = (1, 0) at the end), scaled by 2^lr.
+    let lu = lg(u0, s);
+    let (mut r0, mut r1, mut lr) = (1.0f64, 0.0f64, 0.0f64);
+    let mut lost = f64::NEG_INFINITY;
+    for &(alpha, beta, lrho, lnew) in path.iter().rev() {
+        // The error of the step lands on the first component of the state it produced.
+        let lak = r0.abs().log2() + lr + lnew + lrho - lu;
+        if lak.is_nan() {
+            return None;
+        }
+        lost = log2_sum(lost, lak);
+        (r0, r1) = (r0 * alpha + r1, r0 * beta);
+        let big = r0.abs().max(r1.abs());
+        if !(big > 0.0 && big.is_finite()) {
+            return None;
+        }
+        let er = big.log2().floor() as i32;
+        (r0, r1) = (ldexp::<f64>(r0, -er), ldexp::<f64>(r1, -er));
+        lr += f64::from(er);
+    }
+    // The start values (Miller's ratio and the Wronskian, a few eps).
+    lost = log2_sum(
+        lost,
+        log2_sum(r0.abs().log2() + lua0, r1.abs().log2() + lua1) + lr - lu,
+    );
+    if lost.is_nan() {
+        return None;
+    }
+    Some((result, lost))
 }
 
 /// Longest step of [`ode_down`] (the amplification of round-off is `e^step` per step).
 const ODE_STEP: f64 = 8.0;
 /// Longest Taylor series of one step of [`ode_down`].
 const ODE_TERMS: usize = 400;
+/// log2 of the largest estimated amplification of rounding errors (in units of `eps`) for which
+/// [`ode_down`] or [`recurrence_down`] is used: 20 for `f64` (32 of 52 bits kept), 24 for
+/// double-double (80 of 104). The estimates add the absolute contributions of every step, so
+/// they exceed the measured errors (`2^18.7` estimated, `2^15` measured at
+/// `hyperu(-132.88, 0.2534, 0.5119)`); on 1,263 random points (#155) these limits gave the most
+/// points within the a priori bound of `tests/hypergeometric.rs` without one that `main` had
+/// within it falling outside.
+fn checked_loss<T: Real>() -> f64 {
+    if -T::epsilon().approx_f64().log2() > 80.0 {
+        24.0
+    } else {
+        20.0
+    }
+}
+
+/// log2 of the estimated amplification below which [`ode_down`] is taken without trying
+/// [`recurrence_down`] (the common case, `x` large against `abs(a)`, costs one integration).
+const ODE_PREFERRED: f64 = 6.0;
 
 /// `U(a, b, x)`.
 pub(crate) fn hyperu<T: Real>(a: T, b: T, x: T) -> T {

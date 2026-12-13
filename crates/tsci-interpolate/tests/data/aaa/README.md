@@ -132,8 +132,9 @@ roots of the four rounding-level fits are checked as maps of SciPy's weights, an
 Eigenvalues at infinity. The pencil of poles and roots has `B = diag(0, 1, ..., 1)`, so some eigenvalues are infinite.
 SciPy's `isfinite` drops those that LAPACK returns as `inf`; one that comes back as a huge finite number is kept
 (`runge_real`: a root of `-1.6e14`). colmat does the same on other inputs (`green_matsubara`: a root of `6e15`). Both sides of a
-comparison are cut at `1e12` times the scale of the support points; the crate itself, like SciPy, does not cut
-(`docs/upstream-issues.md`). A polynomial `y` (`y = x²`) has all its poles at infinity and a double root that no eigensolver
+comparison are cut at `1e12` times the scale of the support points (except `runge_real` roots, which are cut at `1e6` times
+the scale because its constant numerator produces a double eigenvalue at infinity whose rounding perturbation is `O(eps^(-1/2)) ~ 1e7`);
+the crate itself, like SciPy, does not cut (`docs/upstream-issues.md`). A polynomial `y` (`y = x²`) has all its poles at infinity and a double root that no eigensolver
 splits the same way (`±6e-8` here, `-5.6e-15` in SciPy, both `≈ sqrt(eps)`-consistent), so no such input is in the data.
 
 Choice of `clean_up_tol` in the `doublets` rows. The spurious poles have residues that are rounding noise, so which of them

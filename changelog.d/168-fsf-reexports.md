@@ -1,0 +1,1 @@
+Re-export the `struve` (Struve `H_ν`, `L_ν`), `jahnke_emden` (Jahnke–Emden `Λ_ν`) and `mathieu` (periodic Mathieu functions and characteristic values) modules of `few_special_functions`, now pinned at 0.2.2.
