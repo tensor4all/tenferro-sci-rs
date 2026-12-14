@@ -2,8 +2,9 @@
 //! arguments, written for the precision-adaptive scalar types.
 //!
 //! Written independently from DLMF chapter 13 (§13.2(i) the series, §13.2(vii) Kummer's
-//! transformation 13.2.39, §13.7(i) the asymptotic expansion 13.7.2); no code was
-//! translated and none of xsf's thresholds or fixed term counts is used.
+//! transformation 13.2.39, §13.7(i) the asymptotic expansion 13.7.2, §13.8(iii) Tricomi's
+//! Bessel-function expansion 13.8.12); no code was translated and none of xsf's thresholds or
+//! fixed term counts is used.
 //!
 //! * `x < 0`: `M(a, b, x) = e^x M(b - a, b, -x)` (13.2.39), so the argument `X = |x|` is
 //!   positive.
@@ -12,7 +13,10 @@
 //!   `Q = Γ(b)/Γ(b-a) cos(πa) X^(-a) Σ (a)_s (a-b+1)_s / (s! (-X)^s)`, used only when the
 //!   first sum reaches `Float::epsilon()` before its terms grow. For `x < 0` the products
 //!   `e^X e^(-X)` never form: `M(a, b, x) = P' + e^(-X) Q'`.
-//! * otherwise the convergent series `Σ (a)_k X^k / ((b)_k k!)`, at most [`MAX_TERMS`] terms.
+//! * large negative `a`: Tricomi's convergent Bessel-function expansion (13.8.12) in
+//!   `J_{b-1+n}(2 sqrt((b/2 - a) X))`, converging in `O(1)` terms without `O(|a|)` recurrences.
+//! * otherwise the convergent series `Σ (a)_k X^k / ((b)_k k!)`, at most [`MAX_TERMS`] terms,
+//!   or the contiguous recurrences / Taylor ODE integration where the series cancels.
 //!
 //! A negative integer `a` is a polynomial (an exactly terminating series); `a = b` is `e^x`.
 //! Where neither the expansion nor the series converges within the term limit (large `|a|`
@@ -24,7 +28,7 @@
 
 use super::elementary::cospi;
 use super::hyp2f1::{exp_sc, gamma_quotient, is_nonpos_int, pow_sc, rescale, Sc, MAX_TERMS};
-use super::{ldexp, mul};
+use super::{div, ldexp, mul, sqrt};
 use crate::real::{k, Real};
 
 /// Longest degree of [`laguerre_recurrence`] (work `O(m)`).
@@ -127,6 +131,132 @@ fn asymptotic<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, Sc<T>, Sc<T>)> {
 /// Longest recurrence in `a` or `b` of [`downward_recurrence`] and [`b_recurrence`].
 const MAX_RECURRENCE: f64 = 4_194_304.0;
 
+/// Maximum number of terms of Tricomi's Bessel-function expansion ([`tricomi_bessel`]).
+const MAX_TRICOMI_TERMS: usize = 256;
+
+/// Maximum cancellation (relative to the oscillation envelope) accepted from [`tricomi_bessel`].
+const TRICOMI_MAX_CANC: f64 = 32.0;
+
+/// `M(a, b, X)` for `X > 0`, `a < 0`, `kappa = b / 2 - a > 16`, `b` not a non-positive integer,
+/// by Tricomi's convergent Bessel-function expansion (DLMF 13.8.12, Buchholz/Tricomi):
+/// `M(a, b, X) = Γ(b) e^(X/2) (kappa X)^(-(b-1)/2) Σ_{n>=0} c_n J_{b-1+n}(2 sqrt(kappa X))`,
+/// where `c_0 = 1`, `c_1 = 0`, `c_2 = (b / 2) alpha`, and
+/// `n c_n = (n - 2 + b) alpha c_{n-2} - beta c_{n-3}` (`n >= 3`), with
+/// `alpha = X / (4 kappa)` and `beta = X^(3/2) / (4 sqrt(kappa))`.
+///
+/// Converges in O(1) terms for large `|a|` when `beta` and `|b| alpha` are moderate, avoiding
+/// the O(|a|) recurrences (and their `2^22` step cap and `f64` rounding drift; #138).
+fn tricomi_bessel<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
+    let zero = T::zero();
+    let one = T::one();
+    if !(a < zero && x > zero) || is_nonpos_int(b) || x.approx_f64() > 1e12 {
+        return None;
+    }
+    let half = k::<T>(0.5);
+    let kappa = b * half - a;
+    let kf = kappa.approx_f64();
+    if !kf.is_finite() || kf <= 16.0 {
+        return None;
+    }
+    let xf = x.approx_f64();
+    let sq = if kf > 1e150 || xf > 1e150 || kf < 1e-150 || xf < 1e-150 {
+        mul(sqrt(kappa), sqrt(x))
+    } else {
+        sqrt(mul(kappa, x))
+    };
+    let w = sq + sq;
+    let wf = w.approx_f64();
+    if !wf.is_finite() || wf <= 0.0 {
+        return None;
+    }
+    let u = div(x, w);
+    let alpha = div(x, kappa) * k(0.25);
+    let beta = mul(x * half, u);
+    let (af, bf, betaf) = (alpha.approx_f64(), b.abs().approx_f64(), beta.approx_f64());
+    if !(af.is_finite() && betaf.is_finite()) || betaf > 12.0 || bf * af > 6.0 {
+        return None;
+    }
+    let nu = b - one;
+    let j0 = super::bessel_jv::jv(nu, w);
+    let j1 = super::bessel_jv::jv(nu + one, w);
+    if !(j0.is_finite() && j1.is_finite()) || (j0 == zero && j1 == zero) {
+        return None;
+    }
+    let amp = j0.abs().max(j1.abs());
+    let rec_limit = 0.9 * wf;
+    let nuf = nu.approx_f64();
+    let can_recur_start = nuf.abs() <= rec_limit;
+    let tiny = T::epsilon() * k(1.0 / 32.0);
+    let two = k::<T>(2.0);
+
+    let mut sum = j0;
+    let mut abs_sum = j0.abs();
+    let (mut c_m3, mut c_m2, mut c_m1) = (one, zero, mul(b * half, alpha));
+    let (mut j_m2, mut j_m1) = (j0, j1);
+    let mut small = 0usize;
+    let mut converged = false;
+
+    for n in 2..MAX_TRICOMI_TERMS {
+        let nf = k::<T>(n as f64);
+        let cn = if n == 2 {
+            c_m1
+        } else {
+            let next = (mul(mul(nf - two + b, alpha), c_m2) - mul(beta, c_m3)) / nf;
+            c_m3 = c_m2;
+            c_m2 = c_m1;
+            c_m1 = next;
+            next
+        };
+        if !cn.is_finite() {
+            return None;
+        }
+        let jn = if can_recur_start && (nuf + n as f64).abs() <= rec_limit {
+            let mu = nu + k::<T>((n - 1) as f64);
+            mul(div(two * mu, w), j_m1) - j_m2
+        } else {
+            super::bessel_jv::jv(nu + nf, w)
+        };
+        j_m2 = j_m1;
+        j_m1 = jn;
+        if !jn.is_finite() {
+            return None;
+        }
+        let term = mul(cn, jn);
+        sum = sum + term;
+        abs_sum = abs_sum + term.abs();
+        if !abs_sum.is_finite() {
+            return None;
+        }
+        let scale = sum.abs().max(amp * k(1e-100));
+        let bound = cn.abs() * amp.max(jn.abs());
+        if n >= 3 && term.abs() <= tiny * scale && bound <= tiny * scale {
+            small += 1;
+            if small >= 3 {
+                converged = true;
+                break;
+            }
+        } else {
+            small = 0;
+        }
+    }
+    if !converged {
+        return None;
+    }
+    let ref_amp = if wf >= 2.0 {
+        sum.abs().max(amp)
+    } else {
+        sum.abs()
+    };
+    let canc = (abs_sum / ref_amp).approx_f64();
+    if !canc.is_finite() || canc > TRICOMI_MAX_CANC {
+        return None;
+    }
+    let pref = gamma_quotient(&[b], &[])
+        .mul(exp_sc(x * half))
+        .mul(pow_sc(sq, one - b));
+    Some(pref.scale(sum))
+}
+
 /// The cancellation `Σ|t| / |Σ t|` of the series above which [`positive_argument`] does not use it
 /// for a negative `a` with `b > 0` (the recurrence in `a` is then used), and for `b < 0`.
 const SERIES_CANCELLATION: f64 = 16.0;
@@ -150,6 +280,20 @@ pub(crate) fn series_sc<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
     // For `b < 0` the terms can grow again by up to `e^X`-like factors before `past`, so the series
     // is not ended before it.
     let must_pass = b < T::zero();
+    let cap = MAX_TERMS as f64;
+    if must_pass && past >= cap {
+        return None;
+    }
+    let (af, bf, xf) = (a.approx_f64(), b.approx_f64(), x.approx_f64().abs());
+    if bf > 0.0 && xf.is_finite() {
+        let ratio_at = |n: f64| ((af + n) * xf / ((bf + n) * (n + 1.0))).abs();
+        if af >= 0.0 && ratio_at(0.0) > 0.61 && ratio_at(cap - 1.0) > 0.61 {
+            return None;
+        }
+        if af <= -cap && ratio_at(cap - 1.0) > 0.61 {
+            return None;
+        }
+    }
     let tiny = eps * k(1.0 / 256.0);
     for n in 0..MAX_TERMS {
         let nf = k::<T>(n as f64);
@@ -552,10 +696,16 @@ fn ode<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     if x <= z0 || x.is_nan() || b + one == T::zero() {
         return None;
     }
+    let (af, bf, xf) = (a.abs().approx_f64(), b.abs().approx_f64(), x.approx_f64());
+    // Lower bound on the step count: `h <= 6 / (1 + sqrt(|a| / z))`, so integrating `1 / h` from
+    // `z0` to `x` needs at least `(xf - z0) / 6 + sqrt(|a|) * (sqrt(xf) - sqrt(z0)) / 3` steps.
+    let est_steps = (xf - ODE_START) / 6.0 + af.sqrt() * (xf.sqrt() - ODE_START.sqrt()) / 3.0;
+    if !est_steps.is_finite() || est_steps > (ODE_MAX_STEPS as f64) * 1.1 {
+        return None;
+    }
     let y0 = positive_argument_inner(a, b, z0, false, true)?;
     let d0 = positive_argument_inner(a + one, b + one, z0, false, true)?.scale(a / b);
     let (mut y, mut dy, mut e) = common(y0, d0);
-    let (af, bf, xf) = (a.abs().approx_f64(), b.abs().approx_f64(), x.approx_f64());
     let eps = T::epsilon();
     let mut z = z0;
     for _ in 0..ODE_MAX_STEPS {
@@ -606,6 +756,85 @@ fn ode<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     None
 }
 
+/// Proves overflow of `M(a, b, X)` (after multiplying by `2^-x_bits` for Kummer's `e^-X`) when
+/// `a > 0`, `X > 0`, `b` is not a non-positive integer, and every term past `n > max(0, -b) + 2`
+/// has the same sign as the running sum and already exceeds `2^(2400 + x_bits)`.
+///
+/// Avoids wasting `MAX_TERMS` iterations in `series_sc` (or returning NaN from `chgm`) for huge
+/// positive `a` like `hyp1f1(3e9, -2.5, 0.5) = -inf` or `hyp1f1(1e15, 2.5, 0.5) = +inf`.
+fn positive_series_overflow<T: Real>(a: T, b: T, x: T, x_bits: i64) -> Option<Sc<T>> {
+    let zero = T::zero();
+    let one = T::one();
+    if !(a > zero && x > zero) || is_nonpos_int(b) {
+        return None;
+    }
+    let past = (-b).approx_f64().max(0.0) + 2.0;
+    if past > 2000.0 {
+        return None;
+    }
+    let limit = 2400_i64.saturating_add(x_bits.max(0));
+    let mut t = one;
+    let mut te = 0i64;
+    let mut sum = one;
+    let mut e = 0i64;
+    for n in 0..2048usize {
+        let nf = k::<T>(n as f64);
+        let num = a + nf;
+        let den = (b + nf) * (nf + one);
+        // Form `num * x / den` in scaled arithmetic so huge `a * x` does not overflow.
+        let step = Sc::new(num).mul(Sc::new(x)).mul({
+            let sd = Sc::new(den);
+            if sd.m == zero || !sd.m.is_finite() {
+                return None;
+            }
+            Sc {
+                m: one / sd.m,
+                e: -sd.e,
+            }
+            .norm()
+        });
+        let nt = Sc { m: t, e: te }.mul(step);
+        if nt.m == zero || !nt.m.is_finite() {
+            return None;
+        }
+        t = nt.m;
+        te = nt.e;
+        let mut d = te - e;
+        if d > 900 {
+            sum = ldexp(sum, -(d.min(1100) as i32));
+            e = te;
+            d = 0;
+        }
+        let contrib = if d < -1100 {
+            zero
+        } else {
+            ldexp(t, d.min(1100) as i32)
+        };
+        sum = sum + contrib;
+        let h = sum.approx_f64().abs();
+        if !h.is_finite() {
+            return None;
+        }
+        if h > 1e200 {
+            let ex = h.log2().floor() as i32;
+            sum = ldexp(sum, -ex);
+            e += i64::from(ex);
+        }
+        let same_sign = (sum > zero && t > zero) || (sum < zero && t < zero);
+        if (n as f64) > past && same_sign && e > limit {
+            return Some(Sc {
+                m: T::infinity().copysign(sum),
+                e: 0,
+            });
+        }
+        if (n as f64) > past && step.e < 0 {
+            // Terms are already shrinking: will not overflow further.
+            return None;
+        }
+    }
+    None
+}
+
 /// `M(a, b, X)` for `X > 0` (after Kummer's transformation), `b` not a non-positive integer, as a
 /// scaled number; `None` where no algorithm applies.
 fn positive_argument<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
@@ -633,9 +862,25 @@ fn positive_argument_inner<T: Real>(
             return Some(total);
         }
     }
-    if is_nonpos_int(a) {
-        // A polynomial: the exact recurrence in the degree.
+    if is_nonpos_int(a) && (-a).approx_f64() <= 256.0 {
+        // A small-degree polynomial: the exact recurrence in the degree.
         return laguerre_recurrence((-a).approx_f64() as usize, b, x);
+    }
+    // For large negative `a` where the Kummer series would cancel heavily, try Tricomi's Bessel
+    // expansion before summing up to `MAX_TERMS` series terms or running an O(|a|) recurrence (#138).
+    let (af, bf, xf) = (a.approx_f64(), b.approx_f64(), x.approx_f64());
+    if af < -64.0
+        && (-af) * xf > 16.0 * (bf.abs() + 1.0)
+        && let Some(v) = tricomi_bessel(a, b, x)
+    {
+        return Some(v);
+    }
+    if is_nonpos_int(a) {
+        // Large-degree polynomial where Tricomi did not apply: try Laguerre recurrence (up to
+        // `MAX_DEGREE`), else fall through to `ode` / series.
+        if let Some(v) = laguerre_recurrence((-a).approx_f64() as usize, b, x) {
+            return Some(v);
+        }
     }
     let series = series_sc(a, b, x);
     if let Some((s, cancellation)) = series
@@ -643,9 +888,18 @@ fn positive_argument_inner<T: Real>(
     {
         return Some(s);
     }
+    if af < -16.0
+        && let Some(v) = tricomi_bessel(a, b, x)
+    {
+        return Some(v);
+    }
     let recurrence = if b > T::zero() {
         if a >= T::zero() {
             None
+        } else if allow_ode && x >= k(ODE_FROM) && af < -4096.0 {
+            ode(a, b, x)
+                .or_else(|| negative_a_recursion(a, b, x))
+                .or_else(|| downward_recurrence(a, b, x))
         } else if x >= b
             && let Some(v) = negative_a_recursion(a, b, x)
         {
@@ -657,6 +911,10 @@ fn positive_argument_inner<T: Real>(
         }
     } else if a > T::zero() {
         negative_b_wronskian(a, b, x).or_else(|| b_recurrence(a, b, x))
+    } else if allow_ode && x >= k(ODE_FROM) && af < -4096.0 {
+        ode(a, b, x)
+            .or_else(|| negative_a_recursion(a, b, x))
+            .or_else(|| b_recurrence(a, b, x))
     } else {
         negative_a_recursion(a, b, x).or_else(|| b_recurrence(a, b, x))
     };
@@ -710,6 +968,24 @@ fn kummer<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
             return Some(total);
         }
     }
+    if ap > T::zero() && ap.approx_f64() > 1e5 {
+        let xxf = xx.approx_f64();
+        let x_bits = if neg {
+            if xxf > 1e12 {
+                i64::MAX / 2
+            } else {
+                (xxf / core::f64::consts::LN_2).ceil() as i64
+            }
+        } else {
+            0
+        };
+        if x_bits < i64::MAX / 4
+            && ap.approx_f64() * xxf > 1e6
+            && let Some(ov) = positive_series_overflow(ap, b, xx, x_bits)
+        {
+            return Some(ov);
+        }
+    }
     let sc = positive_argument_inner(ap, b, xx, true, !neg)?;
     Some(if neg { sc.mul(exp_sc(-xx)) } else { sc })
 }
@@ -727,7 +1003,8 @@ pub(crate) fn hyp1f1<T: Real>(a: T, b: T, x: T) -> T {
     }
     let zero = T::zero();
     let na = is_nonpos_int(a);
-    if is_nonpos_int(b) && !(na && a > b) {
+    let nb = is_nonpos_int(b);
+    if nb && !(na && a > b) {
         // A pole of the series before it terminates.
         return f64_kernel();
     }
@@ -740,12 +1017,8 @@ pub(crate) fn hyp1f1<T: Real>(a: T, b: T, x: T) -> T {
     if a == b {
         return exp_sc(x).value();
     }
-    if a.abs().approx_f64() > MAX_RECURRENCE {
-        // Beyond the lengths of the recurrences (the mapping table's fallback).
-        return f64_kernel();
-    }
-    if na {
-        // A polynomial: the series terminates.
+    if na && (nb || (-a).approx_f64() <= 256.0) {
+        // A polynomial ending before a pole of `b`, or of small degree: the exact recurrence.
         return match laguerre_recurrence((-a).approx_f64() as usize, b, x) {
             Some(v) if !v.m.is_nan() => v.value(),
             _ => f64_kernel(),

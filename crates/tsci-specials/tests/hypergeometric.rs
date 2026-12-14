@@ -23,6 +23,41 @@ use tsci_specials::Real;
 #[cfg(feature = "xprec")]
 use xprec::Df64;
 
+/// Shifted contiguous-relation terms can leave the f64 range even when the result is normal.
+/// References: mpmath 1.3.0, 500-bit precision, evaluated at the exact binary f64 inputs.
+/// Regenerate with `python3 tests/data/gen_hyp2f1_intermediate_range.py` from the crate.
+#[test]
+#[allow(clippy::excessive_precision)] // Retain the supplied mpmath reference digits.
+fn hyp2f1_small_c_intermediate_range() {
+    let cases = [
+        (20.0, 20.0, 1e-300, -1e16, 1.9999999999999159e-19),
+        (250.0, 250.0, 1e-200, -20.0, -3.8528700138418432e-130),
+        (300.0, 300.0, 1e-250, -10.0, 4.7772430924242495e-62),
+        (
+            1e-100,
+            20.0,
+            0.1,
+            1.0 - f64::EPSILON,
+            2.2661230753635862e212,
+        ),
+        (1e-300, 160.0, 0.2, 0.99, 6.6416073159033464e19),
+        (1e-100, 350.0, 0.1, 0.9, 4.2519851501573981e250),
+    ];
+    for (a, b, c, x, expected) in cases {
+        for (a, b) in [(a, b), (b, a)] {
+            let actual = tsci_specials::hyp2f1::<f64>(a, b, c, x);
+            let relative_error = ((actual - expected) / expected).abs();
+            println!("hyp2f1({a}, {b}, {c:e}, {x}) = {actual:.17e}; reference={expected:.17e}; rel={relative_error:.3e}");
+            assert!(
+                actual.is_finite(),
+                "nonfinite result for ({a}, {b}, {c}, {x})"
+            );
+            assert_eq!(actual.is_sign_negative(), expected.is_sign_negative());
+            assert!(relative_error <= 1e-11, "relative error {relative_error:e}");
+        }
+    }
+}
+
 /// The constant `C` of the a priori bound `C ε scale`.
 const CONSTANT: f64 = 64.0;
 
@@ -1177,5 +1212,184 @@ fn pfaff_prefactor_keeps_the_low_word_of_x() {
     assert!(
         rel <= bound,
         "got {got:?} for {want:?}: relative {rel:e} > {bound:e}"
+    );
+}
+
+/// #138: `hyp1f1(a, b, x)` with `|a| > 2^22` returned NaN in both `f64` and `Df64`, and just below
+/// `2^22` `f64` lost accuracy (`rel = 1.3e-7`, 2.2x the a priori bound). Reference: mpmath 1.3.0
+/// (2000 bits). Also checks explicit overflow (`±inf`) and `NaN` / pole cases for large `|a|`.
+#[test]
+fn issue138_hyp1f1_large_a_f64() {
+    let cases = [
+        (
+            -(2.0_f64.powi(22) + 2.0_f64.powi(-30)),
+            2.5_f64,
+            0.5_f64,
+            -4.462276479150152e-7_f64,
+            1e-10_f64,
+        ),
+        (
+            -(2.0_f64.powi(22) - 2.0_f64.powi(-31)),
+            2.5_f64 + 2.0_f64.powi(-32),
+            0.5_f64,
+            -4.462276471922378e-7_f64,
+            1e-10_f64,
+        ),
+    ];
+    for (a, b, x, want, rtol) in cases {
+        let got = tsci_specials::hyp1f1(a, b, x);
+        assert!(
+            got.is_finite(),
+            "hyp1f1({a:e}, {b:e}, {x:e}) = {got:?}, want {want:e}"
+        );
+        let rel = ((got - want) / want).abs();
+        assert!(
+            rel <= rtol,
+            "hyp1f1({a:e}, {b:e}, {x:e}) = {got:e}, want {want:e} (rel {rel:e} > {rtol:e})"
+        );
+    }
+    // Explicit overflow and non-finite / pole cases at large |a|.
+    assert_eq!(tsci_specials::hyp1f1(1e10_f64, 2.5, 0.5), f64::INFINITY);
+    assert_eq!(
+        tsci_specials::hyp1f1(1e10_f64, -2.5, 0.5),
+        f64::NEG_INFINITY
+    );
+    assert_eq!(tsci_specials::hyp1f1(-1e10_f64, 2.5, -0.5), f64::INFINITY);
+    assert!(tsci_specials::hyp1f1(f64::NAN, 2.5, 0.5).is_nan());
+    assert!(tsci_specials::hyp1f1(-1e7_f64, 2.5, f64::NAN).is_nan());
+    assert!(tsci_specials::hyp1f1(-1e7_f64, 0.0, 0.5).is_nan());
+}
+
+/// #138 in `Df64`: `|a| > 2^22` must not return NaN and must hold `Df64` accuracy.
+#[cfg(feature = "xprec")]
+#[test]
+fn issue138_hyp1f1_large_a_df64() {
+    let a = Df64::from(-(2.0_f64.powi(22) + 2.0_f64.powi(-30)));
+    let b = Df64::from(2.5);
+    let x = Df64::from(0.5);
+    let got = tsci_specials::hyp1f1(a, b, x);
+    let want = Df64::new_full(-4.462276479150152e-7, 7.8565066668885e-24);
+    assert!(got.is_finite(), "hyp1f1({a:?}, {b:?}, {x:?}) = {got:?}");
+    let rel = ((got - want) / want).abs().hi();
+    assert!(
+        rel <= 1e-24,
+        "hyp1f1({a:?}, {b:?}, {x:?}) = {got:?}, want {want:?} (rel {rel:e})"
+    );
+    assert_eq!(
+        tsci_specials::hyp1f1(Df64::from(1e10), Df64::from(2.5), Df64::from(0.5)).hi(),
+        f64::INFINITY
+    );
+    assert!(tsci_specials::hyp1f1(Df64::from(f64::NAN), Df64::from(2.5), Df64::from(0.5)).is_nan());
+}
+
+/// #139 / PR #205: every `f64` `hyp2f1` row in `tests/data/hyp2f1.csv` that hits the small-`|c|`
+/// path (`0 < |c| < 0.25`, `x < 1`, `a, b != c`) — including negative-numerator `x > 0` rows,
+/// zero-vicinity rows, `x < -2`, and `x > 0.99` — must stay inside the crate's strict a priori
+/// bound `64 * 2^-52 * (scale + m * |f|)` (with no `f64_region` relaxation) for both `(a, b)` and
+/// `(b, a)`.
+#[test]
+fn small_c_f64_meets_a_priori_bound() {
+    let mut checked = 0usize;
+    let mut neg_num_pos_x = 0usize;
+    let mut saw_review1 = false;
+    for row in rows("hyp2f1") {
+        if !row.is_f64() {
+            continue;
+        }
+        let h = row.hi();
+        let (a, b, c, x) = (h[0], h[1], h[2], h[3]);
+        if !(c != 0.0 && c.abs() < 0.25 && x < 1.0 && a != c && b != c) {
+            continue;
+        }
+        // Exclude rows in the documented `c - a - b` or `b - a` near-integer pole-cancellation
+        // regions whose stated tolerance is `2^-52 / dist` (checked by `f64_matches_mpmath`).
+        let dist = |d: f64| (d - d.round()).abs();
+        let pole_region = (x > 0.5 && x < 1.0 && dist(c - a - b) > 0.0 && dist(c - a - b) < 0.05)
+            || (x < -1.0 && dist(b - a) < 0.05);
+        if pole_region {
+            continue;
+        }
+        checked += 1;
+        if x > 0.0 && (a < 0.0 || b < 0.0) {
+            neg_num_pos_x += 1;
+        }
+        if (a, b, c, x) == (-14.2746, 12.8641, -5.804065879971913e-18, 0.8715) {
+            saw_review1 = true;
+        }
+        let m = recurrence_steps("hyp2f1", &h);
+        let strict_bound = CONSTANT
+            * (row.scaled(2.0_f64.powi(-52)) + 2.0_f64.powi(-52) * m * row.reference.0.abs());
+        for (p, q) in [(a, b), (b, a)] {
+            let got = tsci_specials::hyp2f1(p, q, c, x);
+            if let Err(msg) = compare(got, row.reference, strict_bound) {
+                panic!("line {} ({p}, {q}, {c}, {x}): {msg}", row.line);
+            }
+        }
+    }
+    // Reviewer's blocking-1 example (x > 0, negative numerator; mpmath 1.3.0 at 256/500 bits via
+    // `scripts/gen_specials_reference.py`: ref = (-2736890200171274.0, 0.09750969306316068),
+    // scale = 1.934365e+17). Asserted directly here because Df64 at x <= 0.5 hits the recurrence
+    // (rel 1.06e-26, within lib.rs's 5e-24 bound but above common_hyp's x <= 0.5 non-cancelling
+    // bound).
+    {
+        let (a, b, c, x) = (
+            -4.2340468182392925_f64,
+            12.102461160687742_f64,
+            -1.820781541250837e-15_f64,
+            0.4721548278352543_f64,
+        );
+        let reference = (-2736890200171274.0_f64, 0.09750969306316068_f64);
+        let m = recurrence_steps("hyp2f1", &[a, b, c, x]);
+        let strict_bound = CONSTANT
+            * (scaled_num("1.934365e+17", 2.0_f64.powi(-52))
+                + 2.0_f64.powi(-52) * m * reference.0.abs());
+        for (p, q) in [(a, b), (b, a)] {
+            let got = tsci_specials::hyp2f1(p, q, c, x);
+            if let Err(msg) = compare(got, reference, strict_bound) {
+                panic!("review2 ({p}, {q}, {c}, {x}): {msg}");
+            }
+        }
+    }
+    assert!(
+        checked >= 20 && neg_num_pos_x >= 6 && saw_review1,
+        "incomplete small-c coverage: checked={checked}, neg_num_pos_x={neg_num_pos_x}, saw_review1={saw_review1}"
+    );
+}
+
+/// #139: `f64` `hyp2f1(a, b, c, x)` with `|c| << 1` lost the low bits of `c` when recurring down
+/// from `c + n` (2.1% off at `c = 1e-14`). Reference: mpmath 1.3.0. Also checks explicit `NaN` and
+/// pole/overflow (`±inf`) cases around `c = 0`.
+#[test]
+fn issue139_hyp2f1_small_c_f64() {
+    let got = tsci_specials::hyp2f1(0.25_f64, 0.75, 1e-14, 0.5);
+    let want = 1.9849721357881182e13_f64;
+    assert!(got.is_finite(), "got non-finite {got:?}");
+    let rel = ((got - want) / want).abs();
+    assert!(
+        rel <= 1e-13,
+        "hyp2f1(0.25, 0.75, 1e-14, 0.5) = {got:.17e}, want {want:.17e} (rel {rel:e})"
+    );
+    // Explicit pole, overflow, and NaN cases near c = 0.
+    assert_eq!(
+        tsci_specials::hyp2f1(0.25_f64, 0.75, 0.0, 0.5),
+        f64::INFINITY
+    );
+    assert_eq!(
+        tsci_specials::hyp2f1(0.25_f64, 0.75, -5e-324, 0.5),
+        f64::NEG_INFINITY
+    );
+    assert_eq!(
+        tsci_specials::hyp2f1(0.25_f64, 0.75, 5e-324, 0.5),
+        f64::INFINITY
+    );
+    assert!(tsci_specials::hyp2f1(0.25_f64, 0.75, f64::NAN, 0.5).is_nan());
+    assert!(tsci_specials::hyp2f1(f64::INFINITY, 0.75, 1e-14, 0.5).is_nan());
+    assert_eq!(
+        tsci_specials::hyp2f1(0.25_f64, 0.75, 1e-14, f64::NEG_INFINITY),
+        0.0
+    );
+    assert_eq!(
+        tsci_specials::hyp2f1(0.25_f64, 0.75, 1e-14, 1.5),
+        f64::INFINITY
     );
 }
