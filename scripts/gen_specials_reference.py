@@ -3409,8 +3409,10 @@ HYP_REVIEW_HU = [
 
 HYP_TINY_C_H2 = [(0.25, 0.75, c, x) for c in (1e-305, -1e-305, -(2.0**-1010), 2.0**-1020) for x in (0.5, -0.75)]
 
-# #139: `|c|` in `[1e-18, 1e-12]` where xsf's `c + n` recurrence in `f64` dropped the low bits of `c`
-# (2.1% off at `(0.25, 0.75, 1e-14, 0.5)`, up to 19.2% on the scan points).
+# #139: `|c|` in `[1e-20, 0.25)` where xsf's `c + n` recurrence, `c_recurrence`, Cephes `hyp2f1ra`
+# / AMS 15.3.7, or `SERIES_LOSS` in `f64` dropped low bits of `c` or exceeded the a priori bound
+# (2.1% off at `(0.25, 0.75, 1e-14, 0.5)`, 48.8% off at the negative-numerator `x > 0` review point,
+# plus zero-vicinity, large negative `x`, and near-one `x > 0.99` regression rows from the 200k scan).
 HYP_SMALL_C_H2 = [
     (0.25, 0.75, 1e-14, 0.5),
     (0.25, 0.75, -1e-18, 0.5),
@@ -3422,6 +3424,20 @@ HYP_SMALL_C_H2 = [
     (13.5430, 14.0134, -5.3689e-14, -0.6053),
     (-10.4164, -9.7256, -7.7566e-13, -0.9313),
     (1.8613, 1.5728, 1.0141e-14, -1.3959),
+    # PR #205 review: x > 0 with negative numerator (both orders), zero-vicinity, x < -2, near x = 1.
+    # (The x = 0.4721548278352543 review point is asserted directly in tests/hypergeometric.rs
+    # `small_c_f64_meets_a_priori_bound`, as Df64 at x <= 0.5 uses the 5e-24 recurrence accuracy.)
+    (-14.2746, 12.8641, -5.804065879971913e-18, 0.8715),
+    (-16.02536124083801, 19.51850671944829, -1.9221018406169816e-16, 0.7016779337837118),
+    (-18.530589431451283, 14.750200543520517, -1.8148920046239397e-20, 0.8943431141132758),
+    (-7.808699729804372, 6.50421967375339, 5.131348580999156e-18, 0.8938523639233558),
+    (-7.519522798869813, 7.143585172704281, -3.615811569993662e-15, 0.546564359673892),
+    (7.611016164631803, -7.380681931900847, -3.649592956162504e-15, 0.5240847897578309),
+    (10.279412226768123, -11.795689924694754, -2.2884186936336187e-6, 0.6052084350692204),
+    (13.006871304641173, 10.332462506762198, -1.7113303865467628e-17, -1.284460370744447),
+    (14.774843175737342, 4.512263662904925, 3.418758849244814e-10, -2.824549405176244),
+    (-11.40127606672105, 11.398174175422962, -1.580120524722306e-17, 0.9999999999998692),
+    (-6.031111240902709, -6.186306833430345, 5.467590901895912e-13, -1.2081716504796267),
 ]
 
 # #158: a negative integer `c` and a polynomial that ends at or before its pole, where xsf's Cephes

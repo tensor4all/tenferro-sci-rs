@@ -1053,6 +1053,64 @@ fn below_one<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<T> {
     Some(pref.mul(s).value())
 }
 
+/// `2F1(a, b; c; x)` for `c > 0` (`c + 1` or `c + 2` in the small-`|c|` contiguous relation)
+/// evaluated in `f64`, preferring low-loss methods (`MILD_LOSS` series, then `ode` with its
+/// Wronskian error estimate) over recurrences or high-cancellation series (`SERIES_LOSS = 1e8`,
+/// which loses up to 8 digits in `f64`). Near `x = 1` (`x > 0.99`), `1 - z` loses bits in `ode`,
+/// while DLMF 15.8.4 in `w = 1 - x` converges cleanly, so [`hyp2f1`] answers directly.
+pub(crate) fn hyp2f1_small_c_term_f64(a: f64, b: f64, c_: f64, x: f64) -> f64 {
+    if !(a.is_finite() && b.is_finite() && c_.is_finite() && x.is_finite())
+        || x == 0.0
+        || x > 0.99
+        || a == 0.0
+        || b == 0.0
+        || is_nonpos_int(a)
+        || is_nonpos_int(b)
+        || is_nonpos_int(c_)
+        || a == c_
+        || b == c_
+    {
+        return hyp2f1::<f64>(a, b, c_, x);
+    }
+    if let Some(v) = below_one(a, b, c_, x, MILD_LOSS)
+        && !v.is_nan()
+    {
+        return v;
+    }
+    let mut direct = DirectSeries::new(a, b, c_, x);
+    if let Some(v) = direct.pick(MILD_LOSS) {
+        return v.value();
+    }
+    if let Some((v, lost)) = ode_with_loss(a, b, c_, x)
+        && !v.is_nan()
+        && lost <= 40.0
+    {
+        return v;
+    }
+    if let Some(v) = negative_parameter_recurrence(a, b, c_, x)
+        && !v.is_nan()
+    {
+        return v;
+    }
+    if x > 0.0
+        && let Some(v) = negative_parameter_recurrence_sc(c_ - a, c_ - b, c_, x)
+    {
+        let v = one_minus_pow(x, c_ - a - b).mul(v).value();
+        if !v.is_nan() {
+            return v;
+        }
+    }
+    below_one(a, b, c_, x, SERIES_LOSS)
+        .filter(|v| !v.is_nan())
+        .or_else(|| {
+            direct
+                .pick(SERIES_LOSS)
+                .map(|v| v.value())
+                .filter(|v| !v.is_nan())
+        })
+        .unwrap_or_else(|| crate::xsf::hyp2f1::hyp2f1(a, b, c_, x))
+}
+
 /// `2F1(a, b; c; x)`, `a`, `b`, `c` and `x` finite.
 pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
     let f64_kernel = || -> T {
@@ -1615,6 +1673,15 @@ const ODE_MAX_STEPS: usize = 8_000;
 /// `sum_k rho_k A_k` stays within the precision minus [`keep_bits`] (as the recurrences); `None`
 /// otherwise. Work `O(sqrt(|a b|) log|x|)` steps.
 fn ode<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
+    let (v, lost) = ode_with_loss(a, b, c_, x)?;
+    let bits = -T::epsilon().approx_f64().log2();
+    if lost > bits - keep_bits::<T>() {
+        return None;
+    }
+    Some(v)
+}
+
+fn ode_with_loss<T: Real>(a: T, b: T, c_: T, x: T) -> Option<(T, f64)> {
     let one = T::one();
     let zero = T::zero();
     if x.is_nan() || x >= one || x == zero || is_nonpos_int(c_) {
@@ -1677,7 +1744,7 @@ fn ode<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
     }
     let (f0, d0) = start?;
     if zs == x {
-        return Some(f0.value());
+        return Some((f0.value(), 0.0));
     }
     // Basis: (u, du) and (v, dv), sharing the binary exponent `e`, in f64: they serve only the error
     // estimate, which adds magnitudes and needs a few correct bits. F itself in `T` as (y, dy), with
@@ -1880,11 +1947,10 @@ fn ode<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
     // The amplification of the start values' own errors.
     let start = log2_sum(lf0 + lux, ld0 + lvx) - lfx;
     let lost = log2_sum(shift + total.log2(), start);
-    let bits = -eps.approx_f64().log2();
-    if lost.is_nan() || lost > bits - keep_bits::<T>() {
+    if lost.is_nan() {
         return None;
     }
-    Some(fx.value())
+    Some((fx.value(), lost))
 }
 
 /// Whether the Gauss series of `2F1(a, b; c; z)` converges in f64 within [`QUICK_TERMS`] terms and

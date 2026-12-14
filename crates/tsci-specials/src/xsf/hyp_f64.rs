@@ -25,10 +25,9 @@ fn nonpos_int(v: f64) -> bool {
 /// above it the algorithms of `generic` answer.
 const LARGE_PARAMETER: f64 = 20.0;
 
-/// Threshold of `|c|` below which `f64` `hyp2f1` can use Gauss's contiguous relation
+/// Threshold of `|c|` below which `f64` `hyp2f1` uses Gauss's contiguous relation
 /// `2F1(a, b; c; x) = 2F1(a, b; c + 1; x) + (a b x / (c (c + 1))) 2F1(a + 1, b + 1; c + 2; x)`
 /// so that `c` never loses its low bits in `c + n` recurrences or `c - a - b` shifts (#139).
-/// Negative numerator parameters with positive `x` retain the original evaluation below.
 const SMALL_C: f64 = 0.25;
 
 /// `2F1(a, b; c; x)` for `0 < |c| < SMALL_C` and `x < 1` via the exact contiguous identity
@@ -36,15 +35,18 @@ const SMALL_C: f64 = 0.25;
 ///
 /// The third parameters `c + 1` and `c + 2` lie in `(0.75, 2.25)`, away from the pole at `0`,
 /// while `c` itself enters the prefactor `a b x / (c (c + 1))` directly without adding an integer.
-/// The product is assembled in scaled arithmetic ([`generic::hyp2f1::Sc`]) so tiny `c` or tiny
-/// `a * b` do not overflow or underflow prematurely. Returns `None` if either sub-evaluation is
-/// non-finite in a way that cannot be combined unambiguously (e.g. `inf - inf`).
+/// The shifted evaluations go through [`generic::hyp2f1::hyp2f1_small_c_term_f64`], which prefers
+/// low-loss series and ODE integration over Cephes (`hyp2f1ra` / AMS 15.3.7) and high-cancellation
+/// series so that negative numerators at `x > 0` and large negative `x` stay inside the crate's a
+/// priori bound. The product is assembled in scaled arithmetic ([`generic::hyp2f1::Sc`]) so tiny
+/// `c` or tiny `a * b` do not overflow or underflow prematurely. Returns `None` if either
+/// sub-evaluation is non-finite in a way that cannot be combined unambiguously (e.g. `inf - inf`).
 fn hyp2f1_small_c_f64(a: f64, b: f64, c: f64, x: f64) -> Option<f64> {
     use generic::hyp2f1::Sc;
     let c1 = c + 1.0;
     let c2 = c + 2.0;
-    let f1 = hyp2f1_f64(a, b, c1, x);
-    let f2 = hyp2f1_f64(a + 1.0, b + 1.0, c2, x);
+    let f1 = generic::hyp2f1::hyp2f1_small_c_term_f64(a, b, c1, x);
+    let f2 = generic::hyp2f1::hyp2f1_small_c_term_f64(a + 1.0, b + 1.0, c2, x);
     if f1.is_nan() || f2.is_nan() {
         return None;
     }
@@ -92,15 +94,9 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
             return v;
         }
     }
-    // With a negative numerator parameter and positive x, the shifted kernels can
-    // suffer cancellation absent from the original evaluation (e.g. a=-14.2746,
-    // b=12.8641, c=-5.804065879971913e-18, x=0.8715). The generic shifted kernels
-    // also lose accuracy in this region. Keep the original routes there rather
-    // than amplify that loss through the small-c contiguous identity.
     if c != 0.0
         && c.abs() < SMALL_C
         && x < 1.0
-        && (x <= 0.0 || (a >= 0.0 && b >= 0.0))
         && a != c
         && b != c
         && let Some(v) = hyp2f1_small_c_f64(a, b, c, x)
