@@ -28,6 +28,7 @@
 
 pub(crate) mod agm;
 pub(crate) mod amos;
+pub(crate) mod bessel_complex;
 pub(crate) mod besselpoly;
 pub(crate) mod beta;
 pub(crate) mod binom;

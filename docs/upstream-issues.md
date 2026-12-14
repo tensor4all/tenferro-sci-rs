@@ -376,6 +376,45 @@ incomplete-beta row, so no committed fixture was affected.
   Making the `f64` port independent of the platform libm (a correctly rounded
   `ln` in pure Rust) would remove the deviation; that is a separate change.
 
+## Apple libm: 7 complex Bessel xsref rows differ from the `gcc-linux-x86_64` bound (#176)
+
+- **Affects:** macOS (aarch64) libm (`log1p`, `log`, `exp`, `sin`, `cos`), through
+  the `f64` AMOS port and the complex wrappers of `tsci_specials::complex`.
+- **Rows:** 4 rows of `complex_yv.csv`, 2 of `complex_iv.csv` (subset), 1 of
+  `complex_kv.csv`, listed with their observed errors in
+  `APPLE_LIBM_ALLOWANCES` of `crates/tsci-specials/tests/complex_bessel.rs`.
+  For 6 of them the pinned xsf (`92888e60`) compiled by clang on the same
+  machine (`-ffp-contract=off`) shows the same or a larger error, which is
+  xsref's `clang-darwin-aarch64` column. For `kv(301, 600.5)` (error 1.25e-13,
+  bound 4.4e-14) the difference is Apple libm `log1p` in the glibc-style
+  complex `ln` of the port: `K` is `exp(zeta1 - zeta2)` with `zeta2 ≈ 671`, so
+  one ulp of `zeta1` is 1e-13 relative; on Linux (glibc) `log1p` is accurate
+  and the row passes the `gcc-linux-x86_64` bound.
+- **Upstream:** not reported (not a bug: C does not require these functions to
+  be correctly rounded).
+- **Here:** the `gcc-linux-x86_64` bound is asserted on every platform except
+  for these 7 rows on macOS, each against its observed error rounded up;
+  `apple_libm_allowances_are_needed` fails once a row no longer needs it.
+
+## xsref: cyl_bessel_y and cyl_bessel_i rows corrected after the xsref commit xsf tests against (#176)
+
+- **Affects:** the AMOS port and xsf `92888e60`, against xsref
+  `67a3985835510842802f65343f611af58d84e860` (the commit this repository imports).
+- **Cause:** xsf's own tests run against xsref
+  `537a2bcc0212e248d1a94ae512a81534df29a419` (xsf `pixi.toml`). xsref #50
+  ("cyl_bessel_y and cyl_bessel_i rows with `|z| > 2**51` hold SciPy's `nan`")
+  and #49 ("cyl_bessel_i complex rows near overflow hold SciPy's `inf` and
+  `nan`") then replaced SciPy's `nan`/`inf` in 324 `cyl_bessel_y` and 30
+  `cyl_bessel_i` complex rows with the mathematical values. AMOS reports
+  `ierr = 4` (complete loss of significance) for `|z|` or the order above
+  `0.5/tol ≈ 2.25e15`, so xsf, SciPy and this port return `(NaN, NaN)` there,
+  and `ierr = 2` near overflow.
+- **Upstream:** fixed in xsref; xsf `92888e60` has not moved its pinned xsref.
+- **Here:** `scripts/import_xsref.py` stores, for those rows only, the value and
+  tolerance at `537a2bcc` (`ci_re,ci_im,ci_tol`). `f64_matches_amos_xsref`
+  checks every other row against the committed value and these 354 rows against
+  the `537a2bcc` value, and asserts their count.
+
 ## scipy/xsf: `ellipj` is wrong or NaN for `m >= 0.9999999999` outside the validity of its expansion
 
 - **Affects:** xsf `31177fd9` (`include/xsf/cephes/ellpj.h`), and SciPy 1.16.3's
