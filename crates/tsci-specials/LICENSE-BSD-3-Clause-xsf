@@ -45,4 +45,6 @@ tests/xsf_tests/test_wofz.cpp at 022708892681a253b8d80c5f6eb457425a7eee0e.
 
 Scope also includes src/xsf/amos/ (ported from include/xsf/cpu/amos/amos.h at
 scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d; see LICENSE-NOTICE-amos for
-the verbatim Sandia Laboratories / D. E. Amos notice).
+the verbatim Sandia Laboratories / D. E. Amos notice) and
+src/xsf/bessel_complex.rs (ported from include/xsf/cpu/bessel.h and
+include/xsf/cpu/airy.h at the same commit).

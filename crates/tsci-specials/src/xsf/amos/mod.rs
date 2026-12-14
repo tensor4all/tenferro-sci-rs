@@ -35,10 +35,6 @@
 //!   pre-test never reports underflow, so arguments in the
 //!   `-elim < rcz <= -alim` band fall through to the normal computation.
 
-// Internal AMOS port staged ahead of the public complex Bessel and Airy
-// wrappers; remove this allow once the wrappers wire up all entry points.
-#![allow(dead_code, unused_imports)]
-
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use num_complex::Complex;
@@ -162,14 +158,39 @@ impl C64 {
         Self::new(r * c, r * s)
     }
 
-    /// Principal complex logarithm matching C99/libstdc++ `std::log`.
+    /// Principal complex logarithm matching C99/glibc `clog` (used by GCC
+    /// `libstdc++` `std::log(std::complex<double>)`).
+    ///
+    /// For `hi = max(|re|, |im|)` in `[0.5, 1.0)`, `(hi - 1)(hi + 1) < 0` can
+    /// cancel against `+lo^2` near the unit circle (`|z| = 1`, e.g., AMOS
+    /// `unhj` on the oscillatory real axis), so `d2m1 = hi^2 + lo^2 - 1` is
+    /// evaluated with error-free products and sums before `0.5 * ln_1p(d2m1)`.
+    /// For `hi` in `[1.0, 2.0)`, both `(hi - 1)(hi + 1)` and `lo^2` are
+    /// non-negative (no cancellation), and `0.5 * ln_1p((hi - 1)(hi + 1) + lo^2)`
+    /// is used. Outside `[0.5, 2.0)` (including `(2, 2)` where `|z|^2 = 8`),
+    /// `hypot(re, im).ln()` is used.
     #[inline]
     pub(super) fn ln(self) -> Self {
         let im = self.im.atan2(self.re);
         let a = self.re.abs();
         let b = self.im.abs();
         let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
-        let re = if (0.5..=2.0).contains(&hi) && hi.is_finite() {
+        let re = if (0.5..1.0).contains(&hi) {
+            let p1 = hi * hi;
+            let e1 = hi.mul_add(hi, -p1);
+            let p2 = lo * lo;
+            let e2 = lo.mul_add(lo, -p2);
+            // Two-sum of p1 - 1.0
+            let s = p1 - 1.0;
+            let v = s - p1;
+            let es = (p1 - (s - v)) - (1.0 + v);
+            // Two-sum of s + p2
+            let t = s + p2;
+            let w = t - s;
+            let et = (s - (t - w)) + (p2 - w);
+            let d2m1 = t + (es + et + e1 + e2);
+            0.5 * d2m1.ln_1p()
+        } else if (1.0..2.0).contains(&hi) {
             0.5 * ((hi - 1.0) * (hi + 1.0) + lo * lo).ln_1p()
         } else {
             self.re.hypot(self.im).ln()

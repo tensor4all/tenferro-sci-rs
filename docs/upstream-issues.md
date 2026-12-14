@@ -299,6 +299,8 @@ cases:
 | `ndtri_exp` | gh-458 | relative error up to 6.6e-13 for `-2^35 < y < -2048` (no Newton step after the `P2/Q2` rational function) |
 | `fresnel` | gh-386 | NaN once `x * x` overflows (`abs(x) >= 2^512`); xsf: `±1/2` (2 rows of `tests/data/erf_special_values.csv`) |
 | `sindg`, `tandg`, `cotdg` | scipy/scipy#20731 (xsf `tests/xsf_tests/test_trig.cpp`) | signed zeros and infinities: `sindg(-0) = +0`, `tandg(-0) = +0`, `tandg(-90) = +inf`, `tandg(540) = +0`, `cotdg(-0) = +inf`, `cotdg(270) = +0`, ... (18 rows of `tests/data/elementary_special_values.csv`, whose `expected` column follows xsf's tests and whose `scipy` column keeps SciPy's value) |
+| `kolmogorov`, `kolmogc`, `kolmogp` (and the inverses through them) | gh-483 | the `x > 0.82` series stops at `v^7`: `kolmogp(0.8200000000000001)` has relative error 3e-8 and `kolmogorov` 1e-14 just above `x = 0.82` (skipped in `tests/kolmogorov.rs` by `scipy_short_series`, only where SciPy is farther from mpmath) |
+| `smirnovp` | gh-320 | `n (v - 1)` and `(n - v) n` overflow C `int` once `n^2 > 2^31 - 1`: `smirnovp(1000000, 1.5e-6) = -7.9076` (mpmath: -6.6702011562090; skipped by `scipy_int_overflow`) |
 
 
 ## SciPy 1.16.3: `bdtr`, `nbdtr`, `fdtr`, `gdtr` families narrow counts to `int` and lose tails
@@ -339,6 +341,29 @@ out as `3e-3`; the true value is about `1e-300`. The integral now extends to
 `a + 60 sqrt(a) + 512` past its start. `--check` reproduces every committed
 incomplete-beta row, so no committed fixture was affected.
 
+## scipy/xsf: `smirnovc` and `smirnovp` lose relative accuracy at large `n`, and `kolmogc`/`kolmogp` flush tiny values to 0
+
+Design limits of xsf's `cephes/kolmogorov.h`, kept by the port
+(`src/xsf/kolmogorov.rs`) and stated in the crate's mapping table:
+
+- Where `n d > 1` and the lower Birnbaum-Tingey sum is used, `smirnovc` is
+  formed as `1 - smirnov`, so its relative error is about `ε smirnov/smirnovc`:
+  `smirnovc(300000, 5/300000)` (1.8e-4) has relative error 5.5e-12 (24,846 ε),
+  `smirnovc(1000000, 5e-6)` (5.3e-5) 2.4e-11. The absolute error stays below
+  about 11 ε in every measured case (n up to 10^6).
+- `smirnovp` sums the derivatives of the same terms, whose coefficients have
+  both signs and size `O(n)`: relative error 6.3e-12 (28,440 ε) at
+  `smirnovp(300000, 5/300000)` and 1.1e-12 at `smirnovp(1000000, 5e-6)`,
+  an absolute error of at most about `2 n ε smirnov(n, d)` (the tests allow
+  `4 n ε smirnov(n, d)`).
+- Above `n = 10^6` the sum is replaced by `exp(-(6 n d + 1)^2/(18 n))`, which
+  is not accurate to `f64` precision; it is not checked against mathematics
+  here.
+- For `x <= π/√5968 = 0.0406…`, `kolmogc` returns 0 and `kolmogp` returns
+  `-0`, and `kolmogp` stays 0 up to `x = 0.0406900…` (where
+  `exp(-π²/(8x²))` underflows). The true values there are subnormal, below
+  1e-317 in magnitude (`kolmogc(0.04066637540590976) = 6.4e-323`).
+
 ## xprec: `Df64::ln` and `ln_1p` return NaN for `x >= 2^1023`
 
 - **Affects:** xprec 0.2.3, `Df64::ln` and `Df64::ln_1p` for finite arguments
@@ -375,6 +400,45 @@ incomplete-beta row, so no committed fixture was affected.
   Linux x86-64 (CI) and Linux aarch64 (glibc, checked in Docker).
   Making the `f64` port independent of the platform libm (a correctly rounded
   `ln` in pure Rust) would remove the deviation; that is a separate change.
+
+## Apple libm: 7 complex Bessel xsref rows differ from the `gcc-linux-x86_64` bound (#176)
+
+- **Affects:** macOS (aarch64) libm (`log1p`, `log`, `exp`, `sin`, `cos`), through
+  the `f64` AMOS port and the complex wrappers of `tsci_specials::complex`.
+- **Rows:** 4 rows of `complex_yv.csv`, 2 of `complex_iv.csv` (subset), 1 of
+  `complex_kv.csv`, listed with their observed errors in
+  `APPLE_LIBM_ALLOWANCES` of `crates/tsci-specials/tests/complex_bessel.rs`.
+  For 6 of them the pinned xsf (`92888e60`) compiled by clang on the same
+  machine (`-ffp-contract=off`) shows the same or a larger error, which is
+  xsref's `clang-darwin-aarch64` column. For `kv(301, 600.5)` (error 1.25e-13,
+  bound 4.4e-14) the difference is Apple libm `log1p` in the glibc-style
+  complex `ln` of the port: `K` is `exp(zeta1 - zeta2)` with `zeta2 ≈ 671`, so
+  one ulp of `zeta1` is 1e-13 relative; on Linux (glibc) `log1p` is accurate
+  and the row passes the `gcc-linux-x86_64` bound.
+- **Upstream:** not reported (not a bug: C does not require these functions to
+  be correctly rounded).
+- **Here:** the `gcc-linux-x86_64` bound is asserted on every platform except
+  for these 7 rows on macOS, each against its observed error rounded up;
+  `apple_libm_allowances_are_needed` fails once a row no longer needs it.
+
+## xsref: cyl_bessel_y and cyl_bessel_i rows corrected after the xsref commit xsf tests against (#176)
+
+- **Affects:** the AMOS port and xsf `92888e60`, against xsref
+  `67a3985835510842802f65343f611af58d84e860` (the commit this repository imports).
+- **Cause:** xsf's own tests run against xsref
+  `537a2bcc0212e248d1a94ae512a81534df29a419` (xsf `pixi.toml`). xsref #50
+  ("cyl_bessel_y and cyl_bessel_i rows with `|z| > 2**51` hold SciPy's `nan`")
+  and #49 ("cyl_bessel_i complex rows near overflow hold SciPy's `inf` and
+  `nan`") then replaced SciPy's `nan`/`inf` in 324 `cyl_bessel_y` and 30
+  `cyl_bessel_i` complex rows with the mathematical values. AMOS reports
+  `ierr = 4` (complete loss of significance) for `|z|` or the order above
+  `0.5/tol ≈ 2.25e15`, so xsf, SciPy and this port return `(NaN, NaN)` there,
+  and `ierr = 2` near overflow.
+- **Upstream:** fixed in xsref; xsf `92888e60` has not moved its pinned xsref.
+- **Here:** `scripts/import_xsref.py` stores, for those rows only, the value and
+  tolerance at `537a2bcc` (`ci_re,ci_im,ci_tol`). `f64_matches_amos_xsref`
+  checks every other row against the committed value and these 354 rows against
+  the `537a2bcc` value, and asserts their count.
 
 ## scipy/xsf: `ellipj` is wrong or NaN for `m >= 0.9999999999` outside the validity of its expansion
 
@@ -2463,3 +2527,55 @@ CPython 3.12. None is reported upstream.
     (`df = 1e8`) is `1.0000000908e8`, the value is `9.9999988e7`; and returns its bounds where no
     `df` solves the equation (`stdtridf(0.3, -1e-3)` is `1e10`; here NaN).
   - `stdtr(1, -1)` is `0.24999999999999978`, the value is `1/4` (4 ulp).
+
+## SciPy 1.16.3: `newton_cotes` error coefficient loses digits for untabulated orders
+
+- **Affects:** `scipy.integrate.newton_cotes` in SciPy 1.16.3 for orders without a tabulated
+  entry (`N > 14`, or non-equally spaced positions).
+- **Evidence:** against mpmath at two precisions (`scripts/gen_integrate_quad_reference.py`), the
+  returned error coefficient `B` has relative error `7e-6` for `newton_cotes(15)`, `8e-2` for
+  `newton_cotes(20)` and `2.6e-5` for 17 equally spaced positions with `equal=1`. The weights are
+  accurate to about `1e-11` of `max |w|`.
+- **Cause:** `B = B_N - dot(y**p, a)` subtracts two nearly equal numbers, and the weights `a`
+  come from an inverse of an ill-conditioned Vandermonde matrix.
+- **Here:** `tsci_integrate::newton_cotes` solves the moment system with colmat and refinement and
+  agrees with mpmath within the tolerances stated in `tests/fixed_newton.rs`; the SciPy comparison of
+  `B` is skipped at order 20 and loosened at orders 15 and 17. Not reported upstream.
+
+
+## SciPy 1.16.3: `quad` `abserr` and general-path `newton_cotes` are host-dependent
+
+- **Affects:** `scipy.integrate.quad` (`abserr` only) and `scipy.integrate.newton_cotes` (untabulated
+  orders and positions) in SciPy 1.16.3.
+- **Evidence:** `scripts/gen_integrate_quad_reference.py --check` on ubuntu-24.04 x86_64 (CI run
+  47948624298, job 147080541340) against data generated on macOS aarch64. `quad`: `value`, `neval`,
+  `last` and `ier` agree in all 32 cases; `abserr` differs by up to 1.1e-1 relative (7 cases).
+  `newton_cotes`: weights differ by up to 6.3e-2 relative (`positions_nonuniform_6`) and the
+  error coefficient by up to 1.5 (`positions_nonuniform_5`, where B is near 0); tabulated orders agree
+  exactly.
+- **Cause:** `abserr` is a difference of near-equal quadrature sums (FMA contraction, libm); the
+  general path inverts an ill-conditioned moment matrix with `np.linalg.inv` (LAPACK build).
+- **Here:** the 15 affected (case, column) pairs have recorded per-row bounds (twice the observed
+  spread) in `EXCEPTIONS` in the generator, as in #58; every other row keeps its strict tolerance and
+  mpmath stays the ground truth. Not reported upstream.
+
+## scipy/xsf: `modified_fresnel_plus` / `modified_fresnel_minus` give a wrong `Im F±(x)` for `x < 0`
+
+- **Affects:** xsf `92888e60` (`include/xsf/cpu/fresnel.h`, `detail::ffk`), SciPy
+  1.16.3's `scipy.special.modified_fresnel_plus` and `modified_fresnel_minus`, and
+  xsref `67a39858` (`modified_fresnel_plus`, `modified_fresnel_minus`: their rows are
+  SciPy values, `fallback = True`).
+- **Cause:** for `x < 0`, `ffk` first overwrites `Re F±` with `√(π/2) - Re F±(|x|)`
+  and then sets `Im F± = ±√(π/2) - Re F±` from the overwritten real part. The
+  reflection is `F±(-x) = √π e^{±iπ/4} - F±(x)` (DLMF 7.2.6 and
+  `∫_{-∞}^{∞} e^{±it²} dt = √π e^{±iπ/4}`), so `Im F±(-x) = ±√(π/2) - Im F±(x)`.
+  `K±` is reflected correctly.
+- **Evidence** (mpmath 1.3.0, `F±(x) = (√π/2) e^{±iπ/4} erfc(e^{∓iπ/4} x)`):
+  `F₊(-1) = 1.5311813065580222 + 0.9369253703811312i`; xsf and SciPy give
+  `1.5311813065580218 - 0.27786716924252186i`. `F₋(-1)` is the conjugate; xsf gives
+  `1.5311813065580218 - 2.7844954438735217i`.
+- **Upstream:** not reported.
+- **Here:** `complex::modified_fresnel_plus` / `_minus` use the correct reflection.
+  `tests/complex_misc.rs` checks the four xsref rows with `x < 0` against mpmath
+  instead of xsref's value (`known_xsf_disagreement`) and every other row against
+  both.

@@ -1417,6 +1417,7 @@ dependencies = [
 name = "tsci-integrate"
 version = "0.1.0"
 dependencies = [
+ "colmat 0.36.0",
  "thiserror 2.0.21",
 ]
 
