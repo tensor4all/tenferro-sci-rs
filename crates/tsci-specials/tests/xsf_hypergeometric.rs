@@ -1,7 +1,9 @@
 //! Regression tests for the real hypergeometric functions, ported from SciPy's xsf
-//! (`tests/xsf_tests/test_hyp2f1.cpp`, `test_hyperu.cpp`, the real cases of
+//! (`tests/xsf_tests/test_hyp2f1.cpp`, `test_hyperu.cpp`, `test_hyp0f1.cpp`, the real cases of
 //! `test_hypergeometric.cpp`, and `tests/scipy_special_tests/test_hyp2f1.cpp`,
 //! `test_hyp1f1.cpp` at commit `31177fd9a458539cf05c04d215341245d0245e53`).
+//!
+//! The complex cases of `test_hyp0f1.cpp` and its `float` overloads are not ported.
 //!
 //! The xsf sources are BSD-3-Clause licensed; see `LICENSE-BSD-3-Clause-xsf` in this crate.
 //! Reference values, tolerances and regression-issue comments are kept as in xsf. Every case
@@ -446,6 +448,117 @@ fn hyperu_x_zero_b_above_one_test() {
     for_both!(hyperu_x_zero_b_above_one);
 }
 
+// ------------------------------------------------------------------ hyp0f1
+
+/// `test_hyp0f1.cpp` "hyp0f1 basic real values" (relative error 1e-12).
+fn hyp0f1_basic_real_values<T: Num>() {
+    let cases = [
+        (3.0, -1.5, 0.58493659229143),
+        (3.0, -1.0, 0.70566805723127),
+        (3.0, 0.0, 1.0),
+        (2.5, 0.0, 1.0),
+        (0.5, 0.0, 1.0),
+        (2.5, 0.5, 1.21482702689997),
+        (3.0, 1.0, 1.37789689539747),
+        (3.0, 1.5, 1.60373685288480),
+        (1.5, 1.0, 1.8134302039235093),
+    ];
+    for (v, z, expected) in cases {
+        let out = tsci_specials::hyp0f1(T::from_f64(v), T::from_f64(z));
+        check(&format!("hyp0f1({v}, {z})"), out, expected, 1e-12);
+    }
+}
+
+#[test]
+fn hyp0f1_basic_real_values_test() {
+    for_both!(hyp0f1_basic_real_values);
+}
+
+/// "hyp0f1 poles": a non-positive integer `v` is NaN. xsf's `z = 1`; `z = -1` is added here.
+fn hyp0f1_poles<T: Num>() {
+    for v in [-3.0, -2.0, -1.0, 0.0] {
+        for z in [1.0, -1.0] {
+            let out = tsci_specials::hyp0f1(T::from_f64(v), T::from_f64(z));
+            assert!(out.is_nan(), "[{}] hyp0f1({v}, {z}) = {out:?}", T::NAME);
+        }
+    }
+}
+
+#[test]
+fn hyp0f1_poles_test() {
+    for_both!(hyp0f1_poles);
+}
+
+/// "hyp0f1 zeros": `x = 0` is exactly 1 for every `v` that is not a pole.
+fn hyp0f1_zeros<T: Num>() {
+    for v in [-2.5, -0.5, 0.5, 2.5] {
+        let out = tsci_specials::hyp0f1(T::from_f64(v), T::from_f64(0.0));
+        assert!(out == T::one(), "[{}] hyp0f1({v}, 0) = {out:?}", T::NAME);
+    }
+}
+
+#[test]
+fn hyp0f1_zeros_test() {
+    for_both!(hyp0f1_zeros);
+}
+
+/// "hyp0f1 gh-1609 large v": `hyp0f1(v, 0.5)` for `v` from 150 to 180 (relative error 1e-12).
+fn hyp0f1_gh_1609_large_v<T: Num>() {
+    let cases = [
+        (150.0, 1.00333885815335333e+00),
+        (151.5, 1.00330574628932179e+00),
+        (153.0, 1.00327328471761179e+00),
+        (154.5, 1.00324145446783253e+00),
+        (156.0, 1.00321023730035375e+00),
+        (157.5, 1.00317961567145564e+00),
+        (159.0, 1.00314957270045180e+00),
+        (160.5, 1.00312009213866116e+00),
+        (162.0, 1.00309115834010498e+00),
+        (163.5, 1.00306275623381880e+00),
+        (165.0, 1.00303487129767710e+00),
+        (166.5, 1.00300748953363605e+00),
+        (168.0, 1.00298059744430312e+00),
+        (169.5, 1.00295418201075237e+00),
+        (171.0, 1.00292823067150993e+00),
+        (172.5, 1.00290273130263752e+00),
+        (174.0, 1.00287767219884572e+00),
+        (175.5, 1.00285304205557990e+00),
+        (177.0, 1.00282882995201561e+00),
+        (178.5, 1.00280502533491456e+00),
+        (180.0, 1.00278161800328713e+00),
+    ];
+    for (v, expected) in cases {
+        let out = tsci_specials::hyp0f1(T::from_f64(v), T::from_f64(0.5));
+        check(&format!("hyp0f1({v}, 0.5)"), out, expected, 1e-12);
+    }
+}
+
+#[test]
+fn hyp0f1_gh_1609_large_v_test() {
+    for_both!(hyp0f1_gh_1609_large_v);
+}
+
+/// The same `v` range with `z = -0.5` (gh-1609 is the overflow of `Gamma(v)` for `v > 171.6`;
+/// values from mpmath 1.3.0 at 50 digits, `float(mpmath.hyp0f1(v, -0.5))`): the `z < 0` path had the
+/// same overflow, and xsf returns NaN or infinity for `v > 171.6`.
+fn hyp0f1_gh_1609_large_v_negative<T: Num>() {
+    let cases = [
+        (150.0, 0.9966721793841281),
+        (171.0, 0.9970802692663733),
+        (172.5, 0.997105621875162),
+        (180.0, 0.9972260554207882),
+    ];
+    for (v, expected) in cases {
+        let out = tsci_specials::hyp0f1(T::from_f64(v), T::from_f64(-0.5));
+        check(&format!("hyp0f1({v}, -0.5)"), out, expected, 1e-12);
+    }
+}
+
+#[test]
+fn hyp0f1_gh_1609_large_v_negative_test() {
+    for_both!(hyp0f1_gh_1609_large_v_negative);
+}
+
 /// The `f64` kernels return the correct value where xsf returns infinity, NaN, a wrong sign or a
 /// grossly wrong value (the "Here:" entries of `docs/upstream-issues.md`). Each row: the function,
 /// its arguments, the mpmath value (60 digits, `tests/data`), the relative tolerance, and what the
@@ -453,7 +566,7 @@ fn hyperu_x_zero_b_above_one_test() {
 /// 1.16.3 returns the same (the `scipy` column of the data files).
 #[test]
 fn f64_returns_the_correct_value_where_xsf_is_wrong() {
-    let rows: [(&str, &[f64], f64, f64, &str); 14] = [
+    let rows: [(&str, &[f64], f64, f64, &str); 23] = [
         (
             "hyp2f1",
             &[-30.5, -5.5, 40.5, -1.25],
@@ -546,11 +659,69 @@ fn f64_returns_the_correct_value_where_xsf_is_wrong() {
             1e-9,
             "0.7092996 (3e-5 off)",
         ),
+        (
+            "hyp0f1",
+            &[200.0, -1.0],
+            0.9950124173117564,
+            1e-13,
+            "NaN (Gamma(v) overflows for v > 171.6)",
+        ),
+        ("hyp0f1", &[171.7, -5.0], 0.9712969732061368, 1e-13, "inf"),
+        (
+            "hyp0f1",
+            &[171.5, -1e4],
+            -6.323264157019015e-35,
+            1e-10,
+            "-0.0 (the power underflows before the product)",
+        ),
+        (
+            "hyp0f1",
+            &[172.5, -1e4],
+            -1.2788620468764994e-34,
+            1e-10,
+            "NaN",
+        ),
+        (
+            "hyp0f1",
+            &[-200.5, -3.0],
+            1.0150756631323303,
+            1e-12,
+            "NaN (Gamma(v) underflows, J_{v-1} overflows)",
+        ),
+        (
+            "hyp0f1",
+            &[-200.5, -1e4],
+            4.6208286635416896e26,
+            1e-10,
+            "NaN",
+        ),
+        (
+            "hyp0f1",
+            &[500.0, -1e5],
+            1.4323581226092828e-118,
+            1e-10,
+            "NaN",
+        ),
+        (
+            "hyp0f1",
+            &[-1.9999999999999996, -2.969999999999999e-06],
+            0.9950854206606919,
+            1e-14,
+            "1.0000014850022052 (the two-term Taylor cut next to the pole v = -2: 0.5% off)",
+        ),
+        (
+            "hyp0f1",
+            &[-2.9999999999999996, -3.9e-6],
+            1.0000012963836273,
+            1e-15,
+            "1.0000013000012675 (the same cut next to the pole v = -3: 4e-9 off)",
+        ),
     ];
     for (name, a, expected, rtol, old) in rows {
         let got = match (name, a.len()) {
             ("hyp1f1", 3) => tsci_specials::hyp1f1(a[0], a[1], a[2]),
             ("hyperu", 3) => tsci_specials::hyperu(a[0], a[1], a[2]),
+            ("hyp0f1", 2) => tsci_specials::hyp0f1(a[0], a[1]),
             _ => tsci_specials::hyp2f1(a[0], a[1], a[2], a[3]),
         };
         assert!(got.is_finite(), "{name}{a:?}: {got} (xsf: {old})");

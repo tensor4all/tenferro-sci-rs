@@ -1,6 +1,6 @@
-//! `hyp2f1`, `hyp1f1` and `hyperu` against mpmath (`tests/data/hyp2f1.csv`, `hyp1f1.csv`,
-//! `hyperu.csv`, written by `scripts/gen_specials_reference.py hyp`) and SciPy's non-finite and
-//! zero results (`tests/data/hypergeometric_special_values.csv`).
+//! `hyp2f1`, `hyp1f1`, `hyperu` and `hyp0f1` against mpmath (`tests/data/hyp2f1.csv`, `hyp1f1.csv`,
+//! `hyperu.csv`, `hyp0f1.csv`, written by `scripts/gen_specials_reference.py hyp`) and SciPy's
+//! non-finite and zero results (`tests/data/hypergeometric_special_values.csv`).
 //!
 //! Every row carries the arguments as double-double pairs, the mpmath value, and `scale = |f| +
 //! Σ |p ∂f/∂p|` (the generator evaluates the derivatives at 500 bits, skipping arguments that are
@@ -60,6 +60,12 @@ fn scaled_num(s: &str, factor: f64) -> f64 {
     let s = s.trim();
     match s.split_once(['e', 'E']) {
         Some((m, e)) => {
+            // An exponent beyond `i32` (an overflowing reference): the scale is infinite. A finite
+            // reference then fails on its non-finite tolerance (`compare`).
+            let digits = e.trim_start_matches('+');
+            if digits.len() > 9 && digits.bytes().all(|c| c.is_ascii_digit()) {
+                return f64::INFINITY;
+            }
             let e: i32 = e
                 .parse()
                 .unwrap_or_else(|err| panic!("bad exponent {s:?}: {err}"));
@@ -80,6 +86,7 @@ fn rows(name: &str) -> Vec<Row> {
         "hyp2f1" => (include_str!("data/hyp2f1.csv"), 4),
         "hyp1f1" => (include_str!("data/hyp1f1.csv"), 3),
         "hyperu" => (include_str!("data/hyperu.csv"), 3),
+        "hyp0f1" => (include_str!("data/hyp0f1.csv"), 2),
         _ => panic!("no data for {name}"),
     };
     text.lines()
@@ -107,6 +114,7 @@ fn eval<T: Real>(name: &str, a: &[T]) -> T {
         "hyp2f1" => tsci_specials::hyp2f1(a[0], a[1], a[2], a[3]),
         "hyp1f1" => tsci_specials::hyp1f1(a[0], a[1], a[2]),
         "hyperu" => tsci_specials::hyperu(a[0], a[1], a[2]),
+        "hyp0f1" => tsci_specials::hyp0f1(a[0], a[1]),
         _ => unreachable!("{name}"),
     }
 }
@@ -140,7 +148,7 @@ fn f64_tol(name: &str, row: &Row) -> f64 {
 
 /// The regions of `f64` `hyp2f1` with a stated relative tolerance (xsf's kernel for
 /// `max(|a|, |b|, |c|) <= 20`, the adaptive algorithms in `f64` above, both within it; `f64`
-/// `hyp1f1` and `hyperu` have no such region):
+/// `hyp1f1` and `hyperu` have no such region; `hyp0f1` has the one of its logarithmic prefactor):
 /// `(name of the region, relative tolerance)`, defined by predicates on the arguments. The same
 /// regions and tolerances are in the SciPy mapping table of `lib.rs`.
 fn f64_region(name: &str, a: &[f64]) -> Option<(&'static str, f64, bool)> {
@@ -284,16 +292,18 @@ impl Report {
     }
 }
 
-const NAMES: [&str; 3] = ["hyp2f1", "hyp1f1", "hyperu"];
+const NAMES: [&str; 4] = ["hyp2f1", "hyp1f1", "hyperu", "hyp0f1"];
 
 #[test]
 fn f64_matches_mpmath() {
     let mut report = Report::default();
+    let mut checked = 0;
     for name in NAMES {
         for row in rows(name) {
             if !row.is_f64() {
                 continue; // not an f64 row: the arguments are not doubles
             }
+            checked += 1;
             let got = eval::<f64>(name, &row.hi());
             let region = f64_region(name, &row.hi()).map_or("general", |(r, _, _)| r);
             report.add(
@@ -304,6 +314,7 @@ fn f64_matches_mpmath() {
             );
         }
     }
+    assert!(checked > 0, "no row selected");
     report.assert_empty("f64 against mpmath");
 }
 
@@ -312,8 +323,10 @@ fn f64_matches_mpmath() {
 fn df64_matches_mpmath() {
     let mut report = Report::default();
     let mut fallbacks: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut checked = 0;
     for name in NAMES {
         for row in rows(name) {
+            checked += 1;
             let a: Vec<Df64> = row.args.iter().map(|&(h, l)| Df64::from_dd(h, l)).collect();
             let got = eval::<Df64>(name, &a);
             if let Some(region) = df64_fallback(name, &row.hi()) {
@@ -353,6 +366,7 @@ fn df64_matches_mpmath() {
             println!("fallback rows {k}: {v}");
         }
     }
+    assert!(checked > 0, "no row selected");
     report.assert_empty("Df64 against mpmath");
 }
 
@@ -390,7 +404,12 @@ fn comparator_rejects_wrong_results() {
 /// Each data file has the rows the generator writes (a truncated file would be a silent gap).
 #[test]
 fn data_files_are_complete() {
-    for (name, min) in [("hyp2f1", 450), ("hyp1f1", 250), ("hyperu", 400)] {
+    for (name, min) in [
+        ("hyp2f1", 450),
+        ("hyp1f1", 250),
+        ("hyperu", 400),
+        ("hyp0f1", 1000),
+    ] {
         let n = rows(name).len();
         assert!(n >= min, "{name}: {n} rows, expected at least {min}");
     }
@@ -406,16 +425,25 @@ fn special_values() -> Vec<(String, Vec<f64>, f64, f64)> {
             let f: Vec<&str> = l.split(',').collect();
             assert_eq!(f.len(), 7, "special value row {l:?}");
             let name = f[0].to_string();
-            let n = if name == "hyp2f1" { 4 } else { 3 };
+            let n = match name.as_str() {
+                "hyp2f1" => 4,
+                "hyp0f1" => 2,
+                _ => 3,
+            };
             assert!(
                 name == "hyp2f1" || f[3].trim().is_empty(),
                 "{name} has no argument c: {l:?}"
             );
-            // Layout: function,a,b,c,x,expected,scipy (c empty for hyp1f1 and hyperu).
-            let args: Vec<f64> = if name == "hyp2f1" {
-                f[1..5].iter().map(|s| num(s)).collect()
-            } else {
-                vec![num(f[1]), num(f[2]), num(f[4])]
+            assert!(
+                name != "hyp0f1" || f[2].trim().is_empty(),
+                "hyp0f1 has no argument b: {l:?}"
+            );
+            // Layout: function,a,b,c,x,expected,scipy (c empty for hyp1f1 and hyperu; hyp0f1(v, x)
+            // has `v` in the column of `a` and leaves b and c empty).
+            let args: Vec<f64> = match name.as_str() {
+                "hyp2f1" => f[1..5].iter().map(|s| num(s)).collect(),
+                "hyp0f1" => vec![num(f[1]), num(f[4])],
+                _ => vec![num(f[1]), num(f[2]), num(f[4])],
             };
             assert_eq!(args.len(), n);
             (name, args, num(f[5]), num(f[6]))
@@ -440,7 +468,9 @@ fn special_values_for<T: Real>() {
     let rows = special_values();
     let mut bad = vec![];
     assert!(rows.len() > 40, "{} special-value rows", rows.len());
+    let mut checked = 0;
     for (name, args, expected, _scipy) in rows {
+        checked += 1;
         let a: Vec<T> = args.iter().map(|&v| T::from_dd(v, 0.0)).collect();
         let got = eval::<T>(&name, &a);
         if !same(got, expected) {
@@ -449,6 +479,7 @@ fn special_values_for<T: Real>() {
             ));
         }
     }
+    assert!(checked > 0, "no special value selected");
     assert!(
         bad.is_empty(),
         "{} special values differ:\n{}",
@@ -481,6 +512,11 @@ const LIMITS: &[(&str, &[f64])] = &[
     // `+0` checked by Pfaff's transformation (DLMF 15.8.7's prefactor overflowed to `+inf`).
     ("hyp2f1", &[1000.0, 1000.0, -1e-305, 0.95]),
     ("hyp2f1", &[2000.5, 1501.5, 1.5, -1e6]),
+    // hyp0f1: values below the range of `f64` (xsf: NaN where `Gamma(v)` overflows; the sign is that
+    // of mpmath's value) and one above it (`v = -3000.5`).
+    ("hyp0f1", &[1000.0, -1e6]),
+    ("hyp0f1", &[500.0, -1e6]),
+    ("hyp0f1", &[-3000.5, -1e7]),
 ];
 
 /// Where xsf's value is SciPy 1.16.3's value, the `expected` column equals the `scipy` column; the
@@ -517,6 +553,56 @@ const XSF_REVISION: &str = "31177fd9a458539cf05c04d215341245d0245e53";
 /// row to the mathematical value). Each is a reproducer in `docs/upstream-issues.md` or an
 /// inaccuracy region of the mapping table.
 const SCIPY_DIFFERS: &[(&str, &[f64], &str)] = &[
+    (
+        "hyp0f1",
+        &[-5e-324, 3.0],
+        "xsf gives NaN next to the pole v = 0, the value is infinite",
+    ),
+    (
+        "hyp0f1",
+        &[5e-324, 3.0],
+        "xsf gives NaN next to the pole v = 0, the value is infinite",
+    ),
+    (
+        "hyp0f1",
+        &[-1e-323, 3.0],
+        "xsf gives NaN next to the pole v = 0, the value is infinite",
+    ),
+    (
+        "hyp0f1",
+        &[1e-323, 3.0],
+        "xsf gives NaN next to the pole v = 0, the value is infinite",
+    ),
+    (
+        "hyp0f1",
+        &[5e-324, 0.5],
+        "xsf gives NaN next to the pole v = 0, the value is infinite",
+    ),
+    (
+        "hyp0f1",
+        &[-5e-324, 0.5],
+        "xsf gives NaN next to the pole v = 0, the value is infinite",
+    ),
+    (
+        "hyp0f1",
+        &[-2300.5, 1.5e6],
+        "xsf loses the dominant I part (6.6e-254 for -3e994)",
+    ),
+    (
+        "hyp0f1",
+        &[1000.0, -1e6],
+        "xsf returns inf, NaN or a grossly wrong value here",
+    ),
+    (
+        "hyp0f1",
+        &[-500.5, -1e6],
+        "xsf returns inf, NaN or a grossly wrong value here",
+    ),
+    (
+        "hyp0f1",
+        &[-1000.5, -1e6],
+        "xsf returns inf, NaN or a grossly wrong value here",
+    ),
     (
         "hyp2f1",
         &[-30.5, -5.5, 40.5, -1.25],
@@ -913,6 +999,11 @@ fn f64_matches_scipy() {
                     Ok(rel / 1e-9)
                 } else if arbitrated && err(s) > 1e-9 && err(got) < err(s) / 16.0 {
                     Ok(0.0)
+                } else if name == "hyp0f1" && (got - s).abs() <= 2.0 * f64_tol(name, &row) {
+                    // Both values are within the a priori bound of the exact one (`f64_matches_mpmath`
+                    // asserts ours): next to a zero of `J_(v-1)` and at a huge phase `2 sqrt(-x)`,
+                    // where the condition number is large, the two agree only to that bound.
+                    Ok((got - s).abs() / (2.0 * f64_tol(name, &row)))
                 } else {
                     Err(format!("got {got:e}, scipy {s:e}, relative {rel:e} > 1e-9"))
                 }

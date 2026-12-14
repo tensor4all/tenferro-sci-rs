@@ -2316,6 +2316,118 @@ calling the slow generic routine. Upstream: not reported.
   from DLMF chapters 13 and 15 and returns the `f64` kernel's value, bit for bit, only in the
   fallback regions of the mapping table. Not reported upstream.
 
+## scipy/xsf: `hyp0f1` for `x < 0` is NaN, infinite or wrong beyond `v = 171.6` and next to the poles of `v` (#15)
+
+- **Reproducer** (`uv run`, mpmath 1.3.0, SciPy 1.16.3, xsf `31177fd9a458539cf05c04d215341245d0245e53`
+  `include/xsf/cpu/hyp0f1.h`; SciPy 1.16.3 returns the same values):
+
+  ```python
+  # /// script
+  # dependencies = ["mpmath==1.3.0", "scipy==1.16.3"]
+  # ///
+  import mpmath as mp, scipy.special as sc
+  mp.mp.dps = 60
+  for args in [(200.0, -1.0), (171.7, -5.0), (171.5, -1e4), (172.5, -1e4), (-200.5, -3.0),
+               (-200.5, -1e4), (500.0, -1e5), (1e300, -1e300), (1000.0, -1e6),
+               (-1.9999999999999996, -2.969999999999999e-06), (-2.9999999999999996, -3.9e-06),
+               (1e-300, -1e-300)]:
+      print(args, sc.hyp0f1(*args), float(mp.hyp0f1(*args)))
+  ```
+
+  | input | xsf / SciPy 1.16.3 | mpmath |
+  | --- | --- | --- |
+  | `hyp0f1(200, -1)` | NaN | 0.9950124173117564 |
+  | `hyp0f1(171.7, -5)` | inf | 0.9712969732061368 |
+  | `hyp0f1(171.5, -1e4)` | -0.0 | -6.323264157019015e-35 |
+  | `hyp0f1(172.5, -1e4)` | NaN | -1.2788620468764994e-34 |
+  | `hyp0f1(-200.5, -3)` | NaN | 1.0150756631323303 |
+  | `hyp0f1(-200.5, -1e4)` | NaN | 4.6208286635416896e26 |
+  | `hyp0f1(500, -1e5)` | NaN | 1.4323581226092828e-118 |
+  | `hyp0f1(1e300, -1e300)` | NaN | 0.36787944117144233 |
+  | `hyp0f1(1000, -1e6)` | NaN | 7.5e-435 (`+0`) |
+  | `hyp0f1(-1.9999999999999996, -2.97e-6)` | 1.0000014850022052 | 0.9950854206606919 |
+  | `hyp0f1(-2.9999999999999996, -3.9e-6)` | 1.0000013000012675 | 1.0000012963836273 |
+  | `hyp0f1(1e-300, -1e-300)` | 0.0 | 5e-301 |
+
+- **Cause:** for `x < 0` xsf forms `pow(sqrt(-x), 1 - v) * gamma(v) * cyl_bessel_j(v - 1, 2 sqrt(-x))`.
+  `gamma(v)` overflows for `v > 171.62` and `pow` over- or underflows (the product is finite in all
+  the rows above), `gamma(v)` underflows for `v < -170.6` where `J_(v-1)` overflows, and the
+  product `0 * inf` is NaN. (xsf's complex overload falls back to the logarithm for this reason;
+  the real one does not.) The two-term Taylor cut `abs(x) < 1e-6 (1 + abs(v))` drops
+  `x^3 / (6 v (v+1) (v+2))`, which next to a pole of `v` is not small (0.5% at `v = -2 + 4.4e-16`),
+  and the terms after it, of which `k = 4` is off by 4e-9 at `v = -3 + 4.4e-16`;
+  its `z * z / (2 v (v+1))` underflows for `abs(z) < 1e-154` (0 for `5e-301`). For `x > 0` see
+  the next section.
+- **Here:** for `v > 100` outside the series `f64` and `Df64` evaluate `Γ(ν+1) t^(-ν) J_ν(2t)`
+  with the exponents combined analytically (`src/generic/hyp0f1.rs`, `large_order`: Debye's
+  expansion for `2t < ν`, so that `exp(ν g(s))` is representable where `J_ν(2t)` underflows, and
+  `sqrt(2πν) exp(ν (ln(ν/t) - 1) + S(ν)) J_ν(2t)` otherwise). For `v <= 100`, `f64` keeps xsf's
+  wrapper (`src/xsf/hyp0f1.rs`) where the series (DLMF 16.2.1) does not apply and the factors and
+  their product are within `e^650`, and runs the algorithms of `Df64` elsewhere (`v < -170.6`).
+  The Taylor cut is kept only where its next term is below `eps/4` and not for `-4.5 < v < -2.5`
+  (the pole's term is then a later one; from `v = -5` on it is below 1e-20), and its `z * z` is formed as
+  `(z/v) (z/(2(v+1)))`. Each row above is a row of `tests/data/hyp0f1.csv` (the mpmath assertion) or
+  of `f64_returns_the_correct_value_where_xsf_is_wrong` in `tests/xsf_hypergeometric.rs`; the SciPy
+  parity rows listed in `SCIPY_DIFFERS` qualify only the parity check. Not reported upstream.
+- **Also (not a defect):** next to the zeros of `J_(v-1)(2 sqrt(-x))` and at a huge phase
+  (`hyp0f1(2.5, -1e150)` is `8.99e-152` in SciPy and `-8.99e-152` here: `2 sqrt(-x)` is rounded
+  to a double, and its relative rounding error `1e-16` is a phase error of `1e134` radians; mpmath
+  at the exact `sqrt` agrees with neither). The tests' `scale` column (the condition number)
+  covers this: both values are within the a priori bound, which is what the parity test checks
+  for `hyp0f1`.
+
+## scipy/xsf: `hyp0f1` for `x > 0` is wrong for a huge `v`, for some large negative `v` and next to the poles of `v` (#15)
+
+- **Reproducer** (`uv run`, SciPy 1.16.3, xsf `31177fd9a458539cf05c04d215341245d0245e53`
+  `include/xsf/cpu/hyp0f1.h`); each row is a row of `tests/data/hyp0f1.csv`, whose `scipy` column has
+  SciPy's value, except the one marked (found by a random sweep):
+
+  | input | SciPy 1.16.3 | reference |
+  | --- | --- | --- |
+  | `hyp0f1(8.452712498170644e270, 1.0819471997658424e273)` | 0.0 | 3.887708405994595e55 |
+  | `hyp0f1(1e308, 1e308)` | NaN | 2.718281828459045 |
+  | `hyp0f1(-2300.5, 1.5e6)` | 6.607789320501422e-254 | -3e994 (`-inf`) |
+  | `hyp0f1(-1000000000000000.5, 7.2e17)` | -4.06446160484e-313 | 2.03223080296e-313 |
+  | `hyp0f1(5e-324, 3)`, `hyp0f1(-5e-324, 3)` | NaN | `inf`, `-inf` |
+  | `hyp0f1(-1.9999999999999984, 8.832587146878881e-07)` (sweep) | 0.9999995583708378 | 1.0000365024101467 |
+
+- **Cause:** the last row is the two-term Taylor cut of the previous section. The others are in the
+  branch that uses `cyl_bessel_i(v - 1, 2 sqrt(x))` or, where the prefactor leaves the range of a
+  double, the uniform expansion `hyp0f1_asy`; which step fails was not traced.
+- **Here:** xsf's `x > 0` branch is not ported. `f64` and `Df64` use `src/generic/hyp0f1.rs`
+  (`positive_x`). The rows where the parity test cannot arbitrate are in `SCIPY_DIFFERS`. Not reported
+  upstream.
+
+## mpmath 1.3.0: `hyp0f1` and `besselk` return wrong values without an error for a large negative `v` (#15)
+
+- **Reproducer** (`uv run`, mpmath 1.3.0):
+
+  ```python
+  # /// script
+  # dependencies = ["mpmath==1.3.0"]
+  # ///
+  import mpmath as mp
+  v, x = mp.mpf(-4040.645193317868), mp.mpf(1999533.8398618563)
+  for prec in (300, 500, 700, 9000):
+      mp.mp.prec = prec
+      m, t = 1 - v, mp.sqrt(x)
+      print(prec, mp.nstr(mp.hyp0f1(v, x, maxprec=100000, maxterms=10**6), 12),
+            mp.nstr(2 * t**m * mp.besselk(m, 2 * t) / mp.gamma(m), 12))
+  ```
+
+  The value is `-9.10190575466e26`: the series summed in fixed point with 20,000 bits and 30,000
+  terms, SciPy 1.16.3 and this crate agree. `hyp0f1` gives `3.08925196422e-204` at 300 and 500 bits,
+  also with `maxprec` raised, and the right value from 700 bits on. The second column (the `K` part,
+  `3.08925196422e-204`) is wrong from 300 to 700 bits (`9.1e26`) and right at 9000.
+- **Cause (inferred from the values, the code was not traced):** the terms of the series fall to about
+  `e^-470` of their start and rise again at `k = -v`, where the factor `v + k` is small; a sum
+  that ends where the terms first fall below the working precision misses them, and the cancellation
+  check does not notice.
+- **Here:** the references of `hyp0f1` for `-20000 < v < 0` and `abs(x) <= 1e8` are the series summed past
+  `k = -v` (`_hyp0f1_full_series` in `scripts/gen_specials_reference.py`). The 930 rows generated before
+  with `mp.hyp0f1` are unchanged by it. The same early end was a defect of this crate's own series
+  (`pole_terms` in `src/generic/hyp0f1.rs`, the `pole_term` rows). Not reported upstream.
+
 ## scipy/xsf: `besselpoly` deviations (#65, 2026-12-12)
 
 - **Affects:** xsf `31177fd9` (`cpu/besselpoly.h`, `specfun.h` `msta2`), SciPy 1.16.3

@@ -3141,7 +3141,7 @@ def write_incomplete_gamma_special_values():
 
 
 # --------------------------------------------------------------------------
-# Hypergeometric functions hyp2f1, hyp1f1 and hyperu (#15).
+# Hypergeometric functions hyp2f1, hyp1f1, hyperu and hyp0f1 (#15).
 #
 # Every row is `kind` + the arguments as double-double pairs + the mpmath value
 # (`stable()`: two precisions agree to 2^-150; generation fails on an unresolved
@@ -3247,6 +3247,44 @@ def mp_hyperu_ref(a, b, x):
         return +mp.hyperu(a, b, x, maxprec=60000, maxterms=2 * 10**6)
 
 
+def _hyp0f1_full_series(v, x):
+    """`0F1(; v; x)` by its series (DLMF 16.2.1), not ended before the index `k = -v`, repeated with the
+    bits its terms cancel by added.
+
+    For `v < 0` the terms can fall far below the sum and rise again at `k = -v`, where `v + k` is
+    small. mpmath 1.3.0's `hyp0f1` stops in between and returns a wrong value at any precision that
+    does not resolve the dip (`v = -4040.645193317868`, `x = 1999533.8398618563`: 3.1e-204 for
+    -9.1e26 at 500 bits), and two precisions can agree on it."""
+    n = int(mp.ceil(-v)) + 1
+    prec, extra = mp.mp.prec, 64
+    while True:
+        with mp.workprec(prec + extra):
+            term = total = big = mp.mpf(1)
+            k = 0
+            while not (k > n and abs(term) < abs(total) * mp.mpf(2) ** -(prec + 8) and 2 * abs(x) < (v + k) * (k + 1)):
+                term = term * x / ((v + k) * (k + 1))
+                k += 1
+                total += term
+                big = max(big, abs(term))
+                if k > 200000:
+                    raise RuntimeError("hyp0f1: more than 200000 terms")
+        lost = int(mp.ceil(mp.log(big / abs(total), 2))) + 16
+        if lost <= extra:
+            return +total
+        extra = lost + 64
+
+
+def mp_hyp0f1_ref(v, x):
+    if _hneg_int(v):
+        raise ValueError("pole of v")
+    # Also for a huge `v` with a moderate `x / v` (a few thousand terms at most), where
+    # `_extra_bits` and mpmath raise the working precision by the size of the arguments.
+    if (-20000 < v < 0 and abs(x) <= 1e8) or (v > 1e200 and abs(x) <= 1000 * v):
+        return _hyp0f1_full_series(v, x)
+    with mp.workprec(mp.mp.prec + _extra_bits(v, x, 1)):
+        return +mp.hyp0f1(v, x, maxprec=60000, maxterms=2 * 10**6)
+
+
 def fmt_scale(scale):
     """`scale` with 7 digits, also beyond the range of `f64` (`hyp1f1(1.5, 1.5, 709.78)` has
     `1.27e311`): the tests multiply it by `2^-52` or `2^-104` before it becomes a double."""
@@ -3260,7 +3298,7 @@ def fmt_scale(scale):
     return "%.6fe%+03d" % (float(m), e)
 
 
-def hyp_scale(f, args, v):
+def hyp_scale(f, args, v, inexact=()):
     """`|f| + sum_i |p_i df/dp_i|` over the arguments that are not exact small integers (and not 0).
 
     The a priori error bound of the tests is `C 2^-104 scale` (`C` in tests/hypergeometric.rs): an
@@ -3268,10 +3306,13 @@ def hyp_scale(f, args, v):
     `2^-105` relative moves the result by `2^-105 sum |p df/dp|`. The derivative is a central
     difference with the relative step 2^-100 at 500 bits (accurate to far better than the 2 digits
     that matter). Generation fails if it cannot be evaluated.
+
+    `inexact` lists the indices of arguments that are included even when they are small integers:
+    `hyp0f1` forms `sqrt(-x)`, which is rounded for every `x` (also `x = -30000`).
     """
     total = abs(v)
     for i, p in enumerate(args):
-        if p == 0 or (p == mp.floor(p) and abs(p) < 2**53):
+        if p == 0 or (p == mp.floor(p) and abs(p) < 2**53 and i not in inexact):
             continue
         d = abs(p) * mp.mpf(2) ** -100
         with mp.workprec(500):
@@ -3613,7 +3654,330 @@ def _hu_points():
     return pts
 
 
-HYP_NAMES = ["hyp2f1", "hyp1f1", "hyperu"]
+# `hyp0f1(v, x)` (the last function of #15). The points cover both signs of `x`. `kind` names the switch of xsf's wrapper (cpu/hyp0f1.h at the pinned commit) or the
+# regime the point exercises.
+H0_TAYLOR_V = (0.5, 3.0, -0.5, 100.5, 1e-3, -2.5, 1e5 + 0.5, 1e-10)
+
+
+def _h0_thr(v):
+    """xsf's Taylor cut `1e-6 * (1 + abs(v))`, rounded as C's double arithmetic rounds it."""
+    return 1e-6 * (1.0 + abs(v))
+
+
+def _h0_log_threshold(v, target, lo, hi):
+    """The double `x` in [lo, hi] where xsf's `arg_exp = (1 - v) ln(sqrt(x)) + ln|Gamma(v)|` (x > 0)
+    crosses `target` (monotone on the interval), by bisection on the double grid."""
+    def g(x):
+        with mp.workprec(120):
+            return (1 - mp.mpf(v)) * mp.log(mp.sqrt(mp.mpf(x))) + mp.log(abs(mp.gamma(mp.mpf(v)))) - target
+    glo, ghi = g(lo), g(hi)
+    if glo * ghi > 0:
+        return None
+    for _ in range(200):
+        mid = float((mp.mpf(lo) + mp.mpf(hi)) / 2)
+        if mid in (lo, hi):
+            break
+        if g(mid) * glo > 0:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+def _h0_zero_points():
+    """`x = -(j_{v-1,k} / 2)^2` next to zeros of `J_{v-1}` (double and double-double, a few ulps
+    either side): the value is a difference of order `eps`, and the low word matters."""
+    pts = []
+    for v, ks in [(1.0, (1, 3, 10)), (1.5, (1, 4)), (2.5, (2, 8)), (3.0, (1, 5)), (10.5, (1, 3)), (50.5, (1,))]:
+        for k_ in ks:
+            with mp.workprec(300):
+                j = mp.besseljzero(mp.mpf(v) - 1, k_)
+                x0 = -(j / 2) ** 2
+            hi = float(x0)
+            pts.append(("zero", v, hi))
+            pts.append(("zero", v, _hnext(hi, 3)))
+            pts.append(("zero", v, _hnext(hi, -3)))
+            pts.append(("zero_dd", v, ("dd", x0)))  # the double-double nearest the zero
+    return pts
+
+
+# The orders `v = nu + 1` of the large-order evaluation (`v > 100`: Debye's expansion for `2t < nu`,
+# `Gamma(nu+1) t^-nu J_nu(2t)` with the exponents combined otherwise) and, for each, the
+# `s = sqrt(1 - (2t/nu)^2)` at which the Debye sum reaches the type's epsilon within the 26 tabulated
+# terms (`nu s^3` about 37 to 56 for f64, 80 to 230 for Df64), found by bisection on the code
+# (`debye_j_amplitude`): points 1% either side of it in `s` exercise both sides of that switch for each type.
+H0_DEBYE_SWITCH = [  # (v, s of f64, s of Df64)
+    (201.0, 0.6014142050250155, 0.8419512793524307),
+    (1001.0, 0.3722912399446201, 0.5692841124974144),
+    (2500.0, 0.2780646447689691 * 0.999, 0.43429926536141383 * 0.999),
+    (10000.0, 0.17684987176840106, 0.28042963520813646),
+    (100001.0, 0.08249291356504923, 0.1318316791320748),
+    (1000001.0, 0.038330842845224256, 0.06135916991298239),
+]
+
+
+def _h0_x_of_s(v, s_):
+    """`x = -t^2` with `2t = nu X`, `X = sqrt(1 - s^2)`, as a double."""
+    nu = mp.mpf(v) - 1
+    t = nu * mp.sqrt(1 - mp.mpf(s_) ** 2) / 2
+    return -float(t * t)
+
+
+def _h0_exponent(v, x):
+    """`ln` of the size of the value, `nu g(s)` below the turning point, `nu (ln(nu/t) - 1)` above
+    (the Debye exponent and Stirling's, without the logarithmic corrections)."""
+    nu = mp.mpf(v) - 1
+    t = mp.sqrt(-mp.mpf(x))
+    X = 2 * t / nu
+    if X < 1:
+        s_ = mp.sqrt(1 - X * X)
+        return nu * (s_ - 1 - mp.log((1 + s_) / 2))
+    return nu * (mp.log(nu / t) - 1)
+
+
+def _h0_large_order_points():
+    """`v > 100` outside the series: the Debye region (value `e^(nu g)`, `g ~ -X^2/4`), both sides of
+    each switch (`v = 100`, the series box `|x| = 2 (v + 1)`, the Debye sum's convergence, the turning
+    point `2t = nu`), the oscillatory side up to where the value underflows, and the example of the
+    review of PR #15 (`hyp0f1(4166.742340074425, -1642075.0252443184) = 3.2e-181`: NaN before)."""
+    pts = []
+    keep = lambda v, x: -690 < _h0_exponent(v, x) and x < -2 * (v + 1)
+    for v in (101.0, 201.0, 1001.0, 2500.0, 10000.0, 100001.0, 1e7):
+        # |x| from the series box (2 (v + 1)) to just before the value underflows (e^(-|x|/v))
+        for r in (1.0001, 1.5, 3.0, 10.0, 40.0, 150.0, 330.0, 480.0, 600.0):
+            x = -2 * (v + 1) * r
+            if keep(v, x):
+                pts.append(("large_order", v, x))
+        for s_ in (0.99, 0.9, 0.7, 0.5, 0.3, 0.2, 0.1, 0.05, 0.02):
+            x = _h0_x_of_s(v, s_)
+            if keep(v, x):
+                pts.append(("large_order", v, x))
+        nu = v - 1
+        z = nu  # the turning point 2t = nu, exactly, and its neighbours
+        for d in (-3, -1, 0, 1, 3):
+            x = -(_hnext(z, d) / 2) ** 2
+            if keep(v, x):
+                pts.append(("turning", v, x))
+        for f_ in (1 - 1e-1, 1 - 1e-2, 1 - 1e-4, 1 - 1e-6, 1 - 1e-9, 1 + 1e-9, 1 + 1e-6, 1 + 1e-4, 1 + 1e-2, 1.1, 1.5, 2.0, 4.0):
+            x = -((f_ * nu / 2) ** 2)
+            if keep(v, x):
+                pts.append(("turning", v, x))
+    for v, s_f64, s_df64 in H0_DEBYE_SWITCH:
+        for s_ in (s_f64, s_df64):
+            for f_ in (0.99, 1.01):
+                x = _h0_x_of_s(v, s_ * f_)
+                if keep(v, x):
+                    pts.append(("debye_switch", v, x))
+    # v = 100 (the old path) and the first double above it (the large-order path), outside the series
+    for v in (100.0, _hnext(100.0, 1), _hnext(100.0, 2)):
+        for x in (-1e3, -1e4, -3e4, -4e5):
+            pts.append(("large_order_switch", v, x))
+    # the series box of the large orders: |x| = 2 (v + 1) and its neighbours
+    for v in (2500.0, 10000.0, 100001.0, 1e7):
+        b = 2.0 * (v + 1.0)
+        for x in (-_hnext(b, -1), -b, -_hnext(b, 1), -1.5 * b, -3 * b):
+            pts.append(("series_switch", v, x))
+    # negative non-integer v inside the box of the series where its terms cancel by 1e2 to 1e6 (the
+    # series alone is off by up to 5e4 eps scale there: the cancellation bound of the code, 64)
+    for v, x in [(-27.84352496457108, -191.53963453887187), (-33.955437829427424, -248.6333893719403),
+                 (-24.78137080526439, -160.16103819917697), (-25.76602907339563, -174.29506864520297),
+                 (-50.61036484428846, -498.9939074232984), (-32.87845089112412, -246.27775721050972)]:
+        pts.append(("series_cancel", v, x))
+    pts += [("large_order", 4166.742340074425, -1642075.0252443184), ("large_order", 1e5, -5e7),
+            ("large_order", 1e7, -5e9), ("large_order", 1e7, -1e8), ("large_order", 2300.5, -5e5),
+            ("large_order", 150.5, -5e4), ("large_order", 300.5, -2e5)]
+    # double-double arguments: nonzero low words of v and x
+    for v, x in [(10000.0, -3.0e6), (2500.0, -4.0e5), (1001.0, -1e5), (100001.0, -2e7)]:
+        for lo_ in (2.0**-60, -2.0**-61):
+            pts.append(("large_order_dd", ("dd", mp.mpf(v) + mp.mpf(lo_) * v), ("dd", mp.mpf(x) * (1 + mp.mpf(lo_)))))
+    return pts
+
+
+def _h0_bisect(f, lo, hi, steps):
+    """The sign change of `f` in [lo, hi], to `2^-steps` of the interval."""
+    lo, hi = mp.mpf(lo), mp.mpf(hi)
+    s_ = mp.sign(f(lo))
+    if s_ == mp.sign(f(hi)):
+        raise RuntimeError("no sign change")
+    for _ in range(steps):
+        mid = (lo + hi) / 2
+        if mp.sign(f(mid)) == s_:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def _h0_pole_term_points():
+    """`v` next to a negative integer `-n`: the term `k = n + 1` of the series has the factor
+    `1/(v + n)` and is the largest of those left long after the terms first fell below `eps` of
+    the sum (a series that ends there is off by up to 1e8 times the tolerance), for both signs of `x`."""
+    pts = []
+    for v, x in [(-15.999999964925285, -4.024272460604472), (-26.000000000000043, -5.940120011029922), (-10.999999999729496, -0.5367888962473758),
+                 (-13.000000000000226, 0.06214376977099291), (-30.00000000026171, 30.178686429171922), (-36.999999999658684, 21.658255761880508)]:
+        pts += [("pole_term", v, x), ("pole_term", v, -x)]
+    for x in (1e-3, 0.05, 0.5, 2.0, 8.0, 30.0):  # from a negligible term to a dominant one
+        pts += [("pole_term", -20.0000000000001, x), ("pole_term", -20.0000000000001, -x)]
+    for x in (-0.2, 0.2):
+        pts.append(("pole_term_dd", ("dd", -15 + mp.mpf("1e-25")), x))
+    return pts
+
+
+def _h0_taylor_cut_pole_points():
+    """`v` next to a pole `-n`, `n >= 2`, inside the Taylor cut `abs(x) < 1e-6 (1 + abs(v))`. The term
+    `k = n + 1` is the pole's: at `n = 3` the cut value is off by up to 4e-9 and at `n = 4` by up to
+    2.5e-15; from `n = 5` on the term is below 1e-20 (those rows are controls)."""
+    pts = []
+    for n in (2, 3, 4, 5, 6):
+        for d in (-1, 1, 1000):
+            v = _hnext(-float(n), d)
+            t = _h0_thr(v)
+            for f_ in (0.975, 0.5, 0.1):
+                pts += [("taylor_cut_pole", v, -f_ * t), ("taylor_cut_pole", v, f_ * t)]
+    for d in (1e-13, 1e-10, 1e-7, 1e-4, 1e-2):
+        for n in (3, 4):
+            for s_ in (1, -1):
+                pts.append(("taylor_cut_pole", -n + s_ * d, -0.975e-6 * (1 + n)))
+    for v in (-2.5, _hnext(-2.5, -1), _hnext(-2.5, 1), -3.5, -4.5, _hnext(-4.5, -1), _hnext(-4.5, 1)):  # the ends of the range without the cut
+        pts.append(("taylor_cut_pole", v, -0.975 * _h0_thr(v)))
+    for n in (3, 4):
+        for s_ in (1, -1):
+            pts.append(("taylor_cut_pole_dd", ("dd", -n + s_ * mp.mpf("1e-25")), -0.975e-6 * (1 + n)))
+    return pts
+
+
+def _h0_huge_v_points():
+    """`v` where `(v + k)(k + 1)` overflows, and both sides of the switch of the code at `2^900`."""
+    big, s_ = 1.7976931348623157e308, 2.0**900
+    pts = [("huge_v", big, big), ("huge_v", big, -big), ("huge_v", 1e308, 1e308), ("huge_v", 1e308, -1.5e308), ("huge_v", 5e307, big),
+           ("huge_v", big, 5e-324)]
+    for v in (_hnext(s_, -1), s_, _hnext(s_, 1)):
+        pts += [("huge_v", v, 2.0**907), ("huge_v", v, -(2.0**907))]
+    return pts
+
+
+def _h0_positive_x_points():
+    """`x > 0`: the zeros (`v < 0` only), the switch to Debye's expansions at `1 - v = 100`, the switch
+    from the series to the connection formula, large negative `v` (where `K` and `I` parts of
+    very different size take turns), and the overflow and underflow of the value."""
+    pts = []
+    for v, lo_, hi_ in [(-0.5, 0.1, 10), (-2.9, 0.1, 10), (-2.5, 0.1, 50), (-10.5, 1, 1000), (-50.75, 10, 1e4)]:
+        x0 = _h0_bisect(lambda x: mp_hyp0f1_ref(mp.mpf(v), x), lo_, hi_, 130)
+        for d in (-3, 0, 3):
+            pts.append(("positive_zero", v, _hnext(float(x0), d)))
+        pts.append(("positive_zero_dd", v, ("dd", x0)))
+    for v in (_hnext(-99.0, -1), _hnext(-99.0, 1), -98.5, -99.5):
+        for x in (1.0, 1e3, 1e4, 1e5):
+            pts.append(("positive_order_switch", v, x))
+    for v in (-7.25, -40.5):
+        for x in (1.0, 5.0, 15.0, 30.0, 60.0, 200.0, 800.0):
+            pts.append(("positive_connection", v, x))
+    pts += [("positive_large_order", v, x) for v, x in
+            [(-4040.645193317868, 1999533.8398618563), (-3924.6008038332507, 1814782.7741720874), (-2300.5, 3e5), (-2300.5, 1.5e6), (-150.25, 3e3),
+             (-19999.5, 1e7), (-1000000.5, 7e8), (-1000000.5, 7.2e8), (-1000000000000000.5, 7.2e17), (1e6 + 0.5, 7e8)]]
+    for v, x in [(-4040.645193317868, 1999533.8398618563), (-250.5, 2e4), (3.25, 5e3)]:
+        for lo_ in (2.0**-60, -(2.0**-61)):
+            pts.append(("positive_dd", ("dd", mp.mpf(v) * (1 + mp.mpf(lo_))), ("dd", mp.mpf(x) * (1 + mp.mpf(lo_)))))
+    top = mp.log(mp.mpf(1.7976931348623157e308))
+    for v, lo_, hi_ in [(0.5, 1e5, 2e5), (2.5, 1e5, 2e5), (1000.5, 1e5, 1e7), (-0.5, 1e5, 2e5), (-200.5, 1e3, 1e7)]:
+        x0 = _h0_bisect(lambda x: mp.log(abs(mp_hyp0f1_ref(mp.mpf(v), x))) - top, lo_, hi_, 60)
+        for d in (-1e-9, 1e-9):  # e^(+-4e-7) times the largest double
+            pts.append(("positive_overflow", v, float(x0 * (1 + mp.mpf(d)))))
+    return pts
+
+
+def _h0_points():
+    pts = []  # (kind, v, x)
+    # --- the Taylor cut |x| < 1e-6 (1 + |v|): both sides, both signs, for each |v| scale
+    for v in H0_TAYLOR_V:
+        t = _h0_thr(v)
+        for sgn in (-1.0, 1.0):
+            for x in (_hnext(t, -1), t, _hnext(t, 1)):
+                pts.append(("taylor_cut", v, sgn * x))
+        pts.append(("taylor_cut_dd", v, _hdd(-t, 2.0**-60 * t)))
+        pts.append(("taylor_cut_dd", v, _hdd(-t, -2.0**-60 * t)))
+    for v in (0.5, -0.5, 7.25):
+        pts += [("taylor", v, -1e-9), ("taylor", v, 1e-9), ("taylor", v, 5e-324), ("taylor", v, -5e-324),
+                ("taylor", v, -1e-300), ("taylor", v, 1e-300)]
+    # --- x = 0: the value is exactly 1 for every v that is not a pole
+    for v in (0.5, -0.5, 3.0, 171.0, 1e300, 5e-324, -5e-324):
+        pts += [("x_zero", v, 0.0), ("x_zero", v, -0.0)]
+    # --- v at and next to the poles v = 0, -1, -2, ...
+    for n in (0.0, -1.0, -2.0, -3.0, -10.0):
+        for d in (-1, 1, -2, 2):
+            for x in (-0.5, 3.0, -1e-3):
+                pts.append(("near_pole", _hnext(n, d), x))
+    for n in (-1, -2, -3):
+        for s_ in (1, -1):
+            for x in (-0.75, 0.75):
+                pts.append(("near_pole_dd", ("dd", n + s_ * mp.mpf("1e-20")), x))
+    for v in (5e-324, -5e-324, 1e-300, -1e-300, 1e-20, -1e-20):
+        for x in (-0.5, -1e-310, 0.5):
+            pts.append(("tiny_v", v, x))
+    pts += [("tiny_v", 1e-300, -1e-300), ("tiny_v", 1e-20, -1e-20), ("tiny_v", -1e-20, 1e-20)]
+    # --- v > 171.6, where Gamma(v) overflows: small, moderate and large |x|, both signs
+    for v in (171.5, 171.6, 171.62, 171.63, 171.7, 172.0, 200.0, 500.5, 1000.0, 1e4, 1e5 + 0.5, 1e9):
+        for x in (-1e-3, -1.0, -10.0, -100.0, -300.0, 1.0, 100.0):
+            pts.append(("large_v", v, x))
+    for v, x in [(200.0, -1e4), (200.0, -3e4), (171.5, -1e4), (172.5, -1e4), (500.0, -1e5), (500.0, -3e5), (1000.0, -1e6),
+                 (1000.0, -2.5e5), (400.5, -4e4), (1e4, -100.0), (1e4, -1e6), (3000.5, -1e6), (1e300, -1.0), (1e300, -1e300),
+                 (1e300, -1e150), (1e10, -1e10), (1e5, -1e5), (-1e5 + 0.5, -1e4)]:
+        pts.append(("large_v_large_x", v, x))
+    # --- negative non-integer v: Gamma(v) underflows below -170.6 while J_{v-1} is huge
+    for v in (-0.5, -1.5, -2.5, -10.5, -100.5, -170.5, -171.5, -200.5, -500.5, -1000.5):
+        for x in (-1e-3, -1.0, -10.0, -100.0, -1e4, -1e6):
+            pts.append(("negative_v", v, x))
+    for v in (-0.5, -1.5, -10.5, -200.5):
+        for x in (0.5, 10.0, 100.0):
+            pts.append(("negative_v", v, x))
+    # --- the oscillatory region and large |x|
+    for v in (0.5, 1.5, 3.0, 10.5, 100.5, 2.0):
+        for x in (-30.0, -1e2, -1e3, -1e4, -1e6, -1e8, -1e10, -1e12):
+            pts.append(("oscillatory", v, x))
+    pts += [("oscillatory", 3.5, -1e300), ("oscillatory", 2.5, -1e150), ("oscillatory", 0.5, -1e18)]
+    pts += _h0_zero_points()
+    # --- the switch of the double-double code between the series and the Bessel relation:
+    # |x| = 2 (|v| + 1), the cancellation bound, and the neighbours
+    for v in (0.5, 3.0, 20.5, -2.5, 171.5, 1000.5):
+        b = 2.0 * (abs(v) + 1.0)
+        for x in (-_hnext(b, -1), -b, -_hnext(b, 1), _hdd(-b, 2.0**-48), _hdd(-b, -2.0**-48), -0.5 * b, -0.25 * b, -2 * b, -4 * b):
+            pts.append(("series_switch", v, x))
+    pts += _h0_large_order_points()
+    # --- x > 0: xsf's `arg_exp` overflow/underflow switch to `hyp0f1_asy` (arg_exp past ln(DBL_MAX) =
+    # 709.78 or below ln(DBL_MIN) = -708.40) and a Bessel value that is 0 or infinite
+    for v, lo_, hi_ in [(200.5, 1.0, 1e5), (400.5, 1.0, 1e6), (1000.5, 1.0, 1e7), (-50.5, 1.0, 1e14), (-170.5, 1.0, 1e15)]:
+        for target in (709.782712893384, -708.3964185322641):
+            xt = _h0_log_threshold(v, target, lo_, hi_)
+            if xt is None:
+                continue
+            for d in (-2, -1, 0, 1, 2):
+                pts.append(("arg_exp_switch", v, _hnext(xt, d)))
+    for v in (0.5, 2.5, 10.5):
+        for x in (1e5, 1.2e5, 1.26e5, 1.27e5, 1.3e5, 1e6, 1e10, 1e300):
+            pts.append(("bessel_overflow", v, x))
+    for v in (1.0, 2.5, 20.5, 171.5, 300.5, -0.5, -1.5):
+        for x in (1e-3, 0.5, 1.0, 10.0, 100.0, 1e3, 1e4):
+            pts.append(("positive", v, x))
+    pts += [("positive", 1e300, 1.0), ("positive", 1e5 + 0.5, 1e4), ("positive", 3.0, 5e-324), ("positive", 3.0, 1e-300)]
+    # --- double-double arguments with nonzero low words, both signs
+    for v in (THIRD, PI, ("dd", 7 * D3), MTHIRD, ("dd", -mp.mpf(7) / 3), ("dd", 100 * D3)):
+        for x in (("dd", -PI[1]), ("dd", -10 * D3), ("dd", -mp.mpf(1) / 7), ("dd", -1000 * D5), ("dd", 2 * D5), ("dd", 40 * D3)):
+            pts.append(("dd", v, x))
+    # --- fixed-seed random points
+    for _ in range(35):
+        pts.append(("random", _hrnd(-20, 20), _hrnd(-60, 0)))
+    for _ in range(15):
+        pts.append(("random", _hrnd(0.1, 40), _hrnd(-5000, -50)))
+    for _ in range(10):
+        pts.append(("random_large_v", rnd(150, 5000, log=True), ("dd", -rnd(1e-3, 1e5, log=True)[1])))
+    for _ in range(10):
+        pts.append(("random_positive", _hrnd(-20, 20), _hrnd(0.01, 80)))
+    pts += _h0_pole_term_points() + _h0_huge_v_points() + _h0_positive_x_points()
+    pts += _h0_taylor_cut_pole_points()
+    return [p for p in pts if not (isinstance(p[1], float) and p[1] <= 0 and p[1] == math.floor(p[1]))]
+
+
+HYP_NAMES = ["hyp2f1", "hyp1f1", "hyperu", "hyp0f1"]
 
 
 def _hyp_cases():
@@ -3621,6 +3985,8 @@ def _hyp_cases():
         "hyp2f1": (4, _h2_points(), mp_hyp2f1_ref, sc.hyp2f1),
         "hyp1f1": (3, _h1_points(), mp_hyp1f1_ref, sc.hyp1f1),
         "hyperu": (3, _hu_points(), mp_hyperu_ref, sc.hyperu),
+        # last: the random draws of the tables above stay as they were
+        "hyp0f1": (2, _h0_points(), mp_hyp0f1_ref, sc.hyp0f1),
     }
 
 
@@ -3629,7 +3995,7 @@ def write_hyp_reference(only=None):
     for name, (nargs, points, mpf, scf) in _hyp_cases().items():
         if only and name not in only:
             continue
-        cols = ",".join(f"{n}_hi,{n}_lo" for n in (["a", "b", "c", "x"] if nargs == 4 else ["a", "b", "x"]))
+        cols = ",".join(f"{n}_hi,{n}_lo" for n in {4: ["a", "b", "c", "x"], 3: ["a", "b", "x"], 2: ["v", "x"]}[nargs])
         lines = [HEADER, f"# {name}: hypergeometric reference points (#15); kind is the regime the point exercises (documentation only); scale = |f| + sum |p df/dp| is the a priori error scale of tests/hypergeometric.rs\n",
                  f"# columns: kind,{cols},ref_hi,ref_lo,scale,scipy\n"]
         unresolved = []
@@ -3646,7 +4012,7 @@ def write_hyp_reference(only=None):
                 continue
             ref = dd(v)
             try:
-                scale = hyp_scale(mpf, [mpv(a) for a in args], v)
+                scale = hyp_scale(mpf, [mpv(a) for a in args], v, (1,) if name == "hyp0f1" else ())
             except (ValueError, ZeroDivisionError, RuntimeError, mp.libmp.NoConvergence) as error:
                 unresolved.append((kind, args, "scale: " + str(error).splitlines()[0]))
                 continue
@@ -3680,6 +4046,12 @@ HYP_SPECIAL = [
     ("hyperu", sc.hyperu, [(1.0, 1.0, 0.0), (1.0, 2.0, 0.0), (-1.5, 2.0, 0.0), (0.5, 2.0, 0.0), (1.0, 0.5, 0.0), (-1.5, 0.5, 0.0), (1.0, 1.0, math.inf), (math.inf, 1.0, 1.0),
                           (1.0, math.inf, 1.0), (math.nan, 1.0, 1.0), (1.0, math.nan, 1.0), (1.0, 1.0, math.nan), (1.0, 1.0, -1.0), (0.0, 0.0, 1.0), (1.0, 1.0, -0.0), (1.0, 1.0, 1e300),
                           (-3.0, 2.5, 0.0), (0.0, 2.0, 0.0), (-2.0, 1.5, 0.0), (-4.0, 1e306, 0.0), (-3.0, 1e306, 0.0), (-0.5, 2.0, 0.0), (-2147483648.5, 2.0, 0.0), (0.0, 1.0, 1.0)]),
+    # hyp0f1(v, x): poles v = 0, -1, ... (also at x = 0 and for x > 0), NaN arguments, x = 0 (1 for every
+    # other v), infinite v and x < 0, overflow next to the pole v = 0, and where SciPy returns 0
+    ("hyp0f1", sc.hyp0f1, [(0.0, 1.0), (-1.0, 1.0), (-2.0, -3.0), (-3.0, 0.5), (0.0, 0.0), (-1.0, 0.0), (-2.0, -0.0), (math.nan, 1.0), (1.0, math.nan),
+                           (math.nan, math.nan), (2.5, 0.0), (-2.5, 0.0), (0.5, -0.0), (5e-324, 0.0), (math.inf, 0.0), (math.inf, -1.0), (math.inf, 2.0),
+                           (-math.inf, -1.0), (1.0, -math.inf), (math.inf, -math.inf), (1e-310, -1.0), (-5e-324, -1.0),
+                           (5e-324, -1.0), (1e300, 1.0), (1e300, -1.0), (0.5, math.inf), (-0.5, math.inf)]),
 ]
 
 
@@ -3732,6 +4104,14 @@ HYP_LIMITS = [
     # The review of PR #115: DLMF 15.8.7's prefactor overflowed to `+inf`; the value underflows
     # (sign 0: checked by Pfaff's transformation, a polynomial since `c - b = -1500`).
     ("hyp2f1", (2000.5, 1501.5, 1.5, -1e6), 0.0),
+    # hyp0f1: values that underflow (xsf and SciPy: NaN at v = 1000 and 500, where Gamma(v)
+    # overflows), checked by mpmath's value; its sign is determined where `2 sqrt(-x)` fixes the
+    # phase of J to a fraction of a turn (not at x = -1e300, where it is a rounding of `sqrt`).
+    ("hyp0f1", (1000.0, -1e6), 0.0),
+    ("hyp0f1", (500.0, -1e6), 0.0),
+    ("hyp0f1", (-1000000.5, 7.6e8), 0.0),
+    # and one that overflows: v = -3000.5 makes Gamma(v) tiny and J_{v-1}(2 sqrt(-x)) huge (2.6e1371)
+    ("hyp0f1", (-3000.5, -1e7), 1.0),
 ]
 
 
@@ -3753,6 +4133,12 @@ def hyp_limit(name, args, sign):
     mpmath's functions directly at 128 bits (the sign and the binary exponent are all that is
     checked): the reference wrappers raise the working precision with the size of the argument,
     which for `x = 1e300` does not finish."""
+    if sign == 0 and name == "hyp0f1":
+        # The sign of the underflowing value, from mpmath at two precisions that must agree.
+        v = stable(lambda a, b: mp.hyp0f1(a, b, maxprec=60000), *[mp.mpf(a) for a in args])
+        if not (v != 0 and abs(v) < mp.mpf(2) ** -1075):
+            raise RuntimeError(f"{name}{args}: {mp.nstr(v, 8)} does not underflow")
+        return math.copysign(0.0, float(mp.sign(v)))
     if sign == 0:
         # An underflow to `+0` or `-0` (the sign of the value): `hyp2f1_pfaff_polynomial` at 6000 bits.
         with mp.workprec(6000):
@@ -3760,12 +4146,20 @@ def hyp_limit(name, args, sign):
         if not (v != 0 and abs(v) < mp.mpf(2) ** -1075):
             raise RuntimeError(f"{name}{args}: {mp.nstr(v, 8)} does not underflow")
         return math.copysign(0.0, float(mp.sign(v)))
-    f = {"hyp2f1": mp.hyp2f1, "hyp1f1": mp.hyp1f1}[name]
+    f = {"hyp2f1": mp.hyp2f1, "hyp1f1": mp.hyp1f1, "hyp0f1": mp_hyp0f1_ref}[name]
     with mp.workprec(128):
         v = f(*[mp.mpf(a) for a in args])
     if not (abs(v) > mp.mpf(1.7976931348623157e308) and mp.sign(v) == sign):
         raise RuntimeError(f"{name}{args}: mpmath gives {mp.nstr(v, 8)}, not an overflow of sign {sign}")
     return math.copysign(math.inf, sign)
+
+
+def _hyp_padded(args):
+    """The columns `a, b, c, x` of the special-value file: `hyp1f1` and `hyperu` leave `c` empty,
+    `hyp0f1(v, x)` has `v` in `a` and leaves `b` and `c` empty."""
+    if len(args) == 2:
+        return [args[0], "", "", args[1]]
+    return [args[0], args[1], "", args[2]] if len(args) == 3 else list(args)
 
 
 def write_hyp_special_values():
@@ -3776,19 +4170,19 @@ def write_hyp_special_values():
                 v = float(f(*args))
             e = xsf_hyp_value(name, args, v)
             # hyp1f1 and hyperu keep the column layout: a, b, (c empty), x
-            padded = [args[0], args[1], "", args[2]] if len(args) == 3 else list(args)
+            padded = _hyp_padded(args)
             lines.append(",".join([name] + [fmt(x) if x != "" else "" for x in padded] + [fmt(e), fmt(v)]) + "\n")
     lines.append("# expected = the limit, checked against mpmath (HYP_LIMITS): xsf differs; scipy = nan where not\n")
     lines.append("# evaluated (SciPy 1.16.3's hyp1f1 at x = 1e150 did not return within 60 s; at 1e8 it returns inf at once)\n")
     for name, args, sign in HYP_LIMITS:
-        f = {"hyp2f1": sc.hyp2f1, "hyp1f1": sc.hyp1f1}[name]
+        f = {"hyp2f1": sc.hyp2f1, "hyp1f1": sc.hyp1f1, "hyp0f1": sc.hyp0f1}[name]
         if name == "hyp1f1" and abs(args[2]) > 1e100:
             v = math.nan
         else:
             with np.errstate(all="ignore"):
                 v = float(f(*args))
         e = hyp_limit(name, args, sign)
-        padded = [args[0], args[1], "", args[2]] if len(args) == 3 else list(args)
+        padded = _hyp_padded(args)
         lines.append(",".join([name] + [fmt(x) if x != "" else "" for x in padded] + [fmt(e), fmt(v)]) + "\n")
     (DATA / "hypergeometric_special_values.csv").write_text("".join(lines))
 

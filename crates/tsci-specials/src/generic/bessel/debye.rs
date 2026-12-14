@@ -254,6 +254,34 @@ fn debye_terms_needed(s: f64, v: f64) -> usize {
     DEBYE_Q.len()
 }
 
+/// `1 + Σ_(k=1)^K U_k(p) / ν^k` of Debye's expansion 10.19.3 of `J_ν(ν sech α)`,
+/// `p = coth α >= 1` (`U_k(p) = p^k Q_k(p^2)`, 10.41.10), for the order `ν > 0`. The terms are
+/// added until one is below `ε/8` of the sum, and the series is given up (`None`) where they
+/// grow before that (the expansion is not valid there: `ν s^3` of `s = tanh α = 1/p` too small)
+/// or where the 26 tabulated terms do not reach it.
+pub(in crate::generic) fn debye_j_amplitude<T: Real>(p: T, nu: T) -> Option<T> {
+    let w = div(p, nu);
+    let s = p * p;
+    let tol = T::epsilon().approx_f64() / 8.0;
+    let mut sum = T::one();
+    let mut wk = T::one();
+    let mut prev = f64::INFINITY;
+    for (kk, q) in DEBYE_Q.iter().enumerate() {
+        wk = mul(wk, w);
+        let term = mul(horner(q, q.len(), s), wk);
+        let size = term.abs().approx_f64();
+        if !size.is_finite() || (kk >= 3 && size > prev && size > tol) {
+            return None;
+        }
+        sum = sum + term;
+        if size <= tol * sum.abs().approx_f64() {
+            return Some(sum);
+        }
+        prev = size;
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // K_n.
 // ---------------------------------------------------------------------------
