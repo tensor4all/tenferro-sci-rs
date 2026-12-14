@@ -705,3 +705,22 @@ fn hyp1f1_negative_integer_a_is_continuous_across_z_norm_100() {
     #[cfg(feature = "xprec")]
     check::<Df64>();
 }
+
+#[test]
+fn transform2_overflow_resolves_dominant_term_without_nan() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        // Opposite-sign overflowing 1/z terms where the (-z)^10.5 term dominates (-z)^10.25.
+        let y_dom = complex::hyp2f1(t(-10.5), t(-10.25), t(2.0), Complex::new(t(-1e40), t(0.0)));
+        exact_component(y_dom.re, f64::NEG_INFINITY);
+        exact_component(y_dom.im, 0.0);
+
+        // Single overflowing real term must keep exact zero imaginary part, not inf * 0 = NaN.
+        let y_single = complex::hyp2f1(t(-10.5), t(0.5), t(2.0), Complex::new(t(-1e40), t(0.0)));
+        exact_component(y_single.re, f64::INFINITY);
+        exact_component(y_single.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}

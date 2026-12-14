@@ -912,7 +912,37 @@ fn transform2(a: f64, b: f64, c: f64, z: Complex<f64>) -> Complex<f64> {
     ) {
         let t1 = factor1 * s1;
         let t2 = factor2 * s2;
-        let sum = t1 + t2;
+        let mut sum = t1 + t2;
+        if (sum.re.is_nan() || sum.im.is_nan())
+            && s1.re.is_finite()
+            && s1.im.is_finite()
+            && s2.re.is_finite()
+            && s2.im.is_finite()
+            && !is_nonpos_int(c)
+            && !is_nonpos_int(b - a)
+            && !is_nonpos_int(a - b)
+            && !is_nonpos_int(a)
+            && !is_nonpos_int(b)
+            && !is_nonpos_int(c - a)
+            && !is_nonpos_int(c - b)
+        {
+            let log_neg_z = if z.im == 0.0 && z.re < 0.0 {
+                Complex::new((-z.re).ln(), 0.0)
+            } else {
+                cln(-z)
+            };
+            let e1 = Complex::new(
+                gammaln(c) + gammaln(b - a) - gammaln(b) - gammaln(c - a),
+                0.0,
+            ) - a * log_neg_z;
+            let w1 = s1 * (gammasgn(c) * gammasgn(b - a) * gammasgn(b) * gammasgn(c - a));
+            let e2 = Complex::new(
+                gammaln(c) + gammaln(a - b) - gammaln(a) - gammaln(c - b),
+                0.0,
+            ) - b * log_neg_z;
+            let w2 = s2 * (gammasgn(c) * gammasgn(a - b) * gammasgn(a) * gammasgn(c - b));
+            sum = add_exp_terms(e1, w1, e2, w2);
+        }
         if (t1.norm() > 1e3 * sum.norm() || sum.re.is_nan() || sum.im.is_nan())
             && let Some(value) = pfaff_precise(a, b, c, z, 20_000)
         {
@@ -1314,9 +1344,15 @@ pub(crate) fn hyp1f1(a: f64, b: f64, z: Complex<f64>) -> Complex<f64> {
 /// intermediate overflow nor an `inf * 0` component turns a representable or
 /// signed-infinite product into NaN, and an exact zero component stays `+0.0`.
 fn exp_times(e: Complex<f64>, w: Complex<f64>) -> Complex<f64> {
+    if e.re.is_nan() || e.im.is_nan() || w.re.is_nan() || w.im.is_nan() {
+        return cnan();
+    }
     let scale = w.re.abs().max(w.im.abs());
     if scale == 0.0 {
         return ZERO;
+    }
+    if !scale.is_finite() {
+        return cexp(e) * w;
     }
     let unit = w / scale;
     let direction = if e.im == 0.0 {
@@ -1343,6 +1379,17 @@ fn add_exp_terms(
     e2: Complex<f64>,
     w2: Complex<f64>,
 ) -> Complex<f64> {
+    if e1.re.is_nan()
+        || e1.im.is_nan()
+        || w1.re.is_nan()
+        || w1.im.is_nan()
+        || e2.re.is_nan()
+        || e2.im.is_nan()
+        || w2.re.is_nan()
+        || w2.im.is_nan()
+    {
+        return cnan();
+    }
     let s1 = w1.re.abs().max(w1.im.abs());
     let s2 = w2.re.abs().max(w2.im.abs());
     if s1 == 0.0 {
@@ -1350,6 +1397,9 @@ fn add_exp_terms(
     }
     if s2 == 0.0 {
         return exp_times(e1, w1);
+    }
+    if !s1.is_finite() || !s2.is_finite() {
+        return exp_times(e1, w1) + exp_times(e2, w2);
     }
     let m1 = e1.re + s1.ln();
     let m2 = e2.re + s2.ln();
