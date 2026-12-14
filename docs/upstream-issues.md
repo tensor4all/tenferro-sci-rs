@@ -5,6 +5,81 @@ against. Each entry records the evidence, what this repository does about it,
 and whether it has been reported upstream. Not reporting is a valid state:
 SciPy's AI policy asks that issues there be written by a human.
 
+## Complex exponential integrals and hypergeometric functions (#175, #177)
+
+- **Sources:** xsf `92888e60c07b78ee6c6709b1d50a4f6079abf43d`,
+  `expint.h`, `sici.h`, `hyp2f1.h`, `cpu/specfun/specfun.h`; xsref
+  `c5fde949accb98bcad515b19af1cd64bed8cb19d`. Not reported upstream.
+- **Near-one divergence:** the complex xsf 2F1 wrapper tests
+  `abs(1-Re(z)) < 1e-15` rather than equality. At
+  `a=b=1, c=2, z=1-2^-53` it returns infinity although
+  `2F1(1,1;2;z) = -log(1-z)/z = 36.73680056967711…`.
+  Here the divergence shortcut applies only at exactly one; the identity is
+  an explicit regression, not an exemption from a mathematical assertion.
+- **Cancellation and premature termination:** xsf's Euler polynomial
+  transformation gives approximately `-8.29e29` for `(1,200;101;0.5)`, whose
+  value is `17.746707942830703…`. Its López–Temme expansion can stop at an
+  isolated zero odd term when `c=2b`, although later even terms are nonzero.
+  Here the defining series is preferred inside the disk, and cancelling
+  transformed/terminating sums use bounded extra precision from the existing
+  `astro-float-num` dependency. Series tails and cancellation are checked;
+  parameters of transformed sums are reconstructed at working precision.
+- **Kummer recurrence/asymptotics:** the upstream complex 1F1 path gives
+  approximately `-0.2930789517695113-1.791715379466666i` for
+  `(a,b,z)=(10,250,10-15i)` instead of
+  `1.1985998416598884-0.8613474402403436i`. The fixed eight-term expansion
+  and upward recurrence also lose accuracy at `(0.1,1,7-24i)` and
+  `(-10,10,10+i)`. Here the moderate-argument defining series is evaluated
+  with cancellation-aware precision before those paths.
+- **Kummer at large |z|:** `cchg` multiplies `exp(z)` and, after Kummer's
+  transformation, `exp(-z)` as separate factors, so for `|Re z| >= 710` it
+  returns NaN (`inf * 0`) at finite values, e.g. `M(1/2,3/2,-710)`, whose
+  value is `sqrt(pi) erf(sqrt(710))/(2 sqrt(710)) = 0.0332595038497935…`, and
+  `(inf, NaN)` on the real axis where the value overflows. It also uses its
+  500-term series whenever the transformed `a` is negative, which is wrong
+  already below that range (`M(-0.5,1.5,700)`: about `-1.0e283` instead of
+  `-5.196950030510183e297`). Here, for `|z| > 100`, the DLMF 13.7.2 expansion
+  is summed until both series reach binary64 rounding, with every exponential,
+  power and gamma ratio in one exponent; where it does not converge
+  (parameters comparable to `|z|`, up to `|z| = 2000`) the defining series of
+  `M(b-a,b,-z)` is summed at up to 4096 bits. Against 1,236 mpmath values at
+  `100 <= |z| <= 3e4`, the pinned path gave 542 NaNs and 161 errors of at
+  least `1e-3`; this one has no NaN and agrees to `2e-12` except at three
+  inputs where `b-a` is a negative integer, so the value is
+  `exp(z)` times a polynomial (below `1e-470`) and both this code and an
+  explicit Kummer evaluation give an underflowed value, while mpmath 1.4.1's
+  `hyp1f1` returns, e.g., `-6.6e-41` at `(8.9,-1.1,-4353.57)`. The fixed regressions
+  are in `hyp1f1_large_real_part_is_finite_not_nan`.
+- **Signed-zero cut:** `sici.h` selects the upper Ci bank using `Im(z)>=0`
+  for `|z|>=0.8`, giving `+pi` at `-0.8-0i`, inconsistent with the
+  logarithm used below the switch. Here the sign bit consistently selects
+  the bank; both sides of the switch and off-axis approaches are tested.
+- **Overflow before the final result:** complex products involving overflowing
+  exponentials can produce NaNs instead of correctly signed infinities.
+  E1 now scales each output component before exponentiation and Si/Ci uses
+  componentwise multiplication by i. Shi/Chi carries its factor of one half
+  through the exponential scaling (the results at `717` are still finite).
+- **Reference convention:** mpmath 1.3.0 gives `inf-i*pi` for complex
+  `e1(0)`; the importer explicitly records the API pole convention `(inf,0)`
+  for the mathematical assertion while retaining the original xsref value.
+- **Hypergeometric identity range handling:** `(exp(z)-1)/z` for
+  `1F1(1;2;z)` is evaluated with the division inside the exponential when
+  necessary; at `z=710` the result is finite. Complex power identities apply
+  phase before the final exponential scale, preserving both finite components
+  of `2F1(1,-682.75;1;-1-2i)` even though its modulus exceeds `f64::MAX`.
+  The exact-one divergence convention precedes those power identities.
+  All three cases have fixed identity regressions for both scalar types.
+- **Known range limitation outside the reference coverage:** an extremely
+  small imaginary phase (for example the smallest subnormal at real part
+  `-1420`) can lose relative component accuracy in E1's scaled continued
+  fraction before exponential amplification. The measured fixture bounds
+  are not a uniform guarantee over such inputs.
+- **Evidence here:** `tests/complex_expint_hypergeom.rs` checks every one of
+  29,084 xsref inputs mathematically, independently of the unchanged original
+  GCC parity tolerance, and checks 328 generated cut/switch/transformation
+  probes. Both scalar types use the documented rounded-input f64 path.
+  No existing fixture or tolerance was changed to accommodate these defects.
+
 ## SciPy 1.16.3: numerical edge cases in optimize
 
 The optimizer acceptance compared SciPy against analytic results and mpmath

@@ -662,10 +662,9 @@ impl LmFactor {
         if fnorm == 0.0 {
             return 0.0;
         }
-        let n = self.permutation.len();
         let mut max = 0.0_f64;
-        for j in 0..n {
-            let colnorm = self.column_norms[self.permutation[j]];
+        for (j, &column) in self.permutation.iter().enumerate() {
+            let colnorm = self.column_norms[column];
             if colnorm == 0.0 {
                 continue;
             }

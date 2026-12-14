@@ -55,7 +55,7 @@ fn is_c_int(x: f64) -> bool {
 pub(crate) const MAX_INTEGER_B: i32 = 20_000;
 
 /// Longest recurrence of [`chgm`] before NaN.
-const MAX_RECURRENCE: i32 = 1 << 22;
+pub(super) const MAX_RECURRENCE: i32 = 1 << 22;
 
 /// Largest number of terms of the terminating series of `chgul`.
 pub(crate) const MAX_TERMINATING: i32 = 1 << 26;
@@ -76,7 +76,7 @@ const CGAMA_A: [f64; 10] = [
 
 /// `ln Γ(xx + i yy)` as `(re, im)` (`cgama` with `kf = 0`). `1e300` for a
 /// pole on the real axis.
-fn cgama_ln(mut xx: f64, mut yy: f64) -> (f64, f64) {
+pub(super) fn cgama_ln(mut xx: f64, mut yy: f64) -> (f64, f64) {
     let z1_real;
     if yy == 0.0 && xx <= 0.0 && is_i32(xx) {
         return (1e300, 0.0);

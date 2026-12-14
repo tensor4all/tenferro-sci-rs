@@ -27,7 +27,8 @@
 //!
 //! # Evaluation strategies
 //!
-//! As at the crate root, each function dispatches on `<T as Real>::STRATEGY`:
+//! As at the crate root, functions with an adaptive implementation dispatch on
+//! `<T as Real>::STRATEGY`. Documented f64-only fallbacks share one kernel:
 //!
 //! * **`f64`** (`Strategy::F64Kernels`) runs kernels ported closely from
 //!   SciPy's [xsf](https://github.com/scipy/xsf) and validated against xsref's
@@ -39,7 +40,9 @@
 //!   `expm1`, `xlogy`, `xlog1py`, `lambertw` and `kelvin` use genuine adaptive
 //!   double-double algorithms; `riemann_zeta`, `modified_fresnel_plus`,
 //!   `modified_fresnel_minus`, and the Bessel, Hankel and Airy functions use
-//!   the documented `f64` fallback, see below).
+//!   the documented `f64` fallback, see below). The exponential integrals and
+//!   hypergeometric functions also use the documented `f64` fallback for all
+//!   input components and real parameters.
 //!
 //! # Bessel, Hankel and Airy functions
 //!
@@ -69,6 +72,8 @@
 
 mod bessel;
 mod erf_generic;
+mod expint_hypergeom;
+pub use expint_hypergeom::{exp1, expi, hyp1f1, hyp2f1, shichi, sici};
 mod gamma_generic;
 pub(crate) mod helpers;
 mod misc_generic;

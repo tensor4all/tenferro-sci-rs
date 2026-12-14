@@ -620,9 +620,11 @@ pub fn extended_relative_error_complex(actual: Complex<f64>, mut desired: Comple
     abs_err / abs_desired
 }
 
-/// One row of a complex xsref `cd-cd` table (`tests/data/xsref/complex_*.csv`).
+/// One row of a complex xsref table (`tests/data/xsref/complex_*.csv`).
 #[derive(Debug, Clone)]
 pub struct ComplexXsrefRow {
+    /// Leading real parameters (`f64`); empty for the original `cd-cd` tables.
+    pub params: Vec<f64>,
     /// Complex argument (`f64`).
     pub arg: Complex<f64>,
     /// xsref's complex reference value, rounded to `f64`.
@@ -639,7 +641,8 @@ pub struct ComplexXsrefRow {
     pub line: usize,
 }
 
-/// The complex xsref (`cd-cd`) rows of a function.
+/// The complex xsref rows of a function, including optional real parameters.
+/// Tuple-valued functions have a separate table for each output.
 pub fn complex_xsref_rows(name: &str) -> Vec<ComplexXsrefRow> {
     let text = match name {
         "complex_gamma" => include_str!("../tests/data/xsref/complex_gamma.csv"),
@@ -652,6 +655,15 @@ pub fn complex_xsref_rows(name: &str) -> Vec<ComplexXsrefRow> {
         "complex_erfi" => include_str!("../tests/data/xsref/complex_erfi.csv"),
         "complex_dawsn" => include_str!("../tests/data/xsref/complex_dawsn.csv"),
         "complex_wofz" => include_str!("../tests/data/xsref/complex_wofz.csv"),
+        "complex_exp1" => include_str!("../tests/data/xsref/complex_exp1.csv"),
+        "complex_expi" => include_str!("../tests/data/xsref/complex_expi.csv"),
+        "complex_sici_si" => include_str!("../tests/data/xsref/complex_sici_si.csv"),
+        "complex_sici_ci" => include_str!("../tests/data/xsref/complex_sici_ci.csv"),
+        "complex_shichi_shi" => include_str!("../tests/data/xsref/complex_shichi_shi.csv"),
+        "complex_shichi_chi" => include_str!("../tests/data/xsref/complex_shichi_chi.csv"),
+        "complex_hyp2f1" => include_str!("../tests/data/xsref/complex_hyp2f1.csv"),
+        "complex_hyp2f1_cancel" => include_str!("../tests/data/xsref/complex_hyp2f1_cancel.csv"),
+        "complex_hyp1f1" => include_str!("../tests/data/xsref/complex_hyp1f1.csv"),
         "complex_riemann_zeta" => include_str!("../tests/data/xsref/complex_riemann_zeta.csv"),
         "complex_cospi" => include_str!("../tests/data/xsref/complex_cospi.csv"),
         "complex_sinpi" => include_str!("../tests/data/xsref/complex_sinpi.csv"),
@@ -664,9 +676,17 @@ pub fn complex_xsref_rows(name: &str) -> Vec<ComplexXsrefRow> {
         .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
         .map(|(i, l)| {
             let f: Vec<&str> = l.split(',').collect();
-            assert_eq!(f.len(), 12, "line {}: {l}", i + 1);
+            let nparams = match name {
+                "complex_hyp2f1" | "complex_hyp2f1_cancel" => 3,
+                "complex_hyp1f1" => 2,
+                _ => 0,
+            };
+            assert_eq!(f.len(), nparams + 12, "line {}: {l}", i + 1);
+            let params = f[..nparams].iter().map(|s| num(s)).collect();
+            let f = &f[nparams..];
             let dd = (!f[8].is_empty()).then(|| ((num(f[8]), num(f[9])), (num(f[10]), num(f[11]))));
             ComplexXsrefRow {
+                params,
                 arg: Complex::new(num(f[0]), num(f[1])),
                 desired: Complex::new(num(f[2]), num(f[3])),
                 fallback: f[4] == "1",

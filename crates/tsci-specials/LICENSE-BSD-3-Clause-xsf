@@ -48,3 +48,9 @@ scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d; see LICENSE-NOTICE-amos for
 the verbatim Sandia Laboratories / D. E. Amos notice) and
 src/xsf/bessel_complex.rs (ported from include/xsf/cpu/bessel.h and
 include/xsf/cpu/airy.h at the same commit).
+
+Scope also includes src/xsf/complex_expint.rs and complex_hypergeom.rs,
+ported from include/xsf/expint.h, sici.h, hyp2f1.h, tools.h, cpu/specfun.h,
+cpu/specfun/specfun.h and cpu/exp.h at
+scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d. The Zhang–Jin notice
+for exp1, expi and cchg is retained in LICENSE-NOTICE-zhang-jin-specfun.
