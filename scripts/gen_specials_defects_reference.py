@@ -4,7 +4,7 @@
 # ///
 """Print the reference constants hard-coded in
 `crates/tsci-specials/tests/numerical_defects_123_128.rs`
-(tensor4all/tenferro-sci-rs#123-#128).
+(tensor4all/tenferro-sci-rs#123-#128 and #171).
 
 Run from the repository root:
 
@@ -69,6 +69,22 @@ show("diric(1e308, 8)", lambda: diric(1e308, 8))
 show("diric(6.284185307179587, 20)", lambda: diric(6.284185307179587, 20))
 show("diric(1.5, 2^53-1)", lambda: diric(1.5, 2**53 - 1))
 show("diric(1e308, 1e20)", lambda: diric(1e308, 1e20))
+
+print("# #171 diric: large rounding residual, overflowing product, tiny x")
+show("diric(8.342843216738219e246, 12244583)", lambda: diric(8.342843216738219e246, 12244583))
+show(
+    "diric(6.337205552524944e184, 1.5593242118512062e263)",
+    lambda: diric(6.337205552524944e184, 1.5593242118512062e263),
+)
+# Next to a zero of the sine, just below (x/2 subnormal) and at 2 * MIN_POSITIVE.
+show(
+    "diric(4.4501477170144023e-308, 1.4119048864730644e308)",
+    lambda: diric(4.4501477170144023e-308, 1.4119048864730644e308),
+)
+show(
+    "diric(4.450147717014403e-308, 1.4119048864730642e308)",
+    lambda: diric(4.450147717014403e-308, 1.4119048864730642e308),
+)
 
 print("# #124 kl_div")
 show("kl_div(1e308, 1e307)", lambda: kl_div(1e308, 1e307))

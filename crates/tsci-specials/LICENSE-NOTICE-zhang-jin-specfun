@@ -4,7 +4,9 @@ chgul, chgubi and chguit, in src/xsf/specfun.rs) and from
 include/xsf/cpu/legendre.h (lqn, lqmn, after Zhang and Jin's LQNA and LQMNA in
 src/xsf/legendre.rs) and include/xsf/cpu/kelvin.h (klvna, after Zhang and Jin's
 KLVNA, in src/xsf/kelvin.rs; kelvin.h carries no header of its own and is part
-of xsf under its license).
+of xsf under its license), and msta1 and msta2 (Zhang and Jin's MSTA1 and
+MSTA2, the starting order of Miller's recurrence, used by xsf's besselpoly) in
+src/xsf/specfun_msta.rs.
 
 xsf's specfun.h is SciPy's C++ translation of the Fortran code of Shanjie Zhang
 and Jianming Jin, "Computation of Special Functions" (Wiley, 1996). The header

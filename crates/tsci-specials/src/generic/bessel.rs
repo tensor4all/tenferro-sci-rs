@@ -856,3 +856,8 @@ pub(crate) fn yn<T: Real>(n: i64, x: T) -> T {
     }
     mul(sign, an)
 }
+
+/// Shared continuous-order large-parameter evaluation for the Jv surface.
+pub(crate) fn jv_large<T: Real>(nu: T, x: T, weight: T) -> (T, T) {
+    debye::jv_large(nu, x, weight)
+}

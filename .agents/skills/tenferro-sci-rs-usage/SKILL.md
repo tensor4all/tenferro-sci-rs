@@ -13,25 +13,31 @@ For detailed package boundaries and numerical contracts, read
 ## Choose a crate
 
 - Use `tsci-specials` for scalar functions corresponding to `scipy.special`.
-- Use `tsci-optimize` for the currently supported unconstrained optimizers and
-  scalar line searches corresponding to `scipy.optimize`.
+- Use `tsci-optimize` for the currently supported optimizers and scalar line
+  searches corresponding to `scipy.optimize`.
 - Use `tsci-interpolate` for AAA rational approximation, one-dimensional
   polynomial, rational and piecewise interpolation, and interpolation on
   rectilinear grids corresponding to `scipy.interpolate`.
+- Use `tsci-integrate` for sample-based 1-D numerical integration (`trapezoid`,
+  `cumulative_trapezoid`, `simpson`, `cumulative_simpson`, `romb`) corresponding
+  to `scipy.integrate`.
 - The tensor-facing `tenferro-*` wrappers are planned; the current crates are
   independent cores and do not accept tenferro tensors.
 
 Cargo package names use hyphens; Rust crate identifiers use underscores:
 `tsci-specials` becomes `tsci_specials`, `tsci-optimize` becomes
-`tsci_optimize`, and `tsci-interpolate` becomes `tsci_interpolate`.
+`tsci_optimize`, `tsci-interpolate` becomes `tsci_interpolate`, and
+`tsci-integrate` becomes `tsci_integrate`.
 
 ## Check the limits before calling
 
 - `tsci-specials` uses `f64` by default. Add the `xprec` feature to use
   `xprec::Df64`; without it, `Df64` does not implement the crate's `Real`
   trait.
-- `tsci-optimize` currently covers unconstrained L-BFGS and BFGS. It does not
-  implement bounded L-BFGS-B. `Vec<f64>` implements its `Vector` trait.
+- `tsci-optimize` provides unconstrained L-BFGS (`lbfgs`) and BFGS (`bfgs`),
+  bounded L-BFGS-B (`lbfgsb`, on host `f64` slices), and the Moré–Thuente
+  (`wolfe1`) and zoom (`wolfe2`) strong-Wolfe line searches. `Vec<f64>`
+  implements its `Vector` trait.
 - AAA, `BarycentricInterpolator`, and `FloaterHormannInterpolator` use the
   same scalar type for nodes and values, either `f64` or `Complex<f64>`.
   Convert real nodes to complex when the values are complex. Use

@@ -6,7 +6,7 @@
 //! SciPy's modern `least_squares` statuses and default evaluation counts
 //! match exactly. A Rust explicit limit covers the actual residual callbacks,
 //! with a separate count check for the capped fixture. The legacy finite-difference `leastsq` quadratic has a documented
-//! ftol/ftol+xtol boundary difference. Floating-point outputs use relative
+//! stop-code difference: its last trial sits on the ftol and xtol thresholds (#148, fixture README). Floating-point outputs use relative
 //! tolerance `1e-7`, with absolute tolerance `1e-12` at zero; the finite-
 //! difference quadratic's reported gradient norm uses an absolute `1e-7`
 //! bound because it is sensitive to floating-point finite-difference arithmetic.
@@ -282,7 +282,24 @@ fn lm_runs_match_scipy_1163_solution_cost_and_counts() {
             case.id
         );
         let report = run(&case);
-        assert_eq!(report.status.code(), case.status, "{}: status", case.id);
+        if case.id == "quadratic_fd" {
+            // SciPy reports status 1 (gtol), as does Rust with colmat 0.34.0.
+            // With colmat 0.36.0, `compute_thin_Q` on the 40 x 3 Jacobian
+            // rounds differently, the finite-difference trajectory drifts by
+            // about 1e-8 relative, and the run stops one Jacobian earlier on
+            // ftol and xtol (status 4). Only this row accepts a second
+            // status; see the fixture README.
+            assert!(
+                matches!(report.status.code(), 1 | 4),
+                "{}: status {} is neither SciPy's {} (gtol) nor 4 (ftol and xtol)",
+                case.id,
+                report.status.code(),
+                case.status
+            );
+            assert_eq!(case.status, 1, "{}: fixture status changed", case.id);
+        } else {
+            assert_eq!(report.status.code(), case.status, "{}: status", case.id);
+        }
         if case.id == "rosen_max_nfev" {
             // The generated row records SciPy's raw wrapper count. Rust's
             // explicit cap covers actual callback calls, including startup.
@@ -319,7 +336,15 @@ fn lm_runs_match_scipy_1163_solution_cost_and_counts() {
             let atol = if case.id == "quadratic_fd" {
                 1e-7
             } else {
-                1e-10
+                // `quadratic_jac` stops on `gtol`, so its optimality is the
+                // rounding floor of `Jᵀr` (about 1.2e-11 on the generation
+                // host). Which last bits survive the final accumulation is
+                // host-dependent: the same code reports 1.2e-10 on one GitHub
+                // runner, so the former 1e-10 absolute bound failed there
+                // (run 48985011714). Both values are three orders of magnitude
+                // below the default `gtol` of 1e-8, so bound their difference
+                // at that floor, not at the last bits. See the fixture README.
+                1e-8
             };
             assert!(
                 (report.optimality - case.optimality).abs() <= atol,
@@ -430,8 +455,13 @@ fn legacy_leastsq_matches_scipy_info_and_kernel_evaluation_counts() {
     for case in parse_legacy_cases() {
         let report = run_legacy(&case);
         if case.id == "quadratic_fd" || case.id == "quadratic_jac" {
+            // `quadratic_fd`: SciPy ier 1 (ftol). Rust reports info 3 with
+            // colmat 0.34.0 and info 2 (xtol only) with colmat 0.36.0; all
+            // three are MINPACK's successful terminations. The last trial sits
+            // on both thresholds, and a one-ulp change in the data moves
+            // SciPy's own result among 1, 2 and 3 (#148, fixture README).
             assert!(
-                (case.id == "quadratic_fd" && matches!(report.status.minpack_info(), 1 | 3))
+                (case.id == "quadratic_fd" && matches!(report.status.minpack_info(), 1..=3))
                     || (case.id == "quadratic_jac"
                         && matches!(report.status.minpack_info(), 2 | 3)),
                 "{}: expected SciPy's successful termination, got MINPACK info {}",
