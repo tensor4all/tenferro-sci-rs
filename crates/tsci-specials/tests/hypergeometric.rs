@@ -23,6 +23,41 @@ use tsci_specials::Real;
 #[cfg(feature = "xprec")]
 use xprec::Df64;
 
+/// Shifted contiguous-relation terms can leave the f64 range even when the result is normal.
+/// References: mpmath 1.3.0, 500-bit precision, evaluated at the exact binary f64 inputs.
+/// Regenerate with `python3 tests/data/gen_hyp2f1_intermediate_range.py` from the crate.
+#[test]
+#[allow(clippy::excessive_precision)] // Retain the supplied mpmath reference digits.
+fn hyp2f1_small_c_intermediate_range() {
+    let cases = [
+        (20.0, 20.0, 1e-300, -1e16, 1.9999999999999159e-19),
+        (250.0, 250.0, 1e-200, -20.0, -3.8528700138418432e-130),
+        (300.0, 300.0, 1e-250, -10.0, 4.7772430924242495e-62),
+        (
+            1e-100,
+            20.0,
+            0.1,
+            1.0 - f64::EPSILON,
+            2.2661230753635862e212,
+        ),
+        (1e-300, 160.0, 0.2, 0.99, 6.6416073159033464e19),
+        (1e-100, 350.0, 0.1, 0.9, 4.2519851501573981e250),
+    ];
+    for (a, b, c, x, expected) in cases {
+        for (a, b) in [(a, b), (b, a)] {
+            let actual = tsci_specials::hyp2f1::<f64>(a, b, c, x);
+            let relative_error = ((actual - expected) / expected).abs();
+            println!("hyp2f1({a}, {b}, {c:e}, {x}) = {actual:.17e}; reference={expected:.17e}; rel={relative_error:.3e}");
+            assert!(
+                actual.is_finite(),
+                "nonfinite result for ({a}, {b}, {c}, {x})"
+            );
+            assert_eq!(actual.is_sign_negative(), expected.is_sign_negative());
+            assert!(relative_error <= 1e-6, "relative error {relative_error:e}");
+        }
+    }
+}
+
 /// The constant `C` of the a priori bound `C ε scale`.
 const CONSTANT: f64 = 64.0;
 

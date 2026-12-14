@@ -6,9 +6,8 @@
 //! Where xsf is only inaccurate (its relative error is between 1e-12 and 1e-5, listed per region in
 //! the mapping table), its algorithm is kept.
 //!
-//! The routing is decided by predicates on the arguments, before any kernel runs: xsf is called
-//! only where its value is used (or checked for finiteness), `generic` only where it replaces xsf
-//! or where xsf returned a non-finite value.
+//! Routing primarily uses predicates on the arguments. Non-finite kernel results and
+//! zero/subnormal shifted terms in the small-`c` relation also trigger generic evaluation.
 
 use super::{hyp2f1, hyperu, specfun};
 use crate::generic;
@@ -39,16 +38,17 @@ const SMALL_C: f64 = 0.25;
 /// low-loss series and ODE integration over Cephes (`hyp2f1ra` / AMS 15.3.7) and high-cancellation
 /// series so that negative numerators at `x > 0` and large negative `x` stay inside the crate's a
 /// priori bound. The product is assembled in scaled arithmetic ([`generic::hyp2f1::Sc`]) so tiny
-/// `c` or tiny `a * b` do not overflow or underflow prematurely. Returns `None` if either
-/// sub-evaluation is non-finite in a way that cannot be combined unambiguously (e.g. `inf - inf`).
-fn hyp2f1_small_c_f64(a: f64, b: f64, c: f64, x: f64) -> Option<f64> {
+/// `c` or tiny `a * b` do not overflow or underflow prematurely. If a shifted evaluation leaves
+/// the normal range, evaluate the original parameters with `generic` instead: rescaling an
+/// already rounded subnormal, zero or infinity cannot recover its lost range or precision.
+fn hyp2f1_small_c_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
     use generic::hyp2f1::Sc;
     let c1 = c + 1.0;
     let c2 = c + 2.0;
     let f1 = generic::hyp2f1::hyp2f1_small_c_term_f64(a, b, c1, x);
     let f2 = generic::hyp2f1::hyp2f1_small_c_term_f64(a + 1.0, b + 1.0, c2, x);
-    if f1.is_nan() || f2.is_nan() {
-        return None;
+    if !f1.is_normal() || !f2.is_normal() {
+        return generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
     }
     let sc_c = Sc::new(c);
     let inv_c = Sc {
@@ -68,12 +68,7 @@ fn hyp2f1_small_c_f64(a: f64, b: f64, c: f64, x: f64) -> Option<f64> {
         .mul(inv_c)
         .mul(inv_c1)
         .mul(Sc::new(f2));
-    if !f1.is_finite() || !term2.m.is_finite() {
-        // Only combine if they do not produce inf - inf.
-        let sum = Sc::new(f1).add(term2).value();
-        return (!sum.is_nan()).then_some(sum);
-    }
-    Some(Sc::new(f1).add(term2).value())
+    Sc::new(f1).add(term2).value()
 }
 
 /// `2F1(a, b; c; x)`.
@@ -94,14 +89,8 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
             return v;
         }
     }
-    if c != 0.0
-        && c.abs() < SMALL_C
-        && x < 1.0
-        && a != c
-        && b != c
-        && let Some(v) = hyp2f1_small_c_f64(a, b, c, x)
-    {
-        return v;
+    if c != 0.0 && c.abs() < SMALL_C && x < 1.0 && a != c && b != c {
+        return hyp2f1_small_c_f64(a, b, c, x);
     }
     if a.abs().max(b.abs()).max(c.abs()) > LARGE_PARAMETER {
         // xsf's Cephes kernel returns NaN, an infinity or a grossly wrong value for 8% of the
