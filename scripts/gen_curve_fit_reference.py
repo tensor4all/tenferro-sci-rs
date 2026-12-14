@@ -49,6 +49,12 @@ RUNS_EXCEPTIONS: dict[tuple[str, str], ToleranceException] = {
     ("pcov_linear_abs_3sigma", "pcov"): ToleranceException(5e-7, f"observed 1.2e-07 (macOS vs Linux); {_PCOV_REASON}"),
     ("physics_exp_decay_fd", "pcov"): ToleranceException(5e-7, f"observed 2.0e-07 (runner); {_PCOV_REASON}"),
     ("physics_exp_decay_fd", "pcov_svd"): ToleranceException(5e-7, f"observed 1.4e-07 (runner); {_PCOV_REASON}"),
+    ("nan_omit_exp_2d", "popt"): ToleranceException(
+        5e-7,
+        "observed 1.5e-07 (ubuntu-24.04 runner, run 49197772901 attempts 1-2); the same committed "
+        "rows passed on run 49195704460, so MINPACK popt on this fixture moves at this level with "
+        "the runner CPU/OpenBLAS kernel",
+    ),
 }
 
 
