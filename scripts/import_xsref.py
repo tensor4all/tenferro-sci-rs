@@ -8,10 +8,11 @@ xsref (https://github.com/scipy/xsref, BSD-3-Clause) holds the reference
 tables that xsf's own test suite runs against: inputs, an mpmath reference
 value rounded to double, a `fallback` flag (True where xsref fell back to an
 older SciPy instead of an arbitrary-precision reference), and per-platform
-tolerances. This script converts the real-valued tables of the functions the
-crate implements to CSV, and adds an mpmath double-double value at the same
-inputs, which the double-double path is checked against (xsref's values are
-rounded to double, so they cannot check it).
+tolerances. This script converts real and complex tables to CSV, preserving
+real parameter columns and separate tuple outputs. It adds an mpmath
+double-double value at the same inputs (xsref's values are rounded to double).
+The expint/hypergeom complex APIs use these for separate f64-level mathematical
+checks, including their documented rounded-input Df64 fallback.
 
 Run from the repository root with a checkout of xsref:
 
@@ -42,6 +43,7 @@ from pathlib import Path
 
 import mpmath as mp
 from incomplete_gamma_reference import gamma_ratio, gamma_inverse, record_cases
+import besselpoly_reference
 import pyarrow.parquet as pq
 
 BASE_PREC = 256
@@ -96,6 +98,165 @@ def extra_bits(*xs) -> int:
 
 def is_pole(x) -> bool:
     return x <= 0 and x == math.floor(x)
+
+
+def stable_complex(f, zr: float, zi: float):
+    """Complex f(zr + i*zi) evaluated at two working precisions that must agree."""
+    prev = None
+    for prec in (256, 640, 1600, 4000):
+        with mp.workprec(prec):
+            v = f(mp.mpc(mp.mpf(zr), mp.mpf(zi)))
+            if v is None:
+                return None
+            v = mp.mpc(+mp.re(v), +mp.im(v))
+        re, im = mp.re(v), mp.im(v)
+        if not (mp.isfinite(re) and mp.isfinite(im)):
+            return v
+        if prev is not None:
+            tol = abs(v) * mp.mpf(2) ** -150
+            if v == prev or abs(v - prev) <= tol:
+                return v
+        prev = v
+    raise RuntimeError(f"complex reference did not converge: {f.__name__}({zr}, {zi})")
+
+
+def is_complex_pole(z) -> bool:
+    re, im = mp.re(z), mp.im(z)
+    return im == 0 and re <= 0 and re == mp.floor(re)
+
+
+def ref_complex_loggamma(z):
+    if is_complex_pole(z):
+        return None
+    # Principal branch of log(Gamma(z)), continuous from above on (-inf, 0).
+    return mp.loggamma(z)
+
+
+def ref_complex_gamma(z):
+    if is_complex_pole(z):
+        return None
+    # When |Re(loggamma(z))| > 800, Gamma(z) overflows f64/Df64 or underflows below subnormal;
+    # for large |Im(loggamma(z))| the quadrant oscillates faster than finite precision.
+    lg = mp.loggamma(z)
+    if abs(mp.re(lg)) > 800 and abs(mp.im(lg)) > 1e10:
+        return None
+    return mp.gamma(z)
+
+
+def ref_complex_rgamma(z):
+    if is_complex_pole(z):
+        return mp.mpc(0, 0)
+    lg = mp.loggamma(z)
+    if abs(mp.re(lg)) > 800 and abs(mp.im(lg)) > 1e10:
+        return None
+    return mp.rgamma(z)
+
+
+def ref_complex_digamma(z):
+    if is_complex_pole(z):
+        return None
+    return mp.digamma(z)
+
+
+def _wofz_upper_large(z):
+    """w(z) for Im(z) >= 0 and |z| > 100 via asymptotic series (remainder < e^-10000)."""
+    # w(z) ~ (i / (sqrt(pi) * z)) * sum_{n>=0} (2n-1)!! / (2 z^2)^n (DLMF 7.12.1)
+    # Valid in Im(z) >= 0 with exponentially small remainder e^(-z^2) when Re(z^2) > 0;
+    # for |z| > 100 and Im(z) >= 0, if Re(z^2) = x^2 - y^2 < 0 then e^(-z^2) is absent
+    # in the upper half-plane anyway (Stokes sector |arg(-iz)| < 3pi/4).
+    u = 1 / (2 * z * z)
+    s = mp.mpc(1, 0)
+    t = mp.mpc(1, 0)
+    tol = mp.mpf(2) ** -(mp.mp.prec + 16)
+    for n in range(1, 500):
+        nt = t * (2 * n - 1) * u
+        if abs(nt) >= abs(t):
+            break
+        s += nt
+        t = nt
+        if abs(t) < abs(s) * tol:
+            break
+    return 1j * s / (mp.sqrt(mp.pi) * z)
+
+
+def ref_complex_wofz(z):
+    x, y = mp.re(z), mp.im(z)
+    if y < 0:
+        expo = (y - x) * (x + y)
+        if expo > 800:
+            if abs(2 * x * y) > 1e10:
+                return None
+            return None
+        w_neg = ref_complex_wofz(-z)
+        if w_neg is None:
+            return None
+        if expo < -800 and abs(z) > 100:
+            # 2*exp(-z^2) < 2*e^-800 is far below w(-z) ~ 1/(sqrt(pi)*|z|)
+            return -w_neg
+        return 2 * mp.exp(-z * z) - w_neg
+    if abs(z) > 100:
+        return _wofz_upper_large(z)
+    return mp.exp(-z * z) * mp.erfc(-1j * z)
+
+
+def ref_complex_erfcx(z):
+    return ref_complex_wofz(1j * z)
+
+
+def ref_complex_erf(z):
+    x, y = mp.re(z), mp.im(z)
+    expo = (y - x) * (x + y)  # Re(-z^2)
+    if expo > 800:
+        return None
+    if expo < -800:
+        return mp.mpc(1, 0) if x > 0 else mp.mpc(-1, 0)
+    if abs(2 * x * y) > 1e10:
+        return None
+    return mp.erf(z)
+
+
+def ref_complex_erfc(z):
+    x, y = mp.re(z), mp.im(z)
+    expo = (y - x) * (x + y)  # Re(-z^2)
+    if expo > 800:
+        return None
+    if expo < -800:
+        return mp.mpc(0, 0) if x > 0 else mp.mpc(2, 0)
+    if abs(2 * x * y) > 1e10:
+        return None
+    return mp.erfc(z)
+
+
+def ref_complex_erfi(z):
+    x, y = mp.re(z), mp.im(z)
+    expo = (x - y) * (x + y)  # Re(z^2)
+    if expo > 800:
+        return None
+    if expo < -800:
+        return mp.mpc(0, 1) if y > 0 else mp.mpc(0, -1)
+    if abs(2 * x * y) > 1e10:
+        return None
+    return -1j * mp.erf(1j * z)
+
+
+def ref_complex_dawsn(z):
+    x, y = mp.re(z), mp.im(z)
+    if abs(z) <= 100:
+        return mp.sqrt(mp.pi) / 2 * mp.exp(-z * z) * (-1j * mp.erf(1j * z))
+    expo = (y - x) * (x + y)
+    if expo > 800:
+        return None
+    if y < 0:
+        v = ref_complex_dawsn(-z)
+        return None if v is None else -v
+    w = ref_complex_wofz(z)
+    if w is None:
+        return None
+    if expo < -800:
+        return mp.sqrt(mp.pi) / 2 * (-1j * w)
+    if abs(2 * x * y) > 1e10:
+        return None
+    return mp.sqrt(mp.pi) / 2 * 1j * (mp.exp(-z * z) - w)
 
 
 def ref_gamma(x):
@@ -928,6 +1089,7 @@ def select_rows(name, inp, out, tols):
 # clang-darwin-aarch64 table: its column repeats the gcc-linux-x86_64 value.
 GROUPS = {
     "hyp2f1_cancel": ("transform_cancellation", ["gcc-linux-x86_64", "other"]),
+    "complex_hyp2f1_cancel": ("transform_cancellation", ["gcc-linux-x86_64", "other"]),
 }
 
 
@@ -1052,6 +1214,20 @@ FUNCS += [
 ]
 
 
+def ref_besselpoly(a, lam, nu):
+    """besselpoly (#65): the closed form of `besselpoly_reference`, checked against the defining
+    integral where that converges (None at a pole and for a < 0)."""
+    if a < 0:
+        return None
+    v = besselpoly_reference.closed_form(a, lam, nu)
+    if v is not None and mp.mp.prec == 256:
+        besselpoly_reference.check(a, lam, nu, v)
+    return v
+
+
+FUNCS += [("besselpoly", "besselpoly", "d_d_d-d", ref_besselpoly, 0)]
+
+
 def write_full_hyperu(xsref: Path, path: Path):
     """All rows of the hyperu table: `a,b,x,desired,tol_gcc-linux-x86_64`, for the ignored
     `hyperu_f64_matches_the_full_xsref_table` test (not committed: 250,814 rows)."""
@@ -1067,6 +1243,541 @@ def write_full_hyperu(xsref: Path, path: Path):
     print("wrote", len(inp), "rows to", path)
 
 
+# Complex miscellaneous (#178). Written for this table import from the cited DLMF identities; each
+# reference is evaluated by `stable_complex` / `stable_multi`, which raise the precision until two
+# consecutive precisions agree to 2^-150.
+
+
+def _exact_sq_sum_minus(x, y, c):
+    """x^2 + y^2 - c exactly (mpmath exact arithmetic on binary64 or mpf inputs)."""
+    s = mp.fadd(mp.fmul(x, x, exact=True), mp.fmul(y, y, exact=True), exact=True)
+    return mp.fsub(s, c, exact=True)
+
+
+def _clog_parts(re_u, x1, y):
+    """ln w = (1/2) log1p(u) + i atan2(y, x1) with u = |w|^2 - 1 given exactly (DLMF 4.2.3)."""
+    if re_u == -1:
+        return None
+    return mp.mpc(mp.log1p(re_u) / 2, mp.atan2(y, x1))
+
+
+def ref_complex_log1p(z):
+    """log(1 + z) (DLMF 4.2.3) with |1 + z|^2 - 1 = 2x + x^2 + y^2 summed exactly."""
+    x, y = mp.re(z), mp.im(z)
+    u = mp.fadd(mp.fmul(2, x, exact=True), _exact_sq_sum_minus(x, y, 0), exact=True)
+    return _clog_parts(u, mp.fadd(1, x, exact=True), y)
+
+
+def _clog(w):
+    """Principal ln w with |w|^2 - 1 summed exactly; None at w = 0."""
+    x, y = mp.re(w), mp.im(w)
+    if x == 0 and y == 0:
+        return None
+    return _clog_parts(_exact_sq_sum_minus(x, y, 1), x, y)
+
+
+def ref_complex_expm1(z):
+    """exp(z) - 1 = (expm1(x) cos y - 2 sin^2(y/2)) + i e^x sin y (DLMF 4.5.7 with cos y - 1 =
+    -2 sin^2(y/2), DLMF 4.21.10); the cancellation in the real part is absorbed by the precision
+    escalation of `stable_complex`."""
+    x, y = mp.re(z), mp.im(z)
+    if x > 1000:
+        return None
+    re = mp.expm1(x) * mp.cos(y) - 2 * mp.sin(y / 2) ** 2
+    return mp.mpc(re, mp.exp(x) * mp.sin(y))
+
+
+def ref_complex_sinpi(z):
+    """sin(pi z) = sin(pi x) cosh(pi y) + i cos(pi x) sinh(pi y) (DLMF 4.28.7), with exact reduction
+    of x by mpmath's sinpi/cospi."""
+    x, y = mp.re(z), mp.im(z)
+    if abs(y) > 1e4:
+        return None
+    return mp.mpc(mp.sinpi(x) * mp.cosh(mp.pi * y), mp.cospi(x) * mp.sinh(mp.pi * y))
+
+
+def ref_complex_cospi(z):
+    """cos(pi z) = cos(pi x) cosh(pi y) - i sin(pi x) sinh(pi y) (DLMF 4.28.8)."""
+    x, y = mp.re(z), mp.im(z)
+    if abs(y) > 1e4:
+        return None
+    return mp.mpc(mp.cospi(x) * mp.cosh(mp.pi * y), -mp.sinpi(x) * mp.sinh(mp.pi * y))
+
+
+def ref_complex_riemann_zeta(z):
+    """Riemann zeta (DLMF 25.2.1, continued by mpmath); None at the pole z = 1."""
+    if z == 1:
+        return None
+    return mp.zeta(z)
+
+
+def ref_complex_xlogy(x, y):
+    """x ln y (principal ln, DLMF 4.2.3); 0 at x = 0 for y not NaN (SciPy's convention)."""
+    if x == 0:
+        return mp.mpc(0, 0)
+    ly = _clog(y)
+    return None if ly is None else x * ly
+
+
+def ref_complex_xlog1py(x, y):
+    """x log(1 + y); 0 at x = 0 for y not NaN (SciPy's convention)."""
+    if x == 0:
+        return mp.mpc(0, 0)
+    if y == -1:
+        return None
+    return x * ref_complex_log1p(y)
+
+
+def ref_complex_lambertw(z, k, tol):
+    """Branch k of W (DLMF 4.13.1), mpmath's lambertw; tol is xsf's and unused here."""
+    if z == 0 and k != 0:
+        return None
+    return mp.lambertw(z, int(mp.re(k)))
+
+
+def _kelvin_pair(j):
+    """Output j of xsf's kelvin(x) = (ber + i bei, ker + i kei, ber' + i bei', ker' + i kei')
+    (DLMF 10.61.1-2) from `_kelvin_ref`; None where a part is undefined."""
+
+    def ref(x):
+        x = mp.re(x)
+        re = _kelvin_ref(2 * j)(x)
+        im = _kelvin_ref(2 * j + 1)(x)
+        if re is None or im is None:
+            return None
+        return mp.mpc(re, im)
+
+    return ref
+
+
+def _modified_fresnel(sign, which):
+    """F+-(x) = int_x^inf e^(+-i t^2) dt = (sqrt(pi)/2) e^(+-i pi/4) erfc(e^(-+i pi/4) x)
+    (DLMF 7.2.6 with t = e^(+-i pi/4) s, DLMF 7.2.2), K+-(x) = e^(-+i(x^2 + pi/4)) F+-(x) / sqrt(pi)
+    (DLMF 7.2.7 as xsf defines them)."""
+
+    def ref(x):
+        x = mp.re(x)
+        e = mp.expjpi(sign * mp.mpf(1) / 4)
+        f = mp.sqrt(mp.pi) / 2 * e * mp.erfc(x / e)
+        if which == "f":
+            return f
+        return mp.expj(-sign * (x * x + mp.pi / 4)) * f / mp.sqrt(mp.pi)
+
+    return ref
+
+
+# Complex-valued tables: (crate name, xsref name, signature, reference[, output]).
+# The original cd-cd tables default to no real parameters and output 0.
+COMPLEX_FUNCS = [
+    ("complex_gamma", "gamma", "cd-cd", ref_complex_gamma),
+    ("complex_loggamma", "loggamma", "cd-cd", ref_complex_loggamma),
+    ("complex_rgamma", "rgamma", "cd-cd", ref_complex_rgamma),
+    ("complex_digamma", "digamma", "cd-cd", ref_complex_digamma),
+    ("complex_erf", "erf", "cd-cd", ref_complex_erf),
+    ("complex_erfc", "erfc", "cd-cd", ref_complex_erfc),
+    ("complex_erfcx", "erfcx", "cd-cd", ref_complex_erfcx),
+    ("complex_erfi", "erfi", "cd-cd", ref_complex_erfi),
+    ("complex_dawsn", "dawsn", "cd-cd", ref_complex_dawsn),
+    ("complex_wofz", "wofz", "cd-cd", ref_complex_wofz),
+    # Complex miscellaneous (#178).
+    ("complex_riemann_zeta", "riemann_zeta", "cd-cd", ref_complex_riemann_zeta),
+    ("complex_cospi", "cospi", "cd-cd", ref_complex_cospi),
+    ("complex_sinpi", "sinpi", "cd-cd", ref_complex_sinpi),
+    ("complex_log1p", "log1p", "cd-cd", ref_complex_log1p),
+    ("complex_expm1", "expm1", "cd-cd", ref_complex_expm1),
+]
+
+# Complex-valued tables with several inputs or a real input and several complex outputs (#178):
+# (crate name, xsref name, signature, reference, output index). Every input is written as a
+# (re, im) pair (im = 0 for a real or integer input); a function with several outputs gets one
+# table per output.
+COMPLEX_MULTI_FUNCS = [
+    ("complex_xlogy", "xlogy", "cd_cd-cd", ref_complex_xlogy, 0),
+    ("complex_xlog1py", "xlog1py", "cd_cd-cd", ref_complex_xlog1py, 0),
+    ("complex_lambertw", "lambertw", "cd_p_d-cd", ref_complex_lambertw, 0),
+    ("complex_kelvin_be", "kelvin", "d-cd_cd_cd_cd", _kelvin_pair(0), 0),
+    ("complex_kelvin_ke", "kelvin", "d-cd_cd_cd_cd", _kelvin_pair(1), 1),
+    ("complex_kelvin_bep", "kelvin", "d-cd_cd_cd_cd", _kelvin_pair(2), 2),
+    ("complex_kelvin_kep", "kelvin", "d-cd_cd_cd_cd", _kelvin_pair(3), 3),
+    ("complex_modified_fresnel_plus_f", "modified_fresnel_plus", "d-cd_cd", _modified_fresnel(1, "f"), 0),
+    ("complex_modified_fresnel_plus_k", "modified_fresnel_plus", "d-cd_cd", _modified_fresnel(1, "k"), 1),
+    ("complex_modified_fresnel_minus_f", "modified_fresnel_minus", "d-cd_cd", _modified_fresnel(-1, "f"), 0),
+    ("complex_modified_fresnel_minus_k", "modified_fresnel_minus", "d-cd_cd", _modified_fresnel(-1, "k"), 1),
+]
+
+
+def stable_multi(f, args):
+    """f(*args) (args: (re, im) pairs, as mpc) evaluated at two working precisions that must agree."""
+    prev = None
+    for prec in (256, 640, 1600, 4000):
+        with mp.workprec(prec):
+            v = f(*[mp.mpc(mp.mpf(a), mp.mpf(b)) for a, b in args])
+            if v is None:
+                return None
+            v = mp.mpc(+mp.re(v), +mp.im(v))
+        re, im = mp.re(v), mp.im(v)
+        if not (mp.isfinite(re) and mp.isfinite(im)):
+            return v
+        if prev is not None:
+            tol = abs(v) * mp.mpf(2) ** -150
+            if v == prev or abs(v - prev) <= tol:
+                return v
+        prev = v
+    raise RuntimeError(f"complex reference did not converge: {f.__name__}{args}")
+
+
+def _input_pairs(row: dict) -> list[tuple[float, float]]:
+    """The inputs of an xsref row as (re, im) pairs, in order (in0, in1, ...)."""
+    pairs = []
+    j = 0
+    while f"in{j}" in row or f"in{j}_real" in row:
+        if f"in{j}_real" in row:
+            pairs.append((float(row[f"in{j}_real"]), float(row[f"in{j}_imag"])))
+        else:
+            pairs.append((float(row[f"in{j}"]), 0.0))
+        j += 1
+    return pairs
+
+
+def import_complex_multi_tables(xsref: Path, commit: str, only: list[str] | None = None):
+    root_tables = xsref / "src" / "xsref" / "tables"
+    for name, xname, sig, ref, col in COMPLEX_MULTI_FUNCS:
+        if only and name not in only:
+            continue
+        group = "scipy_special_tests"
+        d = root_tables / group / xname
+        inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+        out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+        tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+        nin = len(_input_pairs(inp[0]))
+        lines = [
+            f"# imported from scipy/xsref {commit} tables/{group}/{xname}/*_{sig}.parquet (output out{col})\n",
+            f"# by scripts/import_xsref.py on {datetime.date.today().isoformat()}; xsref is BSD-3-Clause.\n",
+            f"# every input is a (re, im) pair (im = 0 for a real or integer input). dd_re_hi,dd_re_lo,dd_im_hi,dd_im_lo: mpmath {mp.__version__} at >= {BASE_PREC} bits at the same inputs (empty: undefined, infinite or non-finite input); python {platform.python_version()}, scipy {scipy.__version__}.\n",
+            "# columns: "
+            + ",".join(f"a{j}_re,a{j}_im" for j in range(nin))
+            + ",desired_re,desired_im,fallback,"
+            + ",".join(f"tol_{p}" for p in PLATFORMS)
+            + ",dd_re_hi,dd_re_lo,dd_im_hi,dd_im_lo\n",
+        ]
+        for i, row in enumerate(inp):
+            args = _input_pairs(row)
+            o = out[i]
+            ddv = ("", "", "", "")
+            if ref is not None and all(math.isfinite(a) and math.isfinite(b) for a, b in args):
+                try:
+                    v = stable_multi(ref, args)
+                except (ValueError, ZeroDivisionError, mp.libmp.NoConvergence):
+                    v = None
+                if v is not None and mp.isfinite(mp.re(v)) and mp.isfinite(mp.im(v)):
+                    rhi, rlo = dd(mp.re(v))
+                    ihi, ilo = dd(mp.im(v))
+                    ddv = (fmt(rhi), fmt(rlo), fmt(ihi), fmt(ilo))
+            cells = [fmt(c) for a in args for c in a]
+            cells += [fmt(o[f"out{col}_real"]), fmt(o[f"out{col}_imag"]), str(int(o["fallback"]))]
+            cells += [fmt(t[i][f"err{col}"]) for t in tols] + list(ddv)
+            lines.append(",".join(cells) + "\n")
+        (OUT / f"{name}.csv").write_text("".join(lines))
+        print(name, len(inp))
+
+
+# Unlike the older complex tables, these require an oracle on EVERY input.
+# Poles and the origin have explicit API-convention references, not empty cells.
+STRICT_COMPLEX_NAMES = {
+    "complex_exp1", "complex_expi", "complex_sici_si", "complex_sici_ci",
+    "complex_shichi_shi", "complex_shichi_chi", "complex_hyp2f1",
+    "complex_hyp1f1", "complex_hyp2f1_cancel",
+}
+
+
+def expint_hypergeom_reference(name, z, *params):
+    """Mathematical values; only poles/origin use the documented API convention.
+
+    mpmath's real-axis 2F1 selects the lower bank; the importer conjugates
+    that value for a positive imaginary zero. Signed zeros cannot live in mpc.
+    """
+    if name == "complex_exp1":
+        # mpmath 1.3.0's e1(mpc(0,0)) gives inf-i*pi; the API pole is
+        # explicitly (+inf,0), independent of the path to the origin.
+        return mp.mpc(mp.inf, 0) if z == 0 else mp.e1(z)
+    if name == "complex_expi":
+        return mp.mpc(-mp.inf, 0) if z == 0 else mp.ei(z)
+    if name in ("complex_sici_ci", "complex_shichi_chi") and z == 0:
+        return mp.mpc(-mp.inf, mp.nan)
+    if name == "complex_sici_si":
+        return mp.si(z)
+    if name == "complex_sici_ci":
+        return mp.ci(z)
+    if name == "complex_shichi_shi":
+        return mp.shi(z)
+    if name == "complex_shichi_chi":
+        return mp.chi(z)
+    if name == "complex_hyp1f1":
+        a, b = params
+        if _is_neg_int(b):
+            return mp.mpc(mp.inf, 0)
+        return mp.hyp1f1(a, b, z)
+    a, b, c = params
+    if a == 0 or b == 0:
+        return mp.mpc(1, 0)
+    if z == 0:
+        return mp.mpc(mp.nan, 0) if c == 0 else mp.mpc(1, 0)
+    terminating = [p for p in (a, b) if _is_neg_int(p)]
+    if _is_neg_int(c):
+        if not terminating or max(terminating) < c:
+            return mp.mpc(mp.inf, 0)
+        degree = int(-max(terminating))
+        return _cancelling_fsum(lambda j: mp.rf(a, j) * mp.rf(b, j) / (mp.rf(c, j) * mp.factorial(j)) * z**j, degree + 1)
+    if z == 1 and c - a - b <= 0 and not terminating:
+        return mp.mpc(mp.inf, 0)
+    return mp.hyp2f1(a, b, c, z)
+
+
+def strict_complex_reference(name, zr, zi, params=()):
+    """Two-precision oracle, exact binary inputs, explicit failures (never skip).
+
+    Convergence is componentwise, so the small component next to a cut is
+    verified too. Only correctly rounded f64 values are needed by these APIs.
+    """
+    previous = None
+    for prec in (256, 640, 1600, 4000):
+        with mp.workprec(prec):
+            z = mp.mpc(mp.mpf(zr), mp.mpf(zi))
+            v = mp.mpc(expint_hypergeom_reference(name, z, *map(mp.mpf, params)))
+            if zi == 0.0:
+                lower = math.copysign(1.0, zi) < 0
+                if (name.startswith("complex_hyp2f1") and zr > 1 and not lower) or (
+                    name in ("complex_exp1", "complex_sici_ci", "complex_shichi_chi") and zr < 0 and lower
+                ):
+                    v = mp.conj(v)
+            current = (mp.re(v), mp.im(v))
+            if previous is not None:
+                def agrees(a, b):
+                    if mp.isnan(a) or mp.isnan(b):
+                        return mp.isnan(a) and mp.isnan(b)
+                    if mp.isinf(a) or mp.isinf(b):
+                        return a == b
+                    # Values below the f64 range need absolute subnormal accuracy.
+                    return a == b or abs(a - b) <= max(abs(a) * mp.mpf(2) ** -150, mp.mpf(2) ** -1200)
+                if all(agrees(a, b) for a, b in zip(current, previous)):
+                    return v
+            previous = current
+    raise RuntimeError(f"unresolved mathematical oracle: {name}({params}, {zr}, {zi})")
+
+
+COMPLEX_FUNCS += [
+    ("complex_exp1", "exp1", "cd-cd", None),
+    ("complex_expi", "expi", "cd-cd", None),
+    ("complex_sici_si", "sici", "cd-cd_cd", None, 0),
+    ("complex_sici_ci", "sici", "cd-cd_cd", None, 1),
+    ("complex_shichi_shi", "shichi", "cd-cd_cd", None, 0),
+    ("complex_shichi_chi", "shichi", "cd-cd_cd", None, 1),
+    ("complex_hyp2f1", "hyp2f1", "d_d_d_cd-cd", None),
+    ("complex_hyp1f1", "hyp1f1", "d_d_cd-cd", None),
+    ("complex_hyp2f1_cancel", "hyp2f1", "d_d_d_cd-cd", None),
+]
+
+
+def strict_complex_reference_self_test():
+    """Independent identities and bank selection, before generating any CSV."""
+    with mp.workprec(256):
+        z = 1.0 - 2.0**-53
+        value = strict_complex_reference("complex_hyp2f1", z, 0.0, (1.0, 1.0, 2.0))
+        exact = -mp.log(1 - mp.mpf(z)) / mp.mpf(z)
+        assert abs(value - exact) <= abs(exact) * mp.mpf(2)**-150
+        for im in (0.0, -0.0):
+            value = strict_complex_reference("complex_hyp2f1", 2.0, im, (1.0, 1.0, 2.0))
+            exact = mp.mpc(0, mp.pi / 2 * math.copysign(1, im))
+            assert abs(value - exact) <= abs(exact) * mp.mpf(2)**-150
+        # E1(z) = -gamma-log(z)-sum_{k>=1} (-z)^k/(k*k!), DLMF 6.6.2.
+        z = mp.mpc(-1, mp.mpf(2)**-30)
+        exact = -mp.euler - mp.log(z) - mp.fsum((-z)**k / (k * mp.factorial(k)) for k in range(1, 150))
+        value = strict_complex_reference("complex_exp1", float(z.real), float(z.imag))
+        assert abs(value - exact) <= abs(exact) * mp.mpf(2)**-150
+        assert strict_complex_reference("complex_exp1", 0.0, 0.0) == mp.mpc(mp.inf, 0)
+
+
+def import_complex_tables(xsref: Path, commit: str, only: list[str] | None = None):
+    if only is None or STRICT_COMPLEX_NAMES.intersection(only):
+        strict_complex_reference_self_test()
+    root_tables = xsref / "src" / "xsref" / "tables"
+    for spec in COMPLEX_FUNCS:
+        name, xname, sig, ref = spec[:4]
+        col = spec[4] if len(spec) > 4 else 0
+        nparams = len(sig.split("-")[0].split("_")) - 1
+        if only and name not in only:
+            continue
+        group, plats = GROUPS.get(name, ("scipy_special_tests", PLATFORMS))
+        d = root_tables / group / xname
+        inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+        out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+        tolerances = {p: pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in plats}
+        tols = [tolerances.get(p, tolerances["gcc-linux-x86_64"]) for p in PLATFORMS]
+        note = f" (output out{col})" if len(spec) > 4 else ""
+        if group != "scipy_special_tests":
+            note += " (no clang-darwin-aarch64 table: that column repeats gcc-linux-x86_64)"
+        oracle_note = " (two precisions, componentwise convergence; poles/origin use explicit API conventions)" if name in STRICT_COMPLEX_NAMES else " (empty: pole, non-finite input, or unrepresentable phase)"
+        lines = [
+            f"# imported from scipy/xsref {commit} tables/{group}/{xname}/*_{sig}.parquet{note}\n",
+            f"# by scripts/import_xsref.py on {datetime.date.today().isoformat()}; xsref is BSD-3-Clause.\n",
+            f"# dd_re_hi,dd_re_lo,dd_im_hi,dd_im_lo: mpmath {mp.__version__} at >= {BASE_PREC} bits at the same inputs{oracle_note}; python {platform.python_version()}, scipy {scipy.__version__}.\n",
+            "# columns: " + "".join(f"a{j}," for j in range(nparams))
+            + f"a{nparams}_re,a{nparams}_im,desired_re,desired_im,fallback,"
+            + ",".join(f"tol_{p}" for p in PLATFORMS)
+            + ",dd_re_hi,dd_re_lo,dd_im_hi,dd_im_lo\n",
+        ]
+        for i, row in enumerate(inp):
+            params = [row[f"in{j}"] for j in range(nparams)]
+            zr, zi = row[f"in{nparams}_real"], row[f"in{nparams}_imag"]
+            o = out[i]
+            ddv = ("", "", "", "")
+            if name in STRICT_COMPLEX_NAMES:
+                if not all(math.isfinite(v) for v in (*params, zr, zi)):
+                    raise RuntimeError(f"nonfinite input needs explicit convention: {name} row {i}")
+                try:
+                    v = strict_complex_reference(name, zr, zi, params)
+                except Exception as error:
+                    raise RuntimeError(f"missing mathematical reference: {name} row {i}, {params}, ({zr}, {zi})") from error
+                ddv = tuple(fmt(c) for part in (mp.re(v), mp.im(v)) for c in dd(part))
+            elif ref is not None and math.isfinite(zr) and math.isfinite(zi):
+                try:
+                    v = stable_complex(ref, zr, zi)
+                except (ValueError, ZeroDivisionError, mp.libmp.NoConvergence):
+                    v = None
+                if v is not None:
+                    rhi, rlo = dd(mp.re(v))
+                    ihi, ilo = dd(mp.im(v))
+                    ddv = (fmt(rhi), fmt(rlo), fmt(ihi), fmt(ilo))
+            cells = [fmt(p) for p in params] + [
+                fmt(zr),
+                fmt(zi),
+                fmt(o[f"out{col}_real"]),
+                fmt(o[f"out{col}_imag"]),
+                str(int(o["fallback"])),
+            ]
+            cells += [fmt(t[i][f"err{col}"]) for t in tols] + list(ddv)
+            lines.append(",".join(cells) + "\n")
+        (OUT / f"{name}.csv").write_text("".join(lines))
+        print(name, len(inp))
+
+
+# AMOS tables (#176): real order and complex argument (d_cd-cd), and the complex Airy
+# quadruple (cd-cd_cd_cd_cd). No double-double column: `Df64` uses the documented f64 path.
+AMOS_FUNCS = [
+    ("complex_jv", "cyl_bessel_j"),
+    ("complex_jve", "cyl_bessel_je"),
+    ("complex_yv", "cyl_bessel_y"),
+    ("complex_yve", "cyl_bessel_ye"),
+    ("complex_iv", "cyl_bessel_i"),
+    ("complex_ive", "cyl_bessel_ie"),
+    ("complex_kv", "cyl_bessel_k"),
+    ("complex_kve", "cyl_bessel_ke"),
+    ("complex_hankel1", "cyl_hankel_1"),
+    ("complex_hankel1e", "cyl_hankel_1e"),
+    ("complex_hankel2", "cyl_hankel_2"),
+    ("complex_hankel2e", "cyl_hankel_2e"),
+]
+AMOS_AIRY_FUNCS = [("complex_airy", "airy"), ("complex_airye", "airye")]
+# cyl_bessel_i holds 1,005,413 rows; commit every fallback row and every AMOS_STRIDE-th row.
+AMOS_STRIDE = 100
+AMOS_SUBSET = {"complex_iv"}
+# The xsref commit xsf@92888e60 (the commit of the AMOS port) runs its own tests against
+# (xsf pixi.toml). Rows whose value or gcc-linux-x86_64 tolerance changed after it (xsref
+# #49, #50: |z| > 2**51 and near-overflow rows of cyl_bessel_y and cyl_bessel_i) also carry
+# that commit's value and tolerance, so the tests can tell the upstream correction from a
+# porting error.
+XSF_CI_XSREF = "537a2bcc0212e248d1a94ae512a81534df29a419"
+
+
+def read_parquet_at(xsref: Path, commit: str, rel: str):
+    import pyarrow as pa
+
+    data = subprocess.run(
+        ["git", "-C", str(xsref), "show", f"{commit}:{rel}"], capture_output=True, check=True
+    ).stdout
+    return pq.read_table(pa.BufferReader(data)).to_pylist()
+
+
+def same_value(a, b) -> bool:
+    return a == b or (isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b))
+
+
+def import_amos_tables(xsref: Path, commit: str, only: list[str] | None = None):
+    root_tables = xsref / "src" / "xsref" / "tables" / "scipy_special_tests"
+    today = datetime.date.today().isoformat()
+    for name, xname in AMOS_FUNCS:
+        if only and name not in only:
+            continue
+        sig = "d_cd-cd"
+        d = root_tables / xname
+        inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+        out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+        tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+        rel = f"src/xsref/tables/scipy_special_tests/{xname}"
+        ci_out = read_parquet_at(xsref, XSF_CI_XSREF, f"{rel}/Out_{sig}.parquet")
+        ci_tol = read_parquet_at(xsref, XSF_CI_XSREF, f"{rel}/Err_{sig}_gcc-linux-x86_64.parquet")
+        gcc = PLATFORMS.index("gcc-linux-x86_64")
+        keep = range(len(inp))
+        note = ""
+        if name in AMOS_SUBSET:
+            keep = [i for i in keep if out[i]["fallback"] or i % AMOS_STRIDE == 0]
+            note = (
+                f" (subset of the {len(inp):,} rows: every row with fallback set and every "
+                f"{AMOS_STRIDE}th row (0-based index % {AMOS_STRIDE} == 0); {len(keep)} rows)"
+            )
+        lines = [
+            f"# imported from scipy/xsref {commit} tables/scipy_special_tests/{xname}/*_{sig}.parquet{note}\n",
+            f"# by scripts/import_xsref.py on {today}; xsref is BSD-3-Clause.\n",
+            f"# ci_*: value and gcc-linux-x86_64 tolerance at xsref {XSF_CI_XSREF} (the xsref xsf@92888e60 tests against), only where they differ.\n",
+            "# columns: v,z_re,z_im,desired_re,desired_im,fallback,"
+            + ",".join(f"tol_{p}" for p in PLATFORMS)
+            + ",ci_re,ci_im,ci_tol\n",
+        ]
+        for i in keep:
+            r, o = inp[i], out[i]
+            cells = [fmt(r["in0"]), fmt(r["in1_real"]), fmt(r["in1_imag"]),
+                     fmt(o["out0_real"]), fmt(o["out0_imag"]), str(int(o["fallback"]))]
+            cells += [fmt(t[i]["err0"]) for t in tols]
+            c, ct = ci_out[i], ci_tol[i]["err0"]
+            changed = not (
+                same_value(c["out0_real"], o["out0_real"])
+                and same_value(c["out0_imag"], o["out0_imag"])
+                and same_value(ct, tols[gcc][i]["err0"])
+            )
+            cells += [fmt(c["out0_real"]), fmt(c["out0_imag"]), fmt(ct)] if changed else ["", "", ""]
+            lines.append(",".join(cells) + "\n")
+        (OUT / f"{name}.csv").write_text("".join(lines))
+        print(name, len(lines) - 4)
+    for name, xname in AMOS_AIRY_FUNCS:
+        if only and name not in only:
+            continue
+        sig = "cd-cd_cd_cd_cd"
+        d = root_tables / xname
+        inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+        out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+        tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+        outs = ["ai", "aip", "bi", "bip"]
+        lines = [
+            f"# imported from scipy/xsref {commit} tables/scipy_special_tests/{xname}/*_{sig}.parquet\n",
+            f"# by scripts/import_xsref.py on {today}; xsref is BSD-3-Clause.\n",
+            "# columns: z_re,z_im,"
+            + ",".join(f"{k}_re,{k}_im" for k in outs)
+            + ",fallback,"
+            + ",".join(f"tol_{p}_{k}" for p in PLATFORMS for k in outs)
+            + "\n",
+        ]
+        for i, r in enumerate(inp):
+            o = out[i]
+            cells = [fmt(r["in0_real"]), fmt(r["in0_imag"])]
+            for k in range(4):
+                cells += [fmt(o[f"out{k}_real"]), fmt(o[f"out{k}_imag"])]
+            cells.append(str(int(o["fallback"])))
+            cells += [fmt(t[i][f"err{k}"]) for t in tols for k in range(4)]
+            lines.append(",".join(cells) + "\n")
+        (OUT / f"{name}.csv").write_text("".join(lines))
+        print(name, len(inp))
+
+
 def main(xsref: Path, only: list[str] | None = None):
     commit = subprocess.run(
         ["git", "-C", str(xsref), "rev-parse", "HEAD"],
@@ -1079,6 +1790,9 @@ def main(xsref: Path, only: list[str] | None = None):
     mp.mp.prec = BASE_PREC
     if not only or "owens_t" in only:
         _owens_t_self_test()
+    import_complex_tables(xsref, commit, only)
+    import_complex_multi_tables(xsref, commit, only)
+    import_amos_tables(xsref, commit, only)
     for name, xname, sig, ref, col in FUNCS:
         if only and name not in only:
             continue

@@ -60,6 +60,7 @@
 //! module (xprec returns NaN where a double-double product overflows).
 
 mod debye;
+pub(super) use debye::debye_j_amplitude;
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod ik_tables;
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
@@ -855,4 +856,9 @@ pub(crate) fn yn<T: Real>(n: i64, x: T) -> T {
         }
     }
     mul(sign, an)
+}
+
+/// Shared continuous-order large-parameter evaluation for the Jv surface.
+pub(crate) fn jv_large<T: Real>(nu: T, x: T, weight: T) -> (T, T) {
+    debye::jv_large(nu, x, weight)
 }

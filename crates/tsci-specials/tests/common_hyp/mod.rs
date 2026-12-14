@@ -10,6 +10,7 @@
 pub fn recurrence_steps(name: &str, a: &[f64]) -> f64 {
     let neg = |v: f64| (-v).max(0.0);
     match name {
+        "hyp0f1" => 0.0,
         "hyp1f1" => neg(if a[2] < 0.0 { a[1] - a[0] } else { a[0] }),
         "hyp2f1" => neg(a[0])
             .max(neg(a[1]))

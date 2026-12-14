@@ -10,7 +10,10 @@
 //! return the same non-finite values.
 
 pub(crate) mod agm;
+pub(crate) mod airy;
 pub(crate) mod bessel;
+pub(crate) mod bessel_jv;
+pub(crate) mod besselpoly;
 pub(crate) mod beta;
 pub(crate) mod binom;
 pub(crate) mod carlson;
@@ -22,6 +25,7 @@ pub(crate) mod erf;
 pub(crate) mod expint;
 pub(crate) mod gamma;
 pub(crate) mod gen_harmonic;
+pub(crate) mod hyp0f1;
 pub(crate) mod hyp1f1;
 pub(crate) mod hyp2f1;
 pub(crate) mod hyperu;
@@ -30,6 +34,7 @@ pub(crate) mod lambertw;
 pub(crate) mod legendre;
 pub(crate) mod lgam1p;
 pub(crate) mod orthogonal;
+mod phase;
 pub(crate) mod poch;
 pub(crate) mod reduce;
 pub(crate) mod spence;

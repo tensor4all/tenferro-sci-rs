@@ -5,6 +5,81 @@ against. Each entry records the evidence, what this repository does about it,
 and whether it has been reported upstream. Not reporting is a valid state:
 SciPy's AI policy asks that issues there be written by a human.
 
+## Complex exponential integrals and hypergeometric functions (#175, #177)
+
+- **Sources:** xsf `92888e60c07b78ee6c6709b1d50a4f6079abf43d`,
+  `expint.h`, `sici.h`, `hyp2f1.h`, `cpu/specfun/specfun.h`; xsref
+  `c5fde949accb98bcad515b19af1cd64bed8cb19d`. Not reported upstream.
+- **Near-one divergence:** the complex xsf 2F1 wrapper tests
+  `abs(1-Re(z)) < 1e-15` rather than equality. At
+  `a=b=1, c=2, z=1-2^-53` it returns infinity although
+  `2F1(1,1;2;z) = -log(1-z)/z = 36.73680056967711…`.
+  Here the divergence shortcut applies only at exactly one; the identity is
+  an explicit regression, not an exemption from a mathematical assertion.
+- **Cancellation and premature termination:** xsf's Euler polynomial
+  transformation gives approximately `-8.29e29` for `(1,200;101;0.5)`, whose
+  value is `17.746707942830703…`. Its López–Temme expansion can stop at an
+  isolated zero odd term when `c=2b`, although later even terms are nonzero.
+  Here the defining series is preferred inside the disk, and cancelling
+  transformed/terminating sums use bounded extra precision from the existing
+  `astro-float-num` dependency. Series tails and cancellation are checked;
+  parameters of transformed sums are reconstructed at working precision.
+- **Kummer recurrence/asymptotics:** the upstream complex 1F1 path gives
+  approximately `-0.2930789517695113-1.791715379466666i` for
+  `(a,b,z)=(10,250,10-15i)` instead of
+  `1.1985998416598884-0.8613474402403436i`. The fixed eight-term expansion
+  and upward recurrence also lose accuracy at `(0.1,1,7-24i)` and
+  `(-10,10,10+i)`. Here the moderate-argument defining series is evaluated
+  with cancellation-aware precision before those paths.
+- **Kummer at large |z|:** `cchg` multiplies `exp(z)` and, after Kummer's
+  transformation, `exp(-z)` as separate factors, so for `|Re z| >= 710` it
+  returns NaN (`inf * 0`) at finite values, e.g. `M(1/2,3/2,-710)`, whose
+  value is `sqrt(pi) erf(sqrt(710))/(2 sqrt(710)) = 0.0332595038497935…`, and
+  `(inf, NaN)` on the real axis where the value overflows. It also uses its
+  500-term series whenever the transformed `a` is negative, which is wrong
+  already below that range (`M(-0.5,1.5,700)`: about `-1.0e283` instead of
+  `-5.196950030510183e297`). Here, for `|z| > 100`, the DLMF 13.7.2 expansion
+  is summed until both series reach binary64 rounding, with every exponential,
+  power and gamma ratio in one exponent; where it does not converge
+  (parameters comparable to `|z|`, up to `|z| = 2000`) the defining series of
+  `M(b-a,b,-z)` is summed at up to 4096 bits. Against 1,236 mpmath values at
+  `100 <= |z| <= 3e4`, the pinned path gave 542 NaNs and 161 errors of at
+  least `1e-3`; this one has no NaN and agrees to `2e-12` except at three
+  inputs where `b-a` is a negative integer, so the value is
+  `exp(z)` times a polynomial (below `1e-470`) and both this code and an
+  explicit Kummer evaluation give an underflowed value, while mpmath 1.4.1's
+  `hyp1f1` returns, e.g., `-6.6e-41` at `(8.9,-1.1,-4353.57)`. The fixed regressions
+  are in `hyp1f1_large_real_part_is_finite_not_nan`.
+- **Signed-zero cut:** `sici.h` selects the upper Ci bank using `Im(z)>=0`
+  for `|z|>=0.8`, giving `+pi` at `-0.8-0i`, inconsistent with the
+  logarithm used below the switch. Here the sign bit consistently selects
+  the bank; both sides of the switch and off-axis approaches are tested.
+- **Overflow before the final result:** complex products involving overflowing
+  exponentials can produce NaNs instead of correctly signed infinities.
+  E1 now scales each output component before exponentiation and Si/Ci uses
+  componentwise multiplication by i. Shi/Chi carries its factor of one half
+  through the exponential scaling (the results at `717` are still finite).
+- **Reference convention:** mpmath 1.3.0 gives `inf-i*pi` for complex
+  `e1(0)`; the importer explicitly records the API pole convention `(inf,0)`
+  for the mathematical assertion while retaining the original xsref value.
+- **Hypergeometric identity range handling:** `(exp(z)-1)/z` for
+  `1F1(1;2;z)` is evaluated with the division inside the exponential when
+  necessary; at `z=710` the result is finite. Complex power identities apply
+  phase before the final exponential scale, preserving both finite components
+  of `2F1(1,-682.75;1;-1-2i)` even though its modulus exceeds `f64::MAX`.
+  The exact-one divergence convention precedes those power identities.
+  All three cases have fixed identity regressions for both scalar types.
+- **Known range limitation outside the reference coverage:** an extremely
+  small imaginary phase (for example the smallest subnormal at real part
+  `-1420`) can lose relative component accuracy in E1's scaled continued
+  fraction before exponential amplification. The measured fixture bounds
+  are not a uniform guarantee over such inputs.
+- **Evidence here:** `tests/complex_expint_hypergeom.rs` checks every one of
+  29,084 xsref inputs mathematically, independently of the unchanged original
+  GCC parity tolerance, and checks 328 generated cut/switch/transformation
+  probes. Both scalar types use the documented rounded-input f64 path.
+  No existing fixture or tolerance was changed to accommodate these defects.
+
 ## SciPy 1.16.3: numerical edge cases in optimize
 
 The optimizer acceptance compared SciPy against analytic results and mpmath
@@ -299,7 +374,70 @@ cases:
 | `ndtri_exp` | gh-458 | relative error up to 6.6e-13 for `-2^35 < y < -2048` (no Newton step after the `P2/Q2` rational function) |
 | `fresnel` | gh-386 | NaN once `x * x` overflows (`abs(x) >= 2^512`); xsf: `±1/2` (2 rows of `tests/data/erf_special_values.csv`) |
 | `sindg`, `tandg`, `cotdg` | scipy/scipy#20731 (xsf `tests/xsf_tests/test_trig.cpp`) | signed zeros and infinities: `sindg(-0) = +0`, `tandg(-0) = +0`, `tandg(-90) = +inf`, `tandg(540) = +0`, `cotdg(-0) = +inf`, `cotdg(270) = +0`, ... (18 rows of `tests/data/elementary_special_values.csv`, whose `expected` column follows xsf's tests and whose `scipy` column keeps SciPy's value) |
+| `kolmogorov`, `kolmogc`, `kolmogp` (and the inverses through them) | gh-483 | the `x > 0.82` series stops at `v^7`: `kolmogp(0.8200000000000001)` has relative error 3e-8 and `kolmogorov` 1e-14 just above `x = 0.82` (skipped in `tests/kolmogorov.rs` by `scipy_short_series`, only where SciPy is farther from mpmath) |
+| `smirnovp` | gh-320 | `n (v - 1)` and `(n - v) n` overflow C `int` once `n^2 > 2^31 - 1`: `smirnovp(1000000, 1.5e-6) = -7.9076` (mpmath: -6.6702011562090; skipped by `scipy_int_overflow`) |
 
+
+## SciPy 1.16.3: `bdtr`, `nbdtr`, `fdtr`, `gdtr` families narrow counts to `int` and lose tails
+
+Not a bug in this repository. Found while checking the distribution wrappers
+(#14) against the mpmath reference in `tests/data/{bdtr,…,gdtrc}.csv`:
+
+- **Counts narrowed to C `int`.** SciPy's loops take C `long` (`dld->d`,
+  `lld->d`), but the xsf kernels convert the counts to `int`. Outside
+  `[-2^31, 2^31 - 1]` the `bdtr` family returns NaN (`bdtr(0, 2**31, 0.5)`)
+  and the `nbdtr` family wraps modulo `2^32`: `nbdtr(0, 1099511627777, 0.3)`
+  is `0.3` (`n = 1`), where the value is `0.3^n = 0`. The parity check in
+  `tests/distributions.rs` skips such rows by rule.
+- **Other differences (294 rows).** These are listed one per row, with a
+  reason, in `tests/data/distribution_scipy_differences.csv`. Every row
+  passes the mathematical check against the two-precision mpmath oracle:
+  - Accuracy: relative errors of 1e-11 to 1e-8 around `n = 10^6` and for
+    small `F` shapes. For example, `bdtr(0, 10^6, 1e-10)` is
+    `0.9999000049915552` (mpmath `0.9999000049998283`).
+  - Wrong values in tails, underflow and inverses near an endpoint:
+    - `gdtr(0.3, 0.01, 5e-324)` is `0` (mpmath `5.810056135337088e-4`),
+      because `a x` underflows;
+    - `fdtr(0.1, 0.1, 5e-324)` is `0` (mpmath `3.43e-17`);
+    - `nbdtri(1, 1, 1 - 2^-53)` is `1 - 2^-53` (mpmath `1 - 2^-26.5 =
+      0.99999998946`);
+    - `fdtri(0.1, 1e8, 0.999999999999)` is `6.7e7` (mpmath `434`).
+  - NaN where the value is defined, e.g. `fdtr(2, 0.01, 1e308)` (mpmath
+    `0.9719…`) and `fdtr(a, b, inf)` (`1`).
+  - Values outside the domain, e.g. `nbdtri(0, -1, y)` and `fdtr` with an
+    infinite shape, where this repository returns NaN.
+
+Not reported upstream.
+
+The work also fixed a bug in this repository's own reference generator.
+`forward` in `scripts/gen_incomplete_beta_reference.py` truncated its
+large-`b` integral at `start + 512`, so `I_x(500, 5e7)` at `x = 1.03e-6` came
+out as `3e-3`; the true value is about `1e-300`. The integral now extends to
+`a + 60 sqrt(a) + 512` past its start. `--check` reproduces every committed
+incomplete-beta row, so no committed fixture was affected.
+
+## scipy/xsf: `smirnovc` and `smirnovp` lose relative accuracy at large `n`, and `kolmogc`/`kolmogp` flush tiny values to 0
+
+Design limits of xsf's `cephes/kolmogorov.h`, kept by the port
+(`src/xsf/kolmogorov.rs`) and stated in the crate's mapping table:
+
+- Where `n d > 1` and the lower Birnbaum-Tingey sum is used, `smirnovc` is
+  formed as `1 - smirnov`, so its relative error is about `ε smirnov/smirnovc`:
+  `smirnovc(300000, 5/300000)` (1.8e-4) has relative error 5.5e-12 (24,846 ε),
+  `smirnovc(1000000, 5e-6)` (5.3e-5) 2.4e-11. The absolute error stays below
+  about 11 ε in every measured case (n up to 10^6).
+- `smirnovp` sums the derivatives of the same terms, whose coefficients have
+  both signs and size `O(n)`: relative error 6.3e-12 (28,440 ε) at
+  `smirnovp(300000, 5/300000)` and 1.1e-12 at `smirnovp(1000000, 5e-6)`,
+  an absolute error of at most about `2 n ε smirnov(n, d)` (the tests allow
+  `4 n ε smirnov(n, d)`).
+- Above `n = 10^6` the sum is replaced by `exp(-(6 n d + 1)^2/(18 n))`, which
+  is not accurate to `f64` precision; it is not checked against mathematics
+  here.
+- For `x <= π/√5968 = 0.0406…`, `kolmogc` returns 0 and `kolmogp` returns
+  `-0`, and `kolmogp` stays 0 up to `x = 0.0406900…` (where
+  `exp(-π²/(8x²))` underflows). The true values there are subnormal, below
+  1e-317 in magnitude (`kolmogc(0.04066637540590976) = 6.4e-323`).
 
 ## xprec: `Df64::ln` and `ln_1p` return NaN for `x >= 2^1023`
 
@@ -337,6 +475,45 @@ cases:
   Linux x86-64 (CI) and Linux aarch64 (glibc, checked in Docker).
   Making the `f64` port independent of the platform libm (a correctly rounded
   `ln` in pure Rust) would remove the deviation; that is a separate change.
+
+## Apple libm: 7 complex Bessel xsref rows differ from the `gcc-linux-x86_64` bound (#176)
+
+- **Affects:** macOS (aarch64) libm (`log1p`, `log`, `exp`, `sin`, `cos`), through
+  the `f64` AMOS port and the complex wrappers of `tsci_specials::complex`.
+- **Rows:** 4 rows of `complex_yv.csv`, 2 of `complex_iv.csv` (subset), 1 of
+  `complex_kv.csv`, listed with their observed errors in
+  `APPLE_LIBM_ALLOWANCES` of `crates/tsci-specials/tests/complex_bessel.rs`.
+  For 6 of them the pinned xsf (`92888e60`) compiled by clang on the same
+  machine (`-ffp-contract=off`) shows the same or a larger error, which is
+  xsref's `clang-darwin-aarch64` column. For `kv(301, 600.5)` (error 1.25e-13,
+  bound 4.4e-14) the difference is Apple libm `log1p` in the glibc-style
+  complex `ln` of the port: `K` is `exp(zeta1 - zeta2)` with `zeta2 ≈ 671`, so
+  one ulp of `zeta1` is 1e-13 relative; on Linux (glibc) `log1p` is accurate
+  and the row passes the `gcc-linux-x86_64` bound.
+- **Upstream:** not reported (not a bug: C does not require these functions to
+  be correctly rounded).
+- **Here:** the `gcc-linux-x86_64` bound is asserted on every platform except
+  for these 7 rows on macOS, each against its observed error rounded up;
+  `apple_libm_allowances_are_needed` fails once a row no longer needs it.
+
+## xsref: cyl_bessel_y and cyl_bessel_i rows corrected after the xsref commit xsf tests against (#176)
+
+- **Affects:** the AMOS port and xsf `92888e60`, against xsref
+  `67a3985835510842802f65343f611af58d84e860` (the commit this repository imports).
+- **Cause:** xsf's own tests run against xsref
+  `537a2bcc0212e248d1a94ae512a81534df29a419` (xsf `pixi.toml`). xsref #50
+  ("cyl_bessel_y and cyl_bessel_i rows with `|z| > 2**51` hold SciPy's `nan`")
+  and #49 ("cyl_bessel_i complex rows near overflow hold SciPy's `inf` and
+  `nan`") then replaced SciPy's `nan`/`inf` in 324 `cyl_bessel_y` and 30
+  `cyl_bessel_i` complex rows with the mathematical values. AMOS reports
+  `ierr = 4` (complete loss of significance) for `|z|` or the order above
+  `0.5/tol ≈ 2.25e15`, so xsf, SciPy and this port return `(NaN, NaN)` there,
+  and `ierr = 2` near overflow.
+- **Upstream:** fixed in xsref; xsf `92888e60` has not moved its pinned xsref.
+- **Here:** `scripts/import_xsref.py` stores, for those rows only, the value and
+  tolerance at `537a2bcc` (`ci_re,ci_im,ci_tol`). `f64_matches_amos_xsref`
+  checks every other row against the committed value and these 354 rows against
+  the `537a2bcc` value, and asserts their count.
 
 ## scipy/xsf: `ellipj` is wrong or NaN for `m >= 0.9999999999` outside the validity of its expansion
 
@@ -1820,6 +1997,51 @@ uniform branch covers these large-shape cases. Both P and Q at both inputs
 have mathematical assertions for f64 and Df64. Their SciPy 1.16.3 parity
 checks are separately qualified because of the upstream truncated sums.
 
+## Real J reference limitations and parity (#13, 2026-12-04)
+
+- **mpmath 1.4.1 pole sign:** `besselj(-1.5, 0)` is `+inf` while
+  the positive-side limit is `-inf` (DLMF 10.4.2, since `sin(1.5*pi)=-1`).
+  The generator explicitly computes the signed divergence for negative
+  fractional orders. Both supported scalar types assert it.
+- **mpmath 1.4.1 convergence:** direct `besselj(16384,16384)` can raise
+  `NoConvergence` at the requested precision even after increasing its
+  working precision. `scripts/gen_jv_reference.py` uses python-flint 0.9.0
+  Arb balls, requiring more than 220 certified relative bits, for this
+  transition regime; no source rows are removed. `--selftest` cross-checks
+  Arb against direct mpmath and the half-order closed form.
+- **SciPy 1.16.3 / xsref huge order range:** `jv(1e100,1e8)` is NaN,
+  whereas its mathematical result rounds to +0. The xsref snapshot
+  `c5fde949accb98bcad515b19af1cd64bed8cb19d` contains 16 such signed/order
+  variants (orders `1e100` and `3.162277660168379e50`; arguments
+  `31622.776601683792` and `1e8`). We return the mathematical underflow.
+- **SciPy zero signs:** `jv(1.6666666666666667,0)` is -0, despite the
+  positive-side limit being +0; `jv(301,-1)` underflows to +0, despite
+  odd-order parity. We use limiting/parity signs, checked separately from
+  the source metric (which equates zero signs).
+- **astro-float-num 0.3.7 comparison:** `BigFloat::abs_cmp` compares signed
+  finite values internally: `(-0.1).abs_cmp(-1)` returns positive although
+  its documented magnitude comparison should return negative. The former
+  multiprecision f64 path used `a.abs().cmp(&b.abs())` instead; the full
+  public J fixture caught premature Hankel truncation when the documented
+  abs_cmp was used. That path is now two-word arithmetic, and the remaining
+  Debye phase does not compare magnitudes. This is a dependency finding; no
+  upstream issue was prepared or posted.
+- **mpmath 1.4.1 subnormal conversion:** `float()` of an `mpf` rounds to
+  53 bits before the subnormal grid, so it double-rounds. The exact
+  `J_228.83379808497017(7.608735462428907)` is 85387576671829.496 units of
+  2^-1074; `float()` gives ...830 units, while correct rounding gives ...829.
+  `scripts/gen_jv_binary64.py` rounds subnormal references once with
+  `mp.nint` at 400 bits and the test requires them exactly. All 7 subnormal
+  references of `tests/data/jv.csv` were rechecked this way and are
+  unaffected. No upstream issue was prepared or posted.
+- The first f64 recurrence implementation exceeded xsref's original
+  tolerance on 18 finite rows. Two-word extra precision now makes those rows
+  pass the unmodified criterion, without parity exemptions. Only the 16 AMOS
+  range failures above qualify source parity.
+
+Reproduce with `cargo test -p tsci-specials --features xprec --test real_bessel
+-- --nocapture`. Findings are recorded locally; nothing was submitted upstream.
+
 ## SciPy 1.16.3 incomplete beta: extreme shapes and inverse range
 
 Measured with an x86_64 Python process on macOS and SciPy 1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),
@@ -2016,6 +2238,17 @@ calling the slow generic routine. Upstream: not reported.
     the fix of gh-542 (`gh-542` in xsf's tests; `inf`, also for a negative integer `a`, where `U(a, b, 0)` is
     the finite polynomial `(-1)^|a| (b)_|a|`). xsf returns the value, so those 175 of 250,814 rows
     are skipped by the full-table test.
+- **A polynomial at a pole of `c`** (#158): where `c` is a negative integer and `a` or `b` is a
+  non-positive integer at or above it, the series ends at or before the pole and the terminated
+  sum is the value (the convention of `Df64` and of mpmath). Cephes `hyp2f1` (and SciPy 1.16.3) returns a
+  value that is often not that sum and is not symmetric in `a` and `b`: `hyp2f1(-10, 10, -10, -1)` is
+  `2^-10 = (1 - x)^(-b)` where the value is 60172 (and `hyp2f1(10, -10, -10, -1)` is 60172);
+  `hyp2f1(-10, 1, -10, -1)` is 0.5 (value 1); `hyp2f1(-2, -12, -2, -1)` is 4096 (value 79);
+  `hyp2f1(-5, 1, -5, -1)` is 0.5 (value 0); `hyp2f1(-6, -6, -6, 0.95)` is NaN (value
+  `0.05^6 = 1.5625e-8`). On a grid of 7,200 such points (`c` from -1 to -12, `b` every integer
+  in `[-12, 12]` and five non-integers, both orders, ten values of `x` in `[-10, 10]`), 1,102 of
+  xsf's values are off by more than `1e-12` relative and 41 are NaN. The rows `pole-poly` of
+  `hyp2f1.csv`; reproducer: `print(sc.hyp2f1(-10, 10, -10, -1), sc.hyp2f1(10, -10, -10, -1))`.
 - **Unbounded work:** `chgm` with `a >= 2` runs the recurrence DLMF 13.3.1 `(int) a` times, up to 2^31
   steps (`hyp1f1(1e9, -2, 0.999999)` runs for minutes); cephes `hyp2f1`'s `aid` recurrences
   loop up to 2^31 times (`hyp2f1(0.5, 1e300, 3000.5, 0.999999)` takes 21 s in a debug build); `(int)`
@@ -2066,7 +2299,9 @@ calling the slow generic routine. Upstream: not reported.
     non-finite xsf value for finite arguments (`hyp2f1(2, 2, 3.5, -1e100)`,
     `hyp2f1(.7, 1.3, -1e-300, .3)`), `0.9 < x < 1` (`hyp2f1(.3125, .4375, .75, 1 - 2**-53)`,
     `.751`, and the points above; the `near-one` rows of `hyp2f1.csv`), a NaN for a polynomial `a` or `b >= c`
-    with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`) and the oscillating region
+    with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`), the terminated sum itself for
+    such a polynomial with `c` negative (#158: summed in two words, so exact zeros at `x = 1` stay
+    zero; every point of the grid above within `64 2^-52 (scale + m abs(f))`) and the oscillating region
     (`a`, `b` non-integers below `-5`, `x < 0`) routed to them. On the benchmark's random points
     they return the kernel's value, wrong by more than `1e-2` or not finite, on 0.25% (`Df64`
     0.18%; 2.00% and 1.87% before the second-run check of the recurrences, Euler's forms, the
@@ -2080,3 +2315,346 @@ calling the slow generic routine. Upstream: not reported.
   `SCIPY_DIFFERS`, which qualify only the SciPy parity check. `Df64` is written independently
   from DLMF chapters 13 and 15 and returns the `f64` kernel's value, bit for bit, only in the
   fallback regions of the mapping table. Not reported upstream.
+
+## scipy/xsf: `hyp0f1` for `x < 0` is NaN, infinite or wrong beyond `v = 171.6` and next to the poles of `v` (#15)
+
+- **Reproducer** (`uv run`, mpmath 1.3.0, SciPy 1.16.3, xsf `31177fd9a458539cf05c04d215341245d0245e53`
+  `include/xsf/cpu/hyp0f1.h`; SciPy 1.16.3 returns the same values):
+
+  ```python
+  # /// script
+  # dependencies = ["mpmath==1.3.0", "scipy==1.16.3"]
+  # ///
+  import mpmath as mp, scipy.special as sc
+  mp.mp.dps = 60
+  for args in [(200.0, -1.0), (171.7, -5.0), (171.5, -1e4), (172.5, -1e4), (-200.5, -3.0),
+               (-200.5, -1e4), (500.0, -1e5), (1e300, -1e300), (1000.0, -1e6),
+               (-1.9999999999999996, -2.969999999999999e-06), (-2.9999999999999996, -3.9e-06),
+               (1e-300, -1e-300)]:
+      print(args, sc.hyp0f1(*args), float(mp.hyp0f1(*args)))
+  ```
+
+  | input | xsf / SciPy 1.16.3 | mpmath |
+  | --- | --- | --- |
+  | `hyp0f1(200, -1)` | NaN | 0.9950124173117564 |
+  | `hyp0f1(171.7, -5)` | inf | 0.9712969732061368 |
+  | `hyp0f1(171.5, -1e4)` | -0.0 | -6.323264157019015e-35 |
+  | `hyp0f1(172.5, -1e4)` | NaN | -1.2788620468764994e-34 |
+  | `hyp0f1(-200.5, -3)` | NaN | 1.0150756631323303 |
+  | `hyp0f1(-200.5, -1e4)` | NaN | 4.6208286635416896e26 |
+  | `hyp0f1(500, -1e5)` | NaN | 1.4323581226092828e-118 |
+  | `hyp0f1(1e300, -1e300)` | NaN | 0.36787944117144233 |
+  | `hyp0f1(1000, -1e6)` | NaN | 7.5e-435 (`+0`) |
+  | `hyp0f1(-1.9999999999999996, -2.97e-6)` | 1.0000014850022052 | 0.9950854206606919 |
+  | `hyp0f1(-2.9999999999999996, -3.9e-6)` | 1.0000013000012675 | 1.0000012963836273 |
+  | `hyp0f1(1e-300, -1e-300)` | 0.0 | 5e-301 |
+
+- **Cause:** for `x < 0` xsf forms `pow(sqrt(-x), 1 - v) * gamma(v) * cyl_bessel_j(v - 1, 2 sqrt(-x))`.
+  `gamma(v)` overflows for `v > 171.62` and `pow` over- or underflows (the product is finite in all
+  the rows above), `gamma(v)` underflows for `v < -170.6` where `J_(v-1)` overflows, and the
+  product `0 * inf` is NaN. (xsf's complex overload falls back to the logarithm for this reason;
+  the real one does not.) The two-term Taylor cut `abs(x) < 1e-6 (1 + abs(v))` drops
+  `x^3 / (6 v (v+1) (v+2))`, which next to a pole of `v` is not small (0.5% at `v = -2 + 4.4e-16`),
+  and the terms after it, of which `k = 4` is off by 4e-9 at `v = -3 + 4.4e-16`;
+  its `z * z / (2 v (v+1))` underflows for `abs(z) < 1e-154` (0 for `5e-301`). For `x > 0` see
+  the next section.
+- **Here:** for `v > 100` outside the series `f64` and `Df64` evaluate `Γ(ν+1) t^(-ν) J_ν(2t)`
+  with the exponents combined analytically (`src/generic/hyp0f1.rs`, `large_order`: Debye's
+  expansion for `2t < ν`, so that `exp(ν g(s))` is representable where `J_ν(2t)` underflows, and
+  `sqrt(2πν) exp(ν (ln(ν/t) - 1) + S(ν)) J_ν(2t)` otherwise). For `v <= 100`, `f64` keeps xsf's
+  wrapper (`src/xsf/hyp0f1.rs`) where the series (DLMF 16.2.1) does not apply and the factors and
+  their product are within `e^650`, and runs the algorithms of `Df64` elsewhere (`v < -170.6`).
+  The Taylor cut is kept only where its next term is below `eps/4` and not for `-4.5 < v < -2.5`
+  (the pole's term is then a later one; from `v = -5` on it is below 1e-20), and its `z * z` is formed as
+  `(z/v) (z/(2(v+1)))`. Each row above is a row of `tests/data/hyp0f1.csv` (the mpmath assertion) or
+  of `f64_returns_the_correct_value_where_xsf_is_wrong` in `tests/xsf_hypergeometric.rs`; the SciPy
+  parity rows listed in `SCIPY_DIFFERS` qualify only the parity check. Not reported upstream.
+- **Also (not a defect):** next to the zeros of `J_(v-1)(2 sqrt(-x))` and at a huge phase
+  (`hyp0f1(2.5, -1e150)` is `8.99e-152` in SciPy and `-8.99e-152` here: `2 sqrt(-x)` is rounded
+  to a double, and its relative rounding error `1e-16` is a phase error of `1e134` radians; mpmath
+  at the exact `sqrt` agrees with neither). The tests' `scale` column (the condition number)
+  covers this: both values are within the a priori bound, which is what the parity test checks
+  for `hyp0f1`.
+
+## scipy/xsf: `hyp0f1` for `x > 0` is wrong for a huge `v`, for some large negative `v` and next to the poles of `v` (#15)
+
+- **Reproducer** (`uv run`, SciPy 1.16.3, xsf `31177fd9a458539cf05c04d215341245d0245e53`
+  `include/xsf/cpu/hyp0f1.h`); each row is a row of `tests/data/hyp0f1.csv`, whose `scipy` column has
+  SciPy's value, except the one marked (found by a random sweep):
+
+  | input | SciPy 1.16.3 | reference |
+  | --- | --- | --- |
+  | `hyp0f1(8.452712498170644e270, 1.0819471997658424e273)` | 0.0 | 3.887708405994595e55 |
+  | `hyp0f1(1e308, 1e308)` | NaN | 2.718281828459045 |
+  | `hyp0f1(-2300.5, 1.5e6)` | 6.607789320501422e-254 | -3e994 (`-inf`) |
+  | `hyp0f1(-1000000000000000.5, 7.2e17)` | -4.06446160484e-313 | 2.03223080296e-313 |
+  | `hyp0f1(5e-324, 3)`, `hyp0f1(-5e-324, 3)` | NaN | `inf`, `-inf` |
+  | `hyp0f1(-1.9999999999999984, 8.832587146878881e-07)` (sweep) | 0.9999995583708378 | 1.0000365024101467 |
+
+- **Cause:** the last row is the two-term Taylor cut of the previous section. The others are in the
+  branch that uses `cyl_bessel_i(v - 1, 2 sqrt(x))` or, where the prefactor leaves the range of a
+  double, the uniform expansion `hyp0f1_asy`; which step fails was not traced.
+- **Here:** xsf's `x > 0` branch is not ported. `f64` and `Df64` use `src/generic/hyp0f1.rs`
+  (`positive_x`). The rows where the parity test cannot arbitrate are in `SCIPY_DIFFERS`. Not reported
+  upstream.
+
+## mpmath 1.3.0: `hyp0f1` and `besselk` return wrong values without an error for a large negative `v` (#15)
+
+- **Reproducer** (`uv run`, mpmath 1.3.0):
+
+  ```python
+  # /// script
+  # dependencies = ["mpmath==1.3.0"]
+  # ///
+  import mpmath as mp
+  v, x = mp.mpf(-4040.645193317868), mp.mpf(1999533.8398618563)
+  for prec in (300, 500, 700, 9000):
+      mp.mp.prec = prec
+      m, t = 1 - v, mp.sqrt(x)
+      print(prec, mp.nstr(mp.hyp0f1(v, x, maxprec=100000, maxterms=10**6), 12),
+            mp.nstr(2 * t**m * mp.besselk(m, 2 * t) / mp.gamma(m), 12))
+  ```
+
+  The value is `-9.10190575466e26`: the series summed in fixed point with 20,000 bits and 30,000
+  terms, SciPy 1.16.3 and this crate agree. `hyp0f1` gives `3.08925196422e-204` at 300 and 500 bits,
+  also with `maxprec` raised, and the right value from 700 bits on. The second column (the `K` part,
+  `3.08925196422e-204`) is wrong from 300 to 700 bits (`9.1e26`) and right at 9000.
+- **Cause (inferred from the values, the code was not traced):** the terms of the series fall to about
+  `e^-470` of their start and rise again at `k = -v`, where the factor `v + k` is small; a sum
+  that ends where the terms first fall below the working precision misses them, and the cancellation
+  check does not notice.
+- **Here:** the references of `hyp0f1` for `-20000 < v < 0` and `abs(x) <= 1e8` are the series summed past
+  `k = -v` (`_hyp0f1_full_series` in `scripts/gen_specials_reference.py`). The 930 rows generated before
+  with `mp.hyp0f1` are unchanged by it. The same early end was a defect of this crate's own series
+  (`pole_terms` in `src/generic/hyp0f1.rs`, the `pole_term` rows). Not reported upstream.
+
+## scipy/xsf: `besselpoly` deviations (#65, 2026-12-12)
+
+- **Affects:** xsf `31177fd9` (`cpu/besselpoly.h`, `specfun.h` `msta2`), SciPy 1.16.3
+  (which predates xsf #485 and runs the power series for every `a`). The rows are in
+  `crates/tsci-specials/tests/data/{besselpoly.csv,besselpoly_special_values.csv,xsref/besselpoly.csv}`
+  and are checked by `crates/tsci-specials/tests/besselpoly.rs`.
+- **Miller start (`msta2`):** where `n` lies above about `2a`, the start order that
+  `msta2(2a, ceil(n + 1), 15)` gives keeps only about half of the 15 requested digits
+  (the recessive solution is resolved to `mp/2` digits). The `f64` port asks for 30
+  digits; the rest of xsf's Neumann series is unchanged.
+- **`a >= 500`:** xsf switches back to the power series in `-a^2`, which diverges there
+  (`besselpoly(2000, 1, 3)`: xsf -1.31e306, the value is -2.9648e-6). The port keeps xsf's
+  switch and routes to the adaptive algorithms when the power series' loss estimate
+  exceeds `2^20 eps`.
+- **`nu + 1 > 171`:** xsf's power series computes `Gamma(nu + 1)` in `f64`, overflows and
+  returns 0 (`besselpoly(1, 0, 171.5)`: xsf 0, the value is 3.544e-313); the port uses the adaptive algorithms.
+- **`a < 0`:** xsf returns NaN (its own check `a < 0`), while 32 rows of the xsref table
+  `besselpoly` expect the value of `J_nu(-x) = (-1)^nu J_nu(x)` for integer `nu`, with an
+  infinite tolerance, so xsf's own test accepts NaN there. The port keeps NaN, and
+  `f64_matches_xsref` requires it on those rows.
+- **`a = +inf`:** xsf runs the power series (NaN or `±inf`); the port returns NaN.
+- **Poles `lambda + n + 1 = -2, -4, ...`:** the power series divides by zero in the step that
+  reaches the pole; its stopping test `abs((Sm - Sol)/Sm) > eps` is then false for the NaN, and the
+  loop returns the partial sum before the pole: `besselpoly(10, -10, 1)` is 32720.97 in xsf and SciPy,
+  `besselpoly(30, -5.5, 2.5)` is -741.6. The integral diverges there; the port returns `±inf` at
+  every pole (xsf does at `lambda + n + 1 = 0`), with the sign of the limit from above in `lambda`.
+
+## SciPy 1.16.3: `BSpline`, `make_interp_spline`, `make_lsq_spline` and `make_smoothing_spline` edge cases
+
+Found while porting `scipy/interpolate/_bsplines.py` (#94) and recorded by
+`scripts/gen_interpolate_bspline_reference.py`. All were reproduced with SciPy 1.16.3 and NumPy 2.3.5 on
+CPython 3.12. None is reported upstream.
+
+### `make_interp_spline(..., bc_type="periodic")` discards the imaginary part of complex `y`
+
+- **Evidence:** `make_interp_spline(x, y, k=3, bc_type="periodic")` with a complex `y` (periodic: `y[-1] == y[0]`) returns
+  a spline with `c.dtype == float64` and emits `ComplexWarning: Casting complex values to real discards the imaginary part`
+  (`_bsplines.py`, `_make_periodic_spline`: `c = np.zeros((n + k - 1, extradim))` is real, and the solution of the
+  complex right-hand side is assigned into it). The same happens on the dense path for `n <= k`.
+- **Cause:** the coefficient array is allocated as `float64` regardless of the dtype of `y`. The non-periodic path allocates
+  from `y.dtype` and is correct.
+- **Here:** a complex periodic interpolant keeps both parts (the matrix is real, so the real and imaginary parts are two
+  real problems). The reference rows (`complex_periodic_*`) record SciPy's own real runs on `Re y` and `Im y` combined
+  as `c(Re y) + i c(Im y)`, not SciPy's complex run.
+
+### `BSpline.integrate` raises `ValueError` for complex coefficients
+
+- **Evidence:** `BSpline(t, c, k).integrate(a, b)` with a complex `c` raises
+  `ValueError: Expected a 2-dim C contiguous array of dtype = 12` on the extrapolating (`extrapolate=True`) and periodic
+  paths; only the 1-d, `extrapolate=False` fast path (`splint`) is reached for complex data without the error.
+- **Cause:** `_dierckx.evaluate_spline` is handed the complex antiderivative coefficients without the float view that
+  `BSpline.__call__` makes (`_bsplines.py`, `integrate`).
+- **Here:** complex coefficients are integrated. The complex integral rows are `integrate(Re c) + i integrate(Im c)` from
+  SciPy's real runs.
+
+### `BSpline.__call__(x, nu)` is undefined for `nu >= k + 2`
+
+- **Evidence:** with `k = 3`, `BSpline(t, c, 3)(x, 4)` returns zeros, but `nu = 5` aborts the process
+  (`double free or corruption (out)`).
+- **Cause:** `_deBoor_D` (`__fitpack.cc`) loops `j` from `k - nu + 1`, a non-positive number for `nu > k`, and passes
+  `j * sizeof(double)` to `memcpy`; `py_evaluate_spline` only rejects `nu < 0`.
+- **Here:** every `nu > k` evaluates to zero (the value is the zero polynomial's); the reference rows stop at `nu = k + 1`.
+
+### `make_interp_spline` accepts a last abscissa past the base interval and then writes out of bounds
+
+- **Evidence:** `make_interp_spline([0, .5, 1, 3], y, k=1, t=[0, 0, .5, 1, 2, 3])` passes the check `x[-1] > t[-k]`
+  (`t[-1] = 3`), although the base interval ends at `t[nt] = 2`. The call fails with
+  `ValueError: array must not contain infs or NaNs` (an uninitialized band) and the process then aborts with
+  `double free or corruption (!prev)`.
+- **Cause:** the test uses `t[-k]` (the `(k + 1)`-th knot from the end) instead of `t[len(t) - k - 1]`;
+  `_find_interval(..., extrapolate=0)` then returns `-1` for the last point and `_coloc_matrix` indexes with it.
+- **Here:** a last abscissa beyond `t[nt]` is `BSplineError::OutOfBounds`, and a collocation entry that the knots place
+  outside the band is `BSplineError::SingularSystem`.
+
+### `BSpline.integrate` with `extrapolate=False` on an interval wholly outside the base interval
+
+- **Evidence:** for a spline with base interval `[0, 3]`, `integrate(5, 6)` is `0.0` for 1-d coefficients (FITPACK's
+  `splint`) and `[nan, nan]` for coefficients with a trailing axis (evaluation of the antiderivative outside its base
+  interval). The documentation says the spline is taken to be zero outside the base interval.
+- **Here:** zero for every shape; no reference row covers the batch case.
+
+### `make_lsq_spline` accepts points past the base interval and then writes out of bounds
+
+- **Evidence:** `make_lsq_spline(x, y, t, 3, method="norm-eq")` with `t = [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7]` (base
+  interval `[0, 4]`, `t[-3] = 5`) and `x = linspace(0, 4.5, 19)` passes the check `x > t[-k]` and returns coefficients, then
+  the process aborts after the call returns (`double free or corruption (!prev)`). For `k = 0` the check is skipped (`if k > 0 and ...`):
+  `make_lsq_spline([0.5, 1.5, 2.5, 3.5], y, [0, 1, 2, 3], 0, method="norm-eq")` returns three coefficients for the four
+  points and the process aborts after the call returns (`corrupted size vs. prev_size`).
+- **Cause:** as for `make_interp_spline` above, the test uses `t[-k]` instead of `t[len(t) - k - 1]`;
+  `_find_interval(..., extrapolate=0)` returns `-1` for such a point and `norm_eq_lsq` (`__fitpack.cc`) indexes the band
+  and the right-hand side with `left - k + r`, a negative row. The `qr` method has the same test and its own compiled
+  loop (`data_matrix`).
+- **Here:** every point must lie in `t[k] ..= t[n]` for every `k`, otherwise `BSplineError::OutOfBounds`. The two cases
+  are rows of `lsq.csv` that record only the Rust error (SciPy is not run on them).
+
+### `make_smoothing_spline` discards the imaginary part of complex `y`
+
+- **Evidence:** `make_smoothing_spline(x, y_complex, lam=0.1)` returns a real spline and emits
+  `ComplexWarning: Casting complex values to real discards the imaginary part`
+  (`y = np.ascontiguousarray(y, dtype=float)`).
+- **Here:** `make_smoothing_spline` takes real ordinates. A complex fit is two real calls (the problem is linear and real).
+
+### `make_smoothing_spline` with batched `y` raises `AttributeError` where it means `ValueError`
+
+- **Evidence:** in `_compute_optimal_gcv_parameter`, the `y.ndim == 2` branch builds the message from
+  `gcv_est.message` where `gcv_est = np.empty(y.shape[1])` is the array of results, not the failed
+  `OptimizeResult` `est`. Forcing `minimize_scalar` to return a non-successful result gives
+  `AttributeError: 'numpy.ndarray' object has no attribute 'message'` for a two-column `y` and the intended
+  `ValueError: Unable to find minimum of the GCV function` for a one-column `y`. (Not reachable in the recorded runs: the
+  bounded minimizer converged on every row.)
+- **Here:** [`BSplineError::GcvNotConverged`] for every batch shape.
+
+### `make_smoothing_spline`: the GCV `lam` is only determined to the flatness of the criterion
+
+- **Observation, not a defect:** at the minimum, SciPy's own GCV criterion can be flat at the rounding level
+  (`gcv_batch_2x2_weighted`, fourth column: relative changes of `1e-9` over a `lam` range of `1e-3` around
+  `lam = 0.126`, with condition numbers near `1e10`). Two correct implementations then stop at `lam` values that differ
+  by `1e-4`, although both follow the same minimizer. The tests compare `lam` within Brent's tolerance plus the width
+  where the criterion changes by less than its rounding noise (measured on SciPy's own criterion by the generator), and
+  compare the coefficients through `|d c / d lam| |delta lam|`.
+- **Rounding noise can also send the search elsewhere.** SciPy searches `lam` in `(0, n)`, a range that does not scale
+  with `x`. `W^{-1} E` grows like the inverse cube of the spacing, so for a short `x` span the criterion can change
+  across the whole range by no more than its own `f64` error. Example: `n = 6`, with
+  - `x = [0.030953831351957645, 0.06800866800362354, 0.08514093731569387, 0.08739992404643257,
+    0.08746737157794082, 0.08849929965752801]`,
+  - `y = [13.663717418006204, -26.52198779946011, -23.06730594744062, -19.296696865088222, -12.0670306442175,
+    -14.628756033614808]`,
+  - `w = [1.146788266184065, 0.8132048198866852, 0.3447856626459938, 0.5354118297403947, 0.6569414152127228,
+    2.184731807452683]`.
+
+  The exact criterion rises with `lam`, from `125.88` at `lam = 1e-5` to `161.4965` at `0.5`, and then only by a relative
+  `5e-6` up to `lam = 6`, where SciPy's `f64` evaluation is off by `3e-6` to `2e-5` relative. SciPy 1.16.3 stops at
+  `lam = 1.2865`, while Brent's method on the exact criterion stops at its tolerance from the lower end, `lam = 5.1e-6`.
+- **It can make the search fail.** For `y = np.sin(np.linspace(0, 1, 10))` with `x = 1e-6 * np.linspace(0, 1, 10)`, or with
+  `w = 1e-150`, SciPy raises `ValueError`, and with `x = 1e-9 * np.linspace(0, 1, 10)` `LinAlgError`
+  (`scipy_fails_gcv_*` in `smoothing.csv`). The fit is the least-squares line for every `lam` in the interval.
+- **Here:** the criterion is evaluated from a well-conditioned system and a trace without cancellation (within
+  `64 (n eps + s)` of the exact value on 109 recorded cases, `s` the change under an input change of one unit in the last
+  place), so the search finds the minimizer of the exact criterion on the 15 recorded rows (`gcv_*` in
+  `smoothing_exact.csv`, which include the example above). The interval and `xatol` are SciPy's and do not scale with `x`, so
+  a minimizer outside `(1e-5, n)` is still not found; the documentation of `smoothing_spline_gcv_lambda` says so. Not
+  reported upstream.
+
+### `make_smoothing_spline` loses all accuracy for `lam` far above the cube of the spacing
+
+- **Evidence:** for `x = 1e-3 * np.linspace(0, 2, 40)`, data falling from about 1 to 0 and `lam = 1e9`, the fit is about `1e-6`
+  everywhere, without a warning. The minimizer is the least-squares line, which starts at `0.96`. The exact fit was computed
+  from Reinsch's equations `(R + lam Q^T W^-1 Q) g = Q^T y`, `f = y - lam W^-1 Q g` with 80 digits. Over
+  `n = 10` and `40` and `x` spans of `1` and `1e-3`, the relative error of the fitted values follows `eps lam / h^3`:
+  `9e-9` to `4e-8` at `lam / h^3 = 1e8`, `4e-3` to `4e-2` at `1e14`, and order one from `1e16`.
+- **Cause:** `X + lam * wE` is formed in `f64`. `wE` annihilates straight lines only up to rounding, and `lam` times that
+  residue outweighs `X`, which alone determines the line.
+- **Nonuniform abscissae make it worse:** on 20 points spaced geometrically from `1e-9` to 1, the fit is already wrong by a
+  relative `0.8` at `lam / h^3 = 1e-4`, with `h` the mean spacing (`graded_span1_ratio1e-4` in `smoothing_exact.csv`).
+- **Here:** a different system is solved, and the result is accurate for every `lam` (checked against solutions with 120 and
+  160 digits in `smoothing_exact.csv`, `scripts/gen_interpolate_smoothing_exact_reference.py`). The recorded SciPy values
+  with a fixed `lam` lie where SciPy is accurate: on the 29 unbatched rows with at most 45 points, their largest relative
+  error against an 80-digit solution is `2e-6` (`weighted_lam_10`).
+
+## SciPy 1.16.3: Student's t (`stdtr`, `stdtrit`, `stdtridf`) from CDFLIB `cdft` (#96)
+
+- **Affects:** SciPy 1.16.3 (`b9105ccc`, `special/cdflib.c`). The rows are in
+  `crates/tsci-specials/tests/data/{stdtr,stdtrit,stdtridf}.csv` (mpmath at two precisions,
+  `scripts/gen_student_t_reference.py`); every one passes the mpmath check of
+  `crates/tsci-specials/tests/student_t.rs`, and the 29 where SciPy differs by more than `1e-9`
+  are listed in its `SCIPY_DIFFERS` (parity only).
+- **Findings** (SciPy's value, then the mathematical one):
+  - `stdtr` underflows to 0 in the far tail for small `df`: `stdtr(1e-300, -1e300)` is 0, the
+    value is 1/2 (with `df -> 0` the distribution keeps half its mass in each tail);
+    `stdtr(1, -1e300)` is 0, the value is `3.183e-301` (Cauchy, `1/(π |t|)`).
+  - `stdtrit` stops at its search bound `±1e100`: `stdtrit(1, 1e-300)` is `-1e100`, the value is
+    `-3.183e299`; and loses digits for tiny `p`: `stdtrit(10, 1e-300)` is `-4.42e30`, the value
+    is `-2.5645e30`. At `p = 0` and `p = 1` it returns NaN (here `∓∞`); at `p = 1/2` its search
+    stops near 0 (`8.2e-17` at `df = 1`; here exactly 0).
+  - `stdtridf` stops at the search's relative tolerance (about `1e-8`): `stdtridf(0.1587, -1)`
+    (`df = 1e8`) is `1.0000000908e8`, the value is `9.9999988e7`; and returns its bounds where no
+    `df` solves the equation (`stdtridf(0.3, -1e-3)` is `1e10`; here NaN).
+  - `stdtr(1, -1)` is `0.24999999999999978`, the value is `1/4` (4 ulp).
+
+## SciPy 1.16.3: `newton_cotes` error coefficient loses digits for untabulated orders
+
+- **Affects:** `scipy.integrate.newton_cotes` in SciPy 1.16.3 for orders without a tabulated
+  entry (`N > 14`, or non-equally spaced positions).
+- **Evidence:** against mpmath at two precisions (`scripts/gen_integrate_quad_reference.py`), the
+  returned error coefficient `B` has relative error `7e-6` for `newton_cotes(15)`, `8e-2` for
+  `newton_cotes(20)` and `2.6e-5` for 17 equally spaced positions with `equal=1`. The weights are
+  accurate to about `1e-11` of `max |w|`.
+- **Cause:** `B = B_N - dot(y**p, a)` subtracts two nearly equal numbers, and the weights `a`
+  come from an inverse of an ill-conditioned Vandermonde matrix.
+- **Here:** `tsci_integrate::newton_cotes` solves the moment system with colmat and refinement and
+  agrees with mpmath within the tolerances stated in `tests/fixed_newton.rs`; the SciPy comparison of
+  `B` is skipped at order 20 and loosened at orders 15 and 17. Not reported upstream.
+
+
+## SciPy 1.16.3: `quad` `abserr` and general-path `newton_cotes` are host-dependent
+
+- **Affects:** `scipy.integrate.quad` (`abserr` only) and `scipy.integrate.newton_cotes` (untabulated
+  orders and positions) in SciPy 1.16.3.
+- **Evidence:** `scripts/gen_integrate_quad_reference.py --check` on ubuntu-24.04 x86_64 (CI run
+  47948624298, job 147080541340) against data generated on macOS aarch64. `quad`: `value`, `neval`,
+  `last` and `ier` agree in all 32 cases; `abserr` differs by up to 1.1e-1 relative (7 cases).
+  `newton_cotes`: weights differ by up to 6.3e-2 relative (`positions_nonuniform_6`) and the
+  error coefficient by up to 1.5 (`positions_nonuniform_5`, where B is near 0); tabulated orders agree
+  exactly.
+- **Cause:** `abserr` is a difference of near-equal quadrature sums (FMA contraction, libm); the
+  general path inverts an ill-conditioned moment matrix with `np.linalg.inv` (LAPACK build).
+- **Here:** the 15 affected (case, column) pairs have recorded per-row bounds (twice the observed
+  spread) in `EXCEPTIONS` in the generator, as in #58; every other row keeps its strict tolerance and
+  mpmath stays the ground truth. Not reported upstream.
+
+## scipy/xsf: `modified_fresnel_plus` / `modified_fresnel_minus` give a wrong `Im F±(x)` for `x < 0`
+
+- **Affects:** xsf `92888e60` (`include/xsf/cpu/fresnel.h`, `detail::ffk`), SciPy
+  1.16.3's `scipy.special.modified_fresnel_plus` and `modified_fresnel_minus`, and
+  xsref `67a39858` (`modified_fresnel_plus`, `modified_fresnel_minus`: their rows are
+  SciPy values, `fallback = True`).
+- **Cause:** for `x < 0`, `ffk` first overwrites `Re F±` with `√(π/2) - Re F±(|x|)`
+  and then sets `Im F± = ±√(π/2) - Re F±` from the overwritten real part. The
+  reflection is `F±(-x) = √π e^{±iπ/4} - F±(x)` (DLMF 7.2.6 and
+  `∫_{-∞}^{∞} e^{±it²} dt = √π e^{±iπ/4}`), so `Im F±(-x) = ±√(π/2) - Im F±(x)`.
+  `K±` is reflected correctly.
+- **Evidence** (mpmath 1.3.0, `F±(x) = (√π/2) e^{±iπ/4} erfc(e^{∓iπ/4} x)`):
+  `F₊(-1) = 1.5311813065580222 + 0.9369253703811312i`; xsf and SciPy give
+  `1.5311813065580218 - 0.27786716924252186i`. `F₋(-1)` is the conjugate; xsf gives
+  `1.5311813065580218 - 2.7844954438735217i`.
+- **Upstream:** not reported.
+- **Here:** `complex::modified_fresnel_plus` / `_minus` use the correct reflection.
+  `tests/complex_misc.rs` checks the four xsref rows with `x < 0` against mpmath
+  instead of xsref's value (`known_xsf_disagreement`) and every other row against
+  both.

@@ -14,14 +14,25 @@ distinct; custom weights must correspond to those nodes. Values use sample-major
 storage with trailing batch entries, `values[node * batch_len + batch]`.
 These barycentric APIs use one scalar type for nodes and values.
 
-Cubic Hermite, shape-preserving PCHIP, Akima and Makima interpolators share
-`PPoly`. PCHIP and Akima follow SciPy's real-ordinate contract. Cubic Hermite
-and `PPoly` also support complex values.
+Cubic Hermite, `CubicSpline` (SciPy's `bc_type` options, with the tridiagonal
+solves done by `colmat`), shape-preserving PCHIP, Akima and Makima
+interpolators share `PPoly`. PCHIP and Akima follow SciPy's real-ordinate
+contract. Cubic Hermite, `CubicSpline` and `PPoly` also support complex values.
 
 `PPoly` stores local power coefficients in row-major `[power, interval,
 batch...]` order. Its evaluation, derivatives, continuous antiderivative,
 integration and real roots are shared by all local cubic interpolators. General
 polynomial roots use the `colmat` eigenvalue backend.
+
+`BSpline` evaluates splines in the B-spline basis by de Boor's recursion (values and derivatives, per-call or
+periodic extrapolation) and provides `derivative`, `antiderivative`, `integrate`, `basis_element` and a packed
+`DesignMatrix`. `make_interp_spline` builds the interpolating spline of any degree for real or complex batched
+ordinates, with not-a-knot, user knots, clamped, natural or prescribed derivative conditions at either end, or periodic
+conditions; its banded collocation systems are solved by `colmat`'s banded LU. `make_lsq_spline` fits a weighted
+least-squares spline on given knots by the banded normal equations (`colmat`'s banded Cholesky; SciPy's default `qr`
+method waits for a banded QR in `colmat`), and `make_smoothing_spline` the penalized cubic smoothing spline, with the
+generalized cross-validation choice of the penalty from `tsci-optimize`'s bounded minimizer. Coefficients are stored
+`[coefficient, batch...]` and values `[x, batch...]`, row-major.
 
 Rectilinear-grid interpolation uses `RegularGridInterpolator` and `interpn`
 with `linear`, `nearest`, and degree-one `slinear` methods. AAA uses `colmat`
