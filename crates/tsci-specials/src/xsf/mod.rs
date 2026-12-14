@@ -38,6 +38,7 @@ pub(crate) mod beta;
 pub(crate) mod binom;
 pub(crate) mod carlson;
 pub(crate) mod complex_gamma;
+pub(crate) mod complex_misc;
 pub(crate) mod dd_real;
 pub(crate) mod digammainv;
 pub(crate) mod ellip;

@@ -42,14 +42,14 @@ const DIGAMMA_NEGROOT: f64 = -0.504083008264455409;
 const DIGAMMA_NEGROOTVAL: f64 = 7.2897639029768949e-17;
 
 #[inline]
-fn cnan() -> Complex<f64> {
+pub(crate) fn cnan() -> Complex<f64> {
     Complex::new(f64::NAN, f64::NAN)
 }
 
 /// Overflow-safe complex division matching C99/libstdc++ `std::complex<double>`
 /// division (Smith's algorithm with rescaling).
 #[inline]
-fn cdiv(a: Complex<f64>, b: Complex<f64>) -> Complex<f64> {
+pub(crate) fn cdiv(a: Complex<f64>, b: Complex<f64>) -> Complex<f64> {
     let br = b.re.abs();
     let bi = b.im.abs();
     if br == 0.0 && bi == 0.0 {
@@ -70,7 +70,7 @@ fn cdiv(a: Complex<f64>, b: Complex<f64>) -> Complex<f64> {
 /// uses `0.5 * ln_1p((hi - 1)(hi + 1) + lo^2)` near the unit circle `|z| ≈ 1`
 /// so `ln(hypot(x, y))` does not amplify rounding error by `1 / |ln|z||`.
 #[inline]
-fn cln(z: Complex<f64>) -> Complex<f64> {
+pub(crate) fn cln(z: Complex<f64>) -> Complex<f64> {
     let im = z.im.atan2(z.re);
     let a = z.re.abs();
     let b = z.im.abs();
@@ -86,7 +86,7 @@ fn cln(z: Complex<f64>) -> Complex<f64> {
 /// Complex exponential matching C99/libstdc++ `std::exp` (avoiding `inf * 0 = NaN`
 /// when `im == 0`, and rescaling near the overflow/subnormal boundaries).
 #[inline]
-fn cexp(z: Complex<f64>) -> Complex<f64> {
+pub(crate) fn cexp(z: Complex<f64>) -> Complex<f64> {
     if z.re.is_nan() || z.im.is_nan() {
         return cnan();
     }
@@ -122,7 +122,7 @@ fn cexp(z: Complex<f64>) -> Complex<f64> {
 /// at a complex point using Knuth's method (TAOCP Vol. II, §4.6.4 eq. 3).
 /// Ported from `xsf/evalpoly.h`.
 #[inline]
-fn evalpoly(coeffs: &[f64], z: Complex<f64>) -> Complex<f64> {
+pub(crate) fn evalpoly(coeffs: &[f64], z: Complex<f64>) -> Complex<f64> {
     debug_assert!(!coeffs.is_empty());
     if coeffs.len() == 1 {
         return Complex::new(coeffs[0], 0.0);

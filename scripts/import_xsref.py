@@ -1241,6 +1241,129 @@ def write_full_hyperu(xsref: Path, path: Path):
     print("wrote", len(inp), "rows to", path)
 
 
+# Complex miscellaneous (#178). Written for this table import from the cited DLMF identities; each
+# reference is evaluated by `stable_complex` / `stable_multi`, which raise the precision until two
+# consecutive precisions agree to 2^-150.
+
+
+def _exact_sq_sum_minus(x, y, c):
+    """x^2 + y^2 - c exactly (mpmath exact arithmetic on binary64 or mpf inputs)."""
+    s = mp.fadd(mp.fmul(x, x, exact=True), mp.fmul(y, y, exact=True), exact=True)
+    return mp.fsub(s, c, exact=True)
+
+
+def _clog_parts(re_u, x1, y):
+    """ln w = (1/2) log1p(u) + i atan2(y, x1) with u = |w|^2 - 1 given exactly (DLMF 4.2.3)."""
+    if re_u == -1:
+        return None
+    return mp.mpc(mp.log1p(re_u) / 2, mp.atan2(y, x1))
+
+
+def ref_complex_log1p(z):
+    """log(1 + z) (DLMF 4.2.3) with |1 + z|^2 - 1 = 2x + x^2 + y^2 summed exactly."""
+    x, y = mp.re(z), mp.im(z)
+    u = mp.fadd(mp.fmul(2, x, exact=True), _exact_sq_sum_minus(x, y, 0), exact=True)
+    return _clog_parts(u, mp.fadd(1, x, exact=True), y)
+
+
+def _clog(w):
+    """Principal ln w with |w|^2 - 1 summed exactly; None at w = 0."""
+    x, y = mp.re(w), mp.im(w)
+    if x == 0 and y == 0:
+        return None
+    return _clog_parts(_exact_sq_sum_minus(x, y, 1), x, y)
+
+
+def ref_complex_expm1(z):
+    """exp(z) - 1 = (expm1(x) cos y - 2 sin^2(y/2)) + i e^x sin y (DLMF 4.5.7 with cos y - 1 =
+    -2 sin^2(y/2), DLMF 4.21.10); the cancellation in the real part is absorbed by the precision
+    escalation of `stable_complex`."""
+    x, y = mp.re(z), mp.im(z)
+    if x > 1000:
+        return None
+    re = mp.expm1(x) * mp.cos(y) - 2 * mp.sin(y / 2) ** 2
+    return mp.mpc(re, mp.exp(x) * mp.sin(y))
+
+
+def ref_complex_sinpi(z):
+    """sin(pi z) = sin(pi x) cosh(pi y) + i cos(pi x) sinh(pi y) (DLMF 4.28.7), with exact reduction
+    of x by mpmath's sinpi/cospi."""
+    x, y = mp.re(z), mp.im(z)
+    if abs(y) > 1e4:
+        return None
+    return mp.mpc(mp.sinpi(x) * mp.cosh(mp.pi * y), mp.cospi(x) * mp.sinh(mp.pi * y))
+
+
+def ref_complex_cospi(z):
+    """cos(pi z) = cos(pi x) cosh(pi y) - i sin(pi x) sinh(pi y) (DLMF 4.28.8)."""
+    x, y = mp.re(z), mp.im(z)
+    if abs(y) > 1e4:
+        return None
+    return mp.mpc(mp.cospi(x) * mp.cosh(mp.pi * y), -mp.sinpi(x) * mp.sinh(mp.pi * y))
+
+
+def ref_complex_riemann_zeta(z):
+    """Riemann zeta (DLMF 25.2.1, continued by mpmath); None at the pole z = 1."""
+    if z == 1:
+        return None
+    return mp.zeta(z)
+
+
+def ref_complex_xlogy(x, y):
+    """x ln y (principal ln, DLMF 4.2.3); 0 at x = 0 for y not NaN (SciPy's convention)."""
+    if x == 0:
+        return mp.mpc(0, 0)
+    ly = _clog(y)
+    return None if ly is None else x * ly
+
+
+def ref_complex_xlog1py(x, y):
+    """x log(1 + y); 0 at x = 0 for y not NaN (SciPy's convention)."""
+    if x == 0:
+        return mp.mpc(0, 0)
+    if y == -1:
+        return None
+    return x * ref_complex_log1p(y)
+
+
+def ref_complex_lambertw(z, k, tol):
+    """Branch k of W (DLMF 4.13.1), mpmath's lambertw; tol is xsf's and unused here."""
+    if z == 0 and k != 0:
+        return None
+    return mp.lambertw(z, int(mp.re(k)))
+
+
+def _kelvin_pair(j):
+    """Output j of xsf's kelvin(x) = (ber + i bei, ker + i kei, ber' + i bei', ker' + i kei')
+    (DLMF 10.61.1-2) from `_kelvin_ref`; None where a part is undefined."""
+
+    def ref(x):
+        x = mp.re(x)
+        re = _kelvin_ref(2 * j)(x)
+        im = _kelvin_ref(2 * j + 1)(x)
+        if re is None or im is None:
+            return None
+        return mp.mpc(re, im)
+
+    return ref
+
+
+def _modified_fresnel(sign, which):
+    """F+-(x) = int_x^inf e^(+-i t^2) dt = (sqrt(pi)/2) e^(+-i pi/4) erfc(e^(-+i pi/4) x)
+    (DLMF 7.2.6 with t = e^(+-i pi/4) s, DLMF 7.2.2), K+-(x) = e^(-+i(x^2 + pi/4)) F+-(x) / sqrt(pi)
+    (DLMF 7.2.7 as xsf defines them)."""
+
+    def ref(x):
+        x = mp.re(x)
+        e = mp.expjpi(sign * mp.mpf(1) / 4)
+        f = mp.sqrt(mp.pi) / 2 * e * mp.erfc(x / e)
+        if which == "f":
+            return f
+        return mp.expj(-sign * (x * x + mp.pi / 4)) * f / mp.sqrt(mp.pi)
+
+    return ref
+
+
 # Complex-valued tables (cd-cd): (crate name, xsref name, signature, reference)
 COMPLEX_FUNCS = [
     ("complex_gamma", "gamma", "cd-cd", ref_complex_gamma),
@@ -1253,7 +1376,106 @@ COMPLEX_FUNCS = [
     ("complex_erfi", "erfi", "cd-cd", ref_complex_erfi),
     ("complex_dawsn", "dawsn", "cd-cd", ref_complex_dawsn),
     ("complex_wofz", "wofz", "cd-cd", ref_complex_wofz),
+    # Complex miscellaneous (#178).
+    ("complex_riemann_zeta", "riemann_zeta", "cd-cd", ref_complex_riemann_zeta),
+    ("complex_cospi", "cospi", "cd-cd", ref_complex_cospi),
+    ("complex_sinpi", "sinpi", "cd-cd", ref_complex_sinpi),
+    ("complex_log1p", "log1p", "cd-cd", ref_complex_log1p),
+    ("complex_expm1", "expm1", "cd-cd", ref_complex_expm1),
 ]
+
+# Complex-valued tables with several inputs or a real input and several complex outputs (#178):
+# (crate name, xsref name, signature, reference, output index). Every input is written as a
+# (re, im) pair (im = 0 for a real or integer input); a function with several outputs gets one
+# table per output.
+COMPLEX_MULTI_FUNCS = [
+    ("complex_xlogy", "xlogy", "cd_cd-cd", ref_complex_xlogy, 0),
+    ("complex_xlog1py", "xlog1py", "cd_cd-cd", ref_complex_xlog1py, 0),
+    ("complex_lambertw", "lambertw", "cd_p_d-cd", ref_complex_lambertw, 0),
+    ("complex_kelvin_be", "kelvin", "d-cd_cd_cd_cd", _kelvin_pair(0), 0),
+    ("complex_kelvin_ke", "kelvin", "d-cd_cd_cd_cd", _kelvin_pair(1), 1),
+    ("complex_kelvin_bep", "kelvin", "d-cd_cd_cd_cd", _kelvin_pair(2), 2),
+    ("complex_kelvin_kep", "kelvin", "d-cd_cd_cd_cd", _kelvin_pair(3), 3),
+    ("complex_modified_fresnel_plus_f", "modified_fresnel_plus", "d-cd_cd", _modified_fresnel(1, "f"), 0),
+    ("complex_modified_fresnel_plus_k", "modified_fresnel_plus", "d-cd_cd", _modified_fresnel(1, "k"), 1),
+    ("complex_modified_fresnel_minus_f", "modified_fresnel_minus", "d-cd_cd", _modified_fresnel(-1, "f"), 0),
+    ("complex_modified_fresnel_minus_k", "modified_fresnel_minus", "d-cd_cd", _modified_fresnel(-1, "k"), 1),
+]
+
+
+def stable_multi(f, args):
+    """f(*args) (args: (re, im) pairs, as mpc) evaluated at two working precisions that must agree."""
+    prev = None
+    for prec in (256, 640, 1600, 4000):
+        with mp.workprec(prec):
+            v = f(*[mp.mpc(mp.mpf(a), mp.mpf(b)) for a, b in args])
+            if v is None:
+                return None
+            v = mp.mpc(+mp.re(v), +mp.im(v))
+        re, im = mp.re(v), mp.im(v)
+        if not (mp.isfinite(re) and mp.isfinite(im)):
+            return v
+        if prev is not None:
+            tol = abs(v) * mp.mpf(2) ** -150
+            if v == prev or abs(v - prev) <= tol:
+                return v
+        prev = v
+    raise RuntimeError(f"complex reference did not converge: {f.__name__}{args}")
+
+
+def _input_pairs(row: dict) -> list[tuple[float, float]]:
+    """The inputs of an xsref row as (re, im) pairs, in order (in0, in1, ...)."""
+    pairs = []
+    j = 0
+    while f"in{j}" in row or f"in{j}_real" in row:
+        if f"in{j}_real" in row:
+            pairs.append((float(row[f"in{j}_real"]), float(row[f"in{j}_imag"])))
+        else:
+            pairs.append((float(row[f"in{j}"]), 0.0))
+        j += 1
+    return pairs
+
+
+def import_complex_multi_tables(xsref: Path, commit: str, only: list[str] | None = None):
+    root_tables = xsref / "src" / "xsref" / "tables"
+    for name, xname, sig, ref, col in COMPLEX_MULTI_FUNCS:
+        if only and name not in only:
+            continue
+        group = "scipy_special_tests"
+        d = root_tables / group / xname
+        inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+        out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+        tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+        nin = len(_input_pairs(inp[0]))
+        lines = [
+            f"# imported from scipy/xsref {commit} tables/{group}/{xname}/*_{sig}.parquet (output out{col})\n",
+            f"# by scripts/import_xsref.py on {datetime.date.today().isoformat()}; xsref is BSD-3-Clause.\n",
+            f"# every input is a (re, im) pair (im = 0 for a real or integer input). dd_re_hi,dd_re_lo,dd_im_hi,dd_im_lo: mpmath {mp.__version__} at >= {BASE_PREC} bits at the same inputs (empty: undefined, infinite or non-finite input); python {platform.python_version()}, scipy {scipy.__version__}.\n",
+            "# columns: "
+            + ",".join(f"a{j}_re,a{j}_im" for j in range(nin))
+            + ",desired_re,desired_im,fallback,"
+            + ",".join(f"tol_{p}" for p in PLATFORMS)
+            + ",dd_re_hi,dd_re_lo,dd_im_hi,dd_im_lo\n",
+        ]
+        for i, row in enumerate(inp):
+            args = _input_pairs(row)
+            o = out[i]
+            ddv = ("", "", "", "")
+            if ref is not None and all(math.isfinite(a) and math.isfinite(b) for a, b in args):
+                try:
+                    v = stable_multi(ref, args)
+                except (ValueError, ZeroDivisionError, mp.libmp.NoConvergence):
+                    v = None
+                if v is not None and mp.isfinite(mp.re(v)) and mp.isfinite(mp.im(v)):
+                    rhi, rlo = dd(mp.re(v))
+                    ihi, ilo = dd(mp.im(v))
+                    ddv = (fmt(rhi), fmt(rlo), fmt(ihi), fmt(ilo))
+            cells = [fmt(c) for a in args for c in a]
+            cells += [fmt(o[f"out{col}_real"]), fmt(o[f"out{col}_imag"]), str(int(o["fallback"]))]
+            cells += [fmt(t[i][f"err{col}"]) for t in tols] + list(ddv)
+            lines.append(",".join(cells) + "\n")
+        (OUT / f"{name}.csv").write_text("".join(lines))
+        print(name, len(inp))
 
 
 def import_complex_tables(xsref: Path, commit: str, only: list[str] | None = None):
@@ -1430,6 +1652,7 @@ def main(xsref: Path, only: list[str] | None = None):
     if not only or "owens_t" in only:
         _owens_t_self_test()
     import_complex_tables(xsref, commit, only)
+    import_complex_multi_tables(xsref, commit, only)
     import_amos_tables(xsref, commit, only)
     for name, xname, sig, ref, col in FUNCS:
         if only and name not in only:
