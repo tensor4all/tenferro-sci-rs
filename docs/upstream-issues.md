@@ -338,28 +338,25 @@ cases:
   Making the `f64` port independent of the platform libm (a correctly rounded
   `ln` in pure Rust) would remove the deviation; that is a separate change.
 
-## Apple libm: 15 complex Bessel xsref rows differ from the `gcc-linux-x86_64` bound (#176)
+## Apple libm: 7 complex Bessel xsref rows differ from the `gcc-linux-x86_64` bound (#176)
 
 - **Affects:** macOS (aarch64) libm (`log1p`, `log`, `exp`, `sin`, `cos`), through
   the `f64` AMOS port and the complex wrappers of `tsci_specials::complex`.
-- **Rows:** 12 rows of `complex_yv.csv`, 2 of `complex_iv.csv` (subset), 1 of
+- **Rows:** 4 rows of `complex_yv.csv`, 2 of `complex_iv.csv` (subset), 1 of
   `complex_kv.csv`, listed with their observed errors in
   `APPLE_LIBM_ALLOWANCES` of `crates/tsci-specials/tests/complex_bessel.rs`.
-  For 13 of them the pinned xsf (`92888e60`) compiled by clang on the same
+  For 6 of them the pinned xsf (`92888e60`) compiled by clang on the same
   machine (`-ffp-contract=off`) shows the same or a larger error, which is
   xsref's `clang-darwin-aarch64` column. For `kv(301, 600.5)` (error 1.25e-13,
-  bound 4.4e-14) the difference is `log1p` in the glibc-style complex `ln` of
-  the port: `K` is `exp(zeta1 - zeta2)` with `zeta2 ≈ 671`, so one ulp of
-  `zeta1` is 1e-13 relative; with `ln(hypot)` instead the port gives the
-  clang-built xsf value bit for bit. For `yv(-7.69…, -4 ± 4i)` (9.55e-16 against
-  8.9e-16) the clang-built xsf is exact; the difference is in the rounding of
-  the complex reflection.
+  bound 4.4e-14) the difference is Apple libm `log1p` in the glibc-style
+  complex `ln` of the port: `K` is `exp(zeta1 - zeta2)` with `zeta2 ≈ 671`, so
+  one ulp of `zeta1` is 1e-13 relative; on Linux (glibc) `log1p` is accurate
+  and the row passes the `gcc-linux-x86_64` bound.
 - **Upstream:** not reported (not a bug: C does not require these functions to
   be correctly rounded).
 - **Here:** the `gcc-linux-x86_64` bound is asserted on every platform except
-  for these rows on macOS, each against its observed error rounded up;
-  `apple_libm_allowances_are_needed` fails once a row no longer needs it. Not
-  checked on Linux locally (CI runs Linux x86-64).
+  for these 7 rows on macOS, each against its observed error rounded up;
+  `apple_libm_allowances_are_needed` fails once a row no longer needs it.
 
 ## xsref: cyl_bessel_y and cyl_bessel_i rows corrected after the xsref commit xsf tests against (#176)
 

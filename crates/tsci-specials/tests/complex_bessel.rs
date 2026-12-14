@@ -12,7 +12,8 @@
 //!   `scipy.special` 1.16.3 (parity) values at fixed inputs, as literals
 //!   printed by `scripts/gen_complex_bessel_reference.py`, each with its own
 //!   stated tolerance; special values bitwise.
-//! * `special_values`: xsf's values at zero, NaN and the error cases.
+//! * `special_values`: xsf's values at zero, NaN, overflow, underflow and the error cases.
+//! * `branch_cut_negative_real_axis`: DLMF 10.11 / 10.34 continuation across `(-∞, 0)`.
 //! * `identities`: DLMF connection formulas, scalings and Wronskians.
 //! * `apple_libm_allowances_are_needed`: the macOS-only allowances are still
 //!   needed (`docs/upstream-issues.md`).
@@ -75,19 +76,11 @@ fn eval(name: &str, v: f64, z: C) -> C {
 /// the difference is `log1p` in the glibc-style complex `ln` of the port (with
 /// `ln(hypot)` instead, the port reproduces xsf built by clang bit for bit).
 /// See `docs/upstream-issues.md`, "Apple libm: complex Bessel rows".
-const APPLE_LIBM_ALLOWANCES: [(&str, usize, f64); 15] = [
-    ("complex_yv", 999, 3.0e-15),
+const APPLE_LIBM_ALLOWANCES: [(&str, usize, f64); 7] = [
     ("complex_yv", 4609, 1.7e-15),
-    ("complex_yv", 4615, 4.4e-15),
     ("complex_yv", 5203, 1.2e-15),
     ("complex_yv", 5376, 2.0e-15),
-    ("complex_yv", 6787, 2.7e-15),
-    ("complex_yv", 10877, 9.6e-16),
     ("complex_yv", 12499, 1.0e-15),
-    ("complex_yv", 13520, 1.9e-15),
-    ("complex_yv", 15521, 1.8e-15),
-    ("complex_yv", 15928, 9.6e-16),
-    ("complex_yv", 16425, 6.1e-15),
     ("complex_iv", 14311, 1.1e-15),
     ("complex_iv", 15530, 3.5e-14),
     ("complex_kv", 4195, 1.3e-13),
@@ -864,6 +857,123 @@ fn special_values() {
     );
     // AMOS's complete-loss gate (|z| > 0.5/tol ~ 2.25e15): (NaN, NaN).
     assert!(is_nan(complex::jv(1.0, Complex::new(1.0e16, 1.0))));
+    // Airy / airye NaN inputs return (NaN, NaN) in all four outputs.
+    for z_nan in [
+        Complex::new(nan, 0.0),
+        Complex::new(0.0, nan),
+        Complex::new(nan, 1.0),
+        Complex::new(1.0, nan),
+    ] {
+        let (ai, aip, bi, bip) = complex::airy(z_nan);
+        assert!(is_nan(ai) && is_nan(aip) && is_nan(bi) && is_nan(bip));
+        let (ai, aip, bi, bip) = complex::airye(z_nan);
+        assert!(is_nan(ai) && is_nan(aip) && is_nan(bi) && is_nan(bip));
+    }
+    // Overflow semantics (AMOS ierr = 2):
+    // - jv off the real axis returns jve * inf (infinite, not NaN), while jve is finite.
+    let z_big_im = Complex::new(1.0, 800.0);
+    let je = complex::jve(0.5, z_big_im);
+    assert!(je.re.is_finite() && je.im.is_finite() && je.norm() > 0.0);
+    let j_ov = complex::jv(0.5, z_big_im);
+    assert!(j_ov.re.is_infinite() && j_ov.im.is_infinite());
+    assert_eq!(j_ov.re.is_sign_positive(), je.re.is_sign_positive());
+    assert_eq!(j_ov.im.is_sign_positive(), je.im.is_sign_positive());
+    // - iv on the real axis returns signed infinity; ive stays finite.
+    assert_eq!(
+        complex::iv(0.5, Complex::new(800.0, 0.0)),
+        Complex::new(f64::INFINITY, 0.0)
+    );
+    assert_eq!(
+        complex::iv(2.0, Complex::new(-800.0, 0.0)),
+        Complex::new(f64::INFINITY, 0.0)
+    );
+    assert_eq!(
+        complex::iv(3.0, Complex::new(-800.0, 0.0)),
+        Complex::new(f64::NEG_INFINITY, 0.0)
+    );
+    let ie = complex::ive(0.5, Complex::new(800.0, 0.0));
+    assert!(ie.re.is_finite() && ie.re > 0.0 && ie.im == 0.0);
+    // - yv / kv overflow on the positive real axis -> (-inf, 0) / (+inf, 0).
+    assert_eq!(
+        complex::yv(100.0, Complex::new(1e-10, 0.0)),
+        Complex::new(f64::NEG_INFINITY, 0.0)
+    );
+    assert_eq!(
+        complex::kv(100.0, Complex::new(1e-10, 0.0)),
+        Complex::new(f64::INFINITY, 0.0)
+    );
+    // Underflow semantics (nz != 0):
+    // - Near Re(z) = 705, AMOS flushes K to 0 even though K_0.5(705) = sqrt(pi/(2*705)) exp(-705)
+    //   is still normal (~2.075e-308); xsf's two-step rescaling via kve recovers it.
+    let k705 = complex::kv(0.5, Complex::new(705.0, 0.0));
+    let k705_exact =
+        (core::f64::consts::FRAC_PI_2 / 705.0).sqrt() * (-352.5_f64).exp() * (-352.5_f64).exp();
+    assert!(k705.re > 0.0 && k705.im == 0.0);
+    assert!((k705.re - k705_exact).abs() <= 16.0 * f64::EPSILON * k705_exact);
+    // - Deep underflow flushes kv to (0, 0) (not NaN) while kve stays exact:
+    //   K_{1/2}(x) exp(x) = sqrt(pi / (2 x)).
+    assert_eq!(
+        complex::kv(0.5, Complex::new(800.0, 0.0)),
+        Complex::new(0.0, 0.0)
+    );
+    let ke800 = complex::kve(0.5, Complex::new(800.0, 0.0));
+    let ke800_exact = (core::f64::consts::FRAC_PI_2 / 800.0).sqrt();
+    assert!((ke800.re - ke800_exact).abs() <= 16.0 * f64::EPSILON * ke800_exact);
+    assert_eq!(ke800.im, 0.0);
+}
+
+/// Principal branch cut on `(-inf, 0)` for non-integer order `v`: analytic
+/// continuation formulas DLMF 10.11.1, 10.11.4, 10.11.5, 10.34.1, 10.34.2.
+#[test]
+fn branch_cut_negative_real_axis() {
+    let v = 0.35_f64;
+    let x = 2.0_f64;
+    let eps = 1e-12_f64;
+    let z_pos = Complex::new(x, 0.0);
+    let z_above = Complex::new(-x, eps);
+    let z_below = Complex::new(-x, -eps);
+    let z_cut = Complex::new(-x, 0.0);
+    let pi_v = core::f64::consts::PI * v;
+    let e_pos = Complex::from_polar(1.0, pi_v);
+    let e_neg = Complex::from_polar(1.0, -pi_v);
+    let i = Complex::new(0.0, 1.0);
+    // Perturbation O(eps) from z = -x ± i eps plus rounding.
+    let tol = 1e-9;
+    let close = |a: C, b: C| (a - b).norm() <= tol * b.norm().max(1.0);
+
+    // J_v(-x ± i0) = exp(±i pi v) J_v(x) (DLMF 10.11.1).
+    let jx = complex::jv(v, z_pos);
+    assert!(close(complex::jv(v, z_above), e_pos * jx));
+    assert!(close(complex::jv(v, z_below), e_neg * jx));
+    // Continuous from above on the negative real axis (arg(-x + 0i) = +pi).
+    assert!(close(complex::jv(v, z_cut), e_pos * jx));
+
+    // Y_v(-x ± i0) = exp(∓i pi v) Y_v(x) ± 2i cos(pi v) J_v(x) (DLMF 10.11.4).
+    let yx = complex::yv(v, z_pos);
+    let jump = Complex::new(0.0, 2.0 * pi_v.cos()) * jx;
+    assert!(close(complex::yv(v, z_above), e_neg * yx + jump));
+    assert!(close(complex::yv(v, z_below), e_pos * yx - jump));
+    assert!(close(complex::yv(v, z_cut), e_neg * yx + jump));
+
+    // H^(1)_v(-x + i0) = -exp(-i pi v) H^(2)_v(x),
+    // H^(2)_v(-x - i0) = -exp(+i pi v) H^(1)_v(x) (DLMF 10.11.5).
+    let h1x = complex::hankel1(v, z_pos);
+    let h2x = complex::hankel2(v, z_pos);
+    assert!(close(complex::hankel1(v, z_above), -e_neg * h2x));
+    assert!(close(complex::hankel2(v, z_below), -e_pos * h1x));
+
+    // I_v(-x ± i0) = exp(±i pi v) I_v(x) (DLMF 10.34.1).
+    let ix = complex::iv(v, z_pos);
+    assert!(close(complex::iv(v, z_above), e_pos * ix));
+    assert!(close(complex::iv(v, z_below), e_neg * ix));
+    assert!(close(complex::iv(v, z_cut), e_pos * ix));
+
+    // K_v(-x ± i0) = exp(∓i pi v) K_v(x) ∓ i pi I_v(x) (DLMF 10.34.2).
+    let kx = complex::kv(v, z_pos);
+    let ipi_i = i * core::f64::consts::PI * ix;
+    assert!(close(complex::kv(v, z_above), e_neg * kx - ipi_i));
+    assert!(close(complex::kv(v, z_below), e_pos * kx + ipi_i));
+    assert!(close(complex::kv(v, z_cut), e_neg * kx - ipi_i));
 }
 
 #[test]
@@ -932,14 +1042,23 @@ fn identities() {
             "conj jv({v}, {z})"
         );
     }
-    // Airy Wronskian Ai Bi' - Ai' Bi = 1/π (DLMF 9.2.7).
+    // Airy Wronskian Ai Bi' - Ai' Bi = 1/π (DLMF 9.2.7) and airye scaling.
     for &(zr, zi) in &[(1.0, 1.0), (-3.0, 0.5), (0.25, -2.0), (4.0, 0.0)] {
-        let (ai, aip, bi, bip) = complex::airy(Complex::new(zr, zi));
+        let z = Complex::new(zr, zi);
+        let (ai, aip, bi, bip) = complex::airy(z);
         let w = ai * bip - aip * bi;
         assert!(
             close(w, Complex::new(1.0 / core::f64::consts::PI, 0.0), tol),
             "airy W({zr}, {zi})"
         );
+        let (eai, eaip, ebi, ebip) = complex::airye(z);
+        let zeta = (2.0 / 3.0) * z * z.sqrt();
+        let ez = zeta.exp();
+        let eb = (-zeta.re.abs()).exp();
+        assert!(close(eai, ai * ez, tol), "airye Ai({zr}, {zi})");
+        assert!(close(eaip, aip * ez, tol), "airye Ai'({zr}, {zi})");
+        assert!(close(ebi, bi * eb, tol), "airye Bi({zr}, {zi})");
+        assert!(close(ebip, bip * eb, tol), "airye Bi'({zr}, {zi})");
     }
 }
 
@@ -953,10 +1072,21 @@ fn df64_uses_the_f64_path() {
     let vd = Df64::from_dd(v, 1e-20);
     let zd = Complex::new(Df64::from_dd(z.re, 1e-20), Df64::from_dd(z.im, -1e-21));
     assert_eq!(complex::jv(vd, zd), lift(complex::jv(v, z)));
+    assert_eq!(complex::jve(vd, zd), lift(complex::jve(v, z)));
+    assert_eq!(complex::yv(vd, zd), lift(complex::yv(v, z)));
     assert_eq!(complex::yve(vd, zd), lift(complex::yve(v, z)));
+    assert_eq!(complex::iv(vd, zd), lift(complex::iv(v, z)));
+    assert_eq!(complex::ive(vd, zd), lift(complex::ive(v, z)));
     assert_eq!(complex::kv(vd, zd), lift(complex::kv(v, z)));
+    assert_eq!(complex::kve(vd, zd), lift(complex::kve(v, z)));
+    assert_eq!(complex::hankel1(vd, zd), lift(complex::hankel1(v, z)));
+    assert_eq!(complex::hankel1e(vd, zd), lift(complex::hankel1e(v, z)));
+    assert_eq!(complex::hankel2(vd, zd), lift(complex::hankel2(v, z)));
     assert_eq!(complex::hankel2e(vd, zd), lift(complex::hankel2e(v, z)));
     let (a, b, c, d) = complex::airy(zd);
     let (a0, b0, c0, d0) = complex::airy(z);
+    assert_eq!((a, b, c, d), (lift(a0), lift(b0), lift(c0), lift(d0)));
+    let (a, b, c, d) = complex::airye(zd);
+    let (a0, b0, c0, d0) = complex::airye(z);
     assert_eq!((a, b, c, d), (lift(a0), lift(b0), lift(c0), lift(d0)));
 }

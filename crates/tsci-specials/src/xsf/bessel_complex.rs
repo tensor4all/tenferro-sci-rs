@@ -364,6 +364,9 @@ pub(crate) fn cyl_hankel(m: i32, mut v: f64, z: C) -> C {
 /// `airy` (`kode = 1`) / `airye` (`kode = 2`) for `complex<double>`:
 /// `(Ai, Ai', Bi, Bi')`.
 pub(crate) fn airy(z: C, kode: i32) -> (C, C, C, C) {
+    if z.re.is_nan() || z.im.is_nan() {
+        return (CNAN, CNAN, CNAN, CNAN);
+    }
     let (mut ai, nz, ierr) = amos_airy(z, 0, kode);
     nan_on_error(nz, ierr, &mut ai);
     let (mut bi, ierr) = biry(z, 0, kode);
