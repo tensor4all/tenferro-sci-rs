@@ -650,6 +650,10 @@ fn compute_pcov_svd(
 ) -> Result<(Vec<f64>, bool), Error> {
     let indeterminate = || Ok((vec![f64::INFINITY; n * n], true));
 
+    if jac.iter().any(|v| !v.is_finite()) {
+        return indeterminate();
+    }
+
     let j_mat = MatRef::from_column_major_slice(jac, m, n);
     let svd = j_mat
         .thin_svd(Par::Seq)
@@ -703,10 +707,17 @@ fn compute_pcov_svd(
 
     if !absolute_sigma {
         let s_sq = chisq / ((m - n) as f64);
-        for val in &mut pcov {
-            *val *= s_sq;
-            if !val.is_finite() {
-                return indeterminate();
+        if !s_sq.is_finite() {
+            return indeterminate();
+        }
+        if s_sq == 0.0 {
+            pcov.fill(0.0);
+        } else {
+            for val in &mut pcov {
+                *val *= s_sq;
+                if !val.is_finite() {
+                    return indeterminate();
+                }
             }
         }
     }

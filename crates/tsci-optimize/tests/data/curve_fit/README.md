@@ -43,12 +43,15 @@ All matrices (`sigma_2d`, `pcov`, `pcov_svd`) are flattened in column-major orde
 
 - Generator `--check` (CI): exact match on discrete metadata (`model`, `jac`,
   `sigma_kind`, `absolute_sigma`, `nan_policy`, `max_nfev`, `n_obs`,
-  `indeterminate`); numerical comparison on inputs (`rtol = 1e-12`) and outputs
-  (`rtol = 1e-7`, `atol = 1e-12`).
+  `indeterminate`); numerical comparison on inputs (`rtol = 1e-12`, using
+  `method="cholesky"` for 2-D correlated noise so sampling is deterministic
+  across LAPACK backends) and outputs (`rtol = 1e-7`, `atol = 1e-12`, with
+  per-pair `RUNS_EXCEPTIONS` for host-measured LAPACK/MINPACK spreads on
+  `pcov`/`pcov_svd`).
 - Rust tests (`crates/tsci-optimize/tests/curve_fit_reference.rs`):
   - Against `popt_ls` / `pcov_svd` (same algorithm, colmat QR/SVD vs LAPACK):
-    `popt` within `rtol = 1e-6` (`atol = 1e-11`; measured worst `1.36e-8`);
-    `pcov` within `rtol = 1e-6` (`atol = 1e-10`; measured worst `4.32e-8`) for
+    `popt` within `rtol = 1e-6` (`atol = 1e-11`; measured worst `1.71e-8`);
+    `pcov` within `rtol = 1e-6` (`atol = 1e-10`; measured worst `7.28e-8`) for
     all full-rank cases.
   - Against direct SciPy `curve_fit(method="lm")` (`popt` / `pcov`): `popt`
     within `rtol = 1e-5` (`atol = 1e-10`; measured worst `5.01e-6`); `pcov`

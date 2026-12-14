@@ -1420,3 +1420,286 @@ fn invalid_inputs_and_callback_errors_are_reported() {
     // Confirm module re-export path compiles cleanly.
     let _ = curve_fit::Method::default();
 }
+
+#[test]
+fn hand_computed_linear_fit_matches_exact_parameters_and_covariance() {
+    // Fixed dataset: x = [0, 1, 2, 3], y = [2, 2, 4, 8] = (2x + 1) + [1, -1, -1, 1].
+    // The residual e = [1, -1, -1, 1] is orthogonal to span(x, 1): sum(e) = 0, sum(x*e) = 0.
+    // Hence exact OLS parameters are slope = 2, intercept = 1, chisq = 4, dof = 4 - 2 = 2, s^2 = 2.
+    // Design matrix J has J^T J = [[14, 6], [6, 4]], det = 20,
+    // (J^T J)^(-1) = [[0.2, -0.3], [-0.3, 0.7]].
+    let x = [0.0, 1.0, 2.0, 3.0];
+    let y = [2.0, 2.0, 4.0, 8.0];
+    let p0 = [0.5, -0.5];
+    let eps_bound = 64.0 * f64::EPSILON;
+
+    let expected_popt = [2.0, 1.0];
+    let expected_pcov_abs = [0.2, -0.3, -0.3, 0.7];
+    let expected_pcov_rel = [0.4, -0.6, -0.6, 1.4];
+
+    // Analytic Jacobian: unweighted absolute_sigma = true and false.
+    let rep_abs = curve_fit_with_jacobian(
+        model_linear,
+        jac_linear,
+        &x,
+        &y,
+        &p0,
+        &Options {
+            absolute_sigma: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(!rep_abs.covariance_indeterminate);
+    assert_vec_close(
+        &rep_abs.popt,
+        &expected_popt,
+        0.0,
+        eps_bound,
+        "hand_linear_abs_popt",
+        "hand_linear",
+    );
+    assert!((rep_abs.chisq - 4.0).abs() <= eps_bound);
+    assert_vec_close(
+        &rep_abs.pcov,
+        &expected_pcov_abs,
+        0.0,
+        eps_bound,
+        "hand_linear_abs_pcov",
+        "hand_linear",
+    );
+
+    let rep_rel = curve_fit_with_jacobian(
+        model_linear,
+        jac_linear,
+        &x,
+        &y,
+        &p0,
+        &Options {
+            absolute_sigma: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(!rep_rel.covariance_indeterminate);
+    assert_vec_close(
+        &rep_rel.popt,
+        &expected_popt,
+        0.0,
+        eps_bound,
+        "hand_linear_rel_popt",
+        "hand_linear",
+    );
+    assert!((rep_rel.chisq - 4.0).abs() <= eps_bound);
+    assert_vec_close(
+        &rep_rel.pcov,
+        &expected_pcov_rel,
+        0.0,
+        eps_bound,
+        "hand_linear_rel_pcov",
+        "hand_linear",
+    );
+
+    // Constant scalar sigma = 0.5: absolute scales pcov by 0.25, relative is scale-invariant.
+    let rep_scalar_abs = curve_fit_with_jacobian(
+        model_linear,
+        jac_linear,
+        &x,
+        &y,
+        &p0,
+        &Options {
+            sigma: Some(Sigma::Scalar(0.5)),
+            absolute_sigma: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_vec_close(
+        &rep_scalar_abs.pcov,
+        &[0.05, -0.075, -0.075, 0.175],
+        0.0,
+        eps_bound,
+        "hand_linear_scalar_abs_pcov",
+        "hand_linear",
+    );
+
+    let rep_scalar_rel = curve_fit_with_jacobian(
+        model_linear,
+        jac_linear,
+        &x,
+        &y,
+        &p0,
+        &Options {
+            sigma: Some(Sigma::Scalar(0.5)),
+            absolute_sigma: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_vec_close(
+        &rep_scalar_rel.pcov,
+        &expected_pcov_rel,
+        0.0,
+        eps_bound,
+        "hand_linear_scalar_rel_pcov",
+        "hand_linear",
+    );
+
+    // Finite-difference curve_fit agrees within the sqrt(eps) Jacobian perturbation bound.
+    let rep_fd = curve_fit(
+        model_linear,
+        &x,
+        &y,
+        &p0,
+        &Options {
+            absolute_sigma: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(!rep_fd.covariance_indeterminate);
+    assert_vec_close(
+        &rep_fd.popt,
+        &expected_popt,
+        0.0,
+        1e-7,
+        "hand_linear_fd_popt",
+        "hand_linear",
+    );
+    assert_vec_close(
+        &rep_fd.pcov,
+        &expected_pcov_rel,
+        0.0,
+        1e-6,
+        "hand_linear_fd_pcov",
+        "hand_linear",
+    );
+
+    // Heteroscedastic weighted linear fit:
+    // y_w = [2, -1, 1, 8] = (2x + 1) + [1, -4, -4, 1], sigma = [1, 2, 2, 1], w = [1, 1/4, 1/4, 1].
+    // w * e = [1, -1, -1, 1] is orthogonal to span(x, 1), so popt = [2, 1], chisq = 10, s^2 = 5.
+    // J_w^T J_w = [[41/4, 15/4], [15/4, 5/2]], det = 185/16,
+    // (J_w^T J_w)^(-1) = [[8/37, -12/37], [-12/37, 164/185]].
+    let y_w = [2.0, -1.0, 1.0, 8.0];
+    let sigma_w = vec![1.0, 2.0, 2.0, 1.0];
+    let rep_w_abs = curve_fit_with_jacobian(
+        model_linear,
+        jac_linear,
+        &x,
+        &y_w,
+        &p0,
+        &Options {
+            sigma: Some(Sigma::StdDev(sigma_w.clone())),
+            absolute_sigma: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_vec_close(
+        &rep_w_abs.popt,
+        &expected_popt,
+        0.0,
+        eps_bound,
+        "hand_weighted_abs_popt",
+        "hand_linear",
+    );
+    assert!((rep_w_abs.chisq - 10.0).abs() <= eps_bound);
+    assert_vec_close(
+        &rep_w_abs.pcov,
+        &[8.0 / 37.0, -12.0 / 37.0, -12.0 / 37.0, 164.0 / 185.0],
+        0.0,
+        eps_bound,
+        "hand_weighted_abs_pcov",
+        "hand_linear",
+    );
+
+    let rep_w_rel = curve_fit_with_jacobian(
+        model_linear,
+        jac_linear,
+        &x,
+        &y_w,
+        &p0,
+        &Options {
+            sigma: Some(Sigma::StdDev(sigma_w)),
+            absolute_sigma: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_vec_close(
+        &rep_w_rel.pcov,
+        &[40.0 / 37.0, -60.0 / 37.0, -60.0 / 37.0, 164.0 / 37.0],
+        0.0,
+        eps_bound,
+        "hand_weighted_rel_pcov",
+        "hand_linear",
+    );
+
+    // Exact zero-residual (zero-variance) fit with absolute_sigma = false reports 0.0, not NaN or inf.
+    let y_exact = [1.0, 3.0, 5.0, 7.0];
+    let rep_zero = curve_fit_with_jacobian(
+        model_linear,
+        jac_linear,
+        &x,
+        &y_exact,
+        &[2.0, 1.0],
+        &Options {
+            absolute_sigma: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(!rep_zero.covariance_indeterminate);
+    assert_eq!(rep_zero.popt, vec![2.0, 1.0]);
+    assert_eq!(rep_zero.chisq, 0.0);
+    assert_eq!(rep_zero.pcov, vec![0.0, 0.0, 0.0, 0.0]);
+    assert!(rep_zero.pcov.iter().all(|v| v.is_sign_positive()));
+    assert_eq!(rep_zero.perr(), vec![0.0, 0.0]);
+
+    // Zero degrees of freedom (m == n == 2): relative is +inf (not NaN); absolute is [[2, -1], [-1, 1]].
+    let x2 = [0.0, 1.0];
+    let y2 = [1.0, 3.0];
+    let rep_zdof_rel = curve_fit_with_jacobian(
+        model_linear,
+        jac_linear,
+        &x2,
+        &y2,
+        &p0,
+        &Options {
+            absolute_sigma: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(rep_zdof_rel.covariance_indeterminate);
+    assert!(rep_zdof_rel
+        .pcov
+        .iter()
+        .all(|v| v.is_infinite() && v.is_sign_positive()));
+    assert!(rep_zdof_rel
+        .perr()
+        .iter()
+        .all(|v| v.is_infinite() && v.is_sign_positive()));
+
+    let rep_zdof_abs = curve_fit_with_jacobian(
+        model_linear,
+        jac_linear,
+        &x2,
+        &y2,
+        &p0,
+        &Options {
+            absolute_sigma: true,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(!rep_zdof_abs.covariance_indeterminate);
+    assert_vec_close(
+        &rep_zdof_abs.pcov,
+        &[2.0, -1.0, -1.0, 1.0],
+        0.0,
+        eps_bound,
+        "hand_zdof_abs_pcov",
+        "hand_linear",
+    );
+}
