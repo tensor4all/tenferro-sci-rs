@@ -84,8 +84,6 @@
 //!
 //! ## Sampled data
 //!
-//! # Deliberate differences
-//!
 //! - **`x` and `dx` exclusivity**: SciPy takes both `x=None` and `dx=1.0` and ignores
 //!   `dx` when `x` is given. Here [`SampleSpacing::Uniform`] and [`SampleSpacing::Points`]
 //!   make the choice explicit.
@@ -105,8 +103,6 @@
 //!   `tenferro-integrate`.
 //!
 //! ## Adaptive and fixed-order quadrature
-//!
-//! # Deliberate differences
 //!
 //! - **Batches**: see above; values are requested in the same order as SciPy requests them, in
 //!   batches.
