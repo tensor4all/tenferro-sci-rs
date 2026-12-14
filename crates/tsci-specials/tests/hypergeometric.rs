@@ -53,7 +53,7 @@ fn hyp2f1_small_c_intermediate_range() {
                 "nonfinite result for ({a}, {b}, {c}, {x})"
             );
             assert_eq!(actual.is_sign_negative(), expected.is_sign_negative());
-            assert!(relative_error <= 1e-6, "relative error {relative_error:e}");
+            assert!(relative_error <= 1e-11, "relative error {relative_error:e}");
         }
     }
 }
