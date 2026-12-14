@@ -169,6 +169,13 @@
 //! | `stdtr(df, t)` | [`stdtr`] | `f64` only, `1e-12 + 64 ε abs(ln p)` relative to the smaller tail `p` (`ε = 2^-52`), plus 4 minimum-subnormal units; no `Df64` version |
 //! | `stdtrit(df, p)` | [`stdtrit`] | `f64` only, `1e-12 (1 + κ)` relative, `κ` the quantile's condition number; `±∞` at `p = 0, 1` (SciPy: NaN); no `Df64` version |
 //! | `stdtridf(p, t)` | [`stdtridf`] | `f64` only, backward error `1e-12` of the smaller tail and forward `1e-12 (1 + κ)`; NaN where no `df` solves it (SciPy: CDFLIB's search bounds); no `Df64` version |
+//! | `kolmogorov(x)`, `_kolmogc(x)` | [`kolmogorov`], [`kolmogc`] | `f64` only, `2 ε (4 + abs(ln p)) p` (`ε = 2^-52`); `kolmogc` is 0 for `x <= π/√5968` (true value below 1e-317); no `Df64` version |
+//! | `_kolmogp(x)` | [`kolmogp`] | `f64` only, as `kolmogorov` for the value; `-0` while `exp(-π²/(8x²))` underflows (`x < 0.04069`, true value below 1e-317); no `Df64` version |
+//! | `kolmogi(p)`, `_kolmogci(p)` | [`kolmogi`], [`kolmogci`] | `f64` only, `8 ε` relative; no `Df64` version |
+//! | `smirnov(n, d)` | [`smirnov`] | `f64` only, `2 ε (4 + abs(ln p)) p` for `n <= 10^6`; above, xsf's approximation `exp(-(6nd+1)²/(18n))` (not to `f64` precision); `n` is an `i64` (SciPy: NaN above `2^31 - 1`); no `Df64` version |
+//! | `_smirnovc(n, d)` | [`smirnovc`] | `f64` only, as `smirnov`, plus an absolute `32 ε` where `n d > 1` (formed as `1 - smirnov` there); no `Df64` version |
+//! | `_smirnovp(n, d)` | [`smirnovp`] | `f64` only, as `smirnov`, plus an absolute `4 n ε smirnov(n, d)` where `n d > 1`; at `d = 1/n`, where it jumps by 1, the mean of the one-sided limits; no `Df64` version |
+//! | `smirnovi(n, p)`, `_smirnovci(n, p)` | [`smirnovi`], [`smirnovci`] | `f64` only, `8 ε` relative; no `Df64` version |
 //! | `eval_jacobi(n, α, β, x)`, integer `n` | [`eval_jacobi_int`] | 1e-28 away from zeros, in general `(n + 1) ε` times the largest term of the recurrence over the result (`α + β` not a negative integer below `-1`; NaN there) |
 //! | `eval_sh_jacobi(n, p, q, x)`, integer `n` | [`eval_sh_jacobi_int`] | 1e-28 |
 //! | `eval_gegenbauer(n, α, x)`, integer `n` | [`eval_gegenbauer_int`] | 1e-28 |
@@ -197,6 +204,13 @@
 //! | `lqmn(m, n, x)` | [`lqmn`] | 2e-29, with a factor `1/abs(1 - x^2)^m` (`m + 1` for the derivative); at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `jve(v,x)` (`cyl_bessel_je`) | [`jve`] | Real-input scale is one; shares [`jv`] domain, accuracy and zero signs |
 //! | `jv(v,x)` (`cyl_bessel_j`) | [`jv`] | Real inputs, f64 and Df64; condition-aware reference-grid bound and zero conventions in [`jv`] |
+//! | `jv(v, z)`, `jve(v, z)` (complex) | [`complex::jv`], [`complex::jve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
+//! | `yv(v, z)`, `yve(v, z)` (complex) | [`complex::yv`], [`complex::yve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
+//! | `iv(v, z)`, `ive(v, z)` (complex) | [`complex::iv`], [`complex::ive`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
+//! | `kv(v, z)`, `kve(v, z)` (complex) | [`complex::kv`], [`complex::kve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
+//! | `hankel1(v, z)`, `hankel1e(v, z)` (complex) | [`complex::hankel1`], [`complex::hankel1e`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
+//! | `hankel2(v, z)`, `hankel2e(v, z)` (complex) | [`complex::hankel2`], [`complex::hankel2e`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
+//! | `airy(z)`, `airye(z)` (complex) | [`complex::airy`], [`complex::airye`] | `f64`: xsref `cd-cd_cd_cd_cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `j0(x)`, `j1(x)` (`cyl_bessel_j0`, `cyl_bessel_j1`) | [`j0`], [`j1`] | `Df64`: 2e-29 for `abs(x)` up to 1e308; `f64`: on the Arb audit grid, at most 3.14/3.96 ulp of `max(abs(J), M)`, `M = sqrt(J^2 + Y^2)`, and at most 1.2/1.5 relative ulp around the first 11/10 zeros below `11 π`; absolute at larger zeros (see [`j0`]) |
 //! | `y0(x)`, `y1(x)` | [`y0`], [`y1`] | `Df64`: 2e-29 (absolute next to the zeros, as `j0`); `f64`: on the Arb audit grid, at most 2.96/3.23 ulp of `max(abs(Y), M)`, and at most 1.2/1.8 relative ulp around the first 11 zeros below `11 π`; absolute at larger zeros |
 //! | `i0(x)`, `i1(x)`, `i0e(x)`, `i1e(x)` | [`i0`], [`i1`], [`i0e`], [`i1e`] | 1e-30 (measured within `7 2^-106`, 8.6e-32, against Arb) |
@@ -359,6 +373,7 @@ mod distributions;
 mod extra_specials;
 mod gauss_roots;
 mod generic;
+mod kolmogorov;
 mod legendre_derivatives;
 mod poisson;
 mod powm1;
@@ -387,6 +402,10 @@ pub use gauss_roots::{
     roots_sh_chebyt, roots_sh_chebyu, roots_sh_jacobi, roots_sh_legendre,
 };
 pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
+pub use kolmogorov::{
+    kolmogc, kolmogci, kolmogi, kolmogorov, kolmogp, smirnov, smirnovc, smirnovci, smirnovi,
+    smirnovp,
+};
 pub use legendre_derivatives::{
     assoc_laguerre, assoc_legendre_p_all, legendre_p_all, sph_harm_y, sph_harm_y_all,
     sph_legendre_p_all, LegendreAllError,

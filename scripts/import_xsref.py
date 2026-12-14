@@ -1522,6 +1522,123 @@ def import_complex_tables(xsref: Path, commit: str, only: list[str] | None = Non
         print(name, len(inp))
 
 
+# AMOS tables (#176): real order and complex argument (d_cd-cd), and the complex Airy
+# quadruple (cd-cd_cd_cd_cd). No double-double column: `Df64` uses the documented f64 path.
+AMOS_FUNCS = [
+    ("complex_jv", "cyl_bessel_j"),
+    ("complex_jve", "cyl_bessel_je"),
+    ("complex_yv", "cyl_bessel_y"),
+    ("complex_yve", "cyl_bessel_ye"),
+    ("complex_iv", "cyl_bessel_i"),
+    ("complex_ive", "cyl_bessel_ie"),
+    ("complex_kv", "cyl_bessel_k"),
+    ("complex_kve", "cyl_bessel_ke"),
+    ("complex_hankel1", "cyl_hankel_1"),
+    ("complex_hankel1e", "cyl_hankel_1e"),
+    ("complex_hankel2", "cyl_hankel_2"),
+    ("complex_hankel2e", "cyl_hankel_2e"),
+]
+AMOS_AIRY_FUNCS = [("complex_airy", "airy"), ("complex_airye", "airye")]
+# cyl_bessel_i holds 1,005,413 rows; commit every fallback row and every AMOS_STRIDE-th row.
+AMOS_STRIDE = 100
+AMOS_SUBSET = {"complex_iv"}
+# The xsref commit xsf@92888e60 (the commit of the AMOS port) runs its own tests against
+# (xsf pixi.toml). Rows whose value or gcc-linux-x86_64 tolerance changed after it (xsref
+# #49, #50: |z| > 2**51 and near-overflow rows of cyl_bessel_y and cyl_bessel_i) also carry
+# that commit's value and tolerance, so the tests can tell the upstream correction from a
+# porting error.
+XSF_CI_XSREF = "537a2bcc0212e248d1a94ae512a81534df29a419"
+
+
+def read_parquet_at(xsref: Path, commit: str, rel: str):
+    import pyarrow as pa
+
+    data = subprocess.run(
+        ["git", "-C", str(xsref), "show", f"{commit}:{rel}"], capture_output=True, check=True
+    ).stdout
+    return pq.read_table(pa.BufferReader(data)).to_pylist()
+
+
+def same_value(a, b) -> bool:
+    return a == b or (isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b))
+
+
+def import_amos_tables(xsref: Path, commit: str, only: list[str] | None = None):
+    root_tables = xsref / "src" / "xsref" / "tables" / "scipy_special_tests"
+    today = datetime.date.today().isoformat()
+    for name, xname in AMOS_FUNCS:
+        if only and name not in only:
+            continue
+        sig = "d_cd-cd"
+        d = root_tables / xname
+        inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+        out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+        tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+        rel = f"src/xsref/tables/scipy_special_tests/{xname}"
+        ci_out = read_parquet_at(xsref, XSF_CI_XSREF, f"{rel}/Out_{sig}.parquet")
+        ci_tol = read_parquet_at(xsref, XSF_CI_XSREF, f"{rel}/Err_{sig}_gcc-linux-x86_64.parquet")
+        gcc = PLATFORMS.index("gcc-linux-x86_64")
+        keep = range(len(inp))
+        note = ""
+        if name in AMOS_SUBSET:
+            keep = [i for i in keep if out[i]["fallback"] or i % AMOS_STRIDE == 0]
+            note = (
+                f" (subset of the {len(inp):,} rows: every row with fallback set and every "
+                f"{AMOS_STRIDE}th row (0-based index % {AMOS_STRIDE} == 0); {len(keep)} rows)"
+            )
+        lines = [
+            f"# imported from scipy/xsref {commit} tables/scipy_special_tests/{xname}/*_{sig}.parquet{note}\n",
+            f"# by scripts/import_xsref.py on {today}; xsref is BSD-3-Clause.\n",
+            f"# ci_*: value and gcc-linux-x86_64 tolerance at xsref {XSF_CI_XSREF} (the xsref xsf@92888e60 tests against), only where they differ.\n",
+            "# columns: v,z_re,z_im,desired_re,desired_im,fallback,"
+            + ",".join(f"tol_{p}" for p in PLATFORMS)
+            + ",ci_re,ci_im,ci_tol\n",
+        ]
+        for i in keep:
+            r, o = inp[i], out[i]
+            cells = [fmt(r["in0"]), fmt(r["in1_real"]), fmt(r["in1_imag"]),
+                     fmt(o["out0_real"]), fmt(o["out0_imag"]), str(int(o["fallback"]))]
+            cells += [fmt(t[i]["err0"]) for t in tols]
+            c, ct = ci_out[i], ci_tol[i]["err0"]
+            changed = not (
+                same_value(c["out0_real"], o["out0_real"])
+                and same_value(c["out0_imag"], o["out0_imag"])
+                and same_value(ct, tols[gcc][i]["err0"])
+            )
+            cells += [fmt(c["out0_real"]), fmt(c["out0_imag"]), fmt(ct)] if changed else ["", "", ""]
+            lines.append(",".join(cells) + "\n")
+        (OUT / f"{name}.csv").write_text("".join(lines))
+        print(name, len(lines) - 4)
+    for name, xname in AMOS_AIRY_FUNCS:
+        if only and name not in only:
+            continue
+        sig = "cd-cd_cd_cd_cd"
+        d = root_tables / xname
+        inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+        out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+        tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+        outs = ["ai", "aip", "bi", "bip"]
+        lines = [
+            f"# imported from scipy/xsref {commit} tables/scipy_special_tests/{xname}/*_{sig}.parquet\n",
+            f"# by scripts/import_xsref.py on {today}; xsref is BSD-3-Clause.\n",
+            "# columns: z_re,z_im,"
+            + ",".join(f"{k}_re,{k}_im" for k in outs)
+            + ",fallback,"
+            + ",".join(f"tol_{p}_{k}" for p in PLATFORMS for k in outs)
+            + "\n",
+        ]
+        for i, r in enumerate(inp):
+            o = out[i]
+            cells = [fmt(r["in0_real"]), fmt(r["in0_imag"])]
+            for k in range(4):
+                cells += [fmt(o[f"out{k}_real"]), fmt(o[f"out{k}_imag"])]
+            cells.append(str(int(o["fallback"])))
+            cells += [fmt(t[i][f"err{k}"]) for t in tols for k in range(4)]
+            lines.append(",".join(cells) + "\n")
+        (OUT / f"{name}.csv").write_text("".join(lines))
+        print(name, len(inp))
+
+
 def main(xsref: Path, only: list[str] | None = None):
     commit = subprocess.run(
         ["git", "-C", str(xsref), "rev-parse", "HEAD"],
@@ -1536,6 +1653,7 @@ def main(xsref: Path, only: list[str] | None = None):
         _owens_t_self_test()
     import_complex_tables(xsref, commit, only)
     import_complex_multi_tables(xsref, commit, only)
+    import_amos_tables(xsref, commit, only)
     for name, xname, sig, ref, col in FUNCS:
         if only and name not in only:
             continue

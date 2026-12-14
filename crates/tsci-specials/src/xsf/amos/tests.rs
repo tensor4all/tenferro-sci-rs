@@ -559,3 +559,33 @@ fn pinned_upstream_branch_fixture() {
     assert!(rows > 300, "{rows} rows");
     assert_eq!(branches.len(), 6, "{branches:?}");
 }
+
+/// Regression for `C64::ln` near the unit circle (`|z| == 1` with `hi < 1`, as
+/// in `unhj` on the oscillatory real axis `x > v`) and at `(2, 2)` (`|z|^2 = 8`,
+/// which must take the `hypot.ln()` path).
+#[test]
+fn c64_ln_unit_circle_and_boundary() {
+    use super::C64;
+
+    // On the oscillatory real axis, `unhj` evaluates `ln((1 + i sqrt(zb^2 - 1)) / zb)`.
+    for &(v, x) in &[
+        (1184.395751953125_f64, 3534.51806640625_f64),
+        (1006.4598388671875, 3534.51806640625),
+        (1008.4598388671875, 1185.395751953125),
+    ] {
+        let zb = x / v;
+        let w = (zb * zb - 1.0).sqrt();
+        let za = C64::new(1.0 / zb, w / zb);
+        let l = za.ln();
+        // True Re(ln(za)) is 0; exact d2m1 keeps |Re(ln(za))| within 1 ulp of 1.
+        assert!(
+            l.re.abs() <= 2.0 * f64::EPSILON,
+            "v={v}, x={x}: Re(ln(za))={:e}",
+            l.re
+        );
+    }
+    // At (2, 2), |z|^2 = 8 is far from 1: matches `hypot(2, 2).ln()` bitwise.
+    let l22 = C64::new(2.0, 2.0).ln();
+    assert_eq!(l22.re.to_bits(), 2.0_f64.hypot(2.0).ln().to_bits());
+    assert_eq!(l22.im.to_bits(), 2.0_f64.atan2(2.0).to_bits());
+}

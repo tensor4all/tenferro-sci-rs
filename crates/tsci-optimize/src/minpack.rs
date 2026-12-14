@@ -41,14 +41,66 @@ where
     lm_with_diag(fun, jac_fun, x0, options, api, None)
 }
 
+pub(crate) fn lm_with_final_jacobian<F>(
+    fun: &mut F,
+    jac_fun: Option<JacobianCallback<'_>>,
+    x0: &[f64],
+    options: &Options,
+    api: Api,
+) -> Result<(Report, Option<Vec<f64>>), Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+{
+    lm_with_diag_and_jacobian(fun, jac_fun, x0, options, api, None)
+}
+
+pub(crate) fn finite_difference_jacobian_at<F>(
+    fun: &mut F,
+    x: &[f64],
+    f0: &[f64],
+    epsfcn: f64,
+) -> Result<Vec<f64>, Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+{
+    let sqrt_eps = epsfcn.max(EPS).sqrt();
+    let mut dummy_evals = 0usize;
+    match finite_difference_jacobian(
+        fun,
+        x,
+        f0,
+        sqrt_eps,
+        Api::LeastSquares,
+        &mut dummy_evals,
+        None,
+    )? {
+        Some(jac) => Ok(jac),
+        None => Err(Error::NonFiniteResult),
+    }
+}
+
 pub(crate) fn lm_with_diag<F>(
+    fun: &mut F,
+    jac_fun: Option<JacobianCallback<'_>>,
+    x0: &[f64],
+    options: &Options,
+    api: Api,
+    minpack_diag: Option<&[f64]>,
+) -> Result<Report, Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+{
+    lm_with_diag_and_jacobian(fun, jac_fun, x0, options, api, minpack_diag).map(|(rep, _)| rep)
+}
+
+fn lm_with_diag_and_jacobian<F>(
     fun: &mut F,
     mut jac_fun: Option<JacobianCallback<'_>>,
     x0: &[f64],
     options: &Options,
     api: Api,
     minpack_diag: Option<&[f64]>,
-) -> Result<Report, Error>
+) -> Result<(Report, Option<Vec<f64>>), Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
 {
@@ -99,19 +151,22 @@ where
     // A zero residual is stationary for every finite Jacobian, so an explicit
     // callback budget of one can still report a completed solution.
     if options.max_nfev.is_some() && fnorm == 0.0 {
-        return report(
-            x,
-            residual,
-            Some(0.0),
-            api,
-            EvaluationCounts {
-                nfev,
-                njev,
-                function_evaluations,
-                jacobian_evaluations: total_jacobians,
-            },
-            LeastSquaresStatus::Gtol,
-        );
+        return Ok((
+            report(
+                x,
+                residual,
+                Some(0.0),
+                api,
+                EvaluationCounts {
+                    nfev,
+                    njev,
+                    function_evaluations,
+                    jacobian_evaluations: total_jacobians,
+                },
+                LeastSquaresStatus::Gtol,
+            )?,
+            None,
+        ));
     }
 
     loop {
@@ -131,19 +186,22 @@ where
             )? {
                 Some(jac) => jac,
                 None => {
-                    return report(
-                        x,
-                        residual,
+                    return Ok((
+                        report(
+                            x,
+                            residual,
+                            None,
+                            api,
+                            EvaluationCounts {
+                                nfev,
+                                njev,
+                                function_evaluations,
+                                jacobian_evaluations: total_jacobians,
+                            },
+                            LeastSquaresStatus::MaxNfev,
+                        )?,
                         None,
-                        api,
-                        EvaluationCounts {
-                            nfev,
-                            njev,
-                            function_evaluations,
-                            jacobian_evaluations: total_jacobians,
-                        },
-                        LeastSquaresStatus::MaxNfev,
-                    );
+                    ));
                 }
             }
         };
@@ -183,27 +241,8 @@ where
         let gradient = transpose_matvec(&jac, m, n, &residual);
         let optimality = norm_inf(&gradient);
         if gnorm <= options.gtol {
-            return report(
-                x,
-                residual,
-                Some(optimality),
-                api,
-                EvaluationCounts {
-                    nfev,
-                    njev,
-                    function_evaluations,
-                    jacobian_evaluations: total_jacobians,
-                },
-                LeastSquaresStatus::Gtol,
-            );
-        }
-
-        loop {
-            if options
-                .max_nfev
-                .is_some_and(|max_nfev| function_evaluations >= max_nfev)
-            {
-                return report(
+            return Ok((
+                report(
                     x,
                     residual,
                     Some(optimality),
@@ -214,8 +253,33 @@ where
                         function_evaluations,
                         jacobian_evaluations: total_jacobians,
                     },
-                    LeastSquaresStatus::MaxNfev,
-                );
+                    LeastSquaresStatus::Gtol,
+                )?,
+                Some(jac),
+            ));
+        }
+
+        loop {
+            if options
+                .max_nfev
+                .is_some_and(|max_nfev| function_evaluations >= max_nfev)
+            {
+                return Ok((
+                    report(
+                        x,
+                        residual,
+                        Some(optimality),
+                        api,
+                        EvaluationCounts {
+                            nfev,
+                            njev,
+                            function_evaluations,
+                            jacobian_evaluations: total_jacobians,
+                        },
+                        LeastSquaresStatus::MaxNfev,
+                    )?,
+                    Some(jac),
+                ));
             }
 
             let step = lmpar_step(&factor, diag, delta, damping, &r_t_qtf)?;
@@ -273,19 +337,22 @@ where
             // This exact test establishes stationarity without requiring a
             // new Jacobian or spending another residual callback.
             if options.max_nfev.is_some() && accepted && fnorm == 0.0 {
-                return report(
-                    x,
-                    residual,
-                    Some(0.0),
-                    api,
-                    EvaluationCounts {
-                        nfev,
-                        njev,
-                        function_evaluations,
-                        jacobian_evaluations: total_jacobians,
-                    },
-                    LeastSquaresStatus::Gtol,
-                );
+                return Ok((
+                    report(
+                        x,
+                        residual,
+                        Some(0.0),
+                        api,
+                        EvaluationCounts {
+                            nfev,
+                            njev,
+                            function_evaluations,
+                            jacobian_evaluations: total_jacobians,
+                        },
+                        LeastSquaresStatus::Gtol,
+                    )?,
+                    None,
+                ));
             }
 
             let ftol_satisfied =
@@ -313,7 +380,8 @@ where
                 }
             });
             if let Some(status) = status {
-                let final_optimality = if accepted && matches!(api, Api::LeastSquares) {
+                let (final_optimality, final_jac) = if accepted && matches!(api, Api::LeastSquares)
+                {
                     result_optimality(
                         fun,
                         &mut jac_fun,
@@ -323,22 +391,27 @@ where
                         &mut function_evaluations,
                         options.max_nfev,
                     )?
+                } else if !accepted {
+                    (Some(optimality), Some(jac))
                 } else {
-                    Some(optimality)
+                    (Some(optimality), None)
                 };
-                return report(
-                    x,
-                    residual,
-                    final_optimality,
-                    api,
-                    EvaluationCounts {
-                        nfev,
-                        njev,
-                        function_evaluations,
-                        jacobian_evaluations: total_jacobians,
-                    },
-                    status,
-                );
+                return Ok((
+                    report(
+                        x,
+                        residual,
+                        final_optimality,
+                        api,
+                        EvaluationCounts {
+                            nfev,
+                            njev,
+                            function_evaluations,
+                            jacobian_evaluations: total_jacobians,
+                        },
+                        status,
+                    )?,
+                    final_jac,
+                ));
             }
             if ratio >= 1e-4 {
                 break;
@@ -530,12 +603,12 @@ fn result_optimality<F>(
     sqrt_eps: f64,
     function_evaluations: &mut usize,
     max_function_evaluations: Option<usize>,
-) -> Result<Option<f64>, Error>
+) -> Result<(Option<f64>, Option<Vec<f64>>), Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
 {
     if max_function_evaluations.is_some() && norm2(residual) == 0.0 {
-        return Ok(Some(0.0));
+        return Ok((Some(0.0), None));
     }
     let m = residual.len();
     let n = x.len();
@@ -552,10 +625,11 @@ where
             max_function_evaluations,
         )? {
             Some(jac) => jac,
-            None => return Ok(None),
+            None => return Ok((None, None)),
         }
     };
-    Ok(Some(norm_inf(&transpose_matvec(&jac, m, n, residual))))
+    let opt = norm_inf(&transpose_matvec(&jac, m, n, residual));
+    Ok((Some(opt), Some(jac)))
 }
 
 struct LmFactor {
