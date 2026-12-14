@@ -566,7 +566,7 @@ fn hyp0f1_gh_1609_large_v_negative_test() {
 /// 1.16.3 returns the same (the `scipy` column of the data files).
 #[test]
 fn f64_returns_the_correct_value_where_xsf_is_wrong() {
-    let rows: [(&str, &[f64], f64, f64, &str); 22] = [
+    let rows: [(&str, &[f64], f64, f64, &str); 23] = [
         (
             "hyp2f1",
             &[-30.5, -5.5, 40.5, -1.25],
@@ -708,6 +708,13 @@ fn f64_returns_the_correct_value_where_xsf_is_wrong() {
             0.9950854206606919,
             1e-14,
             "1.0000014850022052 (the two-term Taylor cut next to the pole v = -2: 0.5% off)",
+        ),
+        (
+            "hyp0f1",
+            &[-2.9999999999999996, -3.9e-6],
+            1.0000012963836273,
+            1e-15,
+            "1.0000013000012675 (the same cut next to the pole v = -3: 4e-9 off)",
         ),
     ];
     for (name, a, expected, rtol, old) in rows {

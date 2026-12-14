@@ -3823,6 +3823,29 @@ def _h0_pole_term_points():
     return pts
 
 
+def _h0_taylor_cut_pole_points():
+    """`v` next to a pole `-n`, `n >= 2`, inside the Taylor cut `abs(x) < 1e-6 (1 + abs(v))`. The term
+    `k = n + 1` is the pole's: at `n = 3` the cut value is off by up to 4e-9 and at `n = 4` by up to
+    2.5e-15; from `n = 5` on the term is below 1e-20 (those rows are controls)."""
+    pts = []
+    for n in (2, 3, 4, 5, 6):
+        for d in (-1, 1, 1000):
+            v = _hnext(-float(n), d)
+            t = _h0_thr(v)
+            for f_ in (0.975, 0.5, 0.1):
+                pts += [("taylor_cut_pole", v, -f_ * t), ("taylor_cut_pole", v, f_ * t)]
+    for d in (1e-13, 1e-10, 1e-7, 1e-4, 1e-2):
+        for n in (3, 4):
+            for s_ in (1, -1):
+                pts.append(("taylor_cut_pole", -n + s_ * d, -0.975e-6 * (1 + n)))
+    for v in (-2.5, _hnext(-2.5, -1), _hnext(-2.5, 1), -3.5, -4.5, _hnext(-4.5, -1), _hnext(-4.5, 1)):  # the ends of the range without the cut
+        pts.append(("taylor_cut_pole", v, -0.975 * _h0_thr(v)))
+    for n in (3, 4):
+        for s_ in (1, -1):
+            pts.append(("taylor_cut_pole_dd", ("dd", -n + s_ * mp.mpf("1e-25")), -0.975e-6 * (1 + n)))
+    return pts
+
+
 def _h0_huge_v_points():
     """`v` where `(v + k)(k + 1)` overflows, and both sides of the switch of the code at `2^900`."""
     big, s_ = 1.7976931348623157e308, 2.0**900
@@ -3950,6 +3973,7 @@ def _h0_points():
     for _ in range(10):
         pts.append(("random_positive", _hrnd(-20, 20), _hrnd(0.01, 80)))
     pts += _h0_pole_term_points() + _h0_huge_v_points() + _h0_positive_x_points()
+    pts += _h0_taylor_cut_pole_points()
     return [p for p in pts if not (isinstance(p[1], float) and p[1] <= 0 and p[1] == math.floor(p[1]))]
 
 

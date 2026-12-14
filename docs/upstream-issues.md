@@ -2254,7 +2254,8 @@ calling the slow generic routine. Upstream: not reported.
   mp.mp.dps = 60
   for args in [(200.0, -1.0), (171.7, -5.0), (171.5, -1e4), (172.5, -1e4), (-200.5, -3.0),
                (-200.5, -1e4), (500.0, -1e5), (1e300, -1e300), (1000.0, -1e6),
-               (-1.9999999999999996, -2.969999999999999e-06), (1e-300, -1e-300)]:
+               (-1.9999999999999996, -2.969999999999999e-06), (-2.9999999999999996, -3.9e-06),
+               (1e-300, -1e-300)]:
       print(args, sc.hyp0f1(*args), float(mp.hyp0f1(*args)))
   ```
 
@@ -2270,6 +2271,7 @@ calling the slow generic routine. Upstream: not reported.
   | `hyp0f1(1e300, -1e300)` | NaN | 0.36787944117144233 |
   | `hyp0f1(1000, -1e6)` | NaN | 7.5e-435 (`+0`) |
   | `hyp0f1(-1.9999999999999996, -2.97e-6)` | 1.0000014850022052 | 0.9950854206606919 |
+  | `hyp0f1(-2.9999999999999996, -3.9e-6)` | 1.0000013000012675 | 1.0000012963836273 |
   | `hyp0f1(1e-300, -1e-300)` | 0.0 | 5e-301 |
 
 - **Cause:** for `x < 0` xsf forms `pow(sqrt(-x), 1 - v) * gamma(v) * cyl_bessel_j(v - 1, 2 sqrt(-x))`.
@@ -2277,7 +2279,8 @@ calling the slow generic routine. Upstream: not reported.
   the rows above), `gamma(v)` underflows for `v < -170.6` where `J_(v-1)` overflows, and the
   product `0 * inf` is NaN. (xsf's complex overload falls back to the logarithm for this reason;
   the real one does not.) The two-term Taylor cut `abs(x) < 1e-6 (1 + abs(v))` drops
-  `x^3 / (6 v (v+1) (v+2))`, which next to a pole of `v` is not small (0.5% at `v = -2 + 4.4e-16`);
+  `x^3 / (6 v (v+1) (v+2))`, which next to a pole of `v` is not small (0.5% at `v = -2 + 4.4e-16`),
+  and the terms after it, of which `k = 4` is off by 4e-9 at `v = -3 + 4.4e-16`;
   its `z * z / (2 v (v+1))` underflows for `abs(z) < 1e-154` (0 for `5e-301`). For `x > 0` see
   the next section.
 - **Here:** for `v > 100` outside the series `f64` and `Df64` evaluate `Γ(ν+1) t^(-ν) J_ν(2t)`
@@ -2286,7 +2289,8 @@ calling the slow generic routine. Upstream: not reported.
   `sqrt(2πν) exp(ν (ln(ν/t) - 1) + S(ν)) J_ν(2t)` otherwise). For `v <= 100`, `f64` keeps xsf's
   wrapper (`src/xsf/hyp0f1.rs`) where the series (DLMF 16.2.1) does not apply and the factors and
   their product are within `e^650`, and runs the algorithms of `Df64` elsewhere (`v < -170.6`).
-  The Taylor cut is kept only where its next term is below `eps/4`, and its `z * z` is formed as
+  The Taylor cut is kept only where its next term is below `eps/4` and not for `-4.5 < v < -2.5`
+  (the pole's term is then a later one; from `v = -5` on it is below 1e-20), and its `z * z` is formed as
   `(z/v) (z/(2(v+1)))`. Each row above is a row of `tests/data/hyp0f1.csv` (the mpmath assertion) or
   of `f64_returns_the_correct_value_where_xsf_is_wrong` in `tests/xsf_hypergeometric.rs`; the SciPy
   parity rows listed in `SCIPY_DIFFERS` qualify only the parity check. Not reported upstream.

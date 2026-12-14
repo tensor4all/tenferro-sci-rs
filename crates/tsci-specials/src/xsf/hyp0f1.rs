@@ -22,8 +22,9 @@
 //!   `v < -170.6`);
 //! * the two-term Taylor cut `abs(x) < 1e-6 (1 + abs(v))` is kept only where its truncation
 //!   error, the next term, is below `eps/4` of its value (xsf: 0.5% off at `v = -2 + 4.4e-16`,
-//!   whose term `x^3 / (6 v (v+1) (v+2))` is the pole's); the product `x * x` that underflows
-//!   in xsf's `z*z/(2v(v+1))` is formed as `(x/v) (x/(2(v+1)))`.
+//!   whose term `x^3 / (6 v (v+1) (v+2))` is the pole's), and not at all for `-4.5 < v < -2.5`,
+//!   where a later term is the pole's (xsf: 4e-9 off at `v = -3 + 4.4e-16`); the product `x * x`
+//!   that underflows in xsf's `z*z/(2v(v+1))` is formed as `(x/v) (x/(2(v+1)))`.
 
 use super::gamma::{gamma, gammaln};
 use crate::generic;
@@ -50,8 +51,12 @@ pub(crate) fn hyp0f1(v: f64, x: f64) -> f64 {
         return f64::NAN;
     }
     let (v, x) = generic::hyp0f1::scale_huge(v, x);
-    // Both v and x small: truncate the Taylor series at O(x^2).
-    if x.abs() < 1e-6 * (1.0 + v.abs()) {
+    // Both v and x small: truncate the Taylor series at O(x^2). Next to a pole `v = -n` the term
+    // `k = n + 1`, `x^(n+1) / (n! (n+1)! (v+n))` up to its sign, is not small. `next` below sees it
+    // for `n <= 2`. For `n = 3` and `n = 4` it reaches 4e-9 and 2.5e-15 unseen: no cut there. For
+    // `n >= 5`, `|v+n|` at least one spacing of the doubles, it is below 1e-20.
+    let unseen_pole = -4.5 < v && v < -2.5;
+    if !unseen_pole && x.abs() < 1e-6 * (1.0 + v.abs()) {
         let a = x / v;
         let b = x / (2.0 * (v + 1.0));
         let t = 1.0 + a + a * b;
