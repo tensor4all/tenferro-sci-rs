@@ -70,7 +70,7 @@ fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
 
 /// `std::fmax(0, x)`: NaN gives 0.
 fn fmax0(x: f64) -> f64 {
-    if x.is_nan() || x < 0.0 {
+    if x.is_nan() || x <= 0.0 {
         0.0
     } else {
         x

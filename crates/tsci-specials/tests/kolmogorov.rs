@@ -270,6 +270,19 @@ fn every_xsref_input_has_mathematical_and_original_parity_checks() {
 }
 
 #[test]
+fn smirnovp_underflow_preserves_negative_zero() {
+    // SciPy 1.16.3 returns -0.0 at both points. At the first point,
+    // mpmath gives -4.408997954157240e-355, which rounds to -0.0 in f64.
+    for (n, d) in [(1000, 0.61038), (1_000_000, 0.01930198)] {
+        assert_eq!(
+            smirnovp(n, d).to_bits(),
+            (-0.0f64).to_bits(),
+            "n={n}, d={d}"
+        );
+    }
+}
+
+#[test]
 fn special_values() {
     for line in include_str!("data/kolmogorov_special_values.csv")
         .lines()
