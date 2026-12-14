@@ -1,6 +1,6 @@
 [package]
 name = "tsci-integrate"
-description = "Pure Rust numerical integration: sampled data, QUADPACK adaptive quadrature (quad), Gauss-Kronrod rules, fixed_quad and newton_cotes"
+description = "Pure Rust numerical integration: sampled data, adaptive and tanh-sinh quadrature, series summation and quadrature rules"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,5 +16,6 @@ publish = false
 all-features = true
 
 [dependencies]
+num-complex.workspace = true
 colmat.workspace = true
 thiserror.workspace = true

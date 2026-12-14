@@ -660,6 +660,8 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Compare sample integration reference data with SciPy 1.16.3 and mpmath
         run: uv run scripts/gen_integrate_samples_reference.py --check
+      - name: Compare regenerated tanhsinh and nsum references with SciPy 1.16.3 and mpmath
+        run: uv run scripts/gen_integrate_tanhsinh_reference.py --check
 
   tsci-integrate-pure-rust:
     name: tsci-integrate has no native build dependency

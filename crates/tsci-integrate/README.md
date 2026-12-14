@@ -1,5 +1,30 @@
 # tsci-integrate
 
+## Tanh-sinh quadrature and summation
+
+Pure Rust double-exponential (tanh-sinh) numerical quadrature (`tanhsinh`) and
+series summation with an integral tail bound (`nsum`).
+
+The crate is an independent core: it has no dependency on `tenferro-*` crates
+and no native build dependencies. Both algorithms are exposed as ask/tell state
+machines over batches of abscissae (`TanhSinhState`, `NSumState`) together with
+closure (`tanhsinh`, `nsum`) and batch (`tanhsinh_batch`, `nsum_batch`) drivers.
+
+- **`tanhsinh`** supports real (`f64`) and complex (`Complex<f64>`) integrands,
+  endpoint singularities, finite and infinite limits (including reversed
+  limits), and log-space integration (`log = true`), with SciPy's level-by-level
+  error estimator and `minlevel`/`maxlevel`/`atol`/`rtol` contract.
+- **`nsum`** evaluates finite and infinite series of smooth, non-negative,
+  unimodal functions with arbitrary positive `step`, `log = true` mode, direct
+  summation up to `maxterms`, and an integral tail bound via `tanhsinh`.
+
+See the [SciPy mapping table](https://docs.rs/tsci-integrate/latest/tsci_integrate/#tanh-sinh-and-summation-scipy-mapping)
+for the function mapping and checked accuracy bounds. Reference data in
+`tests/data/tanhsinh/` is generated and checked against SciPy 1.16.3 and
+mpmath 1.3.0 by `scripts/gen_integrate_tanhsinh_reference.py`.
+
+## Sampled data and other quadrature routines
+
 Pure Rust numerical integration, an independent core (no tenferro dependency, no native build
 dependency).
 
@@ -25,7 +50,7 @@ The weighted QUADPACK routines (`weight="cos"`, `"sin"`, `"alg"`, `"cauchy"`) ar
 
 ## Scalar types and scope
 
-All functions operate on `f64`; `f32` is not accepted directly (an `f32` caller converts to `f64`). Multi-axis integration, batching, autodiff, and GPU execution belong to the planned `tenferro-integrate` wrapper crate.
+The sampled-data and other quadrature routines in this section operate on `f64`; `tanhsinh` additionally supports complex integrands; `f32` is not accepted directly (an `f32` caller converts to `f64`). Multi-axis integration, batching, autodiff, and GPU execution belong to the planned `tenferro-integrate` wrapper crate.
 
 ## Accuracy and validation
 
