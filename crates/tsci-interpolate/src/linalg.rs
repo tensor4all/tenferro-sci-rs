@@ -261,9 +261,206 @@ pub(crate) fn tridiagonal_solve(
     })
 }
 
+/// Solves `A X = B` in place for a real square band matrix with `kl` sub- and `ku` super-diagonals (colmat's partially pivoted
+/// banded LU). `band` is LAPACK's general band storage, column-major with `2 kl + ku + 1` rows and `n` columns (`A[i, j]` at row
+/// `kl + ku + i - j` of column `j`; the first `kl` rows are workspace); `rhs` holds the `ncols` columns of `B` contiguously
+/// (column-major, `n` rows). `band` is overwritten by the factors. A zero pivot is reported as `Err(index)`; `rhs` is not
+/// modified in that case.
+pub(crate) fn banded_solve(
+    band: &mut [f64],
+    n: usize,
+    kl: usize,
+    ku: usize,
+    rhs: &mut [f64],
+    ncols: usize,
+) -> Result<(), usize> {
+    use colmat::linalg::lu::banded::{
+        lu_in_place, lu_in_place_scratch, solve_in_place_scratch, BandedLuError,
+    };
+    let rows = 2 * kl + ku + 1;
+    debug_assert_eq!(band.len(), rows * n);
+    debug_assert_eq!(rhs.len(), n * ncols);
+    if n == 0 {
+        return Ok(());
+    }
+    let requirement = lu_in_place_scratch().or(solve_in_place_scratch());
+    let mut buffer = MemBuffer::new(requirement);
+    let mut pivots = vec![0usize; n];
+    let factors = lu_in_place(
+        MatMut::from_column_major_slice_mut(band, rows, n),
+        kl,
+        ku,
+        &mut pivots,
+        Par::Seq,
+        MemStack::new(&mut buffer),
+    )
+    .map_err(|error| match error {
+        BandedLuError::SingularPivot { index } => index,
+        // `BandedLuError` is non-exhaustive; any future variant is also a failed factorization.
+        _ => 0,
+    })?;
+    factors.solve_in_place(
+        MatMut::from_column_major_slice_mut(rhs, n, ncols),
+        Par::Seq,
+        MemStack::new(&mut buffer),
+    );
+    Ok(())
+}
+
+/// Solves `A X = B` in place for a real symmetric positive-definite band matrix with `kd` sub-diagonals, by colmat's banded
+/// Cholesky factorization (LAPACK `pbtrf` / `pbtrs`). `band` is the lower band in column-major storage with at least `kd + 1`
+/// rows per column and `n` columns (`A[i, j]` for `i >= j` at row `i - j` of column `j`, so row zero is the diagonal;
+/// `rows` is the column stride); `rhs` holds the `ncols` columns of `B` contiguously. `band` is overwritten by the factor.
+/// A non-positive pivot is reported as `Err(index)`; `rhs` is not modified in that case.
+pub(crate) fn banded_cholesky_solve(
+    band: &mut [f64],
+    rows: usize,
+    n: usize,
+    kd: usize,
+    rhs: &mut [f64],
+    ncols: usize,
+) -> Result<(), usize> {
+    use colmat::linalg::cholesky::banded::{
+        cholesky_in_place, cholesky_in_place_scratch, solve_in_place_scratch,
+    };
+    use colmat::linalg::cholesky::llt::factor::LltError;
+    debug_assert!(rows > kd);
+    debug_assert_eq!(band.len(), rows * n);
+    debug_assert_eq!(rhs.len(), n * ncols);
+    if n == 0 {
+        return Ok(());
+    }
+    let requirement = cholesky_in_place_scratch().or(solve_in_place_scratch());
+    let mut buffer = MemBuffer::new(requirement);
+    let factor = cholesky_in_place(
+        MatMut::from_column_major_slice_mut(band, rows, n),
+        kd,
+        Par::Seq,
+        MemStack::new(&mut buffer),
+    )
+    .map_err(|error| match error {
+        LltError::NonPositivePivot { index } => index,
+    })?;
+    factor.solve_in_place(
+        MatMut::from_column_major_slice_mut(rhs, n, ncols),
+        Par::Seq,
+        MemStack::new(&mut buffer),
+    );
+    Ok(())
+}
+
+/// Solves `A X = B` in place for a real dense `n x n` matrix (column-major `a`) with colmat's partially pivoted LU; `rhs` holds the
+/// `ncols` columns of `B` contiguously. An exactly zero (or non-finite) pivot of `U` is reported as `Err(index)`, as LAPACK's
+/// `gesv` reports `info > 0`; `rhs` is not modified in that case.
+pub(crate) fn dense_solve(a: &[f64], n: usize, rhs: &mut [f64], ncols: usize) -> Result<(), usize> {
+    use colmat::linalg::solvers::Solve;
+    debug_assert_eq!(a.len(), n * n);
+    debug_assert_eq!(rhs.len(), n * ncols);
+    if n == 0 {
+        return Ok(());
+    }
+    let lu = MatRef::from_column_major_slice(a, n, n).partial_piv_lu(Par::Seq);
+    let upper = lu.U();
+    if let Some(index) = (0..n).find(|&i| upper[(i, i)] == 0.0 || !upper[(i, i)].is_finite()) {
+        return Err(index);
+    }
+    lu.solve_in_place(MatMut::from_column_major_slice_mut(rhs, n, ncols), Par::Seq);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::tridiagonal_solve;
+    use super::{banded_cholesky_solve, banded_solve, dense_solve, tridiagonal_solve};
+
+    #[test]
+    fn banded_cholesky_solve_matches_a_hand_solution_and_reports_a_bad_pivot() {
+        // A = [4 1 0 0; 1 4 1 0; 0 1 4 1; 0 0 1 4] (kd = 1) in the lower band, x = (1, 2, 3, 4); the column stride 3
+        // leaves one unused row per column
+        let (n, kd, rows) = (4, 1, 3);
+        let mut band = vec![0.0; rows * n];
+        for j in 0..n {
+            band[j * rows] = 4.0;
+            if j + 1 < n {
+                band[j * rows + 1] = 1.0;
+            }
+        }
+        let x = [1.0, 2.0, 3.0, 4.0];
+        let mut rhs = vec![0.0; n];
+        for i in 0..n {
+            rhs[i] = 4.0 * x[i]
+                + if i > 0 { x[i - 1] } else { 0.0 }
+                + if i + 1 < n { x[i + 1] } else { 0.0 };
+        }
+        banded_cholesky_solve(&mut band, rows, n, kd, &mut rhs, 1).unwrap();
+        for i in 0..n {
+            assert!(
+                (rhs[i] - x[i]).abs() <= 16.0 * f64::EPSILON * 4.0,
+                "{rhs:?}"
+            );
+        }
+        // the second leading minor is 1 * 1 - 2 * 2 < 0
+        let mut band = vec![1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 0.0, 0.0];
+        let mut rhs = vec![1.0, 1.0, 1.0];
+        assert_eq!(
+            banded_cholesky_solve(&mut band, 3, 3, 1, &mut rhs, 1),
+            Err(1)
+        );
+        assert_eq!(rhs, [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn banded_solve_matches_a_hand_solution_and_reports_a_zero_pivot() {
+        // A = [2 1 0 0; 1 3 1 0; 0 1 4 1; 0 0 1 5] (kl = ku = 1), x = (1, 2, 3, 4), two right-hand sides
+        let (n, kl, ku) = (4, 1, 1);
+        let rows = 2 * kl + ku + 1;
+        let mut band = vec![0.0; rows * n];
+        let a = |i: usize, j: usize| match (i as isize - j as isize, i, j) {
+            (0, _, _) => (i + 2) as f64,
+            (1 | -1, _, _) => 1.0,
+            _ => 0.0,
+        };
+        for j in 0..n {
+            for i in j.saturating_sub(ku)..=(j + kl).min(n - 1) {
+                band[j * rows + kl + ku + i - j] = a(i, j);
+            }
+        }
+        let x = [1.0, 2.0, 3.0, 4.0];
+        let mut rhs: Vec<f64> = (0..n)
+            .map(|i| (0..n).map(|j| a(i, j) * x[j]).sum())
+            .collect();
+        rhs.extend((0..n).map(|i| 2.0 * (0..n).map(|j| a(i, j) * x[j]).sum::<f64>()));
+        banded_solve(&mut band, n, kl, ku, &mut rhs, 2).unwrap();
+        for i in 0..n {
+            assert!(
+                (rhs[i] - x[i]).abs() <= 16.0 * f64::EPSILON * 4.0,
+                "{rhs:?}"
+            );
+            assert!(
+                (rhs[n + i] - 2.0 * x[i]).abs() <= 16.0 * f64::EPSILON * 8.0,
+                "{rhs:?}"
+            );
+        }
+        // a zero column is singular at step 0 and leaves the right-hand side untouched
+        let mut band = vec![0.0; rows * n];
+        let mut rhs = vec![1.0, 2.0, 3.0, 4.0];
+        assert_eq!(banded_solve(&mut band, n, kl, ku, &mut rhs, 1), Err(0));
+        assert_eq!(rhs, [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn dense_solve_matches_a_hand_solution_and_reports_a_zero_pivot() {
+        // [0 1; 2 3] x = [2; 8] has x = (1, 2) and needs a row exchange (column-major storage)
+        let mut rhs = vec![2.0, 8.0];
+        dense_solve(&[0.0, 2.0, 1.0, 3.0], 2, &mut rhs, 1).unwrap();
+        assert!(
+            (rhs[0] - 1.0).abs() <= 8.0 * f64::EPSILON
+                && (rhs[1] - 2.0).abs() <= 8.0 * f64::EPSILON
+        );
+        // two equal rows: the second pivot is zero
+        let mut rhs = vec![1.0, 1.0];
+        assert_eq!(dense_solve(&[1.0, 1.0, 2.0, 2.0], 2, &mut rhs, 1), Err(1));
+        assert_eq!(rhs, [1.0, 1.0]);
+    }
 
     #[test]
     fn tridiagonal_solve_matches_a_hand_solution_and_reports_a_zero_pivot() {

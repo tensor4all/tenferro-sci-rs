@@ -664,6 +664,11 @@ pub fn complex_xsref_rows(name: &str) -> Vec<ComplexXsrefRow> {
         "complex_hyp2f1" => include_str!("../tests/data/xsref/complex_hyp2f1.csv"),
         "complex_hyp2f1_cancel" => include_str!("../tests/data/xsref/complex_hyp2f1_cancel.csv"),
         "complex_hyp1f1" => include_str!("../tests/data/xsref/complex_hyp1f1.csv"),
+        "complex_riemann_zeta" => include_str!("../tests/data/xsref/complex_riemann_zeta.csv"),
+        "complex_cospi" => include_str!("../tests/data/xsref/complex_cospi.csv"),
+        "complex_sinpi" => include_str!("../tests/data/xsref/complex_sinpi.csv"),
+        "complex_log1p" => include_str!("../tests/data/xsref/complex_log1p.csv"),
+        "complex_expm1" => include_str!("../tests/data/xsref/complex_expm1.csv"),
         _ => panic!("no complex xsref table for {name}"),
     };
     text.lines()
@@ -689,6 +694,187 @@ pub fn complex_xsref_rows(name: &str) -> Vec<ComplexXsrefRow> {
                 tol: num(f[5 + TOL_COLUMN]),
                 tol_darwin: num(f[5]),
                 dd,
+                line: i + 1,
+            }
+        })
+        .collect()
+}
+
+/// One row of a complex xsref table with several inputs, or a real input and
+/// several complex outputs (`tests/data/xsref/complex_{xlogy,xlog1py,lambertw,kelvin_*,modified_fresnel_*}.csv`).
+#[derive(Debug, Clone)]
+pub struct ComplexMultiRow {
+    /// The inputs as `(re, im)` pairs (`im = 0` for a real or integer input).
+    pub args: Vec<Complex<f64>>,
+    /// xsref's complex reference value, rounded to `f64`.
+    pub desired: Complex<f64>,
+    /// True where xsref used an older SciPy instead of an arbitrary-precision reference.
+    pub fallback: bool,
+    /// xsref's canonical `gcc-linux-x86_64` tolerance (`TOL_COLUMN`).
+    pub tol: f64,
+    /// mpmath value as a pair of double-doubles `((re_hi, re_lo), (im_hi, im_lo))`, if defined.
+    pub dd: Option<((f64, f64), (f64, f64))>,
+    /// 1-based line in the CSV file.
+    pub line: usize,
+}
+
+/// The rows of a complex xsref table with `nin` inputs (see [`ComplexMultiRow`]).
+pub fn complex_xsref_multi_rows(name: &str) -> Vec<ComplexMultiRow> {
+    let (text, nin) = match name {
+        "complex_xlogy" => (include_str!("../tests/data/xsref/complex_xlogy.csv"), 2),
+        "complex_xlog1py" => (include_str!("../tests/data/xsref/complex_xlog1py.csv"), 2),
+        "complex_lambertw" => (include_str!("../tests/data/xsref/complex_lambertw.csv"), 3),
+        "complex_kelvin_be" => (include_str!("../tests/data/xsref/complex_kelvin_be.csv"), 1),
+        "complex_kelvin_ke" => (include_str!("../tests/data/xsref/complex_kelvin_ke.csv"), 1),
+        "complex_kelvin_bep" => (
+            include_str!("../tests/data/xsref/complex_kelvin_bep.csv"),
+            1,
+        ),
+        "complex_kelvin_kep" => (
+            include_str!("../tests/data/xsref/complex_kelvin_kep.csv"),
+            1,
+        ),
+        "complex_modified_fresnel_plus_f" => (
+            include_str!("../tests/data/xsref/complex_modified_fresnel_plus_f.csv"),
+            1,
+        ),
+        "complex_modified_fresnel_plus_k" => (
+            include_str!("../tests/data/xsref/complex_modified_fresnel_plus_k.csv"),
+            1,
+        ),
+        "complex_modified_fresnel_minus_f" => (
+            include_str!("../tests/data/xsref/complex_modified_fresnel_minus_f.csv"),
+            1,
+        ),
+        "complex_modified_fresnel_minus_k" => (
+            include_str!("../tests/data/xsref/complex_modified_fresnel_minus_k.csv"),
+            1,
+        ),
+        _ => panic!("no complex multi-input xsref table for {name}"),
+    };
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|(i, l)| {
+            let f: Vec<&str> = l.split(',').collect();
+            assert_eq!(f.len(), 2 * nin + 10, "line {}: {l}", i + 1);
+            let args = (0..nin)
+                .map(|j| Complex::new(num(f[2 * j]), num(f[2 * j + 1])))
+                .collect();
+            let o = 2 * nin;
+            let dd = (!f[o + 6].is_empty()).then(|| {
+                (
+                    (num(f[o + 6]), num(f[o + 7])),
+                    (num(f[o + 8]), num(f[o + 9])),
+                )
+            });
+            ComplexMultiRow {
+                args,
+                desired: Complex::new(num(f[o]), num(f[o + 1])),
+                fallback: f[o + 2] == "1",
+                tol: num(f[o + 3 + TOL_COLUMN]),
+                dd,
+                line: i + 1,
+            }
+        })
+        .collect()
+}
+
+/// One row of an AMOS xsref `d_cd-cd` table (`tests/data/xsref/complex_{jv,…}.csv`):
+/// real order, complex argument, complex value.
+#[derive(Debug, Clone)]
+pub struct AmosXsrefRow {
+    /// Real order `v`.
+    pub v: f64,
+    /// Complex argument.
+    pub z: Complex<f64>,
+    /// xsref's complex reference value, rounded to `f64`.
+    pub desired: Complex<f64>,
+    /// True where xsref used an older SciPy instead of an arbitrary-precision reference.
+    pub fallback: bool,
+    /// xsref's canonical `gcc-linux-x86_64` tolerance (`TOL_COLUMN`).
+    pub tol: f64,
+    /// Value and `gcc-linux-x86_64` tolerance at the xsref commit xsf@92888e60
+    /// runs its own tests against, where they differ from the committed ones.
+    pub xsf_ci: Option<(Complex<f64>, f64)>,
+    /// 1-based line in the CSV file.
+    pub line: usize,
+}
+
+/// The AMOS xsref (`d_cd-cd`) rows of a complex Bessel or Hankel function.
+pub fn amos_xsref_rows(name: &str) -> Vec<AmosXsrefRow> {
+    let text = match name {
+        "complex_jv" => include_str!("../tests/data/xsref/complex_jv.csv"),
+        "complex_jve" => include_str!("../tests/data/xsref/complex_jve.csv"),
+        "complex_yv" => include_str!("../tests/data/xsref/complex_yv.csv"),
+        "complex_yve" => include_str!("../tests/data/xsref/complex_yve.csv"),
+        "complex_iv" => include_str!("../tests/data/xsref/complex_iv.csv"),
+        "complex_ive" => include_str!("../tests/data/xsref/complex_ive.csv"),
+        "complex_kv" => include_str!("../tests/data/xsref/complex_kv.csv"),
+        "complex_kve" => include_str!("../tests/data/xsref/complex_kve.csv"),
+        "complex_hankel1" => include_str!("../tests/data/xsref/complex_hankel1.csv"),
+        "complex_hankel1e" => include_str!("../tests/data/xsref/complex_hankel1e.csv"),
+        "complex_hankel2" => include_str!("../tests/data/xsref/complex_hankel2.csv"),
+        "complex_hankel2e" => include_str!("../tests/data/xsref/complex_hankel2e.csv"),
+        _ => panic!("no AMOS xsref table for {name}"),
+    };
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|(i, l)| {
+            let f: Vec<&str> = l.split(',').collect();
+            assert_eq!(f.len(), 12, "line {}: {l}", i + 1);
+            AmosXsrefRow {
+                v: num(f[0]),
+                z: Complex::new(num(f[1]), num(f[2])),
+                desired: Complex::new(num(f[3]), num(f[4])),
+                fallback: f[5] == "1",
+                // Columns 6..9: clang-darwin-aarch64, gcc-linux-x86_64, other.
+                tol: num(f[6 + TOL_COLUMN]),
+                xsf_ci: (!f[9].is_empty())
+                    .then(|| (Complex::new(num(f[9]), num(f[10])), num(f[11]))),
+                line: i + 1,
+            }
+        })
+        .collect()
+}
+
+/// One row of xsref's complex Airy table (`tests/data/xsref/complex_airy{,e}.csv`).
+#[derive(Debug, Clone)]
+pub struct AiryXsrefRow {
+    /// Complex argument.
+    pub z: Complex<f64>,
+    /// xsref's `(Ai, Ai', Bi, Bi')`, rounded to `f64`.
+    pub desired: [Complex<f64>; 4],
+    /// True where xsref used an older SciPy instead of an arbitrary-precision reference.
+    pub fallback: bool,
+    /// xsref's canonical `gcc-linux-x86_64` tolerance of each output (`TOL_COLUMN`).
+    pub tol: [f64; 4],
+    /// 1-based line in the CSV file.
+    pub line: usize,
+}
+
+/// The complex Airy xsref (`cd-cd_cd_cd_cd`) rows: `"complex_airy"` or `"complex_airye"`.
+pub fn airy_xsref_rows(name: &str) -> Vec<AiryXsrefRow> {
+    let text = match name {
+        "complex_airy" => include_str!("../tests/data/xsref/complex_airy.csv"),
+        "complex_airye" => include_str!("../tests/data/xsref/complex_airye.csv"),
+        _ => panic!("no complex Airy xsref table for {name}"),
+    };
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|(i, l)| {
+            let f: Vec<&str> = l.split(',').collect();
+            assert_eq!(f.len(), 23, "line {}: {l}", i + 1);
+            let c = |k: usize| Complex::new(num(f[2 + 2 * k]), num(f[3 + 2 * k]));
+            // Columns 11..23: 4 outputs for each of clang-darwin-aarch64, gcc-linux-x86_64, other.
+            let t = |k: usize| num(f[11 + 4 * TOL_COLUMN + k]);
+            AiryXsrefRow {
+                z: Complex::new(num(f[0]), num(f[1])),
+                desired: [c(0), c(1), c(2), c(3)],
+                fallback: f[10] == "1",
+                tol: [t(0), t(1), t(2), t(3)],
                 line: i + 1,
             }
         })
@@ -767,6 +953,51 @@ pub fn complex_erf_df64_rows() -> Vec<ComplexRow> {
                 ref_re: (num(f[5]), num(f[6])),
                 ref_im: (num(f[7]), num(f[8])),
                 kind: f[9].to_string(),
+                line: i + 1,
+            }
+        })
+        .collect()
+}
+
+/// One row of `tests/data/complex_misc_df64.csv` (#178): up to two double-double complex
+/// inputs and an integer branch.
+#[derive(Debug, Clone)]
+pub struct ComplexMiscRow {
+    /// Function name (`sinpi`, `cospi`, `log1p`, `expm1`, `xlogy`, `xlog1py`, `lambertw`,
+    /// `kelvin_be`, `kelvin_ke`, `kelvin_bep`, `kelvin_kep`, `modified_fresnel_plus_f`,
+    /// `modified_fresnel_plus_k`, `modified_fresnel_minus_f`, `modified_fresnel_minus_k`).
+    pub func: String,
+    /// First input `((re_hi, re_lo), (im_hi, im_lo))`.
+    pub a0: ((f64, f64), (f64, f64)),
+    /// Second input (zero where unused).
+    pub a1: ((f64, f64), (f64, f64)),
+    /// Branch of `lambertw` (0 elsewhere).
+    pub k: i64,
+    /// Reference `((re_hi, re_lo), (im_hi, im_lo))`.
+    pub reference: ((f64, f64), (f64, f64)),
+    /// Case label.
+    pub kind: String,
+    /// 1-based line in the CSV file.
+    pub line: usize,
+}
+
+/// Parse `tests/data/complex_misc_df64.csv`.
+pub fn complex_misc_df64_rows() -> Vec<ComplexMiscRow> {
+    include_str!("../tests/data/complex_misc_df64.csv")
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|(i, l)| {
+            let f: Vec<&str> = l.split(',').collect();
+            assert_eq!(f.len(), 15, "line {}: {l}", i + 1);
+            let pair = |j: usize| (num(f[j]), num(f[j + 1]));
+            ComplexMiscRow {
+                func: f[0].to_string(),
+                a0: (pair(1), pair(3)),
+                a1: (pair(5), pair(7)),
+                k: f[9].parse().expect("integer branch"),
+                reference: (pair(10), pair(12)),
+                kind: f[14].to_string(),
                 line: i + 1,
             }
         })

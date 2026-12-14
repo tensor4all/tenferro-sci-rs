@@ -13,6 +13,9 @@ repository = "https://github.com/tensor4all/tenferro-sci-rs"
 # banded solvers (#186); krylov 0.4.0 still pins colmat =0.34.0, so the lockfile holds both until krylov moves.
 colmat = { version = "0.36.0", default-features = false, features = ["std"] }
 
+# The scalar minimizer of the GCV choice in `tsci-interpolate`; an independent core used as a dependency.
+tsci-optimize = { path = "crates/tsci-optimize", version = "0.1.0" }
+
 # Exact pin: the families it provides are re-exported by `tsci-specials`.
 few_special_functions = "=0.2.2"
 # Exact pin: re-exported by `tenferro-krylov`, so a user needs one dependency (#105).

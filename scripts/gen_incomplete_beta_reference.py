@@ -97,9 +97,16 @@ def forward(a, b, x, upper=False):
                     - a * mp.log(b)
                 )
 
-            tail = integrate(
-                density, [start + u for u in (0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512)]
-            )
+            if start < a - 1:
+                # Below the mode of u^(a-1) e^-u, integrate the lower tail
+                # itself: 1 - (upper integral) cancels for tiny results.
+                points = [mp.mpf(0)] + [start - start * mp.mpf(2) ** -j for j in range(1, 61)] + [start]
+                return integrate(density, points)
+            # Cover the density peak at u ~ a (width sqrt(a)) before the cut-off.
+            offsets = [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512]
+            while start + offsets[-1] < a + 60 * mp.sqrt(a) + 512:
+                offsets.append(2 * offsets[-1])
+            tail = integrate(density, [start + u for u in offsets])
             return 1 - tail
     if min(a, b) < 100000:
         return mp.betainc(a, b, 0, x, regularized=True)

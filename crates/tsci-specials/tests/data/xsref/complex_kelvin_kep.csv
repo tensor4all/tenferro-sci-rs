@@ -1,0 +1,9 @@
+# imported from scipy/xsref 67a3985835510842802f65343f611af58d84e860 tables/scipy_special_tests/kelvin/*_d-cd_cd_cd_cd.parquet (output out3)
+# by scripts/import_xsref.py on 2026-12-13; xsref is BSD-3-Clause.
+# every input is a (re, im) pair (im = 0 for a real or integer input). dd_re_hi,dd_re_lo,dd_im_hi,dd_im_lo: mpmath 1.3.0 at >= 256 bits at the same inputs (empty: undefined, infinite or non-finite input); python 3.13.18, scipy 1.16.3.
+# columns: a0_re,a0_im,desired_re,desired_im,fallback,tol_clang-darwin-aarch64,tol_gcc-linux-x86_64,tol_other,dd_re_hi,dd_re_lo,dd_im_hi,dd_im_lo
+-1.0,0.0,nan,nan,1,0.0,0.0,7.105427357601002e-15,,,,
+1.0,0.0,-0.6946038911006908,0.3523699133361705,1,1.4254271379152603e-16,0.0,7.105427357601002e-15,-0.6946038911006905,1.9074855972629975e-17,0.3523699133361705,1.947213915131364e-17
+-10.0,0.0,nan,nan,1,0.0,0.0,7.105427357601002e-15,,,,
+10.0,0.0,-0.00031559693447617284,0.0001409138375599196,1,0.0,0.0,7.105427357601002e-15,-0.0003155969344208975,-4.659585339947107e-23,0.00014091383761261612,1.1863788926702422e-20
+2.0,0.0,-0.10660096588105275,0.21980790991960555,1,0.0,0.0,7.105427357601002e-15,-0.10660096588105265,4.259663392385277e-18,0.21980790991960553,-6.859570723013789e-18

@@ -15,6 +15,10 @@
 //! `92888e60c07b78ee6c6709b1d50a4f6079abf43d` (`LICENSE-NOTICE-amos`,
 //! `LICENSE-BSD-3-Clause-xsf`).
 //!
+//! `dd_real.rs` is the part of the qd double-double package (Yozo Hida, Lawrence
+//! Berkeley National Laboratory) that xsf's `cephes/dd_real.h` carries and
+//! `kolmogorov.rs` uses (BSD-3-Clause-LBNL, `LICENSE-BSD-3-Clause-LBNL-qd`).
+//!
 //! `faddeeva.rs` is Steven G. Johnson's Faddeeva package as xsf carries it
 //! (MIT, `LICENSE-MIT-faddeeva`), and `owens_t.rs` Benjamin Sobotta's Owen's T
 //! code (Boost Software License 1.0, `LICENSE-BSL-1.0-boost`).
@@ -28,6 +32,7 @@
 
 pub(crate) mod agm;
 pub(crate) mod amos;
+pub(crate) mod bessel_complex;
 pub(crate) mod besselpoly;
 pub(crate) mod beta;
 pub(crate) mod binom;
@@ -35,6 +40,8 @@ pub(crate) mod carlson;
 pub(crate) mod complex_expint;
 pub(crate) mod complex_gamma;
 pub(crate) mod complex_hypergeom;
+pub(crate) mod complex_misc;
+pub(crate) mod dd_real;
 pub(crate) mod digammainv;
 pub(crate) mod ellip;
 pub(crate) mod erfinv;
@@ -55,6 +62,7 @@ pub(crate) mod k0;
 pub(crate) mod k1;
 pub(crate) mod kelvin;
 pub(crate) mod kn;
+pub(crate) mod kolmogorov;
 pub(crate) mod lambertw;
 pub(crate) mod lanczos;
 pub(crate) mod legendre;
