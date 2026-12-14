@@ -589,10 +589,12 @@ fn hyp1f1_dominant_overflow_resolves_opposite_sign_infinities() {
 fn four_gammas_denominator_pole_returns_exact_zero() {
     fn check<T: Real>() {
         let t = |x| T::from_dd(x, 0.0);
-        // Kummer's theorem at z = -1 with 1 + a/2 - b = -1 (denominator pole).
-        let y = complex::hyp2f1(t(1.0), t(2.5), t(-0.5), Complex::new(t(-1.0), t(0.0)));
-        exact_component(y.re, 0.0);
-        exact_component(y.im, 0.0);
+        // Kummer's theorem at z = -1 with a denominator pole in four_gammas.
+        for (a, b, c) in [(1.0, 2.5, -0.5), (3.0, 3.5, 0.5)] {
+            let y = complex::hyp2f1(t(a), t(b), t(c), Complex::new(t(-1.0), t(0.0)));
+            exact_component(y.re, 0.0);
+            exact_component(y.im, 0.0);
+        }
     }
     check::<f64>();
     #[cfg(feature = "xprec")]
@@ -607,6 +609,97 @@ fn transform2_limit_m_zero_overflow_returns_signed_infinity() {
         let y = complex::hyp2f1(t(-10.5), t(-10.5), t(2.0), Complex::new(t(-1e40), t(0.0)));
         exact_component(y.re, f64::NEG_INFINITY);
         exact_component(y.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
+
+#[test]
+fn hyp2f1_large_c_limit_transforms_avoid_gamma_overflow_and_cancellation() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        // transform2_limit with c = 200 >= 172 (gamma(c) overflows) and heavy cancellation.
+        let y2 = complex::hyp2f1(t(199.5), t(198.5), t(200.0), Complex::new(t(-2.0), t(0.0)));
+        let got2 = y2.re.approx_f64();
+        let ref2 = 3.363_423_871_411_543_4e-95_f64;
+        assert!(
+            got2.is_finite() && (got2 - ref2).abs() <= 1e-12 * ref2.abs(),
+            "got2={y2:?}, expected={ref2:e}"
+        );
+        exact_component(y2.im, 0.0);
+
+        // transform1_limit with c = 200 >= 172 (gamma(c)/(gamma(a)*gamma(b)) = inf/inf).
+        let y1 = complex::hyp2f1(t(100.5), t(99.5), t(200.0), Complex::new(t(0.99), t(0.0)));
+        let got1 = y1.re.approx_f64();
+        let ref1 = 1.461_166_227_411_536_5e52_f64;
+        assert!(
+            got1.is_finite() && (got1 - ref1).abs() <= 1e-12 * ref1.abs(),
+            "got1={y1:?}, expected={ref1:e}"
+        );
+        exact_component(y1.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
+
+#[test]
+fn hyp1f1_a_minus_b_one_overflowing_z_over_b_returns_signed_infinity() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        let y = complex::hyp1f1(t(1.0 + 1e-10), t(1e-10), Complex::new(t(1e300), t(0.0)));
+        assert!(y.re.is_infinite() && y.re > T::zero(), "got={y:?}");
+        exact_component(y.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
+
+#[test]
+fn hyp1f1_negative_integer_a_is_continuous_across_z_norm_100() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        // Continuity across |z| = 100.0 switch (previously a 6-decade jump).
+        let y_at = complex::hyp1f1(t(-50.0), t(1.5), Complex::new(t(100.0), t(0.0)));
+        let y_next = complex::hyp1f1(
+            t(-50.0),
+            t(1.5),
+            Complex::new(t(100.0_f64.next_up()), t(0.0)),
+        );
+        let ref_100 = -3.401_880_716_499_497e19_f64;
+        let got_at = y_at.re.approx_f64();
+        let got_next = y_next.re.approx_f64();
+        assert!(
+            (got_at - ref_100).abs() <= 1e-12 * ref_100.abs(),
+            "at 100: got={got_at:e}, expected={ref_100:e}"
+        );
+        assert!(
+            (got_next - got_at).abs() <= 1e-12 * got_at.abs(),
+            "discontinuity at 100: at={got_at:e}, next_up={got_next:e}"
+        );
+        exact_component(y_at.im, 0.0);
+        exact_component(y_next.im, 0.0);
+
+        // Polynomial evaluations beyond |z| = 100.0 with heavy cancellation.
+        let y_105 = complex::hyp1f1(t(-50.0), t(1.5), Complex::new(t(105.0), t(0.0)));
+        let got_105 = y_105.re.approx_f64();
+        let ref_105 = 1.251_799_148_348_855_7e20_f64;
+        assert!(
+            got_105.is_finite() && (got_105 - ref_105).abs() <= 1e-12 * ref_105.abs(),
+            "hyp1f1(-50, 1.5, 105): got={got_105:e}, expected={ref_105:e}"
+        );
+        exact_component(y_105.im, 0.0);
+
+        let y_80 = complex::hyp1f1(t(-80.0), t(1.5), Complex::new(t(101.0), t(0.0)));
+        let got_80 = y_80.re.approx_f64();
+        let ref_80 = 4.534_512_370_176_673e19_f64;
+        assert!(
+            got_80.is_finite() && (got_80 - ref_80).abs() <= 1e-12 * ref_80.abs(),
+            "hyp1f1(-80, 1.5, 101): got={got_80:e}, expected={ref_80:e}"
+        );
+        exact_component(y_80.im, 0.0);
     }
     check::<f64>();
     #[cfg(feature = "xprec")]
