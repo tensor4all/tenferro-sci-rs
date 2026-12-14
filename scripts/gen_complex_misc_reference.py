@@ -2,8 +2,9 @@
 # requires-python = ">=3.11"
 # dependencies = ["mpmath==1.3.0", "scipy==1.16.3"]
 # ///
-"""Generate and check Df64-specific complex reference fixtures for the complex miscellaneous
-functions (#178): sinpi, cospi, log1p, expm1, xlogy, xlog1py, lambertw and kelvin.
+"""Generate and check complex reference fixtures for the complex miscellaneous
+functions (#178): sinpi, cospi, log1p, expm1, xlogy, xlog1py, lambertw, kelvin,
+and modified_fresnel_plus/minus.
 
 Run with ``uv run scripts/gen_complex_misc_reference.py`` to write
 ``crates/tsci-specials/tests/data/complex_misc_df64.csv``, or pass ``--check`` to verify that
@@ -12,7 +13,8 @@ the committed CSV matches regenerated values.
 The inputs are double-double pairs (both words are kept in the oracle): algorithm switches
 with a pair whose low word alone crosses the switch, configurations with strong cancellation
 (``|1 + z| = 1`` for log1p, ``|y| = 1`` for xlogy, ``e^x cos y = 1`` for expm1), the
-neighbourhood of the Lambert W branch point, and a fixed-seed random sweep. Every value is
+neighbourhood of the Lambert W branch point, negative-x Kelvin and modified Fresnel fixed
+points across all xsf/Df64 regimes, and a fixed-seed random sweep. Every value is
 evaluated with mpmath at increasing working precisions until two consecutive precisions agree
 to 2^-150; the formulas cite the DLMF.
 """
@@ -99,16 +101,30 @@ def ref(fn: str, a0, a1, k: int):
         return mp.lambertw(a0, k)
     if fn.startswith("kelvin_"):
         # ber + i bei = I_0(x e^{i pi/4}) etc. (DLMF 10.61.1-2, 10.29.2-3), x > 0.
+        # For x < 0: Be(x) = Be(-x) (even), Be'(x) = -Be'(-x) (odd); Ke, Ke' are NaN.
         e4 = mp.expjpi(mp.mpf(1) / 4)
-        zz = x * e4
+        ax = abs(x)
+        zz = ax * e4
         if fn == "kelvin_be":
             return mp.besseli(0, zz)
+        if fn == "kelvin_bep":
+            v = e4 * mp.besseli(1, zz)
+            return -v if x < 0 else v
+        if x < 0:
+            raise ValueError(f"{fn} is undefined (NaN) for x < 0")
         if fn == "kelvin_ke":
             return mp.besselk(0, zz)
-        if fn == "kelvin_bep":
-            return e4 * mp.besseli(1, zz)
         if fn == "kelvin_kep":
             return -e4 * mp.besselk(1, zz)
+    if fn.startswith("modified_fresnel_"):
+        # F+-(x) = (sqrt(pi)/2) e^(+-i pi/4) erfc(e^(-+i pi/4) x) (DLMF 7.2.6, 7.2.2),
+        # K+-(x) = e^(-+i(x^2 + pi/4)) F+-(x) / sqrt(pi) (DLMF 7.2.7, xsf's normalization).
+        sign = 1 if "_plus_" in fn else -1
+        e = mp.expjpi(sign * mp.mpf(1) / 4)
+        f = mp.sqrt(mp.pi) / 2 * e * mp.erfc(x / e)
+        if fn.endswith("_f"):
+            return f
+        return mp.expj(-sign * (x * x + mp.pi / 4)) * f / mp.sqrt(mp.pi)
     raise ValueError(fn)
 
 
@@ -226,10 +242,63 @@ def build_cases():
     add("lambertw", ((-1.0, 0.0), (1e-3, 0.0)), "re_w_negative_k1", k=1)
 
     # kelvin: x on both sides of the series/quadrature switches of the real Df64 functions
-    # are checked by kelvin.rs; here the complex combination at a few points with low words.
+    # are checked by kelvin.rs; here the complex combination at a few points with low words,
+    # plus negative-x points (where f64/xsf evaluates at -x and negates Be' while Df64 calls
+    # berp(x)/beip(x) directly) in both double-double and exact-f64 form.
     for fn in ("kelvin_be", "kelvin_ke", "kelvin_bep", "kelvin_kep"):
         for x in ((0.5, 1e-18), (3.0, 1e-16), (12.0, -1e-15), (40.0, 0.0)):
             add(fn, (x, (0.0, 0.0)), f"x{x[0]}")
+    for fn in ("kelvin_be", "kelvin_bep"):
+        for x, label in (
+            ((-0.5, -1e-18), "neg_dd_m0.5"),
+            ((-3.0, -1e-16), "neg_dd_m3.0"),
+            ((-12.0, 1e-15), "neg_dd_m12.0"),
+            ((-55.0, 1e-15), "neg_dd_m55.0"),
+        ):
+            add(fn, (x, (0.0, 0.0)), label)
+        for xv in (-0.5, -2.0, -3.0, -5.5, -12.0, -40.0, -55.0):
+            add(fn, ((xv, 0.0), (0.0, 0.0)), f"neg_f64_m{abs(xv):g}")
+
+    # modified_fresnel_plus/minus: fixed points across all three ffk regimes (|x| <= 2.5 series,
+    # 2.5 < |x| < 5.5 Miller backward recurrence, |x| >= 5.5 12-term asymptotic series) on both
+    # positive and negative axes, pinning the measured accuracy of f64 and the Df64 fallback.
+    mf_points = [
+        (0.0, "zero"),
+        (1.0, "series_1"),
+        (-1.0, "neg_series_1"),
+        (2.48, "series_peak_2.48"),
+        (-2.48, "neg_series_peak_2.48"),
+        (2.5, "switch_2.5_at"),
+        (-2.5, "neg_switch_2.5_at"),
+        (math.nextafter(2.5, 3.0), "switch_2.5_above"),
+        (-math.nextafter(2.5, 3.0), "neg_switch_2.5_above"),
+        (4.0, "miller_4"),
+        (-4.0, "neg_miller_4"),
+        (5.41, "miller_peak_5.41"),
+        (-5.41, "neg_miller_peak_5.41"),
+        (math.nextafter(5.5, 0.0), "switch_5.5_below"),
+        (-math.nextafter(5.5, 0.0), "neg_switch_5.5_below"),
+        (5.5, "switch_5.5_at"),
+        (-5.5, "neg_switch_5.5_at"),
+        (6.0, "asymp_6"),
+        (-6.0, "neg_asymp_6"),
+        (10.0, "asymp_10"),
+        (-10.0, "neg_asymp_10"),
+        (18.8, "asymp_non_dyadic_18.8"),
+        (-18.8, "neg_asymp_non_dyadic_18.8"),
+        (100.0, "asymp_100"),
+        (-100.0, "neg_asymp_100"),
+        (1000.0, "asymp_1000"),
+        (-1000.0, "neg_asymp_1000"),
+    ]
+    for fn in (
+        "modified_fresnel_plus_f",
+        "modified_fresnel_plus_k",
+        "modified_fresnel_minus_f",
+        "modified_fresnel_minus_k",
+    ):
+        for xv, label in mf_points:
+            add(fn, ((xv, 0.0), (0.0, 0.0)), label)
 
     # Fixed-seed random sweep (seed 178): log-uniform moduli, uniform phases, random low words.
     rng = random.Random(178)
