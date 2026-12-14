@@ -159,6 +159,13 @@
 //! | `stdtr(df, t)` | [`stdtr`] | `f64` only, `1e-12 + 64 ε abs(ln p)` relative to the smaller tail `p` (`ε = 2^-52`), plus 4 minimum-subnormal units; no `Df64` version |
 //! | `stdtrit(df, p)` | [`stdtrit`] | `f64` only, `1e-12 (1 + κ)` relative, `κ` the quantile's condition number; `±∞` at `p = 0, 1` (SciPy: NaN); no `Df64` version |
 //! | `stdtridf(p, t)` | [`stdtridf`] | `f64` only, backward error `1e-12` of the smaller tail and forward `1e-12 (1 + κ)`; NaN where no `df` solves it (SciPy: CDFLIB's search bounds); no `Df64` version |
+//! | `kolmogorov(x)`, `_kolmogc(x)` | [`kolmogorov`], [`kolmogc`] | `f64` only, `2 ε (4 + abs(ln p)) p` (`ε = 2^-52`); `kolmogc` is 0 for `x <= π/√5968` (true value below 1e-317); no `Df64` version |
+//! | `_kolmogp(x)` | [`kolmogp`] | `f64` only, as `kolmogorov` for the value; `-0` while `exp(-π²/(8x²))` underflows (`x < 0.04069`, true value below 1e-317); no `Df64` version |
+//! | `kolmogi(p)`, `_kolmogci(p)` | [`kolmogi`], [`kolmogci`] | `f64` only, `8 ε` relative; no `Df64` version |
+//! | `smirnov(n, d)` | [`smirnov`] | `f64` only, `2 ε (4 + abs(ln p)) p` for `n <= 10^6`; above, xsf's approximation `exp(-(6nd+1)²/(18n))` (not to `f64` precision); `n` is an `i64` (SciPy: NaN above `2^31 - 1`); no `Df64` version |
+//! | `_smirnovc(n, d)` | [`smirnovc`] | `f64` only, as `smirnov`, plus an absolute `32 ε` where `n d > 1` (formed as `1 - smirnov` there); no `Df64` version |
+//! | `_smirnovp(n, d)` | [`smirnovp`] | `f64` only, as `smirnov`, plus an absolute `4 n ε smirnov(n, d)` where `n d > 1`; at `d = 1/n`, where it jumps by 1, the mean of the one-sided limits; no `Df64` version |
+//! | `smirnovi(n, p)`, `_smirnovci(n, p)` | [`smirnovi`], [`smirnovci`] | `f64` only, `8 ε` relative; no `Df64` version |
 //! | `eval_jacobi(n, α, β, x)`, integer `n` | [`eval_jacobi_int`] | 1e-28 away from zeros, in general `(n + 1) ε` times the largest term of the recurrence over the result (`α + β` not a negative integer below `-1`; NaN there) |
 //! | `eval_sh_jacobi(n, p, q, x)`, integer `n` | [`eval_sh_jacobi_int`] | 1e-28 |
 //! | `eval_gegenbauer(n, α, x)`, integer `n` | [`eval_gegenbauer_int`] | 1e-28 |
@@ -355,6 +362,7 @@ mod distributions;
 mod extra_specials;
 mod gauss_roots;
 mod generic;
+mod kolmogorov;
 mod legendre_derivatives;
 mod poisson;
 mod powm1;
@@ -383,6 +391,10 @@ pub use gauss_roots::{
     roots_sh_chebyt, roots_sh_chebyu, roots_sh_jacobi, roots_sh_legendre,
 };
 pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
+pub use kolmogorov::{
+    kolmogc, kolmogci, kolmogi, kolmogorov, kolmogp, smirnov, smirnovc, smirnovci, smirnovi,
+    smirnovp,
+};
 pub use legendre_derivatives::{
     assoc_laguerre, assoc_legendre_p_all, legendre_p_all, sph_harm_y, sph_harm_y_all,
     sph_legendre_p_all, LegendreAllError,
