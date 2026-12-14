@@ -502,3 +502,113 @@ fn strict_comparator_rejects_subnormal_and_classification_errors() {
         "complex_hyp2f1"
     ));
 }
+
+#[test]
+fn wide_complex_overflow_zero_limb_returns_signed_infinity() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        // 2F1(-1100, 2; 1; -1) = 1102 * 2^1099 ≈ 7.484e333 overflows to (+inf, 0.0).
+        let y = complex::hyp2f1(t(-1100.0), t(2.0), t(1.0), Complex::new(t(-1.0), t(0.0)));
+        exact_component(y.re, f64::INFINITY);
+        exact_component(y.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
+
+#[test]
+fn hyp1f1_large_negative_z_with_initial_asymptotic_hump() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        let expected = 9.488_445_817_437_895e-12_f64;
+        let y = complex::hyp1f1(t(10.5), t(250.0), Complex::new(t(-2500.0), t(0.0)));
+        let got = y.re.approx_f64();
+        assert!(
+            got.is_finite() && (got - expected).abs() <= 1e-12 * expected.abs(),
+            "got={y:?}, expected={expected:e}"
+        );
+        exact_component(y.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
+
+#[test]
+fn hyp1f1_large_negative_z_with_overflowing_reflected_series() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        let expected = 5.654_219_947_612_688e-64_f64;
+        let y = complex::hyp1f1(t(100.5), t(500.0), Complex::new(t(-1500.0), t(0.0)));
+        let got = y.re.approx_f64();
+        assert!(
+            got.is_finite() && (got - expected).abs() <= 1e-12 * expected.abs(),
+            "got={y:?}, expected={expected:e}"
+        );
+        exact_component(y.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
+
+#[test]
+fn hyp1f1_large_positive_z_with_large_b_is_finite() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        let expected = 8.987_606_746_943_202e279_f64;
+        let y = complex::hyp1f1(t(10.5), t(1000.0), Complex::new(t(2500.0), t(0.0)));
+        let got = y.re.approx_f64();
+        assert!(
+            got.is_finite() && (got - expected).abs() <= 1e-12 * expected.abs(),
+            "got={y:?}, expected={expected:e}"
+        );
+        exact_component(y.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
+
+#[test]
+fn hyp1f1_dominant_overflow_resolves_opposite_sign_infinities() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        // Dominant term is ~ -4.4386e42795; subdominant term also overflows with + sign.
+        let y = complex::hyp1f1(t(-200.25), t(1.5), Complex::new(t(1e5), t(0.0)));
+        exact_component(y.re, f64::NEG_INFINITY);
+        exact_component(y.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
+
+#[test]
+fn four_gammas_denominator_pole_returns_exact_zero() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        // Kummer's theorem at z = -1 with 1 + a/2 - b = -1 (denominator pole).
+        let y = complex::hyp2f1(t(1.0), t(2.5), t(-0.5), Complex::new(t(-1.0), t(0.0)));
+        exact_component(y.re, 0.0);
+        exact_component(y.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
+
+#[test]
+fn transform2_limit_m_zero_overflow_returns_signed_infinity() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        // 2F1(-10.5, -10.5; 2; -1e40) ≈ -2.3822e420 overflows to (-inf, 0.0).
+        let y = complex::hyp2f1(t(-10.5), t(-10.5), t(2.0), Complex::new(t(-1e40), t(0.0)));
+        exact_component(y.re, f64::NEG_INFINITY);
+        exact_component(y.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}

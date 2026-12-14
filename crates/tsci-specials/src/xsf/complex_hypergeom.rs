@@ -208,32 +208,109 @@ impl WideComplex {
         e(&self.re).max(e(&self.im))
     }
     fn value(&self) -> Complex<f64> {
-        fn rounded(x: &B, cc: &mut Consts) -> f64 {
-            let Ok((sign, digits, exp)) = x.convert_to_radix(Radix::Bin, R::ToEven, cc) else {
-                return f64::NAN;
-            };
-            let mut value = 0.0;
-            for (j, chunk) in digits.chunks(32).take(3).enumerate() {
-                let n = chunk.iter().fold(0_u64, |a, &b| (a << 1) | u64::from(b));
-                // Scale after converting the chunk, preserving subnormals.
-                let e = exp - (j * 32 + chunk.len()) as i32;
-                value += if e < -1022 {
-                    (n as f64 * 2.0_f64.powi(e + 64)) * 2.0_f64.powi(-64)
-                } else {
-                    n as f64 * 2.0_f64.powi(e)
-                };
-            }
-            if sign == Sign::Neg {
-                -value
-            } else {
-                value
-            }
-        }
         let Ok(mut cc) = Consts::new() else {
             return cnan();
         };
-        Complex::new(rounded(&self.re, &mut cc), rounded(&self.im, &mut cc))
+        Complex::new(
+            rounded_shifted(&self.re, 0, &mut cc),
+            rounded_shifted(&self.im, 0, &mut cc),
+        )
     }
+    /// Return `(mantissa, shift)` with `self ≈ mantissa * 2^shift` and
+    /// `mantissa` normalized into `max(|re|, |im|) ∈ [0.5, 1)` (or `(0, 0)`).
+    fn scaled_value(&self) -> (Complex<f64>, i32) {
+        if self.re.is_zero() && self.im.is_zero() {
+            return (ZERO, 0);
+        }
+        let shift = self.exponent();
+        let Ok(mut cc) = Consts::new() else {
+            return (cnan(), 0);
+        };
+        (
+            Complex::new(
+                rounded_shifted(&self.re, shift, &mut cc),
+                rounded_shifted(&self.im, shift, &mut cc),
+            ),
+            shift,
+        )
+    }
+}
+
+/// Convert `x * 2^(-shift)` to `f64`, guarding overflow (`shifted_exp > 1024`)
+/// and zero 32-bit limbs so `0.0 * inf` cannot form `NaN`.
+fn rounded_shifted(x: &B, shift: i32, cc: &mut Consts) -> f64 {
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    if x.is_inf_pos() {
+        return f64::INFINITY;
+    }
+    if x.is_inf_neg() {
+        return f64::NEG_INFINITY;
+    }
+    if x.is_zero() {
+        return if x.sign() == Some(Sign::Neg) {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    let Ok((sign, digits, exp)) = x.convert_to_radix(Radix::Bin, R::ToEven, cc) else {
+        return f64::NAN;
+    };
+    let shifted_exp = exp.saturating_sub(shift);
+    if !digits.is_empty() && digits[0] != 0 {
+        if shifted_exp > 1024 {
+            return if sign == Sign::Neg {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
+        }
+        if shifted_exp < -1075 {
+            return if sign == Sign::Neg { -0.0 } else { 0.0 };
+        }
+    }
+    let mut value = 0.0;
+    for (j, chunk) in digits.chunks(32).take(3).enumerate() {
+        let n = chunk.iter().fold(0_u64, |a, &b| (a << 1) | u64::from(b));
+        if n == 0 {
+            continue;
+        }
+        // Scale after converting the chunk, preserving subnormals.
+        let e = shifted_exp - (j * 32 + chunk.len()) as i32;
+        value += if e < -1022 {
+            (n as f64 * 2.0_f64.powi(e + 64)) * 2.0_f64.powi(-64)
+        } else if e > 1023 {
+            f64::INFINITY
+        } else {
+            n as f64 * 2.0_f64.powi(e)
+        };
+    }
+    if sign == Sign::Neg {
+        -value
+    } else {
+        value
+    }
+}
+
+/// Compute `x + shift * ln(2)` at 128 bits so large opposite-sign terms do not
+/// lose precision to binary64 cancellation.
+fn add_scaled_ln2(x: f64, shift: i32) -> f64 {
+    if shift == 0 || !x.is_finite() {
+        return x;
+    }
+    let Ok(mut cc) = Consts::new() else {
+        return x + f64::from(shift) * core::f64::consts::LN_2;
+    };
+    const P: usize = 128;
+    let ln2 = B::from_f64(2.0, P).ln(P, R::ToEven, &mut cc);
+    let sum = B::from_f64(x, P).add(
+        &B::from_f64(f64::from(shift), P).mul(&ln2, P, R::ToEven),
+        P,
+        R::ToEven,
+    );
+    rounded_shifted(&sum, 0, &mut cc)
 }
 
 /// An optional second numerator distinguishes 2F1 from 1F1. At most three
@@ -272,6 +349,20 @@ fn precise_series_at(
     inputs: impl Fn(usize) -> (B, Option<B>, B, WideComplex),
     precisions: &[usize],
 ) -> Option<Complex<f64>> {
+    precise_series_wide(a, b, c, z, inputs, precisions, MAXITER).map(|s| s.value())
+}
+
+/// Core arbitrary-precision series evaluator returning the unrounded
+/// [`WideComplex`] sum, preserving exponents far outside the `f64` range.
+fn precise_series_wide(
+    a: f64,
+    b: Option<f64>,
+    c: f64,
+    z: Complex<f64>,
+    inputs: impl Fn(usize) -> (B, Option<B>, B, WideComplex),
+    precisions: &[usize],
+    max_iter: usize,
+) -> Option<WideComplex> {
     if !a.is_finite()
         || !c.is_finite()
         || b.is_some_and(|b| !b.is_finite())
@@ -279,18 +370,22 @@ fn precise_series_at(
     {
         return None;
     }
+    let min_terms = (-a).max(-c).max(b.map_or(0.0, |b| -b));
+    if min_terms >= max_iter as f64 {
+        return None;
+    }
     for &p in precisions {
         let (aa, bb, cc, zz) = inputs(p);
         let mut term = WideComplex::new(ONE, p);
         let mut sum = term.clone();
         let mut largest = 1;
-        for k in 0..MAXITER {
+        for k in 0..max_iter {
             let kk = B::from_f64(k as f64, p);
             let ak = aa.add(&kk, p, R::ToEven);
             let bk = bb.as_ref().map(|b| b.add(&kk, p, R::ToEven));
             if ak.is_zero() || bk.as_ref().is_some_and(B::is_zero) {
                 if sum.exponent() + p as i32 > largest + 80 {
-                    return Some(sum.value());
+                    return Some(sum);
                 }
                 break;
             }
@@ -323,7 +418,7 @@ fn precise_series_at(
                 && term.exponent() as f64 + (1.0 / (1.0 - q)).log2() < sum.exponent() as f64 - 90.0
             {
                 if sum.exponent() + p as i32 > largest + 80 {
-                    return Some(sum.value());
+                    return Some(sum);
                 }
                 break;
             }
@@ -476,7 +571,21 @@ fn four_gammas_lanczos(u: f64, v: f64, w: f64, x: f64) -> f64 {
     result
 }
 
+fn is_nonpos_int(x: f64) -> bool {
+    x.is_finite() && x <= 0.0 && x == x.trunc()
+}
+
 fn four_gammas(mut u: f64, mut v: f64, mut w: f64, mut x: f64) -> f64 {
+    if is_nonpos_int(u) || is_nonpos_int(v) {
+        return f64::NAN;
+    }
+    if is_nonpos_int(w) || is_nonpos_int(x) {
+        return if u.is_finite() && v.is_finite() && w.is_finite() && x.is_finite() {
+            0.0
+        } else {
+            f64::NAN
+        };
+    }
     if v.abs() > u.abs() {
         core::mem::swap(&mut u, &mut v);
     }
@@ -644,24 +753,85 @@ fn transform2_limit(a: f64, b: f64, c: f64, m: f64, z: Complex<f64>) -> Complex<
     if !m.is_finite() || !(0.0..=f64::from(MAX_TERMINATING)).contains(&m) {
         return cnan();
     }
-    let mut term = Complex::new(gamma(m) * rgamma(c - b), 0.0);
-    let mut k = 0.0;
-    let finite = series_fixed(
-        || {
-            let output = term;
-            term = cdiv(
-                term * (b + k) * (c - b - k - 1.0) / ((k + 1.0) * (m - k - 1.0)),
-                z,
-            );
-            k += 1.0;
-            output
-        },
-        m,
-    );
-    let mut result = gamma(c) * rgamma(a) * cpow(-z, -b);
-    result *= finite;
+    let log_neg_z = if z.im == 0.0 && z.re < 0.0 {
+        Complex::new((-z.re).ln(), 0.0)
+    } else {
+        cln(-z)
+    };
+    let finite = if m != 0.0 {
+        let mut term = Complex::new(gamma(m) * rgamma(c - b), 0.0);
+        let mut k = 0.0;
+        series_fixed(
+            || {
+                let output = term;
+                term = cdiv(
+                    term * (b + k) * (c - b - k - 1.0) / ((k + 1.0) * (m - k - 1.0)),
+                    z,
+                );
+                k += 1.0;
+                output
+            },
+            m,
+        )
+    } else {
+        ZERO
+    };
+    let finite_part = if m != 0.0 {
+        let prod = gamma(c) * rgamma(a) * cpow(-z, -b) * finite;
+        if (prod.re.is_nan() || prod.im.is_nan())
+            && finite.re.is_finite()
+            && finite.im.is_finite()
+            && !is_nonpos_int(c)
+        {
+            if is_nonpos_int(a) {
+                ZERO
+            } else {
+                let e = Complex::new(gammaln(c) - gammaln(a), 0.0) - b * log_neg_z;
+                exp_times(e, finite * (gammasgn(c) * gammasgn(a)))
+            }
+        } else {
+            prod
+        }
+    } else {
+        ZERO
+    };
+    let series = transform2_limit_series(a, b, c, m, z);
     let prefactor = gamma(c) * (rgamma(a) * rgamma(c - b) * cpow(-z, -a));
-    result + prefactor * transform2_limit_series(a, b, c, m, z)
+    let tail = prefactor * series;
+    let tail = if (tail.re.is_nan() || tail.im.is_nan())
+        && series.re.is_finite()
+        && series.im.is_finite()
+        && !is_nonpos_int(c)
+    {
+        if is_nonpos_int(a) || is_nonpos_int(c - b) {
+            ZERO
+        } else {
+            let e = Complex::new(gammaln(c) - gammaln(a) - gammaln(c - b), 0.0) - a * log_neg_z;
+            exp_times(e, series * (gammasgn(c) * gammasgn(a) * gammasgn(c - b)))
+        }
+    } else {
+        tail
+    };
+    if m == 0.0 {
+        return tail;
+    }
+    let sum = finite_part + tail;
+    if (sum.re.is_nan() || sum.im.is_nan())
+        && finite.re.is_finite()
+        && finite.im.is_finite()
+        && series.re.is_finite()
+        && series.im.is_finite()
+        && !is_nonpos_int(c)
+        && !is_nonpos_int(a)
+        && !is_nonpos_int(c - b)
+    {
+        let e1 = Complex::new(gammaln(c) - gammaln(a), 0.0) - b * log_neg_z;
+        let w1 = finite * (gammasgn(c) * gammasgn(a));
+        let e2 = Complex::new(gammaln(c) - gammaln(a) - gammaln(c - b), 0.0) - a * log_neg_z;
+        let w2 = series * (gammasgn(c) * gammasgn(a) * gammasgn(c - b));
+        return add_exp_terms(e1, w1, e2, w2);
+    }
+    sum
 }
 
 /// López–Temme expansion (2013), covering the regions around exp(±iπ/3)
@@ -879,21 +1049,219 @@ pub(crate) fn hyp1f1(a: f64, b: f64, z: Complex<f64>) -> Complex<f64> {
 
 /// `exp(e) * w`, applying the phase before the magnitude: neither an
 /// intermediate overflow nor an `inf * 0` component turns a representable or
-/// signed-infinite product into NaN, and a zero component stays zero.
+/// signed-infinite product into NaN, and an exact zero component stays `+0.0`.
 fn exp_times(e: Complex<f64>, w: Complex<f64>) -> Complex<f64> {
     let scale = w.re.abs().max(w.im.abs());
     if scale == 0.0 {
         return ZERO;
     }
-    let direction = Complex::new(0.0, e.im).exp() * (w / scale);
+    let unit = w / scale;
+    let direction = if e.im == 0.0 {
+        unit
+    } else {
+        Complex::new(0.0, e.im).exp() * unit
+    };
     let component = |v: f64| {
         if v == 0.0 {
-            v
+            0.0
         } else {
             (v.abs().ln() + scale.ln() + e.re).exp().copysign(v)
         }
     };
     Complex::new(component(direction.re), component(direction.im))
+}
+
+/// `exp(e1) * w1 + exp(e2) * w2`, resolving `inf + (-inf)` via the dominant
+/// exponential magnitude while preserving exact finite sums and tiny
+/// orthogonal components.
+fn add_exp_terms(
+    e1: Complex<f64>,
+    w1: Complex<f64>,
+    e2: Complex<f64>,
+    w2: Complex<f64>,
+) -> Complex<f64> {
+    let s1 = w1.re.abs().max(w1.im.abs());
+    let s2 = w2.re.abs().max(w2.im.abs());
+    if s1 == 0.0 {
+        return exp_times(e2, w2);
+    }
+    if s2 == 0.0 {
+        return exp_times(e1, w1);
+    }
+    let m1 = e1.re + s1.ln();
+    let m2 = e2.re + s2.ln();
+    if m1.is_nan() || m2.is_nan() {
+        return cnan();
+    }
+    let t1 = exp_times(e1, w1);
+    let t2 = exp_times(e2, w2);
+    let sum = t1 + t2;
+    if !sum.re.is_nan() && !sum.im.is_nan() {
+        return sum;
+    }
+    let (e_hi, w_hi, s_hi, m_hi, e_lo, w_lo, s_lo, m_lo) = if m1 >= m2 {
+        (e1, w1, s1, m1, e2, w2, s2, m2)
+    } else {
+        (e2, w2, s2, m2, e1, w1, s1, m1)
+    };
+    let dm = m_lo - m_hi;
+    let rot = |im: f64, unit: Complex<f64>| {
+        if im == 0.0 {
+            unit
+        } else {
+            Complex::new(0.0, im).exp() * unit
+        }
+    };
+    let u_hi = rot(e_hi.im, w_hi / s_hi);
+    let u_lo = rot(e_lo.im, w_lo / s_lo);
+    let combined = u_hi + u_lo * dm.exp();
+    let component = |v: f64, direct: f64| {
+        if !direct.is_nan() {
+            direct
+        } else if v == 0.0 {
+            f64::NAN
+        } else {
+            (v.abs().ln() + m_hi).exp().copysign(v)
+        }
+    };
+    Complex::new(
+        component(combined.re, sum.re),
+        component(combined.im, sum.im),
+    )
+}
+
+enum AsympSum {
+    /// Converged to binary64 accuracy: value = mantissa * 2^shift.
+    Converged(Complex<f64>, i32),
+    /// Entered the shrinking regime (`r < 0.75`) without reaching full
+    /// precision; carries an upper bound on `ln(|sum|)`.
+    BoundedLog(f64),
+    /// Did not enter a valid asymptotic regime.
+    Diverged,
+}
+
+/// Evaluate the asymptotic series `2F0(p, q; ; ±1/z)` for `|z| > 100`.
+/// Allows initial growth (e.g. when `|p*q| > |z|` with opposite-sign factors)
+/// and switches to `WideComplex` if an initial hump causes cancellation.
+fn asymptotic_2f0(p: f64, q: f64, z: Complex<f64>, neg_inv: bool) -> AsympSum {
+    const K_MAX: usize = 400;
+    let w = if neg_inv { cdiv(-ONE, z) } else { cdiv(ONE, z) };
+    let w_abs = w.norm();
+    // By AM-GM, when p, q >= 1 the ratio (p+k)(q+k)/((k+1)|z|) is bounded
+    // below by (sqrt(p-1) + sqrt(q-1))^2 / |z| for all k >= 0.
+    if p >= 1.0 && q >= 1.0 {
+        let min_ratio = ((p - 1.0).sqrt() + (q - 1.0).sqrt()).powi(2) * w_abs;
+        if min_ratio >= 0.99 {
+            return AsympSum::Diverged;
+        }
+    }
+    let mut sum = ONE;
+    let mut term = ONE;
+    let mut largest = 1.0_f64;
+    let mut saw_small_ratio = false;
+    let mut best_bound = f64::INFINITY;
+    let mut needs_wide = false;
+    for k in 0..K_MAX {
+        let kf = k as f64;
+        let ratio_num = (p + kf) * (q + kf) / (kf + 1.0);
+        if ratio_num == 0.0 {
+            if sum.re.is_finite() && sum.im.is_finite() && largest <= 8.0 * sum.norm() {
+                return AsympSum::Converged(sum, 0);
+            }
+            needs_wide = true;
+            break;
+        }
+        let r = ratio_num.abs() * w_abs;
+        let next_r = ((p + kf + 1.0) * (q + kf + 1.0) / (kf + 2.0)).abs() * w_abs;
+        if p + kf > 0.0 && q + kf > 0.0 && r >= 1.0 && next_r >= r {
+            break;
+        }
+        let next = term * w * ratio_num;
+        if !next.re.is_finite() || !next.im.is_finite() {
+            // Check in log-space whether ratios ever shrink within K_MAX.
+            let mut enters_shrink = saw_small_ratio;
+            if !enters_shrink {
+                for j in k..K_MAX {
+                    let jf = j as f64;
+                    let rj = ((p + jf) * (q + jf) / (jf + 1.0)).abs() * w_abs;
+                    if rj < 0.75 {
+                        enters_shrink = true;
+                        break;
+                    }
+                    let rj_next = ((p + jf + 1.0) * (q + jf + 1.0) / (jf + 2.0)).abs() * w_abs;
+                    if p + jf > 0.0 && q + jf > 0.0 && rj >= 1.0 && rj_next >= rj {
+                        break;
+                    }
+                }
+            }
+            needs_wide = enters_shrink;
+            break;
+        }
+        if r < 0.75 {
+            saw_small_ratio = true;
+            let bound = sum.norm() + 16.0 * next.norm() + 1e-13 * largest;
+            if bound < best_bound {
+                best_bound = bound;
+            }
+        }
+        term = next;
+        sum += term;
+        largest = largest.max(term.norm());
+        if r < 0.75 && next_r < 0.75 && term.norm() <= 0.25 * f64::EPSILON * sum.norm() {
+            if largest <= 8.0 * sum.norm() {
+                return AsympSum::Converged(sum, 0);
+            }
+            needs_wide = true;
+            break;
+        }
+    }
+    if needs_wide {
+        for &prec in &[256_usize, 512] {
+            let pp = B::from_f64(p, prec);
+            let qq = B::from_f64(q, prec);
+            let num = WideComplex::new(if neg_inv { -ONE } else { ONE }, prec);
+            let ww = num.div(&WideComplex::new(z, prec), prec);
+            let mut w_term = WideComplex::new(ONE, prec);
+            let mut w_sum = w_term.clone();
+            let mut largest_exp = 1_i32;
+            for k in 0..K_MAX {
+                let kf = k as f64;
+                let kk = B::from_f64(kf, prec);
+                let pk = pp.add(&kk, prec, R::ToEven);
+                let qk = qq.add(&kk, prec, R::ToEven);
+                if pk.is_zero() || qk.is_zero() {
+                    if w_sum.exponent() + prec as i32 > largest_exp + 80 {
+                        let (mantissa, shift) = w_sum.scaled_value();
+                        return AsympSum::Converged(mantissa, shift);
+                    }
+                    break;
+                }
+                let r = ((p + kf) * (q + kf) / (kf + 1.0)).abs() * w_abs;
+                let next_r = ((p + kf + 1.0) * (q + kf + 1.0) / (kf + 2.0)).abs() * w_abs;
+                if p + kf > 0.0 && q + kf > 0.0 && r >= 1.0 && next_r >= r {
+                    break;
+                }
+                let factor =
+                    pk.mul(&qk, prec, R::ToEven)
+                        .div(&B::from_f64(kf + 1.0, prec), prec, R::ToEven);
+                w_term = w_term.mul(&ww, prec).scale(&factor, prec);
+                w_sum = w_sum.add(&w_term, prec);
+                largest_exp = largest_exp.max(w_term.exponent());
+                if r < 0.75 && next_r < 0.75 && w_term.exponent() < w_sum.exponent() - 70 {
+                    if w_sum.exponent() + prec as i32 > largest_exp + 80 {
+                        let (mantissa, shift) = w_sum.scaled_value();
+                        return AsympSum::Converged(mantissa, shift);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if saw_small_ratio && best_bound.is_finite() && best_bound > 0.0 {
+        AsympSum::BoundedLog(best_bound.ln())
+    } else {
+        AsympSum::Diverged
+    }
 }
 
 /// Large-|z| expansion of M(a,b,z), DLMF 13.7.2, independently written (not
@@ -902,10 +1270,12 @@ fn exp_times(e: Complex<f64>, w: Complex<f64>) -> Complex<f64> {
 /// uses the 500-term Maclaurin series whenever the transformed `a` is negative.
 /// For |Re z| >= 710 that returns NaN (inf * 0) at finite values such as
 /// M(1/2,3/2,-710) = sqrt(pi) erf(sqrt(710)) / (2 sqrt(710)), and for negative
-/// transformed `a` a wrong finite value already below that. Here both sums
-/// must converge to binary64 rounding, and every exponential, power and
-/// gamma ratio is combined in one exponent before scaling. Returns `None`
-/// otherwise, leaving the xsf path unchanged.
+/// transformed `a` a wrong finite value already below that. Here dominant sums
+/// must converge to binary64 rounding (with arbitrary-precision retry across
+/// initial humps), exponentially subdominant terms may be bounded instead of
+/// converging to full precision, and every exponential, power and gamma ratio
+/// is combined in one exponent before scaling. Returns `None` otherwise,
+/// leaving the fallback paths unchanged.
 fn kummer_asymptotic(a: f64, b: f64, z: Complex<f64>) -> Option<Complex<f64>> {
     if !z.re.is_finite() || !z.im.is_finite() || !a.is_finite() || !b.is_finite() {
         return None;
@@ -917,46 +1287,19 @@ fn kummer_asymptotic(a: f64, b: f64, z: Complex<f64>) -> Option<Complex<f64>> {
     } else {
         (a, z, ZERO)
     };
-    let pole = |x: f64| x <= 0.0 && x == x.trunc();
-    if pole(b) {
+    if is_nonpos_int(b) {
         return None;
     }
     // 1/Gamma(b-a) = 0 or 1/Gamma(a) = 0 removes that term entirely.
-    let (first, second) = (!pole(b - a), !pole(a));
-    let inverse = cdiv(ONE, z);
-    let mut s1 = ONE;
-    let mut s2 = ONE;
-    let mut t1 = ONE;
-    let mut t2 = ONE;
-    let mut converged = (!first, !second);
-    for k in 0..200 {
-        let k = f64::from(k);
-        if !converged.0 {
-            let next = -t1 * inverse * ((a + k) * (a - b + 1.0 + k) / (k + 1.0));
-            if next.norm() > t1.norm() {
-                return None;
-            }
-            t1 = next;
-            s1 += t1;
-            converged.0 = t1.norm() <= 0.25 * f64::EPSILON * s1.norm();
-        }
-        if !converged.1 {
-            let next = t2 * inverse * ((b - a + k) * (1.0 - a + k) / (k + 1.0));
-            if next.norm() > t2.norm() {
-                return None;
-            }
-            t2 = next;
-            s2 += t2;
-            converged.1 = t2.norm() <= 0.25 * f64::EPSILON * s2.norm();
-        }
-        if converged.0 && converged.1 {
-            break;
-        }
-    }
-    if !(converged.0 && converged.1) {
+    let (first, second) = (!is_nonpos_int(b - a), !is_nonpos_int(a));
+    if !first && !second {
         return None;
     }
-    let log_z = cln(z);
+    let log_z = if z.im == 0.0 && z.re > 0.0 {
+        Complex::new(z.re.ln(), 0.0)
+    } else {
+        cln(z)
+    };
     let lgb = gammaln(b);
     // e^{+-i pi a} z^{-a} / Gamma(b-a): the phase sign follows arg z (DLMF
     // 13.7.2); on the positive real axis, as in xsf, the average cos(pi a).
@@ -967,37 +1310,128 @@ fn kummer_asymptotic(a: f64, b: f64, z: Complex<f64>) -> Option<Complex<f64>> {
     };
     // Rotate by the (possibly huge) exact Im z and Im shift separately, so
     // their rounding is not added to the small phase terms first.
-    let cis = |t: f64| Complex::new(t.cos(), t.sin());
-    let e1 = Complex::new(
+    let cis = |t: f64| {
+        if t == 0.0 {
+            ONE
+        } else {
+            Complex::new(t.cos(), t.sin())
+        }
+    };
+    let e1_base = Complex::new(
         lgb - gammaln(b - a) - a * log_z.re - shift.re,
         phase - a * log_z.im,
     );
-    let w1 = s1 * cis(-shift.im) * (cfac * gammasgn(b) * gammasgn(b - a));
-    let e2 = Complex::new(
+    let e2_base = Complex::new(
         lgb - gammaln(a) + (z.re - shift.re) + (a - b) * log_z.re,
         (a - b) * log_z.im,
     );
-    let w2 = s2 * cis(z.im - shift.im) * (gammasgn(b) * gammasgn(a));
-    let value = match (first, second) {
-        (true, true) => exp_times(e1, w1) + exp_times(e2, w2),
-        (true, false) => exp_times(e1, w1),
-        (false, true) => exp_times(e2, w2),
-        (false, false) => return None,
+    let res1 = if first {
+        asymptotic_2f0(a, a - b + 1.0, z, true)
+    } else {
+        AsympSum::Diverged
+    };
+    let res2 = if second {
+        asymptotic_2f0(b - a, 1.0 - a, z, false)
+    } else {
+        AsympSum::Diverged
+    };
+    // Integral bound on ln(|z^a U(a,b,z)|) for a > 0, Re(z) >= 0 (DLMF 13.4.4):
+    // |1 + t/z| >= 1, and |1 + t/z| <= exp(t/|z|).
+    let s1_integral_log_bound = || -> Option<f64> {
+        if a <= 0.0 {
+            return None;
+        }
+        let p = b - a - 1.0;
+        if p <= 0.0 {
+            Some(0.0)
+        } else if p < 0.99 * z.norm() {
+            Some(-a * (-p / z.norm()).ln_1p())
+        } else {
+            None
+        }
+    };
+    let make_term1 = |m1: Complex<f64>, sh1: i32| {
+        let e1 = Complex::new(add_scaled_ln2(e1_base.re, sh1), e1_base.im);
+        let w1 = m1 * cis(-shift.im) * (cfac * gammasgn(b) * gammasgn(b - a));
+        (e1, w1)
+    };
+    let make_term2 = |m2: Complex<f64>, sh2: i32| {
+        let e2 = Complex::new(add_scaled_ln2(e2_base.re, sh2), e2_base.im);
+        let w2 = m2 * cis(z.im - shift.im) * (gammasgn(b) * gammasgn(a));
+        (e2, w2)
+    };
+    let value = match (first, second, res1, res2) {
+        (true, true, AsympSum::Converged(m1, sh1), AsympSum::Converged(m2, sh2)) => {
+            let (e1, w1) = make_term1(m1, sh1);
+            let (e2, w2) = make_term2(m2, sh2);
+            add_exp_terms(e1, w1, e2, w2)
+        }
+        (true, true, r1, AsympSum::Converged(m2, sh2)) => {
+            let bound1 = match r1 {
+                AsympSum::BoundedLog(b1) => Some(b1),
+                AsympSum::Diverged => s1_integral_log_bound(),
+                AsympSum::Converged(..) => unreachable!(),
+            }?;
+            let (e2, w2) = make_term2(m2, sh2);
+            let s2_norm = w2.re.abs().max(w2.im.abs());
+            if s2_norm == 0.0 {
+                return None;
+            }
+            let m2_log = e2.re + s2_norm.ln();
+            let m1_log = if cfac == 0.0 {
+                f64::NEG_INFINITY
+            } else {
+                e1_base.re + bound1 + cfac.abs().ln()
+            };
+            if m1_log < m2_log - 60.0 {
+                exp_times(e2, w2)
+            } else {
+                return None;
+            }
+        }
+        (true, true, AsympSum::Converged(m1, sh1), AsympSum::BoundedLog(bound2)) => {
+            let (e1, w1) = make_term1(m1, sh1);
+            let s1_norm = w1.re.abs().max(w1.im.abs());
+            if s1_norm == 0.0 {
+                return None;
+            }
+            let m1_log = e1.re + s1_norm.ln();
+            let m2_log = e2_base.re + bound2;
+            if m2_log < m1_log - 60.0 {
+                exp_times(e1, w1)
+            } else {
+                return None;
+            }
+        }
+        (true, false, AsympSum::Converged(m1, sh1), _) => {
+            let (e1, w1) = make_term1(m1, sh1);
+            exp_times(e1, w1)
+        }
+        (false, true, _, AsympSum::Converged(m2, sh2)) => {
+            let (e2, w2) = make_term2(m2, sh2);
+            exp_times(e2, w2)
+        }
+        _ => return None,
     };
     (!value.re.is_nan() && !value.im.is_nan()).then_some(value)
 }
 
 /// Where the large-|z| expansion does not converge (parameters comparable to
 /// |z|), sum the defining series of M(b-a,b,-z) for Re z < 0 (DLMF 13.2.39)
-/// at up to 4096 bits, and apply exp(z) last without forming exp(-z). The
-/// series, its tail bound and the precision check are those of 2F1/1F1 above.
+/// at up to 4096 bits, preserving the `BigFloat` exponent and applying exp(z)
+/// in log-space without ever overflowing or forming exp(-z).
 fn kummer_reflected_series(a: f64, b: f64, z: Complex<f64>) -> Option<Complex<f64>> {
-    if z.norm() > 2000.0 || a.abs().max(b.abs()) > f64::from(MAX_RECURRENCE) {
+    if !z.re.is_finite()
+        || !z.im.is_finite()
+        || z.norm() > 10_000.0
+        || a.abs().max(b.abs()) > f64::from(MAX_RECURRENCE)
+    {
         return None;
     }
     let precisions = [256, 512, 1024, 2048, 4096];
+    let max_iter = MAXITER.max((2.0 * z.norm()) as usize + 500);
     let direct = || {
-        precise_series_at(
+        precise_series_wide(
             a,
             None,
             b,
@@ -1011,12 +1445,14 @@ fn kummer_reflected_series(a: f64, b: f64, z: Complex<f64>) -> Option<Complex<f6
                 )
             },
             &precisions,
+            max_iter,
         )
+        .map(|s| s.value())
     };
     if z.re >= 0.0 {
         return direct();
     }
-    let reflected = precise_series_at(
+    let reflected = precise_series_wide(
         b - a,
         None,
         b,
@@ -1031,15 +1467,19 @@ fn kummer_reflected_series(a: f64, b: f64, z: Complex<f64>) -> Option<Complex<f6
             )
         },
         &precisions,
+        max_iter,
     );
     match reflected {
-        Some(value) if value.re.is_finite() && value.im.is_finite() => {
-            let turn = Complex::new(z.im.cos(), z.im.sin());
-            Some(exp_times(Complex::new(z.re, 0.0), value * turn))
+        Some(sum) => {
+            let (mantissa, shift) = sum.scaled_value();
+            if mantissa.re.is_finite() && mantissa.im.is_finite() {
+                let e_re = add_scaled_ln2(z.re, shift);
+                Some(exp_times(Complex::new(e_re, z.im), mantissa))
+            } else {
+                direct()
+            }
         }
-        // M(b-a,b,-z) itself overflows binary64: sum the cancelling series
-        // directly, whose small value is representable.
-        _ => direct(),
+        None => direct(),
     }
 }
 
@@ -1122,6 +1562,8 @@ fn cchg(mut a: f64, b: f64, mut z: Complex<f64>) -> Complex<f64> {
         la = a as i32;
         a -= f64::from(la + 1);
     }
+    let absorb_shift = x0 < 0.0 && z.re > 700.0 && z.re.is_finite() && z.im.is_finite();
+    let shift = if absorb_shift { z } else { ZERO };
     let mut cy0 = ZERO;
     let mut cy1 = ZERO;
     let mut chg = ZERO;
@@ -1141,6 +1583,9 @@ fn cchg(mut a: f64, b: f64, mut z: Complex<f64>) -> Complex<f64> {
                     break;
                 }
                 chw = chg;
+            }
+            if absorb_shift {
+                chg = exp_times(-shift, chg);
             }
         } else {
             // CGAMA is called only on real arguments in CCHG; reuse the
@@ -1169,9 +1614,16 @@ fn cchg(mut a: f64, b: f64, mut z: Complex<f64>) -> Complex<f64> {
             } else {
                 cexp(Complex::new(0.0, ns * PI * a))
             };
-            let chg1 = cexp(cg2 - cg3) * cpow(z, -a) * cfac * cs1;
-            let chg2 = cexp(cg2 - cg1 + z) * cpow(z, a - b) * cs2;
-            chg = chg1 + chg2;
+            if absorb_shift || z.re > 700.0 {
+                let log_z = cln(z);
+                let e1 = cg2 - cg3 - shift - a * log_z;
+                let e2 = cg2 - cg1 + (z - shift) + (a - b) * log_z;
+                chg = add_exp_terms(e1, cfac * cs1, e2, cs2);
+            } else {
+                let chg1 = cexp(cg2 - cg3) * cpow(z, -a) * cfac * cs1;
+                let chg2 = cexp(cg2 - cg1 + z) * cpow(z, a - b) * cs2;
+                chg = chg1 + chg2;
+            }
         }
         if n == 0 {
             cy0 = chg;
@@ -1188,8 +1640,18 @@ fn cchg(mut a: f64, b: f64, mut z: Complex<f64>) -> Complex<f64> {
             a += 1.0;
         }
     }
-    if x0 < 0.0 {
-        chg *= cexp(-z);
+    if x0 < 0.0 && !absorb_shift {
+        let scaled = chg * cexp(-z);
+        chg = if (scaled.re.is_nan() || scaled.im.is_nan())
+            && chg.re.is_finite()
+            && chg.im.is_finite()
+            && z.re.is_finite()
+            && z.im.is_finite()
+        {
+            exp_times(-z, chg)
+        } else {
+            scaled
+        };
     }
     chg
 }
