@@ -37,14 +37,18 @@ SCIPY_REPRO_RTOL = 1e-7
 SCIPY_REPRO_ATOL = 1e-12
 INPUT_REPRO_RTOL = 1e-12
 _PCOV_REASON = (
-    "pcov is the inverse of J^T J (or its SVD form) from the LAPACK/MINPACK build; the ubuntu-24.04 "
-    "x86_64 runner (run 48011181222, attempt 1) differs from the committed data beyond 1e-7"
+    "pcov is the inverse of J^T J (or its SVD form) from the LAPACK/MINPACK build; "
+    "measured across Linux x86_64 (OpenBLAS, including ubuntu-24.04 runner run 48011181222 attempt 1) "
+    "and macOS aarch64 (Accelerate)"
 )
-# bound = about twice the spread measured on the runner against the committed (macOS aarch64) data
+# bound = at least twice the worst spread measured across Linux x86_64 and macOS aarch64
 RUNS_EXCEPTIONS: dict[tuple[str, str], ToleranceException] = {
-    ("regression_2639", "pcov_svd"): ToleranceException(3e-6, f"observed 1.1e-06; {_PCOV_REASON}"),
-    ("physics_exp_decay_fd", "pcov"): ToleranceException(5e-7, f"observed 2.0e-07; {_PCOV_REASON}"),
-    ("physics_exp_decay_fd", "pcov_svd"): ToleranceException(3e-7, f"observed 1.4e-07; {_PCOV_REASON}"),
+    ("regression_2639", "pcov"): ToleranceException(2e-6, f"observed 5.9e-07 (macOS vs Linux); {_PCOV_REASON}"),
+    ("regression_2639", "pcov_svd"): ToleranceException(3e-6, f"observed 1.1e-06 (runner), 2.0e-07 (macOS vs Linux); {_PCOV_REASON}"),
+    ("pcov_linear_3sigma", "pcov"): ToleranceException(5e-7, f"observed 1.2e-07 (macOS vs Linux); {_PCOV_REASON}"),
+    ("pcov_linear_abs_3sigma", "pcov"): ToleranceException(5e-7, f"observed 1.2e-07 (macOS vs Linux); {_PCOV_REASON}"),
+    ("physics_exp_decay_fd", "pcov"): ToleranceException(5e-7, f"observed 2.0e-07 (runner); {_PCOV_REASON}"),
+    ("physics_exp_decay_fd", "pcov_svd"): ToleranceException(5e-7, f"observed 1.4e-07 (runner); {_PCOV_REASON}"),
 }
 
 
@@ -210,7 +214,9 @@ def build_datasets() -> dict[str, dict[str, object]]:
         else:
             a = rng_nan.normal(0.0, 0.2, (n_pts, n_pts))
             s_2d = a @ a.T + 0.05 * np.eye(n_pts)
-            y_n = y_n + rng_nan.multivariate_normal(np.zeros(n_pts), s_2d)
+            # Use Cholesky (unique positive diagonal) rather than default SVD whose
+            # singular-vector signs vary across LAPACK backends (Accelerate vs OpenBLAS).
+            y_n = y_n + rng_nan.multivariate_normal(np.zeros(n_pts), s_2d, method="cholesky")
         x_n[2] = np.nan
         x_n[11] = np.nan
         y_n[5] = np.nan
