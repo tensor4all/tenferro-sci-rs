@@ -97,6 +97,10 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: python3 scripts/check-crate-boundaries.py
 
+      # Unit tests of the scripts under scripts/ci (stdlib only; no network, no GPU, nothing dispatched or published).
+      - name: Test the CI scripts
+        run: python3 -m unittest discover -s scripts/ci/tests
+
   wasm32-unknown-unknown:
     name: core crates (wasm32-unknown-unknown)
     if: inputs.tenferro == 'release'
@@ -159,15 +163,19 @@ jobs:
           set -o pipefail
           cargo metadata --locked --format-version 1 --no-deps | python3 scripts/check_package_metadata.py
 
-      - name: cargo package workspace without verification
-        run: cargo package --locked --workspace --no-verify
+      # `tsci-interpolate` depends on `tsci-optimize`, which is not on crates.io. cargo resolves such a dependency
+      # from the packages of the same `cargo package` call, but only if their manifests allow publishing. The
+      # committed `publish = false` stays the guard against publishing; only this checkout drops it (hence
+      # `--allow-dirty` below), and nothing here uploads.
+      - name: Allow packaging of inter-dependent cores in this checkout
+        run: sed -i '/^publish = false$/d' crates/*/Cargo.toml
 
-      - name: Verify each core package
-        run: |
-          set -euo pipefail
-          for package in tsci-specials tsci-optimize tsci-interpolate tsci-integrate; do
-            cargo package --locked -p "$package"
-          done
+      - name: cargo package workspace without verification
+        run: cargo package --locked --allow-dirty --workspace --no-verify
+
+      # One call, so that tsci-interpolate resolves tsci-optimize from the packages of the same call.
+      - name: Verify the core packages
+        run: cargo package --locked --allow-dirty -p tsci-specials -p tsci-optimize -p tsci-interpolate -p tsci-integrate
 
       - name: List packaged files and record archive sizes
         shell: bash
@@ -177,7 +185,7 @@ jobs:
           for package in tsci-specials tsci-optimize tsci-interpolate tsci-integrate; do
             echo "## $package packaged files"
             files="target/package/${package}-files.txt"
-            cargo package --locked -p "$package" --list | tee "$files"
+            cargo package --locked --allow-dirty -p "$package" --list | tee "$files"
             case "$package" in
               tsci-specials)
                 if grep -q '^tests/' "$files"; then
@@ -311,6 +319,76 @@ jobs:
         run: uv run scripts/gen_gauss_roots_reference.py --check
       - name: Verify the comparison helper rejects wrong values
         run: uv run scripts/gen_gauss_roots_reference.py --self-test
+
+  tsci-integrate-quad-reference:
+    name: tsci-integrate quad reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check quad, fixed_quad and newton_cotes references (SciPy parity and mpmath truth)
+        run: uv run scripts/gen_integrate_quad_reference.py --check
+
+  tsci-integrate-kronrod-reference:
+    name: tsci-integrate Gauss-Kronrod references (mpmath and static rules)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mpmath references (two precisions, exactness) and SciPy Gauss parity
+        run: uv run scripts/gen_integrate_kronrod_reference.py --check
+      - name: Check the imported QUADPACK and tensor4all-rs static rules against mpmath
+        run: uv run scripts/gen_integrate_kronrod_static_reference.py --check
+
+  tsci-integrate-kronrod-host-output:
+    name: Gauss-Kronrod host snapshot (${{ matrix.os }})
+    if: inputs.tenferro == 'release'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: kronrod-host-${{ matrix.os }}
+      - name: Record host and Rust version
+        run: |
+          uname -a > host.txt
+          rustc --version >> host.txt
+      - name: Generate the selected rules
+        run: cargo run --locked -p tsci-integrate --example kronrod_host_snapshot > snapshot.csv
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kronrod-host-${{ matrix.os }}
+          path: |
+            host.txt
+            snapshot.csv
+          if-no-files-found: error
+
+  tsci-integrate-kronrod-host-parity:
+    name: Gauss-Kronrod cross-host parity
+    if: inputs.tenferro == 'release'
+    needs: tsci-integrate-kronrod-host-output
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kronrod-host-*
+          path: host-results
+          merge-multiple: false
+      - name: Compare host outputs and report measured spread
+        run: >-
+          python3 scripts/check_integrate_kronrod_host_parity.py
+          host-results/kronrod-host-ubuntu-24.04/snapshot.csv
+          host-results/kronrod-host-macos-latest/snapshot.csv
+          host-results/kronrod-host-ubuntu-24.04/host.txt
+          host-results/kronrod-host-macos-latest/host.txt
 
   # The committed SciPy reference data of crates/tsci-optimize is regenerated with the versions pinned in each script's inline
   # metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12; mpmath 1.3.0 for the L-BFGS and BFGS data) and compared; nothing is written.
@@ -452,6 +530,12 @@ jobs:
       - name: Compare the CubicSpline reference data with SciPy 1.16.3
         run: uv run scripts/gen_interpolate_cubic_spline_reference.py --check
 
+      - name: Compare the BSpline and make_interp_spline reference data with SciPy 1.16.3
+        run: uv run scripts/gen_interpolate_bspline_reference.py --check
+
+      - name: Recompute the high-precision make_smoothing_spline references
+        run: uv run scripts/gen_interpolate_smoothing_exact_reference.py --check
+
       - name: Compare regular-grid interpolation references with SciPy and mpmath
         run: uv run scripts/gen_interpolate_regular_grid_reference.py --check
 
@@ -527,6 +611,18 @@ jobs:
         run: uv run scripts/gen_poisson_reference.py --self-test
       - name: Regenerate Poisson mathematical and parity data
         run: uv run scripts/gen_poisson_reference.py --check
+
+  distribution-reference:
+    name: Binomial, F and gamma distribution reference data
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the reductions against finite sums and closed forms
+        run: uv run scripts/gen_distribution_reference.py --self-test
+      - name: Regenerate distribution mathematical and parity data
+        run: uv run scripts/gen_distribution_reference.py --check
 
   bessel-ratio-reference:
     name: Real-order Bessel ratio reference data
