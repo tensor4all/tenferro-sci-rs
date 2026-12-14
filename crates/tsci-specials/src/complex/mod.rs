@@ -664,10 +664,19 @@ pub fn kelvin<T: Real>(x: T) -> (Complex<T>, Complex<T>, Complex<T>, Complex<T>)
 /// 1.16.3) get the imaginary part of `F₊(x)` wrong for `x < 0`; this crate does
 /// not (`docs/upstream-issues.md`).
 ///
-/// For `f64`, delegates to the `xsf` port (`xsf/cpu/fresnel.h`, `ffk`), whose
-/// accuracy is limited by its 13-digit constant `√(π/2) = 1.2533141373155`
-/// (about `1e-14` relative); for `Df64` (feature `xprec`) this is the **`f64`
-/// fallback** (the `f64` value lifted to `Df64`).
+/// For `f64`, delegates to the `xsf` port (`xsf/cpu/fresnel.h`, `ffk`), which
+/// switches from a power series (`|x| <= 2.5`) to Miller's backward recurrence
+/// (`2.5 < |x| < 5.5`) to a 12-term asymptotic expansion (`|x| >= 5.5`).
+/// Measured relative error against mpmath is within `2e-13` on `|x| <= 20`,
+/// peaking at `1.06e-13` at `x = 5.5` for both `F₊` and `K₊` from the
+/// truncation of the 12-term asymptotic series (`1.57e-14` at `x = 2.48` at the
+/// top of the power series, `8.28e-15` at `x = 5.41` in the backward
+/// recurrence, `5.89e-15` for `F₊(-5.5)` and `5.71e-15` for `K₊(-5.5)`). For
+/// larger `|x|`, `K₊(x >= 10)` stays within `8 ε` (`ε = 2^-53`), while
+/// `0.5 - c₁` cancellation and `f64` rounding of `x²` in `sin(x²)`/`cos(x²)`
+/// add `4 ε (|x| + x²)` for `F₊(x > 0)`, `4 ε |x|` for `F₊(x < 0)`, and
+/// `4 ε x²` for `K₊(x < 0)`. For `Df64` (feature `xprec`) this is the **`f64`
+/// fallback** (the `f64` value lifted to `Df64`, with the same accuracy).
 ///
 /// # Examples
 ///
@@ -691,8 +700,10 @@ pub fn modified_fresnel_plus<T: Real>(x: T) -> (Complex<T>, Complex<T>) {
 /// returns `(F₋(x), K₋(x))`, the complex conjugates of [`modified_fresnel_plus`].
 ///
 /// For `f64`, delegates to the `xsf` port (`ffk`, with the `x < 0` reflection
-/// corrected as for [`modified_fresnel_plus`]); for `Df64` (feature `xprec`) this
-/// is the **`f64` fallback**.
+/// corrected as for [`modified_fresnel_plus`]), with the same measured
+/// accuracy as [`modified_fresnel_plus`] (`2e-13` on `|x| <= 20`, peaking at
+/// `1.06e-13` at `x = 5.5` for both `F₋` and `K₋`); for `Df64` (feature
+/// `xprec`) this is the **`f64` fallback** (same values and accuracy).
 ///
 /// # Examples
 ///

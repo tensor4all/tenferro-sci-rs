@@ -14,7 +14,12 @@
 //!   rows where xsref's own value is an older SciPy's).
 //! * `df64_matches_mpmath_on_complex_xsref_points` and
 //!   `df64_matches_mpmath_on_df64_specific_points` (`xprec`): `Df64` against mpmath
-//!   double-double values, at the tolerances stated in each function's rustdoc.
+//!   double-double values, at the tolerances stated in each function's rustdoc (including
+//!   negative-`x` Kelvin double-double rows).
+//! * `modified_fresnel_accuracy_at_fixed_points` and `negative_x_kelvin_references`:
+//!   generated mpmath fixed-point checks (run with and without `xprec`) covering the
+//!   measured accuracy of `modified_fresnel_plus`/`_minus` across all three `ffk` regimes
+//!   and supplementing the thin 5-row xsref Kelvin/modified Fresnel tables on `x < 0`.
 //! * The remaining tests check special values, conventions, identities and the
 //!   comparator itself.
 
@@ -22,11 +27,9 @@
 mod refdata;
 
 use num_complex::Complex;
-#[cfg(feature = "xprec")]
-use refdata::complex_misc_df64_rows;
 use refdata::{
-    adjust_tolerance, complex_xsref_multi_rows, complex_xsref_rows, error_complex,
-    extended_relative_error_complex,
+    adjust_tolerance, complex_misc_df64_rows, complex_xsref_multi_rows, complex_xsref_rows,
+    error_complex, extended_relative_error_complex,
 };
 use tsci_specials::complex;
 use tsci_specials::Real;
@@ -57,6 +60,9 @@ const MULTI: [(&str, usize); 11] = [
     ("complex_modified_fresnel_minus_k", 5),
 ];
 
+/// `ε = 2^-53`, the unit roundoff of `f64`.
+const EPS_F64: f64 = 0.5 * f64::EPSILON;
+
 /// `ε = 2^-106`, the unit roundoff of double-double.
 #[cfg(feature = "xprec")]
 const EPS_DD: f64 = 1.232595164407831e-32;
@@ -85,10 +91,18 @@ fn eval_multi<T: Real>(name: &str, a: &[Complex<T>]) -> Complex<T> {
         "complex_kelvin_ke" | "kelvin_ke" => complex::kelvin(x()).1,
         "complex_kelvin_bep" | "kelvin_bep" => complex::kelvin(x()).2,
         "complex_kelvin_kep" | "kelvin_kep" => complex::kelvin(x()).3,
-        "complex_modified_fresnel_plus_f" => complex::modified_fresnel_plus(x()).0,
-        "complex_modified_fresnel_plus_k" => complex::modified_fresnel_plus(x()).1,
-        "complex_modified_fresnel_minus_f" => complex::modified_fresnel_minus(x()).0,
-        "complex_modified_fresnel_minus_k" => complex::modified_fresnel_minus(x()).1,
+        "complex_modified_fresnel_plus_f" | "modified_fresnel_plus_f" => {
+            complex::modified_fresnel_plus(x()).0
+        }
+        "complex_modified_fresnel_plus_k" | "modified_fresnel_plus_k" => {
+            complex::modified_fresnel_plus(x()).1
+        }
+        "complex_modified_fresnel_minus_f" | "modified_fresnel_minus_f" => {
+            complex::modified_fresnel_minus(x()).0
+        }
+        "complex_modified_fresnel_minus_k" | "modified_fresnel_minus_k" => {
+            complex::modified_fresnel_minus(x()).1
+        }
         _ => unreachable!("{name}"),
     }
 }
@@ -114,6 +128,26 @@ fn f64_math_tolerance(name: &str, xsref_tol: f64) -> f64 {
         0.0
     };
     adjust_tolerance(xsref_tol).max(floor)
+}
+
+/// Documented mathematical accuracy of `modified_fresnel_plus` / `_minus` against mpmath
+/// (for both `f64` and the `Df64` fallback): `2e-13` base from xsf's 12-term asymptotic
+/// switch at `|x| = 5.5`, plus `4 ε (|x| + x²)` (`ε = 2^-53`) for `F±(x > 0)`, `4 ε |x|`
+/// for `F±(x < 0)`, `4 ε x²` for `K±(x < 0)`, and `8 ε` for `K±(x >= 10)`.
+fn modified_fresnel_tolerance(name: &str, x: f64) -> f64 {
+    if name.ends_with("_f") {
+        if x > 0.0 {
+            2e-13 + 4.0 * EPS_F64 * (x.abs() + x * x)
+        } else {
+            2e-13 + 4.0 * EPS_F64 * x.abs()
+        }
+    } else if x >= 10.0 {
+        8.0 * EPS_F64
+    } else if x >= 0.0 {
+        2e-13
+    } else {
+        2e-13 + 4.0 * EPS_F64 * x * x
+    }
 }
 
 /// The `Df64` tolerances stated in the rustdoc of each function (relative to the modulus).
@@ -311,11 +345,13 @@ fn df64_matches_mpmath_on_complex_xsref_points() {
 #[test]
 fn df64_matches_mpmath_on_df64_specific_points() {
     let rows = complex_misc_df64_rows();
-    assert_eq!(rows.len(), 173);
+    assert_eq!(rows.len(), 303);
     let dd = |p: ((f64, f64), (f64, f64))| {
         Complex::new(Df64::from_dd(p.0 .0, p.0 .1), Df64::from_dd(p.1 .0, p.1 .1))
     };
     let mut failures = Vec::new();
+    let mut neg_dd_kelvin_be = 0usize;
+    let mut neg_dd_kelvin_bep = 0usize;
     for r in &rows {
         let a0 = dd(r.a0);
         let a1 = dd(r.a1);
@@ -326,7 +362,19 @@ fn df64_matches_mpmath_on_df64_specific_points() {
         };
         let e = error_complex(got, r.reference, 0.0);
         let hi = |p: ((f64, f64), (f64, f64))| Complex::new(p.0 .0, p.1 .0);
-        let tol = df64_tolerance(&r.func, &[hi(r.a0), hi(r.a1)], hi(r.reference));
+        let tol = if r.func.starts_with("modified_fresnel_") {
+            // Documented f64 fallback.
+            modified_fresnel_tolerance(&r.func, r.a0.0 .0)
+        } else {
+            df64_tolerance(&r.func, &[hi(r.a0), hi(r.a1)], hi(r.reference))
+        };
+        if r.a0.0 .0 < 0.0 && r.a0.0 .1 != 0.0 {
+            if r.func == "kelvin_be" {
+                neg_dd_kelvin_be += 1;
+            } else if r.func == "kelvin_bep" {
+                neg_dd_kelvin_bep += 1;
+            }
+        }
         if e.is_nan() || e > tol {
             failures.push(format!(
                 "{} {} line {}: got=({:e}, {:e}), ref=({:e}, {:e}), err={e:e}, tol={tol:e}",
@@ -340,6 +388,161 @@ fn df64_matches_mpmath_on_df64_specific_points() {
             ));
         }
     }
+    assert_eq!(neg_dd_kelvin_be, 4);
+    assert_eq!(neg_dd_kelvin_bep, 4);
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn modified_fresnel_accuracy_at_fixed_points() {
+    let rows: Vec<_> = complex_misc_df64_rows()
+        .into_iter()
+        .filter(|r| r.func.starts_with("modified_fresnel_"))
+        .collect();
+    assert_eq!(rows.len(), 108);
+    let mut neg_count = 0usize;
+    let mut peak_5p5_checked = 0usize;
+    let mut neg_5p5_checked = 0usize;
+    let mut failures = Vec::new();
+    for r in &rows {
+        assert_eq!(
+            r.a0.0 .1, 0.0,
+            "expected exact f64 input at line {}",
+            r.line
+        );
+        let x = r.a0.0 .0;
+        if x < 0.0 {
+            neg_count += 1;
+        }
+        let arg = Complex::new(x, 0.0);
+        let got_f64 = eval_multi::<f64>(&r.func, &[arg]);
+        let e_f64 = error_complex(got_f64, r.reference, 0.0);
+        let tol = modified_fresnel_tolerance(&r.func, x);
+        if e_f64.is_nan() || e_f64 > tol {
+            failures.push(format!(
+                "f64 {} {} (x={x}): err={e_f64:e} > tol={tol:e}",
+                r.func, r.kind
+            ));
+        }
+        if x.abs() <= 20.0 && e_f64 > 2e-13 {
+            failures.push(format!(
+                "f64 {} {} (x={x}): err={e_f64:e} > 2e-13 on |x| <= 20",
+                r.func, r.kind
+            ));
+        }
+        if x.abs() < 5.5 && e_f64 > 2e-14 {
+            failures.push(format!(
+                "f64 {} {} (x={x}): err={e_f64:e} > 2e-14 on |x| < 5.5",
+                r.func, r.kind
+            ));
+        }
+        if x == 5.5 {
+            // Pin the measured 1.06e-13 peak of xsf's 12-term asymptotic switch.
+            assert!(
+                (5e-14..2e-13).contains(&e_f64),
+                "{} at x = 5.5: expected error near 1.06e-13, got {e_f64:e}",
+                r.func
+            );
+            peak_5p5_checked += 1;
+        }
+        if x == -5.5 {
+            assert!(
+                (1e-15..1e-14).contains(&e_f64),
+                "{} at x = -5.5: expected error near 5.8e-15, got {e_f64:e}",
+                r.func
+            );
+            neg_5p5_checked += 1;
+        }
+        #[cfg(feature = "xprec")]
+        {
+            let got_dd = eval_multi::<Df64>(&r.func, &[lift(arg)]);
+            assert_eq!(
+                got_dd,
+                Complex::new(Df64::from(got_f64.re), Df64::from(got_f64.im)),
+                "{} at x={x}: Df64 fallback must match lifted f64",
+                r.func
+            );
+            let e_dd = error_complex(got_dd, r.reference, 0.0);
+            if e_dd.is_nan() || e_dd > tol {
+                failures.push(format!(
+                    "Df64 {} {} (x={x}): err={e_dd:e} > tol={tol:e}",
+                    r.func, r.kind
+                ));
+            }
+        }
+    }
+    assert_eq!(neg_count, 52);
+    assert_eq!(peak_5p5_checked, 4);
+    assert_eq!(neg_5p5_checked, 4);
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn negative_x_kelvin_references() {
+    let rows: Vec<_> = complex_misc_df64_rows()
+        .into_iter()
+        .filter(|r| r.func.starts_with("kelvin_") && r.a0.0 .0 < 0.0 && r.a0.0 .1 == 0.0)
+        .collect();
+    assert_eq!(rows.len(), 14);
+    let mut be_rows = 0usize;
+    let mut bep_rows = 0usize;
+    let mut failures = Vec::new();
+    for r in &rows {
+        let x = r.a0.0 .0;
+        let arg = Complex::new(x, 0.0);
+        if r.func == "kelvin_be" {
+            be_rows += 1;
+        } else if r.func == "kelvin_bep" {
+            bep_rows += 1;
+        }
+        let got_f64 = eval_multi::<f64>(&r.func, &[arg]);
+        let e_f64 = error_complex(got_f64, r.reference, 0.0);
+        let tol_f64 = f64_math_tolerance("complex_kelvin_be", 0.0);
+        if e_f64.is_nan() || e_f64 > tol_f64 {
+            failures.push(format!(
+                "f64 {} {} (x={x}): err={e_f64:e} > tol={tol_f64:e}",
+                r.func, r.kind
+            ));
+        }
+        let (_, ke_f64, _, kep_f64) = complex::kelvin(x);
+        assert!(
+            ke_f64.re.is_nan() && ke_f64.im.is_nan() && kep_f64.re.is_nan() && kep_f64.im.is_nan(),
+            "f64 kelvin({x}): Ke and Kep must be (NaN, NaN)"
+        );
+        #[cfg(feature = "xprec")]
+        {
+            let got_dd = eval_multi::<Df64>(&r.func, &[lift(arg)]);
+            let e_dd = error_complex(got_dd, r.reference, 0.0);
+            let tol_dd = df64_tolerance(
+                &r.func,
+                &[arg],
+                Complex::new(r.reference.0 .0, r.reference.1 .0),
+            );
+            if e_dd.is_nan() || e_dd > tol_dd {
+                failures.push(format!(
+                    "Df64 {} {} (x={x}): err={e_dd:e} > tol={tol_dd:e}",
+                    r.func, r.kind
+                ));
+            }
+            let (_, ke_dd, _, kep_dd) = complex::kelvin(Df64::from(x));
+            assert!(
+                ke_dd.re.is_nan() && ke_dd.im.is_nan() && kep_dd.re.is_nan() && kep_dd.im.is_nan(),
+                "Df64 kelvin({x}): Ke and Kep must be (NaN, NaN)"
+            );
+        }
+    }
+    assert_eq!(be_rows, 7);
+    assert_eq!(bep_rows, 7);
     assert!(
         failures.is_empty(),
         "{} failures:\n{}",

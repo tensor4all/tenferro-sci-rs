@@ -843,7 +843,8 @@ pub fn complex_erf_df64_rows() -> Vec<ComplexRow> {
 #[derive(Debug, Clone)]
 pub struct ComplexMiscRow {
     /// Function name (`sinpi`, `cospi`, `log1p`, `expm1`, `xlogy`, `xlog1py`, `lambertw`,
-    /// `kelvin_be`, `kelvin_ke`, `kelvin_bep`, `kelvin_kep`).
+    /// `kelvin_be`, `kelvin_ke`, `kelvin_bep`, `kelvin_kep`, `modified_fresnel_plus_f`,
+    /// `modified_fresnel_plus_k`, `modified_fresnel_minus_f`, `modified_fresnel_minus_k`).
     pub func: String,
     /// First input `((re_hi, re_lo), (im_hi, im_lo))`.
     pub a0: ((f64, f64), (f64, f64)),
