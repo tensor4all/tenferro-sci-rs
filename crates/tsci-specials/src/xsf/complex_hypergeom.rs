@@ -645,6 +645,87 @@ fn series_eval_with_peak(mut g: impl FnMut() -> Complex<f64>) -> (Complex<f64>, 
     (cnan(), peak)
 }
 
+/// Compute `power * ln|1 - z| + shift * ln(2)` at 128 bits so large
+/// opposite-sign exponents do not lose precision before cancelling.
+fn log_pow_one_minus_add_ln2(z: Complex<f64>, power: f64, fallback_re: f64, shift: i32) -> f64 {
+    if shift == 0 || power == 0.0 || !fallback_re.is_finite() {
+        return add_scaled_ln2(fallback_re, shift);
+    }
+    let Ok(mut cc) = Consts::new() else {
+        return add_scaled_ln2(fallback_re, shift);
+    };
+    const P: usize = 128;
+    let omz_re = B::from_f64(1.0, P).sub(&B::from_f64(z.re, P), P, R::ToEven);
+    let ln_norm = if z.im == 0.0 {
+        if omz_re.is_zero() {
+            return add_scaled_ln2(fallback_re, shift);
+        }
+        omz_re.abs().ln(P, R::ToEven, &mut cc)
+    } else {
+        let im = B::from_f64(z.im, P);
+        let norm_sq =
+            omz_re
+                .mul(&omz_re, P, R::ToEven)
+                .add(&im.mul(&im, P, R::ToEven), P, R::ToEven);
+        if norm_sq.is_zero() {
+            return add_scaled_ln2(fallback_re, shift);
+        }
+        norm_sq
+            .ln(P, R::ToEven, &mut cc)
+            .mul(&B::from_f64(0.5, P), P, R::ToEven)
+    };
+    let ln2 = B::from_f64(2.0, P).ln(P, R::ToEven, &mut cc);
+    let total = B::from_f64(power, P).mul(&ln_norm, P, R::ToEven).add(
+        &B::from_f64(f64::from(shift), P).mul(&ln2, P, R::ToEven),
+        P,
+        R::ToEven,
+    );
+    rounded_shifted(&total, 0, &mut cc)
+}
+
+/// Compute `(1 - z)^power * value` in log-space without forming `0 * inf`.
+fn pow_one_minus_times(z: Complex<f64>, power: f64, value: Complex<f64>) -> Complex<f64> {
+    let e = if power == 0.0 {
+        ZERO
+    } else {
+        let omz = one_minus(z);
+        let log_omz = if omz.im == 0.0 && omz.re > 0.0 {
+            Complex::new(omz.re.ln(), 0.0)
+        } else {
+            cln(omz)
+        };
+        power * log_omz
+    };
+    exp_times(e, value)
+}
+
+/// Compute `(1 - z)^power * sum` in log-space from an unrounded [`WideComplex`]
+/// sum, keeping exponents outside the `f64` range from overflowing or
+/// underflowing into `0 * inf`.
+fn pow_one_minus_times_wide(
+    z: Complex<f64>,
+    power: f64,
+    sum: &WideComplex,
+) -> Option<Complex<f64>> {
+    let (mantissa, shift) = sum.scaled_value();
+    if !mantissa.re.is_finite() || !mantissa.im.is_finite() {
+        return None;
+    }
+    let e = if power == 0.0 {
+        ZERO
+    } else {
+        let omz = one_minus(z);
+        let log_omz = if omz.im == 0.0 && omz.re > 0.0 {
+            Complex::new(omz.re.ln(), 0.0)
+        } else {
+            cln(omz)
+        };
+        power * log_omz
+    };
+    let e_re = log_pow_one_minus_add_ln2(z, power, e.re, shift);
+    Some(exp_times(Complex::new(e_re, e.im), mantissa))
+}
+
 /// Evaluate `2F1(a, b; c; z)` via Pfaff's transformation in `WideComplex`
 /// whenever `|z / (z - 1)| < 0.98`, combining `(1 - z)^(-a)` with the
 /// arbitrary-precision exponent in log-space.
@@ -681,19 +762,7 @@ fn pfaff_precise(
         &[256, 512, 1024],
         max_iter,
     )?;
-    let (mantissa, shift) = sum.scaled_value();
-    if !mantissa.re.is_finite() || !mantissa.im.is_finite() {
-        return None;
-    }
-    let omz = one_minus(z);
-    let log_omz = if omz.im == 0.0 && omz.re > 0.0 {
-        Complex::new(omz.re.ln(), 0.0)
-    } else {
-        cln(omz)
-    };
-    let e = -a * log_omz;
-    let e_re = add_scaled_ln2(e.re, shift);
-    Some(exp_times(Complex::new(e_re, e.im), mantissa))
+    pow_one_minus_times_wide(z, -a, &sum)
 }
 
 /// Fallback for `2F1` when a transformation suffers heavy cancellation or
@@ -1237,19 +1306,33 @@ pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex
     let cb_neg_int = cb == cb.trunc() && cb < 0.0;
     if ca_neg_int || cb_neg_int {
         let degree = if cb_neg_int { cb.abs() } else { ca.abs() };
-        if let Some(value) = precise_series_with(ca, Some(cb), c, z, |p| {
-            let cc = B::from_f64(c, p);
-            (
-                cc.sub(&B::from_f64(a, p), p, R::ToEven),
-                Some(cc.sub(&B::from_f64(b, p), p, R::ToEven)),
-                cc,
-                WideComplex::new(z, p),
-            )
-        }) {
-            return cpow(one_minus(z), c - a - b) * value;
+        if let Some(sum) = precise_series_wide(
+            ca,
+            Some(cb),
+            c,
+            z,
+            |p| {
+                let cc = B::from_f64(c, p);
+                (
+                    cc.sub(&B::from_f64(a, p), p, R::ToEven),
+                    Some(cc.sub(&B::from_f64(b, p), p, R::ToEven)),
+                    cc,
+                    WideComplex::new(z, p),
+                )
+            },
+            &[256, 512, 1024],
+            MAXITER,
+        ) && let Some(value) = pow_one_minus_times_wide(z, c - a - b, &sum)
+        {
+            return value;
         }
         let mut g = HypergeometricSeries::new(ca, cb, c, z);
-        return cpow(one_minus(z), c - a - b) * series_fixed(|| g.next(), degree + 2.0);
+        let value = series_fixed(|| g.next(), degree + 2.0);
+        let prod = cpow(one_minus(z), c - a - b) * value;
+        if (prod.re.is_nan() || prod.im.is_nan()) && value.re.is_finite() && value.im.is_finite() {
+            return pow_one_minus_times(z, c - a - b, value);
+        }
+        return prod;
     }
     // Gauss's summation theorem, DLMF 15.4.20.
     if z == ONE && c - a - b > 0.0 && !c_non_pos_int {
@@ -1285,23 +1368,48 @@ pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex
             term
         });
         // Retain xsf's order in well-conditioned sums (some parity rows
-        // allow just four epsilons), but not after cancellation ate digits.
-        if absolute_sum <= 4.0 * value.norm() {
-            return cpow(one_minus(z), -a) * value;
+        // allow just four epsilons), but not after cancellation ate digits
+        // or when `(1 - z)^(-a)` overflows/underflows.
+        let prefactor = cpow(one_minus(z), -a);
+        if absolute_sum <= 4.0 * value.norm()
+            && value.re.is_finite()
+            && value.im.is_finite()
+            && prefactor.re.is_finite()
+            && prefactor.im.is_finite()
+            && prefactor.norm() >= f64::MIN_POSITIVE
+        {
+            let prod = prefactor * value;
+            if prod.re.is_finite() && prod.im.is_finite() {
+                return prod;
+            }
         }
-        let value = precise_series_with(a, Some(c - b), c, w, |p| {
-            let cc = B::from_f64(c, p);
-            let zz = WideComplex::new(z, p);
-            let denominator = zz.add(&WideComplex::new(Complex::new(-1.0, 0.0), p), p);
-            (
-                B::from_f64(a, p),
-                Some(cc.sub(&B::from_f64(b, p), p, R::ToEven)),
-                cc,
-                zz.div(&denominator, p),
-            )
-        })
-        .unwrap_or(value);
-        return cpow(one_minus(z), -a) * value;
+        if let Some(sum) = precise_series_wide(
+            a,
+            Some(c - b),
+            c,
+            w,
+            |p| {
+                let cc = B::from_f64(c, p);
+                let zz = WideComplex::new(z, p);
+                let denominator = zz.add(&WideComplex::new(Complex::new(-1.0, 0.0), p), p);
+                (
+                    B::from_f64(a, p),
+                    Some(cc.sub(&B::from_f64(b, p), p, R::ToEven)),
+                    cc,
+                    zz.div(&denominator, p),
+                )
+            },
+            &[256, 512, 1024],
+            MAXITER,
+        ) && let Some(result) = pow_one_minus_times_wide(z, -a, &sum)
+        {
+            return result;
+        }
+        let prod = prefactor * value;
+        if (prod.re.is_nan() || prod.im.is_nan()) && value.re.is_finite() && value.im.is_finite() {
+            return pow_one_minus_times(z, -a, value);
+        }
+        return prod;
     }
     if (0.9..1.1).contains(&z_abs) {
         let m = c - a - b;

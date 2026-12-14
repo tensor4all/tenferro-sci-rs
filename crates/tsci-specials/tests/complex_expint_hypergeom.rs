@@ -724,3 +724,88 @@ fn transform2_overflow_resolves_dominant_term_without_nan() {
     #[cfg(feature = "xprec")]
     check::<Df64>();
 }
+
+#[test]
+fn hyp2f1_euler_polynomial_branch_combines_power_in_wide_log_space() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        // (1 - z)^(c - a - b) underflows to 0 while 2F1(c - a, c - b; c; z) overflows to -inf.
+        // Reference: 80-digit Python decimal evaluation of the terminating Euler polynomial.
+        let y_finite = complex::hyp2f1(t(100.5), t(1.25), t(0.5), Complex::new(t(-1e5), t(0.0)));
+        let expected = -6.571_432_975_170_399e-10_f64;
+        assert!(
+            accurate(
+                Complex::new(y_finite.re.approx_f64(), y_finite.im.approx_f64()),
+                Complex::new(expected, 0.0),
+                "complex_hyp2f1"
+            ),
+            "hyp2f1(100.5, 1.25, 0.5, -1e5) = {y_finite:?}, expected {expected:e}"
+        );
+        exact_component(y_finite.im, 0.0);
+
+        // (1 - z)^(c - a - b) overflows to +inf while the real polynomial is finite (~2.15e41):
+        // product (~2.15e411) must overflow to (+inf, 0.0), not (+inf, NaN).
+        let y_overflow = complex::hyp2f1(t(1.5), t(-10.25), t(0.5), Complex::new(t(-1e40), t(0.0)));
+        exact_component(y_overflow.re, f64::INFINITY);
+        exact_component(y_overflow.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
+
+#[test]
+fn hyp2f1_pfaff_branch_combines_power_in_wide_log_space() {
+    fn check<T: Real>() {
+        let t = |x| T::from_dd(x, 0.0);
+        // (1 - z)^(-a) underflows to 0 while 2F1(a, c - b; c; z / (z - 1)) overflows to +inf.
+        // References cross-checked to >100 digits via both Pfaff transformations in 500-digit decimal.
+        let y_real = complex::hyp2f1(t(1100.5), t(0.5), t(2.0), Complex::new(t(-1.0), t(0.0)));
+        let ref_real = 0.034_018_035_517_880_345_f64;
+        assert!(
+            accurate(
+                Complex::new(y_real.re.approx_f64(), y_real.im.approx_f64()),
+                Complex::new(ref_real, 0.0),
+                "complex_hyp2f1"
+            ),
+            "hyp2f1(1100.5, 0.5, 2.0, -1.0) = {y_real:?}, expected {ref_real:e}"
+        );
+        exact_component(y_real.im, 0.0);
+
+        let y_neg105 = complex::hyp2f1(t(1100.5), t(0.5), t(2.0), Complex::new(t(-1.05), t(0.0)));
+        let ref_neg105 = 0.033_198_563_280_400_28_f64;
+        assert!(
+            accurate(
+                Complex::new(y_neg105.re.approx_f64(), y_neg105.im.approx_f64()),
+                Complex::new(ref_neg105, 0.0),
+                "complex_hyp2f1"
+            ),
+            "hyp2f1(1100.5, 0.5, 2.0, -1.05) = {y_neg105:?}, expected {ref_neg105:e}"
+        );
+        exact_component(y_neg105.im, 0.0);
+
+        let y_complex = complex::hyp2f1(t(1100.5), t(0.5), t(2.0), Complex::new(t(-1.0), t(0.25)));
+        let ref_complex = Complex::new(0.033_255_960_838_922_71, 0.004_092_187_337_795_499);
+        assert!(
+            accurate(
+                Complex::new(y_complex.re.approx_f64(), y_complex.im.approx_f64()),
+                ref_complex,
+                "complex_hyp2f1"
+            ),
+            "hyp2f1(1100.5, 0.5, 2.0, -1+0.25i) = {y_complex:?}, expected {ref_complex:?}"
+        );
+
+        // Overflowing real (1 - z)^(-a) times well-conditioned real Pfaff sum must return (+inf, 0.0), not (+inf, NaN).
+        let y_overflow = complex::hyp2f1(
+            t(-1100.5),
+            t(1.999_999_9),
+            t(2.0),
+            Complex::new(t(-1.0), t(0.0)),
+        );
+        exact_component(y_overflow.re, f64::INFINITY);
+        exact_component(y_overflow.im, 0.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
