@@ -30,7 +30,7 @@ def execution_started(jobs: list[dict]) -> bool:
 
 # The parent's hosted job that runs the archives' device-independent tests
 # beside the paid lifecycle (runpod-gpu-test.yml, device-independent-tests).
-HOST_TESTS_JOB = "Device-independent CUDA/PJRT tests"
+HOST_TESTS_JOB = "Device-independent CUDA tests"
 
 
 def host_tests_failed(jobs: list[dict]) -> str | None:
