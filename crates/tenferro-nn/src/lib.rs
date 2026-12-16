@@ -23,7 +23,9 @@
 //!
 //! ```
 //! use tenferro_cpu::CpuEngine;
-//! use tenferro_runtime::{DType, GraphCompiler, Runtime, Tensor, TensorRead, TraceContext};
+//! use tenferro_runtime::{
+//!     DType, ExecutionEngine, GraphCompiler, Runtime, Tensor, TensorRead, TraceContext,
+//! };
 //!
 //! let engine = CpuEngine::serial();
 //! let engine_id = tenferro_cpu::runtime_engine_id()?;
@@ -251,7 +253,7 @@ pub mod runtime {
     use tenferro_runtime::{ExtensionExecutionContext, Tensor, TensorRead};
     use tenferro_tensor::Engine;
 
-    use super::{GELU_TANH_FAMILY_ID, GeluTanh};
+    use super::{GeluTanh, GELU_TANH_FAMILY_ID};
 
     fn execute_gelu_tanh<B: Engine + ?Sized>(
         op: &GeluTanh,

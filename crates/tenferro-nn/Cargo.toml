@@ -15,9 +15,9 @@ publish = false
 # crate pins the tenferro-rs `main` commit of the #3185 merge. These lines move to
 # `[workspace.dependencies]` as released versions once a release carries the hook.
 [dependencies]
-tenferro-runtime = { git = "https://github.com/tensor4all/tenferro-rs", rev = "314e686a6d5d511fb7ec08b9424603350a813f8a" }
-tenferro-tensor = { git = "https://github.com/tensor4all/tenferro-rs", rev = "314e686a6d5d511fb7ec08b9424603350a813f8a" }
+tenferro-runtime = { version = "0.14.0", git = "https://github.com/tensor4all/tenferro-rs", rev = "314e686a6d5d511fb7ec08b9424603350a813f8a" }
+tenferro-tensor = { version = "0.14.0", git = "https://github.com/tensor4all/tenferro-rs", rev = "314e686a6d5d511fb7ec08b9424603350a813f8a" }
 thiserror.workspace = true
 
 [dev-dependencies]
-tenferro-cpu = { git = "https://github.com/tensor4all/tenferro-rs", rev = "314e686a6d5d511fb7ec08b9424603350a813f8a" }
+tenferro-cpu = { version = "0.14.0", git = "https://github.com/tensor4all/tenferro-rs", rev = "314e686a6d5d511fb7ec08b9424603350a813f8a" }
