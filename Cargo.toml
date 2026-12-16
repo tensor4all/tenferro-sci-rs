@@ -30,13 +30,11 @@ xprec = "0.2.3"
 
 # tenferro, pinned once here to released versions (REPOSITORY_RULES.md). Keep the plain
 # `name = "version"` form: upstream-main.yml rewrites these lines to tenferro-rs `main`.
-# 0.13.0 is the first release with `Engine::scale_read_into` (tenferro-rs#2875), which
-# `tenferro-krylov` needs for krylov's `axpby` with `b = 0`.
-tenferro-cpu = "0.13.0"
-# The cuFFT smoke test of the RunPod GPU workflow (crates/tenferro-gpu-smoke, `cuda` feature only).
-tenferro-fft = "0.13.0"
-tenferro-gpu = "0.13.0"
-tenferro-tensor = "0.13.0"
+# 0.14.0 exposes the CUDA transfer helpers used by the cuFFT smoke test as public API.
+tenferro-cpu = "0.14.0"
+tenferro-fft = "0.14.0"
+tenferro-gpu = "0.14.0"
+tenferro-tensor = "0.14.0"
 
 # No default profile carries debug info (tensor4all-agent-rules, rules/rust/performance.md,
 # "Build Profiles And Target Hygiene"); `debug-assertions` and `overflow-checks` stay on.
