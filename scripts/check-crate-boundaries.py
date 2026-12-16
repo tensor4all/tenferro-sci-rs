@@ -622,6 +622,25 @@ def _collect_packages(
     return packages
 
 
+def allowance_still_used(root: pathlib.Path, rel: str, item: str) -> bool:
+    """Whether the allowance's file still names the item.
+
+    The hidden-item scan reports an item only while the resolved dependency marks it
+    `#[doc(hidden)]`. This crate pins a release, but `upstream-main.yml` rewrites the pin
+    to tenferro-rs `main`: an item that `main` publishes stops being a violation, and
+    keying staleness on the scan alone would then demand deletion of an allowance whose
+    use is still in the tree (and which the pinned release still needs). The documented
+    contract is that an entry goes stale when the *use* is gone, so look for the item's
+    last path segment in the file's code, with comments and strings stripped.
+    """
+    path = root / rel
+    if not path.is_file():
+        return False
+    name = item.rsplit("::", 1)[-1]
+    text = "\n".join(code_lines(path.read_text(encoding="utf-8")))
+    return re.search(r"\b" + re.escape(name) + r"\b", text) is not None
+
+
 def check_extensions_use_public_api_only(
     root: pathlib.Path = ROOT,
     crates: tuple[str, ...] | None = None,
@@ -661,7 +680,7 @@ def check_extensions_use_public_api_only(
                 f"{rel}:{line_no}: `{item}` ({why}); extensions use the public API only (#2694)"
             )
     for key, reason in allowances.items():
-        if key not in used:
+        if key not in used and not allowance_still_used(root, *key):
             violations.append(
                 f"stale allowance {key[0]} / `{key[1]}` ({reason}): the use is gone, delete the entry"
             )
