@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tenferro-krylov", "crates/tsci-integrate", "crates/tsci-interpolate", "crates/tsci-optimize", "crates/tsci-specials"]
+members = ["crates/tenferro-gpu-smoke", "crates/tenferro-krylov", "crates/tsci-integrate", "crates/tsci-interpolate", "crates/tsci-optimize", "crates/tsci-specials"]
 
 [workspace.package]
 version = "0.1.0"
@@ -33,6 +33,9 @@ xprec = "0.2.3"
 # 0.13.0 is the first release with `Engine::scale_read_into` (tenferro-rs#2875), which
 # `tenferro-krylov` needs for krylov's `axpby` with `b = 0`.
 tenferro-cpu = "0.13.0"
+# The cuFFT smoke test of the RunPod GPU workflow (crates/tenferro-gpu-smoke, `cuda` feature only).
+tenferro-fft = "0.13.0"
+tenferro-gpu = "0.13.0"
 tenferro-tensor = "0.13.0"
 
 # No default profile carries debug info (tensor4all-agent-rules, rules/rust/performance.md,

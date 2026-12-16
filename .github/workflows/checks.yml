@@ -93,6 +93,12 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: python3 scripts/test-check-crate-boundaries.py
 
+      # The gate scans the sources of every tenferro dependency, including the feature-gated ones
+      # (tenferro-gpu-smoke's `cuda`) that no build above downloads.
+      - name: Fetch every locked dependency
+        if: steps.ws.outputs.present == 'true'
+        run: cargo fetch $LOCKED
+
       - name: Check crate boundaries (#2694 step 4)
         if: steps.ws.outputs.present == 'true'
         run: python3 scripts/check-crate-boundaries.py

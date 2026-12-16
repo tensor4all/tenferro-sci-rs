@@ -16,6 +16,22 @@
 # removed in the PR that removes the use. `removed_by = "unassigned"` means no follow-up issue
 # removes it yet.
 #
-# Currently empty: at the time this gate landed, `main` contained only the independent core
+# When this gate landed, `main` contained only the independent core
 # crates (`tsci-interpolate`, `tsci-optimize`, `tsci-specials`) and no `tenferro-*` extension
 # crates, so the scan surfaced 0 findings.
+
+[[allow]]
+item = "tenferro_gpu::download_tensor"
+removed_by = "unassigned"
+reason = "The cuFFT smoke test reads the device result back. tenferro-rs 0.13.0 documents `cuda::download_tensor` as the CUDA-to-host transfer (docs/guides/devices-and-gpu.md, Transfer Model) but marks it #[doc(hidden)]; no public replacement exists in that release."
+files = [
+    "crates/tenferro-gpu-smoke/tests/cufft_smoke.rs",
+]
+
+[[allow]]
+item = "tenferro_gpu::upload_tensor"
+removed_by = "unassigned"
+reason = "The cuFFT smoke test puts its input on the device. tenferro-rs 0.13.0 documents `cuda::upload_tensor` as the host-to-CUDA transfer (docs/guides/devices-and-gpu.md, Transfer Model) but marks it #[doc(hidden)]; no public replacement exists in that release."
+files = [
+    "crates/tenferro-gpu-smoke/tests/cufft_smoke.rs",
+]
