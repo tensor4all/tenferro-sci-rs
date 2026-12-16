@@ -338,6 +338,25 @@ class Allowances(unittest.TestCase):
         found = run(ext_crate("", "pub fn f() {}\n"), allow)
         self.assertTrue(any("stale allowance" in v for v in found), found)
 
+    def test_allowance_kept_while_the_use_remains_after_upstream_publishes_the_item(self):
+        # `upstream-main.yml` rewrites the pin to tenferro-rs `main`, where an item the
+        # pinned release marks #[doc(hidden)] can already be public. The use is still in the
+        # tree (and the pinned release still needs the exception), so the entry is not stale.
+        public_gpu = {
+            "crates/tenferro-gpu/src/lib.rs": (
+                "pub struct CudaEngine;\npub struct PublicWindow;\npub struct Holder;\n"
+            )
+        }
+        allow = {("crates/tenferro-krylov/src/lib.rs", "tenferro_gpu::CudaEngine"): "#2694 step 1: test"}
+        found = run(
+            {
+                **public_gpu,
+                **ext_crate(dep("tenferro-gpu"), "use tenferro_gpu::CudaEngine;\n"),
+            },
+            allow,
+        )
+        self.assertEqual(found, [])
+
     def test_exception_for_one_item_does_not_cover_another(self):
         allow = {("crates/tenferro-krylov/Cargo.toml", "tenferro-internal-ops"): "#2694 step 1: test"}
         found = run(ext_crate(dep("tenferro-internal-ops") + dep("tenferro-cpu-basic"), "pub fn f() {}\n"), allow)
