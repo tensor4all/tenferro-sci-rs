@@ -1,0 +1,23 @@
+[package]
+name = "tenferro-nn"
+description = "Neural-network operations (activations) for tenferro as out-of-tree extension ops"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license = "MIT OR Apache-2.0"
+keywords = ["neural-network", "activation", "tensor", "gelu"]
+categories = ["mathematics", "science"]
+publish = false
+
+# `ExtensionOp::fusible_elementwise_body` (tenferro-rs#3181 D4) is on tenferro-rs `main`
+# but not yet in a crates.io release (0.14.0 predates it). Until it is released, this
+# crate pins the tenferro-rs `main` commit of the #3185 merge. These lines move to
+# `[workspace.dependencies]` as released versions once a release carries the hook.
+[dependencies]
+tenferro-runtime = { git = "https://github.com/tensor4all/tenferro-rs", rev = "314e686a6d5d511fb7ec08b9424603350a813f8a" }
+tenferro-tensor = { git = "https://github.com/tensor4all/tenferro-rs", rev = "314e686a6d5d511fb7ec08b9424603350a813f8a" }
+thiserror.workspace = true
+
+[dev-dependencies]
+tenferro-cpu = { git = "https://github.com/tensor4all/tenferro-rs", rev = "314e686a6d5d511fb7ec08b9424603350a813f8a" }
