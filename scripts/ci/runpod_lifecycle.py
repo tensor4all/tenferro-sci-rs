@@ -48,7 +48,7 @@ def owner(pod: dict, repository: str) -> tuple[int, int] | None:
     run_id, attempt = env.get("TENFERRO_CI_RUN_ID", ""), env.get("TENFERRO_CI_ATTEMPT", "")
     if not re.fullmatch(r"[1-9][0-9]*", run_id) or not re.fullmatch(r"[1-9][0-9]*", attempt):
         return None
-    if pod.get("name") != f"tenferro-rs-gpu-ci-{run_id}":
+    if pod.get("name") != f"tenferro-sci-rs-gpu-ci-{run_id}":
         return None
     return int(run_id), int(attempt)
 

@@ -282,7 +282,7 @@ def markdown(value: dict) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repository", default="tensor4all/tenferro-rs")
+    parser.add_argument("--repository", default="tensor4all/tenferro-sci-rs")
     parser.add_argument("--directory", type=Path, required=True, help="Evidence/report directory outside the checkout")
     parser.add_argument("--since", help="Inclusive UTC date YYYY-MM-DD; requires --until")
     parser.add_argument("--until", help="Inclusive UTC date YYYY-MM-DD")

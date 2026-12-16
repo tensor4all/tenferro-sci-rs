@@ -137,7 +137,7 @@ def build_pod_payload(
         raise PermanentRunPodError("REST v2 requires exactly one GPU type per request")
     return {
         "cloud": config["cloud_type"],
-        "name": f"tenferro-rs-gpu-ci-{os.environ.get('GITHUB_RUN_ID', 'local')}",
+        "name": f"tenferro-sci-rs-gpu-ci-{os.environ.get('GITHUB_RUN_ID', 'local')}",
         "image": image_name,
         "gpu": {
             "id": gpu_type_ids[0],

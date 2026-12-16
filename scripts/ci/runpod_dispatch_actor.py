@@ -18,11 +18,11 @@ pipes them here as one JSON object on stdin:
           GET search/issues?q=repo:R type:pr is:merged author:<login>, else null
     }
 
-The actor is allowed when the PR head repository is tensor4all/tenferro-rs and
+The actor is allowed when the PR head repository is tensor4all/tenferro-sci-rs and
 
 1. the actor is the swarm GitHub App: login `agent-swarm-shinaoka[bot]`, actor
    type `Bot` and App ID 6107529, all three; or
-2. the PR author has at least one merged PR in tensor4all/tenferro-rs.
+2. the PR author has at least one merged PR in tensor4all/tenferro-sci-rs.
 
 Everything else is refused, and the workflow then prints its existing
 admin/maintain refusal unchanged. Missing, malformed or contradictory fields
@@ -45,7 +45,7 @@ import sys
 from collections.abc import Mapping
 from typing import Any, TextIO
 
-REPOSITORY = "tensor4all/tenferro-rs"
+REPOSITORY = "tensor4all/tenferro-sci-rs"
 SWARM_APP_LOGIN = "agent-swarm-shinaoka[bot]"
 SWARM_APP_ID = 6107529
 ACTOR_TYPES = frozenset({"User", "Bot"})
