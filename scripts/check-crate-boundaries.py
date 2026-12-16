@@ -408,7 +408,11 @@ def resolved_external_packages(
     if not (root / "Cargo.lock").is_file():
         problems.append("no Cargo.lock")
         return {}
-    cmd = [cargo, "metadata", "--format-version", "1", "--offline", "--manifest-path", str(manifest_path)]
+    # `--all-features`: a tenferro dependency behind a feature (`tenferro-gpu-smoke`'s `cuda`)
+    # is in the manifest and must be scanned too, but a default-feature resolve omits it.
+    # CI runs `cargo fetch` first so that its sources are on disk for `--offline`.
+    cmd = [cargo, "metadata", "--format-version", "1", "--offline", "--all-features",
+           "--manifest-path", str(manifest_path)]
     # Without a platform filter cargo resolves every target's dependencies (for example
     # `cfg(loom)` ones) and wants their sources, which a host build never downloads, so
     # `--offline` fails on a clean cache. Only host-built sources can be scanned anyway.
