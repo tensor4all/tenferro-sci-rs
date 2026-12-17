@@ -1,0 +1,23 @@
+[package]
+name = "tenferro-gpu-smoke"
+description = "Test-only crate: the cuFFT smoke test the RunPod GPU workflow runs on a CUDA device"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license = "MIT OR Apache-2.0"
+keywords = ["cuda", "fft", "tensor", "test"]
+categories = ["mathematics", "science"]
+publish = false
+
+# Every dependency sits behind `cuda`, so a plain `cargo build --workspace` compiles an empty
+# library and pulls no CUDA binding (and no native build) into the default dependency tree.
+[features]
+cuda = ["dep:tenferro-fft", "dep:tenferro-gpu", "dep:tenferro-cpu", "dep:tenferro-tensor", "dep:num-complex", "tenferro-fft/cuda", "tenferro-gpu/cuda"]
+
+[dependencies]
+num-complex = { workspace = true, optional = true }
+tenferro-cpu = { workspace = true, optional = true }
+tenferro-fft = { workspace = true, optional = true }
+tenferro-gpu = { workspace = true, optional = true }
+tenferro-tensor = { workspace = true, optional = true }

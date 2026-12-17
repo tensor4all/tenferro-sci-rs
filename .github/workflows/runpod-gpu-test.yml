@@ -1,0 +1,1281 @@
+name: RunPod tenferro-sci-rs GPU Test
+# Ported from tensor4all/tenferro-rs .github/workflows/runpod-gpu-test.yml
+# (commit 0409858e3, after tenferro-rs#3177 "authorize authors with a merged PR"
+# and #3179 "device-independent tests beside the paid lifecycle"). Differences:
+#   * the upstream workflow is `CI` (ci.yml) and the lint gate waits for its
+#     `release / fmt, clippy, test, docs (release)` check;
+#   * one CUDA test archive (`cargo nextest archive -p <gpu_crates.txt> --features
+#     cuda`); no PJRT archive, CUDA tutorial or cuTENSOR;
+#   * the host lane runs the archive's non-ignored tests and the pod its ignored
+#     ones, instead of tenferro-rs's audited partition table;
+#   * no `fork-pr-verdict` job: there is no CI_gpu.yml fork gate here, so a fork
+#     PR's `CI GPU gate` is published by `ci-gpu-gate` like a same-repository PR's;
+#   * `CI GPU gate` is advisory here (not a required check), as is the one
+#     local-gpu-gate.yml publishes.
+# Input and output names (`tenferro_ref`) keep the upstream spelling so the two
+# copies stay diffable; the ref is a tenferro-sci-rs revision.
+run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {1}', inputs.pr_number, inputs.approved_head_sha) || (github.event.workflow_run.head_sha && format('RunPod PR run @ {0} | {1}', github.event.workflow_run.head_sha, github.event.workflow_run.display_title)) || github.workflow }}"
+
+# ---------------------------------------------------------------------------
+# Security policy for this workflow (tenferro-rs issue #1; keep this comment
+# in sync with the tensor4all/tenferro-rs copy it was ported from):
+#
+#   * This workflow drives an ephemeral RunPod GPU pod registered as a
+#     self-hosted GitHub Actions runner. Self-hosted runners on a repo that
+#     accepts external contributions are a well-known escalation path
+#     (see GitHub's "Security hardening for GitHub Actions" guide).
+#   * PR-triggered runs enter through `workflow_run` from the trusted default
+#     branch workflow file, not through a PR-controlled `pull_request` copy of
+#     this workflow. They MUST reject fork PRs before RunPod startup. The pod
+#     executes the checked-out ref as root, in the same container as the runner
+#     process, so unreviewed fork code must never reach the self-hosted runner.
+#   * A fork PR reaches the pod only through a manual dispatch by an
+#     `admin`/`maintain` actor that names the reviewed head in
+#     `approved_head_sha` (`recover_runpod_pr.py PR --approve-head SHA`).
+#     A manual dispatch for a same-repository PR needs the same approval and
+#     ignores the PR author's role, so a `write` contributor's PR is
+#     validated once a maintainer approves its head.
+#     That dispatch is the approval: the maintainer has read the PR's code
+#     at that commit and accepts running it here, including on the
+#     main-scoped hosted jobs that build it. `authorize` refuses any other
+#     head, and the paid lane re-checks it before provisioning, so a push after
+#     the review needs a new approval.
+#   * A manual PR dispatch by an actor WITHOUT `admin`/`maintain` (owner,
+#     2026-12-16) passes only through scripts/ci/runpod_dispatch_actor.py:
+#     the actor is the swarm GitHub App (`agent-swarm-shinaoka[bot]`, sender
+#     type `Bot`, App ID 6107529 from `GET apps/agent-swarm-shinaoka`), or
+#     the PR author has at least one merged PR in tensor4all/tenferro-sci-rs
+#     (`GET search/issues`, `total_count`), and in both cases the PR head
+#     repository is tensor4all/tenferro-sci-rs, so a fork PR never qualifies.
+#     Any other actor, any failed lookup and a ref-only dispatch keep the
+#     admin/maintain refusal. The `approved_head_sha` binding still applies.
+#   * A FORK PR whose author is a member of the `tensor4all` organization
+#     passes `authorize` on the automatic `workflow_run` path without a
+#     maintainer's `--approve-head` (#3007). What is TRUSTED: this workflow
+#     file as it is on `main` (a `workflow_run` run executes the default-branch
+#     definition and checkout, never the PR's), the `GITHUB_TOKEN` of that
+#     GitHub-hosted job, and the answers of the GitHub API to it: the PR's
+#     author login and head repository/SHA (`GET repos/R/pulls/N`, located
+#     when `workflow_run.pull_requests` is empty via
+#     `GET repos/R/pulls?state=open&per_page=100`, accepting only a unique
+#     open PR at the exact `workflow_run.head_sha`) and
+#     `GET orgs/tensor4all/members/{login}`
+#     (scripts/ci/runpod_trust.py --org-member-only: 204 = member; anything
+#     else, 404, 403, 5xx, network, is NOT a member and leaves the manual route;
+#     `GITHUB_TOKEN` is not an org member so it sees public membership only, a
+#     private member must make membership public or be approved manually).
+#     What is NOT trusted: everything the PR carries, its files, labels,
+#     comments, title, branch name, workflow files and the fork's own
+#     checkout. The membership answer cannot be influenced by PR content
+#     because the login is the PR author as GitHub reports it, the lookup is
+#     an org-level API call keyed by that login, and no PR file, label,
+#     comment or branch is ever read to reach the decision. Both the PR author
+#     and the actor of the triggering run must be members, the tested ref is
+#     the exact head SHA, and `runpod-gpu-execute.yml` repeats the membership
+#     lookup from the API right before the first paid step. An outsider fork
+#     PR is unchanged: `authorize` fails and only `--approve-head` runs it.
+#     A member's push after the lookup is a new run with a new lookup; the
+#     verdict job and the helper bind the verdict to the exact head SHA.
+#   * Without that approval, an automatic `workflow_run` same-repo PR is
+#     authorized only when its author and source actor have a `write`,
+#     `maintain` or `admin` repository role or are `tensor4all` org members
+#     (scripts/ci/runpod_trust.py, workflow token only; a failed lookup is
+#     never authorization). Fork PRs are still rejected on `workflow_run`.
+#     This author check is a trust check, not an approval of the PR's code.
+#   * A `workflow_run` whose PR had already merged or closed when GitHub
+#     created the triggering `pull_request` run (#3076) authorizes nothing:
+#     the open-PR lookup finds none, and one closed PR at exactly
+#     `workflow_run.head_sha` (from `GET repos/R/pulls?state=all&per_page=100`)
+#     makes `authorize` report a notice and succeed with an empty `pr_number`,
+#     so every later job that can spend or publish skips and no pod starts.
+#     That path only ever lowers what runs: a closed PR yields no `pr_number`,
+#     no policy, and no RunPod. No PR at that head, several PRs at that head,
+#     or any error still fails closed.
+#   * NEVER add `pull_request_target` to this workflow: that would combine base
+#     repository secrets with PR-controlled refs.
+#   * Top-level permissions must stay read-only. In particular, never add
+#     `id-token: write` or any write scope to a job that runs on the
+#     self-hosted RunPod runner (`run-gpu-tests`). `checks: read` is present
+#     only so the GitHub-hosted pre-RunPod gate can wait for cheap CI before
+#     any paid pod is created.
+#   * `RUNPOD_API_KEY` (and the GitHub App credentials used to mint the JIT
+#     runner config) must only ever be read in trusted-base GitHub-hosted jobs
+#     (`runpod-contract`, `start-runpod`, `cleanup-runpod`). Neither may ever be passed to, or
+#     become readable from, the pod itself. Automatic PR runs are started only
+#     by `workflow_run`, after `authorize` gates the run to same-repo
+#     PRs of trusted authors (above); fork PRs run only on the approved dispatch above.
+#   * Cache and artifact trust (#1403): every job in this workflow is a cache
+#     READER only (`actions/cache/restore`, rust-cache `save-if: false`).
+#     Jobs here either execute PR-controlled build code (cuda-archive) or run
+#     on the self-hosted pod (run-gpu-tests), so none of them may hold a
+#     cache-write credential for the main-scoped namespace: `workflow_run`
+#     runs on refs/heads/main, so any cache save from here would publish
+#     attacker-influenceable bytes into the trusted namespace. Shared cache
+#     publication would belong to a trusted main-only workflow; this repository
+#     has none yet, so every restore here misses and the hosted jobs rebuild. GPU allocation retries reuse the immutable per-key
+#     archive artifact through scripts/ci/find_archive_artifact.py instead of
+#     rebuilding. See tenferro-rs docs/design/ci-cache-trust.md.
+#   * GPU selection and compatibility (#1404): the trusted start-runpod job
+#     orders reviewed GPU candidates by live Secure Cloud price and creates
+#     them one at a time. The pod startup script proves CUDA compatibility
+#     (NVRTC compile -> PTX load -> kernel launch -> sync) BEFORE the runner
+#     registers; incompatible pods exit, are deleted, and the next candidate
+#     is tried with the same immutable archive, bounded by
+#     max_provision_attempts. The smoke script is fetched at the trusted
+#     default-branch SHA and receives no credentials. See
+#     tenferro-rs docs/design/runpod-gpu-provisioning.md.
+#   * This workflow publishes the (advisory, not required) `CI GPU gate` check
+#     to the PR head SHA from a GitHub-hosted final gate job, for same-repo and
+#     authorized fork PRs alike.
+# ---------------------------------------------------------------------------
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open PR number to approve (with approved_head_sha) through trusted main
+        required: false
+        default: 0
+        type: number
+      tenferro_ref:
+        description: tenferro-sci-rs git ref (branch, tag, or SHA)
+        required: false
+        default: ""
+        type: string
+      ci_gpu_gate_head_sha:
+        description: Optional PR head SHA to publish the CI GPU gate check to
+        required: false
+        default: ""
+        type: string
+      approved_head_sha:
+        description: >-
+          Required with pr_number: the full head SHA you reviewed. Running it on
+          RunPod is your approval; a later push needs a new one
+        required: false
+        default: ""
+        type: string
+      keep_failed_pods:
+        description: >-
+          Debug only: keep smoke-rejected pods alive (they keep billing!) so
+          their console logs can be inspected in the RunPod dashboard
+        required: false
+        default: false
+        type: boolean
+  workflow_run:
+    workflows: ["CI"]
+    # The upstream run's existence starts this workflow so `authorize` can
+    # classify the change, but the hosted archive preparation now waits for
+    # `pre-runpod-gate` (rustfmt and clippy) like the paid pod does (#2751):
+    # preparation that only feeds a failed lint is wasted work.
+    types: [in_progress]
+
+# GitHub delivers `in_progress` several times per upstream run (#2002: 3.0
+# RunPod runs per upstream run, up to three pods for one merge ref). One
+# preparation per PR head runs at a time; later deliveries for that head wait,
+# GitHub keeps only the newest waiting one, and it starts after the first run
+# has published its CI GPU gate, which the paid workflow then reuses for the
+# same tested ref instead of provisioning again. The first delivery starts
+# immediately, so early-start latency is unchanged. Manual dispatches keep a
+# group of their own. The global paid queue stays in runpod-gpu-execute.yml.
+concurrency:
+  group: runpod-gpu-prepare-${{ github.event.workflow_run.head_sha || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  checks: read
+  contents: read
+
+env:
+  ORG_NAME: tensor4all
+  TENFERRO_REPO: tensor4all/tenferro-sci-rs
+  CARGO_TERM_COLOR: always
+  CUDA_ARCHIVE: cuda-tests.tar.zst
+  # Keep 12.8 bindings so newer runtimes retain every CUDA feature.
+  CUDARC_CUDA_VERSION: "12080"
+  # RunPod may select the 12.6 baseline; 12.8 enables the full CUDA feature set.
+  CUDA_MIN_RUNTIME_VERSION: "12.6"
+  CUDA_RUNTIME_VERSION: "12.8"
+  ARCHIVE_WORKSPACE_ROOT: /home/runner/work/${{ github.event.repository.name }}/${{ github.event.repository.name }}
+  # Fixed cache root shared by GitHub-hosted jobs and
+  # the RunPod pod so restored absolute paths line up on both runner kinds.
+  TENFERRO_CI_CACHE_ROOT: /opt/tenferro-ci
+
+jobs:
+  authorize:
+    name: Authorize RunPod GPU run
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.status == 'in_progress')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    outputs:
+      tenferro_ref: ${{ steps.resolve_ref.outputs.tenferro_ref }}
+      gpu_required: ${{ steps.resolve_ref.outputs.run_gpu }}
+      policy_reason: ${{ steps.resolve_ref.outputs.reason }}
+      target_head_sha: ${{ steps.resolve_ref.outputs.target_head_sha }}
+      target_base_sha: ${{ steps.resolve_ref.outputs.target_base_sha }}
+      pr_number: ${{ steps.resolve_ref.outputs.pr_number }}
+      local_gpu_validation: ${{ steps.resolve_ref.outputs.local_gpu_validation }}
+      fork_pr: ${{ steps.resolve_ref.outputs.fork_pr }}
+
+    steps:
+      # workflow_run resolves this checkout to trusted default-branch content.
+      # Manual dispatch is rejected below unless the workflow ref is main.
+      - name: Checkout trusted CI policy
+        uses: actions/checkout@v5
+
+      - name: Check actor and PR source are allowed
+        id: resolve_ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          MANUAL_PR_NUMBER: ${{ inputs.pr_number || 0 }}
+          MANUAL_TENFERRO_REF: ${{ inputs.tenferro_ref || '' }}
+          MANUAL_GATE_HEAD_SHA: ${{ inputs.ci_gpu_gate_head_sha || '' }}
+          MANUAL_APPROVED_HEAD_SHA: ${{ inputs.approved_head_sha || '' }}
+          WORKFLOW_RUN_ACTOR: ${{ github.event.workflow_run.actor.login || '' }}
+          WORKFLOW_RUN_EVENT: ${{ github.event.workflow_run.event || '' }}
+          WORKFLOW_RUN_PULL_REQUESTS: ${{ toJson(github.event.workflow_run.pull_requests) }}
+          WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha || '' }}
+          DISPATCH_SENDER_LOGIN: ${{ github.event.sender.login || '' }}
+          DISPATCH_SENDER_TYPE: ${{ github.event.sender.type || '' }}
+        run: |
+          set -euo pipefail
+
+          check_permission() {
+            local login="$1"
+            local role="$2"
+            local repository_role
+
+            # A GitHub App bot has no collaborator entry; an empty or failed
+            # answer is not admin/maintain and goes to dispatch_actor_allowed.
+            repository_role="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .role_name)" \
+              || repository_role=""
+
+            case "${repository_role}" in
+              admin|maintain)
+                echo "OK: ${role} ${login} has '${repository_role}' repository role and is allowed to launch RunPod CI."
+                ;;
+              *)
+                if dispatch_actor_allowed "${login}"; then
+                  return 0
+                fi
+                echo "::error::${role} ${login} has '${repository_role}' repository role, which is not allowed to launch RunPod CI (requires admin or maintain)."
+                exit 1
+              ;;
+            esac
+          }
+
+          # Manual PR dispatch by an actor without admin/maintain (owner,
+          # 2026-12-16): scripts/ci/runpod_dispatch_actor.py allows the swarm
+          # App (agent-swarm-shinaoka[bot], type Bot, App ID 6107529) or a PR
+          # whose author has a merged PR here, and only when the PR head
+          # repository is tensor4all/tenferro-sci-rs. Facts come from the event
+          # and the API with the workflow token; any failed lookup is passed
+          # as null and refuses. On refusal check_permission prints its
+          # existing error. approved_head_sha is still required below.
+          dispatch_actor_allowed() {
+            local login="$1"
+            local pr_json pr_head_repo pr_author app_slug search_author query
+            local app_id=null merged=null facts
+            if ! [[ "${MANUAL_PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Dispatch actor ${login}: no pr_number, so the swarm App and merged-PR rules do not apply."
+              return 1
+            fi
+            if ! pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${MANUAL_PR_NUMBER}")"; then
+              echo "Dispatch actor ${login}: could not read PR #${MANUAL_PR_NUMBER}."
+              return 1
+            fi
+            pr_head_repo="$(jq -r '.head.repo.full_name // ""' <<<"${pr_json}")" || return 1
+            pr_author="$(jq -r '.user.login // ""' <<<"${pr_json}")" || return 1
+            if [[ "${login}" =~ ^([A-Za-z0-9][A-Za-z0-9-]{0,38})\[bot\]$ ]]; then
+              app_slug="${BASH_REMATCH[1]}"
+              app_id="$(gh api "apps/${app_slug}" --jq '.id')" || app_id=null
+              [[ "${app_id}" =~ ^[0-9]+$ ]] || app_id=null
+            fi
+            if [[ "${pr_author}" =~ ^([A-Za-z0-9][A-Za-z0-9-]{0,38})(\[bot\])?$ ]]; then
+              search_author="${pr_author}"
+              if [ -n "${BASH_REMATCH[2]}" ]; then
+                search_author="app/${BASH_REMATCH[1]}"
+              fi
+              query="$(jq -rn --arg q "repo:${GITHUB_REPOSITORY} type:pr is:merged author:${search_author}" '$q | @uri')" || return 1
+              merged="$(gh api "search/issues?q=${query}&per_page=1" --jq '.total_count')" || merged=null
+              [[ "${merged}" =~ ^[0-9]+$ ]] || merged=null
+            fi
+            facts="$(jq -n \
+              --arg actor_login "${login}" \
+              --arg sender_login "${DISPATCH_SENDER_LOGIN:-}" \
+              --arg actor_type "${DISPATCH_SENDER_TYPE:-}" \
+              --argjson actor_app_id "${app_id}" \
+              --arg pr_head_repo "${pr_head_repo}" \
+              --arg pr_author "${pr_author}" \
+              --argjson pr_author_merged_prs "${merged}" \
+              '$ARGS.named')" || return 1
+            python3 scripts/ci/runpod_dispatch_actor.py <<<"${facts}"
+          }
+
+          # workflow_run only: the PR author and the source actor are
+          # authorized by scripts/ci/runpod_trust.py (admin/maintain/write role
+          # or tensor4all org membership, read with the workflow token). Any
+          # other login, and any failed lookup, exits non-zero and leaves the
+          # manual `--approve-head` route. Manual dispatch keeps
+          # check_permission (admin/maintain only).
+          check_pr_trust() {
+            local login="$1"
+            local role="$2"
+            if ! python3 scripts/ci/runpod_trust.py "${GITHUB_REPOSITORY}" "${login}"; then
+              echo "::error::${role} ${login} is not trusted to launch RunPod CI without manual approval (needs write/maintain/admin role or tensor4all org membership)."
+              exit 1
+            fi
+          }
+
+          # Fork PR on workflow_run (#3007): only org membership of the login,
+          # asked of the API from this trusted job, authorizes. A repository
+          # role never does. Not a member, or no answer: fail, and the
+          # maintainer's `--approve-head` dispatch stays the route.
+          check_fork_member() {
+            local login="$1"
+            local role="$2"
+            if ! python3 scripts/ci/runpod_trust.py --org-member-only "${GITHUB_REPOSITORY}" "${login}"; then
+              echo "::error::${role} ${login} is not a visible ${ORG_NAME} org member; a fork PR then needs a maintainer: python3 scripts/ci/recover_runpod_pr.py PR_NUMBER --approve-head SHA"
+              exit 1
+            fi
+          }
+
+          classify_pr_paths() {
+            local pr_number="$1"
+            local base_sha="${2:-}"
+            local head_sha="${3:-}"
+            local fork_pr="${4:-false}"
+            local changed_paths=/tmp/runpod-pr-changed-paths.txt
+            gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}/files?per_page=100" \
+              --jq '.[].filename' > "${changed_paths}"
+            local policy_args=()
+            while IFS= read -r path; do
+              if [ -n "${path}" ]; then
+                policy_args+=(--path "${path}")
+              fi
+            done < "${changed_paths}"
+            # Upstream passes both endpoints so its change_policy.py can drop
+            # rustdoc-only edits; this repository's change_policy.py classifies
+            # by path only (scripts/ci/change_policy.py) and ignores them.
+            if [ -n "${base_sha}" ] && [ -n "${head_sha}" ] \
+              && grep -q '\.rs$' "${changed_paths}"; then
+              if git fetch --quiet --no-tags --filter=blob:none --depth=100000 \
+                origin "${base_sha}" "${head_sha}"; then
+                policy_args+=(--base "${base_sha}" --head "${head_sha}")
+              else
+                echo "::warning::Could not fetch PR endpoints; classifying by path only."
+              fi
+            fi
+            python3 scripts/ci/change_policy.py "${policy_args[@]}"
+
+            # A labelled PR takes its CI GPU gate from a maintainer's local GPU
+            # run on its head, published by local-gpu-gate.yml
+            # (REPOSITORY_RULES.md, CI Cost Discipline); every job after this
+            # one skips and the gate job publishes nothing.
+            # Written to GITHUB_OUTPUT: printed to stdout, the decision never
+            # reached the jobs it gates.
+            # A fork PR has no local gate (local_gpu_gate.py refuses it), so the
+            # label must not make it skip the paid lane it was approved for.
+            local_labels=""
+            if [ "${fork_pr}" != true ]; then
+              local_labels="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${pr_number}/labels" --jq '.[].name')"
+            fi
+            if grep -Fxq "gpu-validated-locally" <<<"${local_labels}"; then
+              echo "local_gpu_validation=true" >> "${GITHUB_OUTPUT}"
+            else
+              echo "local_gpu_validation=false" >> "${GITHUB_OUTPUT}"
+            fi
+          }
+
+          if [ "${EVENT_NAME}" = "workflow_run" ]; then
+            if [ "${WORKFLOW_RUN_EVENT}" != "pull_request" ]; then
+              echo "::error::RunPod CI workflow_run events must come from pull_request workflows, got '${WORKFLOW_RUN_EVENT}'."
+              exit 1
+            fi
+
+            pr_number="$(jq -r '.[0].number // empty' <<<"${WORKFLOW_RUN_PULL_REQUESTS}")"
+            trigger_head_sha="$(jq -r '.[0].head.sha // empty' <<<"${WORKFLOW_RUN_PULL_REQUESTS}")"
+            trigger_base_sha="$(jq -r '.[0].base.sha // empty' <<<"${WORKFLOW_RUN_PULL_REQUESTS}")"
+            if [ -z "${pr_number}" ]; then
+              # GitHub leaves `pull_requests` empty for a fork PR, and
+              # `commits/<sha>/pulls` returns `[]` for an open fork PR whose
+              # head commit does not live on a base-repo branch. List open PRs
+              # and accept one only if it is the unique open PR whose head is
+              # exactly WORKFLOW_RUN_HEAD_SHA; the fork branch below then decides.
+              if ! [[ "${WORKFLOW_RUN_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::workflow_run did not include an associated pull request."
+                exit 1
+              fi
+              pr_number="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" \
+                --jq ".[] | select(.state == \"open\" and .head.sha == \"${WORKFLOW_RUN_HEAD_SHA}\") | .number" \
+                | jq -s -r 'if length == 1 then .[0] else empty end')"
+              if [ -z "${pr_number}" ]; then
+                # A pull_request run that GitHub creates AFTER its PR merged or
+                # closed (an `edited` no-op on a resolved PR) still ends in a
+                # workflow_run whose `pull_requests` is empty, and the open-PR
+                # lookup above finds nothing because that PR is no longer open.
+                # Such a run belongs to a PR branch protection has already
+                # consumed: authorize nothing (no pr_number, no run_gpu) and
+                # succeed, so `main` stops showing a red RunPod run for a PR
+                # that is already merged (#3076).
+                #
+                # The lookup lists PRs of every state instead of asking
+                # `commits/<sha>/pulls`: that endpoint answers `[]` once the
+                # head commit is unreachable (a closed-unmerged PR's deleted
+                # branch), which would keep this false red for exactly the
+                # resolved-PR case. A closed PR here never yields a pr_number
+                # and never reaches the paid path; anything other than exactly
+                # one closed PR at this head still fails closed.
+                #
+                # Listing every state walks all pages of PRs (seconds on this
+                # repository) on the rare empty open-PR lookup, well inside the
+                # job's 5-minute timeout.
+                head_prs="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=all&per_page=100" \
+                  --jq ".[] | select(.head.sha == \"${WORKFLOW_RUN_HEAD_SHA}\") | \"\(.number) \(.state)\"")"
+                # Pages can end at a blank line; drop blank records so the
+                # count and the rendered list agree.
+                head_prs="$(printf '%s\n' "${head_prs}" | awk 'NF')"
+                head_pr_count="$(printf '%s\n' "${head_prs}" | awk 'NF { count += 1 } END { print count + 0 }')"
+                if [ "${head_pr_count}" -eq 1 ]; then
+                  head_pr_number="${head_prs%% *}"
+                  head_pr_state="${head_prs##* }"
+                  if [ "${head_pr_state}" = "closed" ]; then
+                    echo "::notice::workflow_run did not include an associated pull request; the only PR with head ${WORKFLOW_RUN_HEAD_SHA} is #${head_pr_number}, which is already closed (merged or abandoned). Authorizing nothing and skipping every job that can spend or publish."
+                    exit 0
+                  fi
+                  echo "::error::workflow_run did not include an associated pull request, and the only PR with head ${WORKFLOW_RUN_HEAD_SHA} is #${head_pr_number} in state '${head_pr_state}', which is not what the open-PR lookup returned; refusing to launch RunPod."
+                  exit 1
+                fi
+                if [ "${head_pr_count}" -gt 1 ]; then
+                  echo "::error::workflow_run did not include an associated pull request, and ${head_pr_count} PRs have head ${WORKFLOW_RUN_HEAD_SHA} (${head_prs//$'\n'/, }); refusing to launch RunPod."
+                  exit 1
+                fi
+                echo "::error::workflow_run did not include an associated pull request, and no PR in any state has head ${WORKFLOW_RUN_HEAD_SHA}."
+                exit 1
+              fi
+              trigger_head_sha="${WORKFLOW_RUN_HEAD_SHA}"
+            fi
+
+            pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}")"
+            pr_author="$(jq -r '.user.login' <<<"${pr_json}")"
+            pr_head_repo="$(jq -r '.head.repo.full_name' <<<"${pr_json}")"
+            pr_head_sha="$(jq -r '.head.sha' <<<"${pr_json}")"
+            pr_base_sha="$(jq -r '.base.sha' <<<"${pr_json}")"
+
+            # A fork PR is not refused outright: it continues only if its
+            # author AND the triggering actor are tensor4all org members
+            # (check_fork_member below). Everyone else keeps `--approve-head`.
+            fork_pr=false
+            if [ "${pr_head_repo}" != "${GITHUB_REPOSITORY}" ]; then
+              if [ "${pr_head_repo}" = "null" ] || [ -z "${pr_head_repo}" ]; then
+                echo "::error::PR #${pr_number} has no head repository (deleted fork); refusing."
+                exit 1
+              fi
+              fork_pr=true
+              echo "PR #${pr_number} is a fork PR (${pr_head_repo} -> ${GITHUB_REPOSITORY}); checking org membership."
+            fi
+
+            if [ -n "${trigger_head_sha}" ] && [ "${pr_head_sha}" != "${trigger_head_sha}" ]; then
+              echo "::error::PR #${pr_number} head changed after the triggering CI run (${trigger_head_sha} -> ${pr_head_sha}); refusing to launch RunPod."
+              exit 1
+            fi
+            if [ -n "${trigger_base_sha}" ] && [ "${pr_base_sha}" != "${trigger_base_sha}" ]; then
+              echo "::error::PR #${pr_number} base changed after the triggering CI run (${trigger_base_sha} -> ${pr_base_sha}); refusing to launch RunPod."
+              exit 1
+            fi
+
+            if [ "${fork_pr}" = true ]; then
+              check_fork_member "${pr_author}" "Fork PR author"
+              check_fork_member "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"
+            else
+              check_pr_trust "${pr_author}" "PR author"
+              check_pr_trust "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"
+            fi
+
+            # A CI run that completes after the PR was merged or closed does not
+            # need a paid gate: branch protection already consumed it, and the
+            # pull ref below stops existing once the PR is gone. Publishing
+            # run_gpu=false keeps the gate honest and stops the post-merge run
+            # from provisioning pods (REPOSITORY_RULES.md, CI Cost Discipline).
+            pr_state="$(jq -r '.state' <<<"${pr_json}")"
+            if [ "${pr_state}" != "open" ]; then
+              echo "PR #${pr_number} is ${pr_state}; skipping the paid GPU gate."
+              {
+                echo "tenferro_ref=${pr_head_sha}"
+                echo "target_head_sha=${pr_head_sha}"
+                echo "pr_number=${pr_number}"
+                echo "run_gpu=false"
+                echo "reason=pull request is ${pr_state}"
+              } >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+
+            if [ "${fork_pr}" = true ]; then
+              # A fork PR is tested at its exact head, like the approved
+              # dispatch, never at a moving merge ref.
+              merge_sha="${pr_head_sha}"
+            else
+              merge_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/pull/${pr_number}/merge" --jq .object.sha)"
+            fi
+            if [ -z "${merge_sha}" ] || [ "${merge_sha}" = "null" ]; then
+              echo "::error::Failed to resolve refs/pull/${pr_number}/merge."
+              exit 1
+            fi
+
+            # Re-read the PR after resolving the moving merge ref. Without
+            # this second check, a push between the first PR read and the merge
+            # ref lookup could make the pinned merge SHA belong to a newer
+            # head/base pair than the CI run that triggered this workflow.
+            refreshed_pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}")"
+            refreshed_head_sha="$(jq -r '.head.sha' <<<"${refreshed_pr_json}")"
+            refreshed_base_sha="$(jq -r '.base.sha' <<<"${refreshed_pr_json}")"
+            if [ -n "${trigger_head_sha}" ] && [ "${refreshed_head_sha}" != "${trigger_head_sha}" ]; then
+              echo "::error::PR #${pr_number} head changed while resolving the merge SHA (${trigger_head_sha} -> ${refreshed_head_sha}); refusing to launch RunPod."
+              exit 1
+            fi
+            if [ -n "${trigger_base_sha}" ] && [ "${refreshed_base_sha}" != "${trigger_base_sha}" ]; then
+              echo "::error::PR #${pr_number} base changed while resolving the merge SHA (${trigger_base_sha} -> ${refreshed_base_sha}); refusing to launch RunPod."
+              exit 1
+            fi
+
+            if [ "${fork_pr}" = true ]; then
+              echo "Pinned fork PR #${pr_number} to exact head ${merge_sha}."
+            else
+              echo "Pinned PR #${pr_number} merge ref to ${merge_sha}."
+            fi
+            {
+              echo "fork_pr=${fork_pr}"
+              echo "tenferro_ref=${merge_sha}"
+              echo "target_head_sha=${pr_head_sha}"
+              if [ "${fork_pr}" != true ]; then
+                echo "target_base_sha=${pr_base_sha}"
+              fi
+              echo "pr_number=${pr_number}"
+            } >> "${GITHUB_OUTPUT}"
+            classify_pr_paths "${pr_number}" "${pr_base_sha}" "${pr_head_sha}" "${fork_pr}"
+          else
+            # Manual dispatch relies on the triggering actor check.
+            if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+              echo "::error::Secret-bearing manual RunPod dispatch must use the trusted main workflow."
+              exit 1
+            fi
+            check_permission "${GITHUB_ACTOR}" "Workflow actor"
+            if ! [[ "${MANUAL_PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+              echo "::error::pr_number must be a non-negative integer."
+              exit 1
+            fi
+            if [ "${MANUAL_PR_NUMBER}" -gt 0 ]; then
+              if [ -n "${MANUAL_TENFERRO_REF}" ] || [ -n "${MANUAL_GATE_HEAD_SHA}" ]; then
+                echo "::error::pr_number cannot be combined with tenferro_ref or ci_gpu_gate_head_sha."
+                exit 1
+              fi
+              pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${MANUAL_PR_NUMBER}")"
+              if [ "$(jq -r .state <<<"${pr_json}")" != open ]; then
+                echo "::error::PR #${MANUAL_PR_NUMBER} is not open; refusing recovery."
+                exit 1
+              fi
+              pr_head_repo="$(jq -r '.head.repo.full_name' <<<"${pr_json}")"
+              pr_head_sha="$(jq -r '.head.sha' <<<"${pr_json}")"
+              fork_pr=false
+              if [ "${pr_head_repo}" != "${GITHUB_REPOSITORY}" ]; then
+                # The dispatching maintainer (checked above) approves a fork
+                # PR by naming the head they reviewed. Any other head is
+                # unreviewed code and must not reach the pod.
+                if ! [[ "${MANUAL_APPROVED_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+                  echo "::error::PR #${MANUAL_PR_NUMBER} is a fork PR (${pr_head_repo}): review it and pass its full head SHA as approved_head_sha."
+                  exit 1
+                fi
+                if [ "${pr_head_sha}" != "${MANUAL_APPROVED_HEAD_SHA}" ]; then
+                  echo "::error::Fork PR #${MANUAL_PR_NUMBER} head is ${pr_head_sha}, not the approved ${MANUAL_APPROVED_HEAD_SHA}; review the new head and approve it."
+                  exit 1
+                fi
+                fork_pr=true
+                echo "Fork PR #${MANUAL_PR_NUMBER} (${pr_head_repo}) approved by ${GITHUB_ACTOR} at ${pr_head_sha}."
+              else
+                # A same-repository PR is approved the same way: the
+                # dispatching maintainer (checked above) names the head they
+                # reviewed. That approval, not the PR author's repository role,
+                # decides whether the code reaches the pod, so a write-role
+                # contributor's PR can be validated after review.
+                if ! [[ "${MANUAL_APPROVED_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+                  echo "::error::PR #${MANUAL_PR_NUMBER}: review it and pass its full head SHA as approved_head_sha."
+                  exit 1
+                fi
+                if [ "${pr_head_sha}" != "${MANUAL_APPROVED_HEAD_SHA}" ]; then
+                  echo "::error::PR #${MANUAL_PR_NUMBER} head is ${pr_head_sha}, not the approved ${MANUAL_APPROVED_HEAD_SHA}; review the new head and approve it."
+                  exit 1
+                fi
+                echo "PR #${MANUAL_PR_NUMBER} approved by ${GITHUB_ACTOR} at ${pr_head_sha}."
+              fi
+              refreshed_pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${MANUAL_PR_NUMBER}")"
+              refreshed_head_sha="$(jq -r '.head.sha' <<<"${refreshed_pr_json}")"
+              refreshed_state="$(jq -r .state <<<"${refreshed_pr_json}")"
+              refreshed_head_repo="$(jq -r '.head.repo.full_name' <<<"${refreshed_pr_json}")"
+              if [ "${refreshed_head_sha}" != "${pr_head_sha}" ]; then
+                echo "::error::PR #${MANUAL_PR_NUMBER} head moved during authorization; refusing recovery."
+                exit 1
+              fi
+              if [ "${refreshed_state}" != open ] || [ "${refreshed_head_repo}" != "${pr_head_repo}" ]; then
+                echo "::error::PR #${MANUAL_PR_NUMBER} trust state changed during authorization; refusing recovery."
+                exit 1
+              fi
+              {
+                echo "fork_pr=${fork_pr}"
+                echo "tenferro_ref=${pr_head_sha}"
+                echo "target_head_sha=${pr_head_sha}"
+                echo "pr_number=${MANUAL_PR_NUMBER}"
+              } >> "${GITHUB_OUTPUT}"
+              classify_pr_paths "${MANUAL_PR_NUMBER}" "" "" "${fork_pr}"
+            else
+              if [ -n "${MANUAL_APPROVED_HEAD_SHA}" ]; then
+                echo "::error::approved_head_sha needs pr_number."
+                exit 1
+              fi
+              manual_ref="${MANUAL_TENFERRO_REF:-main}"
+              manual_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${manual_ref}" --jq .sha)"
+              {
+                echo "fork_pr=false"
+                echo "tenferro_ref=${manual_sha}"
+                echo "pr_number=0"
+                echo "target_head_sha=${MANUAL_GATE_HEAD_SHA}"
+                echo "run_gpu=true"
+                echo "reason=trusted manual revision validation"
+              } >> "${GITHUB_OUTPUT}"
+            fi
+          fi
+
+  runpod-contract:
+    name: Validate RunPod request contract
+    needs: authorize
+    if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout trusted RunPod helpers
+        uses: actions/checkout@v5
+      - name: Validate GPU IDs and CUDA versions against live OpenAPI
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+        run: python3 -m scripts.ci.runpod_contract
+
+  pre-runpod-gate:
+    name: Wait for fmt, clippy, test and docs
+    needs: authorize
+    if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Skip prerequisite gate for manual dispatch
+        if: github.event_name != 'workflow_run'
+        run: echo "Manual dispatch is gated by the authorize job only."
+
+      - name: Wait for prerequisite checks
+        if: github.event_name == 'workflow_run'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            // Lint is the start gate for every hosted preparation job
+            // (CUDA archive, GPU runtime dependencies) and for the paid
+            // pod (#2751). Authorization and change classification already ran
+            // before this job; CPU/macOS, coverage, docs, and
+            // repository-review checks remain independent required merge
+            // checks, and the archive build still overlaps them.
+            // tenferro-sci-rs runs fmt, clippy, tests and docs in one CI job.
+            const required = ["release / fmt, clippy, test, docs (release)"];
+
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const ref = context.payload.workflow_run.head_sha;
+            const deadline = Date.now() + 85 * 60 * 1000;
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+            while (Date.now() < deadline) {
+              const runs = await github.paginate(github.rest.checks.listForRef, {
+                owner,
+                repo,
+                ref,
+                per_page: 100,
+              });
+
+              // `listForRef` with a commit SHA also returns check runs published for *other* commits of the same
+              // repository: on 2026-11-07 a gate running for main's d510b61b5 read the clippy job of PR #2481
+              // (head b48346be, run 42335725608/job 128292131998) and failed main on another branch's lint. The gate's
+              // contract is "the lint checks of THIS commit", so filter on it instead of trusting the query.
+              const candidates = new Map();
+              for (const run of runs) {
+                if (run.head_sha !== ref) {
+                  continue;
+                }
+                if (!required.includes(run.name)) {
+                  continue;
+                }
+                const nameRuns = candidates.get(run.name) || [];
+                nameRuns.push(run);
+                candidates.set(run.name, nameRuns);
+              }
+
+              const latest = new Map();
+              for (const name of required) {
+                const nameRuns = (candidates.get(name) || []).sort((a, b) => {
+                  const aTime = new Date(a.started_at || a.created_at || 0);
+                  const bTime = new Date(b.started_at || b.created_at || 0);
+                  return bTime - aTime;
+                });
+
+                // Cancelled or skipped runs can be superseded attempts from
+                // before a label/approval update. Use the newest current
+                // candidate instead of letting an older success mask a newer
+                // active or failed run.
+                const effective = nameRuns.find(
+                  (run) =>
+                    run.status !== "completed" ||
+                    !["cancelled", "skipped"].includes(run.conclusion)
+                );
+                if (effective) {
+                  latest.set(name, effective);
+                }
+              }
+
+              const missing = required.filter((name) => !latest.has(name));
+              const pending = required.filter((name) => {
+                const run = latest.get(name);
+                return run && run.status !== "completed";
+              });
+              const failed = required.filter((name) => {
+                const run = latest.get(name);
+                return run && run.status === "completed" && run.conclusion !== "success";
+              });
+
+              if (failed.length > 0) {
+                for (const name of failed) {
+                  const run = latest.get(name);
+                  core.error(`${name} concluded ${run.conclusion}: ${run.html_url}`);
+                }
+                core.setFailed("The prerequisite fmt/clippy/test/docs check failed.");
+                return;
+              }
+              if (missing.length === 0 && pending.length === 0) {
+                core.info(`All prerequisite checks passed: ${required.join(", ")}`);
+                return;
+              }
+
+              core.info(
+                `Waiting for prerequisite checks. Missing: ${missing.join(", ") || "none"}. ` +
+                  `Pending: ${pending.join(", ") || "none"}.`
+              );
+              await sleep(30_000);
+            }
+
+            core.setFailed(`Timed out waiting for prerequisite checks: ${required.join(", ")}`);
+
+  cuda-archive:
+    name: CUDA test archive
+    needs:
+      - authorize
+      - runpod-contract
+      - pre-runpod-gate
+    if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    # actions: read lets this job locate an existing per-key archive artifact
+    # from a prior trusted run so a GPU allocation retry never rebuilds it.
+    # This job builds PR-controlled code, so it must never hold cache-write
+    # or any other write scope.
+    permissions:
+      contents: read
+      actions: read
+
+    env:
+      TENFERRO_REF: ${{ needs.authorize.outputs.tenferro_ref }}
+
+    outputs:
+      archive_cache_key: ${{ steps.archive_key.outputs.key }}
+      archive_artifact_name: ${{ steps.archive_key.outputs.artifact_name }}
+
+    steps:
+      - name: Checkout tenferro-sci-rs
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ env.TENFERRO_REPO }}
+          ref: ${{ env.TENFERRO_REF }}
+          path: tenferro-sci-rs
+          # Same opt-in as upstream (tenferro-rs#3053): `authorize` admitted this
+          # exact head; the job holds no secret and only read scopes.
+          allow-unsafe-pr-checkout: true
+
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master (2026-07-07)
+        with:
+          toolchain: stable
+
+      - name: Compute CUDA archive content key
+        id: archive_key
+        run: |
+          set -euo pipefail
+          # Material build inputs only (#1403 upstream): lockfile, manifests,
+          # sources, tests, checkout-executed CI scripts, the Rust toolchain and
+          # the CUDA binding/PTX versions. Bump vN when the build commands change.
+          rustc_version="$(rustc -V | awk '{print $2}')"
+          key="sci-cuda-archive-v1-ci-ubuntu24.04-rust${rustc_version}-cuda${CUDARC_CUDA_VERSION}-ptx${CUDA_RUNTIME_VERSION}-${{ hashFiles('tenferro-sci-rs/Cargo.lock', 'tenferro-sci-rs/**/Cargo.toml', 'tenferro-sci-rs/**/src/**', 'tenferro-sci-rs/**/tests/**', 'tenferro-sci-rs/**/build.rs', 'tenferro-sci-rs/scripts/ci/**', 'tenferro-sci-rs/.cargo/**', 'tenferro-sci-rs/rust-toolchain*') }}"
+          {
+            echo "key=${key}"
+            echo "artifact_name=${key}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "CUDA archive content key: ${key}"
+
+      - name: Restore CUDA archive from trusted cache
+        # Restore-only: this job executes PR-controlled build code.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cuda_archive_cache
+        with:
+          path: tenferro-sci-rs/${{ env.CUDA_ARCHIVE }}
+          key: ${{ steps.archive_key.outputs.key }}
+
+      - name: Reuse archive artifact from a prior trusted run
+        id: archive_reuse
+        if: steps.cuda_archive_cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ steps.archive_key.outputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          python3 tenferro-sci-rs/scripts/ci/find_archive_artifact.py \
+            --repository "${GITHUB_REPOSITORY}" \
+            --artifact-name "${ARTIFACT_NAME}" \
+            --current-run-id "${GITHUB_RUN_ID}" \
+            --token "${GH_TOKEN}" \
+            --output /tmp/archive-reuse.txt
+          found="$(sed -n 's/^found=//p' /tmp/archive-reuse.txt | tail -1)"
+          reused=false
+          if [ "${found}" = "true" ]; then
+            artifact_id="$(sed -n 's/^artifact_id=//p' /tmp/archive-reuse.txt | tail -1)"
+            run_id="$(sed -n 's/^run_id=//p' /tmp/archive-reuse.txt | tail -1)"
+            if gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" \
+                > /tmp/archive-reuse.zip \
+              && unzip -o /tmp/archive-reuse.zip -d tenferro-sci-rs \
+              && [ -f "tenferro-sci-rs/${CUDA_ARCHIVE}" ]; then
+              reused=true
+              echo "Reused immutable archive artifact ${artifact_id} from trusted run ${run_id}."
+            else
+              echo "Artifact ${artifact_id} download failed; falling back to build."
+              rm -f "tenferro-sci-rs/${CUDA_ARCHIVE}"
+            fi
+          fi
+          echo "reused=${reused}" >> "${GITHUB_OUTPUT}"
+
+      - name: Prepare CUDA toolkit cache directory
+        if: steps.cuda_archive_cache.outputs.cache-hit != 'true' && steps.archive_reuse.outputs.reused != 'true'
+        run: |
+          sudo mkdir -p "${TENFERRO_CI_CACHE_ROOT}/cuda-toolkit-${CUDA_RUNTIME_VERSION}"
+          sudo chown "$(id -u):$(id -g)" "${TENFERRO_CI_CACHE_ROOT}/cuda-toolkit-${CUDA_RUNTIME_VERSION}"
+      - name: Restore trusted CUDA toolkit
+        if: steps.cuda_archive_cache.outputs.cache-hit != 'true' && steps.archive_reuse.outputs.reused != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TENFERRO_CI_CACHE_ROOT }}/cuda-toolkit-${{ env.CUDA_RUNTIME_VERSION }}
+          key: cuda-toolkit-${{ runner.os }}-ubuntu24-x86_64-${{ env.CUDA_RUNTIME_VERSION }}-v1-${{ hashFiles('tenferro-sci-rs/scripts/ci/install_cuda_toolkit_hosted.sh') }}
+      - name: Install CUDA toolkit for archive PTX
+        if: steps.cuda_archive_cache.outputs.cache-hit != 'true' && steps.archive_reuse.outputs.reused != 'true'
+        run: bash tenferro-sci-rs/scripts/ci/install_cuda_toolkit_hosted.sh "${CUDA_RUNTIME_VERSION}" "${TENFERRO_CI_CACHE_ROOT}/cuda-toolkit-${CUDA_RUNTIME_VERSION}"
+
+      - uses: taiki-e/install-action@3ad7ed62b9acd4b43f91777bf240fac23e489eac # nextest (resolved 2026-07-07)
+        with:
+          tool: nextest
+
+      - name: Build CUDA test archive
+        if: steps.cuda_archive_cache.outputs.cache-hit != 'true' && steps.archive_reuse.outputs.reused != 'true'
+        working-directory: tenferro-sci-rs
+        run: |
+          set -euo pipefail
+          # Every crate named in gpu_crates.txt, with its `cuda` feature.
+          packages=()
+          while read -r name; do
+            packages+=(-p "${name}")
+          done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' scripts/ci/gpu_crates.txt)
+          test "${#packages[@]}" -gt 0
+          cargo nextest archive --locked \
+            --cargo-profile ci \
+            --archive-file "${CUDA_ARCHIVE}" \
+            "${packages[@]}" \
+            --features cuda
+
+      - name: Verify CUDA test archive
+        working-directory: tenferro-sci-rs
+        run: |
+          set -euo pipefail
+          test -f "${CUDA_ARCHIVE}"
+          echo "Build environment glibc: $(ldd --version | head -1)"
+          du -sh "${CUDA_ARCHIVE}"
+
+      # Inline trusted transport code, as upstream: the pod downloads five parts.
+      - name: Prepare five archive transfer parts
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          mkdir archive-transfer
+          cd tenferro-sci-rs
+          sha256sum "${CUDA_ARCHIVE}" > ../archive-transfer/archives.sha256
+          tar -cf ../archive-transfer/archives.tar "${CUDA_ARCHIVE}"
+          cd ../archive-transfer
+          split -n 5 -d -a 2 archives.tar archives.part
+          rm archives.tar
+          for part in 00 01 02 03 04; do
+            mkdir "${part}"
+            mv "archives.part${part}" "${part}/"
+          done
+          mv archives.sha256 00/
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        # The immutable single artifact for hosted cross-run reuse.
+        with:
+          name: ${{ steps.archive_key.outputs.artifact_name }}
+          path: tenferro-sci-rs/${{ env.CUDA_ARCHIVE }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload archive transfer part 00
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.archive_key.outputs.artifact_name }}-transfer-part00
+          path: archive-transfer/00/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload archive transfer part 01
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.archive_key.outputs.artifact_name }}-transfer-part01
+          path: archive-transfer/01/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload archive transfer part 02
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.archive_key.outputs.artifact_name }}-transfer-part02
+          path: archive-transfer/02/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload archive transfer part 03
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.archive_key.outputs.artifact_name }}-transfer-part03
+          path: archive-transfer/03/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload archive transfer part 04
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.archive_key.outputs.artifact_name }}-transfer-part04
+          path: archive-transfer/04/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  device-independent-tests:
+    name: Device-independent CUDA tests
+    # Runs beside the paid lifecycle instead of before it (tenferro-rs#3179):
+    # gpu-execution needs only the uploaded archive, so the pod is provisioned
+    # while these hosted tests run. A failure here still stops the paid side:
+    # the setup watchdog in runpod-gpu-execute.yml deletes the pod as soon as
+    # this job concludes anything but success (scripts/ci/runpod_setup_watchdog.py),
+    # and ci-gpu-gate below records this job's result, so the gate is red.
+    needs: [authorize, cuda-archive]
+    if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    env:
+      TENFERRO_REF: ${{ needs.authorize.outputs.tenferro_ref }}
+
+    steps:
+      - name: Checkout tenferro-sci-rs
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ env.TENFERRO_REPO }}
+          ref: ${{ env.TENFERRO_REF }}
+          path: tenferro-sci-rs
+          allow-unsafe-pr-checkout: true
+
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master (2026-07-07)
+        with:
+          toolchain: stable
+
+      - uses: taiki-e/install-action@3ad7ed62b9acd4b43f91777bf240fac23e489eac # nextest (resolved 2026-07-07)
+        with:
+          tool: nextest
+
+      - name: Download CUDA test archive
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.cuda-archive.outputs.archive_artifact_name }}
+          path: tenferro-sci-rs
+
+      - name: Run device-independent CUDA tests
+        working-directory: tenferro-sci-rs
+        env:
+          CUDA_VISIBLE_DEVICES: ""
+          RAYON_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+          ARCHIVE_KEY: ${{ needs.cuda-archive.outputs.archive_cache_key }}
+        run: |
+          set -euo pipefail
+          echo "Archive key ${ARCHIVE_KEY}, checkout revision $(git rev-parse HEAD 2>/dev/null || echo unknown)"
+          # The non-ignored tests of the feature-enabled archive; the ignored
+          # ones need a device and run on the pod. An archive whose tests are
+          # all device tests has nothing to run here, which is not an error.
+          cargo nextest run \
+            --archive-file "${CUDA_ARCHIVE}" \
+            --workspace-remap "${GITHUB_WORKSPACE}/tenferro-sci-rs" \
+            --no-tests pass \
+            --no-fail-fast
+
+  gpu-runtime:
+    name: Prepare GPU execution dependencies
+    # Same reason as cuda-archive (#2751): a preparation that starts before
+    # lint can only feed a run that will never provision a pod.
+    needs: [authorize, runpod-contract, pre-runpod-gate]
+    if: needs.authorize.outputs.gpu_required == 'true' && needs.authorize.outputs.local_gpu_validation != 'true'
+    uses: ./.github/workflows/runpod-gpu-runtime.yml
+    with:
+      tenferro_ref: ${{ needs.authorize.outputs.tenferro_ref }}
+
+  gpu-execution:
+    name: Paid GPU lifecycle
+    needs: [authorize, runpod-contract, pre-runpod-gate, cuda-archive, gpu-runtime]
+    # The hosted lifecycle watcher cancels obsolete runs after deletion.
+    # This ceiling is narrowed by every called job; the GPU runner stays read-only.
+    permissions:
+      checks: read
+      contents: read
+      actions: write
+    # Deliberately no `if` here. A skipped caller job never passes its `with:`
+    # block and the called workflow's jobs are scheduled regardless, so the paid
+    # workflow decides for itself in `Decide whether the paid path runs` (it
+    # reads the PR's state, labels, and change classification there).
+    uses: ./.github/workflows/runpod-gpu-execute.yml
+    with:
+      tenferro_ref: ${{ needs.authorize.outputs.tenferro_ref }}
+      target_head_sha: ${{ needs.authorize.outputs.target_head_sha }}
+      target_base_sha: ${{ needs.authorize.outputs.target_base_sha }}
+      pr_number: ${{ needs.authorize.outputs.pr_number }}
+      fork_pr: ${{ needs.authorize.outputs.fork_pr == 'true' }}
+      caller_event_name: ${{ github.event_name }}
+      workflow_run_actor: ${{ github.event.workflow_run.actor.login || '' }}
+      dispatch_actor: ${{ github.actor }}
+      archive_cache_key: ${{ needs.cuda-archive.outputs.archive_cache_key }}
+      archive_artifact_name: ${{ needs.cuda-archive.outputs.archive_artifact_name }}
+      runtime_artifact_prefix: ${{ needs.gpu-runtime.outputs.artifact_prefix }}
+      keep_failed_pods: ${{ inputs.keep_failed_pods || false }}
+    secrets:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      GH_APP_CLIENT_ID: ${{ secrets.GH_APP_CLIENT_ID }}
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+
+  ci-gpu-gate:
+    name: Publish CI GPU gate
+    needs:
+      - authorize
+      - runpod-contract
+      - pre-runpod-gate
+      - cuda-archive
+      - device-independent-tests
+      - gpu-runtime
+      - gpu-execution
+
+    if: >-
+      always() &&
+      !cancelled() &&
+      (
+        github.event_name == 'workflow_dispatch' ||
+        (
+          github.event.workflow_run.event == 'pull_request' &&
+          github.event.workflow_run.status == 'in_progress'
+        )
+      )
+
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    permissions:
+      checks: write
+      contents: read
+
+    steps:
+      - name: Publish required PR check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          TRIGGER_EVENT: ${{ github.event.workflow_run.event }}
+          TARGET_HEAD_SHA: ${{ needs.authorize.outputs.target_head_sha }}
+          TESTED_REF: ${{ needs.authorize.outputs.tenferro_ref }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          AUTHORIZE_RESULT: ${{ needs.authorize.result }}
+          GPU_REQUIRED: ${{ needs.authorize.outputs.gpu_required }}
+          LOCAL_GPU_VALIDATION: ${{ needs.authorize.outputs.local_gpu_validation }}
+          PR_NUMBER: ${{ needs.authorize.outputs.pr_number }}
+          # CONTRACT: the publish script runs under `set -u` and reads FORK_PR.
+          # scripts/ci/tests/test_gpu_gate_publication.py and
+          # test_runpod_cost_contracts.py set it in their harness env; add any
+          # new env var here to those too.
+          FORK_PR: ${{ needs.authorize.outputs.fork_pr }}
+          POLICY_REASON: ${{ needs.authorize.outputs.policy_reason }}
+          CONTRACT_RESULT: ${{ needs.runpod-contract.result }}
+          PRE_RUNPOD_RESULT: ${{ needs.pre-runpod-gate.result }}
+          ARCHIVE_RESULT: ${{ needs.cuda-archive.result }}
+          DEVICE_INDEPENDENT_RESULT: ${{ needs.device-independent-tests.result }}
+          RUNTIME_RESULT: ${{ needs.gpu-runtime.result }}
+          GPU_EXECUTION_RESULT: ${{ needs.gpu-execution.result }}
+          PAID_PATH_DECISION: ${{ needs.gpu-execution.outputs.paid_path_decision }}
+          REUSED_CHECK_URL: ${{ needs.gpu-execution.outputs.reused_check_url }}
+        run: |
+          set -euo pipefail
+
+          # A run without a PR head has no check to publish. That is the case of
+          # a run that belongs to no pull request: this workflow runs on
+          # `workflow_dispatch` and on `workflow_run` of `CI`, whose `push` (main)
+          # and `workflow_dispatch` runs authorize skips. A scheduled or dispatched upstream run, or a
+          # dispatch without a PR, has no PR head, so authorize publishes no
+          # policy and this step has nothing to send. Report the
+          # reason and succeed, because a red run nobody can act on is
+          # indistinguishable from a real gate failure (#2391).
+          if [ -z "${TARGET_HEAD_SHA}" ]; then
+            echo "No PR head SHA for ${EVENT_NAME} (trigger: ${TRIGGER_EVENT:-none}, PR: ${PR_NUMBER:-none}, authorize: ${AUTHORIZE_RESULT:-missing}): skipping PR-head CI GPU gate publication."
+            exit 0
+          fi
+
+          failures_file="$(mktemp)"
+
+          record_result() {
+            local job="$1"
+            local result="$2"
+            if [ "${result}" != "success" ]; then
+              echo "::error::Expected ${job} to succeed; got ${result}."
+              echo "- ${job}: ${result}" >> "${failures_file}"
+            fi
+          }
+
+          # A PR labelled gpu-validated-locally takes its CI GPU gate from a
+          # maintainer's local GPU run on exactly its head SHA, published by
+          # local-gpu-gate.yml (REPOSITORY_RULES.md, CI Cost Discipline). This
+          # workflow then runs no job and publishes nothing, so it can never
+          # override that publication. The label is read again here because it
+          # may have been added after authorize ran.
+          # A fork PR has no local gate, so the label never stands in for its
+          # approved paid run (authorize ignored it too).
+          labels=""
+          if [ "${FORK_PR}" != true ] && [ "${LOCAL_GPU_VALIDATION}" != true ] && [ -n "${PR_NUMBER}" ] && [ "${PR_NUMBER}" != 0 ]; then
+            # A failed lookup must not read as "unlabelled": that would publish
+            # over a local gate. Without an answer this job publishes nothing.
+            attempt=1
+            until labels="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels" --jq '.[].name')"; do
+              if [ "${attempt}" -ge 5 ]; then
+                echo "::error::Could not read the labels of PR #${PR_NUMBER}; publishing no CI GPU gate."
+                exit 1
+              fi
+              sleep $((attempt * 5))
+              attempt=$((attempt + 1))
+            done
+          fi
+          if [ "${LOCAL_GPU_VALIDATION}" = true ] || grep -Fxq "gpu-validated-locally" <<<"${labels}"; then
+            echo "PR #${PR_NUMBER} is labelled gpu-validated-locally: CI GPU gate is published by local-gpu-gate.yml, not here."
+            exit 0
+          fi
+
+          record_result "authorize" "${AUTHORIZE_RESULT}"
+          if [ "${GPU_REQUIRED}" = true ]; then
+            record_result "runpod-contract" "${CONTRACT_RESULT}"
+            record_result "pre-runpod-gate" "${PRE_RUNPOD_RESULT}"
+            record_result "cuda-archive" "${ARCHIVE_RESULT}"
+            record_result "device-independent-tests" "${DEVICE_INDEPENDENT_RESULT}"
+            record_result "gpu-runtime" "${RUNTIME_RESULT}"
+            record_result "gpu-execution (including cleanup)" "${GPU_EXECUTION_RESULT}"
+            if [ "${PAID_PATH_DECISION}" = "reuse" ] && [ -z "${REUSED_CHECK_URL}" ]; then
+              echo "::error::The paid path reused an earlier gate but named none."
+              echo "- reused CI GPU gate: missing" >> "${failures_file}"
+            fi
+            # An approved fork head passes only on tests that ran for it.
+            if [ "${FORK_PR}" = true ] && [ "${PAID_PATH_DECISION}" != "run" ]; then
+              echo "::error::The approved fork PR did not run the paid path (decision: ${PAID_PATH_DECISION:-missing})."
+              echo "- fork PR paid path: ${PAID_PATH_DECISION:-missing}" >> "${failures_file}"
+            fi
+          elif [ "${GPU_REQUIRED}" = false ]; then
+            echo "GPU validation not required: ${POLICY_REASON}"
+          else
+            echo "::error::Authorize job did not publish a valid GPU policy."
+            echo "- authorize policy: ${GPU_REQUIRED:-missing}" >> "${failures_file}"
+          fi
+
+          # The gate kind goes into the check run's external_id together with
+          # the tested ref (scripts/ci/gpu_gate_reuse.py). Only `paid` and
+          # `reused` successes may be reused by a later delivery for the same
+          # ref; `skipped` covers a success whose paid decision is unknown.
+          conclusion="success"
+          kind="skipped"
+          title="RunPod CI GPU gate passed"
+          summary="RunPod GPU validation completed successfully and owns CI GPU gate."
+          if [ "${PAID_PATH_DECISION}" = "run" ]; then
+            kind="paid"
+          elif [ "${PAID_PATH_DECISION}" = "reuse" ]; then
+            kind="reused"
+            title="RunPod CI GPU gate passed (reused)"
+            summary="Tested ref ${TESTED_REF} already passed the paid RunPod GPU validation: ${REUSED_CHECK_URL}. No pod was provisioned again."
+          fi
+          if [ "${GPU_REQUIRED}" = false ]; then
+            kind="not-required"
+            title="RunPod CI GPU gate not required"
+            summary="GPU validation not required for this change: ${POLICY_REASON}"
+          fi
+          if [ -s "${failures_file}" ]; then
+            conclusion="failure"
+            kind="failed"
+            title="RunPod CI GPU gate failed"
+            summary="$(printf 'RunPod GPU validation did not complete successfully.\\n\\n%s\\n\\nRetry with: gh run rerun %s --failed' "$(cat "${failures_file}")" "${GITHUB_RUN_ID}")"
+          fi
+          external_id=""
+          if [ -n "${TESTED_REF}" ]; then
+            external_id="runpod-gpu-gate:v1:${TESTED_REF}:${kind}"
+          fi
+
+          echo "Publishing CI GPU gate check to PR head SHA ${TARGET_HEAD_SHA}."
+          jq -n \
+            --arg name "CI GPU gate" \
+            --arg head_sha "${TARGET_HEAD_SHA}" \
+            --arg conclusion "${conclusion}" \
+            --arg details_url "${RUN_URL}" \
+            --arg title "${title}" \
+            --arg summary "${summary}" \
+            --arg external_id "${external_id}" \
+            '{
+              name: $name,
+              head_sha: $head_sha,
+              status: "completed",
+              conclusion: $conclusion,
+              details_url: $details_url,
+              output: {
+                title: $title,
+                summary: $summary
+              }
+            } + (if $external_id == "" then {} else {external_id: $external_id} end)' > /tmp/ci-gpu-gate-check.json
+
+          gh api \
+            --method POST \
+            "repos/${GITHUB_REPOSITORY}/check-runs" \
+            --input /tmp/ci-gpu-gate-check.json
+
+          if [ "${conclusion}" != "success" ]; then
+            exit 1
+          fi
