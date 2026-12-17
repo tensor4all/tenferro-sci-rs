@@ -114,3 +114,11 @@ class StageCostTests(unittest.TestCase):
                         '2026-10-08T13:01:00Z')
         self.assertEqual(result['stages']['runtime_setup']['seconds'], 40)
         self.assertEqual(sum(s['seconds'] for s in result['stages'].values()), 60)
+
+    def test_common_payload_install_expects_binaries_not_cutensor_tree(self):
+        from scripts.ci.tests.workflow_text import step_script
+        workflow = (Path(__file__).resolve().parents[3] / '.github/workflows/runpod-gpu-execute.yml').read_text()
+        script = step_script(workflow, 'Install staged execution payload')
+        self.assertIn('test -x /opt/ci-cost-runtime/bin/cargo', script)
+        self.assertIn('test -x /opt/ci-cost-runtime/bin/cargo-nextest', script)
+        self.assertNotIn('opt/tenferro-ci', script)

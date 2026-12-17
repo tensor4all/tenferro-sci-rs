@@ -645,6 +645,9 @@ jobs:
           pattern: ${{ inputs.runtime_artifact_prefix }}-common-part*
           merge-multiple: true
           path: runtime-transfer
+      # The common archive is bin/cargo and bin/cargo-nextest only
+      # (prepare_gpu_execution_payload.sh). Upstream also unpacks
+      # opt/tenferro-ci for cuTENSOR; this repository does not ship that tree.
       - name: Install staged execution payload
         timeout-minutes: 2
         run: |
@@ -653,9 +656,10 @@ jobs:
           for part in 00 01 02 03 04; do test -s "runtime.part${part}"; done
           cat runtime.part00 runtime.part01 runtime.part02 runtime.part03 runtime.part04 > runtime.tar.zst
           sha256sum --check runtime.sha256
-          mkdir -p /opt/ci-cost-runtime /opt/tenferro-ci
+          mkdir -p /opt/ci-cost-runtime
           tar --zstd -xf runtime.tar.zst -C /opt/ci-cost-runtime
-          cp -a /opt/ci-cost-runtime/opt/tenferro-ci/. /opt/tenferro-ci/
+          test -x /opt/ci-cost-runtime/bin/cargo
+          test -x /opt/ci-cost-runtime/bin/cargo-nextest
           echo /opt/ci-cost-runtime/bin >> "${GITHUB_PATH}"
 
       - name: Restore CUDA test archive
