@@ -209,4 +209,8 @@ pub enum QuadratureError {
     /// `newton_cotes` was given order 0.
     #[error("the Newton-Cotes order must be at least 1")]
     InvalidNewtonCotesOrder,
+
+    /// `nquad` was given no integration variables.
+    #[error("nquad needs at least one integration variable")]
+    NoLevels,
 }

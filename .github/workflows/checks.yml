@@ -347,6 +347,8 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check quad, fixed_quad and newton_cotes references (SciPy parity and mpmath truth)
         run: uv run scripts/gen_integrate_quad_reference.py --check
+      - name: Check nquad, dblquad and tplquad references (SciPy parity per level and mpmath truth)
+        run: uv run scripts/gen_integrate_nquad_reference.py --check
 
   tsci-integrate-kronrod-reference:
     name: tsci-integrate Gauss-Kronrod references (mpmath and static rules)
