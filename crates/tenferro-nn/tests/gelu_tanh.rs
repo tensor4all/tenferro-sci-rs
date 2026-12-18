@@ -652,11 +652,6 @@ fn gelu_tanh_fallback_transpose_path_matches_primal_vjp() {
         .unwrap()
         .build()
         .unwrap();
-    let direct_ad = AdContext::builder()
-        .with_semantic_extension_rules(rules)
-        .unwrap()
-        .build()
-        .unwrap();
 
     let trace_fallback = TraceContext::new();
     let x_fallback = trace_fallback
@@ -677,21 +672,10 @@ fn gelu_tanh_fallback_transpose_path_matches_primal_vjp() {
     )
     .remove(0);
 
-    let trace_direct = TraceContext::new();
-    let x_direct = trace_direct.input_concrete_shape(DType::F64, &[n]).unwrap();
-    let y_direct = gelu(&x_direct);
-    let g_direct = direct_ad
-        .grad(&y_direct.reduce_sum(None).unwrap(), &x_direct)
-        .unwrap();
-    let program_direct = GraphCompiler::new()
-        .compile(&[&g_direct], &[&x_direct])
-        .unwrap();
-    let g_direct = run(&runtime, &mut engine, &program_direct, &tensor(xs.clone())).remove(0);
-
     let trace_core = TraceContext::new();
     let x_core = trace_core.input_concrete_shape(DType::F64, &[n]).unwrap();
     let y_core = x_core.gelu_tanh().unwrap();
-    let g_core = direct_ad
+    let g_core = fallback_ad
         .grad(&y_core.reduce_sum(None).unwrap(), &x_core)
         .unwrap();
     let program_core = GraphCompiler::new()
@@ -699,8 +683,184 @@ fn gelu_tanh_fallback_transpose_path_matches_primal_vjp() {
         .unwrap();
     let g_core = run(&runtime, &mut engine, &program_core, &tensor(xs)).remove(0);
 
-    assert_eq!(bits(&g_fallback), bits(&g_direct));
     assert_eq!(bits(&g_fallback), bits(&g_core));
+}
+
+#[test]
+fn gelu_tanh_f32_ad_matches_core_op_on_fixed_inputs() {
+    let mut engine = CpuEngine::serial();
+    let runtime = runtime(&engine, false);
+    let xs: Vec<f32> = vec![-3.0, -1.0, -0.5, 0.0, 0.5, 1.0, 3.0];
+    let n = xs.len();
+    let input = Tensor::from_vec_col_major(vec![n], xs).unwrap();
+    let ad = AdContext::builder()
+        .with_semantic_extension_rules(tenferro_nn::semantic_ad_rules().unwrap())
+        .unwrap()
+        .build()
+        .unwrap();
+
+    let trace_ext = TraceContext::new();
+    let x_ext = trace_ext.input_concrete_shape(DType::F32, &[n]).unwrap();
+    let y_ext = gelu(&x_ext);
+    let g_ext = ad.grad(&y_ext.reduce_sum(None).unwrap(), &x_ext).unwrap();
+    let program_ext = GraphCompiler::new()
+        .compile(&[&y_ext, &g_ext], &[&x_ext])
+        .unwrap();
+    let mut results = run(&runtime, &mut engine, &program_ext, &input);
+    let ext_value = results.remove(0);
+    let ext_grad = results.remove(0);
+
+    let trace_core = TraceContext::new();
+    let x_core = trace_core.input_concrete_shape(DType::F32, &[n]).unwrap();
+    let y_core = x_core.gelu_tanh().unwrap();
+    let g_core = ad.grad(&y_core.reduce_sum(None).unwrap(), &x_core).unwrap();
+    let program_core = GraphCompiler::new()
+        .compile(&[&y_core, &g_core], &[&x_core])
+        .unwrap();
+    let mut results = run(&runtime, &mut engine, &program_core, &input);
+    let core_value = results.remove(0);
+    let core_grad = results.remove(0);
+
+    let f32_bits = |tensor: &Tensor| {
+        tensor
+            .as_slice::<f32>()
+            .unwrap()
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(f32_bits(&ext_value), f32_bits(&core_value));
+    assert_eq!(f32_bits(&ext_grad), f32_bits(&core_grad));
+}
+
+#[test]
+fn gelu_tanh_jvp_matches_core_op_on_fixed_inputs() {
+    let mut engine = CpuEngine::serial();
+    let runtime = runtime(&engine, false);
+    let xs = vec![-3.0, -1.0, -0.5, 0.0, 0.5, 1.0, 3.0];
+    let dxs = vec![1.5, -0.75, 0.25, 1.0, -2.0, 0.5, -1.25];
+    let n = xs.len();
+    let ad = AdContext::builder()
+        .with_semantic_extension_rules(tenferro_nn::semantic_ad_rules().unwrap())
+        .unwrap()
+        .build()
+        .unwrap();
+
+    let trace_ext = TraceContext::new();
+    let x_ext = trace_ext.input_concrete_shape(DType::F64, &[n]).unwrap();
+    let dx_ext = trace_ext
+        .from_tensor_concrete_shape(tensor(dxs.clone()))
+        .unwrap();
+    let dy_ext = ad.jvp(&gelu(&x_ext), &x_ext, &dx_ext).unwrap();
+    let program_ext = GraphCompiler::new().compile(&[&dy_ext], &[&x_ext]).unwrap();
+    let ext_dy = run(&runtime, &mut engine, &program_ext, &tensor(xs.clone())).remove(0);
+
+    let trace_core = TraceContext::new();
+    let x_core = trace_core.input_concrete_shape(DType::F64, &[n]).unwrap();
+    let dx_core = trace_core
+        .from_tensor_concrete_shape(tensor(dxs.clone()))
+        .unwrap();
+    let dy_core = ad
+        .jvp(&x_core.gelu_tanh().unwrap(), &x_core, &dx_core)
+        .unwrap();
+    let program_core = GraphCompiler::new()
+        .compile(&[&dy_core], &[&x_core])
+        .unwrap();
+    let core_dy = run(&runtime, &mut engine, &program_core, &tensor(xs.clone())).remove(0);
+
+    assert_eq!(bits(&ext_dy), bits(&core_dy));
+    for ((&x, &dx), &dy) in xs.iter().zip(&dxs).zip(ext_dy.as_slice::<f64>().unwrap()) {
+        let want = reference_gradient(x) * dx;
+        assert!(
+            (dy - want).abs() <= 3.0e-15 * want.abs().max(1.0),
+            "jvp at {x} with tangent {dx}: {dy} vs {want}"
+        );
+    }
+}
+
+#[test]
+fn gelu_tanh_symbolic_shape_ad_matches_core_op() {
+    let mut engine = CpuEngine::serial();
+    let runtime = runtime(&engine, false);
+    let input = tensor(vec![-3.0, -1.0, -0.5, 0.0, 0.5, 1.0, 3.0]);
+    let ad = AdContext::builder()
+        .with_semantic_extension_rules(tenferro_nn::semantic_ad_rules().unwrap())
+        .unwrap()
+        .build()
+        .unwrap();
+
+    let trace_ext = TraceContext::new();
+    let x_ext = trace_ext.input_symbolic_shape(DType::F64, 1).unwrap();
+    let y_ext = gelu(&x_ext);
+    let g_ext = ad.grad(&y_ext.reduce_sum(None).unwrap(), &x_ext).unwrap();
+    let program_ext = GraphCompiler::new()
+        .compile(&[&y_ext, &g_ext], &[&x_ext])
+        .unwrap();
+    let mut results = run(&runtime, &mut engine, &program_ext, &input);
+    let ext_value = results.remove(0);
+    let ext_grad = results.remove(0);
+
+    let trace_core = TraceContext::new();
+    let x_core = trace_core.input_symbolic_shape(DType::F64, 1).unwrap();
+    let y_core = x_core.gelu_tanh().unwrap();
+    let g_core = ad.grad(&y_core.reduce_sum(None).unwrap(), &x_core).unwrap();
+    let program_core = GraphCompiler::new()
+        .compile(&[&y_core, &g_core], &[&x_core])
+        .unwrap();
+    let mut results = run(&runtime, &mut engine, &program_core, &input);
+    let core_value = results.remove(0);
+    let core_grad = results.remove(0);
+
+    assert_eq!(bits(&ext_value), bits(&core_value));
+    assert_eq!(bits(&ext_grad), bits(&core_grad));
+}
+
+#[test]
+fn gelu_tanh_ad_bounded_shape_truncates_and_unknown_extent_is_rejected() {
+    use tenferro_ad::semantic_extension::{SemanticAdError, SemanticAdRuleRole};
+    use tenferro_ad::semantic_transform::SemanticAdTransformError;
+    use tenferro_runtime::program::{
+        CoreSemanticOp, ProgramInputSpec, ProgramValueMetadata, SemanticOpRef,
+        SemanticProgramBuilder,
+    };
+    use tenferro_runtime::{DimExpr, ShapeExtent};
+
+    let ad = AdContext::builder()
+        .with_semantic_extension_rules(tenferro_nn::semantic_ad_rules().unwrap())
+        .unwrap()
+        .build()
+        .unwrap();
+    let build = |extent: ShapeExtent<DimExpr>| {
+        let mut builder = SemanticProgramBuilder::new();
+        let meta = ProgramValueMetadata::from_extents(DType::F64, [extent]);
+        let x = builder
+            .input(ProgramInputSpec::from_metadata(meta))
+            .unwrap();
+        let y = builder.add_extension(Arc::new(GeluTanh), &[x]).unwrap()[0];
+        builder.finish(&[y]).unwrap()
+    };
+
+    let bounded = build(ShapeExtent::UpperBound(DimExpr::Const(8)));
+    let vjp = ad.vjp_program(&bounded, &[true], &[true]).unwrap();
+    assert!(vjp.frozen().program.operations().any(|operation| matches!(
+        operation.op(),
+        SemanticOpRef::Core(CoreSemanticOp::DynamicTruncate { axis: 0 })
+    )));
+
+    let unknown = build(ShapeExtent::Unknown);
+    let error = ad.vjp_program(&unknown, &[true], &[true]).unwrap_err();
+    match error {
+        SemanticAdTransformError::Extension(SemanticAdError::Unsupported {
+            family_id,
+            role,
+            message,
+        }) => {
+            assert_eq!(family_id, GELU_TANH_FAMILY_ID);
+            assert_eq!(role, SemanticAdRuleRole::PrimalVjp);
+            assert!(message.contains("unknown"), "{message}");
+        }
+        other => panic!("expected typed unsupported error, got {other}"),
+    }
 }
 
 fn prepared_average(
@@ -744,9 +904,7 @@ fn d5_small_input_timing() {
     const N: usize = 256;
     const ROUNDS: usize = 3;
     const ITERS: usize = 200;
-    let xs: Vec<f64> = (0..N)
-        .map(|index| (index as f64 / N as f64) * 12.0 - 6.0 + 1.0e-3 * (index % 7) as f64)
-        .collect();
+    let xs = values(N);
     let input = tensor(xs.clone());
     let mut engine = CpuEngine::serial();
     let runtime = runtime(&engine, false);
@@ -887,7 +1045,7 @@ fn d5_small_input_timing() {
         ("trace value", ext_value_t, core_value_t, 1.5),
         ("AD value+gradient", ext_ad_t, core_ad_t, 1.5),
         ("eager untracked", ext_eager_t, core_eager_t, 2.0),
-        ("eager tracked grad", ext_tracked_t, core_tracked_t, 2.0),
+        ("eager tracked grad", ext_tracked_t, core_tracked_t, 1.5),
     ] {
         assert!(
             ext <= core.mul_f64(factor),
