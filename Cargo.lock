@@ -1253,6 +1253,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "tenferro-ad"
+version = "0.14.0"
+source = "git+https://github.com/tensor4all/tenferro-rs?rev=314e686a6d5d511fb7ec08b9424603350a813f8a#314e686a6d5d511fb7ec08b9424603350a813f8a"
+dependencies = [
+ "computegraph",
+ "lru",
+ "num-complex",
+ "num-traits",
+ "tenferro-cpu 0.14.0 (git+https://github.com/tensor4all/tenferro-rs?rev=314e686a6d5d511fb7ec08b9424603350a813f8a)",
+ "tenferro-internal-extension-macros 0.14.0 (git+https://github.com/tensor4all/tenferro-rs?rev=314e686a6d5d511fb7ec08b9424603350a813f8a)",
+ "tenferro-internal-ops 0.14.0 (git+https://github.com/tensor4all/tenferro-rs?rev=314e686a6d5d511fb7ec08b9424603350a813f8a)",
+ "tenferro-runtime 0.14.0 (git+https://github.com/tensor4all/tenferro-rs?rev=314e686a6d5d511fb7ec08b9424603350a813f8a)",
+ "tenferro-tensor 0.14.0 (git+https://github.com/tensor4all/tenferro-rs?rev=314e686a6d5d511fb7ec08b9424603350a813f8a)",
+ "thiserror 2.0.21",
+ "tidu",
+]
+
+[[package]]
 name = "tenferro-core-ops"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1382,7 +1400,7 @@ dependencies = [
  "num-traits",
  "realfft",
  "rustfft",
- "tenferro-ad",
+ "tenferro-ad 0.14.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "tenferro-cpu 0.14.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "tenferro-gpu",
  "tenferro-internal-extension-macros 0.14.0 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -1518,6 +1536,7 @@ dependencies = [
 name = "tenferro-nn"
 version = "0.1.0"
 dependencies = [
+ "tenferro-ad 0.14.0 (git+https://github.com/tensor4all/tenferro-rs?rev=314e686a6d5d511fb7ec08b9424603350a813f8a)",
  "tenferro-cpu 0.14.0 (git+https://github.com/tensor4all/tenferro-rs?rev=314e686a6d5d511fb7ec08b9424603350a813f8a)",
  "tenferro-runtime 0.14.0 (git+https://github.com/tensor4all/tenferro-rs?rev=314e686a6d5d511fb7ec08b9424603350a813f8a)",
  "tenferro-tensor 0.14.0 (git+https://github.com/tensor4all/tenferro-rs?rev=314e686a6d5d511fb7ec08b9424603350a813f8a)",

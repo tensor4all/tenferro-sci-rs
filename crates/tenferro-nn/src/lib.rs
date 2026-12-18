@@ -52,6 +52,9 @@
 
 #![deny(missing_docs)]
 
+mod ad;
+pub use ad::semantic_ad_rules;
+
 use std::any::Any;
 use std::hash::Hasher;
 use std::sync::Arc;
