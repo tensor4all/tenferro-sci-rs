@@ -39,6 +39,8 @@
 /// y.axpy(&mut (), 2.0, &x); // y += 2 x
 /// assert_eq!(y, vec![7.0, -6.0]);
 /// assert_eq!(x.norm_inf(&mut ()), 4.0);
+/// assert_eq!(x.norm_l1(&mut ()), 7.0);
+/// assert_eq!(x.dim(), 2);
 /// ```
 pub trait Vector: Clone {
     /// The caller-held execution context passed to every operation (`()` for plain `Vec<f64>`).
@@ -53,6 +55,11 @@ pub trait Vector: Clone {
     fn norm(&self, ctx: &mut Self::Ctx) -> f64;
     /// The maximum absolute entry (SciPy's `gtol` norm). NaN if any entry is NaN.
     fn norm_inf(&self, ctx: &mut Self::Ctx) -> f64;
+    /// The L1 norm `Σ|xᵢ|` (SciPy's `maggrad` and `update_l1norm` in Newton-CG). NaN if any
+    /// entry is NaN.
+    fn norm_l1(&self, ctx: &mut Self::Ctx) -> f64;
+    /// The dimension (number of entries) of the vector space.
+    fn dim(&self) -> usize;
 }
 
 // The `Vec<f64>` implementation is the BLAS-1 reference for plain vectors. The kernels are handwritten
@@ -120,6 +127,23 @@ impl Vector for Vec<f64> {
         }
         m
     }
+
+    fn norm_l1(&self, _ctx: &mut ()) -> f64 {
+        let mut sum = 0.0_f64;
+        // contraction-kernel-ok: BLAS-1 reference implementation for plain Vec<f64>; the tenferro implementation goes through tenferro
+        for xi in self.iter() {
+            let a = xi.abs();
+            if a.is_nan() {
+                return f64::NAN;
+            }
+            sum += a;
+        }
+        sum
+    }
+
+    fn dim(&self) -> usize {
+        self.len()
+    }
 }
 
 #[cfg(test)]
@@ -158,6 +182,26 @@ mod tests {
     fn norm_inf_is_the_largest_absolute_entry() {
         assert_eq!(vec![1.0, -7.5, 3.0].norm_inf(&mut ()), 7.5);
         assert_eq!(Vec::<f64>::new().norm_inf(&mut ()), 0.0);
+    }
+
+    #[test]
+    fn norm_l1_is_the_sum_of_absolute_entries() {
+        assert_eq!(vec![1.0, -7.5, 3.0].norm_l1(&mut ()), 11.5);
+        assert_eq!(Vec::<f64>::new().norm_l1(&mut ()), 0.0);
+        assert_eq!(vec![0.0, -0.0].norm_l1(&mut ()), 0.0);
+        assert_eq!(vec![3.0, 4.0].norm_l1(&mut ()), 7.0);
+    }
+
+    #[test]
+    fn norm_l1_propagates_a_nan() {
+        assert!(vec![1.0, f64::NAN, 2.0].norm_l1(&mut ()).is_nan());
+    }
+
+    #[test]
+    fn dim_is_the_number_of_entries() {
+        assert_eq!(vec![1.0, 2.0, 3.0].dim(), 3);
+        assert_eq!(Vec::<f64>::new().dim(), 0);
+        assert_eq!(vec![42.0].dim(), 1);
     }
 
     #[test]
