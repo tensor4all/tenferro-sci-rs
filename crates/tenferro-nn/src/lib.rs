@@ -19,6 +19,11 @@
 //!
 //! The two results are therefore bit-identical.
 //!
+//! [`semantic_ad_rules`] registers the one semantic AD rule for [`GeluTanh`]:
+//! it saves only the primal input `x` and emits the tanh-approximation
+//! derivative over core ops, so the trace, AD, eager and tracked eager paths
+//! match the core `gelu_tanh` op.
+//!
 //! # Examples
 //!
 //! ```

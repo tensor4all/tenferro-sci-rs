@@ -24,7 +24,7 @@ const SQRT_2_OVER_PI: f64 = std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts:
 /// Cubic coefficient of the GELU tanh approximation.
 const GELU_TANH_CUBIC: f64 = 0.044_715;
 
-/// Return the semantic-program AD rule set for [`GeluTanh`].
+/// Return the semantic-program AD rule set for [`GeluTanh`](crate::GeluTanh).
 ///
 /// The one rule registers linearization, linear transpose and direct primal
 /// VJP; every role reads only the primal input `x`.
@@ -223,12 +223,14 @@ fn real_constant_like(
     if shape.is_empty() {
         return Ok(scalar);
     }
+    let mut inputs = vec![scalar];
+    let shape = builder.translate_input_shape_payload(&shape, &mut inputs);
     let mut broadcast = builder.add_op(
         CoreSemanticOp::BroadcastInDim {
             shape,
             dims: Vec::new(),
         },
-        &[scalar],
+        &inputs,
     )?[0];
     for axis in dynamic_axes {
         let size = builder.add_op(CoreSemanticOp::ShapeOf { axis }, &[anchor])?[0];
