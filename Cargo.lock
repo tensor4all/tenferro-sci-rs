@@ -1438,6 +1438,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tenferro-special"
+version = "0.1.0"
+dependencies = [
+ "tenferro-ad",
+ "tenferro-cpu",
+ "tenferro-runtime",
+ "tenferro-tensor",
+ "tsci-specials",
+]
+
+[[package]]
 name = "tenferro-tensor"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
