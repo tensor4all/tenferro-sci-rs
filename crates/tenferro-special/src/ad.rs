@@ -175,9 +175,10 @@ fn gradient(
             Ok(builder.add_op(CoreSemanticOp::Sub, &[i1e, product])?[0])
         }
         SpecialOp::I1e => {
-            // i1e'(x) = i0e(x) - i1e(x)/x - sign(x) i1e(x), with the
-            // removable limit 1/2 at x = 0. `Select` computes the formula on
-            // all lanes, so the 0/0 NaN at x = 0 is discarded by the mask.
+            // i1e'(x) = i0e(x) - i1e(x)/x - sign(x) i1e(x). Near zero the
+            // quotient loses precision when i1e(x) rounds to zero (including
+            // subnormal x), so use the even Taylor expansion
+            // 1/2 - |x| + 15/16 x^2 below 1e-8 (truncation error O(x^3)).
             let i0e = extension(builder, SpecialOp::I0e, x)?;
             let i1e = extension(builder, SpecialOp::I1e, x)?;
             let sign = builder.add_op(CoreSemanticOp::Sign, &[x])?[0];
@@ -185,10 +186,18 @@ fn gradient(
             let sign_term = builder.add_op(CoreSemanticOp::Mul, &[sign, i1e])?[0];
             let first = builder.add_op(CoreSemanticOp::Sub, &[i0e, quotient])?[0];
             let formula = builder.add_op(CoreSemanticOp::Sub, &[first, sign_term])?[0];
-            let zero = real_constant_like(builder, x, 0.0, role)?;
-            let is_zero = builder.add_op(CoreSemanticOp::Compare(CompareDir::Eq), &[x, zero])?[0];
+            let abs_x = builder.add_op(CoreSemanticOp::Abs, &[x])?[0];
             let half = real_constant_like(builder, x, 0.5, role)?;
-            Ok(builder.add_op(CoreSemanticOp::Select, &[is_zero, half, formula])?[0])
+            let linear = builder.add_op(CoreSemanticOp::Sub, &[half, abs_x])?[0];
+            let x_square = builder.add_op(CoreSemanticOp::Mul, &[x, x])?[0];
+            let quadratic_coefficient = real_constant_like(builder, x, 15.0 / 16.0, role)?;
+            let quadratic =
+                builder.add_op(CoreSemanticOp::Mul, &[x_square, quadratic_coefficient])?[0];
+            let small = builder.add_op(CoreSemanticOp::Add, &[linear, quadratic])?[0];
+            let threshold = real_constant_like(builder, x, 1e-8, role)?;
+            let is_small =
+                builder.add_op(CoreSemanticOp::Compare(CompareDir::Lt), &[abs_x, threshold])?[0];
+            Ok(builder.add_op(CoreSemanticOp::Select, &[is_small, small, formula])?[0])
         }
     }
 }
@@ -202,6 +211,10 @@ fn extension(
 }
 
 /// Build the real constant `value` shaped like `anchor`.
+///
+/// Adapted from the constant-broadcasting helper in `tenferro-ad` 0.14.0
+/// `src/semantic_transform.rs` (`zero_constant_like`/`broadcast_scalar_like`;
+/// MIT OR Apache-2.0, the same dual license as this crate).
 fn real_constant_like(
     builder: &mut SemanticProgramBuilder,
     anchor: ProgramValue,

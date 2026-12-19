@@ -42,7 +42,7 @@
 //! | `digamma(x)`, `psi(x)` | [`SpecialOps::digamma`], [`TracedSpecialOps::digamma`], [`EagerSpecialOps::digamma`] | `∓∞` at `±0`, NaN at negative integers and `-∞`, `+∞` at `+∞`. `f64` checked at `2e-15` relative + `1e-15` absolute; `f32` as above. |
 //! | `polygamma(n, x)`, integer `n >= 0` | [`SpecialOps::polygamma`], [`TracedSpecialOps::polygamma`], [`EagerSpecialOps::polygamma`] | `n = 0` is digamma, `n = 1` is trigamma; `n >= 2` uses the signed-infinity pole convention and `+∞` signed-zero convention of [`tsci_specials::polygamma`]. `f64` checked at `5e-13` relative + `1e-15` absolute; negative non-integers use the shifted Hurwitz-zeta identity. `f32` as above. |
 //! | `i0e(x)` | [`SpecialOps::i0e`], [`TracedSpecialOps::i0e`], [`EagerSpecialOps::i0e`] | Even, `1` at `0`, `0` at `±∞`, NaN at NaN. `f64` checked at `1e-15` relative + `1e-15` absolute; `f32` as above. |
-//! | `i1e(x)` | [`SpecialOps::i1e`], [`TracedSpecialOps::i1e`], [`EagerSpecialOps::i1e`] | Odd, `±0` at `±0`, `±0` at `±∞`, NaN at NaN. `f64` checked at `1e-15` relative + `1e-15` absolute; `f32` as above. |
+//! | `i1e(x)` | [`SpecialOps::i1e`], [`TracedSpecialOps::i1e`], [`EagerSpecialOps::i1e`] | Odd away from zero; `+0` at both `±0` (the f64 kernel convention preserved by f32), `0` at `+∞`, `-0` at `-∞`, NaN at NaN. `f64` checked at `1e-15` relative + `1e-15` absolute; `f32` as above. |
 //!
 //! # Examples
 //!
@@ -257,26 +257,41 @@ fn apply_traced(op: SpecialOp, input: &TracedTensor) -> tenferro_runtime::Result
     }
 }
 
+fn missing_extension_module(error: &tenferro_ad::Error) -> bool {
+    error.to_string().contains("missing extension module")
+}
+
 fn apply_eager_in_session(
     session: &mut EagerSession<'_>,
     op: SpecialOp,
     input: &EagerTensor,
 ) -> tenferro_ad::Result<EagerTensor> {
+    // `EagerSession` exposes no runtime-id accessor, so validate that `input`
+    // belongs to this session through the public context-checked `detach`
+    // (which shares the value instead of copying it).
+    let _ = session.detach(input)?;
     let engine = session.engine();
-    let engine_id = engine.target().engine_id().clone();
-    let module = extension_module::<CpuEngine>(engine_id).map_err(|source| {
-        tenferro_ad::Error::runtime_state_source(
-            OP_NAME,
-            tenferro_runtime::ErrorPhase::Execution,
-            source,
-        )
-    })?;
-    input.runtime().install_extension_module(module)?;
-    let mut outputs = tenferro_ad::extension::apply_eager(engine, Arc::new(op), &[input])?;
+    let op: Arc<dyn ExtensionOp> = Arc::new(op);
+    let mut outputs = match tenferro_ad::extension::apply_eager(engine, Arc::clone(&op), &[input]) {
+        Ok(outputs) => outputs,
+        Err(error) if missing_extension_module(&error) => {
+            let engine_id = engine.target().engine_id().clone();
+            let module = extension_module::<CpuEngine>(engine_id).map_err(|source| {
+                tenferro_ad::Error::runtime_state_source(
+                    OP_NAME,
+                    tenferro_runtime::ErrorPhase::Execution,
+                    source,
+                )
+            })?;
+            input.runtime().install_extension_module(module)?;
+            tenferro_ad::extension::apply_eager(engine, op, &[input])?
+        }
+        Err(error) => return Err(error),
+    };
     match (outputs.pop(), outputs.len()) {
         (Some(output), 0) => Ok(output),
         _ => Err(tenferro_ad::Error::runtime_state(
-            op.name(),
+            "tenferro-special",
             tenferro_runtime::ErrorPhase::Execution,
             "special extension declares exactly one output",
         )),
@@ -287,8 +302,7 @@ fn apply_eager_in_session(
 ///
 /// Implemented for every [`AsView`] type (`Tensor`, `TensorRead`,
 /// `TypedTensor`, views). Each method takes the caller's engine and returns an
-/// owned [`Tensor`] of the same shape and dtype (or the input's typed value
-/// wrapper for typed inputs).
+/// owned [`Tensor`] of the same shape and dtype.
 ///
 /// # Examples
 ///

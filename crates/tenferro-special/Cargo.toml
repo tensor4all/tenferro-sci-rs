@@ -16,4 +16,3 @@ tenferro-cpu.workspace = true
 tenferro-runtime.workspace = true
 tenferro-tensor.workspace = true
 tsci-specials.workspace = true
-thiserror.workspace = true

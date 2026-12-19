@@ -1,4 +1,10 @@
 //! Autodiff checks for the five special-function tensor ops.
+//!
+//! Derivative references are closed forms (`lgamma' = digamma`,
+//! `digamma' = trigamma`, `polygamma(n)' = polygamma(n + 1)`, the scaled
+//! Bessel derivative chain) evaluated from the committed mpmath tables in
+//! `crates/tsci-specials/tests/data/` and the exact constants `pi^2/6`,
+//! `pi^2/2`, `-2 zeta(3)`, `pi^4/15` and `1/2` at zero.
 
 use tenferro_ad::{AdContext, EagerRuntime};
 use tenferro_cpu::CpuEngine;
@@ -28,20 +34,6 @@ fn cpu_runtime_with_special(engine: &CpuEngine) -> Runtime {
         )
         .unwrap();
     builder.build().unwrap()
-}
-
-fn run_tensor(tensor: &Tensor) -> Tensor {
-    let trace = TraceContext::new();
-    let x = match tensor.dtype() {
-        tenferro_runtime::DType::F64 => trace
-            .from_vec_col_major(
-                tensor.shape().to_vec(),
-                tensor.as_slice::<f64>().unwrap().to_vec(),
-            )
-            .unwrap(),
-        _ => panic!("test helper expects f64"),
-    };
-    run_traced(&x)
 }
 
 fn run_traced(output: &TracedTensor) -> Tensor {
@@ -135,7 +127,6 @@ fn check_traced_ad(
         rtol,
         &format!("{op:?} vjp"),
     );
-    let _ = run_tensor;
 }
 
 #[test]
@@ -263,6 +254,25 @@ fn i1e_derivative_limit_is_half_in_f32() {
     let x = trace
         .from_vec_col_major(vec![2], vec![0.0_f32, -0.0])
         .unwrap();
+    let dx = trace
+        .from_vec_col_major(vec![2], vec![1.0_f32, 1.0])
+        .unwrap();
+    let y = x.i1e().unwrap();
+    let cotangent = trace
+        .from_vec_col_major(vec![2], vec![1.0_f32, 1.0])
+        .unwrap();
+    let jvp = run_traced(&ad.jvp(&y, &x, &dx).unwrap());
+    let vjp = run_traced(&ad.vjp(&y, &x, &cotangent).unwrap());
+    assert_eq!(jvp.as_slice::<f32>().unwrap(), &[0.5, 0.5]);
+    assert_eq!(vjp.as_slice::<f32>().unwrap(), &[0.5, 0.5]);
+}
+
+#[test]
+fn i1e_derivative_is_accurate_at_subnormal_arguments() {
+    let ad = ad_context();
+    let trace = TraceContext::new();
+    let x32 = f32::from_bits(1);
+    let x = trace.from_vec_col_major(vec![2], vec![x32, -x32]).unwrap();
     let dx = trace
         .from_vec_col_major(vec![2], vec![1.0_f32, 1.0])
         .unwrap();

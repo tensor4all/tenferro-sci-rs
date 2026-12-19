@@ -1,0 +1,209 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["mpmath==1.3.0", "scipy==1.16.3", "numpy==2.3.5"]
+# ///
+"""Generate the tenferro-special tensor reference table.
+
+Each row fixes an exact binary input (as bits), the dtype, the mpmath 1.3.0
+value rounded to that dtype, and the test tolerance. The tensor ops forward to
+the tsci-specials scalar kernels; this table checks the tensor wrapper, the f32
+rounding path, and the f64/f32 boundary cases against independent arbitrary
+precision references. Special non-finite values are asserted directly in the
+Rust tests. Run with ``uv run scripts/gen_tenferro_special_reference.py``.
+"""
+
+from __future__ import annotations
+
+import datetime
+import math
+import platform
+import struct
+from pathlib import Path
+
+import mpmath as mp
+import numpy as np
+import scipy
+
+ROOT = Path(__file__).resolve().parents[1]
+DEST = ROOT / "crates/tenferro-special/tests/data/reference.csv"
+mp.mp.prec = 256
+
+
+def lgamma(x: mp.mpf) -> mp.mpf:
+    return mp.log(abs(mp.gamma(x)))
+
+
+def i0e(x: mp.mpf) -> mp.mpf:
+    return mp.exp(-abs(x)) * mp.besseli(0, x)
+
+
+def i1e(x: mp.mpf) -> mp.mpf:
+    return mp.exp(-abs(x)) * mp.besseli(1, x)
+
+
+FUNCS = {
+    "lgamma": lambda n, x: lgamma(x),
+    "digamma": lambda n, x: mp.digamma(x),
+    "polygamma": lambda n, x: mp.polygamma(n, x),
+    "i0e": lambda n, x: i0e(x),
+    "i1e": lambda n, x: i1e(x),
+}
+
+RTOL = {
+    "lgamma": 1e-15,
+    "digamma": 2e-15,
+    "polygamma": 5e-13,
+    "i0e": 1e-15,
+    "i1e": 1e-15,
+}
+F64_ATOL = 1e-15
+F32_RTOL = 1.2e-7
+F32_ATOL = 1e-7
+
+# (op, n, x) f64 cases, including poles approached from both sides and
+# negative roots of digamma and polygamma(2).
+F64_CASES = [
+    ("lgamma", 0, -40.3),
+    ("lgamma", 0, -2.5),
+    ("lgamma", 0, -0.5),
+    ("lgamma", 0, 1e-5),
+    ("lgamma", 0, 0.5),
+    ("lgamma", 0, 1.0),
+    ("lgamma", 0, 1.99999999),
+    ("lgamma", 0, 2.0),
+    ("lgamma", 0, 2.00000001),
+    ("lgamma", 0, 100000.0),
+    ("digamma", 0, -10.25),
+    ("digamma", 0, -1.5734984731623904),
+    ("digamma", 0, -1.5),
+    ("digamma", 0, -0.5040830082644554),
+    ("digamma", 0, -0.5),
+    ("digamma", 0, 1e-8),
+    ("digamma", 0, 0.5),
+    ("digamma", 0, 1.0),
+    ("digamma", 0, 1.4616321449683622),
+    ("digamma", 0, 2.0),
+    ("digamma", 0, 100000.0),
+    ("polygamma", 1, -3.5),
+    ("polygamma", 1, -0.75),
+    ("polygamma", 1, 1e-8),
+    ("polygamma", 1, 0.5),
+    ("polygamma", 1, 1.0),
+    ("polygamma", 2, -3.5),
+    ("polygamma", 2, -0.4957156769130384),
+    ("polygamma", 2, -0.125),
+    ("polygamma", 2, 0.5),
+    ("polygamma", 2, 1.0),
+    ("polygamma", 3, -1.25),
+    ("polygamma", 3, 1.0),
+    ("polygamma", 10, 1.0),
+    ("i0e", 0, -40.5),
+    ("i0e", 0, -0.5),
+    ("i0e", 0, 0.1),
+    ("i0e", 0, 1.0),
+    ("i0e", 0, 40.0),
+    ("i0e", 0, 100000.0),
+    ("i1e", 0, -100.0),
+    ("i1e", 0, -0.5),
+    ("i1e", 0, 1e-5),
+    ("i1e", 0, 0.1),
+    ("i1e", 0, 1.0),
+    ("i1e", 0, 40.0),
+    ("i1e", 0, 100000.0),
+]
+
+# f32 cases: the script rounds each x to binary32, records its bits, and
+# evaluates mpmath at that exact binary32 input (never at the decimal literal).
+F32_CASES = [
+    ("lgamma", 0, -40.3),
+    ("lgamma", 0, -2.5),
+    ("lgamma", 0, -0.5),
+    ("lgamma", 0, 2.0**-24),
+    ("lgamma", 0, 0.5),
+    ("lgamma", 0, 1.0),
+    ("lgamma", 0, math.nextafter(np.float32(2.0), np.float32(0.0))),
+    ("lgamma", 0, -1.0000001),
+    ("digamma", 0, -10.25),
+    ("digamma", 0, -1.5734984731623904),
+    ("digamma", 0, -1.5),
+    ("digamma", 0, -0.5040830082644554),
+    ("digamma", 0, -0.5),
+    ("digamma", 0, 1e-8),
+    ("digamma", 0, -1e-8),
+    ("digamma", 0, 0.5),
+    ("digamma", 0, 1.0),
+    ("digamma", 0, 2.0),
+    ("digamma", 0, 100000.0),
+    ("polygamma", 1, -3.5),
+    ("polygamma", 1, -0.75),
+    ("polygamma", 1, 1e-8),
+    ("polygamma", 1, -1e-8),
+    ("polygamma", 1, 0.5),
+    ("polygamma", 1, 1.0),
+    ("polygamma", 2, -3.5),
+    ("polygamma", 2, -0.4957156769130384),
+    ("polygamma", 2, -0.125),
+    ("polygamma", 2, 0.5),
+    ("polygamma", 2, 1.0),
+    ("polygamma", 3, -1.25),
+    ("polygamma", 3, 1.0),
+    ("polygamma", 10, 1.0),
+    ("i0e", 0, -40.5),
+    ("i0e", 0, -0.5),
+    ("i0e", 0, 0.1),
+    ("i0e", 0, 1.0),
+    ("i0e", 0, 40.0),
+    ("i0e", 0, 100000.0),
+    ("i1e", 0, -100.0),
+    ("i1e", 0, -0.5),
+    ("i1e", 0, 1e-5),
+    ("i1e", 0, 0.1),
+    ("i1e", 0, 1.0),
+    ("i1e", 0, 40.0),
+    ("i1e", 0, 100000.0),
+]
+
+
+def f64_bits(x: float) -> tuple[int, float]:
+    bits = struct.unpack("<Q", struct.pack("<d", float(x)))[0]
+    exact = struct.unpack("<d", struct.pack("<Q", bits))[0]
+    return bits, exact
+
+
+def f32_bits(x: float) -> tuple[int, float]:
+    bits = struct.unpack("<I", struct.pack("<f", float(x)))[0]
+    exact = struct.unpack("<f", struct.pack("<I", bits))[0]
+    return bits, exact
+
+
+def render() -> str:
+    lines = [
+        f"# generated by scripts/gen_tenferro_special_reference.py on {datetime.date.today().isoformat()}",
+        f"# scipy {scipy.__version__}, numpy {np.__version__}, mpmath {mp.__version__}, python {platform.python_version()}",
+        "# columns: op,n,dtype,x_bits,reference,rtol,atol",
+    ]
+    rows = []
+    for op, n, x in F64_CASES:
+        bits, exact = f64_bits(x)
+        reference = float(FUNCS[op](n, mp.mpf(exact)))
+        rows.append((op, n, "f64", f"0x{bits:016x}", reference, RTOL[op], F64_ATOL))
+    for op, n, x in F32_CASES:
+        bits, exact = f32_bits(x)
+        value = FUNCS[op](n, mp.mpf(exact))
+        reference = struct.unpack("<f", struct.pack("<f", float(value)))[0]
+        atol = 2e-6 if op == "polygamma" and n == 2 and -0.5 < exact < -0.49 else F32_ATOL
+        rows.append((op, n, "f32", f"0x{bits:08x}", reference, F32_RTOL, atol))
+    for op, n, dtype, bits, reference, rtol, atol in rows:
+        lines.append(
+            f"{op},{n},{dtype},{bits},{reference!r},{rtol!r},{atol!r}"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    DEST.parent.mkdir(parents=True, exist_ok=True)
+    DEST.write_text(render(), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

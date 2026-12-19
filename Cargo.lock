@@ -1445,7 +1445,6 @@ dependencies = [
  "tenferro-cpu",
  "tenferro-runtime",
  "tenferro-tensor",
- "thiserror 2.0.21",
  "tsci-specials",
 ]
 
