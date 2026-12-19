@@ -47,6 +47,7 @@ batching and traced use on top.
 | Crate | Contents | Status |
 | --- | --- | --- |
 | [`tenferro-krylov`](crates/tenferro-krylov) | The forward path of [`krylov`](https://github.com/Ryo-wtnb11/krylov-rs) 0.4.0 (re-exported) on tenferro tensors: `TensorVec` (a tensor of any shape as a `krylov::Vector`, through tenferro's session BLAS-1) and `TensorBasis` (the basis as one tensor, block operations as single contractions); a closure over tensors is the linear map. `eigsolve` (Lanczos; SciPy `eigsh` with `LM`/`LA`/`SA`), `linsolve` with `Cg` and `Gmres` (SciPy `cg`, `gmres`), for `f64` and `Complex64` on the CPU engine, checked against dense ground truth and SciPy 1.16.3. No autodiff rule or traced operation yet (#3). | not published |
+| [`tenferro-nn`](crates/tenferro-nn) | Neural-network ops as out-of-tree tenferro extensions. `gelu_tanh` (`0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`, `f32`/`f64`) is one traced `ExtensionOp` node whose standalone kernel and fusible elementwise body (tenferro-rs#3181 D4) come from one constructor, so the native planner may splice it into an adjacent elementwise region with bit-identical results. One semantic AD rule (`semantic_ad_rules`) saves only `x`; checked on the CPU engine against the formula and bitwise against tenferro's core `gelu_tanh` on the trace, AD, untracked eager and tracked eager paths. Depends on tenferro-rs `main` (git pin) until a release carries the hook. | not published |
 
 ## Using `tsci-specials`: `f64` by default, double-double opt-in
 

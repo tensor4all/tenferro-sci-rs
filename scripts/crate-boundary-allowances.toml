@@ -16,6 +16,24 @@
 # removed in the PR that removes the use. `removed_by = "unassigned"` means no follow-up issue
 # removes it yet.
 #
-# When this gate landed, `main` contained only the independent core
-# crates (`tsci-interpolate`, `tsci-optimize`, `tsci-specials`) and no `tenferro-*` extension
-# crates, so the scan surfaced 0 findings.
+# When this gate landed it was empty; the entries below came with `tenferro-nn`.
+
+# `ExtensionOp::fusible_elementwise_body` (tenferro-rs#3181 D4, merged in #3185) returns a
+# `tenferro_tensor::backend::ElementwiseFusionPlan`, and the plan is built from
+# `ElementwiseFusionInst`/`ElementwiseFusionOp`. At the pinned tenferro-rs commit 314e686a these
+# types are `#[doc(hidden)]`, so no extension can implement the public hook without them.
+[[allow]]
+item = "tenferro_tensor::ElementwiseFusionPlan"
+removed_by = "unassigned"
+reason = "Return type of the public D4 hook ExtensionOp::fusible_elementwise_body; still #[doc(hidden)] in tenferro-tensor. Removed when tenferro-rs makes the elementwise program types public."
+files = [
+    "crates/tenferro-nn/src/lib.rs",
+]
+
+[[allow]]
+item = "tenferro_tensor::ElementwiseFusionInst"
+removed_by = "unassigned"
+reason = "Instruction type of the D4 hook's ElementwiseFusionPlan; still #[doc(hidden)] in tenferro-tensor. Removed with the ElementwiseFusionPlan allowance."
+files = [
+    "crates/tenferro-nn/src/lib.rs",
+]
