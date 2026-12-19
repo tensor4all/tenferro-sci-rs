@@ -202,17 +202,6 @@ fn tensor(values: Vec<f64>) -> Tensor {
     Tensor::from_vec_col_major(vec![values.len()], values).unwrap()
 }
 
-fn assert_derivative_close<T: Copy + Into<f64>>(actual: &[T], expected: &[T], rtol: f64) {
-    assert_eq!(actual.len(), expected.len());
-    for (i, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
-        let (actual, expected) = (actual.into(), expected.into());
-        assert!(
-            (actual - expected).abs() <= rtol * expected.abs().max(1.0),
-            "derivative at {i}: {actual} vs {expected} (tolerance {rtol})"
-        );
-    }
-}
-
 fn bits(tensor: &Tensor) -> Vec<u64> {
     tensor
         .as_slice::<f64>()
@@ -537,10 +526,10 @@ fn gelu_tanh_four_path_parity_with_core_op_on_fixed_inputs() {
         bits(&core_value),
         "trace value differs from core gelu_tanh"
     );
-    assert_derivative_close(
-        ext_grad.as_slice::<f64>().unwrap(),
-        core_grad.as_slice::<f64>().unwrap(),
-        2.0e-15,
+    assert_eq!(
+        bits(&ext_grad),
+        bits(&core_grad),
+        "AD gradient differs from core gelu_tanh"
     );
     let values = ext_value.as_slice::<f64>().unwrap();
     let gradients = ext_grad.as_slice::<f64>().unwrap();
@@ -616,7 +605,10 @@ fn gelu_tanh_four_path_parity_with_core_op_on_fixed_inputs() {
         host_values(&tracked_core),
         "tracked eager value differs from core gelu_tanh"
     );
-    assert_derivative_close(&tracked_grad, &core_tracked_grad, 2.0e-15);
+    assert_eq!(
+        tracked_grad, core_tracked_grad,
+        "tracked eager gradient differs from core gelu_tanh"
+    );
 }
 
 /// The one AD rule declares only `x` (primal input 0) as a saved tensor; it
@@ -691,11 +683,7 @@ fn gelu_tanh_fallback_transpose_path_matches_primal_vjp() {
         .unwrap();
     let g_core = run(&runtime, &mut engine, &program_core, &tensor(xs)).remove(0);
 
-    assert_derivative_close(
-        g_fallback.as_slice::<f64>().unwrap(),
-        g_core.as_slice::<f64>().unwrap(),
-        2.0e-15,
-    );
+    assert_eq!(bits(&g_fallback), bits(&g_core));
 }
 
 #[test]
@@ -742,11 +730,7 @@ fn gelu_tanh_f32_ad_matches_core_op_on_fixed_inputs() {
             .collect::<Vec<_>>()
     };
     assert_eq!(f32_bits(&ext_value), f32_bits(&core_value));
-    assert_derivative_close(
-        ext_grad.as_slice::<f32>().unwrap(),
-        core_grad.as_slice::<f32>().unwrap(),
-        1.0e-6,
-    );
+    assert_eq!(f32_bits(&ext_grad), f32_bits(&core_grad));
 }
 
 #[test]
@@ -784,11 +768,7 @@ fn gelu_tanh_jvp_matches_core_op_on_fixed_inputs() {
         .unwrap();
     let core_dy = run(&runtime, &mut engine, &program_core, &tensor(xs.clone())).remove(0);
 
-    assert_derivative_close(
-        ext_dy.as_slice::<f64>().unwrap(),
-        core_dy.as_slice::<f64>().unwrap(),
-        2.0e-15,
-    );
+    assert_eq!(bits(&ext_dy), bits(&core_dy));
     for ((&x, &dx), &dy) in xs.iter().zip(&dxs).zip(ext_dy.as_slice::<f64>().unwrap()) {
         let want = reference_gradient(x) * dx;
         assert!(
@@ -832,10 +812,10 @@ fn gelu_tanh_symbolic_shape_ad_matches_core_op() {
     let core_grad = results.remove(0);
 
     assert_eq!(bits(&ext_value), bits(&core_value));
-    assert_derivative_close(
-        ext_grad.as_slice::<f64>().unwrap(),
-        core_grad.as_slice::<f64>().unwrap(),
-        2.0e-15,
+    assert_eq!(
+        bits(&ext_grad),
+        bits(&core_grad),
+        "AD gradient differs from core gelu_tanh"
     );
 }
 
