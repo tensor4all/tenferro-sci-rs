@@ -2,7 +2,7 @@
 //!
 //! This crate wraps the real scalar kernels of [`tsci_specials`] as
 //! elementwise tenferro [`ExtensionOp`]s, on concrete, traced and eager
-//! tensors, with semantic autodiff rules in [`ad`]. It depends on tenferro
+//! tensors, with semantic autodiff rules in [`semantic_ad_rules`]. It depends on tenferro
 //! only through the released public crates.
 //!
 //! The five operations are [`lgamma`](SpecialOp::Lgamma),
@@ -38,7 +38,7 @@
 //!
 //! | `scipy.special` | tenferro-special | Domain and accuracy |
 //! | --- | --- | --- |
-//! | `gammaln(x)` | [`SpecialOps::lgamma`], [`TracedSpecialOps::lgamma`], [`EagerSpecialOps::lgamma`] | `ln|Γ(x)|`; `+∞` at `±0` and negative integers, `-∞` at `-∞`, NaN at NaN. `f64` checked at `1e-15` absolute near zeros and relative otherwise; `f32` at `1.2e-7` relative + `1e-7` absolute. |
+//! | `gammaln(x)` | [`SpecialOps::lgamma`], [`TracedSpecialOps::lgamma`], [`EagerSpecialOps::lgamma`] | `ln\|Γ(x)\|`; `+∞` at `±0` and negative integers, `-∞` at `-∞`, NaN at NaN. `f64` checked at `1e-15` absolute near zeros and relative otherwise; `f32` at `1.2e-7` relative + `1e-7` absolute. |
 //! | `digamma(x)`, `psi(x)` | [`SpecialOps::digamma`], [`TracedSpecialOps::digamma`], [`EagerSpecialOps::digamma`] | `∓∞` at `±0`, NaN at negative integers and `-∞`, `+∞` at `+∞`. `f64` checked at `2e-15` relative + `1e-15` absolute; `f32` as above. |
 //! | `polygamma(n, x)`, integer `n >= 0` | [`SpecialOps::polygamma`], [`TracedSpecialOps::polygamma`], [`EagerSpecialOps::polygamma`] | `n = 0` is digamma, `n = 1` is trigamma; `n >= 2` uses the signed-infinity pole convention and `+∞` signed-zero convention of [`tsci_specials::polygamma`]. `f64` checked at `5e-13` relative + `1e-15` absolute; negative non-integers use the shifted Hurwitz-zeta identity. `f32` as above. |
 //! | `i0e(x)` | [`SpecialOps::i0e`], [`TracedSpecialOps::i0e`], [`EagerSpecialOps::i0e`] | Even, `1` at `0`, `0` at `±∞`, NaN at NaN. `f64` checked at `1e-15` relative + `1e-15` absolute; `f32` as above. |

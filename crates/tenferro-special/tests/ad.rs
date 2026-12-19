@@ -188,7 +188,7 @@ fn i1e_derivative_uses_i0e_i1e_and_sign() {
     check_traced_ad(
         SpecialOp::I1e,
         &[0.5, 1.0],
-        &[0.1757728608945350, 0.04993877689422355],
+        &[0.175_772_860_894_535, 0.04993877689422355],
         1e-15,
         2e-15,
     );
@@ -291,7 +291,7 @@ fn eager_vjp_uses_the_same_rules() {
     let expected = [
         (
             SpecialOp::Lgamma,
-            vec![-1.9635100260214235, -0.5772156649015329],
+            vec![-1.9635100260214235, -core::f64::consts::EULER_GAMMA],
         ),
         (
             SpecialOp::Digamma,
@@ -310,7 +310,7 @@ fn eager_vjp_uses_the_same_rules() {
         ),
         (
             SpecialOp::I1e,
-            vec![0.1757728608945350, 0.04993877689422355],
+            vec![0.175_772_860_894_535, 0.04993877689422355],
         ),
     ];
     for (op, derivative) in expected {
@@ -320,9 +320,7 @@ fn eager_vjp_uses_the_same_rules() {
             })
             .unwrap();
         let grad = runtime
-            .with_eager_session(&mut engine, |s| {
-                Ok::<_, tenferro_ad::Error>(s.vjp(&y, &x, &seed)?)
-            })
+            .with_eager_session(&mut engine, |s| s.vjp(&y, &x, &seed))
             .unwrap();
         let values = grad.value().unwrap();
         let values = values.as_slice::<f64>().unwrap();
