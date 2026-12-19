@@ -17,8 +17,8 @@
 //! `ln|Γ(x)|` (`+∞` at non-positive integer poles), `digamma` has poles at
 //! non-positive integers (`∓∞` at `±0`, NaN at negative integers and `-∞`), and
 //! `polygamma(n, x)` for `n >= 2` follows the signed-infinity convention
-//! documented on [`tsci_specials::polygamma`]. `i0e` and `i1e` are entire
-//! scaled Bessel functions (`0` at `±∞`, NaN at NaN).
+//! documented on [`tsci_specials::polygamma`]. `i0e` and `i1e` are the scaled
+//! Bessel functions (`0` at `±∞`, NaN at NaN); `i0e` has a cusp at `0`.
 //!
 //! Autodiff rules:
 //!
@@ -33,6 +33,16 @@
 //!
 //! The derivatives are emitted as the same extension ops and core arithmetic,
 //! so higher-order traced AD composes. GPU execution is not implemented.
+//!
+//! # SciPy mapping
+//!
+//! | `scipy.special` | tenferro-special | Domain and accuracy |
+//! | --- | --- | --- |
+//! | `gammaln(x)` | [`SpecialOps::lgamma`], [`TracedSpecialOps::lgamma`], [`EagerSpecialOps::lgamma`] | `ln|Γ(x)|`; `+∞` at `±0` and negative integers, `-∞` at `-∞`, NaN at NaN. `f64` checked at `1e-15` absolute near zeros and relative otherwise; `f32` at `1.2e-7` relative + `1e-7` absolute. |
+//! | `digamma(x)`, `psi(x)` | [`SpecialOps::digamma`], [`TracedSpecialOps::digamma`], [`EagerSpecialOps::digamma`] | `∓∞` at `±0`, NaN at negative integers and `-∞`, `+∞` at `+∞`. `f64` checked at `2e-15` relative + `1e-15` absolute; `f32` as above. |
+//! | `polygamma(n, x)`, integer `n >= 0` | [`SpecialOps::polygamma`], [`TracedSpecialOps::polygamma`], [`EagerSpecialOps::polygamma`] | `n = 0` is digamma, `n = 1` is trigamma; `n >= 2` uses the signed-infinity pole convention and `+∞` signed-zero convention of [`tsci_specials::polygamma`]. `f64` checked at `5e-13` relative + `1e-15` absolute; negative non-integers use the shifted Hurwitz-zeta identity. `f32` as above. |
+//! | `i0e(x)` | [`SpecialOps::i0e`], [`TracedSpecialOps::i0e`], [`EagerSpecialOps::i0e`] | Even, `1` at `0`, `0` at `±∞`, NaN at NaN. `f64` checked at `1e-15` relative + `1e-15` absolute; `f32` as above. |
+//! | `i1e(x)` | [`SpecialOps::i1e`], [`TracedSpecialOps::i1e`], [`EagerSpecialOps::i1e`] | Odd, `±0` at `±0`, `±0` at `±∞`, NaN at NaN. `f64` checked at `1e-15` relative + `1e-15` absolute; `f32` as above. |
 //!
 //! # Examples
 //!
@@ -66,7 +76,7 @@ use tenferro_runtime::extension::{
     ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp, ExtensionShapeContext,
 };
 use tenferro_runtime::{DType, SymDim, TracedTensor};
-use tenferro_tensor::{AsView, Engine, Tensor, TensorRead, TensorStructural};
+use tenferro_tensor::{AsView, Engine, Tensor, TensorRead};
 
 /// Stable extension family identifier.
 ///
@@ -438,7 +448,7 @@ fn concrete(
 /// let trace = TraceContext::new();
 /// let x = trace.from_vec_col_major(vec![2], vec![0.5_f64, 1.0])?;
 /// let y = x.lgamma()?;
-/// assert_eq!(y.shape_hint().map(|s| s.to_vec()), Some(vec![2]));
+/// assert_eq!(y.try_concrete_shape(), Some(vec![2]));
 /// # Ok::<(), tenferro_runtime::Error>(())
 /// ```
 pub trait TracedSpecialOps {
@@ -642,11 +652,7 @@ pub trait EagerSpecialOps {
     /// # Errors
     ///
     /// As [`EagerSpecialOps::lgamma`].
-    fn polygamma(
-        &mut self,
-        n: usize,
-        input: &EagerTensor,
-    ) -> tenferro_ad::Result<EagerTensor>;
+    fn polygamma(&mut self, n: usize, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor>;
 
     /// `exp(-|x|) I_0(x)`, elementwise.
     ///
@@ -700,11 +706,7 @@ impl EagerSpecialOps for EagerSession<'_> {
         apply_eager_in_session(self, SpecialOp::Digamma, input)
     }
 
-    fn polygamma(
-        &mut self,
-        n: usize,
-        input: &EagerTensor,
-    ) -> tenferro_ad::Result<EagerTensor> {
+    fn polygamma(&mut self, n: usize, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor> {
         apply_eager_in_session(self, SpecialOp::Polygamma(n), input)
     }
 

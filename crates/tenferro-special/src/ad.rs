@@ -160,7 +160,9 @@ fn gradient(
         SpecialOp::Digamma => Ok(extension(builder, SpecialOp::Polygamma(1), x)?),
         SpecialOp::Polygamma(n) => {
             let next = n.checked_add(1).ok_or_else(|| {
-                unsupported(format!("polygamma order {n} has no representable derivative"))
+                unsupported(format!(
+                    "polygamma order {n} has no representable derivative"
+                ))
             })?;
             Ok(extension(builder, SpecialOp::Polygamma(next), x)?)
         }
@@ -184,8 +186,7 @@ fn gradient(
             let first = builder.add_op(CoreSemanticOp::Sub, &[i0e, quotient])?[0];
             let formula = builder.add_op(CoreSemanticOp::Sub, &[first, sign_term])?[0];
             let zero = real_constant_like(builder, x, 0.0, role)?;
-            let is_zero =
-                builder.add_op(CoreSemanticOp::Compare(CompareDir::Eq), &[x, zero])?[0];
+            let is_zero = builder.add_op(CoreSemanticOp::Compare(CompareDir::Eq), &[x, zero])?[0];
             let half = real_constant_like(builder, x, 0.5, role)?;
             Ok(builder.add_op(CoreSemanticOp::Select, &[is_zero, half, formula])?[0])
         }

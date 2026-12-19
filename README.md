@@ -46,6 +46,7 @@ batching and traced use on top.
 
 | Crate | Contents | Status |
 | --- | --- | --- |
+| [`tenferro-special`](crates/tenferro-special) | Elementwise `lgamma`, `digamma`, `polygamma(n, x)` (with `trigamma` at `n = 1`), `i0e` and `i1e` as tenferro extension ops on concrete, eager and traced tensors, for `F32` and `F64`; semantic AD rules (`lgamma → digamma`, `polygamma(n) → polygamma(n + 1)`, `i0e`/`i1e` as the scaled-Bessel derivative chain, with the removable `i1e'(0) = 1/2`), CPU only. Checked against mpmath reference tables, special values, concrete/eager/traced agreement and AD checks. | not published |
 | [`tenferro-krylov`](crates/tenferro-krylov) | The forward path of [`krylov`](https://github.com/Ryo-wtnb11/krylov-rs) 0.4.0 (re-exported) on tenferro tensors: `TensorVec` (a tensor of any shape as a `krylov::Vector`, through tenferro's session BLAS-1) and `TensorBasis` (the basis as one tensor, block operations as single contractions); a closure over tensors is the linear map. `eigsolve` (Lanczos; SciPy `eigsh` with `LM`/`LA`/`SA`), `linsolve` with `Cg` and `Gmres` (SciPy `cg`, `gmres`), for `f64` and `Complex64` on the CPU engine, checked against dense ground truth and SciPy 1.16.3. No autodiff rule or traced operation yet (#3). | not published |
 
 ## Using `tsci-specials`: `f64` by default, double-double opt-in
