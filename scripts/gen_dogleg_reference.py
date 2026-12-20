@@ -296,7 +296,13 @@ def main() -> int:
                 ok = False
                 continue
             committed = path.read_text()
-            if committed != content:
+            # Strip `#` comment lines (they embed the generation date and
+            # Python version, which change between runs) before comparing.
+            committed_data = [ln for ln in committed.splitlines()
+                              if not ln.startswith("#")]
+            content_data = [ln for ln in content.splitlines()
+                            if not ln.startswith("#")]
+            if committed_data != content_data:
                 print(f"DIFFERS: {path}")
                 ok = False
         if ok:

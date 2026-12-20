@@ -214,6 +214,10 @@ impl DoglegState {
         if self.terminated.is_some() {
             return;
         }
+        if grad.len() != self.n {
+            self.terminated = Some(Termination::NonFiniteValue);
+            return;
+        }
         match self.phase {
             Phase::Start => self.tell_start(cfg, f, grad),
             Phase::EvaluateTrial => self.tell_trial(cfg, f, grad),
@@ -250,6 +254,10 @@ impl DoglegState {
             return;
         }
         if self.phase != Phase::Hessian {
+            self.terminated = Some(Termination::NonFiniteValue);
+            return;
+        }
+        if hess.len() != self.n * self.n {
             self.terminated = Some(Termination::NonFiniteValue);
             return;
         }
@@ -435,10 +443,21 @@ impl DoglegState {
             self.terminated = Some(Termination::NonFiniteValue);
             return;
         }
+        // Solve a*t² + b*t + c = 0 for the boundary intersection.
+        // Compute both roots using the numerically stable form and take the
+        // larger one (the dogleg path goes from the Cauchy point towards
+        // the Newton point, so we want the intersection further along).
+        // SciPy: ta = -aux/(2*a), tb = -2*c/aux, take max(ta, tb).
         let aux = b + sqrt_discriminant.copysign(b);
+        if aux == 0.0 {
+            self.terminated = Some(Termination::NonFiniteValue);
+            return;
+        }
+        let ta = -aux / (2.0 * a);
         let tb = -2.0 * c / aux;
+        let t = ta.max(tb);
         for i in 0..n {
-            self.p[i] = p_cauchy[i] + tb * diff[i];
+            self.p[i] = p_cauchy[i] + t * diff[i];
         }
         self.hits_boundary = true;
         self.finish_subproblem();

@@ -10,8 +10,8 @@
 //!
 //! | Quantity | SciPy (hessp path) | Our `TrustRegionState` | Match |
 //! |---|---|---|---|
-//! | final `x` | recorded `x` | `state.x()` | exact (all bits) |
-//! | final `fun` | recorded `fun` | `state.f()` | exact |
+//! | final `x` | recorded `x` | `state.x()` | within `8 * eps * max(1, \|x\|)` |
+//! | final `fun` | recorded `fun` | `state.f()` | within `8 * eps * max(1, \|f\|)` |
 //! | `nit` | recorded `nit` | `state.iterations()` | exact |
 //! | `nfev` | recorded `nfev` | `state.evaluations()` | exact |
 //! | `njev` | recorded `njev` | `state.gradient_requests()` | exact |
