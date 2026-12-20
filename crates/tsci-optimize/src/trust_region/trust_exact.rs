@@ -53,6 +53,7 @@ const EPS: f64 = f64::EPSILON;
 ///     _ => panic!("nothing is evaluated yet"),
 /// }
 /// ```
+#[derive(Debug)]
 pub enum TrustExactStep<'a> {
     /// Compute `f(x)` and its gradient, then call [`TrustExactState::tell`].
     Evaluate {
@@ -421,6 +422,10 @@ impl TrustExactState {
         if self.terminated.is_some() {
             return;
         }
+        if grad.len() != self.n {
+            self.terminated = Some(Termination::NonFiniteValue);
+            return;
+        }
         match self.phase {
             Phase::Start => self.tell_start(cfg, f, grad),
             Phase::EvaluateTrial => self.tell_trial(cfg, f, grad),
@@ -446,6 +451,14 @@ impl TrustExactState {
     /// ```
     pub fn tell_hessian(&mut self, cfg: &TrustRegionConfig, hess: &[f64]) {
         if self.terminated.is_some() {
+            return;
+        }
+        if hess.len() != self.n * self.n {
+            self.terminated = Some(Termination::NonFiniteValue);
+            return;
+        }
+        if hess.iter().any(|v| !v.is_finite()) {
+            self.terminated = Some(Termination::NonFiniteValue);
             return;
         }
         match self.phase {
@@ -647,6 +660,11 @@ impl TrustExactState {
             self.g.clone_from_slice(&self.g_trial);
             self.g_norm = self.g_trial_norm;
             self.hd = self.hd_trial.take();
+            // Reset the iterative subproblem state: SciPy re-instantiates
+            // IterativeSubproblem at each accepted iterate, so lambda_lb
+            // and previous_tr_radius must not carry over.
+            self.lambda_lb = None;
+            self.previous_tr_radius = -1.0;
         }
         // Convergence checks (SciPy's order).
         if self.g_norm < cfg.gtol() {
@@ -747,6 +765,11 @@ impl TrustExactState {
                 // Extract L (lower triangle of chol_buf).
                 // Solve (H + lambda*I) p = -g via L Lᵀ p = -g.
                 let l_buf = self.chol_buf.as_ref();
+                // contraction-kernel-ok: forward/backward triangular solves
+                // against the in-place Cholesky factor stored in chol_buf;
+                // colmat's triangular solve API requires ownership of the
+                // factor matrix which is borrowed mutably elsewhere in this
+                // method.
                 // Forward solve: L y = -g
                 let mut y = vec![0.0; n];
                 for i in 0..n {
@@ -774,6 +797,9 @@ impl TrustExactState {
                     break;
                 }
 
+                // contraction-kernel-ok: triangular solve L w = p against the
+                // in-place Cholesky factor in chol_buf; same borrow constraint
+                // as the forward/backward solves above.
                 // Solve L w = p (SciPy: Uᵀ w = p; Uᵀ = L, lower triangular).
                 let mut w = vec![0.0; n];
                 for i in 0..n {
@@ -946,7 +972,17 @@ impl TrustExactState {
         self.hits_boundary = hits_boundary;
 
         // Compute the model prediction m(p) = f + gᵀp + ½pᵀ(H·p).
-        let hd = self.hd.as_ref().unwrap();
+        let hd = match &self.hd {
+            Some(hd) => hd,
+            None => {
+                self.terminated = Some(Termination::NonFiniteValue);
+                return;
+            }
+        };
+        // contraction-kernel-ok: pᵀHp is a scalar quadratic form on a dense
+        // n×n Hessian stored as a flat column-major slice inside HessianData;
+        // colmat's MatRef requires a contiguous slice borrow that conflicts
+        // with the mutable self.p borrow in this method.
         let mut gp = 0.0;
         let mut php = 0.0;
         for i in 0..n {
