@@ -302,13 +302,14 @@ impl<V: Vector> TrustRegionState<V> {
         if self.terminated.is_some() {
             return;
         }
-        self.nhev += 1;
         match self.phase {
             Phase::CgSolve => {
+                self.nhev += 1;
                 self.cg_bd.clone_from(hp);
                 self.cg_step(cfg, ctx);
             }
             Phase::BoundaryComparePa => {
+                self.nhev += 1;
                 // m(pa) = f + gᵀpa + ½paᵀ(H·pa)
                 let gpa = self.g.dot(ctx, &self.boundary_pa);
                 let pap = self.boundary_pa.dot(ctx, hp);
@@ -320,6 +321,7 @@ impl<V: Vector> TrustRegionState<V> {
                 self.phase = Phase::BoundaryComparePb;
             }
             Phase::BoundaryComparePb => {
+                self.nhev += 1;
                 // m(pb) = f + gᵀpb + ½pbᵀ(H·pb)
                 let gpb = self.g.dot(ctx, &self.boundary_pb);
                 let pbp = self.boundary_pb.dot(ctx, hp);
@@ -338,6 +340,7 @@ impl<V: Vector> TrustRegionState<V> {
                 self.phase = Phase::ModelPredict;
             }
             Phase::ModelPredict => {
+                self.nhev += 1;
                 self.hp.clone_from(hp);
                 self.model_predict_done(cfg, ctx);
             }
