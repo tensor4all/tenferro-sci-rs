@@ -41,9 +41,10 @@
 //!    [`Termination::LineSearchFailed`] (SciPy's `_LineSearchError` → status 2).
 //! 4. An accepted step `x += α p` checks `‖α p‖₁ <= xtol · n` ([`Termination::Success`],
 //!    SciPy's status 0), then starts the next outer iteration, which checks
-//!    `k >= maxiter` at its top ([`Termination::MaxIter`], status 1). SciPy checks
-//!    `maxiter` at the *top* of the loop, so `MaxIter` wins when the last allowed
-//!    iteration is also the converging one.
+//!    `k >= maxiter` at its top ([`Termination::MaxIter`], status 1). The convergence
+//!    check runs before the `maxiter` check, so `Success` wins when the last allowed
+//!    iteration is also the converging one (SciPy's `while update_l1norm > xtol` is
+//!    evaluated before the loop body's `k >= maxiter` test).
 //! 5. Exhausting the CG inner loop's `20·n` iterations without meeting any stop
 //!    criterion ends with [`Termination::CgNotConverged`] (SciPy's status 3).
 
@@ -69,9 +70,9 @@ use crate::Vector;
 pub enum Termination {
     /// The last accepted step satisfied `‖α p‖₁ <= xtol * n` (SciPy's status 0).
     Success,
-    /// `maxiter` iterations were done (SciPy's status 1). As in SciPy this is checked at
-    /// the top of the outer loop, so it wins when the last allowed iteration is also the
-    /// converging one.
+    /// `maxiter` iterations were done (SciPy's status 1). Checked at the top of the
+    /// outer loop, after the convergence test of the previous accepted step, so
+    /// `Success` wins when the last allowed iteration is also the converging one.
     MaxIter,
     /// Neither `wolfe1` nor `wolfe2` found a step (SciPy's `_LineSearchError`, status 2).
     LineSearchFailed,
@@ -317,11 +318,11 @@ impl<V: Vector> NewtonCgState<V> {
         self.g_known = true;
         match self.phase {
             Phase::Start => {
-                self.count_evaluation();
+                self.count_f();
                 self.tell_start(cfg, ctx, f, grad);
             }
             Phase::LineSearch => {
-                self.count_evaluation();
+                self.count_f();
                 self.tell_trial(cfg, ctx, f);
             }
             Phase::CgLoop => self.stop(Termination::NonFiniteValue),
@@ -492,13 +493,20 @@ impl<V: Vector> NewtonCgState<V> {
 }
 
 impl<V: Vector> NewtonCgState<V> {
-    /// Counts the evaluation SciPy would count at the last evaluated point, unless it
-    /// already did there (its `ScalarFunction` cache).
-    fn count_evaluation(&mut self) {
+    /// Counts the function evaluation SciPy would count at the last evaluated point,
+    /// unless it already did there (its `ScalarFunction` cache).
+    fn count_f(&mut self) {
         if !self.f_counted {
             self.f_counted = true;
             self.nfev += 1;
         }
+    }
+
+    /// Counts the gradient evaluation SciPy would count at the last evaluated point,
+    /// unless it already did there (its `ScalarFunction` cache). Called only where the
+    /// line search actually requests the gradient: the start, every `wolfe1` trial,
+    /// `ZoomStep::Dphi`, and `ZoomReason::MaxIterLastTrial` with finite `phi`.
+    fn count_grad(&mut self) {
         if !self.g_counted {
             self.g_counted = true;
             self.njev += 1;
@@ -541,6 +549,7 @@ impl<V: Vector> NewtonCgState<V> {
 
     /// The evaluation at `x0`: finiteness, then the first outer iteration.
     fn tell_start(&mut self, cfg: &NewtonCgConfig, ctx: &mut V::Ctx, f: f64, grad: &V) {
+        self.count_grad();
         let gnorm = grad.norm_inf(ctx);
         if !(f.is_finite() && gnorm.is_finite()) {
             self.terminated = Some(Termination::NonFiniteValue);
@@ -711,6 +720,8 @@ impl<V: Vector> NewtonCgState<V> {
 
     /// One `wolfe1` trial. Every `wolfe1` end that is not a converged step goes to `wolfe2`.
     fn step_wolfe1(&mut self, cfg: &NewtonCgConfig, ctx: &mut V::Ctx, f: f64) {
+        // `wolfe1` asks φ' at every trial, together with φ.
+        self.count_grad();
         if f == f64::INFINITY {
             self.start_wolfe2(cfg, ctx);
             return;
@@ -752,6 +763,7 @@ impl<V: Vector> NewtonCgState<V> {
                     return;
                 }
                 ZoomStep::Dphi { .. } => {
+                    self.count_grad();
                     let dphi = self.g_last.dot(ctx, &self.p);
                     if !dphi.is_finite() {
                         self.stop(Termination::NonFiniteValue);
@@ -783,6 +795,8 @@ impl<V: Vector> NewtonCgState<V> {
                     self.stop(Termination::NonFiniteValue);
                     return;
                 }
+                // SciPy: `gfkp1 = myfprime(xkp1)` for a step `wolfe2` returned without φ'.
+                self.count_grad();
                 self.accept(cfg, ctx, t.phi, t.alpha);
             }
             ZoomReason::ZoomMaxIter | ZoomReason::RoundingErrors | ZoomReason::NonFiniteStep => {

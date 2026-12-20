@@ -7,10 +7,12 @@
 //! `scipy.optimize.scalar_search_wolfe1` around it; it works on plain `f64` scalar functions φ(α) and φ'(α). [`lbfgsb`]
 //! adds coordinate bounds with SciPy's generalized Cauchy point and reduced free-subspace minimization; it uses host
 //! `f64` slices and the compact Hessian solves through `colmat`. [`bfgs`] is SciPy's `minimize(method="BFGS")` with a dense
-//! inverse Hessian ([`bfgs::InverseHessian`], host memory); [`newton_cg`] is SciPy's
+//! inverse Hessian ([`bfgs::InverseHessian`], host memory). [`newton_cg`] is SciPy's
 //! `minimize(method="Newton-CG")` with an inner conjugate-gradient loop that asks for
-//! Hessian-vector products through the ask/tell protocol; [`minimize`] selects the algorithm
-//! by the type of its configuration ([`Optimizer`]), there is no method enum.
+//! Hessian-vector products through the ask/tell protocol; it has its own `minimize`
+//! entry point because the Hessian-vector callback does not fit the [`Optimizer`]
+//! closure signature. For the methods that do fit, [`minimize`] selects the algorithm
+//! by the type of its configuration ([`Optimizer`]); there is no method enum.
 //! The crate depends on `thiserror`, `colmat`, and `num-complex` (pure Rust, `std` feature only).
 //!
 //! # SciPy mapping

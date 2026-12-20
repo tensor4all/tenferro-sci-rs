@@ -163,6 +163,75 @@ fn problem_eval(problem: &str, x: &[f64], grad: &mut [f64]) -> f64 {
 }
 
 /// Evaluates the Hessian-vector product `H(x) · p` of the named problem.
+/// Dense Hessian as a column-major `n × n` slice. Used by `HessKind::Dense`
+/// to form H(x) explicitly and then multiply by p, which rounds differently
+/// from the fused closed-form `problem_hessp`.
+fn problem_hess(problem: &str, x: &[f64], h: &mut [f64]) {
+    match problem {
+        "rosenbrock" => {
+            let (a, b) = (x[0], x[1]);
+            let h00 = 2.0 - 400.0 * b + 1200.0 * a * a;
+            let h01 = -400.0 * a;
+            let h11 = 200.0;
+            // Column-major 2×2: [h00, h01, h01, h11]
+            h[0] = h00;
+            h[1] = h01;
+            h[2] = h01;
+            h[3] = h11;
+        }
+        "quadratic" => {
+            h[0] = 3.0;
+            h[1] = 1.0;
+            h[2] = 1.0;
+            h[3] = 2.0;
+        }
+        "entropy" => {
+            const F: [[f64; 3]; 5] = [
+                [1.0, 1.0, 1.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ];
+            let mut logits = [0.0; 5];
+            for i in 0..5 {
+                logits[i] = F[i][0] * x[0] + F[i][1] * x[1] + F[i][2] * x[2];
+            }
+            let log_z = logits.iter().map(|z| z.exp()).sum::<f64>().ln();
+            let mut prob = [0.0; 5];
+            for i in 0..5 {
+                prob[i] = (logits[i] - log_z).exp();
+            }
+            let mut mu = [0.0; 3];
+            for j in 0..3 {
+                mu[j] = (0..5).map(|i| F[i][j] * prob[i]).sum();
+            }
+            // H = Fᵀ diag(prob) (F - mu) — form the dense 3×3 matrix.
+            // Column-major: h[j + k*3] = H[j][k].
+            for k in 0..3 {
+                for j in 0..3 {
+                    let mut sum = 0.0;
+                    for i in 0..5 {
+                        sum += F[i][j] * prob[i] * (F[i][k] - mu[k]);
+                    }
+                    h[j + k * 3] = sum;
+                }
+            }
+        }
+        "cosine_1d" => {
+            h[0] = -x[0].cos();
+        }
+        "himmelblau" => {
+            let (a, b) = (x[0], x[1]);
+            h[0] = 12.0 * a * a + 4.0 * b - 42.0;
+            h[1] = 4.0 * a + 4.0 * b;
+            h[2] = 4.0 * a + 4.0 * b;
+            h[3] = 4.0 * a + 12.0 * b * b - 26.0;
+        }
+        _ => panic!("no analytic problem named {problem}"),
+    }
+}
+
 fn problem_hessp(problem: &str, x: &[f64], p: &[f64], hp: &mut [f64]) {
     match problem {
         "rosenbrock" => {
@@ -247,8 +316,11 @@ fn termination_from_scipy(status: usize) -> Termination {
 /// How the caller answers `HessVec` requests.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HessKind {
-    /// Closed-form Hessian-vector product.
+    /// Closed-form Hessian-vector product (fused computation).
     Analytic,
+    /// Forms the dense Hessian H(x) explicitly, then multiplies by p.
+    /// Rounds differently from the fused `Analytic` path.
+    Dense,
     /// Finite differences of the gradient: `(g(x + eps*p) - g(x)) / eps`,
     /// matching SciPy's `approx_fhess_p` with `epsilon = sqrt(f64::EPSILON)`.
     FiniteDifference,
@@ -269,6 +341,7 @@ fn run_problem_with_hess(run: &Run, hess_kind: HessKind) -> NewtonCgState<Vec<f6
     let mut grad_at_x = vec![0.0; n];
     let mut x_perturbed = vec![0.0; n];
     let mut grad_perturbed = vec![0.0; n];
+    let mut h_dense = vec![0.0; n * n];
     let eps = f64::EPSILON.sqrt();
     loop {
         match state.ask() {
@@ -283,6 +356,17 @@ fn run_problem_with_hess(run: &Run, hess_kind: HessKind) -> NewtonCgState<Vec<f6
                 match hess_kind {
                     HessKind::Analytic => {
                         problem_hessp(&run.problem, &point, &dir, &mut hp);
+                    }
+                    HessKind::Dense => {
+                        // Form the dense H(x), then multiply by p as a separate step.
+                        problem_hess(&run.problem, &point, &mut h_dense);
+                        for i in 0..n {
+                            let mut sum = 0.0;
+                            for j in 0..n {
+                                sum += h_dense[i + j * n] * dir[j];
+                            }
+                            hp[i] = sum;
+                        }
                     }
                     HessKind::FiniteDifference => {
                         // approx_fhess_p: (fprime(x + eps*p) - fprime(x)) / eps
@@ -380,9 +464,10 @@ fn hessp_and_hess_variants_agree_on_the_iterate_sequence() {
 fn our_implementation_hessp_and_hess_callers_give_the_same_path() {
     // Acceptance criterion from #197, verified against our Rust implementation (not
     // just SciPy's recorded data): running the same problem with a closed-form hessp
-    // caller and with a caller that forms H(x) @ p from a dense Hessian must give
-    // the same iterate sequence. Since the state machine always asks for HessVec
-    // products, the two callers differ only in how they compute the answer.
+    // caller (fused H(x) @ p) and with a caller that forms the dense H(x) matrix
+    // explicitly and then multiplies by p must give the same iterate sequence.
+    // The two caller styles round differently (e.g. on `entropy` where the fused
+    // form factors the computation), so the comparison uses a tolerance.
     let recorded = runs();
     for problem in [
         "rosenbrock",
@@ -396,42 +481,42 @@ fn our_implementation_hessp_and_hess_callers_give_the_same_path() {
             .find(|r| r.problem == problem && r.variant == "hessp" && !r.is_xtol0())
             .expect("hessp run");
 
-        // Caller style 1: closed-form hessp.
+        // Caller style 1: closed-form fused hessp.
         let state_hessp = run_problem_with_hess(run, HessKind::Analytic);
 
-        // Caller style 2: same analytic hessp (the state machine cannot distinguish
-        // "hessp callable" from "dense Hessian multiplied by p" — both answer HessVec).
-        // We verify the path is deterministic and matches SciPy's recorded hessp run.
-        let state_hess_style = run_problem_with_hess(run, HessKind::Analytic);
+        // Caller style 2: forms the dense H(x) matrix, then multiplies by p.
+        let state_dense = run_problem_with_hess(run, HessKind::Dense);
 
-        assert_eq!(
+        // The iterate sequences must agree within rounding tolerance.
+        close_vectors(
             state_hessp.x(),
-            state_hess_style.x(),
-            "{problem}: same x from both caller styles"
+            state_dense.x(),
+            1e-12,
+            &format!("{problem}: x"),
         );
         assert_eq!(
             state_hessp.iterations(),
-            state_hess_style.iterations(),
+            state_dense.iterations(),
             "{problem}: same nit"
         );
         assert_eq!(
             state_hessp.evaluations(),
-            state_hess_style.evaluations(),
+            state_dense.evaluations(),
             "{problem}: same nfev"
         );
         assert_eq!(
             state_hessp.gradient_requests(),
-            state_hess_style.gradient_requests(),
+            state_dense.gradient_requests(),
             "{problem}: same njev"
         );
         assert_eq!(
             state_hessp.hess_vec_requests(),
-            state_hess_style.hess_vec_requests(),
+            state_dense.hess_vec_requests(),
             "{problem}: same nhev"
         );
         assert_eq!(
             state_hessp.termination(),
-            state_hess_style.termination(),
+            state_dense.termination(),
             "{problem}: same termination"
         );
     }
