@@ -24,8 +24,8 @@ Pods are named `tenferro-sci-rs-gpu-ci-<run id>` and carry
 `TENFERRO_CI_REPOSITORY=tensor4all/tenferro-sci-rs`, so this repository's reaper and
 tenferro-rs's never reclaim each other's pods on the shared RunPod account.
 
-The workflows read the repository secrets `RUNPOD_API_KEY`, `GH_APP_CLIENT_ID` and
-`GH_APP_PRIVATE_KEY` (the GitHub App that mints the single-use JIT runner config for the
+The workflows read the repository secrets `RUNPOD_API_KEY`, `RUNPOD_APP_CLIENT_ID` and
+`RUNPOD_APP_PRIVATE_KEY` (the GitHub App that mints the single-use JIT runner config for the
 `tensor4all` organization) and the optional variable `RUNPOD_RUNNER_GROUP_ID`
 (default 1). Manual run, after review of the PR head:
 `python3 scripts/ci/recover_runpod_pr.py <PR> --approve-head <full head SHA>`.

@@ -218,12 +218,30 @@ pub fn quad<F: Integrand + ?Sized>(
     b: f64,
     options: &QuadOptions,
 ) -> Result<QuadResult, QuadratureError> {
-    let QuadOptions {
-        epsabs,
-        epsrel,
-        limit,
-        ref points,
-    } = *options;
+    let points = (!options.points.is_empty()).then_some(options.points.as_slice());
+    quad_with_points(
+        f,
+        a,
+        b,
+        options.epsabs,
+        options.epsrel,
+        options.limit,
+        points,
+    )
+}
+
+/// [`quad`] with SciPy's `points` argument as given: `None` selects QAGS or QAGI, `Some` selects
+/// QAGP even when the list is empty (SciPy's `points=[]`). `nquad` passes the break points it has
+/// clipped to the level's range this way.
+pub(crate) fn quad_with_points<F: Integrand + ?Sized>(
+    f: &mut F,
+    a: f64,
+    b: f64,
+    epsabs: f64,
+    epsrel: f64,
+    limit: usize,
+    points: Option<&[f64]>,
+) -> Result<QuadResult, QuadratureError> {
     if limit < 1 {
         return Err(QuadratureError::InvalidLimit { limit });
     }
@@ -233,7 +251,7 @@ pub fn quad<F: Integrand + ?Sized>(
     if a.is_nan() || b.is_nan() {
         return Err(QuadratureError::InvalidLimits { a, b });
     }
-    if points.iter().any(|p| p.is_nan()) {
+    if points.is_some_and(|p| p.iter().any(|p| p.is_nan())) {
         return Err(QuadratureError::NanPoint);
     }
     // SciPy: flip, a, b = b < a, min(a, b), max(a, b)
@@ -247,7 +265,7 @@ pub fn quad<F: Integrand + ?Sized>(
         return Err(QuadratureError::InvalidLimits { a, b });
     }
     let raw = if !finite_lo || !finite_hi {
-        if !points.is_empty() {
+        if points.is_some() {
             return Err(QuadratureError::PointsWithInfiniteLimit);
         }
         match (finite_lo, finite_hi) {
@@ -255,9 +273,7 @@ pub fn quad<F: Integrand + ?Sized>(
             (false, true) => quadpack::qagie(f, hi, -1, epsabs, epsrel, limit),
             _ => quadpack::qagie(f, 0.0, 2, epsabs, epsrel, limit),
         }
-    } else if points.is_empty() {
-        quadpack::qagse(f, lo, hi, epsabs, epsrel, limit)
-    } else {
+    } else if let Some(points) = points {
         // np.unique, then keep lo < p < hi.
         let mut inner: Vec<f64> = points
             .iter()
@@ -273,6 +289,8 @@ pub fn quad<F: Integrand + ?Sized>(
             });
         }
         quadpack::qagpe(f, lo, hi, &inner, epsabs, epsrel, limit)
+    } else {
+        quadpack::qagse(f, lo, hi, epsabs, epsrel, limit)
     };
     let last = raw.last;
     let mut alist = raw.alist;

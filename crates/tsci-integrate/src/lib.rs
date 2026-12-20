@@ -137,6 +137,9 @@
 //! | `quad` with an infinite limit (`dqagie`) | [`quad`] | as above for 9 infinite-range cases, including `a > b` and both limits infinite |
 //! | `quad(..., points=[...])` (`dqagpe`) | [`quad`] with non-empty [`QuadOptions::points`] | as above for 6 cases; points are sorted, de-duplicated and clipped to `(a, b)` as SciPy does |
 //! | `quad(..., full_output=1)` `infodict` | [`QuadResult`] (`neval`, `last`, `alist`, `blist`, `rlist`, `elist`, `iord`) | `neval` and `last` equal to SciPy; the lists have `last` entries |
+//! | `nquad(func, ranges, opts, full_output)` | [`nquad`] with [`NQuadLevel`]s (fixed or dependent ranges and [`QuadOptions`]), [`NQuadIntegrand`]; [`NQuadResult`] with [`NQuadLevelReport`] per level | `neval`, and per level the number of `quad` calls, their total `neval` and the count of each `ier` code, equal to SciPy in all 8 recorded cases (SciPy's `TestNQuad`: fixed and variable limits in 4 dimensions with dependent break points, `matching_quad`, `matching_dblquad`, `dict_as_opts`; an infinite inner range; break points that clipping removes for part of the outer range; an inner subdivision limit, `ier = 1` in every inner call); `value` within `1e-12` (relative to `max(1, \|v\|)`), `abserr` within `1e-6` relative; `\|value - exact\| <= abserr + 1e-14` against mpmath closed forms (`tests/data/quad/nquad.csv`, `scripts/gen_integrate_nquad_reference.py`) |
+//! | `dblquad(func, a, b, gfun, hfun, epsabs, epsrel)` | [`dblquad`] with [`LimitOfX`] limits and [`NQuadTolerance`] | as for `nquad`, in 10 cases (SciPy's `test_double_integral*`, the docstring example, `matching_dblquad`, reversed outer limits, four improper Gaussians) |
+//! | `tplquad(func, a, b, gfun, hfun, qfun, rfun, epsabs, epsrel)` | [`tplquad`] with [`LimitOfX`], [`LimitOfXY`] limits | as for `nquad`, in 3 cases (SciPy's `test_triple_integral`, `matching_tplquad`, an improper Gaussian octant) |
 //! | `fixed_quad(func, a, b, n=5)` | [`fixed_quad`] | `1e-13` relative to SciPy for 9 cases; exact cases agree with mpmath to `1e-14` |
 //! | (none in SciPy; QuadGK.jl `kronrod(n)`) | [`kronrod`], `n` in `1..=`[`MAX_KRONROD_ORDER`] | Kronrod and embedded Gauss rules of orders 1–20, 25 and 30 against 50-digit mpmath within `1e-13` absolute (nodes) and `2e-12` relative (weights); orders 31, 64, 128, 256 and 512 against 80-digit mpmath within `5e-14` and `max(2e-12, n² ε)`; exact through degree `3n + 1` within `2e-13` for monomials (orders 1–30) and `4e-15` for Legendre polynomials (orders 31–512); QUADPACK's 15- to 61-point Kronrod and Gauss tables and tensor4all-rs' 15- to 61-point Kronrod tables within `5e-14` and `2e-12`. The mpmath tables are checked at two precisions and for exactness at high precision; CI compares the binary64 output of Ubuntu and macOS hosts within `5e-14` and `2e-12` |
 //! | `newton_cotes(rn, equal=0)` | [`newton_cotes`] | orders 1 to 14 equal to SciPy's table (exact); the general path to `1e-11` of `max \|w\|` (orders 15 and 20: `6e-13`, `1e-11`) of SciPy and mpmath; `B` to mpmath within `1e-4` relative at order 20 |
@@ -181,8 +184,29 @@
 //!   `docs/upstream-issues.md`). This crate's value is closer to mpmath, so it differs from SciPy's
 //!   there. SciPy's list `rn` that is not an array raises a `TypeError` for untabulated orders; the
 //!   slice here has no such restriction.
-//! - **Weighted routines** (`dqawoe`, `dqawfe`, `dqawse`, `dqawce`), `dblquad`, `tplquad`, `nquad`
-//!   and complex integrands are not provided by `quad`.
+//! - **Weighted routines** (`dqawoe`, `dqawfe`, `dqawse`, `dqawce`) and complex integrands are not
+//!   provided by `quad`, nor by `nquad` (no `weight`, `wvar`, `wopts` options).
+//!
+//! ## Multiple integrals (`nquad`, `dblquad`, `tplquad`)
+//!
+//! - **Batches at fixed outer coordinates**: the integrand is an [`NQuadIntegrand`] that receives the
+//!   innermost nodes of one rule application as a slice, with the outer coordinates (innermost
+//!   first) that the whole batch shares; the result equals evaluating the nodes one at a time. Each
+//!   node of an outer level runs one inner [`quad`] in turn, as SciPy does. A resumable ask/tell
+//!   driver and scheduling across inner integrals are not provided.
+//! - **Extra arguments**: SciPy's `args` (`t0, ..., tm`, appended to every call) are captured by the
+//!   closures instead.
+//! - **Status per level**: SciPy turns a nonzero `ier` of any inner `quad` into an
+//!   `IntegrationWarning` and reports only the innermost `neval`. [`NQuadResult::levels`] keeps,
+//!   per level, the number of calls, their `neval` and the count of each [`QuadIer`];
+//!   [`NQuadResult::success`] is `true` when every call returned [`QuadIer::Success`].
+//! - **Errors**: the first [`QuadratureError`] of any inner call (for example limits that become NaN
+//!   for some outer coordinates) stops the integration and is returned; an empty list of levels is
+//!   [`QuadratureError::NoLevels`].
+//! - **`points=[]`**: a level whose options give break points passes them to `quad` after clipping to
+//!   `[low, high]`, so QAGP runs even when none survive, as in SciPy (an infinite range with break
+//!   points is an error even then). Empty [`QuadOptions::points`] means no break points; SciPy's
+//!   explicit `opts={'points': []}` (QAGP with none) cannot be written.
 
 #![deny(missing_docs)]
 
@@ -190,6 +214,7 @@ mod error;
 mod fixed;
 mod kronrod;
 mod newton_cotes;
+mod nquad;
 mod quad;
 mod quadpack;
 mod samples;
@@ -198,6 +223,10 @@ pub use error::{IntegrateError, QuadratureError};
 pub use fixed::{fixed_quad, MAX_GAUSS_ORDER};
 pub use kronrod::{kronrod, GaussKronrodRule, KronrodError, MAX_KRONROD_ORDER};
 pub use newton_cotes::{newton_cotes, NewtonCotes, NewtonCotesNodes};
+pub use nquad::{
+    dblquad, nquad, tplquad, LimitOfX, LimitOfXY, NQuadIntegrand, NQuadLevel, NQuadLevelReport,
+    NQuadResult, NQuadTolerance,
+};
 pub use quad::{pointwise, quad, Integrand, QuadIer, QuadOptions, QuadResult};
 pub use samples::{
     cumulative_simpson, cumulative_trapezoid, romb, simpson, trapezoid, SampleSpacing,
