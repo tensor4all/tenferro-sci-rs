@@ -5,7 +5,6 @@ import ctypes as c
 import json
 import math
 import os
-import socket
 import subprocess
 
 
@@ -50,17 +49,20 @@ def main():
     errors = [abs(a - b) for a, b in zip(data, expected)]
     if not all(math.isfinite(e) and e <= tolerance for e in errors):
         raise ValueError(f"cuFFT mismatch: {list(data)} != {expected}")
-    print(json.dumps({
+    record = {
         "schema": "cufft-device-smoke-v1",
-        "host": socket.gethostname(),
+        "host": os.getenv("CUFFT_SMOKE_HOST_LABEL") or "gpu-host",
         "gpu": name.value.decode(),
         "driver_api_version": driver_version.value,
         "cufft_version": cufft_version.value,
         "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
-        "slurm_job_id": os.getenv("SLURM_JOB_ID"),
         "max_abs_error": max(errors),
         "abs_tolerance": tolerance,
-    }))
+    }
+    run_label = os.getenv("CUFFT_SMOKE_RUN_LABEL")
+    if run_label:
+        record["run_label"] = run_label
+    print(json.dumps(record))
 
 
 if __name__ == "__main__":
