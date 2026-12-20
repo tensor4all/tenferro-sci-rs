@@ -6,9 +6,10 @@
 //! derivatives linearize the emitted graph in turn.
 //!
 //! The emission order mirrors tenferro-ad's core `GeluTanh` rule in
-//! `crates/tenferro-ad/src/semantic_transform.rs` at tenferro-rs `314e686a`
-//! (MIT OR Apache-2.0, the same dual license as this crate), so the extension
-//! and core paths evaluate the same operations in the same order.
+//! `crates/tenferro-ad/src/semantic_transform.rs` (tenferro-ad `0.15.1`,
+//! originating at tenferro-rs `314e686a`; MIT OR Apache-2.0, the same dual
+//! license as this crate), so the extension and core paths evaluate the same
+//! operations in the same order.
 
 use std::sync::Arc;
 

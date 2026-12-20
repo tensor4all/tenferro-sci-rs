@@ -6,11 +6,13 @@
 //! spec `docs/spec/extension-op.md` Section 4 in tenferro-rs).
 //!
 //! The first op is [`gelu_tanh`], the tanh approximation of GELU,
-//! `0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`. It is one semantic node
-//! ([`GeluTanh`]). Its body is built by one constructor,
-//! [`gelu_tanh_body`], which serves both paths:
+//! `0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`, exposed across the
+//! direct concrete ([`NnOps`]), traced ([`TracedNnOps`] / [`gelu_tanh`]), and
+//! eager ([`EagerNnOps`]) layers as one semantic node ([`GeluTanh`]). Its body
+//! is built by one constructor, [`gelu_tanh_body`], which serves both paths:
 //!
-//! - the standalone kernel: the extension runtime in [`runtime`] forwards to
+//! - the standalone kernel (direct [`NnOps::gelu_tanh`] and the extension
+//!   runtime in [`runtime`]): forwards to
 //!   `tenferro_runtime::extension::execute_fusible_body`, which evaluates the
 //!   body;
 //! - the splice: [`GeluTanh::fusible_elementwise_body`] returns the same body,
@@ -21,8 +23,8 @@
 //!
 //! [`semantic_ad_rules`] registers the one semantic AD rule for [`GeluTanh`]:
 //! it saves only the primal input `x` and emits the tanh-approximation
-//! derivative over core ops, so the trace, AD, eager and tracked eager paths
-//! match the core `gelu_tanh` op.
+//! derivative over core ops, so the direct, untracked eager, tracked eager,
+//! trace, and AD paths match the core `gelu_tanh` op.
 //!
 //! # Examples
 //!
@@ -62,13 +64,17 @@ pub use ad::semantic_ad_rules;
 
 use std::any::Any;
 use std::hash::Hasher;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
+use tenferro_ad::{EagerSession, EagerTensor};
+use tenferro_cpu::CpuEngine;
 use tenferro_runtime::extension::{
-    ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp, ExtensionShapeContext,
+    execute_fusible_body, ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp,
+    ExtensionShapeContext,
 };
 use tenferro_runtime::{DType, SymDim, TracedTensor};
 use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan};
+use tenferro_tensor::{AsView, Engine, Tensor};
 
 /// Stable family identifier of [`GeluTanh`] (spec Section 5 format).
 ///
@@ -81,6 +87,10 @@ use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, Eleme
 pub const GELU_TANH_FAMILY_ID: &str = "tenferro-nn.gelu_tanh.v1";
 
 const GELU_TANH: &str = "tenferro_nn::gelu_tanh";
+
+/// Shared `ExtensionOp` handle for [`GeluTanh`] so traced and eager calls
+/// reuse one allocation instead of boxing the zero-sized marker per call.
+static GELU_TANH_OP: LazyLock<Arc<dyn ExtensionOp>> = LazyLock::new(|| Arc::new(GeluTanh));
 
 /// Errors of the public `tenferro-nn` API.
 ///
@@ -175,7 +185,7 @@ impl ExtensionOp for GeluTanh {
     }
 
     fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
-        Arc::new(*self)
+        Arc::clone(&GELU_TANH_OP)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -239,7 +249,7 @@ impl ExtensionOp for GeluTanh {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn gelu_tanh(x: &TracedTensor) -> Result<TracedTensor> {
-    let mut outputs = tenferro_runtime::extension::apply(Arc::new(GeluTanh), &[x])?;
+    let mut outputs = tenferro_runtime::extension::apply(Arc::clone(&GELU_TANH_OP), &[x])?;
     let actual = outputs.len();
     match (outputs.pop(), actual) {
         (Some(y), 1) => Ok(y),
@@ -251,30 +261,247 @@ pub fn gelu_tanh(x: &TracedTensor) -> Result<TracedTensor> {
     }
 }
 
+/// Concrete (direct) neural-network operations on tensors.
+///
+/// Implemented for every [`AsView`] type (`Tensor`, `TensorRead`,
+/// `TypedTensor`, views). Evaluates [`GeluTanh`] through the same
+/// [`gelu_tanh_body`] constructor that the trace planner splices, so the
+/// direct and traced paths are bit-identical.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_cpu::CpuEngine;
+/// use tenferro_nn::NnOps;
+/// use tenferro_tensor::Tensor;
+///
+/// let x = Tensor::from_vec_col_major(vec![3], vec![-1.0_f64, 0.0, 1.0])?;
+/// let mut engine = CpuEngine::serial();
+/// let y = x.gelu_tanh(&mut engine)?;
+/// let values = y.as_slice::<f64>()?;
+/// assert_eq!(values[1], 0.0);
+/// assert!((values[2] - 0.8411919906082768).abs() < 1e-15);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub trait NnOps: AsView {
+    /// Elementwise GELU tanh approximation:
+    /// `0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))` for `F32`/`F64`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed tensor error for an unsupported dtype or backend
+    /// execution failure.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_nn::NnOps;
+    /// use tenferro_tensor::Tensor;
+    ///
+    /// let x = Tensor::from_vec_col_major(vec![2], vec![0.0_f64, 1.0])?;
+    /// let y = x.gelu_tanh(&mut CpuEngine::serial())?;
+    /// assert_eq!(y.as_slice::<f64>()?[0], 0.0);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    fn gelu_tanh(&self, engine: &mut dyn Engine) -> tenferro_tensor::Result<Tensor>;
+}
+
+impl<X: AsView + ?Sized> NnOps for X {
+    fn gelu_tanh(&self, engine: &mut dyn Engine) -> tenferro_tensor::Result<Tensor> {
+        let mut outputs = execute_fusible_body(&GeluTanh, &[self.as_read()], engine)?;
+        outputs.pop().ok_or_else(|| {
+            tenferro_tensor::Error::runtime_state(
+                GELU_TANH,
+                "gelu_tanh extension produced no output",
+            )
+        })
+    }
+}
+
+/// Traced neural-network operations on [`TracedTensor`].
+///
+/// Each call records one [`GeluTanh`] extension node.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_nn::TracedNnOps;
+/// use tenferro_runtime::{DType, TraceContext};
+///
+/// let trace = TraceContext::new();
+/// let x = trace.input_concrete_shape(DType::F64, &[4])?;
+/// let y = TracedNnOps::gelu_tanh(&x)?;
+/// assert_eq!(y.dtype(), DType::F64);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub trait TracedNnOps {
+    /// Trace [`GeluTanh`] on `self`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] when the graph rejects the node (for example an
+    /// unsupported dtype).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_nn::TracedNnOps;
+    /// use tenferro_runtime::{DType, TraceContext};
+    ///
+    /// let trace = TraceContext::new();
+    /// let x = trace.input_concrete_shape(DType::F32, &[2])?;
+    /// let y = TracedNnOps::gelu_tanh(&x)?;
+    /// assert_eq!(y.dtype(), DType::F32);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    fn gelu_tanh(&self) -> Result<TracedTensor>;
+}
+
+impl TracedNnOps for TracedTensor {
+    fn gelu_tanh(&self) -> Result<TracedTensor> {
+        gelu_tanh(self)
+    }
+}
+
+/// Eager neural-network operations on [`EagerSession`].
+///
+/// Executes [`GeluTanh`] on the session's engine and records it for AD when
+/// the input requires gradients or trace capture is active. The runtime must
+/// carry [`semantic_ad_rules`] for reverse-mode AD; execution installs the
+/// CPU extension module on first use when needed.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_ad::EagerRuntime;
+/// use tenferro_cpu::CpuEngine;
+/// use tenferro_nn::EagerNnOps;
+/// use tenferro_tensor::Tensor;
+///
+/// let runtime = EagerRuntime::new()?;
+/// let x = runtime.constant_from(Tensor::from_vec_col_major(vec![2], vec![0.0_f64, 1.0])?)?;
+/// let y = runtime.with_eager_session(&mut CpuEngine::serial(), |s| EagerNnOps::gelu_tanh(s, &x))?;
+/// assert_eq!(y.value()?.as_slice::<f64>()?[0], 0.0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub trait EagerNnOps {
+    /// Elementwise GELU tanh approximation inside an eager session.
+    ///
+    /// # Errors
+    ///
+    /// Returns a context mismatch, an unsupported dtype or backend, or a
+    /// backend execution error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_ad::EagerRuntime;
+    /// use tenferro_cpu::CpuEngine;
+    /// use tenferro_nn::EagerNnOps;
+    /// use tenferro_tensor::Tensor;
+    ///
+    /// let runtime = EagerRuntime::new()?;
+    /// let x = runtime.constant_from(Tensor::from_vec_col_major(vec![2], vec![0.0_f64, 1.0])?)?;
+    /// let y = runtime.with_eager_session(&mut CpuEngine::serial(), |s| EagerNnOps::gelu_tanh(s, &x))?;
+    /// assert!((y.value()?.as_slice::<f64>()?[1] - 0.8411919906082768).abs() < 1e-15);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    fn gelu_tanh(&mut self, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor>;
+}
+
+fn missing_extension_module(error: &tenferro_ad::Error) -> bool {
+    error.to_string().contains("missing extension module")
+}
+
+fn eager_extension_module(
+    target: tenferro_ad::extension::EagerExtensionTarget,
+) -> tenferro_runtime::Result<Arc<dyn tenferro_runtime::ExtensionModule>> {
+    match target.backend_kind() {
+        tenferro_ad::extension::EagerExtensionBackendKind::Cpu => {
+            runtime::extension_module::<CpuEngine>(target.into_engine_id()).map_err(|source| {
+                tenferro_runtime::Error::runtime_state_source(
+                    GELU_TANH,
+                    tenferro_runtime::ErrorPhase::Execution,
+                    source,
+                )
+            })
+        }
+        other => Err(tenferro_runtime::Error::unsupported(
+            GELU_TANH,
+            tenferro_runtime::ErrorPhase::Execution,
+            format!("tenferro-nn eager execution does not yet support backend {other:?}"),
+        )),
+    }
+}
+
+impl EagerNnOps for EagerSession<'_> {
+    fn gelu_tanh(&mut self, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor> {
+        // Validate that `input` belongs to this session's runtime before
+        // taking the fast `apply_eager` path (which avoids per-call module
+        // construction and double snapshot validation once installed).
+        let _ = self.detach(input)?;
+        let mut outputs = match tenferro_ad::extension::apply_eager(
+            self.engine(),
+            Arc::clone(&GELU_TANH_OP),
+            &[input],
+        ) {
+            Ok(outputs) => outputs,
+            Err(error) if missing_extension_module(&error) => {
+                tenferro_ad::extension::apply_eager_with_targeted_extension_in_session(
+                    self,
+                    Arc::clone(&GELU_TANH_OP),
+                    &[input],
+                    eager_extension_module,
+                )?
+            }
+            Err(error) => return Err(error),
+        };
+        match (outputs.pop(), outputs.len()) {
+            (Some(output), 0) => Ok(output),
+            _ => Err(tenferro_ad::Error::runtime_state(
+                GELU_TANH,
+                tenferro_runtime::ErrorPhase::Execution,
+                "gelu_tanh extension declares exactly one output",
+            )),
+        }
+    }
+}
+
 /// Extension runtime of the ops in this crate.
 ///
 /// The standalone kernel of [`GeluTanh`] forwards to
 /// `tenferro_runtime::extension::execute_fusible_body`, so it evaluates
 /// exactly the body that the planner splices.
 pub mod runtime {
-    use tenferro_runtime::extension::{define_extension_runtime, execute_fusible_body};
-    use tenferro_runtime::{ExtensionExecutionContext, Tensor, TensorRead};
+    use tenferro_runtime::extension::{
+        define_extension_runtime, execute_fusible_body, ExtensionCacheStore,
+    };
+    use tenferro_runtime::{Tensor, TensorRead};
     use tenferro_tensor::Engine;
 
     use super::{GeluTanh, GELU_TANH_FAMILY_ID};
 
-    fn execute_gelu_tanh<B: Engine + ?Sized>(
+    // `define_extension_runtime!` invokes `borrowed_engine_supported::<B>(&self.op)`.
+    #[allow(clippy::extra_unused_type_parameters)]
+    fn borrowed_engine_supported<B: Engine + 'static>(_op: &GeluTanh) -> bool {
+        true
+    }
+
+    fn execute_gelu_tanh(
         op: &GeluTanh,
+        engine: &mut dyn Engine,
+        _caches: &mut ExtensionCacheStore,
         inputs: &[TensorRead<'_>],
-        context: &mut ExtensionExecutionContext<'_, B>,
     ) -> tenferro_tensor::Result<Vec<Tensor>> {
-        execute_fusible_body(op, inputs, context.backend_mut())
+        execute_fusible_body(op, inputs, engine)
     }
 
     define_extension_runtime! {
         runtime = GeluTanhRuntime,
         family_id = GELU_TANH_FAMILY_ID,
         op_type = GeluTanh,
-        execute_reads = execute_gelu_tanh,
+        execute_on_borrowed_engine = execute_gelu_tanh,
+        borrowed_engine_supported = borrowed_engine_supported,
     }
 }

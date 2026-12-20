@@ -10,17 +10,16 @@ use std::hash::Hasher;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tenferro_ad::extension::apply_eager;
 use tenferro_ad::semantic_extension::SemanticExtensionRuleSet;
 use tenferro_ad::{AdContext, EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
-use tenferro_nn::{gelu_tanh, GeluTanh, GELU_TANH_FAMILY_ID};
+use tenferro_nn::{gelu_tanh, EagerNnOps, GeluTanh, NnOps, TracedNnOps, GELU_TANH_FAMILY_ID};
 use tenferro_runtime::extension::{
     apply, define_extension_runtime, execute_fusible_body, ExtensionAliasDeclaration,
     ExtensionEffectDeclaration, ExtensionOp, ExtensionShapeContext,
 };
 use tenferro_runtime::{
-    CompiledGraph, DType, ExecutionEngine, ExtensionExecutionContext, ExtensionModule,
+    CompiledGraph, CoreOps, DType, ExecutionEngine, ExtensionExecutionContext, ExtensionModule,
     GraphCompiler, Runtime, SymDim, Tensor, TensorRead, TraceContext, TracedTensor,
 };
 use tenferro_tensor::Engine;
@@ -413,19 +412,27 @@ fn op_without_body_stays_a_fusion_boundary() {
     assert_eq!(boundary.regions, (0, 0), "no region crosses the opaque op");
     assert_eq!(OPAQUE_CALLS.load(Ordering::SeqCst), before + 1);
 
-    // The same graph with the fusible op is one region of three instructions.
+    // The same graph with the fusible op is one region of three instructions,
+    // matching the core `gelu_tanh` op's planning and execution counts.
     let fused = compile(DType::F64, FUSED_LEN, |x| {
         vec![gelu(&x.neg().unwrap()).exp().unwrap()]
     });
     let before = COUNTED_CALLS.load(Ordering::SeqCst);
     let spliced = run_planned(&runtime, &mut engine, &fused, &x);
+    let core_fused = compile(DType::F64, FUSED_LEN, |x| {
+        vec![x.neg().unwrap().gelu_tanh().unwrap().exp().unwrap()]
+    });
+    let core_spliced = run_planned(&runtime, &mut engine, &core_fused, &x);
     assert_eq!(
         spliced.regions,
         (1, 3),
         "neg, gelu_tanh and exp in one region"
     );
+    assert_eq!(spliced.regions, core_spliced.regions);
+    assert_eq!(spliced.executed, core_spliced.executed);
     assert_kernel_calls_match_execution(&spliced, COUNTED_CALLS.load(Ordering::SeqCst) - before);
     assert_eq!(bits(&boundary.outputs[0]), bits(&spliced.outputs[0]));
+    assert_eq!(bits(&spliced.outputs[0]), bits(&core_spliced.outputs[0]));
 }
 
 /// A spliced output that another consumer (here the program output, as an AD
@@ -459,22 +466,6 @@ fn spliced_value_another_consumer_needs_is_kept() {
     assert_eq!(bits(&ran.outputs[1]), bits(&reference_z));
 }
 
-fn install_gelu_tanh_module(ctx: &Arc<EagerRuntime>) {
-    let module = tenferro_nn::runtime::extension_module::<CpuEngine>(
-        tenferro_cpu::runtime_engine_id().unwrap(),
-    )
-    .unwrap();
-    ctx.install_extension_module(module).unwrap();
-}
-
-fn eager_gelu_tanh(
-    engine: &mut CpuEngine,
-    input: &EagerTensor,
-) -> tenferro_ad::Result<EagerTensor> {
-    let mut outputs = apply_eager(engine, Arc::new(GeluTanh), &[input])?;
-    Ok(outputs.remove(0))
-}
-
 fn eager_values(tensor: &EagerTensor) -> Vec<f64> {
     tensor.value().unwrap().as_slice::<f64>().unwrap().to_vec()
 }
@@ -483,30 +474,61 @@ fn host_values(tensor: &Tensor) -> Vec<f64> {
     tensor.as_slice::<f64>().unwrap().to_vec()
 }
 
-/// Fixed-input parity with the core `gelu_tanh` op on all four paths: traced AD
-/// (value and gradient), untracked eager, tracked eager (value and gradient)
-/// and trace (value).
+/// Fixed-input parity with the core `gelu_tanh` op (#3144) on all four paths:
+/// direct (concrete tensor), eager untracked, eager tracked (value and
+/// gradient) and trace (value and AD gradient).
 #[test]
 fn gelu_tanh_four_path_parity_with_core_op_on_fixed_inputs() {
     let mut engine = CpuEngine::serial();
     let runtime = runtime(&engine, false);
     let xs = vec![-3.0, -1.0, -0.5, 0.0, 0.5, 1.0, 3.0];
     let n = xs.len();
+    let input = tensor(xs.clone());
     let ad = AdContext::builder()
         .with_semantic_extension_rules(tenferro_nn::semantic_ad_rules().unwrap())
         .unwrap()
         .build()
         .unwrap();
 
-    // AD path and trace path: extension `gelu_tanh` against core `gelu_tanh`.
+    // 1. Direct (concrete tensor) path: NnOps::gelu_tanh vs CoreOps::gelu_tanh.
+    let direct_ext = NnOps::gelu_tanh(&input, &mut engine).unwrap();
+    let direct_core = CoreOps::gelu_tanh(&input, &mut engine).unwrap();
+    assert_eq!(
+        bits(&direct_ext),
+        bits(&direct_core),
+        "direct concrete value differs from core gelu_tanh"
+    );
+    let xs_f32: Vec<f32> = xs.iter().map(|&v| v as f32).collect();
+    let input_f32 = Tensor::from_vec_col_major(vec![n], xs_f32).unwrap();
+    let direct_ext_f32 = NnOps::gelu_tanh(&input_f32, &mut engine).unwrap();
+    let direct_core_f32 = CoreOps::gelu_tanh(&input_f32, &mut engine).unwrap();
+    assert_eq!(
+        direct_ext_f32
+            .as_slice::<f32>()
+            .unwrap()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        direct_core_f32
+            .as_slice::<f32>()
+            .unwrap()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        "direct concrete f32 value differs from core gelu_tanh"
+    );
+    let i64_input = Tensor::from_vec_col_major(vec![2], vec![1_i64, 2]).unwrap();
+    assert!(NnOps::gelu_tanh(&i64_input, &mut engine).is_err());
+
+    // 2. Trace + AD path: extension `gelu_tanh` against core `gelu_tanh`.
     let trace_ext = TraceContext::new();
     let x_ext = trace_ext.input_concrete_shape(DType::F64, &[n]).unwrap();
-    let y_ext = gelu(&x_ext);
+    let y_ext = TracedNnOps::gelu_tanh(&x_ext).unwrap();
     let g_ext = ad.grad(&y_ext.reduce_sum(None).unwrap(), &x_ext).unwrap();
     let program_ext = GraphCompiler::new()
         .compile(&[&y_ext, &g_ext], &[&x_ext])
         .unwrap();
-    let mut results = run(&runtime, &mut engine, &program_ext, &tensor(xs.clone()));
+    let mut results = run(&runtime, &mut engine, &program_ext, &input);
     let ext_value = results.remove(0);
     let ext_grad = results.remove(0);
 
@@ -517,7 +539,7 @@ fn gelu_tanh_four_path_parity_with_core_op_on_fixed_inputs() {
     let program_core = GraphCompiler::new()
         .compile(&[&y_core, &g_core], &[&x_core])
         .unwrap();
-    let mut results = run(&runtime, &mut engine, &program_core, &tensor(xs.clone()));
+    let mut results = run(&runtime, &mut engine, &program_core, &input);
     let core_value = results.remove(0);
     let core_grad = results.remove(0);
 
@@ -525,6 +547,11 @@ fn gelu_tanh_four_path_parity_with_core_op_on_fixed_inputs() {
         bits(&ext_value),
         bits(&core_value),
         "trace value differs from core gelu_tanh"
+    );
+    assert_eq!(
+        bits(&direct_ext),
+        bits(&ext_value),
+        "direct and trace values differ"
     );
     assert_eq!(
         bits(&ext_grad),
@@ -546,11 +573,14 @@ fn gelu_tanh_four_path_parity_with_core_op_on_fixed_inputs() {
         );
     }
 
-    // Eager, untracked.
+    // 3. Eager, untracked (auto-installs extension module on first call).
     let ctx = EagerRuntime::with_ad_context(&ad).unwrap();
-    install_gelu_tanh_module(&ctx);
     let x_untracked = ctx.constant_from(tensor(xs.clone())).unwrap();
-    let untracked = eager_gelu_tanh(&mut engine, &x_untracked).unwrap();
+    let untracked = ctx
+        .with_eager_session(&mut engine, |session| {
+            EagerNnOps::gelu_tanh(session, &x_untracked)
+        })
+        .unwrap();
     let untracked_core = ctx
         .with_eager_session(&mut engine, |session| {
             let x = session.constant_from(tensor(xs.clone()))?;
@@ -564,12 +594,28 @@ fn gelu_tanh_four_path_parity_with_core_op_on_fixed_inputs() {
         "untracked eager value differs from core gelu_tanh"
     );
 
-    // Eager, tracked: value and gradient through `backward`.
+    // Cross-runtime mismatch is rejected by EagerNnOps.
+    let other_ctx = EagerRuntime::new().unwrap();
+    let foreign = other_ctx.constant_from(tensor(xs.clone())).unwrap();
+    let mismatch = ctx
+        .with_eager_session(&mut engine, |session| {
+            EagerNnOps::gelu_tanh(session, &foreign)
+        })
+        .unwrap_err();
+    assert!(matches!(
+        mismatch,
+        tenferro_ad::Error::ContextMismatch { .. }
+    ));
+
+    // 4. Eager, tracked: value and gradient through `backward`.
     let x_var = ctx.variable_from(tensor(xs.clone())).unwrap();
-    let y_var = eager_gelu_tanh(&mut engine, &x_var).unwrap();
-    let tracked = eager_values(&y_var);
-    let tracked_loss = ctx
-        .with_eager_session(&mut engine, |session| session.reduce_sum(&y_var, None))
+    let (tracked, tracked_loss) = ctx
+        .with_eager_session(&mut engine, |session| {
+            let y = EagerNnOps::gelu_tanh(session, &x_var)?;
+            let value = session.duplicate_value(&y)?;
+            let loss = session.reduce_sum(&y, None)?;
+            Ok::<_, tenferro_ad::Error>((value, loss))
+        })
         .unwrap();
     ctx.with_eager_session(&mut engine, |session| session.backward(&tracked_loss))
         .unwrap();
@@ -601,7 +647,7 @@ fn gelu_tanh_four_path_parity_with_core_op_on_fixed_inputs() {
         .to_vec();
 
     assert_eq!(
-        tracked,
+        host_values(&tracked),
         host_values(&tracked_core),
         "tracked eager value differs from core gelu_tanh"
     );
@@ -919,6 +965,29 @@ fn d5_small_input_timing() {
         .unwrap();
     let ctx = EagerRuntime::with_ad_context(&ad).unwrap();
 
+    // Direct (concrete tensor): NnOps::gelu_tanh vs CoreOps::gelu_tanh.
+    let mut ext_direct_t = Duration::MAX;
+    let mut core_direct_t = Duration::MAX;
+    for _ in 0..ROUNDS {
+        for _ in 0..20 {
+            std::hint::black_box(NnOps::gelu_tanh(&input, &mut engine).unwrap());
+        }
+        let start = Instant::now();
+        for _ in 0..ITERS {
+            std::hint::black_box(NnOps::gelu_tanh(&input, &mut engine).unwrap());
+        }
+        ext_direct_t = ext_direct_t.min(start.elapsed() / ITERS as u32);
+
+        for _ in 0..20 {
+            std::hint::black_box(CoreOps::gelu_tanh(&input, &mut engine).unwrap());
+        }
+        let start = Instant::now();
+        for _ in 0..ITERS {
+            std::hint::black_box(CoreOps::gelu_tanh(&input, &mut engine).unwrap());
+        }
+        core_direct_t = core_direct_t.min(start.elapsed() / ITERS as u32);
+    }
+
     // Traced forward value and AD value+gradient programs.
     let compile_one = |core: bool, with_grad: bool| {
         let trace = TraceContext::new();
@@ -947,21 +1016,31 @@ fn d5_small_input_timing() {
     let ext_ad_t = time_trace(&ext_ad);
     let core_ad_t = time_trace(&core_ad);
 
-    // Eager untracked: public `apply_eager` with the module installed once.
-    install_gelu_tanh_module(&ctx);
+    // Eager untracked: EagerNnOps::gelu_tanh inside a session, matching core.
     let x_untracked_ext = ctx.constant_from(tensor(xs.clone())).unwrap();
+    // Warm up once so module installation is outside the timed loop.
+    let _ = ctx
+        .with_eager_session(&mut engine, |session| {
+            EagerNnOps::gelu_tanh(session, &x_untracked_ext)
+        })
+        .unwrap();
     let mut ext_eager_t = Duration::MAX;
     for _ in 0..ROUNDS {
-        for _ in 0..20 {
-            let y = eager_gelu_tanh(&mut engine, &x_untracked_ext).unwrap();
-            std::hint::black_box(y);
-        }
-        let start = Instant::now();
-        for _ in 0..ITERS {
-            let y = eager_gelu_tanh(&mut engine, &x_untracked_ext).unwrap();
-            std::hint::black_box(y);
-        }
-        ext_eager_t = ext_eager_t.min(start.elapsed() / ITERS as u32);
+        let elapsed = ctx
+            .with_eager_session(&mut engine, |session| {
+                for _ in 0..20 {
+                    let y = EagerNnOps::gelu_tanh(session, &x_untracked_ext)?;
+                    std::hint::black_box(y);
+                }
+                let start = Instant::now();
+                for _ in 0..ITERS {
+                    let y = EagerNnOps::gelu_tanh(session, &x_untracked_ext)?;
+                    std::hint::black_box(y);
+                }
+                Ok::<_, tenferro_ad::Error>(start.elapsed())
+            })
+            .unwrap();
+        ext_eager_t = ext_eager_t.min(elapsed / ITERS as u32);
     }
     let mut core_eager_t = Duration::MAX;
     for _ in 0..ROUNDS {
@@ -983,28 +1062,22 @@ fn d5_small_input_timing() {
         core_eager_t = core_eager_t.min(elapsed / ITERS as u32);
     }
 
-    // Eager tracked gradient: forward, sum and reverse derivative.
+    // Eager tracked gradient: forward, sum and reverse derivative inside one session.
     let mut time_eager_tracked = |core: bool| {
         let x = ctx.variable_from(tensor(xs.clone())).unwrap();
         let mut best = Duration::MAX;
         for _ in 0..ROUNDS {
             let step = |engine: &mut CpuEngine| -> tenferro_ad::Result<()> {
-                if core {
-                    ctx.with_eager_session(engine, |session| {
-                        let y = session.gelu_tanh(&x)?;
-                        let loss = session.reduce_sum(&y, None)?;
-                        std::hint::black_box(session.grad(&loss, &x)?);
-                        Ok::<_, tenferro_ad::Error>(())
-                    })
-                } else {
-                    let y = eager_gelu_tanh(engine, &x)?;
-                    let loss =
-                        ctx.with_eager_session(engine, |session| session.reduce_sum(&y, None))?;
-                    ctx.with_eager_session(engine, |session| {
-                        std::hint::black_box(session.grad(&loss, &x)?);
-                        Ok::<_, tenferro_ad::Error>(())
-                    })
-                }
+                ctx.with_eager_session(engine, |session| {
+                    let y = if core {
+                        session.gelu_tanh(&x)?
+                    } else {
+                        EagerNnOps::gelu_tanh(session, &x)?
+                    };
+                    let loss = session.reduce_sum(&y, None)?;
+                    std::hint::black_box(session.grad(&loss, &x)?);
+                    Ok::<_, tenferro_ad::Error>(())
+                })
             };
             for _ in 0..10 {
                 step(&mut engine).unwrap();
@@ -1024,10 +1097,14 @@ fn d5_small_input_timing() {
     let us = |duration: Duration| duration.as_secs_f64() * 1.0e6;
     println!(
         "D5 timing (n = {N}, f64, CPU, rounds = {ROUNDS}, iters = {ITERS}):\n\
+         direct concrete:    ext {:.2} us, core {:.2} us, ratio {:.3}\n\
          trace value:        ext {:.2} us, core {:.2} us, ratio {:.3}\n\
          AD value+gradient:  ext {:.2} us, core {:.2} us, ratio {:.3}\n\
          eager untracked:    ext {:.2} us, core {:.2} us, ratio {:.3}\n\
          eager tracked grad: ext {:.2} us, core {:.2} us, ratio {:.3}",
+        us(ext_direct_t),
+        us(core_direct_t),
+        ratio(ext_direct_t, core_direct_t),
         us(ext_value_t),
         us(core_value_t),
         ratio(ext_value_t, core_value_t),
@@ -1041,14 +1118,14 @@ fn d5_small_input_timing() {
         us(core_tracked_t),
         ratio(ext_tracked_t, core_tracked_t),
     );
-    // The AD paths (traced value+gradient and tracked eager gradient) are the
-    // D5 gate. Untracked eager and the tracked eager step cross the public
-    // `apply_eager` session boundary, a fixed per-call overhead at this commit;
-    // keep loose bounds there so a gross regression still shows.
+    // The direct, traced, AD and tracked-eager paths are within 1.5x. Untracked
+    // eager still crosses tenferro-ad's per-call `prepare_extension_immediate`
+    // dispatch boundary (tracked as an upstream tenferro-rs overhead).
     for (name, ext, core, factor) in [
+        ("direct concrete", ext_direct_t, core_direct_t, 1.5),
         ("trace value", ext_value_t, core_value_t, 1.5),
         ("AD value+gradient", ext_ad_t, core_ad_t, 1.5),
-        ("eager untracked", ext_eager_t, core_eager_t, 2.0),
+        ("eager untracked", ext_eager_t, core_eager_t, 2.5),
         ("eager tracked grad", ext_tracked_t, core_tracked_t, 1.5),
     ] {
         assert!(

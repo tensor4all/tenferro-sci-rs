@@ -20,7 +20,7 @@
 
 # `ExtensionOp::fusible_elementwise_body` (tenferro-rs#3181 D4, merged in #3185) returns a
 # `tenferro_tensor::backend::ElementwiseFusionPlan`, and the plan is built from
-# `ElementwiseFusionInst`/`ElementwiseFusionOp`. At the pinned tenferro-rs commit 314e686a these
+# `ElementwiseFusionInst`/`ElementwiseFusionOp`. In tenferro-tensor 0.15.1 these
 # types are `#[doc(hidden)]`, so no extension can implement the public hook without them.
 [[allow]]
 item = "tenferro_tensor::ElementwiseFusionPlan"
