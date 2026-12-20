@@ -657,6 +657,69 @@ fn gelu_tanh_four_path_parity_with_core_op_on_fixed_inputs() {
     );
 }
 
+#[test]
+fn gelu_tanh_eager_respects_no_grad_capture_trace_and_dtype_validation() {
+    let mut engine = CpuEngine::serial();
+    let xs = vec![-2.0, -0.5, 0.0, 0.5, 2.0];
+    let ad = AdContext::builder()
+        .with_semantic_extension_rules(tenferro_nn::semantic_ad_rules().unwrap())
+        .unwrap()
+        .build()
+        .unwrap();
+    let ctx = EagerRuntime::with_ad_context(&ad).unwrap();
+
+    // `no_grad` suppresses recording even on a tracked variable.
+    let x_var = ctx.variable_from(tensor(xs.clone())).unwrap();
+    {
+        let _no_grad = ctx.no_grad();
+        let y = ctx
+            .with_eager_session(&mut engine, |session| {
+                EagerNnOps::gelu_tanh(session, &x_var)
+            })
+            .unwrap();
+        assert!(!y.tracks_grad());
+    }
+
+    // `capture_trace` records an untracked constant so functional grad works
+    // and matches core `gelu_tanh` bitwise.
+    let x_const = ctx.constant_from(tensor(xs.clone())).unwrap();
+    let (ext_grad, core_grad) = {
+        let _capture = ctx.capture_trace();
+        ctx.with_eager_session(&mut engine, |session| {
+            let y_ext = EagerNnOps::gelu_tanh(session, &x_const)?;
+            let loss_ext = session.reduce_sum(&y_ext, None)?;
+            let g_ext = session.grad(&loss_ext, &x_const)?;
+            let y_core = session.gelu_tanh(&x_const)?;
+            let loss_core = session.reduce_sum(&y_core, None)?;
+            let g_core = session.grad(&loss_core, &x_const)?;
+            Ok::<_, tenferro_ad::Error>((
+                session.duplicate_value(&g_ext)?,
+                session.duplicate_value(&g_core)?,
+            ))
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        bits(&ext_grad),
+        bits(&core_grad),
+        "captured eager gradient differs from core gelu_tanh"
+    );
+
+    // Unsupported dtype is rejected with a typed error in eager mode.
+    let i64_x = ctx
+        .constant_from(Tensor::from_vec_col_major(vec![2], vec![1_i64, 2]).unwrap())
+        .unwrap();
+    let err = ctx
+        .with_eager_session(&mut engine, |session| {
+            EagerNnOps::gelu_tanh(session, &i64_x)
+        })
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("I64") || err.to_string().contains("unsupported"),
+        "unexpected eager dtype error: {err}"
+    );
+}
+
 /// The one AD rule declares only `x` (primal input 0) as a saved tensor; it
 /// never reads the output `y` or any other intermediate.
 #[test]
