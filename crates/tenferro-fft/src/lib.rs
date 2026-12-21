@@ -203,13 +203,17 @@ mod spec;
 #[cfg_attr(docsrs, doc(cfg(feature = "autodiff")))]
 pub use api::EagerFftOps;
 pub use api::{FftOps, FftRepr, FftScalar, TracedFftOps};
+mod frequency;
 pub use cache::{
     fft_plan_cache_selector, FftPlanCache, DEFAULT_FFT_PLAN_CACHE_CAPACITY, FFT_PLAN_CACHE_NAME,
 };
 #[cfg(feature = "autodiff")]
 #[cfg_attr(docsrs, doc(cfg(feature = "autodiff")))]
 pub use eager_in_place::EagerFftInPlaceError;
-pub use options::{DhtOptions, DhtnOptions, FftOptions, FftnOptions, R2rOptions, R2rnOptions};
+pub use frequency::{fftfreq, fftfreq_with, rfftfreq, rfftfreq_with};
+pub use options::{
+    DhtOptions, DhtnOptions, FftOptions, FftnOptions, R2rOptions, R2rnOptions, ShiftOptions,
+};
 use provider::{FftBackend, FftExecutionCache};
 pub use spec::{FftNorm, FftOperation, FftPlanSpec, R2rKind, R2rNorm};
 

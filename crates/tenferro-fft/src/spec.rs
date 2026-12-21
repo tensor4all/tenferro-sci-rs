@@ -24,7 +24,6 @@ pub enum FftNorm {
 }
 
 impl FftNorm {
-    #[cfg(feature = "autodiff")]
     pub(crate) fn c2c_adjoint(self) -> Self {
         match self {
             Self::Backward => Self::Forward,

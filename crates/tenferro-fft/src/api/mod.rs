@@ -17,5 +17,45 @@ pub use registry::{FftOps, TracedFftOps};
 
 pub use repr::{FftRepr, FftScalar};
 
+fn shift_slices(
+    op: &'static str,
+    shape: &[usize],
+    axes: &crate::ShiftOptions,
+    inverse: bool,
+) -> tenferro_tensor::Result<
+    Vec<(
+        usize,
+        tenferro_tensor::SliceConfig,
+        tenferro_tensor::SliceConfig,
+    )>,
+> {
+    let axes = match &axes.axes {
+        Some(axes) => axes
+            .iter()
+            .map(|&axis| crate::normalize_axis(op, axis, shape.len()))
+            .collect::<tenferro_tensor::Result<Vec<_>>>()?,
+        None => (0..shape.len()).collect(),
+    };
+    Ok(axes
+        .into_iter()
+        .filter_map(|axis| {
+            let n = shape[axis];
+            if n < 2 {
+                return None;
+            }
+            let split = if inverse { n / 2 } else { n - n / 2 };
+            let mut tail = tenferro_tensor::SliceConfig {
+                starts: vec![0; shape.len()],
+                limits: shape.to_vec(),
+                strides: vec![1; shape.len()],
+            };
+            let mut head = tail.clone();
+            tail.starts[axis] = split;
+            head.limits[axis] = split;
+            Some((axis, tail, head))
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests;
