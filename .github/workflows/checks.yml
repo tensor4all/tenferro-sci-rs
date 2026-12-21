@@ -506,7 +506,7 @@ jobs:
         run: uv run scripts/gen_minpack_root_reference.py --check
 
       # The trf/dogbox table: status, nfev and njev exact; floats compared at the generator's
-      # SCIPY_REPRO_RTOL = 1e-7; Rust tests state their own tolerances.
+      # SCIPY_REPRO_RTOL = 1e-7, SCIPY_REPRO_ATOL = 1e-12 plus recorded RUNS_EXCEPTIONS; Rust tests state their own tolerances.
       - name: Compare the regenerated trf/dogbox least-squares data with the committed CSVs
         run: uv run scripts/gen_least_squares_trf_reference.py --check
 

@@ -31,7 +31,11 @@ SciPy `None` (`ftol`/`xtol`/`gtol`, stored as disabled `0.0` in Rust) or no
 explicit cap (`max_nfev`).
 
 The generator `--check` compares the structural columns exactly and floats
-with relative tolerance `1e-7` (no exceptions). The Rust test
+with relative tolerance `1e-7` and absolute tolerance `1e-12`, plus recorded
+per-cell exceptions in `RUNS_EXCEPTIONS` (`scripts/gen_least_squares_trf_reference.py`)
+for cross-platform / BLAS-kernel float drift in SciPy's own `trf`/`dogbox`
+solvers on near-zero residuals/gradients and finite-difference `soft_l1` rows.
+The Rust test
 `tests/least_squares_trf_reference.rs` compares `status`, `nfev`, and `njev`
 exactly, `x`, `fun`, and `cost` with relative tolerance `1e-6` and absolute
 tolerance `1e-9`, and `optimality` with relative tolerance `1e-6` and absolute

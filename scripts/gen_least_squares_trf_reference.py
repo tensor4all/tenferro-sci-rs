@@ -25,7 +25,7 @@ import numpy as np
 import scipy
 from scipy.optimize import least_squares
 
-from reference_data import check, parse_csv, write_csv
+from reference_data import ToleranceException, check, parse_csv, write_csv
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "crates/tsci-optimize/tests/data/least_squares_trf"
@@ -33,7 +33,104 @@ RUNS_DATA = DATA_DIR / "runs.csv"
 INPUTS_DATA = DATA_DIR / "inputs.csv"
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
 SCIPY_REPRO_RTOL = 1e-7
+SCIPY_REPRO_ATOL = 1e-12
 INPUT_REPRO_RTOL = 1e-12
+_BLAS_ENVS = (
+    "across macOS aarch64 (Accelerate, committed) and Linux x86_64 "
+    "(OpenBLAS on ubuntu-24.04 runner job 156611241643 and local Zen/Haswell/Sandybridge/Prescott kernels)"
+)
+# Per-cell relative tolerance exceptions for genuine cross-platform / cross-BLAS float drift
+# in SciPy's own TRF/dogbox solvers (with SCIPY_REPRO_ATOL = 1e-12 already absorbing machine-epsilon
+# noise around zero such as trf_near_rank fun/optimality, trf_exp_noise01_loss_soft_l1 optimality,
+# and trf_rosen_cropped_bounds cost). Bounds are at least 2.5x the worst spread measured across platforms.
+RUNS_EXCEPTIONS: dict[tuple[str, str], ToleranceException] = {
+    ("trf_rosen_cropped_bounds", "fun"): ToleranceException(
+        2e-3,
+        "observed rel 4.7e-04 (abs ~5.4e-11 on fun ~ -1.15e-07, ubuntu-24.04 runner job 156611241643; "
+        f"0 on local Zen/Haswell): underdetermined m=1, n=2 xtol stop along x1=x0^2 after 22 SVD/TR steps {_BLAS_ENVS}",
+    ),
+    ("trf_rosen_cropped_bounds", "optimality"): ToleranceException(
+        2e-3,
+        "observed rel 4.7e-04 (abs ~1.3e-09 on optimality ~ 2.67e-06, ubuntu-24.04 runner job 156611241643; "
+        f"0 on local Zen/Haswell): proportional to near-zero |fun| on the same xtol stop {_BLAS_ENVS}",
+    ),
+    ("trf_exp_noise1_loss_huber", "optimality"): ToleranceException(
+        1e-6,
+        "observed rel 2.9e-07 (abs 1.2e-11 on optimality ~ 4.15e-05, ubuntu-24.04 runner and local Linux): "
+        f"ftol stop where ~2.5e-12 SVD/step drift in x shifts near-zero gradient {_BLAS_ENVS}",
+    ),
+    ("trf_exp_noise1_loss_soft_l1_fd", "x"): ToleranceException(
+        5e-7,
+        "observed rel 1.3e-07 (ubuntu-24.04 runner), 4.3e-08 (abs 1.7e-08, local Linux): "
+        f"2-point finite-difference Jacobian (~1.5e-8 step) + soft_l1 amplifies SVD rounding on ftol stop {_BLAS_ENVS}",
+    ),
+    ("trf_exp_noise1_loss_soft_l1_fd", "fun"): ToleranceException(
+        1e-6,
+        "observed rel 3.3e-07 (ubuntu-24.04 runner), 1.1e-07 (abs 2.1e-08, local Linux): "
+        f"2-point finite-difference Jacobian + soft_l1 amplifies SVD rounding on ftol stop {_BLAS_ENVS}",
+    ),
+    ("trf_exp_noise1_loss_soft_l1_fd", "optimality"): ToleranceException(
+        3e-2,
+        "observed rel 1.0e-04 (ubuntu-24.04 runner), 8.7e-03 (abs 2.9e-07, local Zen/Haswell), "
+        "8.9e-03 (local Sandybridge/Prescott) on optimality ~ 3.37e-05: 2-point finite-difference Jacobian + "
+        f"soft_l1 amplifies O(1e-8) iterate drift into O(1e-7) gradient drift {_BLAS_ENVS}",
+    ),
+    ("dogbox_exp_noise01_loss_arctan", "optimality"): ToleranceException(
+        5e-6,
+        "observed rel 1.7e-06 (abs 1.9e-11 on optimality ~ 1.13e-05, ubuntu-24.04 runner and local Linux): "
+        f"ftol stop after 15 evaluations where ~3.7e-11 lstsq drift in x shifts near-zero gradient {_BLAS_ENVS}",
+    ),
+    ("dogbox_exp_noise1_loss_huber", "optimality"): ToleranceException(
+        1e-5,
+        "observed rel 2.1e-06 (abs 1.8e-10 on optimality ~ 8.40e-05, ubuntu-24.04 runner and local Linux): "
+        f"ftol stop where ~3.7e-11 lstsq drift in x shifts near-zero gradient {_BLAS_ENVS}",
+    ),
+    ("dogbox_exp_noise1_loss_soft_l1_fd", "x"): ToleranceException(
+        1e-6,
+        "observed rel 1.9e-07 (local Sandybridge/Prescott), 1.2e-08 (abs 2.3e-08, local Zen/Haswell), "
+        "<=1e-07 (ubuntu-24.04 runner): 2-point finite-difference Jacobian + soft_l1 amplifies OpenBLAS "
+        f"lstsq kernel rounding on ftol stop {_BLAS_ENVS}",
+    ),
+    ("dogbox_exp_noise1_loss_soft_l1_fd", "fun"): ToleranceException(
+        2e-6,
+        "observed rel 4.5e-07 (local Sandybridge/Prescott), 1.7e-07 (abs 2.9e-08, local Zen/Haswell), "
+        "<=1e-07 (ubuntu-24.04 runner): 2-point finite-difference Jacobian + soft_l1 amplifies OpenBLAS "
+        f"lstsq kernel rounding on ftol stop {_BLAS_ENVS}",
+    ),
+    ("dogbox_exp_noise1_loss_soft_l1_fd", "optimality"): ToleranceException(
+        0.25,
+        "observed rel 6.7e-02 (ubuntu-24.04 runner), 2.7e-02 (abs 8.1e-08, local Zen/Haswell), "
+        "9.8e-02 (abs 2.9e-07, local Sandybridge/Prescott) on optimality ~ 2.91e-06: 2-point finite-difference "
+        f"Jacobian + soft_l1 amplifies O(1e-8) iterate drift into O(1e-7) gradient drift {_BLAS_ENVS}",
+    ),
+}
+
+
+def float_vector_rel_with_atol(atol: float):
+    def compare(old_row: dict[str, str], new_row: dict[str, str], col: str) -> float:
+        a, b = old_row[col], new_row[col]
+        if a == "none" and b == "none":
+            return 0.0
+        if a == "none" or b == "none":
+            return math.inf
+        xs, ys = a.split(";"), b.split(";")
+        if len(xs) != len(ys):
+            return math.inf
+        worst = 0.0
+        for left, right in zip(xs, ys):
+            x, y = float(left), float(right)
+            if (math.isnan(x) and math.isnan(y)) or x == y:
+                continue
+            if not (math.isfinite(x) and math.isfinite(y)):
+                return math.inf
+            diff = abs(x - y)
+            if diff <= atol:
+                continue
+            scale = max(abs(x), abs(y))
+            worst = max(worst, diff / scale if scale > 0.0 else math.inf)
+        return worst
+
+    return compare
 
 def cell(x) -> str:
     if x is None:
@@ -617,18 +714,20 @@ def main() -> int:
             if old[col] != new[col]:
                 print(f"{old['id']}: {col} differs: committed={old[col]} regenerated={new[col]}")
                 bad += 1
+    cmp_run = float_vector_rel_with_atol(SCIPY_REPRO_ATOL)
+    float_cols = ["f_scale", "x", "fun", "cost", "optimality"]
     bad += check(
         old_rows,
         new_rows,
-        ["f_scale", "x", "fun", "cost", "optimality"],
+        {col: (lambda o, n, c=col: cmp_run(o, n, c)) for col in float_cols},
         SCIPY_REPRO_RTOL,
-        {},
+        RUNS_EXCEPTIONS,
     )
     if bad:
         return 1
     print(
         f"SciPy {scipy.__version__} trf/dogbox least-squares rows ({len(new_rows)} cases) match the committed data "
-        f"(rtol {SCIPY_REPRO_RTOL:g})."
+        f"(rtol {SCIPY_REPRO_RTOL:g}, atol {SCIPY_REPRO_ATOL:g})."
     )
     return 0
 
