@@ -592,6 +592,10 @@ fn options_exist_exactly_for_the_operations_that_declare_them() {
     let defaults: &[(&str, String)] = &[
         ("FftOptions", format!("{:?}", crate::FftOptions::default())),
         (
+            "ShiftOptions",
+            format!("{:?}", crate::ShiftOptions::default()),
+        ),
+        (
             "FftnOptions",
             format!("{:?}", crate::FftnOptions::default()),
         ),

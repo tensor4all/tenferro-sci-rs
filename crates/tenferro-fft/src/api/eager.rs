@@ -90,7 +90,10 @@ pub(crate) fn ifftn(s: S<'_, '_>, a: &T, o: &FftnOptions) -> Result<T> {
 
 pub(crate) fn hfft(s: S<'_, '_>, a: &T, o: &FftOptions) -> Result<T> {
     crate::concrete_irfft_operation("hfft", a.dtype())?;
-    let a = s.conj(a)?;
+    let resized = super::spectrum_resize(a.shape(), o)?
+        .map(|c| s.pad(a, c))
+        .transpose()?;
+    let a = s.conj(resized.as_ref().unwrap_or(a))?;
     irfft(s, &a, &o.norm(o.norm.c2c_adjoint()))
 }
 

@@ -17,6 +17,30 @@ pub use registry::{FftOps, TracedFftOps};
 
 pub use repr::{FftRepr, FftScalar};
 
+// Independently implemented from the Array API FFT extension's Hermitian length convention.
+fn spectrum_resize(
+    shape: &[usize],
+    o: &crate::FftOptions,
+) -> tenferro_tensor::Result<Option<tenferro_tensor::PadConfig>> {
+    let Some(n) = o.n else {
+        return Ok(None);
+    };
+    let axis = crate::normalize_axis("hfft", o.axis, shape.len())?;
+    let target = n / 2 + 1;
+    if target == shape[axis] {
+        return Ok(None);
+    }
+    let mut high = vec![0; shape.len()];
+    high[axis] = i64::try_from(target as i128 - shape[axis] as i128).map_err(|_| {
+        tenferro_tensor::Error::invalid_argument("hfft", "n", "spectrum resize exceeds i64")
+    })?;
+    Ok(Some(tenferro_tensor::PadConfig {
+        edge_padding_low: vec![0; shape.len()],
+        edge_padding_high: high,
+        interior_padding: vec![0; shape.len()],
+    }))
+}
+
 fn shift_slices(
     op: &'static str,
     shape: &[usize],

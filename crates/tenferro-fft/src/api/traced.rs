@@ -68,7 +68,14 @@ pub(crate) fn ifftn(a: &T, o: &FftnOptions) -> Result<T> {
 
 pub(crate) fn hfft(a: &T, o: &FftOptions) -> Result<T> {
     crate::concrete_irfft_operation("hfft", a.dtype())?;
-    let a = a.conj()?;
+    let a = match o.n {
+        Some(_) => match super::spectrum_resize(&a.concrete_shape()?, o)? {
+            Some(c) => a.pad(c)?,
+            None => a.clone(),
+        },
+        None => a.clone(),
+    }
+    .conj()?;
     irfft(&a, &o.norm(o.norm.c2c_adjoint()))
 }
 

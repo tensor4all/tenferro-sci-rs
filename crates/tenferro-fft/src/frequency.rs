@@ -1,8 +1,9 @@
+// Independently implemented from the Array API FFT frequency-bin conventions.
 use tenferro_cpu::CpuEngine;
 use tenferro_tensor::{DType, Error, Result, Tensor};
 
 /// Frequency bins in FFT order, in cycles per unit sample spacing.
-/// Uses spacing 1 and f64 on the supplied CPU engine.
+/// Uses spacing 1 and f64. The CPU engine argument selects host placement.
 ///
 /// # Errors
 /// Returns an error if the length is zero or allocation fails.
@@ -34,8 +35,8 @@ pub fn fftfreq_with(n: usize, d: f64, dtype: DType, _engine: &mut CpuEngine) -> 
     grid("fftfreq", n, d, dtype, false)
 }
 
-/// Nonnegative frequency bins in real FFT order, including even-length Nyquist.
-/// Uses spacing 1 and f64 on the supplied CPU engine.
+/// Real FFT bins, including even-length Nyquist with the same sign as the other bins.
+/// Uses spacing 1 and f64. The CPU engine argument selects host placement.
 ///
 /// # Errors
 /// Returns an error if the length is zero or allocation fails.
@@ -49,7 +50,7 @@ pub fn rfftfreq(n: usize, engine: &mut CpuEngine) -> Result<Tensor> {
     rfftfreq_with(n, 1.0, DType::F64, engine)
 }
 
-/// Nonnegative real FFT bins with explicit sample spacing and precision.
+/// Real FFT bins with explicit sample spacing and precision. Negative spacing reverses the signs.
 /// Like [`fftfreq_with`], this creates a host tensor suitable for use as a constant.
 ///
 /// # Errors

@@ -32,7 +32,7 @@ api_ops! {
         forward: crate::api::concrete;
     }
     layer traced {
-        trait_doc: "FFTs on traced tensors: each call records one FFT node and returns its traced result; execution happens when the graph is prepared and run.";
+        trait_doc: "FFTs on traced tensors: calls record FFT nodes or compositions of tensor primitives and returns its traced result; execution happens when the graph is prepared and run.";
         trait_def: pub trait TracedFftOps;
         impl_def: impl TracedFftOps for tenferro_runtime::TracedTensor;
         method_where: [];
@@ -1120,14 +1120,14 @@ assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
     op hfft {
-        summary: "Hermitian forward transform; defaults to twice the half-signal length minus two.";
+        summary: "Hermitian forward transform; defaults to twice the half-signal length minus two. Explicit n crops or pads the half-signal and requires a concrete traced shape.";
         operands: (a);
         options: FftOptions;
         output: R;
         dtypes: "Complex32 or Complex64 to matching real precision.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Uses same-placement tensor primitives. Shifts require a concrete traced shape.";
+        layout: "Composed from same-placement tensor primitives; validated on CPU only.";
         omissions: ["No destination-writing variant"];
         errors: [Validation, Unsupported];
         example concrete: r#"use tenferro_fft::FftOps;
@@ -1157,7 +1157,7 @@ rt.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
         dtypes: "f32 or f64 to matching complex precision.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Uses same-placement tensor primitives. Shifts require a concrete traced shape.";
+        layout: "Composed from same-placement tensor primitives; validated on CPU only.";
         omissions: ["No destination-writing variant"];
         errors: [Validation, Unsupported];
         example concrete: r#"use tenferro_fft::FftOps;
@@ -1180,14 +1180,14 @@ rt.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
     }
 
     op fftshift {
-        summary: "Shift selected axes by half their length, rounded down.";
+        summary: "Shift selected axes by half their length, rounded down; defaults to all axes and requires a concrete traced shape.";
         operands: (a);
         options: ShiftOptions;
         output: V;
         dtypes: "Preserves input dtype.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Uses same-placement tensor primitives. Shifts require a concrete traced shape.";
+        layout: "Composed from same-placement tensor primitives; validated on CPU only.";
         omissions: ["No destination-writing variant"];
         errors: [Validation, Unsupported];
         example concrete: r#"use tenferro_fft::FftOps;
@@ -1210,14 +1210,14 @@ rt.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
     }
 
     op ifftshift {
-        summary: "Undo the shift of selected axes.";
+        summary: "Undo the shift of selected axes; defaults to all axes and requires a concrete traced shape.";
         operands: (a);
         options: ShiftOptions;
         output: V;
         dtypes: "Preserves input dtype.";
         layers: [concrete, traced, eager];
         into: [];
-        layout: "Uses same-placement tensor primitives. Shifts require a concrete traced shape.";
+        layout: "Composed from same-placement tensor primitives; validated on CPU only.";
         omissions: ["No destination-writing variant"];
         errors: [Validation, Unsupported];
         example concrete: r#"use tenferro_fft::FftOps;

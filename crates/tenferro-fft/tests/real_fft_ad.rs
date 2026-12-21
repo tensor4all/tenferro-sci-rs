@@ -822,3 +822,47 @@ fn rfftn_after_mul_gradient_matches_finite_differences() {
         &format!("rfftn shape {lengths:?}: d loss / d x"),
     );
 }
+
+#[test]
+fn hermitian_jvp_vjp_match_finite_differences() {
+    for norm in NORMS {
+        let o = FftOptions::default().n(Some(5)).norm(norm);
+        for complex_input in [true, false] {
+            let map = |x: &TracedTensor| {
+                if complex_input {
+                    x.hfft_with(&o)
+                } else {
+                    x.ihfft_with(&o)
+                }
+                .unwrap()
+            };
+            check_finite_differences(&LinearCase {
+                label: format!("Hermitian {norm:?} complex={complex_input}"),
+                shape: vec![4],
+                complex_input,
+                map: &map,
+            });
+        }
+    }
+}
+
+#[test]
+fn shift_vjps_are_inverse_permutations() {
+    for inverse in [false, true] {
+        let map = |x: &TracedTensor| if inverse { x.ifftshift() } else { x.fftshift() }.unwrap();
+        let case = LinearCase {
+            label: "shift".into(),
+            shape: vec![5],
+            complex_input: true,
+            map: &map,
+        };
+        let d = derivatives(&case);
+        let g = &d.cotangent;
+        let offset = if inverse { 3 } else { 2 };
+        assert_eq!(
+            d.vjp,
+            (0..5).map(|i| g[(i + offset) % 5]).collect::<Vec<_>>()
+        );
+        check_finite_differences(&case);
+    }
+}

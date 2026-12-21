@@ -129,7 +129,11 @@ where
     X::Repr: FftRepr,
 {
     concrete_irfft_operation("hfft", a.as_read().dtype())?;
-    let x = e.conj_read(a.as_read())?;
+    let input = a.as_read();
+    let resized = super::spectrum_resize(input.shape(), o)?
+        .map(|c| e.pad_read(input.clone(), &c))
+        .transpose()?;
+    let x = e.conj_read(resized.as_ref().map_or(input, AsView::as_read))?;
     <X::Repr as FftRepr>::wrap_real(irfft(&x, &o.norm(o.norm.c2c_adjoint()), e)?)
 }
 
