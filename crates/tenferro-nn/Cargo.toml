@@ -10,8 +10,12 @@ keywords = ["neural-network", "activation", "tensor", "gelu"]
 categories = ["mathematics", "science"]
 
 [dependencies]
+computegraph.workspace = true
 tenferro-ad = { workspace = true, default-features = true }
 tenferro-cpu = { workspace = true, default-features = true }
 tenferro-runtime.workspace = true
 tenferro-tensor.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tenferro-xla.workspace = true

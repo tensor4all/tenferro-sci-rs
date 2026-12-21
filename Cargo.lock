@@ -2039,10 +2039,12 @@ dependencies = [
 name = "tenferro-nn"
 version = "0.17.0"
 dependencies = [
+ "computegraph",
  "tenferro-ad",
  "tenferro-cpu",
  "tenferro-runtime",
  "tenferro-tensor",
+ "tenferro-xla",
  "thiserror 2.0.21",
 ]
 
