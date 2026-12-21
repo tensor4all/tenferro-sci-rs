@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/tenferro-einsum", "crates/tenferro-ext-tropical", "crates/tenferro-fft", "crates/tenferro-gpu-smoke", "crates/tenferro-krylov", "crates/tenferro-nn", "crates/tenferro-special", "crates/tsci-integrate", "crates/tsci-interpolate", "crates/tsci-optimize", "crates/tsci-specials"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.17.0"
 edition = "2024"
 rust-version = "1.96"
 repository = "https://github.com/tensor4all/tenferro-sci-rs"
@@ -14,13 +14,13 @@ repository = "https://github.com/tensor4all/tenferro-sci-rs"
 colmat = { version = "0.36.0", default-features = false, features = ["std"] }
 
 # Independent cores used by the tensor-facing crates.
-tsci-optimize = { path = "crates/tsci-optimize", version = "0.1.0" }
-tsci-specials = { path = "crates/tsci-specials", version = "0.1.0" }
+tsci-optimize = { path = "crates/tsci-optimize", version = "0.17.0" }
+tsci-specials = { path = "crates/tsci-specials", version = "0.17.0" }
 
 # Workspace extension crates.
-tenferro-einsum = { path = "crates/tenferro-einsum", version = "0.1.0" }
-tenferro-ext-tropical = { path = "crates/tenferro-ext-tropical", version = "0.1.0" }
-tenferro-fft = { path = "crates/tenferro-fft", version = "0.1.0" }
+tenferro-einsum = { path = "crates/tenferro-einsum", version = "0.17.0" }
+tenferro-ext-tropical = { path = "crates/tenferro-ext-tropical", version = "0.17.0" }
+tenferro-fft = { path = "crates/tenferro-fft", version = "0.17.0" }
 
 # Shared runtime / extension dependencies.
 computegraph = "0.1.0"

@@ -10,7 +10,6 @@ readme = "README.md"
 documentation = "https://docs.rs/tsci-interpolate"
 keywords = ["interpolation", "rational-approximation", "aaa", "barycentric", "scipy"]
 categories = ["mathematics", "science"]
-publish = false
 
 [package.metadata.docs.rs]
 all-features = true

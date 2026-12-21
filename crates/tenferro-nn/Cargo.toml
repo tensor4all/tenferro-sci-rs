@@ -8,7 +8,6 @@ repository.workspace = true
 license = "MIT OR Apache-2.0"
 keywords = ["neural-network", "activation", "tensor", "gelu"]
 categories = ["mathematics", "science"]
-publish = false
 
 [dependencies]
 tenferro-ad = { workspace = true, default-features = true }
