@@ -49,6 +49,8 @@ struct Problem {
     fun: fn(&[f64]) -> f64,
     grad: fn(&[f64]) -> Vec<f64>,
     hessp: fn(&[f64], &[f64]) -> Vec<f64>,
+    /// The dense Hessian `H(x)`, row-major `n × n`, for the dense-caller test.
+    hess: fn(&[f64]) -> Vec<f64>,
 }
 
 fn rosenbrock_fun(x: &[f64]) -> f64 {
@@ -67,6 +69,11 @@ fn rosenbrock_hessp(x: &[f64], p: &[f64]) -> Vec<f64> {
     vec![h00 * p[0] + h01 * p[1], h01 * p[0] + h11 * p[1]]
 }
 
+fn rosenbrock_hess(x: &[f64]) -> Vec<f64> {
+    let h01 = -400.0 * x[0];
+    vec![2.0 - 400.0 * x[1] + 1200.0 * x[0] * x[0], h01, h01, 200.0]
+}
+
 fn quadratic_fun(x: &[f64]) -> f64 {
     // f = 0.5 * xᵀAx - bᵀx with A = [[3, 1], [1, 2]], b = [1, -2]
     0.5 * (3.0 * x[0] * x[0] + 2.0 * x[0] * x[1] + 2.0 * x[1] * x[1]) - (x[0] - 2.0 * x[1])
@@ -76,6 +83,10 @@ fn quadratic_grad(x: &[f64]) -> Vec<f64> {
 }
 fn quadratic_hessp(_x: &[f64], p: &[f64]) -> Vec<f64> {
     vec![3.0 * p[0] + p[1], p[0] + 2.0 * p[1]]
+}
+
+fn quadratic_hess(_x: &[f64]) -> Vec<f64> {
+    vec![3.0, 1.0, 1.0, 2.0]
 }
 
 const ENTROPY_F: [[f64; 3]; 5] = [
@@ -152,6 +163,31 @@ fn entropy_hessp(x: &[f64], p: &[f64]) -> Vec<f64> {
     hp
 }
 
+fn entropy_hess(x: &[f64]) -> Vec<f64> {
+    // H = Fᵀ diag(probs) (F - mu), formed as a dense 3 × 3 matrix.
+    let (log_z, log_pdot) = entropy_log_z(x);
+    let mut probs = [0.0; 5];
+    for i in 0..5 {
+        probs[i] = (log_pdot[i] - log_z).exp();
+    }
+    let mut mu = [0.0; 3];
+    for (i, row) in ENTROPY_F.iter().enumerate() {
+        for j in 0..3 {
+            mu[j] += row[j] * probs[i];
+        }
+    }
+    let mut h = vec![0.0; 9];
+    // contraction-kernel-ok: test oracle mirroring the generator's NumPy definition, 5 x 3 fixed size
+    for (i, row) in ENTROPY_F.iter().enumerate() {
+        for j in 0..3 {
+            for k in 0..3 {
+                h[3 * j + k] += row[j] * probs[i] * (row[k] - mu[k]);
+            }
+        }
+    }
+    h
+}
+
 fn cosine_1d_fun(x: &[f64]) -> f64 {
     x[0].cos()
 }
@@ -160,6 +196,10 @@ fn cosine_1d_grad(x: &[f64]) -> Vec<f64> {
 }
 fn cosine_1d_hessp(x: &[f64], p: &[f64]) -> Vec<f64> {
     vec![-x[0].cos() * p[0]]
+}
+
+fn cosine_1d_hess(x: &[f64]) -> Vec<f64> {
+    vec![-x[0].cos()]
 }
 
 fn himmelblau_fun(x: &[f64]) -> f64 {
@@ -178,6 +218,31 @@ fn himmelblau_hessp(x: &[f64], p: &[f64]) -> Vec<f64> {
     vec![h00 * p[0] + h01 * p[1], h01 * p[0] + h11 * p[1]]
 }
 
+fn himmelblau_hess(x: &[f64]) -> Vec<f64> {
+    let h01 = 4.0 * x[0] + 4.0 * x[1];
+    vec![
+        12.0 * x[0] * x[0] + 4.0 * x[1] - 42.0,
+        h01,
+        h01,
+        4.0 * x[0] + 12.0 * x[1] * x[1] - 26.0,
+    ]
+}
+
+/// `H · p` for a dense row-major `n × n` matrix, as a caller that forms `H(x)` would compute it.
+fn dense_matvec(h: &[f64], p: &[f64]) -> Vec<f64> {
+    let n = p.len();
+    // contraction-kernel-ok: test caller that forms H(x) and multiplies, the style the test compares against
+    (0..n)
+        .map(|i| {
+            h[i * n..(i + 1) * n]
+                .iter()
+                .zip(p)
+                .map(|(a, b)| a * b)
+                .sum()
+        })
+        .collect()
+}
+
 fn problems() -> Vec<Problem> {
     vec![
         Problem {
@@ -187,6 +252,7 @@ fn problems() -> Vec<Problem> {
             fun: rosenbrock_fun,
             grad: rosenbrock_grad,
             hessp: rosenbrock_hessp,
+            hess: rosenbrock_hess,
         },
         Problem {
             name: "quadratic",
@@ -195,6 +261,7 @@ fn problems() -> Vec<Problem> {
             fun: quadratic_fun,
             grad: quadratic_grad,
             hessp: quadratic_hessp,
+            hess: quadratic_hess,
         },
         Problem {
             name: "entropy",
@@ -203,6 +270,7 @@ fn problems() -> Vec<Problem> {
             fun: entropy_fun,
             grad: entropy_grad,
             hessp: entropy_hessp,
+            hess: entropy_hess,
         },
         Problem {
             name: "cosine_1d",
@@ -211,6 +279,7 @@ fn problems() -> Vec<Problem> {
             fun: cosine_1d_fun,
             grad: cosine_1d_grad,
             hessp: cosine_1d_hessp,
+            hess: cosine_1d_hess,
         },
         Problem {
             name: "himmelblau",
@@ -219,6 +288,7 @@ fn problems() -> Vec<Problem> {
             fun: himmelblau_fun,
             grad: himmelblau_grad,
             hessp: himmelblau_hessp,
+            hess: himmelblau_hess,
         },
     ]
 }
@@ -276,7 +346,20 @@ fn load_runs() -> Vec<ReferenceRun> {
 // Replay
 // ---------------------------------------------------------------------------
 
+/// How the caller computes the requested `H(x) · p`.
+#[derive(Clone, Copy)]
+enum HessKind {
+    /// A closed-form Hessian-vector product.
+    Product,
+    /// Form the dense `H(x)`, then multiply it by `p`.
+    Dense,
+}
+
 fn replay(problem: &Problem) -> TrustRegionState<Vec<f64>> {
+    replay_with(problem, HessKind::Product)
+}
+
+fn replay_with(problem: &Problem, kind: HessKind) -> TrustRegionState<Vec<f64>> {
     let cfg = TrustRegionConfig::scipy_default(problem.n);
     let mut state = TrustRegionState::new(&cfg, &mut (), problem.x0.to_vec());
     loop {
@@ -287,7 +370,10 @@ fn replay(problem: &Problem) -> TrustRegionState<Vec<f64>> {
                 state.tell(&cfg, &mut (), f, &g);
             }
             Step::HessVec { x, p } => {
-                let hp = (problem.hessp)(x, p);
+                let hp = match kind {
+                    HessKind::Product => (problem.hessp)(x, p),
+                    HessKind::Dense => dense_matvec(&(problem.hess)(x), p),
+                };
                 state.tell_hessp(&cfg, &mut (), &hp);
             }
             Step::Converged(_) => break,
@@ -452,35 +538,56 @@ fn trust_region_ncg_hessp_and_hess_paths_agree() {
 
 #[test]
 fn trust_region_ncg_our_hessp_hess_callers_same_path() {
-    // Our implementation produces identical paths regardless of whether the
-    // caller computes H·p via a dedicated hessp callable or by forming the
-    // full Hessian and multiplying. Both styles drive the same ask/tell
-    // protocol, so the trajectory must be bit-identical.
-    let probs = problems();
+    // A caller that forms the dense H(x) and multiplies it by p rounds differently from a
+    // closed-form H·p (the entropy problem sums in another order). The state machine must
+    // still follow the same path: same termination and counters, x within 1e-12.
     let mut errors: Vec<String> = Vec::new();
 
-    for prob in &probs {
-        // Style A: dedicated hessp callable (the replay above).
-        let state_a = replay(prob);
+    for prob in &problems() {
+        let product = replay_with(prob, HessKind::Product);
+        let dense = replay_with(prob, HessKind::Dense);
 
-        // Style B: full Hessian + matvec. We simulate this by wrapping the
-        // hessp callable — the state machine sees the same Step::HessVec
-        // requests and the same H·p values, so the path must be identical.
-        // (The caller's internal computation style is invisible to the state
-        // machine; this test verifies the state machine is deterministic.)
-        let state_b = replay(prob);
-
-        if state_a.x() != state_b.x() {
-            errors.push(format!("{}: x differs between caller styles", prob.name));
+        let x_ok = product
+            .x()
+            .iter()
+            .zip(dense.x())
+            .all(|(&a, &b)| (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0));
+        if !x_ok {
+            errors.push(format!(
+                "{}: x {:?} (product) vs {:?} (dense)",
+                prob.name,
+                product.x(),
+                dense.x()
+            ));
         }
-        if state_a.f().to_bits() != state_b.f().to_bits() {
-            errors.push(format!("{}: f differs between caller styles", prob.name));
+        if product.termination() != dense.termination() {
+            errors.push(format!(
+                "{}: termination {:?} vs {:?}",
+                prob.name,
+                product.termination(),
+                dense.termination()
+            ));
         }
-        if state_a.iterations() != state_b.iterations() {
-            errors.push(format!("{}: nit differs between caller styles", prob.name));
-        }
-        if state_a.hess_vec_requests() != state_b.hess_vec_requests() {
-            errors.push(format!("{}: nhev differs between caller styles", prob.name));
+        for (what, a, b) in [
+            ("nit", product.iterations(), dense.iterations()),
+            ("nfev", product.evaluations(), dense.evaluations()),
+            (
+                "njev",
+                product.gradient_requests(),
+                dense.gradient_requests(),
+            ),
+            (
+                "nhev",
+                product.hess_vec_requests(),
+                dense.hess_vec_requests(),
+            ),
+        ] {
+            if a != b {
+                errors.push(format!(
+                    "{}: {what} {a} (product) vs {b} (dense)",
+                    prob.name
+                ));
+            }
         }
     }
 
