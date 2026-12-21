@@ -8,7 +8,8 @@ use super::support::*;
 #[cfg(feature = "autodiff")]
 use crate::EagerFftOps;
 use crate::{
-    DhtOptions, DhtnOptions, FftOps, FftOptions, FftnOptions, R2rOptions, R2rnOptions, TracedFftOps,
+    DhtOptions, DhtnOptions, FftOps, FftOptions, FftnOptions, R2rOptions, R2rnOptions,
+    ShiftOptions, TracedFftOps,
 };
 
 /// A forwarding case.
@@ -79,6 +80,10 @@ pub(super) fn all() -> Vec<Case> {
     push!(fft, fft_with, FftOptions, real);
     push!(fft, fft_with, FftOptions, complex);
     push!(ifft, ifft_with, FftOptions, complex);
+    push!(hfft, hfft_with, FftOptions, complex);
+    push!(ihfft, ihfft_with, FftOptions, real);
+    push!(fftshift, fftshift_with, ShiftOptions, real);
+    push!(ifftshift, ifftshift_with, ShiftOptions, complex);
     push!(rfft, rfft_with, FftOptions, real);
     push!(irfft, irfft_with, FftOptions, complex);
     push!(fftn, fftn_with, FftnOptions, real);

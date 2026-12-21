@@ -103,6 +103,10 @@ Contract `a` with `b` over the given axis pairs (or the last/first `n` axes); fr
 | `r2rn` | FftOps | TracedFftOps | EagerFftOps | `r2rn`, `r2rn_with`, `r2rn_into` (overwrite) |
 | `dht` | FftOps | TracedFftOps | EagerFftOps | `dht`, `dht_with`, `dht_into` (overwrite) |
 | `dhtn` | FftOps | TracedFftOps | EagerFftOps | `dhtn`, `dhtn_with`, `dhtn_into` (overwrite) |
+| `hfft` | FftOps | TracedFftOps | EagerFftOps | `hfft`, `hfft_with` |
+| `ihfft` | FftOps | TracedFftOps | EagerFftOps | `ihfft`, `ihfft_with` |
+| `fftshift` | FftOps | TracedFftOps | EagerFftOps | `fftshift`, `fftshift_with` |
+| `ifftshift` | FftOps | TracedFftOps | EagerFftOps | `ifftshift`, `ifftshift_with` |
 
 ### fft
 
@@ -251,6 +255,54 @@ N-dimensional separable discrete Hartley transform (product of 1D DHTs) over `ax
 - Omissions:
   - lanes (`CpuEngine::with_lanes`): a DHT on a lane engine returns `Unsupported`
   - CUDA: returns `Unsupported` until a native provider is added (cuFFT has no DCT/DST)
+
+### hfft
+
+Hermitian forward transform; defaults to twice the half-signal length minus two. Explicit n crops or pads the half-signal and requires a concrete traced shape.
+
+- Options: `FftOptions`
+- Output: `R`
+- Dtypes: Complex32 or Complex64 to matching real precision.
+- Layout: Composed from same-placement tensor primitives; validated on CPU only.
+- Errors: `Validation`, `Unsupported`
+- Omissions:
+  - No destination-writing variant
+
+### ihfft
+
+Hermitian inverse transform; returns the nonnegative half of the signal.
+
+- Options: `FftOptions`
+- Output: `C`
+- Dtypes: f32 or f64 to matching complex precision.
+- Layout: Composed from same-placement tensor primitives; validated on CPU only.
+- Errors: `Validation`, `Unsupported`
+- Omissions:
+  - No destination-writing variant
+
+### fftshift
+
+Shift selected axes by half their length, rounded down; defaults to all axes and requires a concrete traced shape.
+
+- Options: `ShiftOptions`
+- Output: `V`
+- Dtypes: Preserves input dtype.
+- Layout: Composed from same-placement tensor primitives; validated on CPU only.
+- Errors: `Validation`, `Unsupported`
+- Omissions:
+  - No destination-writing variant
+
+### ifftshift
+
+Undo the shift of selected axes; defaults to all axes and requires a concrete traced shape.
+
+- Options: `ShiftOptions`
+- Output: `V`
+- Dtypes: Preserves input dtype.
+- Layout: Composed from same-placement tensor primitives; validated on CPU only.
+- Errors: `Validation`, `Unsupported`
+- Omissions:
+  - No destination-writing variant
 
 ### Exceptions
 

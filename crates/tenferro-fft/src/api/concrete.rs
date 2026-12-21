@@ -124,6 +124,78 @@ entries! {
     irfftn, n_axes, FftnOptions, concrete_irfft_operation, wrap_real, Re;
 }
 
+pub(crate) fn hfft<X: AsView + ?Sized>(a: &X, o: &FftOptions, e: &mut dyn Engine) -> Res<Re<X>>
+where
+    X::Repr: FftRepr,
+{
+    concrete_irfft_operation("hfft", a.as_read().dtype())?;
+    let input = a.as_read();
+    let resized = super::spectrum_resize(input.shape(), o)?
+        .map(|c| e.pad_read(input.clone(), &c))
+        .transpose()?;
+    let x = e.conj_read(resized.as_ref().map_or(input, AsView::as_read))?;
+    <X::Repr as FftRepr>::wrap_real(irfft(&x, &o.norm(o.norm.c2c_adjoint()), e)?)
+}
+
+pub(crate) fn ihfft<X: AsView + ?Sized>(a: &X, o: &FftOptions, e: &mut dyn Engine) -> Res<Cx<X>>
+where
+    X::Repr: FftRepr,
+{
+    let x = one_axis(
+        a.as_read(),
+        "ihfft",
+        concrete_rfft_operation,
+        &o.norm(o.norm.c2c_adjoint()),
+        e,
+    )?;
+    <X::Repr as FftRepr>::wrap_complex(e.conj_read(x.as_read())?)
+}
+
+fn shift<X: AsView + ?Sized>(
+    a: &X,
+    o: &crate::ShiftOptions,
+    e: &mut dyn Engine,
+    inverse: bool,
+) -> Res<Val<X>> {
+    let a = a.as_read();
+    let op = if inverse { "ifftshift" } else { "fftshift" };
+    let mut result: Option<Tensor> = None;
+    for (axis, tail, head) in super::shift_slices(op, a.shape(), o, inverse)? {
+        let input = result.as_ref().map_or_else(|| a.clone(), AsView::as_read);
+        let tail = e.slice_read(input.clone(), &tail)?;
+        let head = e.slice_read(input, &head)?;
+        result = Some(e.concatenate_read(&[tail.as_read(), head.as_read()], axis)?);
+    }
+    let result = match result {
+        Some(t) => t,
+        None => e.slice_read(
+            a.clone(),
+            &tenferro_tensor::SliceConfig {
+                starts: vec![0; a.shape().len()],
+                limits: a.shape().to_vec(),
+                strides: vec![1; a.shape().len()],
+            },
+        )?,
+    };
+    <X::Repr as tenferro_tensor::Repr>::wrap_value(result)
+}
+
+pub(crate) fn fftshift<X: AsView + ?Sized>(
+    a: &X,
+    o: &crate::ShiftOptions,
+    e: &mut dyn Engine,
+) -> Res<Val<X>> {
+    shift(a, o, e, false)
+}
+
+pub(crate) fn ifftshift<X: AsView + ?Sized>(
+    a: &X,
+    o: &crate::ShiftOptions,
+    e: &mut dyn Engine,
+) -> Res<Val<X>> {
+    shift(a, o, e, true)
+}
+
 // `_into` destinations follow the result representation, including real/complex changes.
 macro_rules! into_entries {
     ($($name:ident, $kind:ident, $options:ty, $operation:path, $out:ident;)*) => {$(

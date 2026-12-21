@@ -66,6 +66,44 @@ pub(crate) fn ifftn(a: &T, o: &FftnOptions) -> Result<T> {
     n_axes("ifftn", a, FftOperation::C2cInverse, o)
 }
 
+pub(crate) fn hfft(a: &T, o: &FftOptions) -> Result<T> {
+    crate::concrete_irfft_operation("hfft", a.dtype())?;
+    let a = match o.n {
+        Some(_) => match super::spectrum_resize(&a.concrete_shape()?, o)? {
+            Some(c) => a.pad(c)?,
+            None => a.clone(),
+        },
+        None => a.clone(),
+    }
+    .conj()?;
+    irfft(&a, &o.norm(o.norm.c2c_adjoint()))
+}
+
+pub(crate) fn ihfft(a: &T, o: &FftOptions) -> Result<T> {
+    let a = rfft(a, &o.norm(o.norm.c2c_adjoint()))?;
+    a.conj()
+}
+
+fn shift(a: &T, o: &crate::ShiftOptions, inverse: bool) -> Result<T> {
+    let op = if inverse { "ifftshift" } else { "fftshift" };
+    let slices = super::shift_slices(op, &a.concrete_shape()?, o, inverse)?;
+    let mut a = a.clone();
+    for (axis, tail, head) in slices {
+        let tail = a.slice(tail)?;
+        let head = a.slice(head)?;
+        a = T::concatenate(&[&tail, &head], axis as isize)?;
+    }
+    Ok(a)
+}
+
+pub(crate) fn fftshift(a: &T, o: &crate::ShiftOptions) -> Result<T> {
+    shift(a, o, false)
+}
+
+pub(crate) fn ifftshift(a: &T, o: &crate::ShiftOptions) -> Result<T> {
+    shift(a, o, true)
+}
+
 pub(crate) fn rfftn(a: &T, o: &FftnOptions) -> Result<T> {
     require_runtime_dtype("rfftn", a.dtype(), REAL, "F32 or F64")?;
     n_axes("rfftn", a, FftOperation::R2cOnesided, o)

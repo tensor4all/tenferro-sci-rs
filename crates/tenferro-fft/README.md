@@ -74,3 +74,18 @@ FFTW is GPL-2.0-or-later and commercial licenses are available. The feature is
 off by default and loads an independently installed runtime. Runtime loading
 does not by itself exempt a combined work from the GPL. Evaluate FFTW's license
 terms before distributing software that enables the FFTW provider. See [NOTICE](NOTICE).
+
+### Hermitian transforms, grids and shifts
+
+| SciPy (`scipy.fft`) | tenferro-fft |
+| --- | --- |
+| `hfft`, `ihfft` | `FftOps`, `TracedFftOps`, `EagerFftOps` methods |
+| `fftshift`, `ifftshift` | Same traits; `ShiftOptions` selects axes |
+| `fftfreq`, `rfftfreq` | Free functions; `_with` selects spacing and dtype |
+
+Eager methods require `autodiff`. The transforms and shifts are compositions
+of existing tensor operations; this extension is validated on CPU only.
+Traced shifts and traced `hfft` with explicit `n` require concrete extents.
+Frequency grids are CPU host constants (f64, spacing 1 by default). Insert
+them into the caller's trace or eager session as constants; there is no
+tensor input to differentiate.

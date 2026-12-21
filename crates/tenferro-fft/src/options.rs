@@ -584,3 +584,15 @@ impl DhtnOptions {
         self
     }
 }
+
+/// Axes to shift; `None` shifts all axes, `Some(vec![])` shifts none.
+///
+/// ```
+/// use tenferro_fft::ShiftOptions;
+/// assert_eq!(ShiftOptions::default().axes, None);
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShiftOptions {
+    /// Selected axes; negative axes count from the end.
+    pub axes: Option<Vec<isize>>,
+}

@@ -7,7 +7,9 @@
 
 use tenferro_runtime::extension::api_ops;
 
-use crate::{DhtOptions, DhtnOptions, FftOptions, FftnOptions, R2rOptions, R2rnOptions};
+use crate::{
+    DhtOptions, DhtnOptions, FftOptions, FftnOptions, R2rOptions, R2rnOptions, ShiftOptions,
+};
 
 api_ops! {
     family: fft;
@@ -30,7 +32,7 @@ api_ops! {
         forward: crate::api::concrete;
     }
     layer traced {
-        trait_doc: "FFTs on traced tensors: each call records one FFT node and returns its traced result; execution happens when the graph is prepared and run.";
+        trait_doc: "FFTs on traced tensors: calls record FFT nodes or compositions of tensor primitives and returns its traced result; execution happens when the graph is prepared and run.";
         trait_def: pub trait TracedFftOps;
         impl_def: impl TracedFftOps for tenferro_runtime::TracedTensor;
         method_where: [];
@@ -913,7 +915,7 @@ assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, -2.0]);
             "CUDA: returns `Unsupported` until a native provider is added (cuFFT has no DCT/DST)"
         ];
         example concrete: r#"use tenferro_cpu::CpuEngine;
-use tenferro_fft::{FftOps, R2rKind, R2rnOptions};
+use tenferro_fft::{FftOps, R2rKind, R2rnOptions, ShiftOptions};
 use tenferro_tensor::Tensor;
 
 let mut engine = CpuEngine::serial();
@@ -957,7 +959,7 @@ assert_eq!(z.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
 # Ok::<(), Box<dyn std::error::Error>>(())"#;
         example eager: r#"use tenferro_ad::EagerRuntime;
 use tenferro_cpu::CpuEngine;
-use tenferro_fft::{EagerFftOps, R2rKind, R2rnOptions};
+use tenferro_fft::{EagerFftOps, R2rKind, R2rnOptions, ShiftOptions};
 use tenferro_tensor::Tensor;
 
 let runtime = EagerRuntime::new()?;
@@ -1117,6 +1119,126 @@ assert_eq!(y.value()?.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
 assert_eq!(z.value()?.as_slice::<f64>()?, &[4.0, 0.0, 0.0, 0.0]);
 # Ok::<(), tenferro_ad::Error>(())"#;
     }
+    op hfft {
+        summary: "Hermitian forward transform; defaults to twice the half-signal length minus two. Explicit n crops or pads the half-signal and requires a concrete traced shape.";
+        operands: (a);
+        options: FftOptions;
+        output: R;
+        dtypes: "Complex32 or Complex64 to matching real precision.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Composed from same-placement tensor primitives; validated on CPU only.";
+        omissions: ["No destination-writing variant"];
+        errors: [Validation, Unsupported];
+        example concrete: r#"use tenferro_fft::FftOps;
+let x = tenferro_tensor::Tensor::from_vec_col_major([2], vec![num_complex::Complex64::new(1., 0.); 2])?;
+assert_eq!(x.hfft(&mut tenferro_cpu::CpuEngine::serial())?.shape(), &[2]);
+# Ok::<(), tenferro_tensor::Error>(())"#;
+        example traced: r#"use tenferro_fft::TracedFftOps;
+let trace = tenferro_runtime::TraceContext::new();
+let x = trace.from_vec_col_major([2], vec![num_complex::Complex64::new(1., 0.); 2])?;
+assert_eq!(x.hfft()?.concrete_shape()?, vec![2]);
+# Ok::<(), tenferro_runtime::Error>(())"#;
+        example eager: r#"use tenferro_fft::EagerFftOps;
+let rt = tenferro_ad::EagerRuntime::new()?;
+rt.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+    let x = s.constant_from(tenferro_tensor::Tensor::from_vec_col_major([2], vec![num_complex::Complex64::new(1., 0.); 2])?)?;
+    assert_eq!(s.hfft(&x)?.shape(), &[2]);
+    Ok::<_, tenferro_ad::Error>(())
+})?;
+# Ok::<(), tenferro_ad::Error>(())"#;
+    }
+
+    op ihfft {
+        summary: "Hermitian inverse transform; returns the nonnegative half of the signal.";
+        operands: (a);
+        options: FftOptions;
+        output: C;
+        dtypes: "f32 or f64 to matching complex precision.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Composed from same-placement tensor primitives; validated on CPU only.";
+        omissions: ["No destination-writing variant"];
+        errors: [Validation, Unsupported];
+        example concrete: r#"use tenferro_fft::FftOps;
+let x = tenferro_tensor::Tensor::from_vec_col_major([2], vec![1.0_f64; 2])?;
+assert_eq!(x.ihfft(&mut tenferro_cpu::CpuEngine::serial())?.shape(), &[2]);
+# Ok::<(), tenferro_tensor::Error>(())"#;
+        example traced: r#"use tenferro_fft::TracedFftOps;
+let trace = tenferro_runtime::TraceContext::new();
+let x = trace.from_vec_col_major([2], vec![1.0_f64; 2])?;
+assert_eq!(x.ihfft()?.concrete_shape()?, vec![2]);
+# Ok::<(), tenferro_runtime::Error>(())"#;
+        example eager: r#"use tenferro_fft::EagerFftOps;
+let rt = tenferro_ad::EagerRuntime::new()?;
+rt.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+    let x = s.constant_from(tenferro_tensor::Tensor::from_vec_col_major([2], vec![1.0_f64; 2])?)?;
+    assert_eq!(s.ihfft(&x)?.shape(), &[2]);
+    Ok::<_, tenferro_ad::Error>(())
+})?;
+# Ok::<(), tenferro_ad::Error>(())"#;
+    }
+
+    op fftshift {
+        summary: "Shift selected axes by half their length, rounded down; defaults to all axes and requires a concrete traced shape.";
+        operands: (a);
+        options: ShiftOptions;
+        output: V;
+        dtypes: "Preserves input dtype.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Composed from same-placement tensor primitives; validated on CPU only.";
+        omissions: ["No destination-writing variant"];
+        errors: [Validation, Unsupported];
+        example concrete: r#"use tenferro_fft::FftOps;
+let x = tenferro_tensor::Tensor::from_vec_col_major([2], vec![1.0_f64; 2])?;
+assert_eq!(x.fftshift(&mut tenferro_cpu::CpuEngine::serial())?.shape(), &[2]);
+# Ok::<(), tenferro_tensor::Error>(())"#;
+        example traced: r#"use tenferro_fft::TracedFftOps;
+let trace = tenferro_runtime::TraceContext::new();
+let x = trace.from_vec_col_major([2], vec![1.0_f64; 2])?;
+assert_eq!(x.fftshift()?.concrete_shape()?, vec![2]);
+# Ok::<(), tenferro_runtime::Error>(())"#;
+        example eager: r#"use tenferro_fft::EagerFftOps;
+let rt = tenferro_ad::EagerRuntime::new()?;
+rt.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+    let x = s.constant_from(tenferro_tensor::Tensor::from_vec_col_major([2], vec![1.0_f64; 2])?)?;
+    assert_eq!(s.fftshift(&x)?.shape(), &[2]);
+    Ok::<_, tenferro_ad::Error>(())
+})?;
+# Ok::<(), tenferro_ad::Error>(())"#;
+    }
+
+    op ifftshift {
+        summary: "Undo the shift of selected axes; defaults to all axes and requires a concrete traced shape.";
+        operands: (a);
+        options: ShiftOptions;
+        output: V;
+        dtypes: "Preserves input dtype.";
+        layers: [concrete, traced, eager];
+        into: [];
+        layout: "Composed from same-placement tensor primitives; validated on CPU only.";
+        omissions: ["No destination-writing variant"];
+        errors: [Validation, Unsupported];
+        example concrete: r#"use tenferro_fft::FftOps;
+let x = tenferro_tensor::Tensor::from_vec_col_major([2], vec![1.0_f64; 2])?;
+assert_eq!(x.ifftshift(&mut tenferro_cpu::CpuEngine::serial())?.shape(), &[2]);
+# Ok::<(), tenferro_tensor::Error>(())"#;
+        example traced: r#"use tenferro_fft::TracedFftOps;
+let trace = tenferro_runtime::TraceContext::new();
+let x = trace.from_vec_col_major([2], vec![1.0_f64; 2])?;
+assert_eq!(x.ifftshift()?.concrete_shape()?, vec![2]);
+# Ok::<(), tenferro_runtime::Error>(())"#;
+        example eager: r#"use tenferro_fft::EagerFftOps;
+let rt = tenferro_ad::EagerRuntime::new()?;
+rt.with_eager_session(&mut tenferro_cpu::CpuEngine::serial(), |s| {
+    let x = s.constant_from(tenferro_tensor::Tensor::from_vec_col_major([2], vec![1.0_f64; 2])?)?;
+    assert_eq!(s.ifftshift(&x)?.shape(), &[2]);
+    Ok::<_, tenferro_ad::Error>(())
+})?;
+# Ok::<(), tenferro_ad::Error>(())"#;
+    }
+
     exceptions {
         E01 {
             symbols: [

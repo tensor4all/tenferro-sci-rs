@@ -33,7 +33,7 @@ fn every_registry_entry_has_a_forwarding_case() {
             );
         }
     }
-    assert_eq!(API_OPS.len(), 12);
+    assert_eq!(API_OPS.len(), 16);
     assert!(API_LAYERS.iter().any(|(name, _)| *name == "concrete"));
 }
 
@@ -55,7 +55,9 @@ fn op_and_op_with_default_options_agree_bit_for_bit() {
 
 #[test]
 fn every_operation_declares_only_overwrite_into() {
-    assert!(API_OPS.iter().all(|op| op.into == ["overwrite"]));
+    assert!(API_OPS
+        .iter()
+        .all(|op| op.into.is_empty() || op.into == ["overwrite"]));
 }
 
 // ---------------------------------------------------------- 2. input shapes
@@ -565,8 +567,22 @@ fn options_exist_exactly_for_the_operations_that_declare_them() {
     assert_eq!(
         with_options,
         [
-            "dht", "dhtn", "fft", "fftn", "ifft", "ifftn", "irfft", "irfftn", "r2r", "r2rn",
-            "rfft", "rfftn"
+            "dht",
+            "dhtn",
+            "fft",
+            "fftn",
+            "fftshift",
+            "hfft",
+            "ifft",
+            "ifftn",
+            "ifftshift",
+            "ihfft",
+            "irfft",
+            "irfftn",
+            "r2r",
+            "r2rn",
+            "rfft",
+            "rfftn"
         ]
     );
 
@@ -575,6 +591,10 @@ fn options_exist_exactly_for_the_operations_that_declare_them() {
     // empty one.
     let defaults: &[(&str, String)] = &[
         ("FftOptions", format!("{:?}", crate::FftOptions::default())),
+        (
+            "ShiftOptions",
+            format!("{:?}", crate::ShiftOptions::default()),
+        ),
         (
             "FftnOptions",
             format!("{:?}", crate::FftnOptions::default()),
