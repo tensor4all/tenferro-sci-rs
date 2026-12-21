@@ -4,7 +4,7 @@
 //! Provenance: translated from SciPy v1.16.3 (commit
 //! `b9105ccc2237f57acb1060202cd77f6dd264fb34`),
 //! `scipy/optimize/_lsq/dogbox.py` (`dogbox`, `dogleg_step`,
-//! `find_intersection`, `lsmr_operator`) and its helpers in
+//! `find_intersection`) and its helpers in
 //! `scipy/optimize/_lsq/common.py`. The dense Gauss-Newton least-squares solve
 //! uses `colmat`'s SVD least-squares solver with SciPy's `rcond=-1` cut-off
 //! (machine epsilon relative to the largest singular value).
@@ -19,23 +19,13 @@ use super::common::{
     in_bounds, loss_cost, minimize_quadratic_1d, norm2, norm_inf, resolve_scale,
     scale_for_robust_loss, step_size_to_bound, update_tr_radius, EPS,
 };
-use super::{Error, Evaluator, LeastSquaresStatus, Loss, Report, XScale};
+use super::{Error, Evaluator, LeastSquaresStatus, Report, SolverOptions};
 
 struct Trial {
     x: Vec<f64>,
     f: Vec<f64>,
     cost: f64,
     on_bound: Vec<i8>,
-}
-
-pub(super) struct DogboxOptions<'a> {
-    pub ftol: f64,
-    pub xtol: f64,
-    pub gtol: f64,
-    pub max_nfev: usize,
-    pub loss: Loss,
-    pub f_scale: f64,
-    pub x_scale: &'a XScale,
 }
 
 fn dense_lstsq(jac: &[f64], m: usize, n: usize, rhs: &[f64]) -> Result<Vec<f64>, Error> {
@@ -190,7 +180,7 @@ pub(super) fn dogbox<F, J>(
     x0: &[f64],
     lb: &[f64],
     ub: &[f64],
-    options: &DogboxOptions<'_>,
+    options: &SolverOptions<'_>,
 ) -> Result<(Report, Vec<f64>), Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
@@ -244,6 +234,9 @@ where
             }
         }
         g_norm = norm_inf(&g);
+        if !g_norm.is_finite() {
+            return Err(Error::NonFiniteResult);
+        }
         if g_norm < options.gtol {
             termination_status = Some(LeastSquaresStatus::Gtol);
         }
@@ -298,15 +291,27 @@ where
                 -evaluate_quadratic(&j_free, m, n_free, &g_free, &step_free, None)
             };
             let x_plus: Vec<f64> = x.iter().zip(&step).map(|(&xi, &si)| xi + si).collect();
-            let x_new = clip_to_bounds(&x_plus, lb, ub);
-            let f_new = evaluator.trial_residual(&x_new)?;
-            nfev += 1;
+            let mut x_new = clip_to_bounds(&x_plus, lb, ub);
+            for (k, &original) in free_indices.iter().enumerate() {
+                if on_bound_free[k] == -1 {
+                    x_new[original] = lb[original];
+                } else if on_bound_free[k] == 1 {
+                    x_new[original] = ub[original];
+                }
+            }
             let scaled_step: Vec<f64> = step
                 .iter()
                 .zip(&scale_inv)
                 .map(|(&si, &inv)| si * inv)
                 .collect();
             let step_h_norm = norm_inf(&scaled_step);
+            if !x_new.iter().all(|value| value.is_finite()) {
+                nfev += 1;
+                delta = 0.25 * step_h_norm;
+                continue;
+            }
+            let f_new = evaluator.trial_residual(&x_new)?;
+            nfev += 1;
             if !f_new.iter().all(|value| value.is_finite()) {
                 delta = 0.25 * step_h_norm;
                 continue;
@@ -348,24 +353,10 @@ where
             for (k, &original) in free_indices.iter().enumerate() {
                 on_bound[original] = trial.on_bound[k];
             }
-            let mut x_snapped = trial.x.clone();
-            for i in 0..n {
-                if on_bound[i] == -1 {
-                    x_snapped[i] = lb[i];
-                } else if on_bound[i] == 1 {
-                    x_snapped[i] = ub[i];
-                }
-            }
-            let same_point = x_snapped == trial.x;
-            x = x_snapped;
+            x = trial.x;
             f_true = trial.f;
             cost = trial.cost;
-            let f0 = if same_point {
-                Some(f_true.as_slice())
-            } else {
-                None
-            };
-            jac = evaluator.jacobian(&x, f0)?;
+            jac = evaluator.jacobian(&x, Some(&f_true))?;
             f = f_true.clone();
             scale_for_robust_loss(options.loss, &mut jac, &mut f, m, n, options.f_scale);
             g = compute_grad(&jac, &f, m, n);

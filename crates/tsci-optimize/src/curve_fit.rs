@@ -14,15 +14,18 @@
 //! (`L Lᵀ = C`) through `colmat`.
 //!
 //! Parameter covariance `pcov` is estimated from the weighted Jacobian `J` at
-//! the converged solution by a thin SVD through `colmat`:
-//! `pcov = V Σ⁻² Vᵀ`, using SciPy's singular-value cut-off
-//! `threshold = f64::EPSILON * max(m, n) * s[0]`. When the Jacobian is
-//! rank-deficient (`s[0] <= 0` or any singular value `<= threshold`), when
-//! `absolute_sigma` is `false` and `m <= n`, or when intermediate values
-//! overflow, every entry of `pcov` is set to `f64::INFINITY` and
-//! [`Report::covariance_indeterminate`] is `true` (matching SciPy's
-//! `OptimizeWarning` behavior). Otherwise, when `absolute_sigma` is `false`,
-//! `pcov` is scaled by the reduced residual variance `chisq / (m - n)`.
+//! the converged solution by a thin SVD through `colmat` with SciPy's
+//! singular-value cut-off `threshold = f64::EPSILON * max(m, n) * s[0]`. For
+//! `method="lm"`, `pcov = V Σ⁻² Vᵀ`; a rank-deficient Jacobian
+//! (`s[0] <= 0` or any singular value `<= threshold`) or non-finite intermediate
+//! value sets every entry to `f64::INFINITY` with
+//! [`Report::covariance_indeterminate`] `true`. For `trf`/`dogbox`, `pcov` uses
+//! SciPy's Moore–Penrose branch: singular values at or below the cut-off are
+//! dropped, so a rank-deficient fit keeps the finite pseudoinverse covariance
+//! with zero null directions. When `absolute_sigma` is `false`, `pcov` is
+//! scaled by `2 * least_squares.cost / (m - n)` (equal to the raw weighted
+//! residual variance `chisq / (m - n)` for linear loss); `m <= n` yields
+//! `+inf` `pcov` and `covariance_indeterminate = true`.
 //!
 //! # SciPy mapping
 //!
@@ -38,12 +41,18 @@
 //! Deliberate API differences from SciPy:
 //!
 //! - `p0` is required because Rust closures do not expose parameter count via
-//!   runtime introspection; pass `&vec![1.0; n]` to match SciPy's `p0=None`.
+//!   runtime introspection; pass `&vec![1.0; n]` for unbounded fits to match
+//!   SciPy's all-ones `p0=None`. For bounded fits SciPy's `p0=None` uses
+//!   `_initialize_feasible` (bound midpoint, or `lb + 1` / `ub - 1`), so pass
+//!   that point explicitly.
 //! - `method` and `bounds` live in [`Options::solver`]
 //!   ([`crate::least_squares::Options::method`] and
 //!   [`crate::least_squares::Options::bounds`]); there is no second copy on
 //!   [`Options`]. `method: None` resolves to `lm` without finite bounds and
 //!   `trf` with them; an explicit `lm` with finite bounds is rejected.
+//!   Migration: the former `curve_fit::Options::method` field moved to
+//!   `solver.method`, and `least_squares::Options::x_scale: Some(v)` is now
+//!   `least_squares::XScale::Fixed(v)`.
 //! - `Sigma::Scalar` and `Sigma::StdDev` require finite strictly positive standard
 //!   deviations rather than dividing by zero.
 //!
@@ -165,7 +174,9 @@ pub struct Options {
     /// Observation uncertainty (`None` uses uniform unit weights).
     pub sigma: Option<Sigma>,
     /// If `true`, `sigma` is treated in an absolute sense (`pcov = V Σ⁻² Vᵀ`).
-    /// If `false` (default), `pcov` is scaled by the reduced residual variance `chisq / (m - n)`.
+    /// If `false` (default), `pcov` is scaled by
+    /// `2 * least_squares.cost / (m - n)` (equal to the raw weighted residual
+    /// variance `chisq / (m - n)` for linear loss).
     pub absolute_sigma: bool,
     /// Handling of `NaN` values in `xdata` and `ydata`.
     pub nan_policy: NanPolicy,
@@ -200,9 +211,12 @@ pub struct Report {
     /// (`pcov[i + j * n] = Cov(popt[i], popt[j])`).
     ///
     /// Filled with `f64::INFINITY` whenever [`Self::covariance_indeterminate`] is `true`.
+    /// For `trf`/`dogbox` a rank-deficient Jacobian gives the finite Moore–Penrose
+    /// pseudoinverse covariance instead of `+inf`.
     pub pcov: Vec<f64>,
-    /// `true` when `pcov` could not be estimated (rank-deficient Jacobian under SciPy's SVD
-    /// cut-off, `m <= n` with `absolute_sigma = false`, or non-finite intermediate values).
+    /// `true` when `pcov` could not be estimated (`method="lm"` rank-deficient Jacobian under
+    /// SciPy's SVD cut-off, `m <= n` with `absolute_sigma = false`, or non-finite intermediate
+    /// values).
     pub covariance_indeterminate: bool,
     /// Weighted residual vector at `popt` (`fvec` in SciPy's `infodict`).
     pub fvec: Vec<f64>,
@@ -215,7 +229,8 @@ pub struct Report {
     pub status: LeastSquaresStatus,
     /// Residual evaluation count using `least_squares`'s SciPy convention (excluding FD probes).
     pub nfev: usize,
-    /// Analytic Jacobian evaluation count (`None` for finite differences).
+    /// Jacobian evaluation count: `None` for finite-difference `method="lm"`,
+    /// `Some` for analytic `lm` and for every `trf`/`dogbox` run.
     pub njev: Option<usize>,
     /// Actual number of model callback calls, including finite-difference probes.
     pub function_evaluations: usize,
@@ -657,126 +672,87 @@ fn compute_pcov(
         .map_err(|_| Error::SvdDidNotConverge)?;
     let s = svd.S().column_vector();
     let v = svd.V();
-
-    match policy {
+    let k = m.min(n);
+    let kept: Vec<usize> = match policy {
         RankPolicy::LmCutoff => {
             let s0 = s[0];
             if !s0.is_finite() || s0 <= 0.0 {
                 return indeterminate();
             }
-            // SciPy's LM covariance cut-off: eps * max(m, n) * s[0].
             let threshold = f64::EPSILON * (m.max(n) as f64) * s0;
-            if (0..n).any(|k| !s[k].is_finite() || s[k] <= threshold) {
+            if (0..n).any(|index| !s[index].is_finite() || s[index] <= threshold) {
                 return indeterminate();
             }
             if !absolute_sigma && m <= n {
                 return indeterminate();
             }
-            let mut w = Mat::<f64>::zeros(n, n);
-            for k in 0..n {
-                for i in 0..n {
-                    w[(i, k)] = v[(i, k)] / s[k];
-                    if !w[(i, k)].is_finite() {
-                        return indeterminate();
-                    }
-                }
-            }
-            let mut pcov_mat = Mat::<f64>::zeros(n, n);
-            matmul(
-                pcov_mat.as_mut(),
-                Accum::Replace,
-                w.as_ref(),
-                w.as_ref().transpose(),
-                1.0,
-                Par::Seq,
-            );
-            let mut pcov = Vec::with_capacity(n * n);
-            for j in 0..n {
-                for i in 0..n {
-                    let val = pcov_mat[(i, j)];
-                    if !val.is_finite() {
-                        return indeterminate();
-                    }
-                    pcov.push(val);
-                }
-            }
-            if !absolute_sigma {
-                let s_sq = cost_for_scaling / ((m - n) as f64);
-                if !s_sq.is_finite() {
-                    return indeterminate();
-                }
-                if s_sq == 0.0 {
-                    pcov.fill(0.0);
-                } else {
-                    for val in &mut pcov {
-                        *val *= s_sq;
-                        if !val.is_finite() {
-                            return indeterminate();
-                        }
-                    }
-                }
-            }
-            Ok((pcov, false))
+            (0..n).collect()
         }
         RankPolicy::MoorePenrose => {
-            let k = m.min(n);
             let s0 = if k > 0 { s[0] } else { 0.0 };
             let threshold = if s0.is_finite() {
                 f64::EPSILON * (m.max(n) as f64) * s0
             } else {
                 0.0
             };
-            let kept: Vec<usize> = (0..k).filter(|&index| s[index] > threshold).collect();
-            let mut pcov_mat = Mat::<f64>::zeros(n, n);
-            if !kept.is_empty() {
-                let mut w = Mat::<f64>::zeros(n, kept.len());
-                for (column, &index) in kept.iter().enumerate() {
-                    for row in 0..n {
-                        w[(row, column)] = v[(row, index)] / s[index];
-                    }
+            (0..k).filter(|&index| s[index] > threshold).collect()
+        }
+    };
+
+    let mut pcov_mat = Mat::<f64>::zeros(n, n);
+    if !kept.is_empty() {
+        let mut w = Mat::<f64>::zeros(n, kept.len());
+        for (column, &index) in kept.iter().enumerate() {
+            for row in 0..n {
+                let value = v[(row, index)] / s[index];
+                if !value.is_finite() {
+                    return indeterminate();
                 }
-                matmul(
-                    pcov_mat.as_mut(),
-                    Accum::Replace,
-                    w.as_ref(),
-                    w.as_ref().transpose(),
-                    1.0,
-                    Par::Seq,
-                );
+                w[(row, column)] = value;
             }
-            let mut pcov = Vec::with_capacity(n * n);
-            let mut has_nan = false;
-            for column in 0..n {
-                for row in 0..n {
-                    let val = pcov_mat[(row, column)];
-                    if val.is_nan() {
-                        has_nan = true;
-                    }
-                    pcov.push(val);
-                }
-            }
-            if has_nan {
+        }
+        matmul(
+            pcov_mat.as_mut(),
+            Accum::Replace,
+            w.as_ref(),
+            w.as_ref().transpose(),
+            1.0,
+            Par::Seq,
+        );
+    }
+
+    let reject_non_finite = policy == RankPolicy::LmCutoff;
+    let mut pcov = Vec::with_capacity(n * n);
+    for column in 0..n {
+        for row in 0..n {
+            let value = pcov_mat[(row, column)];
+            if (reject_non_finite && !value.is_finite()) || value.is_nan() {
                 return indeterminate();
             }
-            if !absolute_sigma {
-                if m > n {
-                    let s_sq = cost_for_scaling / ((m - n) as f64);
-                    if !s_sq.is_finite() {
-                        return indeterminate();
-                    }
-                    for val in &mut pcov {
-                        *val *= s_sq;
-                        if !val.is_finite() {
-                            return indeterminate();
-                        }
-                    }
-                } else {
+            pcov.push(value);
+        }
+    }
+
+    if !absolute_sigma {
+        if m <= n {
+            return indeterminate();
+        }
+        let s_sq = cost_for_scaling / ((m - n) as f64);
+        if !s_sq.is_finite() {
+            return indeterminate();
+        }
+        if s_sq == 0.0 {
+            pcov.fill(0.0);
+        } else {
+            for value in &mut pcov {
+                *value *= s_sq;
+                if !value.is_finite() {
                     return indeterminate();
                 }
             }
-            Ok((pcov, false))
         }
     }
+    Ok((pcov, false))
 }
 
 fn bounds_are_bounded(bounds: Option<&Bounds>) -> bool {

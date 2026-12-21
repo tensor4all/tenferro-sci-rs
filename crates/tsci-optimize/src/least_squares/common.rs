@@ -12,7 +12,7 @@ use colmat::linalg::matmul::matmul;
 use colmat::mat::{MatMut, MatRef};
 use colmat::{Accum, Par};
 
-use super::{Error, LeastSquaresStatus, Loss};
+use super::{LeastSquaresStatus, Loss};
 
 pub(super) const EPS: f64 = f64::EPSILON;
 
@@ -41,7 +41,14 @@ pub(super) fn norm2(x: &[f64]) -> f64 {
 }
 
 pub(super) fn norm_inf(x: &[f64]) -> f64 {
-    x.iter().fold(0.0_f64, |max, value| max.max(value.abs()))
+    x.iter().fold(0.0_f64, |max, value| {
+        let absolute = value.abs();
+        if max.is_nan() || absolute.is_nan() {
+            f64::NAN
+        } else {
+            max.max(absolute)
+        }
+    })
 }
 
 pub(super) fn matvec(a: &[f64], rows: usize, cols: usize, x: &[f64]) -> Vec<f64> {
@@ -254,8 +261,8 @@ pub(super) fn solve_lsq_trust_region(
     s: &[f64],
     v: MatRef<'_, f64>,
     delta: f64,
-    initial_alpha: Option<f64>,
-) -> Result<(Vec<f64>, f64, usize), Error> {
+    initial_alpha: f64,
+) -> (Vec<f64>, f64) {
     let suf: Vec<f64> = s.iter().zip(uf).map(|(s_i, u_i)| s_i * u_i).collect();
     let full_rank = if m >= n {
         let threshold = EPS * (m as f64) * s[0];
@@ -271,7 +278,7 @@ pub(super) fn solve_lsq_trust_region(
             *value = -*value;
         }
         if norm2(&p) <= delta {
-            return Ok((p, 0.0, 0));
+            return (p, 0.0);
         }
     }
 
@@ -284,17 +291,13 @@ pub(super) fn solve_lsq_trust_region(
         alpha_lower = 0.0;
     }
 
-    let mut alpha = match initial_alpha {
-        None => (0.001 * alpha_upper).max((alpha_lower * alpha_upper).sqrt()),
-        Some(value) if !full_rank && value == 0.0 => {
-            (0.001 * alpha_upper).max((alpha_lower * alpha_upper).sqrt())
-        }
-        Some(value) => value,
+    let mut alpha = if !full_rank && initial_alpha == 0.0 {
+        (0.001 * alpha_upper).max((alpha_lower * alpha_upper).sqrt())
+    } else {
+        initial_alpha
     };
 
-    let mut iterations = 0;
-    for it in 0..10 {
-        iterations = it + 1;
+    for _ in 0..10 {
         if alpha < alpha_lower || alpha > alpha_upper {
             alpha = (0.001 * alpha_upper).max((alpha_lower * alpha_upper).sqrt());
         }
@@ -321,7 +324,7 @@ pub(super) fn solve_lsq_trust_region(
     for value in &mut p {
         *value = -*value * scale;
     }
-    Ok((p, alpha, iterations))
+    (p, alpha)
 }
 
 pub(super) fn build_quadratic_1d(
@@ -464,27 +467,60 @@ pub(super) fn update_tr_radius(
 }
 
 fn loss_terms(loss: Loss, f: f64, f_scale: f64) -> (f64, f64, f64) {
-    let z = (f / f_scale) * (f / f_scale);
+    let u = (f / f_scale).abs();
+    let z = u * u;
+    if u.is_infinite() {
+        return match loss {
+            Loss::Linear => (f64::INFINITY, 1.0, 0.0),
+            Loss::Huber | Loss::SoftL1 | Loss::Cauchy => (f64::INFINITY, 0.0, 0.0),
+            Loss::Arctan => (std::f64::consts::FRAC_PI_2, 0.0, 0.0),
+        };
+    }
     match loss {
         Loss::Linear => (z, 1.0, 0.0),
         Loss::Huber => {
             if z <= 1.0 {
                 (z, 1.0, 0.0)
-            } else {
+            } else if z.is_finite() {
                 (2.0 * z.powf(0.5) - 1.0, z.powf(-0.5), -0.5 * z.powf(-1.5))
+            } else {
+                (2.0 * u - 1.0, 1.0 / u, -0.5 / (u * u * u))
             }
         }
         Loss::SoftL1 => {
             let t = 1.0 + z;
-            (2.0 * (t.powf(0.5) - 1.0), t.powf(-0.5), -0.5 * t.powf(-1.5))
+            if t.is_finite() {
+                let root = t.sqrt();
+                (2.0 * (z / (root + 1.0)), t.powf(-0.5), -0.5 * t.powf(-1.5))
+            } else {
+                let root = 1.0_f64.hypot(u);
+                (
+                    2.0 * u * (u / (root + 1.0)),
+                    1.0 / root,
+                    -0.5 / (root * root * root),
+                )
+            }
         }
         Loss::Cauchy => {
             let t = 1.0 + z;
-            (z.ln_1p(), 1.0 / t, -1.0 / (t * t))
+            if t.is_finite() {
+                (z.ln_1p(), 1.0 / t, -1.0 / (t * t))
+            } else {
+                let root = 1.0_f64.hypot(u);
+                (
+                    2.0 * root.ln(),
+                    1.0 / (root * root),
+                    -1.0 / (root * root * root * root),
+                )
+            }
         }
         Loss::Arctan => {
-            let t = 1.0 + z * z;
-            (z.atan(), 1.0 / t, -2.0 * z / (t * t))
+            if z.is_finite() {
+                let t = 1.0 + z * z;
+                (z.atan(), 1.0 / t, -2.0 * z / (t * t))
+            } else {
+                (std::f64::consts::FRAC_PI_2, 0.0, 0.0)
+            }
         }
     }
 }

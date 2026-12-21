@@ -17,24 +17,14 @@ use super::common::{
     minimize_quadratic_1d, norm2, norm_inf, resolve_scale, scale_for_robust_loss,
     solve_lsq_trust_region, step_size_to_bound, update_tr_radius,
 };
-use super::{Error, Evaluator, LeastSquaresStatus, Loss, Report, XScale};
-
-pub(super) struct TrfOptions<'a> {
-    pub ftol: f64,
-    pub xtol: f64,
-    pub gtol: f64,
-    pub max_nfev: usize,
-    pub loss: Loss,
-    pub f_scale: f64,
-    pub x_scale: &'a XScale,
-}
+use super::{Error, Evaluator, LeastSquaresStatus, Report, SolverOptions};
 
 pub(super) fn trf<F, J>(
     evaluator: &mut Evaluator<'_, F, J>,
     x0: &[f64],
     lb: &[f64],
     ub: &[f64],
-    options: &TrfOptions<'_>,
+    options: &SolverOptions<'_>,
 ) -> Result<(Report, Vec<f64>), Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
@@ -183,7 +173,7 @@ fn trf_bounds<F, J>(
     x0: &[f64],
     lb: &[f64],
     ub: &[f64],
-    options: &TrfOptions<'_>,
+    options: &SolverOptions<'_>,
 ) -> Result<(Report, Vec<f64>), Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
@@ -223,6 +213,9 @@ where
         dv = dv_loop;
         let g_scaled: Vec<f64> = g.iter().zip(&v).map(|(gi, vi)| gi * vi).collect();
         g_norm = norm_inf(&g_scaled);
+        if !g_norm.is_finite() {
+            return Err(Error::NonFiniteResult);
+        }
         if g_norm < options.gtol {
             termination_status = Some(LeastSquaresStatus::Gtol);
         }
@@ -273,8 +266,7 @@ where
         let mut actual_reduction = -1.0;
         let mut last_trial: Option<(Vec<f64>, Vec<f64>, f64)> = None;
         while actual_reduction <= 0.0 && nfev < options.max_nfev {
-            let (p_h, new_alpha, _) =
-                solve_lsq_trust_region(n, m, &uf, &s_vec, svd.V(), delta, Some(alpha))?;
+            let (p_h, new_alpha) = solve_lsq_trust_region(n, m, &uf, &s_vec, svd.V(), delta, alpha);
             alpha = new_alpha;
             let p: Vec<f64> = (0..n).map(|i| d[i] * p_h[i]).collect();
             let (step, step_h, predicted_reduction) = select_step(
@@ -282,9 +274,14 @@ where
             )?;
             let x_plus: Vec<f64> = x.iter().zip(&step).map(|(&xi, &si)| xi + si).collect();
             let x_new = make_strictly_feasible(&x_plus, lb, ub, 0.0);
+            let step_h_norm = norm2(&step_h);
+            if !x_new.iter().all(|value| value.is_finite()) {
+                nfev += 1;
+                delta = 0.25 * step_h_norm;
+                continue;
+            }
             let f_new = evaluator.trial_residual(&x_new)?;
             nfev += 1;
-            let step_h_norm = norm2(&step_h);
             if !f_new.iter().all(|value| value.is_finite()) {
                 delta = 0.25 * step_h_norm;
                 continue;
@@ -342,7 +339,7 @@ where
 fn trf_no_bounds<F, J>(
     evaluator: &mut Evaluator<'_, F, J>,
     x0: &[f64],
-    options: &TrfOptions<'_>,
+    options: &SolverOptions<'_>,
 ) -> Result<(Report, Vec<f64>), Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
@@ -376,6 +373,9 @@ where
 
     loop {
         g_norm = norm_inf(&g);
+        if !g_norm.is_finite() {
+            return Err(Error::NonFiniteResult);
+        }
         if g_norm < options.gtol {
             termination_status = Some(LeastSquaresStatus::Gtol);
         }
@@ -410,15 +410,20 @@ where
         let mut actual_reduction = -1.0;
         let mut last_trial: Option<(Vec<f64>, Vec<f64>, f64)> = None;
         while actual_reduction <= 0.0 && nfev < options.max_nfev {
-            let (step_h, new_alpha, _) =
-                solve_lsq_trust_region(n, m, &uf, &s_vec, svd.V(), delta, Some(alpha))?;
+            let (step_h, new_alpha) =
+                solve_lsq_trust_region(n, m, &uf, &s_vec, svd.V(), delta, alpha);
             alpha = new_alpha;
             let predicted_reduction = -evaluate_quadratic(&j_h, m, n, &g_h, &step_h, None);
             let step: Vec<f64> = (0..n).map(|i| d[i] * step_h[i]).collect();
             let x_new: Vec<f64> = x.iter().zip(&step).map(|(&xi, &si)| xi + si).collect();
+            let step_h_norm = norm2(&step_h);
+            if !x_new.iter().all(|value| value.is_finite()) {
+                nfev += 1;
+                delta = 0.25 * step_h_norm;
+                continue;
+            }
             let f_new = evaluator.trial_residual(&x_new)?;
             nfev += 1;
-            let step_h_norm = norm2(&step_h);
             if !f_new.iter().all(|value| value.is_finite()) {
                 delta = 0.25 * step_h_norm;
                 continue;

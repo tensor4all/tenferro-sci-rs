@@ -29,7 +29,7 @@
 //! | `least_squares(method="trf")` (`_lsq/trf.py`, `_lsq/common.py`) | [`least_squares`], [`least_squares_with_jacobian`] with [`Method::TrustRegionReflective`] | Recorded SciPy 1.16.3 `trf` runs with and without bounds, every built-in loss, default/array/`"jac"` `x_scale`, and analytic and 2-point Jacobians match `status`, `nfev`, and `njev` exactly, and `x`, `cost`, `fun`, `optimality` within the tolerances in `tests/data/least_squares_trf/README.md` |
 //! | `least_squares(method="dogbox")` (`_lsq/dogbox.py`, `_lsq/common.py`) | [`least_squares`], [`least_squares_with_jacobian`] with [`Method::Dogbox`] | The same recorded cases for `dogbox`, including the `rcond=-1` dense least-squares cut-off |
 //! | `loss="linear" \| "soft_l1" \| "huber" \| "cauchy" \| "arctan"`, `f_scale` | [`Loss`], [`Options::loss`], [`Options::f_scale`] | SciPy's loss formulas and residual/Jacobian scaling are checked against recorded SciPy runs and closed-form cost/gradient values; a callable loss is out of scope |
-//! | `bounds` | [`Bounds`], [`Options::bounds`] | Validated coordinatewise bounds reusing [`crate::finite_diff::Bounds`]; finite endpoints, strict lower < upper, and an initial point inside the bounds are required for `trf`/`dogbox`; `lm` rejects finite bounds |
+//! | `bounds` | [`Bounds`], [`Options::bounds`] | Validated coordinatewise bounds reusing [`crate::finite_diff::Bounds`]; non-NaN endpoints (infinities allowed), strict lower < upper, and an initial point inside the bounds are required for `trf`/`dogbox`; `lm` rejects finite bounds |
 //! | `x_scale` (array or `"jac"`) | [`XScale`], [`Options::x_scale`] | `Default`, `Jacobian` (`"jac"`), and `Fixed(Vec<f64>)`; SciPy's per-method default is kept (`lm`: Jacobian/MINPACK scaling, `trf`/`dogbox`: 1.0) |
 //! | `leastsq` | [`leastsq`], [`leastsq_with_jacobian`] | Same MINPACK solver and residual/Jacobian conventions; `nfev` includes finite-difference residual probes as in SciPy's legacy wrapper; the noisy finite-difference quadratic reports xtol (info 2) with colmat 0.36.0 and ftol+xtol (info 3) with 0.34.0 where SciPy reports ftol (ier 1) |
 //!
@@ -52,6 +52,12 @@
 //! analytic stationarity residual. MINPACK's required notice is in
 //! `LICENSE-NOTICE-minpack`, alongside SciPy's
 //! `LICENSE-BSD-3-Clause-scipy` text.
+//!
+//! Migration from the pre-`trf` API: [`Options::x_scale`] is now an [`XScale`]
+//! (`None` becomes `XScale::Default`, `Some(v)` becomes `XScale::Fixed(v)`),
+//! and [`Options::method`] selects the algorithm (`None` keeps the historical
+//! `lm` default for [`least_squares`]/[`leastsq`], and
+//! [`crate::curve_fit`] resolves it from the bounds).
 //!
 //! For `trf` and `dogbox`, the dense SVD (`trf`) and dense least-squares
 //! (`dogbox`, NumPy `rcond=-1`, i.e. machine epsilon relative to the largest
@@ -199,9 +205,9 @@ pub enum XScale {
 /// ```
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Relative cost-reduction tolerance. For `lm` it must exceed machine
+    /// Relative cost-reduction tolerance. For `lm` it must be at least machine
     /// epsilon; for `trf`/`dogbox`, `0.0` disables it (SciPy's `None`) and at
-    /// least one of `ftol`, `xtol`, `gtol` must exceed machine epsilon.
+    /// least one of `ftol`, `xtol`, `gtol` must be at least machine epsilon.
     pub ftol: f64,
     /// Relative step tolerance. Same method rules as [`Options::ftol`].
     pub xtol: f64,
@@ -384,7 +390,7 @@ impl LeastSquaresStatus {
     }
 }
 
-/// Result of an LM least-squares run.
+/// Result of a least-squares run.
 ///
 /// # Examples
 ///
@@ -412,7 +418,7 @@ pub struct Report {
     /// explicit `max_nfev` prevents completion of the Jacobian at the returned
     /// point, this is `NaN` because optimality is unavailable within the callback budget.
     pub optimality: f64,
-    /// Named MINPACK exit condition.
+    /// Named termination condition.
     pub status: LeastSquaresStatus,
     /// Function-evaluation count using this API's SciPy convention.
     /// `least_squares` excludes finite-difference probes for all methods;
@@ -500,7 +506,8 @@ pub enum Error {
     InvalidOption(&'static str),
 }
 
-/// Minimizes `0.5 * sum(rho(fun_i^2))` using finite-difference Jacobians.
+/// Minimizes `0.5 * f_scale^2 * sum(rho((fun_i / f_scale)^2))` (linear loss
+/// reduces to `0.5 * sum(fun_i^2)`) using finite-difference Jacobians.
 ///
 /// `fun` returns a residual vector. The residual count is inferred from its first call.
 /// [`Options::method`] selects the algorithm: `None` and
@@ -534,7 +541,8 @@ where
     run_least_squares::<F, fn(&[f64]) -> Vec<f64>>(fun, None, x0, options).map(|(report, _)| report)
 }
 
-/// Minimizes `0.5 * sum(rho(fun_i^2))` using an analytic Jacobian.
+/// Minimizes `0.5 * f_scale^2 * sum(rho((fun_i / f_scale)^2))` (linear loss
+/// reduces to `0.5 * sum(fun_i^2)`) using an analytic Jacobian.
 ///
 /// `jac` returns an `m × n` matrix in column-major order: all `m` entries of column zero come
 /// first, followed by column one, and so on. The Jacobian must match the residual dimension
@@ -718,37 +726,22 @@ where
             };
             let max_nfev = options.max_nfev.unwrap_or_else(|| 100 * n);
             let mut evaluator = Evaluator::new(fun, jac, options.bounds.as_ref());
+            let solver_options = SolverOptions {
+                ftol: options.ftol,
+                xtol: options.xtol,
+                gtol: options.gtol,
+                max_nfev,
+                loss: options.loss,
+                f_scale: options.f_scale,
+                x_scale: &options.x_scale,
+            };
             let (report, final_jac) = match method {
-                Method::TrustRegionReflective => trf::trf(
-                    &mut evaluator,
-                    &x_start,
-                    &lb,
-                    &ub,
-                    &trf::TrfOptions {
-                        ftol: options.ftol,
-                        xtol: options.xtol,
-                        gtol: options.gtol,
-                        max_nfev,
-                        loss: options.loss,
-                        f_scale: options.f_scale,
-                        x_scale: &options.x_scale,
-                    },
-                )?,
-                Method::Dogbox => dogbox::dogbox(
-                    &mut evaluator,
-                    &x_start,
-                    &lb,
-                    &ub,
-                    &dogbox::DogboxOptions {
-                        ftol: options.ftol,
-                        xtol: options.xtol,
-                        gtol: options.gtol,
-                        max_nfev,
-                        loss: options.loss,
-                        f_scale: options.f_scale,
-                        x_scale: &options.x_scale,
-                    },
-                )?,
+                Method::TrustRegionReflective => {
+                    trf::trf(&mut evaluator, &x_start, &lb, &ub, &solver_options)?
+                }
+                Method::Dogbox => {
+                    dogbox::dogbox(&mut evaluator, &x_start, &lb, &ub, &solver_options)?
+                }
                 Method::LevenbergMarquardt => return Err(Error::NumericalFailure),
             };
             Ok((report, Some(final_jac)))
@@ -894,6 +887,16 @@ fn map_finite_difference_error(error: FiniteDifferenceError) -> Error {
         FiniteDifferenceError::NonFinitePoint { index } => Error::NonFiniteInput { index },
         other => Error::FiniteDifference(other),
     }
+}
+
+pub(super) struct SolverOptions<'a> {
+    pub ftol: f64,
+    pub xtol: f64,
+    pub gtol: f64,
+    pub max_nfev: usize,
+    pub loss: Loss,
+    pub f_scale: f64,
+    pub x_scale: &'a XScale,
 }
 
 struct Evaluator<'a, F, J> {

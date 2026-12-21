@@ -317,6 +317,15 @@ fn run_case(case: &Case, inputs: &HashMap<String, Input>) -> Report {
 }
 
 fn check_close(actual: f64, expected: f64, label: &str, id: &str, failures: &mut Vec<String>) {
+    if actual == expected || (actual.is_nan() && expected.is_nan()) {
+        return;
+    }
+    if !actual.is_finite() || !expected.is_finite() {
+        failures.push(format!(
+            "{id}: {label} non-finite mismatch {actual:.17e} vs SciPy {expected:.17e}"
+        ));
+        return;
+    }
     let error = (actual - expected).abs();
     let bound = ZERO_ATOL.max(FLOAT_RTOL * actual.abs().max(expected.abs()));
     if error > bound {
@@ -382,53 +391,55 @@ fn trf_and_dogbox_match_scipy_1163_reference() {
             );
         }
         check_close(report.cost, case.cost, "cost", &case.id, &mut failures);
-        let error = (report.optimality - case.optimality).abs();
-        let bound = 1e-6_f64.max(FLOAT_RTOL * report.optimality.abs().max(case.optimality.abs()));
-        if error > bound {
-            failures.push(format!(
-                "{}: optimality {:.17e} vs SciPy {:.17e}, error {error:.3e} > {bound:.3e}",
-                case.id, report.optimality, case.optimality
-            ));
+        if report.optimality != case.optimality {
+            if !report.optimality.is_finite() || !case.optimality.is_finite() {
+                failures.push(format!(
+                    "{}: optimality non-finite mismatch {:.17e} vs SciPy {:.17e}",
+                    case.id, report.optimality, case.optimality
+                ));
+            } else {
+                let error = (report.optimality - case.optimality).abs();
+                let bound =
+                    1e-6_f64.max(FLOAT_RTOL * report.optimality.abs().max(case.optimality.abs()));
+                if error > bound {
+                    failures.push(format!(
+                        "{}: optimality {:.17e} vs SciPy {:.17e}, error {error:.3e} > {bound:.3e}",
+                        case.id, report.optimality, case.optimality
+                    ));
+                }
+            }
         }
     }
     assert!(failures.is_empty(), "failures:\n{}", failures.join("\n"));
 }
 
 fn trivial_cost_gradient(loss: Loss, f: f64, df: f64, f_scale: f64) -> (f64, f64) {
-    let z = (f / f_scale) * (f / f_scale);
+    let u = (f / f_scale).abs();
+    let z = u * u;
     let c2 = f_scale * f_scale;
-    let (rho0, rho1, rho2) = match loss {
-        Loss::Linear => (z, 1.0, 0.0),
+    let (rho0, rho1) = match loss {
+        Loss::Linear => (z, 1.0),
         Loss::Huber => {
             if z <= 1.0 {
-                (z, 1.0, 0.0)
+                (z, 1.0)
             } else {
-                (2.0 * z.powf(0.5) - 1.0, z.powf(-0.5), -0.5 * z.powf(-1.5))
+                (2.0 * u - 1.0, 1.0 / u)
             }
         }
         Loss::SoftL1 => {
-            let t = 1.0 + z;
-            (2.0 * (t.powf(0.5) - 1.0), t.powf(-0.5), -0.5 * t.powf(-1.5))
+            let root = 1.0_f64.hypot(u);
+            (2.0 * u * (u / (root + 1.0)), 1.0 / root)
         }
         Loss::Cauchy => {
-            let t = 1.0 + z;
-            (z.ln_1p(), 1.0 / t, -1.0 / (t * t))
+            let root = 1.0_f64.hypot(u);
+            (2.0 * root.ln(), 1.0 / (root * root))
         }
         Loss::Arctan => {
-            let t = 1.0 + z * z;
-            (z.atan(), 1.0 / t, -2.0 * z / (t * t))
+            let z = u * u;
+            (z.atan(), 1.0 / (1.0 + z * z))
         }
     };
-    let cost = 0.5 * c2 * rho0;
-    let rho2_scaled = rho2 / c2;
-    let mut curvature = rho1 + 2.0 * rho2_scaled * f * f;
-    if curvature < f64::EPSILON {
-        curvature = f64::EPSILON;
-    }
-    let j_scale = curvature.sqrt();
-    let f_scaled = f * rho1 / j_scale;
-    let jac_scaled = df * j_scale;
-    (cost, jac_scaled * f_scaled)
+    (0.5 * c2 * rho0, df * rho1 * f)
 }
 
 #[test]
@@ -638,4 +649,107 @@ fn finite_difference_function_evaluations_count_actual_callbacks() {
         assert!(report.nfev <= report.function_evaluations);
         assert_eq!(report.njev, Some(report.jacobian_evaluations));
     }
+}
+
+#[test]
+fn large_robust_residuals_keep_finite_cost_and_optimality() {
+    let f = 1e155_f64;
+    for method in [Method::TrustRegionReflective, Method::Dogbox] {
+        for loss in [Loss::Huber, Loss::SoftL1, Loss::Cauchy, Loss::Arctan] {
+            let options = Options {
+                method: Some(method),
+                loss,
+                max_nfev: Some(1),
+                ..Options::default()
+            };
+            let report = least_squares::least_squares_with_jacobian(
+                |x: &[f64]| vec![x[0]],
+                |_x: &[f64]| vec![1.0],
+                &[f],
+                &options,
+            )
+            .unwrap();
+            let (expected_cost, expected_gradient) = trivial_cost_gradient(loss, f, 1.0, 1.0);
+            assert!(
+                report.cost.is_finite(),
+                "{method:?} {loss:?}: cost {}",
+                report.cost
+            );
+            assert!(
+                report.optimality.is_finite(),
+                "{method:?} {loss:?}: optimality {}",
+                report.optimality
+            );
+            assert!(
+                (report.cost - expected_cost).abs() <= 1e-12 * expected_cost.abs().max(1.0),
+                "{method:?} {loss:?}: cost {} vs {expected_cost}",
+                report.cost
+            );
+            assert!(
+                (report.optimality - expected_gradient.abs()).abs()
+                    <= 1e-12 * expected_gradient.abs().max(1.0),
+                "{method:?} {loss:?}: optimality {} vs {}",
+                report.optimality,
+                expected_gradient.abs()
+            );
+        }
+    }
+}
+
+#[test]
+fn zero_jacobian_with_disabled_gtol_never_calls_with_nonfinite_point() {
+    let calls = Cell::new(0usize);
+    let saw_nonfinite = Cell::new(false);
+    let options = Options {
+        method: Some(Method::TrustRegionReflective),
+        ftol: 0.0,
+        gtol: 0.0,
+        xtol: 1e-8,
+        max_nfev: Some(5),
+        ..Options::default()
+    };
+    let report = least_squares::least_squares_with_jacobian(
+        |x: &[f64]| {
+            calls.set(calls.get() + 1);
+            if x.iter().any(|value| !value.is_finite()) {
+                saw_nonfinite.set(true);
+            }
+            vec![5.0]
+        },
+        |_x: &[f64]| vec![0.0],
+        &[1.0],
+        &options,
+    )
+    .unwrap();
+    assert!(!saw_nonfinite.get(), "callback received a non-finite point");
+    assert_eq!(report.status.code(), 0, "status must be max_nfev");
+    assert_eq!(report.nfev, 5);
+    assert_eq!(report.function_evaluations, calls.get());
+}
+
+#[test]
+fn dogbox_reports_residual_and_cost_at_the_snapped_bound_point() {
+    let options = Options {
+        method: Some(Method::Dogbox),
+        bounds: Some(Bounds::new(vec![0.3], vec![10.0]).unwrap()),
+        ..Options::default()
+    };
+    let report = least_squares::least_squares(|x: &[f64]| vec![x[0]], &[1.0], &options).unwrap();
+    assert_eq!(report.status, LeastSquaresStatus::Gtol);
+    assert!(
+        (report.x[0] - 0.3).abs() <= 1e-15,
+        "x {} is not the bound 0.3",
+        report.x[0]
+    );
+    assert!(
+        (report.fun[0] - report.x[0]).abs() <= 1e-15,
+        "fun {} was evaluated at a different point than x {}",
+        report.fun[0],
+        report.x[0]
+    );
+    assert!(
+        (report.cost - 0.5 * report.x[0] * report.x[0]).abs() <= 1e-15,
+        "cost {} does not match 0.5 * x^2",
+        report.cost
+    );
 }
