@@ -1,4 +1,6 @@
 # Workspace crates whose `cuda` feature the local GPU gate builds and tests
 # (`scripts/ci/local_gpu_gate.py run`), one package name per line.
-# tenferro-gpu-smoke holds the cuFFT smoke test until tenferro-fft moves (tensor4all/tenferro-rs#2694 step 5).
+tenferro-fft
+tenferro-einsum
+tenferro-ext-tropical
 tenferro-gpu-smoke

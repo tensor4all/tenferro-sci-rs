@@ -1,0 +1,65 @@
+[package]
+name = "tenferro-ext-tropical"
+version.workspace = true
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["Hiroshi Shinaoka <h.shinaoka@gmail.com>"]
+publish = false
+readme = "README.md"
+repository.workspace = true
+homepage = "https://tensor4all.org/tenferro-rs/"
+description = "Tropical semiring extension (max-plus and min-plus einsum, traced helpers, and AD rules) for tenferro."
+rust-version.workspace = true
+keywords = ["tensor", "tropical", "semiring", "einsum"]
+categories = ["science", "mathematics"]
+documentation = "https://docs.rs/tenferro-ext-tropical"
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
+features = ["autodiff", "cuda", "tropical-gemm"]
+
+[lib]
+name = "tenferro_ext_tropical"
+path = "src/lib.rs"
+
+[features]
+default = []
+autodiff = [
+    "dep:computegraph",
+    "dep:tenferro-ad",
+    "tenferro-ad/autodiff",
+]
+cuda = [
+    "dep:tenferro-gpu",
+    "tenferro-gpu/cuda",
+]
+tropical-gemm = ["dep:tropical-gemm"]
+
+[dependencies]
+tenferro-ad = { workspace = true, optional = true }
+tenferro-einsum.workspace = true
+tenferro-gpu = { workspace = true, optional = true }
+tenferro-runtime.workspace = true
+tenferro-tensor.workspace = true
+computegraph = { workspace = true, optional = true }
+num-traits.workspace = true
+thiserror.workspace = true
+tropical-gemm = { workspace = true, optional = true }
+
+[dev-dependencies]
+criterion.workspace = true
+tenferro-ad.workspace = true
+tenferro-cpu = { workspace = true, default-features = true }
+
+[[bench]]
+name = "tropical_matmul"
+harness = false
+
+[[example]]
+name = "tropical_extension"
+required-features = ["autodiff"]
+
+[[test]]
+name = "cuda_tropical"
+path = "tests/cuda_tropical.rs"
+required-features = ["cuda"]

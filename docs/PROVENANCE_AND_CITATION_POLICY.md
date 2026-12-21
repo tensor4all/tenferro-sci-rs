@@ -98,6 +98,14 @@ paths are relative to the crate); the crate's own `LICENSE-MIT` and
 SciPy references are to v1.16.3, commit
 `b9105ccc2237f57acb1060202cd77f6dd264fb34`, unless stated otherwise.
 
+### Migrated tenferro extension crates (`crates/tenferro-fft`, `crates/tenferro-einsum`, `crates/tenferro-ext-tropical`)
+
+| Component | Role | Design/code provenance | Relationship | License file |
+| --- | --- | --- | --- | --- |
+| `tenferro-fft` (`crates/tenferro-fft`) | Complex, real, R2R (DCT/DST I–IV), and DHT FFT extension crate for tenferro | [tenferro-rs](https://github.com/tensor4all/tenferro-rs) `crates/tenferro-fft` and `docs/guides/tenferro-fft.md` at `01ed8d9fdd61954125a41f9d9916be4fa46e742f` (same organization, MIT OR Apache-2.0) | Migrated directly from `tensor4all/tenferro-rs` per tensor4all/tenferro-rs#2694 step 5 / #3107; CPU backend delegates to `rustfft`/`realfft` and optional runtime-loaded FFTW (`fftw` feature, GPL-2.0-or-later when enabled by the user); GPU backend delegates to runtime-loaded cuFFT (`cuda` feature) | `NOTICE` (optional FFTW runtime-loading notice) |
+| `tenferro-einsum` (`crates/tenferro-einsum`) | Subscripts, contraction planning, concrete/eager/traced einsum, slicing, sampled einsum, and AD rules | [tenferro-rs](https://github.com/tensor4all/tenferro-rs) `crates/tenferro-einsum`, `docs/guides/einsum.md`, `docs/tutorials/{einsum-subscripts-to-gradients,xla-einsum-backend}.md`, and einsum XLA lowering tests from `crates/tenferro-xla/tests/integration/` at `01ed8d9fdd61954125a41f9d9916be4fa46e742f` (same organization, MIT OR Apache-2.0) | Migrated directly from `tensor4all/tenferro-rs` per tensor4all/tenferro-rs#2694 step 6 / #3107; delegates contraction path search to `omeco` and CPU contractions to `cpueinsum` | — |
+| `tenferro-ext-tropical` (`crates/tenferro-ext-tropical`) | Tropical semiring (`MaxPlus`, `MinPlus`, `MaxMul`) einsum, traced helpers, and AD rules | [tenferro-rs](https://github.com/tensor4all/tenferro-rs) `ext/tropical` and `docs/tutorials/tropical-extension.md` at `01ed8d9fdd61954125a41f9d9916be4fa46e742f` (same organization, MIT OR Apache-2.0) | Migrated directly from `tensor4all/tenferro-rs` per tensor4all/tenferro-rs#2694 step 6 / #3107; optional CPU GEMM acceleration delegates to `tropical-gemm` | — |
+
 ### `tsci-integrate`: tanh-sinh quadrature and summation (`crates/tsci-integrate`)
 
 | Component | Role | Design/code provenance | Relationship | License file |

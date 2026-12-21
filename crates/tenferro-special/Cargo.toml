@@ -11,8 +11,8 @@ categories = ["mathematics", "science"]
 publish = false
 
 [dependencies]
-tenferro-ad.workspace = true
-tenferro-cpu.workspace = true
+tenferro-ad = { workspace = true, default-features = true }
+tenferro-cpu = { workspace = true, default-features = true }
 tenferro-runtime.workspace = true
 tenferro-tensor.workspace = true
 tsci-specials.workspace = true

@@ -891,17 +891,25 @@ jobs:
         working-directory: tenferro-sci-rs
         run: |
           set -euo pipefail
-          # Every crate named in gpu_crates.txt, with its `cuda` feature.
+          # Every crate named in gpu_crates.txt, with its `cuda` feature (plus
+          # `autodiff` where eager CUDA tests require it).
           packages=()
+          features=(cuda)
           while read -r name; do
             packages+=(-p "${name}")
+            case "${name}" in
+              tenferro-fft|tenferro-einsum)
+                features+=("${name}/autodiff")
+                ;;
+            esac
           done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' scripts/ci/gpu_crates.txt)
           test "${#packages[@]}" -gt 0
+          feature_csv=$(IFS=,; echo "${features[*]}")
           cargo nextest archive --locked \
             --cargo-profile ci \
             --archive-file "${CUDA_ARCHIVE}" \
             "${packages[@]}" \
-            --features cuda
+            --features "${feature_csv}"
 
       - name: Verify CUDA test archive
         working-directory: tenferro-sci-rs

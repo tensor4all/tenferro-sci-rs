@@ -17,7 +17,7 @@ cuda = ["dep:tenferro-fft", "dep:tenferro-gpu", "dep:tenferro-cpu", "dep:tenferr
 
 [dependencies]
 num-complex = { workspace = true, optional = true }
-tenferro-cpu = { workspace = true, optional = true }
+tenferro-cpu = { workspace = true, default-features = true, optional = true }
 tenferro-fft = { workspace = true, optional = true }
-tenferro-gpu = { workspace = true, optional = true }
+tenferro-gpu = { workspace = true, default-features = true, optional = true }
 tenferro-tensor = { workspace = true, optional = true }

@@ -247,18 +247,57 @@ def workspace_dependencies(root: pathlib.Path = ROOT) -> dict[str, str]:
 
 
 def extension_crates(root: pathlib.Path = ROOT) -> tuple[str, ...]:
-    """Return relative paths of all `tenferro-*` crates in the workspace Cargo.toml.
+    """Return relative paths of all `tenferro-*` extension crates in the workspace Cargo.toml.
 
-    Independent cores (`tsci-*`) have no tenferro dependency and are out of scope.
+    Discovers every workspace member whose package name starts with `tenferro-`, as well as
+    any member that declares a dependency (directly, via workspace inheritance, or via a
+    renamed `package = "tenferro-..."`) on a `tenferro-*` package. Independent `tsci-*` cores
+    that do not depend on tenferro stay out of scope.
     """
     resolved_root = root.resolve()
+    ws_deps = workspace_dependencies(resolved_root)
     crates: list[str] = []
     for member_dir in workspace_member_dirs(resolved_root):
         manifest = tomllib.loads((member_dir / "Cargo.toml").read_text(encoding="utf-8"))
         name = manifest.get("package", {}).get("name", "")
-        if isinstance(name, str) and name.startswith("tenferro-"):
+        has_tenferro_dep = any(
+            pkg.startswith("tenferro-") for _alias, pkg in dependency_entries(manifest, ws_deps)
+        )
+        if (isinstance(name, str) and name.startswith("tenferro-")) or has_tenferro_dep:
             crates.append(member_dir.relative_to(resolved_root).as_posix())
     return tuple(sorted(crates))
+
+
+def dependency_entries(
+    manifest: dict,
+    workspace_deps: dict[str, str] | None = None,
+) -> list[tuple[str, str]]:
+    """Return every `(alias, package)` pair across all dependency and target tables.
+
+    Unlike a plain dict keyed by alias, returning every entry prevents a later table
+    (for example `[dev-dependencies]` or `[target.*.dependencies]`) from masking a
+    renamed banned package declared under the same alias in another table.
+    """
+    entries: list[tuple[str, str]] = []
+    ws = workspace_deps or {}
+    for key, value in manifest.items():
+        if key in ("dependencies", "dev-dependencies", "build-dependencies") and isinstance(value, dict):
+            for alias, spec in value.items():
+                if isinstance(spec, dict):
+                    if "package" in spec:
+                        package = spec["package"]
+                    elif spec.get("workspace") is True and alias in ws:
+                        package = ws[alias]
+                    else:
+                        package = alias
+                else:
+                    package = alias
+                entries.append((alias, package))
+        elif key == "target" and isinstance(value, dict):
+            for target in value.values():
+                if isinstance(target, dict):
+                    entries.extend(dependency_entries(target, ws))
+    return entries
 
 
 def dependency_packages(
@@ -266,25 +305,7 @@ def dependency_packages(
     workspace_deps: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Map every dependency alias to its package name, including target tables."""
-    packages: dict[str, str] = {}
-    ws = workspace_deps or {}
-    for key, value in manifest.items():
-        if key in ("dependencies", "dev-dependencies", "build-dependencies") and isinstance(value, dict):
-            for alias, spec in value.items():
-                if isinstance(spec, dict):
-                    if "package" in spec:
-                        packages[alias] = spec["package"]
-                    elif spec.get("workspace") is True and alias in ws:
-                        packages[alias] = ws[alias]
-                    else:
-                        packages[alias] = alias
-                else:
-                    packages[alias] = alias
-        elif key == "target" and isinstance(value, dict):
-            for target in value.values():
-                if isinstance(target, dict):
-                    packages.update(dependency_packages(target, ws))
-    return packages
+    return dict(dependency_entries(manifest, workspace_deps))
 
 
 def check_extension_features_use_public_crates(
@@ -297,19 +318,23 @@ def check_extension_features_use_public_crates(
     violations: list[str] = []
     for crate in crates:
         manifest = tomllib.loads((root / crate / "Cargo.toml").read_text(encoding="utf-8"))
-        packages = dependency_packages(manifest, ws_deps)
+        packages_by_alias: dict[str, set[str]] = {}
+        for alias, package in dependency_entries(manifest, ws_deps):
+            packages_by_alias.setdefault(alias, set()).add(package)
         for feature, items in manifest.get("features", {}).items():
             for item in items:
                 if item.startswith("dep:") or "/" not in item:
                     continue
                 alias, _, _ = item.partition("/")
-                # Dependency aliases are local names: resolve before the ban.
-                package = packages.get(alias.removesuffix("?"), alias.removesuffix("?"))
-                if INTERNAL_PACKAGE.match(package):
-                    violations.append(
-                        f"{crate}/Cargo.toml: feature `{feature}` takes `{item}` from the "
-                        f"internal package `{package}`; take it from a public crate (#2694)"
-                    )
+                # Dependency aliases are local names: resolve every package mapped to the alias.
+                clean_alias = alias.removesuffix("?")
+                resolved = packages_by_alias.get(clean_alias, {clean_alias})
+                for package in sorted(resolved):
+                    if INTERNAL_PACKAGE.match(package):
+                        violations.append(
+                            f"{crate}/Cargo.toml: feature `{feature}` takes `{item}` from the "
+                            f"internal package `{package}`; take it from a public crate (#2694)"
+                        )
     return violations
 
 
@@ -328,12 +353,43 @@ IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 # An identifier used as a crate path root: `ident::`, `use ident`, `extern crate ident`.
 PATH_ROOT_TEMPLATE = r"\b{ident}\s*::|\b(?:use\s+(?:::\s*)?|extern\s+crate\s+){ident}\b"
 LEADING_ATTRS_RE = re.compile(r"^\s*(?:#\[[^\]]*\]\s*)+")
+# Rust-level crate rename forms: `use [::]src as dst;`, `extern crate src as dst;`,
+# `use [::]src::{..., self as dst, ...};`.
+CRATE_ALIAS_RE = re.compile(
+    r"\b(?:use\s+(?:::\s*)?|extern\s+crate\s+)([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)\b"
+)
+CRATE_SELF_ALIAS_RE = re.compile(
+    r"\buse\s+(?:::\s*)?([A-Za-z_]\w*)\s*::\s*\{[^;{}]*\bself\s+as\s+([A-Za-z_]\w*)\b"
+)
+
+
+def _expand_source_crate_aliases(text: str, mapping: dict[str, object]) -> dict[str, object]:
+    """Propagate Rust-level `use <crate> as <alias>` / `extern crate <crate> as <alias>`."""
+    expanded = dict(mapping)
+    pairs: list[tuple[str, str]] = [
+        *CRATE_ALIAS_RE.findall(text),
+        *CRATE_SELF_ALIAS_RE.findall(text),
+    ]
+    changed = True
+    while changed:
+        changed = False
+        for src, dst in pairs:
+            if src in expanded and dst not in expanded and dst != "_":
+                expanded[dst] = expanded[src]
+                changed = True
+    return expanded
 
 
 def package_idents(manifest: dict) -> set[str]:
     """Rust identifiers a crate is reachable by: its lib name or package name."""
     package = manifest.get("package", {}).get("name", "")
     return {manifest.get("lib", {}).get("name", package.replace("-", "_"))}
+
+
+def canonical_package_ident(manifest: dict) -> str:
+    """Primary Rust library identifier for a package."""
+    package = manifest.get("package", {}).get("name", "")
+    return manifest.get("lib", {}).get("name", package.replace("-", "_"))
 
 
 def workspace_packages(root: pathlib.Path) -> dict[str, pathlib.Path]:
@@ -532,11 +588,14 @@ def banned_use_sites(
     sites: list[tuple[str, str, int, str]] = []
 
     # 1. Manifest: any dependency table, resolving renames and workspace inheritance.
-    aliases = dependency_packages(manifest, ws_deps)
+    entries = dependency_entries(manifest, ws_deps)
     banned_idents: dict[str, str] = dict(KNOWN_INTERNAL_IDENTS)
-    for alias, package in aliases.items():
+    seen_manifest_packages: set[str] = set()
+    for alias, package in entries:
         if INTERNAL_PACKAGE.match(package):
-            sites.append((f"{crate}/Cargo.toml", package, 1, "internal/implementation dependency"))
+            if package not in seen_manifest_packages:
+                seen_manifest_packages.add(package)
+                sites.append((f"{crate}/Cargo.toml", package, 1, "internal/implementation dependency"))
             banned_idents[alias.replace("-", "_")] = package
             if package in packages:
                 other = tomllib.loads((packages[package] / "Cargo.toml").read_text(encoding="utf-8"))
@@ -551,30 +610,35 @@ def banned_use_sites(
                 banned_idents.setdefault(ident, package)
 
     # 2. Hidden items of the public tenferro/workspace crates this crate depends on.
-    hidden: dict[str, set[str]] = {}
-    for alias, package in aliases.items():
+    # Map each reachable crate ident (including Cargo dependency aliases) to
+    # (canonical_crate_ident, hidden_item_names).
+    hidden: dict[str, tuple[str, set[str]]] = {}
+    for alias, package in entries:
         if package != own_package and package in packages and not INTERNAL_PACKAGE.match(package):
             names = hidden_items(packages[package])
             if names:
                 other = tomllib.loads((packages[package] / "Cargo.toml").read_text(encoding="utf-8"))
+                canonical = canonical_package_ident(other)
                 for ident in package_idents(other) | {alias.replace("-", "_")}:
-                    hidden[ident] = names
+                    hidden[ident] = (canonical, names)
 
     for file_path in iter_files(crate_dir):
         if file_path.suffix != ".rs":
             continue
         rel = file_path.relative_to(root).as_posix()
         lines = code_lines(file_path.read_text(encoding="utf-8"))
+        text = "\n".join(lines)
+        file_banned = _expand_source_crate_aliases(text, banned_idents)
+        file_hidden = _expand_source_crate_aliases(text, hidden)
         for number, line in enumerate(lines, start=1):
-            for ident, package in banned_idents.items():
+            for ident, package in file_banned.items():
                 if re.search(PATH_ROOT_TEMPLATE.format(ident=re.escape(ident)), line):
                     sites.append((rel, package, number, f"uses `{ident}`"))
             for match in INTERNAL_IDENT_RE.finditer(line):
                 ident = match.group(1)
-                if ident not in banned_idents:
+                if ident not in file_banned:
                     sites.append((rel, ident.replace("_", "-"), number, f"uses `{ident}`"))
-        text = "\n".join(lines)
-        for ident, names in hidden.items():
+        for ident, (canonical, names) in file_hidden.items():
             for match in re.finditer(r"\b" + re.escape(ident) + r"\s*::", text):
                 start = match.start()
                 prefix = text[max(0, start - 200) : start]
@@ -589,9 +653,12 @@ def banned_use_sites(
                 for found in IDENT_RE.finditer(segment_text):
                     if found.group(0) in names and found.group(0) != ident:
                         line_no = text.count("\n", 0, start + found.start()) + 1
-                        sites.append(
-                            (rel, f"{ident}::{found.group(0)}", line_no, "uses a #[doc(hidden)] item")
+                        why = (
+                            "uses a #[doc(hidden)] item"
+                            if ident == canonical
+                            else f"uses a #[doc(hidden)] item via alias `{ident}`"
                         )
+                        sites.append((rel, f"{canonical}::{found.group(0)}", line_no, why))
     return sites
 
 
@@ -603,7 +670,7 @@ def _public_tenferro_dependencies(
     for crate in crates:
         manifest = tomllib.loads((root / crate / "Cargo.toml").read_text(encoding="utf-8"))
         own = manifest.get("package", {}).get("name", "")
-        for package in dependency_packages(manifest, ws_deps).values():
+        for _alias, package in dependency_entries(manifest, ws_deps):
             if package.startswith("tenferro-") and not INTERNAL_PACKAGE.match(package) and package != own:
                 wanted.setdefault(package, crate)
     return wanted

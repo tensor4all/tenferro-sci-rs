@@ -77,7 +77,9 @@ impl SemanticLinearTransposeRule for SpecialAdRule {
     }
 
     fn residual_mask(&self) -> ResidualSpec {
-        ResidualSpec::input(0)
+        // `I0e` and `I1e` VJP rules re-emit `I0e(x)` / `I1e(x)`, which CSE-deduplicates
+        // to primal output `0` under `tenferro-ad` 0.16.0's eager residual audit.
+        ResidualSpec::input(0).with_output(0)
     }
 
     fn linear_transpose(
@@ -107,7 +109,9 @@ impl SemanticPrimalVjpRule for SpecialAdRule {
     }
 
     fn residual_mask(&self) -> ResidualSpec {
-        ResidualSpec::input(0)
+        // `I0e` and `I1e` VJP rules re-emit `I0e(x)` / `I1e(x)`, which CSE-deduplicates
+        // to primal output `0` under `tenferro-ad` 0.16.0's eager residual audit.
+        ResidualSpec::input(0).with_output(0)
     }
 
     fn primal_vjp(
