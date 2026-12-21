@@ -60,7 +60,11 @@ import scipy.optimize._optimize as oo
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates" / "tsci-optimize" / "tests" / "data" / "newton_cg"
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
-SCIPY_REPRO_RTOL = 1e-8
+# Calibrated across macOS arm64 and the Linux x86_64 CI runner: analytic runs drift by at most 5.2e-8 (rosenbrock line
+# search alpha); fd runs' final x by at most 7.3e-7 (entropy_fd). Both bounds
+# keep a margin of more than 10x. Never raise them to make a check pass.
+SCIPY_REPRO_RTOL = 1e-6
+SCIPY_FD_REPRO_RTOL = 1e-5
 
 
 def fl(x) -> str:
@@ -446,37 +450,98 @@ EXACT_COLUMNS = {
 }
 
 
+def _rows(text: str) -> list[dict[str, str]]:
+    return list(csv.DictReader(ln for ln in text.splitlines()
+                               if not ln.startswith("#")))
+
+
+def _run_key(name: str, row: dict[str, str]) -> str:
+    return row["id"] if name == "runs.csv" else row["run"]
+
+
+def _is_fd(name: str, row: dict[str, str]) -> bool:
+    return row["variant"] == "fd"
+
+
 def check(committed: dict[str, str], regenerated: dict[str, str]) -> bool:
+    """Compare the regenerated data with the committed data.
+
+    Two reproducibility classes (README, "Cross-platform reproducibility"):
+
+    * analytic runs (``hessp``, ``hess``): every row of every file, the exact
+      columns exactly and the numeric columns within SCIPY_REPRO_RTOL;
+    * finite-difference runs (``fd``): the run identity exactly and the final
+      ``x``/``fun`` within SCIPY_FD_REPRO_RTOL. Their path (counts, status,
+      ``iters.csv``/``cg_path.csv`` rows) is reported, not compared: the
+      forward-difference Hessian product amplifies the platform's BLAS/libm
+      rounding enough to change the line-search path.
+    """
     ok = True
     for name in committed:
-        old_lines = [ln for ln in committed[name].splitlines()
-                     if not ln.startswith("#")]
-        new_lines = [ln for ln in regenerated[name].splitlines()
-                     if not ln.startswith("#")]
-        if len(old_lines) != len(new_lines):
-            print(f"FAIL {name}: {len(old_lines)} rows committed, "
-                  f"{len(new_lines)} regenerated")
+        old_rows, new_rows = _rows(committed[name]), _rows(regenerated[name])
+        if (old_rows[:1] and new_rows[:1]
+                and list(old_rows[0]) != list(new_rows[0])):
+            print(f"FAIL {name}: header mismatch")
             ok = False
             continue
-        reader_old = csv.DictReader(old_lines)
-        reader_new = csv.DictReader(new_lines)
-        if reader_old.fieldnames != reader_new.fieldnames:
-            print(f"FAIL {name}: header mismatch")
+        old_an = [r for r in old_rows if not _is_fd(name, r)]
+        new_an = [r for r in new_rows if not _is_fd(name, r)]
+        if len(old_an) != len(new_an):
+            print(f"FAIL {name}: {len(old_an)} analytic rows committed, "
+                  f"{len(new_an)} regenerated")
             ok = False
             continue
         numeric = NUMERIC_COLUMNS.get(name, ())
         exact = EXACT_COLUMNS.get(name, ())
-        for i, (ro, rn) in enumerate(zip(reader_old, reader_new)):
+        largest = 0.0
+        for ro, rn in zip(old_an, new_an):
+            where = f"{name}[{_run_key(name, ro)}]"
             for col in exact:
                 if ro[col] != rn[col]:
-                    print(f"FAIL {name}[{i}].{col}: {ro[col]!r} != {rn[col]!r}")
+                    print(f"FAIL {where}.{col}: {ro[col]!r} != {rn[col]!r}")
                     ok = False
             for col in numeric:
                 diff = scaled_numeric_difference(ro[col], rn[col])
+                largest = max(largest, diff)
                 if diff > SCIPY_REPRO_RTOL:
-                    print(f"FAIL {name}[{i}].{col}: scaled diff {diff:.3e} "
+                    print(f"FAIL {where}.{col}: scaled diff {diff:.3e} "
                           f"> {SCIPY_REPRO_RTOL:.3e}")
                     ok = False
+        print(f"{name}: analytic rows {len(old_an)}, largest scaled diff "
+              f"{largest:.3e} (bound {SCIPY_REPRO_RTOL:.0e})")
+
+        if name != "runs.csv":
+            old_fd = sum(_is_fd(name, r) for r in old_rows)
+            new_fd = sum(_is_fd(name, r) for r in new_rows)
+            print(f"{name}: fd rows {old_fd} committed, {new_fd} regenerated "
+                  f"(reported, not compared)")
+            continue
+        old_fd = {r["id"]: r for r in old_rows if _is_fd(name, r)}
+        new_fd = {r["id"]: r for r in new_rows if _is_fd(name, r)}
+        if old_fd.keys() != new_fd.keys():
+            print(f"FAIL {name}: fd run ids differ: {sorted(old_fd)} vs "
+                  f"{sorted(new_fd)}")
+            ok = False
+            continue
+        for rid, ro in old_fd.items():
+            rn = new_fd[rid]
+            for col in ("problem", "variant", "x0"):
+                if ro[col] != rn[col]:
+                    print(f"FAIL {name}[{rid}].{col}: {ro[col]!r} != "
+                          f"{rn[col]!r}")
+                    ok = False
+            for col in ("x", "fun"):
+                diff = scaled_numeric_difference(ro[col], rn[col])
+                if diff > SCIPY_FD_REPRO_RTOL:
+                    print(f"FAIL {name}[{rid}].{col}: scaled diff {diff:.3e} "
+                          f"> {SCIPY_FD_REPRO_RTOL:.3e}")
+                    ok = False
+            changed = [c for c in ("success", "status", "nit", "nfev", "njev",
+                                   "nhev") if ro[c] != rn[c]]
+            if changed:
+                print(f"  fd run {rid}: path differs on this platform "
+                      f"(reported): " + ", ".join(
+                          f"{c} {ro[c]}->{rn[c]}" for c in changed))
     return ok
 
 

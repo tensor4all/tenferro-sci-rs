@@ -78,6 +78,24 @@ the exact path. The Rust replay therefore verifies termination at a minimum
 - **cosine_1d**: excluded from exact path replay (multi-minima function,
   line-search-path-sensitive); covered by the `xtol=0` termination test.
 
-The generator `--check` compares floating-point CSV cells componentwise within
-`1e-8 * max(1, |a|, |b|)`. Row and column structure, statuses, counts, and
-indices must match exactly on every row.
+## Cross-platform reproducibility
+
+The committed data were generated on macOS arm64. SciPy's Newton-CG calls
+NumPy dot products and matrix products, whose rounding depends on the BLAS
+kernel and the CPU, so regenerating on another platform does not give the same
+bits. The generator's `--check` therefore has two classes:
+
+- **Analytic runs** (`hessp`, `hess`): row structure, statuses, counts and
+  indices must match exactly on every row of every file; floating-point cells
+  must agree within `1e-6 * max(1, |a|, |b|)` per component. The largest drift
+  observed between macOS arm64 and the Linux x86_64 runner is `5.2e-8` (a
+  Rosenbrock line-search `alpha`).
+- **FD runs** (`fd`): the run identity must match exactly and the final `x`
+  and `fun` must agree within `1e-5 * max(1, |a|, |b|)`. The largest drift
+  observed is `7.3e-7` (`entropy_fd`). The forward-difference Hessian product
+  amplifies the platform rounding enough to change the line-search path: on
+  Linux, `quadratic_fd` ends with `status=2` after 4 iterations instead of
+  `status=0` after 5. The FD path (counts, status, and the `iters.csv` and
+  `cg_path.csv` rows) is therefore reported by `--check`, not compared. The
+  Rust replay still checks the committed FD path, which does not depend on the
+  platform.
