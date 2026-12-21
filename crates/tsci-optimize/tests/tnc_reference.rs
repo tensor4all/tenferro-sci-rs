@@ -427,3 +427,74 @@ fn bounded_tnc_solution_lies_on_bounds() {
     assert!((report.x[1] + 1.0).abs() < 1e-8, "x1 = {:?}", report.x[1]);
     assert!((report.fun - 1.0).abs() < 1e-8, "fun = {:?}", report.fun);
 }
+
+/// Regression for the PR #241 review: two ordered bounds for a one-element `x0` must return
+/// `StartError::BoundsDimension` from every driver before the bounds are indexed or the
+/// objective is evaluated (it used to panic in the numerical driver).
+#[test]
+fn oversized_bounds_return_start_error_without_evaluating() {
+    use std::cell::Cell;
+    use tsci_optimize::tnc::StartError;
+
+    let config = TncConfig::new(TncOptions {
+        bounds: Some(vec![(Some(-1.0), Some(1.0)), (Some(-2.0), Some(2.0))]),
+        ..TncOptions::default()
+    })
+    .expect("valid options");
+    let expected = StartError::BoundsDimension {
+        expected: 1,
+        actual: 2,
+    };
+    let calls = Cell::new(0usize);
+    let f = |_: &mut (), x: &Vec<f64>| {
+        calls.set(calls.get() + 1);
+        x[0] * x[0]
+    };
+    let grad = |_: &mut (), x: &Vec<f64>, g: &mut Vec<f64>| {
+        calls.set(calls.get() + 1);
+        g[0] = 2.0 * x[0];
+    };
+
+    let numerical = minimize_numerical(f, vec![0.5], &config, &mut ());
+    assert_eq!(
+        numerical.err(),
+        Some(expected.clone()),
+        "minimize_numerical"
+    );
+    assert_eq!(calls.get(), 0, "minimize_numerical evaluated the objective");
+
+    let numerical_fmin = fmin_tnc(
+        f,
+        None::<fn(&mut (), &Vec<f64>, &mut Vec<f64>)>,
+        vec![0.5],
+        &config,
+        &mut (),
+    );
+    assert_eq!(
+        numerical_fmin.err(),
+        Some(expected.clone()),
+        "fmin_tnc(approx_grad)"
+    );
+    assert_eq!(
+        calls.get(),
+        0,
+        "fmin_tnc(approx_grad) evaluated the objective"
+    );
+
+    let analytic = minimize(
+        |_: &mut (), x: &Vec<f64>, g: &mut Vec<f64>| {
+            calls.set(calls.get() + 1);
+            g[0] = 2.0 * x[0];
+            x[0] * x[0]
+        },
+        vec![0.5],
+        &config,
+        &mut (),
+    );
+    assert_eq!(analytic.err(), Some(expected.clone()), "minimize");
+    assert_eq!(calls.get(), 0, "minimize evaluated the objective");
+
+    let analytic_fmin = fmin_tnc(f, Some(grad), vec![0.5], &config, &mut ());
+    assert_eq!(analytic_fmin.err(), Some(expected), "fmin_tnc(gradient)");
+    assert_eq!(calls.get(), 0, "fmin_tnc(gradient) evaluated the objective");
+}

@@ -1514,45 +1514,19 @@ impl Core {
     fn new(config: &TncConfig, x0: &[f64]) -> Result<Self, StartError> {
         let n = x0.len();
         let options = config.options();
+        validate_start(options, n)?;
         let (low, up) = match &options.bounds {
-            Some(bounds) => {
-                if bounds.len() != n {
-                    return Err(StartError::BoundsDimension {
-                        expected: n,
-                        actual: bounds.len(),
-                    });
-                }
-                let mut low = Vec::with_capacity(n);
-                let mut up = Vec::with_capacity(n);
-                for (index, &(lower, upper)) in bounds.iter().enumerate() {
-                    let lo = lower.unwrap_or(f64::NEG_INFINITY);
-                    let hi = upper.unwrap_or(f64::INFINITY);
-                    if lo.is_nan() || hi.is_nan() {
-                        return Err(StartError::InvalidBounds { index });
-                    }
-                    low.push(lo);
-                    up.push(hi);
-                }
-                (low, up)
-            }
+            Some(bounds) => bounds
+                .iter()
+                .map(|&(lower, upper)| {
+                    (
+                        lower.unwrap_or(f64::NEG_INFINITY),
+                        upper.unwrap_or(f64::INFINITY),
+                    )
+                })
+                .unzip(),
             None => (vec![f64::NEG_INFINITY; n], vec![f64::INFINITY; n]),
         };
-        if let Some(scale) = &options.scale
-            && scale.len() != n
-        {
-            return Err(StartError::ScaleDimension {
-                expected: n,
-                actual: scale.len(),
-            });
-        }
-        if let Some(offset) = &options.offset
-            && offset.len() != n
-        {
-            return Err(StartError::OffsetDimension {
-                expected: n,
-                actual: offset.len(),
-            });
-        }
         let rteps = DBL_EPSILON.sqrt();
         let stepmx = if options.stepmx < rteps * 10.0 {
             10.0
@@ -2315,6 +2289,43 @@ impl<V> Report<V> {
     }
 }
 
+/// Checks the bounds, scale and offset against the problem dimension `n`.
+///
+/// Every driver calls this before it indexes the bounds or evaluates the objective, so a
+/// mismatched configuration returns [`StartError`] instead of panicking or spending calls.
+fn validate_start(options: &TncOptions, n: usize) -> Result<(), StartError> {
+    if let Some(bounds) = &options.bounds {
+        if bounds.len() != n {
+            return Err(StartError::BoundsDimension {
+                expected: n,
+                actual: bounds.len(),
+            });
+        }
+        for (index, &(lower, upper)) in bounds.iter().enumerate() {
+            if lower.is_some_and(f64::is_nan) || upper.is_some_and(f64::is_nan) {
+                return Err(StartError::InvalidBounds { index });
+            }
+        }
+    }
+    if let Some(scale) = &options.scale
+        && scale.len() != n
+    {
+        return Err(StartError::ScaleDimension {
+            expected: n,
+            actual: scale.len(),
+        });
+    }
+    if let Some(offset) = &options.offset
+        && offset.len() != n
+    {
+        return Err(StartError::OffsetDimension {
+            expected: n,
+            actual: offset.len(),
+        });
+    }
+    Ok(())
+}
+
 fn bounds_are_ordered(options: &TncOptions) -> bool {
     match &options.bounds {
         Some(bounds) => bounds.iter().all(|&(lower, upper)| {
@@ -2356,6 +2367,7 @@ where
     V: Vector + AsRef<[f64]> + AsMut<[f64]>,
     F: FnMut(&mut V::Ctx, &V, &mut V) -> f64,
 {
+    validate_start(cfg.options(), x0.as_ref().len())?;
     if !bounds_are_ordered(cfg.options()) {
         let state = TncState::new(cfg, ctx, x0.clone())?;
         let code = state.terminated.unwrap_or(ReturnCode::Infeasible);
@@ -2430,6 +2442,7 @@ where
     F: FnMut(&mut V::Ctx, &V) -> f64,
 {
     let n = x0.as_ref().len();
+    validate_start(cfg.options(), n)?;
     if !bounds_are_ordered(cfg.options()) {
         let state = TncState::new(cfg, ctx, x0.clone())?;
         let code = state.terminated.unwrap_or(ReturnCode::Infeasible);
