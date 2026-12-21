@@ -10,8 +10,9 @@ NumPy 2.3.5, and Python 3.12 (2026-12-21) against SciPy commit
 
 - `inputs.csv`: deterministic exponential-fitting datasets from SciPy's
   `ExponentialFittingProblem` (`noise = 0.1, 1.0`, `RandomState(0)`, 11 points)
-  and the 6 × 2 near-rank dogbox fixture (second singular value ≈ 3.5e-16,
-  above machine epsilon but below `max(m, n) * eps`).
+  and the 6 × 2 near-rank dogbox fixture (second singular value ≈ 1.84e-16,
+  above LAPACK's `rcond=-1` cut-off `DLAMCH('Epsilon') = eps / 2` but below
+  `eps`).
 - `runs.csv`: 106 `scipy.optimize.least_squares` rows for `trf` and `dogbox`:
   unbounded and bounded problems (interior, solution on a bound, starts on a
   bound), every built-in loss (`linear`, `soft_l1`, `huber`, `cauchy`, `arctan`)
@@ -34,8 +35,8 @@ with relative tolerance `1e-7` (no exceptions). The Rust test
 `tests/least_squares_trf_reference.rs` compares `status`, `nfev`, and `njev`
 exactly, `x`, `fun`, and `cost` with relative tolerance `1e-6` and absolute
 tolerance `1e-9`, and `optimality` with relative tolerance `1e-6` and absolute
-tolerance `1e-6`. The worst measured `optimality` difference on the finite-
-difference soft-L1 rows is 2.9e-7 absolute (SVD/finite-difference rounding);
-`x`, `fun`, and `cost` stay inside the stated bound on every row. The closed-
+tolerance `1e-6`. `x`, `fun`, `cost`, and `optimality` stay inside the stated
+bounds on every row (the finite-difference soft-L1 rows set the optimality
+bound, from SVD rounding). The closed-
 form tests in the same file check the robust-loss objective and optimality at
 `max_nfev = 1` and a bounded linear solution on its bound without SciPy.

@@ -54,7 +54,7 @@ trf_trivial_stationary_max_nfev_1,trivial,trf,analytic,linear,1.0,default,none,n
 trf_trivial_gtol_only,trivial,trf,analytic,linear,1.0,default,none,none,none,none,1e-08,none,2.0,none,1,2,2,0.0,5.0,12.5,0.0
 trf_trivial_ftol_only,trivial,trf,analytic,linear,1.0,default,none,none,1e-08,none,none,none,2.0,none,0,100,2,0.0,5.0,12.5,0.0
 trf_trivial_xtol_only,trivial,trf,analytic,linear,1.0,default,none,none,none,1e-08,none,none,2.0,none,0,100,2,0.0,5.0,12.5,0.0
-trf_near_rank,near_rank,trf,analytic,linear,1.0,default,-10.0;-10.0,10.0;10.0,1e-08,1e-08,1e-08,20,0.0;0.0,none,1,4,4,0.4999999996088693;0.49999999964894337,-7.421873116086886e-10;-0.9999999999999998;0.0;0.0;0.0;0.0,0.4999999999999998,7.050784210543091e-09
+trf_near_rank,near_rank,trf,analytic,linear,1.0,default,-10.0;-10.0,10.0;10.0,1e-08,1e-08,1e-08,20,0.0;0.0,none,1,4,4,0.4999999996184889;0.4999999996393238,-7.421873116086886e-10;-0.9999999999999999;0.0;0.0;0.0;0.0,0.4999999999999999,7.0507819305502315e-09
 dogbox_trivial,trivial,dogbox,analytic,linear,1.0,default,none,none,1e-08,1e-08,1e-08,none,2.0,none,1,2,2,0.0,5.0,12.5,0.0
 dogbox_trivial_fd,trivial,dogbox,finite_difference,linear,1.0,default,none,none,1e-08,1e-08,1e-08,none,2.0,none,1,2,2,0.0,5.0,12.5,0.0
 dogbox_trivial_a3,trivial_a3,dogbox,analytic,linear,1.0,default,none,none,1e-08,1e-08,1e-08,none,2.0,none,2,29,15,2.99993896484375,5.00000000372529,12.500000018626451,0.0006103515629547474
@@ -107,4 +107,4 @@ dogbox_trivial_stationary_max_nfev_1,trivial,dogbox,analytic,linear,1.0,default,
 dogbox_trivial_gtol_only,trivial,dogbox,analytic,linear,1.0,default,none,none,none,none,1e-08,none,2.0,none,1,2,2,0.0,5.0,12.5,0.0
 dogbox_trivial_ftol_only,trivial,dogbox,analytic,linear,1.0,default,none,none,1e-08,none,none,none,2.0,none,2,3,2,0.0,5.0,12.5,0.0
 dogbox_trivial_xtol_only,trivial,dogbox,analytic,linear,1.0,default,none,none,none,1e-08,none,none,2.0,none,3,3,2,0.0,5.0,12.5,0.0
-dogbox_near_rank,near_rank,dogbox,analytic,linear,1.0,default,-10.0;-10.0,10.0;10.0,1e-08,1e-08,1e-08,20,0.0;0.0,none,1,2,2,3.3306690738754696e-16;1.0,4.440892098500626e-16;-0.9999999999999994;0.0;0.0;0.0;0.0,0.49999999999999944,4.440892098500626e-16
+dogbox_near_rank,near_rank,dogbox,analytic,linear,1.0,default,-10.0;-10.0,10.0;10.0,1e-08,1e-08,1e-08,20,0.0;0.0,none,1,2,2,3.885780586188048e-16;1.0,4.440892098500626e-16;-0.9999999999999998;0.0;0.0;0.0;0.0,0.4999999999999998,4.440892098500626e-16

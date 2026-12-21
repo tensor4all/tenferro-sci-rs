@@ -25,7 +25,7 @@ import numpy as np
 import scipy
 from scipy.optimize import least_squares
 
-from reference_data import ToleranceException, check, parse_csv, write_csv
+from reference_data import check, parse_csv, write_csv
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "crates/tsci-optimize/tests/data/least_squares_trf"
@@ -33,11 +33,7 @@ RUNS_DATA = DATA_DIR / "runs.csv"
 INPUTS_DATA = DATA_DIR / "inputs.csv"
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
 SCIPY_REPRO_RTOL = 1e-7
-SCIPY_REPRO_ATOL = 1e-12
 INPUT_REPRO_RTOL = 1e-12
-
-# Measured exceptions, if any, are recorded here with their reason and bound.
-
 
 def cell(x) -> str:
     if x is None:
@@ -128,12 +124,13 @@ def exp_jac(x):
 
 
 def linear_rank_fixture():
-    # 6 x 2 Jacobian whose second singular value is about 3.5e-16: above machine
-    # epsilon but below max(m, n) * epsilon, so numpy lstsq(rcond=-1) keeps it.
+    # 6 x 2 Jacobian whose second singular value is about 1.84e-16: above
+    # LAPACK's rcond=-1 cut-off (DLAMCH('Epsilon') = eps / 2 times sigma_max)
+    # but below eps times sigma_max, so numpy lstsq(rcond=-1) keeps it.
     j = np.array(
         [
             [1.0, 1.0],
-            [0.0, 5e-16],
+            [0.0, 2.6e-16],
             [0.0, 0.0],
             [0.0, 0.0],
             [0.0, 0.0],
