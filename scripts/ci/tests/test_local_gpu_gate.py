@@ -253,6 +253,7 @@ class PublishTests(unittest.TestCase):
             "test cpu_only_case ... ok\n"
             "test cuda::tests::source_contract::cuda_sources_do_not_cross_the_explicit_transfer_boundary ... ok\n"
             "test cuda_sources_do_not_cross_the_explicit_transfer_boundary ... ok\n"
+            "test cuda::tests::ffi::cufft_library_is_loaded_once_per_process ... ok\n"
             "test in_place::cuda_in_place_rejects_imported_read_only_storage_while_owned_writable_succeeds ... \x1b[32mok\x1b[0m\n"
             "test cuda_tropical_dot_general_max_plus_and_min_plus_match_cpu ... ignored\n"
             "test cufft_c2c_matches_cpu ... ok\n"
@@ -272,6 +273,10 @@ class PublishTests(unittest.TestCase):
         cases = gate.expected_device_cases(crates)
         self.assertGreater(len(cases), 0)
         self.assertEqual(len(cases), len(set(cases)))
+        self.assertNotIn(
+            "cuda::tests::ffi::cufft_library_is_loaded_once_per_process",
+            cases,
+        )
         for crate in crates:
             crate_dir = ROOT / "crates" / crate
             sources = "\n".join(p.read_text() for p in sorted(crate_dir.rglob("*.rs")))
@@ -422,8 +427,9 @@ class RunEvidenceEnforcementTests(unittest.TestCase):
     def test_host_only_output_cannot_satisfy_the_gate(self) -> None:
         output = (
             "test cuda::tests::source_contract::cuda_sources_do_not_cross_the_explicit_transfer_boundary ... ok\n"
+            "test cuda::tests::ffi::cufft_library_is_loaded_once_per_process ... ok\n"
             "test cpu_fft_roundtrip ... ok\n"
-            "test result: ok. 2 passed; 0 failed; 49 ignored; 0 measured; 0 filtered out; finished in 0.05s\n"
+            "test result: ok. 3 passed; 0 failed; 48 ignored; 0 measured; 0 filtered out; finished in 0.05s\n"
         )
         code, record = self._run_with_output(output, exit_code=0)
         self.assertEqual(code, 1)
@@ -453,12 +459,35 @@ class RunEvidenceEnforcementTests(unittest.TestCase):
         self.assertNotIn(gate.marker_line(SHA), record["body"])
         self.assertIn(omitted, record["body"])
 
+    def test_failed_device_case_cannot_satisfy_the_gate_even_with_zero_exit_code(self) -> None:
+        expected = gate.expected_device_cases(gate.read_crates(gate.CRATES_FILE))
+        failed_case = expected[-1]
+        lines = [f"test {name} ... ok" for name in expected[:-1]]
+        lines.append(f"test {failed_case} ... FAILED")
+        lines.append(
+            f"test result: FAILED. {len(expected) - 1} passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s"
+        )
+        output = "\n".join(lines) + "\n"
+        executed, missing, failed = gate.audit_cuda_cases(output, expected)
+        self.assertEqual(missing, [])
+        self.assertEqual(failed, [failed_case])
+        self.assertIn(f"{failed_case} (FAILED)", executed)
+
+        code, record = self._run_with_output(output, exit_code=0)
+        self.assertEqual(code, 1)
+        self.assertFalse(record["passed"])
+        self.assertEqual(record["missing_cuda_cases"], [])
+        self.assertIn(f"{failed_case} (FAILED)", record["cuda_cases"])
+        self.assertTrue(record["body"].startswith(f"<!-- local-gpu-gate:v1:{SHA}:failed -->"))
+        self.assertNotIn(gate.marker_line(SHA), record["body"])
+
     def test_all_expected_device_cases_passing_writes_passing_evidence(self) -> None:
         expected = gate.expected_device_cases(gate.read_crates(gate.CRATES_FILE))
         lines = [
             "test cuda::tests::source_contract::cuda_sources_do_not_cross_the_explicit_transfer_boundary ... ok",
+            "test cuda::tests::ffi::cufft_library_is_loaded_once_per_process ... ok",
             *[f"test {name} ... ok" for name in expected],
-            f"test result: ok. {len(expected) + 1} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s",
+            f"test result: ok. {len(expected) + 2} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s",
         ]
         code, record = self._run_with_output("\n".join(lines) + "\n", exit_code=0)
         self.assertEqual(code, 0)
@@ -467,6 +496,10 @@ class RunEvidenceEnforcementTests(unittest.TestCase):
         self.assertEqual(len(record["cuda_cases"]), len(expected))
         self.assertNotIn(
             "cuda::tests::source_contract::cuda_sources_do_not_cross_the_explicit_transfer_boundary (ok)",
+            record["cuda_cases"],
+        )
+        self.assertNotIn(
+            "cuda::tests::ffi::cufft_library_is_loaded_once_per_process (ok)",
             record["cuda_cases"],
         )
         self.assertTrue(record["body"].startswith(gate.marker_line(SHA)))

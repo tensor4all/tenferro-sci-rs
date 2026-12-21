@@ -236,16 +236,17 @@ def test_summaries(text: str) -> list[str]:
 TEST_CASE_LINE = re.compile(r"^\s*test\s+(\S+)\s+\.\.\.\s+(ok|FAILED)\s*$")
 
 # Exact libtest identities of the on-device CUDA hardware tests per crate.
-# Host-only tests whose names happen to contain `cuda` or `cufft` (for example
-# `cuda::tests::source_contract::cuda_sources_do_not_cross_the_explicit_transfer_boundary`)
-# are intentionally excluded and must never count as GPU evidence.
+# Host-only or library-load-only tests whose names happen to contain `cuda` or
+# `cufft` (for example
+# `cuda::tests::source_contract::cuda_sources_do_not_cross_the_explicit_transfer_boundary`
+# and `cuda::tests::ffi::cufft_library_is_loaded_once_per_process`) are
+# intentionally excluded and must never count as on-device GPU evidence.
 EXPECTED_DEVICE_CASES: dict[str, tuple[str, ...]] = {
     "tenferro-fft": (
         "cuda::tests::canonicalization::cuda_padding_is_zero_c32",
         "cuda::tests::canonicalization::cuda_padding_is_zero_c64",
         "cuda::tests::canonicalization::cuda_padding_is_zero_f32",
         "cuda::tests::canonicalization::cuda_padding_is_zero_f64",
-        "cuda::tests::ffi::cufft_library_is_loaded_once_per_process",
         "cuda::tests::in_place::a_split_batch_matches_the_cpu_and_an_oversized_line_writes_nothing",
         "cuda::tests::into_device_destinations_match_cpu_without_host_transfers",
         "provider::tests::in_place_fft_visits_the_cuda_capability_once",
