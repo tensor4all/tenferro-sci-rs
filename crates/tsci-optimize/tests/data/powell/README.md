@@ -24,6 +24,17 @@ times respectively. The committed tables are therefore canonical for pinned
 SciPy 1.16.3 / NumPy 2.3.5 on Linux x86_64, and `squares5_mixed_inf` keeps an
 exact `nfev` check rather than loosening the tolerance.
 
+Even across Linux x86_64 CPUs, NumPy's SIMD `exp` differs by 1 ULP between
+AVX2 and AVX-512 (as on GitHub Actions `ubuntu-24.04` runners). On
+`entropy_bounded`, the flat `x[0]` direction interacts with the `[-pi, pi]`
+box bounds so that a 1-ULP shift in `np.exp` lands `x[0]` at a different
+point in the box, clips Powell's conjugate extrapolation direction
+differently, shifts `fun` by ~`7.2e-6` and `x[1:]` by ~`7.6e-3`, and flips
+which basis row Powell replaces in `direc` (SciPy's own
+`test_powell_bounded` checks only `fun` at `rtol=1e-5, atol=1e-6` and
+`nfev <= 175`, not `x` or `direc`). All 17 non-entropy cases match exactly on
+both AVX2 and AVX-512 Linux x86_64 hosts.
+
 ## Tolerances
 
 `tests/powell_reference.rs` replays every row and requires status, success,
@@ -74,9 +85,14 @@ SciPy tables in memory and compares them with the committed CSVs:
   non-entropy `nfev` values must match exactly (`0.0`).
 - `fun` uses relative tolerance `1e-8` scaled by `max(1, |a|, |b|)`; `x`,
   `direc`, and `allvecs` use `1e-6` scaled by `max(1, |a|, |b|)`.
-- Recorded per-case exceptions for `entropy_unbounded` and `entropy_bounded`:
-  `1e-4` relative on `x[1:]` and `direc` columns `1:` (`x[0]` and `direc`
-  column `0` skipped) and `0.4` relative on `nfev` (relative to
-  `max(1, |a|, |b|)`).
+- Recorded per-case exceptions:
+  - `entropy_unbounded`: `1e-4` relative on `x[1:]` and `direc` columns `1:`
+    (`x[0]` and `direc` column `0` skipped), `1e-8` on `fun`, and `0.4`
+    relative on `nfev` (relative to `max(1, |a|, |b|)`).
+  - `entropy_bounded`: `2e-2` relative on `x[1:]` (`x[0]` skipped), `2e-5`
+    relative on `fun` (matching SciPy's `test_powell_bounded` `rtol=1e-5`),
+    `0.4` relative on `nfev`, and `direc` skipped because the flat bounded
+    direction flips which basis row Powell replaces under AVX-512 vs AVX2
+    `np.exp` rounding.
 
 Regenerating the data is a separate commit.
