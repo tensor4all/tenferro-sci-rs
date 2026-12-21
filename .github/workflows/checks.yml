@@ -488,6 +488,19 @@ jobs:
       - name: Compare the regenerated Nelder–Mead data with the committed CSVs
         run: uv run scripts/gen_minimize_nelder_mead_reference.py --check
 
+      # Powell compares status/nit/nallvecs and non-entropy nfev exactly, fun within 1e-8, and
+      # x/direc/allvecs within 1e-6 scaled by max(1, |a|, |b|); entropy_unbounded uses 1e-4 on
+      # x[1:]/direc[:,1:] and 0.4 relative on nfev, and entropy_bounded uses 1e-2 on x[1:], 1e-5
+      # on fun, 0.4 relative on nfev, and skips direc as recorded in tests/data/powell/README.md.
+      - name: Compare the regenerated Powell data with the committed CSVs
+        run: uv run scripts/gen_minimize_powell_reference.py --check
+
+      # TNC compares status/return code/message exactly, final x within 2e-3, fun within 1e-8
+      # (numerical-gradient 1e-6), grad within 1e-2, analytic counts exactly, and numerical-gradient
+      # nit/nfev within 25% as recorded in tests/data/tnc/README.md.
+      - name: Compare the regenerated TNC data with the committed CSVs
+        run: uv run scripts/gen_minimize_tnc_reference.py --check
+
       - name: Compare the regenerated CG data with the committed CSVs
         run: uv run scripts/gen_minimize_cg_reference.py --check
 
