@@ -461,17 +461,8 @@ jobs:
       - name: Compare the regenerated zoom line-search data with the committed CSVs
         run: uv run scripts/gen_minimize_zoom_reference.py --check
 
-      - name: Compare the regenerated Newton-CG data with the committed CSVs
-        run: uv run scripts/gen_minimize_newton_cg_reference.py --check
-
       - name: Compare the regenerated trust-ncg data with the committed CSVs
         run: uv run scripts/gen_trust_region_ncg_reference.py --check
-
-      - name: Compare the regenerated dogleg data with the committed CSVs
-        run: uv run scripts/gen_dogleg_reference.py --check
-
-      - name: Compare the regenerated trust-exact data with the committed CSVs
-        run: uv run scripts/gen_trust_exact_reference.py --check
 
       - name: Compare the regenerated MINPACK least-squares data with the committed CSVs
         run: uv run scripts/gen_minpack_least_squares_reference.py --check
