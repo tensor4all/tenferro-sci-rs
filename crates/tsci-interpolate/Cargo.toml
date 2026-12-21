@@ -8,7 +8,7 @@ repository.workspace = true
 license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
 readme = "README.md"
 documentation = "https://docs.rs/tsci-interpolate"
-keywords = ["interpolation", "rational-approximation", "aaa", "barycentric", "scipy"]
+keywords = ["interpolation", "rational-approx", "aaa", "barycentric", "scipy"]
 categories = ["mathematics", "science"]
 
 [package.metadata.docs.rs]
