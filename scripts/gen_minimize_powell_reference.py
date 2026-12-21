@@ -10,8 +10,10 @@ Run from the repository root:
     uv run scripts/gen_minimize_powell_reference.py --check
 
 The SciPy target is v1.16.3, commit b9105ccc2237f57acb1060202cd77f6dd264fb34:
-``scipy/optimize/_optimize.py::_minimize_powell`` and ``fmin_powell``. Cases
-follow ``scipy/optimize/tests/test_optimize.py`` (CheckOptimize Powell tests and
+``scipy/optimize/_optimize.py::_minimize_powell`` and ``fmin_powell``. The
+committed tables are canonical for SciPy 1.16.3 / NumPy 2.3.5 on Linux x86_64
+(matching CI ``ubuntu-24.04``). Cases follow
+``scipy/optimize/tests/test_optimize.py`` (CheckOptimize Powell tests and
 the bounded Powell tests) plus Rosenbrock, a bound-active quadratic, and limit
 cases. ``--check`` compares freshly regenerated SciPy values with the committed
 CSVs using the tolerances stated below; ``cargo test --test powell_reference``
@@ -54,6 +56,7 @@ HEADER = (
         date=datetime.date.today().isoformat(),
     )
     + f"# scipy_commit={SCIPY_COMMIT}\n"
+    + f"# platform={platform.system().lower()}-{platform.machine()}\n"
     + "# target=scipy.optimize._optimize._minimize_powell and fmin_powell\n"
 )
 
@@ -306,6 +309,18 @@ def exact(name: str):
     return lambda old, new: 0.0 if old[name] == new[name] else math.inf
 
 
+def _count_absrel(a: str, b: str) -> float:
+    if a == b:
+        return 0.0
+    try:
+        x, y = int(a), int(b)
+    except ValueError:
+        return math.inf
+    if str(x) != a or str(y) != b:
+        return math.inf
+    return abs(x - y) / max(1, abs(x), abs(y))
+
+
 def _absrel(a: str, b: str, scale: float = 1.0) -> float:
     if a == b:
         return 0.0
@@ -376,6 +391,7 @@ def check_tables(data_dir: Path) -> int:
             exceptions = {}
         else:
             comparators = {column: exact(column) for column in columns}
+            comparators["nfev"] = lambda old, new: _count_absrel(old["nfev"], new["nfev"])
             comparators["x"] = lambda old, new: _vec_absrel(
                 old["x"], new["x"], skip={0} if old["id"].startswith("entropy") else None
             )
@@ -388,7 +404,14 @@ def check_tables(data_dir: Path) -> int:
             comparators["allvecs"] = lambda old, new: _vec_absrel(
                 old["allvecs"], new["allvecs"], matrix=True
             )
-            tolerances = {"*": 0.0, "x": 1e-6, "fun": REPRO_RTOL, "direc": 1e-6, "allvecs": 1e-6}
+            tolerances = {
+                "*": 0.0,
+                "nfev": 0.0,
+                "x": 1e-6,
+                "fun": REPRO_RTOL,
+                "direc": 1e-6,
+                "allvecs": 1e-6,
+            }
             exceptions = {}
             for row_id in ("entropy_unbounded", "entropy_bounded"):
                 exceptions[(row_id, "x")] = (1e-4, "flat x0 direction; SciPy rounds it differently")
@@ -403,7 +426,7 @@ def check_tables(data_dir: Path) -> int:
             exceptions = {
                 key: ToleranceException(bound, reason) for key, (bound, reason) in exceptions.items()
             }
-        failures += check(
+        table_failures = check(
             old_rows,
             new_rows,
             comparators,
@@ -411,10 +434,11 @@ def check_tables(data_dir: Path) -> int:
             exceptions,
             labels={
                 column: f"{column} (relative to max(1, |a|, |b|))"
-                for column in ("x", "fun", "direc", "allvecs")
+                for column in ("nfev", "x", "fun", "direc", "allvecs")
             },
         )
-        if failures == 0:
+        failures += table_failures
+        if table_failures == 0:
             print(f"{name}: rows match ({len(new_rows)} rows)")
     return failures
 

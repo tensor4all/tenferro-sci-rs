@@ -488,9 +488,10 @@ jobs:
       - name: Compare the regenerated Nelder–Mead data with the committed CSVs
         run: uv run scripts/gen_minimize_nelder_mead_reference.py --check
 
-      # Powell compares counts/status exactly (entropy_unbounded nfev within 40) and recorded points,
-      # direc and allvecs within 1e-8 scaled by max(1, |a|, |b|); the entropy flat x0 direction uses
-      # 1e-4 on x[1:] and direc columns 1: as recorded in tests/data/powell/README.md.
+      # Powell compares status/nit/nallvecs and non-entropy nfev exactly, fun within 1e-8, and
+      # x/direc/allvecs within 1e-6 scaled by max(1, |a|, |b|); the entropy flat x0 direction uses
+      # 1e-4 on x[1:] and direc columns 1: and 0.4 relative on nfev as recorded in
+      # tests/data/powell/README.md.
       - name: Compare the regenerated Powell data with the committed CSVs
         run: uv run scripts/gen_minimize_powell_reference.py --check
 
