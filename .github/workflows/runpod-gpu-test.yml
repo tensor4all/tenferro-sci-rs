@@ -5,7 +5,7 @@ name: RunPod tenferro-sci-rs GPU Test
 #   * the upstream workflow is `CI` (ci.yml) and the lint gate waits for its
 #     `release / fmt, clippy, test, docs (release)` check;
 #   * one CUDA test archive (`cargo nextest archive -p <gpu_crates.txt> --features
-#     cuda`); no PJRT archive, CUDA tutorial or cuTENSOR;
+#     cuda`); no PJRT archive or CUDA tutorial (cuTENSOR is staged for tenferro-einsum);
 #   * the host lane runs the archive's non-ignored tests and the pod its ignored
 #     ones, instead of tenferro-rs's audited partition table;
 #   * no `fork-pr-verdict` job: there is no CI_gpu.yml fork gate here, so a fork

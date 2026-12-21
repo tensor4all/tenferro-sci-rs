@@ -12,13 +12,16 @@ Copied unchanged: `runpod_client.py` (except the pod name), `runpod_contract.py`
 `runpod_setup_watchdog.py` (name of the host-test job it watches), `runpod_trust.py`,
 `runpod_workflow_cost.py`, `runpod_config.json`, `cuda_smoke_test.py`,
 `find_archive_artifact.py`, `gpu_gate_reuse.py`, `recover_runpod_pr.py`,
-`check_cuda_headers.py`, `install_cuda_runtime_tree.sh`, `seed_cuda_runtime_tree.sh`,
-`install_cuda_toolkit_hosted.sh`, and their tests under `tests/` (constants adapted the
+`check_cuda_headers.py`, `install_cuda_runtime_tree.sh` (scoped `apt-get update` so
+unrelated runner repos cannot break CUDA installs), `seed_cuda_runtime_tree.sh`,
+`install_cuda_toolkit_hosted.sh` (scoped `apt-get update`), `install_cutensor.sh`
+(from `1d34684bed4f`), and their tests under `tests/` (constants adapted the
 same way; `tests/workflow_text.py` holds the two workflow-text helpers of upstream's
 `test_runpod_cost_contracts.py`).
 
-Rewritten for this workspace: `prepare_gpu_execution_payload.sh` (no cuTENSOR or PJRT
-wheels) and `change_policy.py` (GPU relevance by path only, keyed on `gpu_crates.txt`).
+Rewritten for this workspace: `prepare_gpu_execution_payload.sh` (stages cargo,
+cargo-nextest, cuTENSOR, and CUDA runtime trees; no PJRT wheels) and
+`change_policy.py` (GPU relevance by path only, keyed on `gpu_crates.txt`).
 
 Pods are named `tenferro-sci-rs-gpu-ci-<run id>` and carry
 `TENFERRO_CI_REPOSITORY=tensor4all/tenferro-sci-rs`, so this repository's reaper and

@@ -99,8 +99,39 @@ if [ -z "${cuda_path}" ]; then
     sudo dpkg -i "${tmpdir}/cuda-keyring.deb"
     rm -rf "${tmpdir}"
   fi
-  sudo apt-get update
+  apt_sources_dir="$(mktemp -d)"
+  found_cuda=0
+  # Only refresh Ubuntu base repos and the NVIDIA CUDA repo so unrelated
+  # pre-installed runner repos (e.g. packages.microsoft.com returning 403)
+  # cannot break CUDA package installation.
+  for src in \
+    /etc/apt/sources.list.d/ubuntu.sources \
+    /etc/apt/sources.list.d/ubuntu.list \
+    /etc/apt/sources.list.d/cuda*.list \
+    /etc/apt/sources.list.d/cuda*.sources; do
+    if [ -f "${src}" ]; then
+      cp -a "${src}" "${apt_sources_dir}/"
+      case "$(basename "${src}")" in
+        cuda*) found_cuda=1 ;;
+      esac
+    fi
+  done
+  if [ "${found_cuda}" -ne 1 ]; then
+    echo "NVIDIA CUDA apt source list not found in /etc/apt/sources.list.d/." >&2
+    rm -rf "${apt_sources_dir}"
+    exit 1
+  fi
+  apt_update_status=0
+  sudo apt-get update \
+    -o "Dir::Etc::sourceparts=${apt_sources_dir}" \
+    -o APT::Get::List-Cleanup=0 \
+    -o Acquire::Retries=5 || apt_update_status=$?
+  rm -rf "${apt_sources_dir}"
+  if [ "${apt_update_status}" -ne 0 ]; then
+    exit "${apt_update_status}"
+  fi
   sudo apt-get install -y --no-install-recommends \
+    -o Acquire::Retries=5 \
     "cuda-cudart-${cuda_apt_suffix}" \
     "cuda-cudart-dev-${cuda_apt_suffix}" \
     "cuda-nvcc-${cuda_apt_suffix}" \
