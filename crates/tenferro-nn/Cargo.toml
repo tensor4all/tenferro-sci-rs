@@ -1,0 +1,21 @@
+[package]
+name = "tenferro-nn"
+description = "Neural-network operations (activations) for tenferro as out-of-tree extension ops"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license = "MIT OR Apache-2.0"
+keywords = ["neural-network", "activation", "tensor", "gelu"]
+categories = ["mathematics", "science"]
+
+[dependencies]
+computegraph.workspace = true
+tenferro-ad = { workspace = true, default-features = true }
+tenferro-cpu = { workspace = true, default-features = true }
+tenferro-runtime.workspace = true
+tenferro-tensor.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tenferro-xla.workspace = true

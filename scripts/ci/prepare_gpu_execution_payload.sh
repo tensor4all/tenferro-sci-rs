@@ -2,15 +2,25 @@
 # Prepare execution dependencies on the hosted runner before GPU allocation.
 #
 # Ported from tensor4all/tenferro-rs scripts/ci/prepare_gpu_execution_payload.sh
-# (commit 0409858e3). tenferro-sci-rs runs no cuTENSOR or PJRT test, so the
-# cuTENSOR redistributable and the jax/cuDNN/nvcc wheels are dropped: the
-# payload is cargo, cargo-nextest and the CUDA 12.6/12.8 runtime trees (which
-# carry cuFFT).
+# (commit 0409858e3). tenferro-sci-rs runs no PJRT test, so the jax/cuDNN/nvcc
+# wheels are dropped; the payload stages cargo, cargo-nextest, cuTENSOR (needed
+# by tenferro-einsum's CUDA high-rank contractions), and the CUDA 12.6/12.8
+# runtime trees (which carry cuFFT).
 set -euo pipefail
+CUTENSOR_VERSION="${CUTENSOR_VERSION:-2.6.0.4}"
 payload="$PWD/runtime-payload"
-mkdir -p "$payload/bin"
+mkdir -p "$payload/bin" "$payload/opt/tenferro-ci"
 cp "$(rustup which cargo)" "$payload/bin/cargo"
 cp "$(command -v cargo-nextest)" "$payload/bin/cargo-nextest"
+cutensor_root="$TENFERRO_CI_CACHE_ROOT/cutensor-$CUTENSOR_VERSION"
+if [ ! -s "$cutensor_root/lib/libcutensor.so.2" ]; then
+  bash scripts/ci/install_cutensor.sh "$CUTENSOR_VERSION" "$cutensor_root"
+fi
+test -s "$cutensor_root/lib/libcutensor.so.2"
+# Only libcutensor's shared ABI is loaded by this single-GPU test suite.
+# Static archives and the independent multi-GPU/MPI providers never execute.
+mkdir -p "$payload/opt/tenferro-ci/cutensor-$CUTENSOR_VERSION/lib"
+cp -a "$cutensor_root"/lib/libcutensor.so* "$payload/opt/tenferro-ci/cutensor-$CUTENSOR_VERSION/lib/"
 cuda_tree_ready() {
   local root="$1" lib
   test -f "$root/.seed-complete" || return 1

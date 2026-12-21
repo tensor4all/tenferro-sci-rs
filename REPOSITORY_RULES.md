@@ -28,8 +28,9 @@ Where this file and the code disagree, the code wins and this file is fixed.
   `tsci-specials`, `tsci-optimize`, `tsci-interpolate` and `tsci-integrate`.
   There is no facade crate.
 - Matrix functions (`expm`, `logm`, `sqrtm`), Schur and polar decompositions
-  belong in `tenferro-linalg` in tenferro-rs, and FFT variants in
-  `tenferro-fft`, not here.
+  belong in `tenferro-linalg` in tenferro-rs, not here. `tenferro-fft`,
+  `tenferro-einsum` and `tenferro-ext-tropical` live in this workspace and
+  depend only on released public tenferro core crates (tensor4all/tenferro-rs#2694).
 
 ## Workspace, Versions And Releases
 

@@ -297,6 +297,57 @@ class ViolationFixtures(unittest.TestCase):
         # Non-blocking note: a local named like an internal crate is not a reach-in.
         self.assertEqual(run(ext_crate("", "fn f() { let tenferro_ops = 1; let _ = tenferro_ops; }\n")), [])
 
+    def test_renamed_public_dependency_hidden_item_is_reported_canonically(self):
+        # #146 comment 1: renaming a public tenferro-* package in Cargo.toml cannot bypass the gate.
+        deps = 'my-gpu = { package = "tenferro-gpu", path = "../tenferro-gpu" }\n'
+        found = run(ext_crate(deps, "use my_gpu::CudaEngine;\n"))
+        self.assertTrue(
+            any("tenferro_gpu::CudaEngine" in v and "alias `my_gpu`" in v for v in found),
+            found,
+        )
+
+    def test_workspace_renamed_public_dependency_hidden_item_is_reported(self):
+        ws_deps = 'my-gpu = { package = "tenferro-gpu", path = "crates/tenferro-gpu" }\n'
+        found = run(ext_crate("my-gpu.workspace = true\n", "fn f() { let _ = my_gpu::CudaEngine; }\n"), ws_deps=ws_deps)
+        self.assertTrue(
+            any("tenferro_gpu::CudaEngine" in v and "alias `my_gpu`" in v for v in found),
+            found,
+        )
+
+    def test_dev_dependency_same_alias_does_not_mask_banned_normal_dependency(self):
+        text = (
+            manifest(
+                "tenferro-krylov",
+                'ops = { package = "tenferro-internal-ops", path = "../tenferro-internal-ops" }\n',
+            )
+            + '[dev-dependencies]\nops = { package = "tsci-core", path = "../tsci-core" }\n'
+        )
+        found = run({**ext_crate("", "use ops::Op;\n"), "crates/tenferro-krylov/Cargo.toml": text})
+        self.assertTrue(any("Cargo.toml" in v and "tenferro-internal-ops" in v for v in found), found)
+        self.assertTrue(any("lib.rs:1" in v and "tenferro-internal-ops" in v for v in found), found)
+
+    def test_rust_use_and_extern_crate_aliases_cannot_bypass_hidden_or_internal_ban(self):
+        for src in (
+            "use tenferro_gpu as g;\nfn f() { let _ = g::CudaEngine; }\n",
+            "extern crate tenferro_gpu as g;\nfn f() { let _ = g::CudaEngine; }\n",
+            "use tenferro_gpu::{self as g};\nfn f() { let _ = g::CudaEngine; }\n",
+        ):
+            found = run(ext_crate(dep("tenferro-gpu"), src))
+            self.assertTrue(any("tenferro_gpu::CudaEngine" in v for v in found), (src, found))
+
+        found_internal = run(ext_crate("", "use tenferro_ops as o;\nfn f() { let _ = o::Op; }\n"))
+        self.assertTrue(any("tenferro-internal-ops" in v for v in found_internal), found_internal)
+
+    def test_non_tenferro_named_member_with_renamed_tenferro_dep_is_checked(self):
+        extra = ext_crate(
+            'ops = { package = "tenferro-internal-ops", path = "../tenferro-internal-ops" }\n',
+            "use ops::Op;\n",
+            name="custom-ext",
+        )
+        found = run(extra, members=("crates/custom-ext", "crates/tsci-core"))
+        self.assertTrue(any("custom-ext/Cargo.toml" in v and "tenferro-internal-ops" in v for v in found), found)
+        self.assertTrue(any("custom-ext/src/lib.rs:1" in v and "tenferro-internal-ops" in v for v in found), found)
+
 
 class LegitimateFixtures(unittest.TestCase):
     def test_public_item_of_a_gpu_crate_with_hidden_items_is_accepted(self):

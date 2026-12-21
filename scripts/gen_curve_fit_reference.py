@@ -31,6 +31,7 @@ from reference_data import ToleranceException, check, parse_csv, write_csv
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "crates/tsci-optimize/tests/data/curve_fit"
 RUNS_DATA = DATA_DIR / "runs.csv"
+BOUNDED_DATA = DATA_DIR / "bounded_runs.csv"
 INPUTS_DATA = DATA_DIR / "inputs.csv"
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
 SCIPY_REPRO_RTOL = 1e-7
@@ -119,6 +120,14 @@ def model_flat(x, a, b):
 
 def jac_flat(x, a, b):
     return np.column_stack((x, np.zeros_like(x)))
+
+
+def model_quad3(x, a, b, c):
+    return a * x**2 + b * x + c
+
+
+def jac_quad3(x, a, b, c):
+    return np.column_stack((x**2, x, np.ones_like(x)))
 
 
 def model_exp2(x, a, b):
@@ -511,6 +520,273 @@ def render_runs(cases: list[dict[str, object]]) -> str:
     return write_csv(None, columns, out, preamble=preamble)
 
 
+def build_bounded_cases(datasets: dict[str, dict[str, object]]) -> list[dict[str, object]]:
+    x_lin = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+    y_lin = np.array([1.0, 1.0, 5.0, 7.0, 8.0, 12.0])
+    x_wide = np.array([0.0, 1.0])
+    y_wide = np.array([1.0, 3.0])
+    p_exp = datasets["physics_exp_decay"]
+    cases = [
+        {
+            "id": "bounded_linear_default_trf",
+            "model": "linear",
+            "f": model_linear,
+            "jac": None,
+            "x": x_lin,
+            "y": y_lin,
+            "p0": [1.0, 0.0],
+            "sigma": None,
+            "sigma_kind": "none",
+            "absolute_sigma": False,
+            "nan_policy": "raise",
+            "max_nfev": None,
+            "method": None,
+            "bounds": ([0.0, 0.0], [1.5, 10.0]),
+        },
+        {
+            "id": "bounded_linear_dogbox",
+            "model": "linear",
+            "f": model_linear,
+            "jac": jac_linear,
+            "x": x_lin,
+            "y": y_lin,
+            "p0": [1.0, 0.0],
+            "sigma": None,
+            "sigma_kind": "none",
+            "absolute_sigma": False,
+            "nan_policy": "raise",
+            "max_nfev": None,
+            "method": "dogbox",
+            "bounds": ([0.0, 0.0], [1.5, 10.0]),
+        },
+        {
+            "id": "bounded_linear_start_on_bound",
+            "model": "linear",
+            "f": model_linear,
+            "jac": None,
+            "x": x_lin,
+            "y": y_lin,
+            "p0": [1.5, 0.0],
+            "sigma": None,
+            "sigma_kind": "none",
+            "absolute_sigma": False,
+            "nan_policy": "raise",
+            "max_nfev": None,
+            "method": "trf",
+            "bounds": ([0.0, 0.0], [1.5, 10.0]),
+        },
+        {
+            "id": "bounded_exp_decay_trf",
+            "model": "exp_decay",
+            "f": model_exp_decay,
+            "jac": None,
+            "x": p_exp["x"],
+            "y": p_exp["y"],
+            "p0": [1.0, 1.0, 1.0],
+            "sigma": None,
+            "sigma_kind": "none",
+            "absolute_sigma": False,
+            "nan_policy": "raise",
+            "max_nfev": None,
+            "method": "trf",
+            "bounds": ([0.0, 0.0, 0.0], [2.0, 5.0, 5.0]),
+        },
+        {
+            "id": "bounded_exp_decay_dogbox",
+            "model": "exp_decay",
+            "f": model_exp_decay,
+            "jac": jac_exp_decay,
+            "x": p_exp["x"],
+            "y": p_exp["y"],
+            "p0": [1.0, 1.0, 1.0],
+            "sigma": None,
+            "sigma_kind": "none",
+            "absolute_sigma": False,
+            "nan_policy": "raise",
+            "max_nfev": None,
+            "method": "dogbox",
+            "bounds": ([0.0, 0.0, 0.0], [2.0, 5.0, 5.0]),
+        },
+        {
+            "id": "all_infinite_bounds_default_lm",
+            "model": "exp_decay",
+            "f": model_exp_decay,
+            "jac": jac_exp_decay,
+            "x": p_exp["x"],
+            "y": p_exp["y"],
+            "p0": [1.0, 1.0, 1.0],
+            "sigma": None,
+            "sigma_kind": "none",
+            "absolute_sigma": False,
+            "nan_policy": "raise",
+            "max_nfev": None,
+            "method": None,
+            "bounds": ([-np.inf, -np.inf, -np.inf], [np.inf, np.inf, np.inf]),
+        },
+        {
+            "id": "wide_trf_abs_sigma",
+            "model": "quad3",
+            "f": model_quad3,
+            "jac": jac_quad3,
+            "x": x_wide,
+            "y": y_wide,
+            "p0": [1.0, 1.0, 1.0],
+            "sigma": None,
+            "sigma_kind": "none",
+            "absolute_sigma": True,
+            "nan_policy": "raise",
+            "max_nfev": None,
+            "method": "trf",
+            "bounds": ([-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
+        },
+        {
+            "id": "wide_trf_rel_sigma",
+            "model": "quad3",
+            "f": model_quad3,
+            "jac": None,
+            "x": x_wide,
+            "y": y_wide,
+            "p0": [1.0, 1.0, 1.0],
+            "sigma": None,
+            "sigma_kind": "none",
+            "absolute_sigma": False,
+            "nan_policy": "raise",
+            "max_nfev": None,
+            "method": "trf",
+            "bounds": ([-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
+        },
+        {
+            "id": "rank_deficient_trf_abs_sigma",
+            "model": "flat",
+            "f": model_flat,
+            "jac": jac_flat,
+            "x": x_lin,
+            "y": y_lin,
+            "p0": [2.0, 0.0],
+            "sigma": None,
+            "sigma_kind": "none",
+            "absolute_sigma": True,
+            "nan_policy": "raise",
+            "max_nfev": None,
+            "method": "trf",
+            "bounds": ([0.0, 0.0], [5.0, 5.0]),
+        },
+        {
+            "id": "rank_deficient_trf_rel_sigma",
+            "model": "flat",
+            "f": model_flat,
+            "jac": jac_flat,
+            "x": x_lin,
+            "y": y_lin,
+            "p0": [2.0, 0.0],
+            "sigma": None,
+            "sigma_kind": "none",
+            "absolute_sigma": False,
+            "nan_policy": "raise",
+            "max_nfev": None,
+            "method": "trf",
+            "bounds": ([0.0, 0.0], [5.0, 5.0]),
+        },
+        {
+            "id": "bounded_exp_decay_soft_l1_rel_sigma",
+            "model": "exp_decay",
+            "f": model_exp_decay,
+            "jac": jac_exp_decay,
+            "x": p_exp["x"],
+            "y": p_exp["y"],
+            "p0": [1.0, 1.0, 1.0],
+            "sigma": p_exp["sigma_1d"],
+            "sigma_kind": "1d",
+            "absolute_sigma": False,
+            "nan_policy": "raise",
+            "max_nfev": None,
+            "method": "trf",
+            "bounds": ([0.0, 0.0, 0.0], [5.0, 5.0, 5.0]),
+            "loss": "soft_l1",
+            "f_scale": 0.1,
+        },
+    ]
+    for case in cases:
+        case.setdefault("loss", "linear")
+        case.setdefault("f_scale", 1.0)
+    return cases
+
+
+def render_bounded_runs(cases: list[dict[str, object]]) -> str:
+    preamble = (
+        f"# generated by scripts/gen_curve_fit_reference.py on {datetime.date.today().isoformat()}\n"
+        f"# scipy {scipy.__version__} ({SCIPY_COMMIT[:7]}), numpy {np.__version__}, python {platform.python_version()}\n"
+        "# scipy.optimize.curve_fit with bounds (method default, trf, dogbox); matrices are column-major\n"
+    )
+    columns = [
+        "id",
+        "model",
+        "jac",
+        "method",
+        "bounds_lb",
+        "bounds_ub",
+        "loss",
+        "f_scale",
+        "sigma",
+        "sigma_kind",
+        "absolute_sigma",
+        "nan_policy",
+        "max_nfev",
+        "p0",
+        "n_obs",
+        "popt",
+        "pcov",
+        "chisq",
+        "indeterminate",
+    ]
+    out = []
+    for c in cases:
+        kw = {
+            "p0": c["p0"],
+            "sigma": c["sigma"],
+            "absolute_sigma": c["absolute_sigma"],
+            "method": c["method"],
+            "jac": c["jac"],
+            "bounds": c["bounds"],
+            "full_output": True,
+        }
+        if c["method"] in ("trf", "dogbox"):
+            kw["loss"] = c["loss"]
+            kw["f_scale"] = c["f_scale"]
+        if c["nan_policy"] == "omit":
+            kw["nan_policy"] = "omit"
+        if c["max_nfev"] is not None:
+            kw["maxfev"] = c["max_nfev"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", OptimizeWarning)
+            popt, pcov, infodict, _mesg, ier = curve_fit(c["f"], c["x"], c["y"], **kw)
+        fvec = infodict["fvec"]
+        out.append(
+            {
+                "id": c["id"],
+                "model": c["model"],
+                "jac": "finite_difference" if c["jac"] is None else "analytic",
+                "method": "default" if c["method"] is None else c["method"],
+                "bounds_lb": cell(c["bounds"][0]),
+                "bounds_ub": cell(c["bounds"][1]),
+                "loss": c["loss"],
+                "f_scale": cell(c["f_scale"]),
+                "sigma": cell(c["sigma"]),
+                "sigma_kind": c["sigma_kind"],
+                "absolute_sigma": cell(bool(c["absolute_sigma"])),
+                "nan_policy": c["nan_policy"],
+                "max_nfev": "none" if c["max_nfev"] is None else str(c["max_nfev"]),
+                "p0": cell(c["p0"]),
+                "n_obs": len(fvec),
+                "popt": cell(popt),
+                "pcov": cell(pcov),
+                "chisq": cell(float(np.dot(fvec, fvec))),
+                "indeterminate": cell(bool(np.all(np.isinf(pcov)))),
+            }
+        )
+    return write_csv(None, columns, out, preamble=preamble)
+
+
 def float_vector_rel_with_atol(atol: float):
     def compare(old_row: dict[str, str], new_row: dict[str, str], col: str) -> float:
         a, b = old_row[col], new_row[col]
@@ -549,18 +825,22 @@ def main() -> int:
 
     datasets = build_datasets()
     cases = build_cases(datasets)
+    bounded_cases = build_bounded_cases(datasets)
     inputs_actual = render_inputs(datasets)
     runs_actual = render_runs(cases)
+    bounded_actual = render_bounded_runs(bounded_cases)
 
     if not args.check:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         INPUTS_DATA.write_text(inputs_actual)
         RUNS_DATA.write_text(runs_actual)
+        BOUNDED_DATA.write_text(bounded_actual)
         print(f"wrote {INPUTS_DATA.relative_to(ROOT)}")
         print(f"wrote {RUNS_DATA.relative_to(ROOT)}")
+        print(f"wrote {BOUNDED_DATA.relative_to(ROOT)}")
         return 0
 
-    for path in (INPUTS_DATA, RUNS_DATA):
+    for path in (INPUTS_DATA, RUNS_DATA, BOUNDED_DATA):
         if not path.exists():
             print(f"missing committed reference data: {path}")
             return 1
@@ -607,8 +887,34 @@ def main() -> int:
     if bad:
         return 1
 
+    old_b_cols, old_b_rows = parse_csv(BOUNDED_DATA.read_text())
+    new_b_cols, new_b_rows = parse_csv(bounded_actual)
+    if old_b_cols != new_b_cols:
+        print(f"bounded columns differ: committed={old_b_cols}, regenerated={new_b_cols}")
+        return 1
+    exact_b = [
+        "model", "jac", "method", "bounds_lb", "bounds_ub", "loss", "f_scale",
+        "sigma_kind", "absolute_sigma", "nan_policy", "max_nfev", "n_obs",
+        "indeterminate",
+    ]
+    for old, new in zip(old_b_rows, new_b_rows):
+        for col in exact_b:
+            if old[col] != new[col]:
+                print(f"bounded {old['id']}: {col} differs: committed={old[col]} regenerated={new[col]}")
+                bad += 1
+    cmp_b = float_vector_rel_with_atol(SCIPY_REPRO_ATOL)
+    bad += check(
+        old_b_rows,
+        new_b_rows,
+        {col: (lambda o, n, c=col: cmp_b(o, n, c)) for col in ["p0", "sigma", "popt", "pcov", "chisq"]},
+        SCIPY_REPRO_RTOL,
+        {},
+    )
+    if bad:
+        return 1
+
     print(
-        f"SciPy {scipy.__version__} curve_fit rows ({len(new_rows)} cases) match the committed data "
+        f"SciPy {scipy.__version__} curve_fit rows ({len(new_rows)} + {len(new_b_rows)} bounded cases) match the committed data "
         f"(rtol {SCIPY_REPRO_RTOL:g}, atol {SCIPY_REPRO_ATOL:g})."
     )
     return 0

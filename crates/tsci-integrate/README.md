@@ -41,6 +41,9 @@ Functions:
 - `quad`: QUADPACK QAGS (finite interval), QAGI (infinite limits) and QAGP (`points`), ported from
   SciPy 1.16.3's `scipy/integrate/__quadpack.c`. Integrand values are requested in batches of the
   rule's nodes (21, 15 or 30), so a caller can evaluate them as one tensor.
+- `QuadVecState`: adaptive quadrature of vector-valued integrands (`quad_vec`), ported from SciPy
+  1.16.3's `scipy/integrate/_quad_vec.py` with `gk21`, `gk15`, and `trapezoid` rules, `2` and `max`
+  norms, breakpoints, and semi-/doubly-infinite transforms via an ask/tell/report state machine.
 - `nquad`, `dblquad`, `tplquad`: iterated adaptive quadrature over several variables, nesting
   `quad` as SciPy does, with ranges and options that may depend on the outer variables. The
   integrand receives a batch of innermost nodes at fixed outer coordinates; the result reports the
@@ -62,6 +65,7 @@ See the [SciPy mapping table](https://docs.rs/tsci-integrate/latest/tsci_integra
 
 - Sampled data: fixtures are generated and checked by `scripts/gen_integrate_samples_reference.py` against pinned SciPy 1.16.3 and two-precision `mpmath` 1.3.0 values. All 78 recorded cases agree with SciPy 1.16.3 within `1e-14` absolute + `1e-13` relative tolerance, and exact polynomial and smooth-function cases agree with independent `mpmath` integrals within their case-specific bounds.
 - `quad`, `fixed_quad`, `newton_cotes`: the reference data in `tests/data/quad/` is generated and checked by `scripts/gen_integrate_quad_reference.py` (pinned SciPy 1.16.3, NumPy 2.3.5, mpmath 1.3.0).
+- `QuadVecState` (`quad_vec`): the 9 reference cases in `tests/data/quad_vec.json` are generated and checked by `tests/quad_vec_reference.py` (pinned SciPy 1.16.3, mpmath 1.3.0).
 - `nquad`, `dblquad`, `tplquad`: `tests/data/quad/nquad.csv` is generated and checked by `scripts/gen_integrate_nquad_reference.py` (same pins), which also records the per-level `quad` calls, evaluations and `ier` codes.
 - `kronrod`: SciPy has no Gauss-Kronrod generator. The reference data in `tests/data/kronrod/` is generated and checked by `scripts/gen_integrate_kronrod_reference.py` (mpmath 1.3.0, two precisions, with an exactness check through degree `3n + 1` at high precision) and `scripts/gen_integrate_kronrod_static_reference.py` (the static rules of QUADPACK and tensor4all-rs, each compared with mpmath). `tests/data/kronrod/README.md` states the tolerances.
 

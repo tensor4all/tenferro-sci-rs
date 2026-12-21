@@ -5,7 +5,7 @@ name: RunPod tenferro-sci-rs GPU Test
 #   * the upstream workflow is `CI` (ci.yml) and the lint gate waits for its
 #     `release / fmt, clippy, test, docs (release)` check;
 #   * one CUDA test archive (`cargo nextest archive -p <gpu_crates.txt> --features
-#     cuda`); no PJRT archive, CUDA tutorial or cuTENSOR;
+#     cuda`); no PJRT archive or CUDA tutorial (cuTENSOR is staged for tenferro-einsum);
 #   * the host lane runs the archive's non-ignored tests and the pod its ignored
 #     ones, instead of tenferro-rs's audited partition table;
 #   * no `fork-pr-verdict` job: there is no CI_gpu.yml fork gate here, so a fork
@@ -891,17 +891,25 @@ jobs:
         working-directory: tenferro-sci-rs
         run: |
           set -euo pipefail
-          # Every crate named in gpu_crates.txt, with its `cuda` feature.
+          # Every crate named in gpu_crates.txt, with its `cuda` feature (plus
+          # `autodiff` where eager CUDA tests require it).
           packages=()
+          features=(cuda)
           while read -r name; do
             packages+=(-p "${name}")
+            case "${name}" in
+              tenferro-fft|tenferro-einsum)
+                features+=("${name}/autodiff")
+                ;;
+            esac
           done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' scripts/ci/gpu_crates.txt)
           test "${#packages[@]}" -gt 0
+          feature_csv=$(IFS=,; echo "${features[*]}")
           cargo nextest archive --locked \
             --cargo-profile ci \
             --archive-file "${CUDA_ARCHIVE}" \
             "${packages[@]}" \
-            --features cuda
+            --features "${feature_csv}"
 
       - name: Verify CUDA test archive
         working-directory: tenferro-sci-rs

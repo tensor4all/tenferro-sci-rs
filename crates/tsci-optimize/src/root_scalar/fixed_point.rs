@@ -41,6 +41,7 @@ pub struct FixedPointConfig {
     method: FixedPointMethod,
     xtol: f64,
     maxiter: usize,
+    del2_fallback: bool,
 }
 
 impl FixedPointConfig {
@@ -76,7 +77,37 @@ impl FixedPointConfig {
             method,
             xtol,
             maxiter,
+            del2_fallback: false,
         })
+    }
+
+    /// Enables domain fallback for [`FixedPointMethod::Del2`] only.
+    ///
+    /// With this option, a finite extrapolation is evaluated before it is
+    /// accepted, even on the last iteration. A non-finite result discards the
+    /// extrapolation and accepts the already computed second plain iterate
+    /// instead. Either accepted step counts as one iteration. Every requested
+    /// evaluation counts once, including rejected trials; successful trial
+    /// values are reused on the next iteration. Non-finite plain evaluations
+    /// or extrapolated coordinates still terminate the solve.
+    ///
+    /// This option is off by default to preserve SciPy's call sequence.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tsci_optimize::root_scalar::{fixed_point, FixedPointConfig, FixedPointMethod};
+    ///
+    /// let cfg = FixedPointConfig::new(FixedPointMethod::Del2, 1e-10, 500)?
+    ///     .with_del2_fallback();
+    /// let result = fixed_point(f64::sqrt, 0.001, &cfg)?;
+    /// assert!((result.root - 1.0).abs() <= 1e-8);
+    /// # Ok::<(), tsci_optimize::root_scalar::FixedPointError>(())
+    /// ```
+    #[must_use]
+    pub const fn with_del2_fallback(mut self) -> Self {
+        self.del2_fallback = true;
+        self
     }
 
     /// Returns the selected fixed-point method.
@@ -150,7 +181,10 @@ pub enum FixedPointError {
     NoEvaluationPending,
 }
 
-/// Fixed-point result with SciPy-compatible call and iteration counts.
+/// Fixed-point result with call and iteration counts.
+///
+/// Counts follow SciPy by default. See [`FixedPointConfig::with_del2_fallback`]
+/// for accounting with the optional safeguard.
 ///
 /// # Examples
 ///
@@ -215,10 +249,11 @@ impl FixedPointStep {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 enum Phase {
     First,
     Second,
+    Trial(f64),
 }
 
 /// Resumable scalar fixed-point state with no stored closure.
@@ -303,10 +338,10 @@ impl FixedPointState {
             FixedPointStep::Done(report)
         } else if self.pending {
             FixedPointStep::Evaluate {
-                x: if self.phase == Phase::First {
-                    self.p0
-                } else {
-                    self.p1
+                x: match self.phase {
+                    Phase::First => self.p0,
+                    Phase::Second => self.p1,
+                    Phase::Trial(x) => x,
                 },
             }
         } else {
@@ -321,7 +356,8 @@ impl FixedPointState {
     /// Returns [`FixedPointError::NoEvaluationPending`] when there is no
     /// outstanding request. A non-finite supplied value or Steffensen update
     /// completes the state with [`RootTermination::NonFiniteValue`]; the report
-    /// retains the last finite iterate.
+    /// retains the last finite iterate. With the optional Del2 safeguard,
+    /// a non-finite trial result instead accepts the second plain iterate.
     ///
     /// # Examples
     ///
@@ -342,13 +378,26 @@ impl FixedPointState {
             return Err(FixedPointError::NoEvaluationPending);
         }
         self.function_calls += 1;
-        if !value.is_finite() {
-            self.finish(self.p0, RootTermination::NonFiniteValue);
-            return Ok(self.ask());
-        }
-        let action = match config.method() {
-            FixedPointMethod::Iteration => self.tell_iteration(config, value),
-            FixedPointMethod::Del2 => self.tell_del2(config, value),
+        let action = if let Phase::Trial(x) = self.phase {
+            if value.is_finite() {
+                let action = self.accept_iterate(config, x);
+                if action.is_none() {
+                    self.p1 = value;
+                    self.phase = Phase::Second;
+                }
+                action
+            } else {
+                // Compare consecutive plain iterates: p2 == p0 can be a two-cycle.
+                self.p0 = self.p1;
+                self.accept_iterate(config, self.p2)
+            }
+        } else if !value.is_finite() {
+            Some((self.p0, RootTermination::NonFiniteValue))
+        } else {
+            match config.method() {
+                FixedPointMethod::Iteration => self.accept_iterate(config, value),
+                FixedPointMethod::Del2 => self.tell_del2(config, value),
+            }
         };
         if let Some((root, termination)) = action {
             self.finish(root, termination);
@@ -356,7 +405,7 @@ impl FixedPointState {
         Ok(self.ask())
     }
 
-    fn tell_iteration(
+    fn accept_iterate(
         &mut self,
         config: &FixedPointConfig,
         value: f64,
@@ -384,7 +433,7 @@ impl FixedPointState {
         config: &FixedPointConfig,
         value: f64,
     ) -> Option<(f64, RootTermination)> {
-        if self.phase == Phase::First {
+        if matches!(self.phase, Phase::First) {
             self.p1 = value;
             self.phase = Phase::Second;
             self.pending = true;
@@ -400,22 +449,12 @@ impl FixedPointState {
         if !accelerated.is_finite() {
             return Some((self.p0, RootTermination::NonFiniteValue));
         }
-        let relative_error = if self.p0 != 0.0 {
-            (accelerated - self.p0) / self.p0
+        if config.del2_fallback && difference != 0.0 {
+            self.phase = Phase::Trial(accelerated);
+            None
         } else {
-            accelerated
-        };
-        self.iterations += 1;
-        if relative_error.abs() < config.xtol() {
-            return Some((accelerated, RootTermination::Converged));
+            self.accept_iterate(config, accelerated)
         }
-        self.p0 = accelerated;
-        if self.iterations >= config.maxiter() {
-            return Some((accelerated, RootTermination::MaxIter));
-        }
-        self.phase = Phase::First;
-        self.pending = true;
-        None
     }
 
     fn finish(&mut self, root: f64, termination: RootTermination) {
@@ -441,7 +480,8 @@ impl FixedPointState {
 /// A non-finite function value or intermediate iterate, including a non-finite
 /// Steffensen update, and reaching `maxiter` are reported in the returned
 /// [`FixedPointReport::termination`]. On a non-finite outcome, the report's
-/// root is the last finite iterate.
+/// root is the last finite iterate. See [`FixedPointConfig::with_del2_fallback`]
+/// for the optional recovery from a non-finite accelerated trial result.
 ///
 /// # Examples
 ///

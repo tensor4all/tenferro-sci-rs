@@ -17,7 +17,7 @@ use colmat::mat::{Mat, MatMut, MatRef};
 use colmat::prelude::ReborrowMut;
 use colmat::{Accum, Par};
 
-use crate::least_squares::{Error, LeastSquaresStatus, Options, Report};
+use crate::least_squares::{Error, LeastSquaresStatus, Options, Report, XScale};
 
 const EPS: f64 = f64::EPSILON;
 pub(crate) type JacobianCallback<'a> = &'a mut dyn FnMut(&[f64]) -> Vec<f64>;
@@ -130,12 +130,12 @@ where
     let mut njev = 0usize;
     let mut total_jacobians = 0usize;
     let mut damping = 0.0;
-    let mut scales = minpack_diag.map(<[f64]>::to_vec).or_else(|| {
-        options
-            .x_scale
-            .as_ref()
-            .map(|scale| scale.iter().map(|v| 1.0 / v).collect::<Vec<_>>())
-    });
+    let mut scales = minpack_diag
+        .map(<[f64]>::to_vec)
+        .or_else(|| match &options.x_scale {
+            XScale::Fixed(scale) => Some(scale.iter().map(|v| 1.0 / v).collect::<Vec<_>>()),
+            XScale::Default | XScale::Jacobian => None,
+        });
     let mut delta = 0.0;
     let mut xnorm = 0.0;
     let max_nfev = options.max_nfev.unwrap_or_else(|| match api {
@@ -210,7 +210,9 @@ where
         let factor = factor_jacobian(&jac, m, n, &residual);
         let column_norms = factor.column_norms.clone();
         if let Some(scale) = scales.as_mut() {
-            if options.x_scale.is_none() && minpack_diag.is_none() {
+            if matches!(options.x_scale, XScale::Default | XScale::Jacobian)
+                && minpack_diag.is_none()
+            {
                 for j in 0..n {
                     scale[j] = scale[j].max(if column_norms[j] == 0.0 {
                         1.0
@@ -458,7 +460,7 @@ fn validate_options(
             "least_squares tolerances must exceed machine epsilon",
         ));
     }
-    if let Some(scale) = &options.x_scale {
+    if let XScale::Fixed(scale) = &options.x_scale {
         if scale.len() != x0.len() {
             return Err(Error::InvalidOption("x_scale length"));
         }
