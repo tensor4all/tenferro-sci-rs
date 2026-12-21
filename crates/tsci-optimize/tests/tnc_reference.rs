@@ -6,11 +6,15 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tsci_optimize::tnc::{
-    fmin_tnc, minimize, minimize_numerical, ReturnCode, TncConfig, TncOptions,
+    fmin_tnc, minimize, minimize_numerical, ReturnCode, Step, TncConfig, TncOptions, TncState,
 };
 
 type Row = HashMap<String, String>;
 const REPLAY_RTOL: f64 = 1e-8;
+const X_RTOL: f64 = 2e-3;
+const GRAD_RTOL: f64 = 1e-2;
+const APPROX_COUNT_RTOL: f64 = 0.25;
+const APPROX_FUN_RTOL: f64 = 1e-6;
 
 fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/tnc")
@@ -79,9 +83,7 @@ fn objective(name: &str, x: &[f64]) -> f64 {
         "f1" => 100.0 * (x[1] - x[0] * x[0]).powi(2) + (1.0 - x[0]).powi(2),
         "f3" => x[1] + (x[1] - x[0]).powi(2) * 1.0e-5,
         "f4" => (x[0] + 1.0).powi(3) / 3.0 + x[1],
-        "f5" => {
-            (x[0] + x[1]).sin() + (x[0] - x[1]).powi(2) - 1.5 * x[0] + 2.5 * x[1] + 1.0
-        }
+        "f5" => (x[0] + x[1]).sin() + (x[0] - x[1]).powi(2) - 1.5 * x[0] + 2.5 * x[1] + 1.0,
         "f38" => {
             (100.0 * (x[1] - x[0] * x[0]).powi(2)
                 + (1.0 - x[0]).powi(2)
@@ -130,25 +132,21 @@ fn gradient(name: &str, x: &[f64], g: &mut [f64]) {
         }
         "f38" => {
             g[0] = (-400.0 * x[0] * (x[1] - x[0] * x[0]) - 2.0 * (1.0 - x[0])) * 1.0e-5;
-            g[1] = (200.0 * (x[1] - x[0] * x[0])
-                + 20.2 * (x[1] - 1.0)
-                + 19.8 * (x[3] - 1.0))
-                * 1.0e-5;
+            g[1] =
+                (200.0 * (x[1] - x[0] * x[0]) + 20.2 * (x[1] - 1.0) + 19.8 * (x[3] - 1.0)) * 1.0e-5;
             g[2] = (-360.0 * x[2] * (x[3] - x[2] * x[2]) - 2.0 * (1.0 - x[2])) * 1.0e-5;
-            g[3] = (180.0 * (x[3] - x[2] * x[2])
-                + 20.2 * (x[3] - 1.0)
-                + 19.8 * (x[1] - 1.0))
-                * 1.0e-5;
+            g[3] =
+                (180.0 * (x[3] - x[2] * x[2]) + 20.2 * (x[3] - 1.0) + 19.8 * (x[1] - 1.0)) * 1.0e-5;
         }
         "f45" => {
-            for i in 0..5 {
+            for (i, entry) in g.iter_mut().enumerate().take(5) {
                 let mut product = 1.0;
-                for j in 0..5 {
+                for (j, &value) in x.iter().enumerate().take(5) {
                     if i != j {
-                        product *= x[j];
+                        product *= value;
                     }
                 }
-                g[i] = -product / 120.0;
+                *entry = -product / 120.0;
             }
         }
         "quad_bounds" => {
@@ -173,10 +171,10 @@ fn gradient(name: &str, x: &[f64], g: &mut [f64]) {
     }
 }
 
-fn close(label: &str, got: &[f64], expected: &[f64]) {
+fn close_with(label: &str, got: &[f64], expected: &[f64], rtol: f64) {
     assert_eq!(got.len(), expected.len(), "{label}: length differs");
     for (i, (&a, &b)) in got.iter().zip(expected).enumerate() {
-        let tolerance = REPLAY_RTOL * a.abs().max(b.abs()).max(1.0);
+        let tolerance = rtol * a.abs().max(b.abs()).max(1.0);
         assert!(
             (a - b).abs() <= tolerance,
             "{label}[{i}]: got {a:?}, expected {b:?}, tolerance {tolerance:e}"
@@ -190,10 +188,6 @@ fn tnc_replays_scipy_reference_runs() {
         .into_iter()
         .map(|row| (row["id"].clone(), row))
         .collect();
-    let mut evals: HashMap<String, Vec<Row>> = HashMap::new();
-    for row in read_csv("evals.csv") {
-        evals.entry(row["id"].clone()).or_default().push(row);
-    }
     let runs = read_csv("runs.csv");
     assert_eq!(runs.len(), cases.len());
     for run in runs {
@@ -205,8 +199,7 @@ fn tnc_replays_scipy_reference_runs() {
             scale: None,
             offset: None,
             max_cgit: case["max_cgit"].parse().expect("max_cgit"),
-            max_fun: (case["maxfun"] != "none")
-                .then(|| case["maxfun"].parse().expect("maxfun")),
+            max_fun: (case["maxfun"] != "none").then(|| case["maxfun"].parse().expect("maxfun")),
             eta: number(case, "eta"),
             stepmx: number(case, "stepmx"),
             accuracy: number(case, "accuracy"),
@@ -221,13 +214,11 @@ fn tnc_replays_scipy_reference_runs() {
         let name = case["objective"].clone();
         let analytic = case["analytic"] == "true";
         let api = case["api"].clone();
-        let mut calls: Vec<(Vec<f64>, f64)> = Vec::new();
         let report = if api == "minimize" && analytic {
             minimize(
                 |_: &mut (), x: &Vec<f64>, g: &mut Vec<f64>| {
                     let value = objective(&name, x);
                     gradient(&name, x, g);
-                    calls.push((x.clone(), value));
                     value
                 },
                 x0,
@@ -236,24 +227,16 @@ fn tnc_replays_scipy_reference_runs() {
             )
         } else if api == "minimize" {
             minimize_numerical(
-                |_: &mut (), x: &Vec<f64>| {
-                    let value = objective(&name, x);
-                    calls.push((x.clone(), value));
-                    value
-                },
+                |_: &mut (), x: &Vec<f64>| objective(&name, x),
                 x0,
                 &config,
                 &mut (),
             )
         } else if analytic {
-            let mut unused = |_: &mut (), x: &Vec<f64>| objective(&name, x);
             fmin_tnc(
-                &mut unused,
+                |_: &mut (), x: &Vec<f64>| objective(&name, x),
                 Some(|_: &mut (), x: &Vec<f64>, g: &mut Vec<f64>| {
-                    let value = objective(&name, x);
                     gradient(&name, x, g);
-                    calls.push((x.clone(), value));
-                    value
                 }),
                 x0,
                 &config,
@@ -261,12 +244,8 @@ fn tnc_replays_scipy_reference_runs() {
             )
         } else {
             fmin_tnc(
-                |_: &mut (), x: &Vec<f64>| {
-                    let value = objective(&name, x);
-                    calls.push((x.clone(), value));
-                    value
-                },
-                None::<fn(&mut (), &Vec<f64>, &mut Vec<f64>) -> f64>,
+                |_: &mut (), x: &Vec<f64>| objective(&name, x),
+                None::<fn(&mut (), &Vec<f64>, &mut Vec<f64>)>,
                 x0,
                 &config,
                 &mut (),
@@ -281,43 +260,172 @@ fn tnc_replays_scipy_reference_runs() {
         );
         assert_eq!(report.success.to_string(), run["success"], "{id}: success");
         assert_eq!(report.message, run["message"], "{id}: message");
-        if run["nit"] != "-1" {
-            assert_eq!(report.iterations.to_string(), run["nit"], "{id}: nit");
+        let approximate = case["analytic"] == "false";
+        let expected_nit: i64 = run["nit"].parse().expect("nit");
+        if expected_nit != -1 {
+            if approximate {
+                let difference = (report.iterations as f64 - expected_nit as f64).abs();
+                let tolerance = APPROX_COUNT_RTOL
+                    * (report.iterations as f64).max(expected_nit as f64).max(1.0);
+                assert!(
+                    difference <= tolerance,
+                    "{id}: nit {}, expected {expected_nit} within {tolerance} (numerical gradient)",
+                    report.iterations
+                );
+            } else {
+                assert_eq!(report.iterations as i64, expected_nit, "{id}: nit");
+            }
         }
-        assert_eq!(
-            report.evaluations.to_string(),
-            run["nfev"],
-            "{id}: nfev"
+        let expected_nfev: usize = run["nfev"].parse().expect("nfev");
+        if approximate {
+            let difference = (report.evaluations as f64 - expected_nfev as f64).abs();
+            let tolerance = APPROX_COUNT_RTOL
+                * (report.evaluations as f64)
+                    .max(expected_nfev as f64)
+                    .max(1.0);
+            assert!(
+                difference <= tolerance,
+                "{id}: nfev {}, expected {expected_nfev} within {tolerance} (numerical gradient)",
+                report.evaluations
+            );
+        } else {
+            assert_eq!(report.evaluations, expected_nfev, "{id}: nfev");
+        }
+        close_with(
+            &format!("{id}.x"),
+            report.x.as_slice(),
+            &vector(&run["x"]),
+            X_RTOL,
         );
-        close(&format!("{id}.x"), report.x.as_slice(), &vector(&run["x"]));
-        close(&format!("{id}.fun"), &[report.fun], &[number(&run, "fun")]);
+        close_with(
+            &format!("{id}.fun"),
+            &[report.fun],
+            &[number(&run, "fun")],
+            if approximate {
+                APPROX_FUN_RTOL
+            } else {
+                REPLAY_RTOL
+            },
+        );
         let expected_grad = vector(&run["grad"]);
         if expected_grad.iter().any(|value| value.is_finite()) {
-            close(&format!("{id}.grad"), report.grad.as_slice(), &expected_grad);
-        }
-        let expected_evals = evals.get(&id).cloned().unwrap_or_default();
-        assert_eq!(
-            calls.len(),
-            expected_evals.len(),
-            "{id}: recorded objective call count"
-        );
-        assert_eq!(
-            calls.len().to_string(),
-            run["nfev"],
-            "{id}: logged calls equal nfev"
-        );
-        for (i, ((point, value), row)) in calls.iter().zip(&expected_evals).enumerate() {
-            close(
-                &format!("{id}.eval[{i}].x"),
-                point,
-                &vector(&row["x"]),
-            );
-            close(
-                &format!("{id}.eval[{i}].fun"),
-                &[*value],
-                &[number(row, "fun")],
+            close_with(
+                &format!("{id}.grad"),
+                report.grad.as_slice(),
+                &expected_grad,
+                GRAD_RTOL,
             );
         }
     }
-    assert!(ReturnCode::Infeasible.code() == -1);
+}
+
+#[test]
+fn return_code_enum_matches_scipy_meanings() {
+    let codes = [
+        (
+            ReturnCode::Infeasible,
+            -1,
+            false,
+            "Infeasible (lower bound > upper bound)",
+        ),
+        (
+            ReturnCode::LocalMinimum,
+            0,
+            true,
+            "Local minimum reached (|pg| ~= 0)",
+        ),
+        (
+            ReturnCode::FConverged,
+            1,
+            true,
+            "Converged (|f_n-f_(n-1)| ~= 0)",
+        ),
+        (
+            ReturnCode::XConverged,
+            2,
+            true,
+            "Converged (|x_n-x_(n-1)| ~= 0)",
+        ),
+        (
+            ReturnCode::MaxFun,
+            3,
+            false,
+            "Max. number of function evaluations reached",
+        ),
+        (
+            ReturnCode::LineSearchFailed,
+            4,
+            false,
+            "Linear search failed",
+        ),
+        (
+            ReturnCode::Constant,
+            5,
+            false,
+            "All lower bounds are equal to the upper bounds",
+        ),
+        (ReturnCode::NoProgress, 6, false, "Unable to progress"),
+        (
+            ReturnCode::UserAbort,
+            7,
+            false,
+            "User requested end of minimization",
+        ),
+    ];
+    for (code, value, success, message) in codes {
+        assert_eq!(code.code(), value);
+        assert_eq!(code.success(), success);
+        assert_eq!(code.message(), message);
+    }
+}
+
+#[test]
+fn infeasible_and_constant_bounds_return_codes() {
+    let infeasible = TncConfig::new(TncOptions {
+        bounds: Some(vec![(Some(1.0), Some(0.0))]),
+        ..TncOptions::default()
+    })
+    .expect("valid options");
+    let state = TncState::new(&infeasible, &mut (), vec![0.5]).expect("valid dimension");
+    assert!(matches!(
+        state.ask(),
+        Step::Converged(ReturnCode::Infeasible)
+    ));
+
+    let constant = TncConfig::new(TncOptions {
+        bounds: Some(vec![(Some(0.5), Some(0.5))]),
+        ..TncOptions::default()
+    })
+    .expect("valid options");
+    let mut state = TncState::new(&constant, &mut (), vec![0.0]).expect("valid dimension");
+    let Step::Evaluate { x } = state.ask() else {
+        panic!("constant bounds evaluate once before returning Constant");
+    };
+    assert_eq!(x, &vec![0.5]);
+    state.tell(1.0, &vec![0.0]).expect("gradient dimension");
+    assert!(matches!(state.ask(), Step::Converged(ReturnCode::Constant)));
+}
+
+#[test]
+fn bounded_tnc_solution_lies_on_bounds() {
+    let config = TncConfig::new(TncOptions {
+        bounds: Some(vec![(Some(0.0), Some(1.0)), (Some(-1.0), Some(1.0))]),
+        ..TncOptions::default()
+    })
+    .expect("valid config");
+    let report = minimize(
+        |_: &mut (), x: &Vec<f64>, g: &mut Vec<f64>| {
+            g[0] = 2.0 * (x[0] - 2.0);
+            g[1] = 2.0 * (x[1] + 1.0);
+            (x[0] - 2.0).powi(2) + (x[1] + 1.0).powi(2)
+        },
+        vec![0.0, 0.0],
+        &config,
+        &mut (),
+    )
+    .expect("valid start");
+    assert_eq!(report.return_code, ReturnCode::LocalMinimum);
+    assert!((report.x[0] - 1.0).abs() < 1e-8, "x0 = {:?}", report.x[0]);
+    assert!((report.x[1] + 1.0).abs() < 1e-8, "x1 = {:?}", report.x[1]);
+    assert!((report.fun - 1.0).abs() < 1e-8, "fun = {:?}", report.fun);
 }

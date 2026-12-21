@@ -42,6 +42,14 @@ SciPy's `fminbound` scalar-only return is represented by the same richer report.
 Nelder–Mead tests replay objective requests, accepted best points, final simplex
 values, counts, and statuses against SciPy.
 
+Powell (`tsci_optimize::powell`) and TNC (`tsci_optimize::tnc`) are ask/tell
+state machines with closure drivers. Powell reuses the scalar minimizers for
+its bounded and unbounded line searches and supports `direc` and per-coordinate
+bounds; TNC is a translation of SciPy's `optimize/tnc/tnc.c` with its MIT
+notice (`LICENSE-MIT-tnc`) and a typed `ReturnCode`. Their reference runs and
+tolerances are documented in `tests/data/powell/README.md` and
+`tests/data/tnc/README.md`.
+
 ## Linear sum assignment
 
 `tsci_optimize::linear_sum_assignment` is SciPy's `linear_sum_assignment`, ported

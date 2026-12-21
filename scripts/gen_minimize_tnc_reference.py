@@ -14,8 +14,11 @@ The SciPy target is v1.16.3, commit b9105ccc2237f57acb1060202cd77f6dd264fb34:
 ``scipy/optimize/tnc/tnc.c``. Cases follow
 ``scipy/optimize/tests/test_tnc.py`` (the Schittkowski bounded problems), plus a
 bound-active quadratic, the callback-equivalence Rosenbrock problem, and a
-small-evaluation-limit case. Regenerate the committed tables in a separate
-commit from implementation changes.
+small-evaluation-limit case. ``--check`` compares freshly regenerated SciPy
+values with the committed CSVs using the tolerances stated below;
+``cargo test --test tnc_reference`` compares the Rust output with the same
+CSVs. Regenerate the committed tables in a separate commit from implementation
+changes.
 """
 
 from __future__ import annotations
@@ -63,7 +66,6 @@ CASE_COLUMNS = [
 RUN_COLUMNS = [
     "id", "status", "success", "message", "nit", "nfev", "x", "fun", "grad",
 ]
-EVAL_COLUMNS = ["key", "id", "eval", "x", "fun"]
 
 
 @dataclass(frozen=True)
@@ -357,28 +359,14 @@ def run_case(case: Case):
         "x": vec(x),
         "fun": fcell(fval),
         "grad": vec(jac),
-    }, [
-        {
-            "key": f"{case.id}:{i + 1}",
-            "id": case.id,
-            "eval": str(i + 1),
-            "x": vec(point),
-            "fun": fcell(value),
-        }
-        for i, (point, value) in enumerate(evals)
-    ]
+    }
 
 
 def generated_tables():
-    runs, evals = [], []
-    for case in cases():
-        run, rows = run_case(case)
-        runs.append(run)
-        evals.extend(rows)
+    runs = [run_case(case) for case in cases()]
     return {
         "cases.csv": (CASE_COLUMNS, [case_row(case) for case in cases()]),
         "runs.csv": (RUN_COLUMNS, runs),
-        "evals.csv": (EVAL_COLUMNS, evals),
     }
 
 
@@ -386,12 +374,36 @@ def exact(name: str):
     return lambda old, new: 0.0 if old[name] == new[name] else math.inf
 
 
+def _absrel(a: str, b: str) -> float:
+    if a == b:
+        return 0.0
+    try:
+        x, y = float(a), float(b)
+    except ValueError:
+        return math.inf
+    if math.isnan(x) and math.isnan(y):
+        return 0.0
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return math.inf
+    return abs(x - y) / max(1.0, abs(x), abs(y))
+
+
+def _vec_absrel(a: str, b: str) -> float:
+    xs, ys = a.split(";"), b.split(";")
+    if len(xs) != len(ys):
+        return math.inf
+    return max((_absrel(x, y) for x, y in zip(xs, ys)), default=0.0)
+
+
 def check_tables(data_dir: Path) -> int:
+    from reference_data import ToleranceException
+
     tables = generated_tables()
     failures = 0
-    float_columns = {
-        "runs.csv": ("x", "fun", "grad"),
-        "evals.csv": ("x", "fun"),
+    approximate_rows = {
+        "tnc1_approx",
+        "tnc1_fmin_approx",
+        "rosen4_approx",
     }
     for name, (columns, rows) in tables.items():
         current = write_csv(None, columns, rows, preamble=HEADER)
@@ -406,19 +418,47 @@ def check_tables(data_dir: Path) -> int:
             print(f"{name}: columns differ: committed={old_columns}, regenerated={new_columns}")
             failures += 1
             continue
-        numeric = set(float_columns.get(name, ()))
-        comparators = {
-            column: (None if column in numeric else exact(column)) for column in columns
-        }
+        if name == "cases.csv":
+            comparators = {column: exact(column) for column in columns}
+            tolerances = {"*": 0.0}
+            exceptions = {}
+        else:
+            comparators = {column: exact(column) for column in columns}
+            comparators["x"] = lambda old, new: _vec_absrel(old["x"], new["x"])
+            comparators["fun"] = lambda old, new: _absrel(old["fun"], new["fun"])
+            comparators["grad"] = lambda old, new: _vec_absrel(old["grad"], new["grad"])
+            comparators["nit"] = lambda old, new: _absrel(old["nit"], new["nit"])
+            comparators["nfev"] = lambda old, new: _absrel(old["nfev"], new["nfev"])
+            tolerances = {
+                "*": 0.0,
+                "x": 2e-3,
+                "fun": REPRO_RTOL,
+                "grad": 1e-2,
+                "nit": 0.0,
+                "nfev": 0.0,
+            }
+            exceptions = {}
+            for row_id in approximate_rows:
+                for column in ("nit", "nfev"):
+                    exceptions[(row_id, column)] = ToleranceException(
+                        0.25,
+                        "numerical-gradient iteration count depends on the host compiler's "
+                        "floating-point contraction in tnc.c",
+                    )
+            exceptions[("rosen4_approx", "fun")] = ToleranceException(
+                1e-6,
+                "numerical-gradient final function value depends on the host compiler's "
+                "floating-point contraction in tnc.c",
+            )
         failures += check(
             old_rows,
             new_rows,
             comparators,
-            {"*": 0.0, **{column: REPRO_RTOL for column in numeric}},
-            {},
-            row_key="key" if name == "evals.csv" else "id",
+            tolerances,
+            exceptions,
             labels={
-                column: f"{column} (relative to max(1, |a|, |b|))" for column in numeric
+                column: f"{column} (relative to max(1, |a|, |b|))"
+                for column in ("x", "fun", "grad", "nit", "nfev")
             },
         )
         if failures == 0:

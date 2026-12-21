@@ -58,7 +58,7 @@ pub enum ConfigError {
 /// Options for [`PowellConfig`].
 ///
 /// The defaults match SciPy 1.16.3: `xtol = ftol = 1e-4`, no explicit iteration or
-/// evaluation cap (SciPy's `1000 * n` default is applied by [`PowellConfig::limits`]),
+/// evaluation cap (SciPy's `1000 * n` default is applied by `PowellConfig::limits`),
 /// no bounds or custom directions, and no history.
 ///
 /// # Examples
@@ -281,8 +281,10 @@ pub enum Step<'a, V> {
 /// use tsci_optimize::powell::{PowellConfig, PowellOptions, PowellState, StartError};
 ///
 /// let config = PowellConfig::new(PowellOptions::default())?;
-/// let err = PowellState::new(&config, &mut (), Vec::<f64>::new()).unwrap_err();
-/// assert_eq!(err, StartError::EmptyInitialPoint);
+/// assert!(matches!(
+///     PowellState::new(&config, &mut (), Vec::<f64>::new()),
+///     Err(StartError::EmptyInitialPoint)
+/// ));
 /// # Ok::<(), tsci_optimize::powell::ConfigError>(())
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -331,12 +333,8 @@ enum LineMode {
 }
 
 enum LinePurpose {
-    Inner {
-        previous_fval: f64,
-    },
-    Extrapolation {
-        bigind: usize,
-    },
+    Inner { previous_fval: f64 },
+    Extrapolation { bigind: usize },
 }
 
 struct ScalarRun<V> {
@@ -422,11 +420,7 @@ where
     /// assert_eq!(state.evaluations(), 0);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn new(
-        config: &PowellConfig,
-        _ctx: &mut V::Ctx,
-        x0: V,
-    ) -> Result<Self, StartError> {
+    pub fn new(config: &PowellConfig, _ctx: &mut V::Ctx, x0: V) -> Result<Self, StartError> {
         let dimension = x0.as_ref().len();
         if dimension == 0 {
             return Err(StartError::EmptyInitialPoint);
@@ -472,10 +466,7 @@ where
                 directions
             }
         };
-        let allvecs = config
-            .options()
-            .return_all
-            .then(|| vec![x0.clone()]);
+        let allvecs = config.options().return_all.then(|| vec![x0.clone()]);
         let (maxiter, maxfev) = config.limits(dimension);
         let candidate = x0.clone();
         Ok(Self {
@@ -721,8 +712,7 @@ where
                     .with_xtol(tol),
             ),
             Some(bounds) => {
-                let (lmin, lmax) =
-                    line_for_search(self.x.as_ref(), xi.as_ref(), bounds.as_slice());
+                let (lmin, lmax) = line_for_search(self.x.as_ref(), xi.as_ref(), bounds.as_slice());
                 if lmin == f64::NEG_INFINITY && lmax == f64::INFINITY {
                     (
                         LineMode::Unbounded,
@@ -853,9 +843,7 @@ where
         self.x1.clone_from(&self.x);
         let lmax = match &self.bounds {
             None => 1.0,
-            Some(bounds) => {
-                line_for_search(self.x.as_ref(), direc1.as_ref(), bounds.as_slice()).1
-            }
+            Some(bounds) => line_for_search(self.x.as_ref(), direc1.as_ref(), bounds.as_slice()).1,
         };
         let scale = if 1.0 < lmax { 1.0 } else { lmax };
         let mut x2 = self.x.clone();

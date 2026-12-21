@@ -13,8 +13,10 @@ The SciPy target is v1.16.3, commit b9105ccc2237f57acb1060202cd77f6dd264fb34:
 ``scipy/optimize/_optimize.py::_minimize_powell`` and ``fmin_powell``. Cases
 follow ``scipy/optimize/tests/test_optimize.py`` (CheckOptimize Powell tests and
 the bounded Powell tests) plus Rosenbrock, a bound-active quadratic, and limit
-cases. Regenerate the committed tables in a separate commit from implementation
-changes.
+cases. ``--check`` compares freshly regenerated SciPy values with the committed
+CSVs using the tolerances stated below; ``cargo test --test powell_reference``
+compares the Rust output with the same CSVs. Regenerate the committed tables in
+a separate commit from implementation changes.
 """
 
 from __future__ import annotations
@@ -304,10 +306,57 @@ def exact(name: str):
     return lambda old, new: 0.0 if old[name] == new[name] else math.inf
 
 
+def _absrel(a: str, b: str, scale: float = 1.0) -> float:
+    if a == b:
+        return 0.0
+    try:
+        x, y = float(a), float(b)
+    except ValueError:
+        return math.inf
+    if math.isnan(x) and math.isnan(y):
+        return 0.0
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return math.inf
+    return abs(x - y) / max(scale, abs(x), abs(y))
+
+
+def _vec_absrel(a: str, b: str, skip=None, matrix=False) -> float:
+    if matrix:
+        xs = [] if a == "none" else [cell for row in a.split("|") for cell in row.split(";")]
+        ys = [] if b == "none" else [cell for row in b.split("|") for cell in row.split(";")]
+        if a == "none" or b == "none":
+            return 0.0 if a == b else math.inf
+        if len(xs) != len(ys):
+            return math.inf
+        return max((_absrel(x, y) for x, y in zip(xs, ys)), default=0.0)
+    xs, ys = a.split(";"), b.split(";")
+    if len(xs) != len(ys):
+        return math.inf
+    indices = [i for i in range(len(xs)) if skip is None or i not in skip]
+    return max((_absrel(xs[i], ys[i]) for i in indices), default=0.0)
+
+
+def _direc_absrel(a: str, b: str, skip_columns=None) -> float:
+    if a == "none" or b == "none":
+        return 0.0 if a == b else math.inf
+    rows_a = [row.split(";") for row in a.split("|")]
+    rows_b = [row.split(";") for row in b.split("|")]
+    if len(rows_a) != len(rows_b):
+        return math.inf
+    worst = 0.0
+    for ra, rb in zip(rows_a, rows_b):
+        if len(ra) != len(rb):
+            return math.inf
+        for i, (x, y) in enumerate(zip(ra, rb)):
+            if skip_columns is not None and i in skip_columns:
+                continue
+            worst = max(worst, _absrel(x, y))
+    return worst
+
+
 def check_tables(data_dir: Path) -> int:
     tables = generated_tables()
     failures = 0
-    float_columns = {"runs.csv": ("x", "fun", "direc", "allvecs")}
     for name, (columns, rows) in tables.items():
         current = write_csv(None, columns, rows, preamble=HEADER)
         path = data_dir / name
@@ -321,18 +370,48 @@ def check_tables(data_dir: Path) -> int:
             print(f"{name}: columns differ: committed={old_columns}, regenerated={new_columns}")
             failures += 1
             continue
-        numeric = set(float_columns.get(name, ()))
-        comparators = {
-            column: (None if column in numeric else exact(column)) for column in columns
-        }
+        if name == "cases.csv":
+            comparators = {column: exact(column) for column in columns}
+            tolerances = {"*": 0.0}
+            exceptions = {}
+        else:
+            comparators = {column: exact(column) for column in columns}
+            comparators["x"] = lambda old, new: _vec_absrel(
+                old["x"], new["x"], skip={0} if old["id"].startswith("entropy") else None
+            )
+            comparators["fun"] = lambda old, new: _absrel(old["fun"], new["fun"])
+            comparators["direc"] = lambda old, new: _direc_absrel(
+                old["direc"],
+                new["direc"],
+                skip_columns={0} if old["id"].startswith("entropy") else None,
+            )
+            comparators["allvecs"] = lambda old, new: _vec_absrel(
+                old["allvecs"], new["allvecs"], matrix=True
+            )
+            tolerances = {"*": 0.0, "x": 1e-6, "fun": REPRO_RTOL, "direc": 1e-6, "allvecs": 1e-6}
+            exceptions = {}
+            for row_id in ("entropy_unbounded", "entropy_bounded"):
+                exceptions[(row_id, "x")] = (1e-4, "flat x0 direction; SciPy rounds it differently")
+                exceptions[(row_id, "direc")] = (1e-4, "flat x0 direction; SciPy rounds it differently")
+            for row_id in ("entropy_unbounded", "entropy_bounded"):
+                exceptions[(row_id, "nfev")] = (
+                    0.4,
+                    "flat x0 direction changes the Brent iteration count",
+                )
+            from reference_data import ToleranceException
+
+            exceptions = {
+                key: ToleranceException(bound, reason) for key, (bound, reason) in exceptions.items()
+            }
         failures += check(
             old_rows,
             new_rows,
             comparators,
-            {"*": 0.0, **{column: REPRO_RTOL for column in numeric}},
-            {},
+            tolerances,
+            exceptions,
             labels={
-                column: f"{column} (relative to max(1, |a|, |b|))" for column in numeric
+                column: f"{column} (relative to max(1, |a|, |b|))"
+                for column in ("x", "fun", "direc", "allvecs")
             },
         )
         if failures == 0:

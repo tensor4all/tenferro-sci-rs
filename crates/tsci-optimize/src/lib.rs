@@ -9,7 +9,9 @@
 //! `f64` slices and the compact Hessian solves through `colmat`. [`bfgs`] is SciPy's `minimize(method="BFGS")` with a dense
 //! inverse Hessian ([`bfgs::InverseHessian`], host memory); [`minimize`] selects the algorithm by the type of its
 //! configuration ([`Optimizer`]), there is no method enum.
-//! The crate depends on `thiserror`, `colmat`, and `num-complex` (pure Rust, `std` feature only).
+//! [`powell`] adds Powell's derivative-free direction-set method (bounds, `direc`, and a nested scalar line
+//! search); [`tnc`] translates SciPy's C TNC truncated-Newton solver with its MIT notice. The crate depends
+//! on `thiserror`, `colmat`, and `num-complex` (pure Rust, `std` feature only).
 //!
 //! # SciPy mapping
 //!
@@ -34,6 +36,8 @@
 //! | `scipy.optimize._optimize.approx_fprime` | [`finite_diff::approx_fprime`] | Scalar and vector outputs, signed absolute steps, rounded displacement, and objective call order match recorded SciPy runs within `2e-8` scaled componentwise |
 //! | `scipy.optimize._optimize.check_grad` | [`finite_diff::check_grad`] | Full-gradient norm and caller-supplied direction match recorded SciPy runs within `2e-8` scaled componentwise; the explicit direction makes the random-direction case reproducible |
 //! | `minimize(method="Nelder-Mead")`, `fmin` (`_optimize._minimize_neldermead`) | [`nelder_mead::NelderMeadState`], [`nelder_mead::minimize`], [`nelder_mead::fmin`] | Recorded requests, accepted best points, final simplex, status, iterations and evaluation counts match SciPy 1.16.3; values are within `2e-10 * max(1, abs(a), abs(b))` (`tests/data/nelder_mead/README.md`) |
+//! | `minimize(method="Powell", bounds=...)`, `fmin_powell` (`_optimize._minimize_powell`, `_linesearch_powell`, `_line_for_search`) | [`powell::PowellState`], [`powell::minimize`], [`powell::fmin_powell`] | Status, iterations and evaluation counts match SciPy 1.16.3; `x`, `fun`, `direc` and `allvecs` within `1e-8 * max(1, abs(a), abs(b))` on every recorded run, with the flat-`x[0]` entropy cases compared as stated in `tests/data/powell/README.md` |
+//! | `minimize(method="TNC", bounds=...)`, `fmin_tnc` (`_tnc._minimize_tnc`, `_tnc.fmin_tnc`, `optimize/tnc/tnc.c`) | [`tnc::TncState`], [`tnc::minimize`], [`tnc::minimize_numerical`], [`tnc::fmin_tnc`] | Status, `ReturnCode`, success and message match SciPy 1.16.3 exactly; final `x` within `2e-3`, `fun` within `1e-8` (`1e-6` numerical gradient), `grad` within `1e-2`, all scaled by `max(1, abs(a), abs(b))`; analytic counts exact and numerical-gradient counts within `25%` (`tests/data/tnc/README.md`) |
 //! | `linear_sum_assignment(cost_matrix, maximize)` (`rectangular_lsap.cpp`, `_lsap.c`) | [`linear_sum_assignment::linear_sum_assignment`] | The assignment (ties included), the outcome and the row-order total equal SciPy's exactly on 104 recorded cases; the optimal total equals exhaustive search on every shape up to `6 x 6` (`tests/data/linear_sum_assignment/README.md`). The cost matrix is column-major |
 //!
 //! `maxcor`, `gtol`, `ftol`, `maxiter`, `maxfun` and `maxls` are the fields of [`lbfgs::LbfgsConfig`] of the same

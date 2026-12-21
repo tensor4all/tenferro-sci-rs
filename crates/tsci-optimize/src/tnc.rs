@@ -322,10 +322,14 @@ pub enum Step<'a, V> {
 /// ```
 /// use tsci_optimize::tnc::{StartError, TncConfig, TncOptions, TncState};
 ///
-/// let config = TncConfig::new(TncOptions::default())?;
-/// let err = TncState::new(&config, &mut (), vec![1.0, 2.0])?;
-/// let _ = err;
-/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// let mut options = TncOptions::default();
+/// options.bounds = Some(vec![(Some(0.0), Some(1.0))]);
+/// let config = TncConfig::new(options)?;
+/// assert!(matches!(
+///     TncState::new(&config, &mut (), vec![1.0, 2.0]),
+///     Err(StartError::BoundsDimension { expected: 2, actual: 1 })
+/// ));
+/// # Ok::<(), tsci_optimize::tnc::ConfigError>(())
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum StartError {
@@ -420,8 +424,8 @@ fn dcopy(n: usize, dx: &[f64], dy: &mut [f64]) {
 }
 
 fn dneg(n: usize, v: &mut [f64]) {
-    for i in 0..n {
-        v[i] = -v[i];
+    for value in v.iter_mut().take(n) {
+        *value = -*value;
     }
 }
 
@@ -429,9 +433,9 @@ fn dnrm2(n: usize, dx: &[f64]) -> f64 {
     let mut dssq = 1.0;
     let mut dscale = 0.0;
     // contraction-kernel-ok: BLAS-1 reference norm matching tnc.c dnrm21 for the translation
-    for i in 0..n {
-        if dx[i] != 0.0 {
-            let dabsxi = dx[i].abs();
+    for &value in dx.iter().take(n) {
+        if value != 0.0 {
+            let dabsxi = value.abs();
             if dscale < dabsxi {
                 let ratio = dscale / dabsxi;
                 dssq = 1.0 + dssq * ratio * ratio;
@@ -504,13 +508,11 @@ fn set_constraints(
         if xscale[i] == 0.0 {
             pivot[i] = 2;
         } else if low[i] != f64::NEG_INFINITY
-            && (x[i] * xscale[i] + xoffset[i] - low[i]
-                <= DBL_EPSILON * 10.0 * (low[i].abs() + 1.0))
+            && (x[i] * xscale[i] + xoffset[i] - low[i] <= DBL_EPSILON * 10.0 * (low[i].abs() + 1.0))
         {
             pivot[i] = -1;
         } else if up[i] != f64::INFINITY
-            && (x[i] * xscale[i] + xoffset[i] - up[i]
-                >= DBL_EPSILON * 10.0 * (up[i].abs() + 1.0))
+            && (x[i] * xscale[i] + xoffset[i] - up[i] >= DBL_EPSILON * 10.0 * (up[i].abs() + 1.0))
         {
             pivot[i] = 1;
         } else {
@@ -519,6 +521,7 @@ fn set_constraints(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn step_max(
     mut step: f64,
     n: usize,
@@ -548,6 +551,7 @@ fn step_max(
     step
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_constraint(
     n: usize,
     x: &mut [f64],
@@ -581,6 +585,7 @@ fn add_constraint(
     newcon
 }
 
+#[allow(clippy::too_many_arguments)]
 fn remove_constraint(
     gtpnew: f64,
     gnorm: f64,
@@ -637,6 +642,7 @@ fn diagonal_scaling(n: usize, e: &mut [f64], v: &[f64], gv: &[f64], r: &[f64]) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ssbfgs(
     n: usize,
     gamma: f64,
@@ -663,6 +669,7 @@ fn ssbfgs(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn init_preconditioner(
     diagb: &[f64],
     emat: &mut [f64],
@@ -829,13 +836,13 @@ struct Getptc {
 #[allow(clippy::too_many_arguments)]
 impl Getptc {
     fn init(
-        mut reltol: f64,
-        mut abstol: f64,
+        reltol: f64,
+        abstol: f64,
         tnytol: f64,
         eta: f64,
         rmu: f64,
         xbnd: f64,
-        mut u: f64,
+        u: f64,
         fu: f64,
         gu: f64,
         fpresn: f64,
@@ -907,10 +914,6 @@ impl Getptc {
         if state.step.abs() < state.tol && state.step >= 0.0 {
             state.u = state.tol;
         }
-        reltol = state.reltol;
-        abstol = state.abstol;
-        u = state.u;
-        let _ = (reltol, abstol, u);
         (state, GetptcRc::Eval)
     }
 
@@ -1012,8 +1015,7 @@ impl Getptc {
                 } else {
                     let mut sumsq = 1.0;
                     let mut p = 0.0;
-                    let scale;
-                    if absr >= s {
+                    let scale = if absr >= s {
                         if absr > self.rtsmll {
                             p = absr * self.rtsmll;
                         }
@@ -1021,7 +1023,7 @@ impl Getptc {
                             let value = s / absr;
                             sumsq = 1.0 + value * value;
                         }
-                        scale = absr;
+                        absr
                     } else {
                         if s > self.rtsmll {
                             p = s * self.rtsmll;
@@ -1030,8 +1032,8 @@ impl Getptc {
                             let value = absr / s;
                             sumsq = 1.0 + value * value;
                         }
-                        scale = s;
-                    }
+                        s
+                    };
                     sumsq = sumsq.sqrt();
                     q = self.big;
                     if scale < self.big / sumsq {
@@ -1061,8 +1063,7 @@ impl Getptc {
         let mut a1 = self.a;
         self.b1 = self.b;
         self.step = xmidpt;
-        if (!self.braktd)
-            || ((self.a == 0.0 && self.xw < 0.0) || (self.b == 0.0 && self.xw > 0.0))
+        if (!self.braktd) || ((self.a == 0.0 && self.xw < 0.0) || (self.b == 0.0 && self.xw > 0.0))
         {
             if self.braktd {
                 let d1 = self.xw;
@@ -1081,7 +1082,7 @@ impl Getptc {
                     self.step = self.scxbnd;
                 }
                 if self.step != self.scxbnd {
-                    self.factor = 5.0 * self.factor;
+                    self.factor *= 5.0;
                 }
             }
             if self.step <= 0.0 {
@@ -1208,7 +1209,7 @@ impl Direction {
 
     fn advance(&mut self, core: &mut Core) -> DirOutcome {
         let n = core.n;
-        loop {
+        {
             project(n, &mut self.r, &core.pivot);
             msolve(
                 n,
@@ -1226,8 +1227,7 @@ impl Direction {
             );
             project(n, &mut self.zk, &core.pivot);
             self.rz = ddot(n, &self.r, &self.zk);
-            if self.rz / self.rhsnrm < self.tol
-                || core.nfeval >= core.max_nfeval.saturating_sub(1)
+            if self.rz / self.rhsnrm < self.tol || core.nfeval >= core.max_nfeval.saturating_sub(1)
             {
                 if self.k == 0 {
                     dcopy(n, &core.g, &mut core.pk);
@@ -1253,7 +1253,7 @@ impl Direction {
             }
             unscalex(n, &mut xv, &core.xscale, &core.xoffset);
             coercex(n, &mut xv, &core.low, &core.up);
-            return DirOutcome::Request(xv);
+            DirOutcome::Request(xv)
         }
     }
 
@@ -1341,7 +1341,7 @@ impl LineSearch {
         let mut temp = vec![0.0; n];
         dcopy(n, &core.gfull, &mut temp);
         scaleg(n, &mut temp, &core.xscale, core.fscale);
-        let mut gu = ddot(n, &temp, &p);
+        let gu = ddot(n, &temp, &p);
         let mut temp_x = vec![0.0; n];
         dcopy(n, &core.x, &mut temp_x);
         project(n, &mut temp_x, &core.pivot);
@@ -1354,9 +1354,8 @@ impl LineSearch {
         let rtsmll = DBL_EPSILON;
         let big = 1.0 / (DBL_EPSILON * DBL_EPSILON);
         let fpresn = core.ftol;
-        let mut u = alpha;
-        let mut fu = core.f;
-        let mut fmin = core.f;
+        let u = alpha;
+        let fu = core.f;
         let rmu = 1e-4;
         let (getptc, itest) = Getptc::init(
             reltol, abstol, tnytol, core.eta, rmu, xbnd, u, fu, gu, fpresn, big, rtsmll,
@@ -1372,7 +1371,6 @@ impl LineSearch {
             itcnt: 0,
             ualpha: 0.0,
         };
-        let _ = (&mut u, &mut fu, &mut fmin);
         let outcome = match itest {
             GetptcRc::Eval => line.next_request(core),
             other => line.finish(core, other),
@@ -1412,10 +1410,6 @@ impl LineSearch {
         self.getptc.fu = fu;
         self.getptc.gu = gu;
         let itest = self.getptc.iterate();
-        if core.n == 4 && self.itcnt == 1 {
-            eprintln!("DBG fu={:?} gu={:?} u={:?} xmin={:?} fmin={:?} fw={:?} gw={:?} gmin={:?} xw={:?} a={:?} b={:?} e={:?} step={:?} b1={:?} braktd={} tol={:?} reltol={:?} abstol={:?} new_u={:?} new_xmin={:?}", fu, gu, self.getptc.u, self.getptc.xmin, self.getptc.fmin, self.getptc.fw, self.getptc.gw, self.getptc.gmin, self.getptc.xw, self.getptc.a, self.getptc.b, self.getptc.e, self.getptc.step, self.getptc.b1, self.getptc.braktd, self.getptc.tol, self.getptc.reltol, self.getptc.abstol, self.getptc.u, self.getptc.xmin);
-            eprintln!("DBG x={:?} p={:?} xscale={:?} xoffset={:?} fscale={:?}", core.x, self.p, core.xscale, core.xoffset, core.fscale);
-        }
         if self.getptc.xmin == self.ualpha {
             dcopy(n, &self.tempgfull, &mut self.newgfull);
         }
@@ -1428,9 +1422,7 @@ impl LineSearch {
     fn finish(&mut self, core: &mut Core, itest: GetptcRc) -> LsOutcome {
         let rc = if itest == GetptcRc::Ok {
             LsRc::Ok
-        } else if self.itcnt > self.max_lsit {
-            LsRc::Fail
-        } else if itest != GetptcRc::Eval {
+        } else if self.itcnt > self.max_lsit || itest != GetptcRc::Eval {
             LsRc::Fail
         } else {
             LsRc::MaxFun
@@ -1550,21 +1542,21 @@ impl Core {
             }
             None => (vec![f64::NEG_INFINITY; n], vec![f64::INFINITY; n]),
         };
-        if let Some(scale) = &options.scale {
-            if scale.len() != n {
-                return Err(StartError::ScaleDimension {
-                    expected: n,
-                    actual: scale.len(),
-                });
-            }
+        if let Some(scale) = &options.scale
+            && scale.len() != n
+        {
+            return Err(StartError::ScaleDimension {
+                expected: n,
+                actual: scale.len(),
+            });
         }
-        if let Some(offset) = &options.offset {
-            if offset.len() != n {
-                return Err(StartError::OffsetDimension {
-                    expected: n,
-                    actual: offset.len(),
-                });
-            }
+        if let Some(offset) = &options.offset
+            && offset.len() != n
+        {
+            return Err(StartError::OffsetDimension {
+                expected: n,
+                actual: offset.len(),
+            });
         }
         let rteps = DBL_EPSILON.sqrt();
         let stepmx = if options.stepmx < rteps * 10.0 {
@@ -1584,13 +1576,7 @@ impl Core {
         };
         let mut max_cgit = options.max_cgit;
         if max_cgit < 0 {
-            let mut m = (n / 2) as i32;
-            if m < 1 {
-                m = 1;
-            } else if m > 50 {
-                m = 50;
-            }
-            max_cgit = m;
+            max_cgit = ((n / 2) as i32).clamp(1, 50);
         }
         if max_cgit > n as i32 {
             max_cgit = n as i32;
@@ -1898,12 +1884,8 @@ impl Core {
                         &self.xoffset,
                     );
                     if self.spe > 0.0 {
-                        self.alpha = initial_step(
-                            self.f,
-                            self.fmin / self.fscale,
-                            self.oldgtp,
-                            self.spe,
-                        );
+                        self.alpha =
+                            initial_step(self.f, self.fmin / self.fscale, self.oldgtp, self.spe);
                         let p = self.pk.clone();
                         let (line, outcome) = LineSearch::start(self, self.alpha, p, self.spe);
                         match outcome {
@@ -2109,11 +2091,7 @@ where
     /// assert!(matches!(state.ask(), Step::Evaluate { .. }));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub fn new(
-        config: &TncConfig,
-        _ctx: &mut V::Ctx,
-        x0: V,
-    ) -> Result<Self, StartError> {
+    pub fn new(config: &TncConfig, _ctx: &mut V::Ctx, x0: V) -> Result<Self, StartError> {
         let mut core = Core::new(config, x0.as_ref())?;
         let action = core.begin();
         let mut point = x0.clone();
@@ -2481,12 +2459,12 @@ where
         gradient_valid: false,
     };
     let mut probe = x0.clone();
-    let mut eval_at = |point: &V,
-                       f: &mut F,
-                       ctx: &mut V::Ctx,
-                       evaluations: &mut usize,
-                       cache: &mut CachedPoint<V>,
-                       probe: &mut V|
+    let eval_at = |point: &V,
+                   f: &mut F,
+                   ctx: &mut V::Ctx,
+                   evaluations: &mut usize,
+                   cache: &mut CachedPoint<V>,
+                   probe: &mut V|
      -> Result<(), StartError> {
         if !(cache.valid && point.as_ref() == cache.point.as_ref()) {
             cache.point.clone_from(point);
@@ -2647,7 +2625,8 @@ where
 
 /// SciPy-compatible `fmin_tnc` spelling with an optional analytic gradient.
 ///
-/// With `gradient = None` the objective is differentiated by forward differences, matching
+/// `f` is the scalar objective; `gradient` fills the gradient vector when supplied. With
+/// `gradient = None` the objective is differentiated by forward differences, matching
 /// `fmin_tnc(..., approx_grad=True)`.
 ///
 /// # Errors
@@ -2661,10 +2640,9 @@ where
 ///
 /// let config = TncConfig::new(TncOptions::default())?;
 /// let report = fmin_tnc(
-///     |_, x: &Vec<f64>| x[0] * x[0],
-///     Some(|_, x: &Vec<f64>, g: &mut Vec<f64>| {
+///     |_: &mut (), x: &Vec<f64>| x[0] * x[0],
+///     Some(|_: &mut (), x: &Vec<f64>, g: &mut Vec<f64>| {
 ///         g[0] = 2.0 * x[0];
-///         x[0] * x[0]
 ///     }),
 ///     vec![1.0],
 ///     &config,
@@ -2674,8 +2652,8 @@ where
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn fmin_tnc<V, F, G>(
-    f: F,
-    gradient: Option<G>,
+    mut f: F,
+    mut gradient: Option<G>,
     x0: V,
     cfg: &TncConfig,
     ctx: &mut V::Ctx,
@@ -2683,11 +2661,19 @@ pub fn fmin_tnc<V, F, G>(
 where
     V: Vector + AsRef<[f64]> + AsMut<[f64]>,
     F: FnMut(&mut V::Ctx, &V) -> f64,
-    G: FnMut(&mut V::Ctx, &V, &mut V) -> f64,
+    G: FnMut(&mut V::Ctx, &V, &mut V),
 {
-    match gradient {
-        Some(g) => minimize(g, x0, cfg, ctx),
-        None => minimize_numerical(f, x0, cfg, ctx),
+    match gradient.take() {
+        Some(mut g) => drive_analytic(
+            |ctx: &mut V::Ctx, x: &V, grad_out: &mut V| {
+                g(ctx, x, grad_out);
+                f(ctx, x)
+            },
+            x0,
+            cfg,
+            ctx,
+        ),
+        None => drive_numerical(f, x0, cfg, ctx),
     }
 }
 

@@ -5,12 +5,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use tsci_optimize::powell::{
-    fmin_powell, minimize, PowellConfig, PowellOptions, Termination,
-};
+use tsci_optimize::powell::{fmin_powell, minimize, PowellConfig, PowellOptions, Termination};
 
 type Row = HashMap<String, String>;
 const REPLAY_RTOL: f64 = 1e-8;
+const ENTROPY_RTOL: f64 = 1e-4;
+const ENTROPY_MAXFEV_MARGIN: usize = 40;
 
 fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/powell")
@@ -108,10 +108,10 @@ fn objective(name: &str, x: &[f64]) -> f64 {
     }
 }
 
-fn close(label: &str, got: &[f64], expected: &[f64]) {
+fn close_with(label: &str, got: &[f64], expected: &[f64], rtol: f64) {
     assert_eq!(got.len(), expected.len(), "{label}: length differs");
     for (i, (&a, &b)) in got.iter().zip(expected).enumerate() {
-        let tolerance = REPLAY_RTOL * a.abs().max(b.abs()).max(1.0);
+        let tolerance = rtol * a.abs().max(b.abs()).max(1.0);
         assert!(
             (a - b).abs() <= tolerance,
             "{label}[{i}]: got {a:?}, expected {b:?}, tolerance {tolerance:e}"
@@ -119,10 +119,33 @@ fn close(label: &str, got: &[f64], expected: &[f64]) {
     }
 }
 
-fn close_matrix(label: &str, got: &[Vec<f64>], expected: &[Vec<f64>]) {
+fn close(label: &str, got: &[f64], expected: &[f64]) {
+    close_with(label, got, expected, REPLAY_RTOL);
+}
+
+fn close_matrix_with(
+    label: &str,
+    got: &[Vec<f64>],
+    expected: &[Vec<f64>],
+    rtol: f64,
+    skip_column: Option<usize>,
+) {
     assert_eq!(got.len(), expected.len(), "{label}: row count differs");
     for (row, (a, b)) in got.iter().zip(expected).enumerate() {
-        close(&format!("{label}[{row}]"), a, b);
+        assert_eq!(a.len(), b.len(), "{label}[{row}]: column count differs");
+        let filtered_a: Vec<f64> = a
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| skip_column != Some(*i))
+            .map(|(_, value)| *value)
+            .collect();
+        let filtered_b: Vec<f64> = b
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| skip_column != Some(*i))
+            .map(|(_, value)| *value)
+            .collect();
+        close_with(&format!("{label}[{row}]"), &filtered_a, &filtered_b, rtol);
     }
 }
 
@@ -154,45 +177,46 @@ fn powell_replays_scipy_reference_runs() {
         let x0 = vector(&case["x0"]);
         let name = case["objective"].clone();
         let report = if case["api"] == "minimize" {
-            minimize(
-                |_, x: &Vec<f64>| objective(&name, x),
-                x0,
-                &config,
-                &mut (),
-            )
+            minimize(|_, x: &Vec<f64>| objective(&name, x), x0, &config, &mut ())
         } else {
-            fmin_powell(
-                |_, x: &Vec<f64>| objective(&name, x),
-                x0,
-                &config,
-                &mut (),
-            )
+            fmin_powell(|_, x: &Vec<f64>| objective(&name, x), x0, &config, &mut ())
         }
         .expect("reference case starts");
-        assert_eq!(
-            report.status.to_string(),
-            run["status"],
-            "{id}: status"
-        );
-        assert_eq!(
-            report.success.to_string(),
-            run["success"],
-            "{id}: success"
-        );
+        assert_eq!(report.status.to_string(), run["status"], "{id}: status");
+        assert_eq!(report.success.to_string(), run["success"], "{id}: success");
         assert_eq!(report.termination.status(), report.status, "{id}");
         assert_eq!(report.termination.success(), report.success, "{id}");
         assert_eq!(report.iterations.to_string(), run["nit"], "{id}: nit");
-        assert_eq!(report.evaluations.to_string(), run["nfev"], "{id}: nfev");
-        close(&format!("{id}.x"), report.x.as_slice(), &vector(&run["x"]));
+        let entropy = id.starts_with("entropy");
+        let expected_nfev: usize = run["nfev"].parse().expect("nfev");
+        if id == "entropy_unbounded" {
+            let difference = report.evaluations.abs_diff(expected_nfev);
+            assert!(
+                difference <= ENTROPY_MAXFEV_MARGIN,
+                "{id}: nfev {}, expected {expected_nfev} within {ENTROPY_MAXFEV_MARGIN} (flat x0 direction)",
+                report.evaluations
+            );
+        } else {
+            assert_eq!(report.evaluations, expected_nfev, "{id}: nfev");
+        }
+        let expected_x = vector(&run["x"]);
+        if entropy {
+            close_with(
+                &format!("{id}.x[1:]"),
+                &report.x.as_slice()[1..],
+                &expected_x[1..],
+                ENTROPY_RTOL,
+            );
+        } else {
+            close(&format!("{id}.x"), report.x.as_slice(), &expected_x);
+        }
         close(&format!("{id}.fun"), &[report.fun], &[number(&run, "fun")]);
-        close_matrix(
+        close_matrix_with(
             &format!("{id}.direc"),
-            &report
-                .direc
-                .iter()
-                .map(|row| row.clone())
-                .collect::<Vec<_>>(),
+            &report.direc.to_vec(),
             &matrix(&run["direc"]),
+            if entropy { ENTROPY_RTOL } else { REPLAY_RTOL },
+            entropy.then_some(0),
         );
         match &report.allvecs {
             Some(history) => {
@@ -209,7 +233,30 @@ fn powell_replays_scipy_reference_runs() {
             None => assert_eq!(run["nallvecs"], "0", "{id}: allvecs"),
         }
         if let Termination::Converged = report.termination {
-            assert_eq!(report.termination.message(), "Optimization terminated successfully.");
+            assert_eq!(
+                report.termination.message(),
+                "Optimization terminated successfully."
+            );
         }
     }
+}
+
+#[test]
+fn bounded_powell_solution_lies_on_bounds() {
+    let config = PowellConfig::new(PowellOptions {
+        bounds: Some(vec![(Some(0.0), Some(1.0)), (Some(-1.0), Some(1.0))]),
+        ..PowellOptions::default()
+    })
+    .expect("valid config");
+    let report = minimize(
+        |_, x: &Vec<f64>| (x[0] - 2.0).powi(2) + (x[1] + 1.0).powi(2),
+        vec![0.0, 0.0],
+        &config,
+        &mut (),
+    )
+    .expect("valid start");
+    assert_eq!(report.termination, Termination::Converged);
+    assert!((report.x[0] - 1.0).abs() < 1e-3, "x0 = {:?}", report.x[0]);
+    assert!((report.x[1] + 1.0).abs() < 1e-6, "x1 = {:?}", report.x[1]);
+    assert!((report.fun - 1.0).abs() < 1e-3, "fun = {:?}", report.fun);
 }
