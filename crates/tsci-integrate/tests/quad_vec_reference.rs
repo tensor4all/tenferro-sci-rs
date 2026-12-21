@@ -5,8 +5,8 @@
 use std::f64::consts::PI;
 
 use tsci_integrate::{
-    QuadVecNorm, QuadVecOptions, QuadVecQuadrature, QuadVecReport, QuadVecState, QuadVecStatus,
-    QuadratureError, TellError,
+    kronrod, QuadVecNorm, QuadVecOptions, QuadVecQuadrature, QuadVecReport, QuadVecState,
+    QuadVecStatus, QuadratureError, TellError,
 };
 
 const REFERENCE_JSON: &str = include_str!("data/quad_vec.json");
@@ -75,7 +75,7 @@ fn extract_raw_field<'a>(obj: &'a str, key: &str) -> &'a str {
         &stripped[..end]
     } else {
         let end = rest
-            .find(|c: char| matches!(c, ',' | '}' | '\n' | '\r' | ' ' | '\t'))
+            .find([',', '}', '\n', '\r', ' ', '\t'])
             .unwrap_or(rest.len());
         &rest[..end]
     }
@@ -513,7 +513,9 @@ fn breakpoints_isolate_initial_evaluation_batches() {
         let (nodes, width) = state.ask().expect("initial round");
         assert_eq!(width, 1);
         assert_eq!(nodes.len() % 15, 0);
-        for chunk in nodes.chunks_exact(15) {
+        let (chunks, remainder) = nodes.as_chunks::<15>();
+        assert!(remainder.is_empty());
+        for chunk in chunks {
             let bucket = |x: f64| points.partition_point(|&p| p < x);
             let first = bucket(chunk[0]);
             for &x in &chunk[1..] {
@@ -598,4 +600,44 @@ fn config_and_tell_validation_errors() {
     }
     assert!(state.report().is_some());
     assert_eq!(state.tell(&[]).unwrap_err(), TellError::AlreadyFinished);
+}
+
+#[test]
+fn gk15_and_gk21_nodes_agree_with_kronrod_generator() {
+    // Issue #200: cross-check SciPy's GK15/GK21 tables against `tsci_integrate::kronrod`.
+    // On [-1, 1] with limit = 0, the initial ask() round emits the exact rule abscissae
+    // (descending from +x_max to -x_max).
+    for (rule, order) in [
+        (QuadVecQuadrature::Gk15, 7usize),
+        (QuadVecQuadrature::Gk21, 10usize),
+    ] {
+        let opts = QuadVecOptions {
+            quadrature: Some(rule),
+            limit: 0,
+            ..QuadVecOptions::default()
+        };
+        let mut state = QuadVecState::new(-1.0, 1.0, 1, &opts).unwrap();
+        let (nodes, width) = state.ask().expect("initial round");
+        assert_eq!(width, 1);
+        let gk = kronrod(order).expect("kronrod rule");
+        let nonpos = gk.kronrod_nodes(); // n + 1 non-positive nodes (most negative through 0.0)
+        assert_eq!(nodes.len(), 2 * order + 1);
+        for (i, &x) in nodes.iter().enumerate() {
+            let expected = if i < order {
+                -nonpos[i]
+            } else if i == order {
+                0.0
+            } else {
+                nonpos[2 * order - i]
+            };
+            // Recorded tolerance from lib.rs kronrod mapping table: 5e-14 absolute on nodes.
+            assert_allclose(
+                x,
+                expected,
+                5e-14,
+                0.0,
+                &format!("{rule:?} node[{i}] vs kronrod({order})"),
+            );
+        }
+    }
 }

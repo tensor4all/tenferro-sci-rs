@@ -15,6 +15,7 @@ const PARALLEL_COUNT: usize = 128;
 const MIN_INTERVALS: usize = 2;
 
 // 21-point Gauss-Kronrod nodes and weights (SciPy `_quad_vec.py::_quadrature_gk21`).
+#[allow(clippy::excessive_precision)]
 const GK21_X: [f64; 21] = [
     0.995657163025808080735527280689003,
     0.973906528517171720077964012084452,
@@ -39,6 +40,7 @@ const GK21_X: [f64; 21] = [
     -0.995657163025808080735527280689003,
 ];
 
+#[allow(clippy::excessive_precision)]
 const GK21_W: [f64; 10] = [
     0.066671344308688137593568809893332,
     0.149451349150580593145776339657697,
@@ -52,6 +54,7 @@ const GK21_W: [f64; 10] = [
     0.066671344308688137593568809893332,
 ];
 
+#[allow(clippy::excessive_precision)]
 const GK21_V: [f64; 21] = [
     0.011694638867371874278064396062192,
     0.032558162307964727478818972459390,
@@ -77,6 +80,7 @@ const GK21_V: [f64; 21] = [
 ];
 
 // 15-point Gauss-Kronrod nodes and weights (SciPy `_quad_vec.py::_quadrature_gk15`).
+#[allow(clippy::excessive_precision)]
 const GK15_X: [f64; 15] = [
     0.991455371120812639206854697526329,
     0.949107912342758524526189684047851,
@@ -95,6 +99,7 @@ const GK15_X: [f64; 15] = [
     -0.991455371120812639206854697526329,
 ];
 
+#[allow(clippy::excessive_precision)]
 const GK15_W: [f64; 7] = [
     0.129484966168869693270611432679082,
     0.279705391489276667901467771423780,
@@ -105,6 +110,7 @@ const GK15_W: [f64; 7] = [
     0.129484966168869693270611432679082,
 ];
 
+#[allow(clippy::excessive_precision)]
 const GK15_V: [f64; 15] = [
     0.022935322010529224963732008058970,
     0.063092092629978553290700663189204,

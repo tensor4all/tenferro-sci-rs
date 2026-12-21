@@ -137,6 +137,7 @@
 //! | `quad` with an infinite limit (`dqagie`) | [`quad`] | as above for 9 infinite-range cases, including `a > b` and both limits infinite |
 //! | `quad(..., points=[...])` (`dqagpe`) | [`quad`] with non-empty [`QuadOptions::points`] | as above for 6 cases; points are sorted, de-duplicated and clipped to `(a, b)` as SciPy does |
 //! | `quad(..., full_output=1)` `infodict` | [`QuadResult`] (`neval`, `last`, `alist`, `blist`, `rlist`, `elist`, `iord`) | `neval` and `last` equal to SciPy; the lists have `last` entries |
+//! | `quad_vec(f, a, b, epsabs, epsrel, norm, limit, points, quadrature, full_output)` | [`QuadVecState`] (`new`, `ask`, `tell`, `report`), [`QuadVecOptions`], [`QuadVecNorm`], [`QuadVecQuadrature`], [`QuadVecReport`], [`QuadVecStatus`] | All 9 committed reference cases in `tests/data/quad_vec.json` (`tests/quad_vec_reference.py`, SciPy 1.16.3; `gk21`, `gk15`, `trapezoid` × `norm="2"`, `"max"`, semi-infinite, double-infinite, interior breakpoint): `neval` and `status` equal SciPy exactly; `integral` within `2e-13` abs + `2e-13` rel of SciPy and within `1e-5` (`trapezoid`) / `2e-9` (GK) of analytic values; `error` within `2e-14` abs + `2e-7` rel of SciPy |
 //! | `nquad(func, ranges, opts, full_output)` | [`nquad`] with [`NQuadLevel`]s (fixed or dependent ranges and [`QuadOptions`]), [`NQuadIntegrand`]; [`NQuadResult`] with [`NQuadLevelReport`] per level | `neval`, and per level the number of `quad` calls, their total `neval` and the count of each `ier` code, equal to SciPy in all 8 recorded cases (SciPy's `TestNQuad`: fixed and variable limits in 4 dimensions with dependent break points, `matching_quad`, `matching_dblquad`, `dict_as_opts`; an infinite inner range; break points that clipping removes for part of the outer range; an inner subdivision limit, `ier = 1` in every inner call); `value` within `1e-12` (relative to `max(1, \|v\|)`), `abserr` within `1e-6` relative; `\|value - exact\| <= abserr + 1e-14` against mpmath closed forms (`tests/data/quad/nquad.csv`, `scripts/gen_integrate_nquad_reference.py`) |
 //! | `dblquad(func, a, b, gfun, hfun, epsabs, epsrel)` | [`dblquad`] with [`LimitOfX`] limits and [`NQuadTolerance`] | as for `nquad`, in 10 cases (SciPy's `test_double_integral*`, the docstring example, `matching_dblquad`, reversed outer limits, four improper Gaussians) |
 //! | `tplquad(func, a, b, gfun, hfun, qfun, rfun, epsabs, epsrel)` | [`tplquad`] with [`LimitOfX`], [`LimitOfXY`] limits | as for `nquad`, in 3 cases (SciPy's `test_triple_integral`, `matching_tplquad`, an improper Gaussian octant) |
@@ -207,6 +208,19 @@
 //!   `[low, high]`, so QAGP runs even when none survive, as in SciPy (an infinite range with break
 //!   points is an error even then). Empty [`QuadOptions::points`] means no break points; SciPy's
 //!   explicit `opts={'points': []}` (QAGP with none) cannot be written.
+//!
+//! ## Adaptive vector quadrature (`QuadVecState`)
+//!
+//! - **Ask/tell batch interface**: instead of a Python callback with `workers` and `cache_size`,
+//!   [`QuadVecState`] exposes `ask(&mut self) -> Option<(&[f64], usize)>` (one round of evaluation
+//!   nodes in user coordinates together with the fixed output `width`), `tell(&mut self, values: &[f64])`
+//!   (node-major flat buffer of length `nodes.len() * width`), and `report(&mut self) -> Option<QuadVecReport>`.
+//!   `workers` and `cache_size` have no counterpart: the caller controls batch evaluation and all active
+//!   subinterval integrals are retained in memory.
+//! - **Built-in norms only**: [`QuadVecNorm::Two`] (`"2"`) and [`QuadVecNorm::Max`] (`"max"`) are
+//!   supported; custom callable norms and complex integrands are not provided.
+//! - **Strict argument validation**: `NaN` bounds, `NaN` breakpoints, zero `width`, and negative or
+//!   `NaN` `epsabs`/`epsrel` return [`QuadratureError`].
 
 #![deny(missing_docs)]
 
