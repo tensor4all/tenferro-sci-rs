@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tenferro-gpu-smoke", "crates/tenferro-krylov", "crates/tenferro-nn", "crates/tenferro-special", "crates/tsci-integrate", "crates/tsci-interpolate", "crates/tsci-optimize", "crates/tsci-specials"]
+members = ["crates/tenferro-fft", "crates/tenferro-gpu-smoke", "crates/tenferro-krylov", "crates/tenferro-nn", "crates/tenferro-special", "crates/tsci-integrate", "crates/tsci-interpolate", "crates/tsci-optimize", "crates/tsci-specials"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,15 @@ colmat = { version = "0.36.0", default-features = false, features = ["std"] }
 tsci-optimize = { path = "crates/tsci-optimize", version = "0.1.0" }
 tsci-specials = { path = "crates/tsci-specials", version = "0.1.0" }
 
+# Workspace extension crates.
+tenferro-fft = { path = "crates/tenferro-fft", version = "0.1.0" }
+
+# Shared runtime / extension dependencies.
+computegraph = "0.1.0"
+criterion = "0.5"
+libloading = "0.8"
+syn = "2"
+
 # Exact pin: the families it provides are re-exported by `tsci-specials`.
 few_special_functions = "=0.2.2"
 # Exact pin: re-exported by `tenferro-krylov`, so a user needs one dependency (#105).
@@ -29,15 +38,16 @@ astro-float-num = { version = "=0.3.7", default-features = false, features = ["s
 thiserror = "2"
 xprec = "0.2.3"
 
-# tenferro, pinned once here to released versions (REPOSITORY_RULES.md). Keep the plain
-# `name = "version"` form: upstream-main.yml rewrites these lines to tenferro-rs `main`.
-# 0.15.1 carries ExtensionOp::fusible_elementwise_body and the GeluTanh core op (#3185).
-tenferro-ad = "0.15.1"
-tenferro-cpu = "0.15.1"
-tenferro-fft = "0.15.1"
-tenferro-gpu = "0.15.1"
-tenferro-runtime = "0.15.1"
-tenferro-tensor = "0.15.1"
+# tenferro, pinned once here to released versions (REPOSITORY_RULES.md).
+# `upstream-main.yml` (`checks.yml`) rewrites these crates.io pins to tenferro-rs `main`
+# while leaving workspace `path = "crates/..."` crates untouched.
+# 0.16.0 exposes the public extension APIs required for out-of-tree FFT, einsum and tropical
+# extensions (tensor4all/tenferro-rs#3199).
+tenferro-ad = { version = "0.16.0", default-features = false }
+tenferro-cpu = { version = "0.16.0", default-features = false }
+tenferro-gpu = { version = "0.16.0", default-features = false }
+tenferro-runtime = { version = "0.16.0", default-features = false }
+tenferro-tensor = { version = "0.16.0", default-features = false }
 
 # No default profile carries debug info (tensor4all-agent-rules, rules/rust/performance.md,
 # "Build Profiles And Target Hygiene"); `debug-assertions` and `overflow-checks` stay on.

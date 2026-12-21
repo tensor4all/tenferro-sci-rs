@@ -18,4 +18,4 @@ tenferro-tensor.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-tenferro-cpu.workspace = true
+tenferro-cpu = { workspace = true, default-features = true }
