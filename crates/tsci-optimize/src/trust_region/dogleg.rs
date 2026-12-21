@@ -282,31 +282,91 @@ impl DoglegState {
     }
 
     /// `f` at [`x`](Self::x); NaN before the first `tell`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
+    /// let cfg = TrustRegionConfig::scipy_default(1);
+    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
+    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// assert_eq!(state.f(), 2.0);
+    /// ```
     pub fn f(&self) -> f64 {
         self.f
     }
 
     /// The gradient at [`x`](Self::x).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
+    /// let cfg = TrustRegionConfig::scipy_default(1);
+    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
+    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// assert_eq!(state.grad(), &[2.0]);
+    /// ```
     pub fn grad(&self) -> &[f64] {
         &self.g
     }
 
     /// The current trust radius.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
+    /// let cfg = TrustRegionConfig::scipy_default(1);
+    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
+    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// assert_eq!(state.trust_radius(), cfg.initial_trust_radius());
+    /// ```
     pub fn trust_radius(&self) -> f64 {
         self.trust_radius
     }
 
     /// Accepted iterations (SciPy's `nit`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
+    /// let cfg = TrustRegionConfig::scipy_default(1);
+    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
+    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// assert_eq!(state.iterations(), 0);
+    /// ```
     pub fn iterations(&self) -> usize {
         self.iterations
     }
 
     /// Function evaluations (SciPy's `nfev`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
+    /// let cfg = TrustRegionConfig::scipy_default(1);
+    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
+    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// assert_eq!(state.evaluations(), 1);
+    /// ```
     pub fn evaluations(&self) -> usize {
         self.nfev
     }
 
     /// Gradient evaluations (SciPy's `njev`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
+    /// let cfg = TrustRegionConfig::scipy_default(1);
+    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
+    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// assert_eq!(state.gradient_requests(), 1);
+    /// ```
     pub fn gradient_requests(&self) -> usize {
         self.njev
     }
@@ -319,11 +379,32 @@ impl DoglegState {
     /// Hessian evaluations (matching this counter) and `nhessp[0]` is zero on
     /// the `hess=` path because the subproblem's `hessp` method falls through
     /// to `np.dot(self.hess, p)` without calling the wrapped callable.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
+    /// let cfg = TrustRegionConfig::scipy_default(1);
+    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
+    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// state.tell_hessian(&cfg, &[1.0]);
+    /// assert_eq!(state.hessian_requests(), 1);
+    /// ```
     pub fn hessian_requests(&self) -> usize {
         self.nhev
     }
 
     /// Why the run ended, `None` while it is running.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
+    /// let cfg = TrustRegionConfig::scipy_default(1);
+    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
+    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// assert_eq!(state.termination(), None);
+    /// ```
     pub fn termination(&self) -> Option<Termination> {
         self.terminated
     }
@@ -438,24 +519,10 @@ impl DoglegState {
         let a = dot(&diff, &diff);
         let b = 2.0 * dot(&p_cauchy, &diff);
         let c = dot(&p_cauchy, &p_cauchy) - self.trust_radius * self.trust_radius;
-        let sqrt_discriminant = (b * b - 4.0 * a * c).sqrt();
-        if !sqrt_discriminant.is_finite() {
+        let Some(t) = segment_boundary_t(a, b, c) else {
             self.terminated = Some(Termination::NonFiniteValue);
             return;
-        }
-        // Solve a*t² + b*t + c = 0 for the boundary intersection.
-        // Compute both roots using the numerically stable form and take the
-        // larger one (the dogleg path goes from the Cauchy point towards
-        // the Newton point, so we want the intersection further along).
-        // SciPy: ta = -aux/(2*a), tb = -2*c/aux, take max(ta, tb).
-        let aux = b + sqrt_discriminant.copysign(b);
-        if aux == 0.0 {
-            self.terminated = Some(Termination::NonFiniteValue);
-            return;
-        }
-        let ta = -aux / (2.0 * a);
-        let tb = -2.0 * c / aux;
-        let t = ta.max(tb);
+        };
         for i in 0..n {
             self.p[i] = p_cauchy[i] + t * diff[i];
         }
@@ -548,6 +615,23 @@ impl DoglegState {
 }
 
 /// Euclidean norm of a slice.
+/// The larger root `t` of `a t² + b t + c = 0`, where the dogleg segment
+/// `p_u + t (p_n - p_u)` meets the trust boundary.
+///
+/// SciPy's `get_boundaries_intersections` (`_trustregion.py`, commit
+/// b9105ccc2237f57acb1060202cd77f6dd264fb34) computes both roots in the stable
+/// form `ta = -aux / (2a)`, `tb = -2c / aux` with `aux = b + copysign(√disc, b)`,
+/// and the dogleg takes the larger. Which of the two is larger depends on the
+/// sign of `b`, so both are needed. `None` if the roots are not finite.
+fn segment_boundary_t(a: f64, b: f64, c: f64) -> Option<f64> {
+    let sqrt_discriminant = (b * b - 4.0 * a * c).sqrt();
+    let aux = b + sqrt_discriminant.copysign(b);
+    let ta = -aux / (2.0 * a);
+    let tb = -2.0 * c / aux;
+    let t = ta.max(tb);
+    (sqrt_discriminant.is_finite() && ta.is_finite() && tb.is_finite()).then_some(t)
+}
+
 fn l2_norm(v: &[f64]) -> f64 {
     v.iter().map(|x| x * x).sum::<f64>().sqrt()
 }
@@ -669,5 +753,51 @@ where
         evaluations: state.evaluations(),
         gradient_requests: state.gradient_requests(),
         hessian_requests: state.hessian_requests(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::segment_boundary_t;
+
+    /// The larger root by the textbook formula, for well-conditioned inputs.
+    fn larger_root(a: f64, b: f64, c: f64) -> f64 {
+        (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a)
+    }
+
+    #[test]
+    fn boundary_root_is_the_larger_root_for_every_sign_of_b() {
+        // c < 0: the Cauchy point is inside the region, so one root is
+        // negative and one positive; the dogleg needs the positive one.
+        for (a, b, c) in [
+            (1.0, 2.0, -3.0),
+            (1.0, -2.0, -3.0),
+            (2.0, 0.0, -8.0),
+            (2.0, -0.0, -8.0),
+        ] {
+            let t = segment_boundary_t(a, b, c).expect("finite roots");
+            let want = larger_root(a, b, c);
+            assert!(t > 0.0, "a={a} b={b} c={c}: t={t}");
+            assert!(
+                (t - want).abs() <= 4.0 * f64::EPSILON * want,
+                "a={a} b={b} c={c}: {t} vs {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn negative_b_no_longer_picks_the_negative_root() {
+        // The previous code returned tb = -2c / aux only; with b < 0, aux < 0
+        // and c < 0 that is the negative root (-1 here instead of 3).
+        let (a, b, c): (f64, f64, f64) = (1.0, -2.0, -3.0);
+        let aux = b + (b * b - 4.0 * a * c).sqrt().copysign(b);
+        assert_eq!(-2.0 * c / aux, -1.0);
+        assert_eq!(segment_boundary_t(a, b, c), Some(3.0));
+    }
+
+    #[test]
+    fn degenerate_roots_are_rejected() {
+        assert_eq!(segment_boundary_t(1.0, 0.0, 0.0), None);
+        assert_eq!(segment_boundary_t(1.0, f64::NAN, -1.0), None);
     }
 }
