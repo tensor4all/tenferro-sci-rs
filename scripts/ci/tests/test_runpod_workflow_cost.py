@@ -115,10 +115,35 @@ class StageCostTests(unittest.TestCase):
         self.assertEqual(result['stages']['runtime_setup']['seconds'], 40)
         self.assertEqual(sum(s['seconds'] for s in result['stages'].values()), 60)
 
-    def test_common_payload_install_expects_binaries_not_cutensor_tree(self):
+    def test_common_payload_install_stages_binaries_and_cutensor_tree(self):
         from scripts.ci.tests.workflow_text import step_script
-        workflow = (Path(__file__).resolve().parents[3] / '.github/workflows/runpod-gpu-execute.yml').read_text()
-        script = step_script(workflow, 'Install staged execution payload')
-        self.assertIn('test -x /opt/ci-cost-runtime/bin/cargo', script)
-        self.assertIn('test -x /opt/ci-cost-runtime/bin/cargo-nextest', script)
-        self.assertNotIn('opt/tenferro-ci', script)
+        root = Path(__file__).resolve().parents[3]
+        execute = (root / '.github/workflows/runpod-gpu-execute.yml').read_text()
+        runtime = (root / '.github/workflows/runpod-gpu-runtime.yml').read_text()
+        prepare = (root / 'scripts/ci/prepare_gpu_execution_payload.sh').read_text()
+
+        install_script = step_script(execute, 'Install staged execution payload')
+        self.assertIn('test -x /opt/ci-cost-runtime/bin/cargo', install_script)
+        self.assertIn('test -x /opt/ci-cost-runtime/bin/cargo-nextest', install_script)
+        self.assertIn('cp -a /opt/ci-cost-runtime/opt/tenferro-ci/. /opt/tenferro-ci/', install_script)
+
+        config_script = step_script(execute, 'Configure CUDA runtime libraries')
+        self.assertIn('TENFERRO_CUTENSOR_PATH=${cutensor_path}', config_script)
+        self.assertIn('libcutensor.so.2', config_script)
+
+        self.assertIn('CUTENSOR_VERSION: "2.6.0.4"', runtime)
+        self.assertIn('CUTENSOR_VERSION: "2.6.0.4"', execute)
+        self.assertIn('install_cutensor.sh', prepare)
+        self.assertIn('opt/tenferro-ci/cutensor-$CUTENSOR_VERSION/lib', prepare)
+
+    def test_cuda_apt_scripts_scope_apt_get_update_to_ubuntu_and_cuda_sources(self):
+        root = Path(__file__).resolve().parents[3]
+        for rel in (
+            'scripts/ci/install_cuda_runtime_tree.sh',
+            'scripts/ci/install_cuda_toolkit_hosted.sh',
+        ):
+            text = (root / rel).read_text()
+            with self.subTest(script=rel):
+                self.assertIn('Dir::Etc::sourceparts=', text)
+                self.assertIn('APT::Get::List-Cleanup=0', text)
+                self.assertNotRegex(text, r'(?m)^\s*(as_root|sudo)\s+apt-get\s+update\s*$')

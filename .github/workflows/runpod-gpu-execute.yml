@@ -4,12 +4,12 @@ name: RunPod paid GPU lifecycle
 # immutable artifacts. Keep this lock until cleanup finishes, not just startup.
 #
 # Ported from tensor4all/tenferro-rs .github/workflows/runpod-gpu-execute.yml
-# (commit 0409858e3, after tenferro-rs#3177 and #3179). Dropped here: cuTENSOR,
-# the CUDA tutorial binary and the OpenXLA PJRT tests, which do not exist in
-# this repository, and the audited host/GPU test partition table: the pod runs
-# the archive's ignored tests (`--run-ignored only`), which are the tests that
-# need a device. `tenferro_ref` keeps its upstream name; it is the tested
-# tenferro-sci-rs revision.
+# (commit 0409858e3, after tenferro-rs#3177 and #3179). Dropped here: the CUDA
+# tutorial binary and the OpenXLA PJRT tests, which do not exist in this
+# repository, and the audited host/GPU test partition table: the pod runs the
+# archive's ignored tests (`--run-ignored only`), which are the tests that need
+# a device (cuTENSOR is staged for tenferro-einsum). `tenferro_ref` keeps its
+# upstream name; it is the tested tenferro-sci-rs revision.
 on:
   workflow_call:
     inputs:
@@ -104,6 +104,7 @@ env:
   # Fixed cache root shared by GitHub-hosted writers (ci-cache-publish) and
   # the RunPod pod so restored absolute paths line up on both runner kinds.
   TENFERRO_CI_CACHE_ROOT: /opt/tenferro-ci
+  CUTENSOR_VERSION: "2.6.0.4"
   # Resolve latest once before provisioning; all attempts use that run's digest.
   RUNPOD_IMAGE: ghcr.io/actions/actions-runner:latest
 
@@ -591,7 +592,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       archive_cache_hit: ${{ steps.cuda_archive_restore.outputs.cache-hit }}
-      cutensor_cache_hit: unknown # No cuTENSOR here; the cost report keeps the field.
+      cutensor_cache_hit: unknown # Runtime is staged by the hosted prerequisite.
       cuda_runtime_cache_hit: unknown
 
     steps:
@@ -645,9 +646,8 @@ jobs:
           pattern: ${{ inputs.runtime_artifact_prefix }}-common-part*
           merge-multiple: true
           path: runtime-transfer
-      # The common archive is bin/cargo and bin/cargo-nextest only
-      # (prepare_gpu_execution_payload.sh). Upstream also unpacks
-      # opt/tenferro-ci for cuTENSOR; this repository does not ship that tree.
+      # The common archive stages bin/cargo, bin/cargo-nextest, and
+      # opt/tenferro-ci/cutensor-<version>/lib (prepare_gpu_execution_payload.sh).
       - name: Install staged execution payload
         timeout-minutes: 2
         run: |
@@ -656,10 +656,11 @@ jobs:
           for part in 00 01 02 03 04; do test -s "runtime.part${part}"; done
           cat runtime.part00 runtime.part01 runtime.part02 runtime.part03 runtime.part04 > runtime.tar.zst
           sha256sum --check runtime.sha256
-          mkdir -p /opt/ci-cost-runtime
+          mkdir -p /opt/ci-cost-runtime /opt/tenferro-ci
           tar --zstd -xf runtime.tar.zst -C /opt/ci-cost-runtime
           test -x /opt/ci-cost-runtime/bin/cargo
           test -x /opt/ci-cost-runtime/bin/cargo-nextest
+          cp -a /opt/ci-cost-runtime/opt/tenferro-ci/. /opt/tenferro-ci/
           echo /opt/ci-cost-runtime/bin >> "${GITHUB_PATH}"
 
       - name: Restore CUDA test archive
@@ -850,9 +851,12 @@ jobs:
               test -e "$root/lib64/libnvrtc.so"
           }
           cuda_tree_has_runtime_libs "${cuda_path}"
+          cutensor_path="${TENFERRO_CI_CACHE_ROOT}/cutensor-${CUTENSOR_VERSION}/lib/libcutensor.so.2"
+          test -e "$cutensor_path"
           {
             echo "CUDA_PATH=${cuda_path}"
-            echo "LD_LIBRARY_PATH=${cuda_path}/lib64:${LD_LIBRARY_PATH:-}"
+            echo "LD_LIBRARY_PATH=${cuda_path}/lib64:$(dirname "$cutensor_path"):${LD_LIBRARY_PATH:-}"
+            echo "TENFERRO_CUTENSOR_PATH=${cutensor_path}"
           } >> "${GITHUB_ENV}"
 
       - name: Verify loaded NVRTC version

@@ -26,7 +26,7 @@ class ClassifyTests(unittest.TestCase):
 
     def test_manifest_lockfile_and_runpod_files_need_the_gpu_run(self) -> None:
         for path in ("Cargo.toml", "Cargo.lock", ".github/workflows/runpod-gpu-test.yml",
-                     "scripts/ci/runpod_provision.py"):
+                     "scripts/ci/runpod_provision.py", "scripts/ci/install_cutensor.sh"):
             with self.subTest(path=path):
                 self.assertTrue(policy.classify([path], CRATES)["run_gpu"])
 
