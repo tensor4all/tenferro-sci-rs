@@ -1,0 +1,17 @@
+[package]
+name = "tenferro-special"
+description = "Special functions (lgamma, digamma, polygamma, i0e, i1e) as tenferro extension ops with autodiff"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license = "MIT OR Apache-2.0"
+keywords = ["special-functions", "gamma", "bessel", "tensor", "autodiff"]
+categories = ["mathematics", "science"]
+
+[dependencies]
+tenferro-ad = { workspace = true, default-features = true }
+tenferro-cpu = { workspace = true, default-features = true }
+tenferro-runtime.workspace = true
+tenferro-tensor.workspace = true
+tsci-specials.workspace = true

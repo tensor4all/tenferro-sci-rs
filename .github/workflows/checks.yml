@@ -35,7 +35,10 @@ jobs:
       - name: Point tenferro crates at tenferro-rs main
         if: steps.ws.outputs.present == 'true' && inputs.tenferro == 'main'
         run: |
-          sed -i -E 's#^(tenferro-[a-z-]+) = "[^"]+"#\1 = { git = "https://github.com/tensor4all/tenferro-rs", branch = "main" }#' Cargo.toml
+          sed -i -E \
+            -e 's#^(tenferro-[a-z-]+) = "[^"]+"#\1 = { git = "https://github.com/tensor4all/tenferro-rs", branch = "main" }#' \
+            -e 's#^(tenferro-[a-z-]+) = \{ version = "[^"]+", default-features = false \}#\1 = { git = "https://github.com/tensor4all/tenferro-rs", branch = "main", default-features = false }#' \
+            Cargo.toml
           grep '^tenferro-' Cargo.toml || true
           echo "LOCKED=" >> "$GITHUB_ENV"
 
@@ -59,6 +62,33 @@ jobs:
       - name: cargo test
         if: steps.ws.outputs.present == 'true'
         run: cargo test --profile ci $LOCKED --workspace
+
+      # Migrated tenferro extension crates keep `autodiff` and `tropical-gemm` opt-in.
+      # Test and clippy them explicitly so AD rules, eager sessions, and optional tropical GEMM stay green.
+      - name: cargo clippy migrated extensions (autodiff, tropical-gemm)
+        if: steps.ws.outputs.present == 'true'
+        run: >-
+          cargo clippy $LOCKED
+          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
+          --features tenferro-fft/autodiff,tenferro-einsum/autodiff,tenferro-ext-tropical/autodiff,tenferro-ext-tropical/tropical-gemm
+          --all-targets -- -D warnings
+
+      - name: cargo test migrated extensions (autodiff, tropical-gemm)
+        if: steps.ws.outputs.present == 'true'
+        run: >-
+          cargo test --profile ci $LOCKED
+          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
+          --features tenferro-fft/autodiff,tenferro-einsum/autodiff,tenferro-ext-tropical/autodiff,tenferro-ext-tropical/tropical-gemm
+
+      - name: cargo doc migrated extensions (autodiff, tropical-gemm)
+        if: steps.ws.outputs.present == 'true'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: >-
+          cargo doc $LOCKED
+          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
+          --features tenferro-fft/autodiff,tenferro-einsum/autodiff,tenferro-ext-tropical/autodiff,tenferro-ext-tropical/tropical-gemm
+          --no-deps
 
       # `xprec` (double-double `Df64`) is opt-in, so the steps above do not build it. These keep the optional path from rotting, inside
       # this (required) job so that a broken `--features xprec` blocks the merge; cost: one more build and test run of `tsci-specials`.
@@ -102,6 +132,10 @@ jobs:
       - name: Check crate boundaries (#2694 step 4)
         if: steps.ws.outputs.present == 'true'
         run: python3 scripts/check-crate-boundaries.py
+
+      - name: Check doc snippet sync
+        if: steps.ws.outputs.present == 'true'
+        run: python3 scripts/check_doc_snippets.py
 
       # Unit tests of the scripts under scripts/ci (stdlib only; no network, no GPU, nothing dispatched or published).
       - name: Test the CI scripts
@@ -179,9 +213,13 @@ jobs:
       - name: cargo package workspace without verification
         run: cargo package --locked --allow-dirty --workspace --no-verify
 
-      # One call, so that tsci-interpolate resolves tsci-optimize from the packages of the same call.
-      - name: Verify the core packages
-        run: cargo package --locked --allow-dirty -p tsci-specials -p tsci-optimize -p tsci-interpolate -p tsci-integrate
+      # One call, so that tsci-interpolate resolves tsci-optimize and tenferro-ext-tropical resolves
+      # tenferro-einsum from the packages of the same call.
+      - name: Verify the core and migrated extension packages
+        run: >-
+          cargo package --locked --allow-dirty
+          -p tsci-specials -p tsci-optimize -p tsci-interpolate -p tsci-integrate
+          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
 
       - name: List packaged files and record archive sizes
         shell: bash
@@ -450,6 +488,19 @@ jobs:
       - name: Compare the regenerated Nelder–Mead data with the committed CSVs
         run: uv run scripts/gen_minimize_nelder_mead_reference.py --check
 
+      # Powell compares status/nit/nallvecs and non-entropy nfev exactly, fun within 1e-8, and
+      # x/direc/allvecs within 1e-6 scaled by max(1, |a|, |b|); entropy_unbounded uses 1e-4 on
+      # x[1:]/direc[:,1:] and 0.4 relative on nfev, and entropy_bounded uses 1e-2 on x[1:], 1e-5
+      # on fun, 0.4 relative on nfev, and skips direc as recorded in tests/data/powell/README.md.
+      - name: Compare the regenerated Powell data with the committed CSVs
+        run: uv run scripts/gen_minimize_powell_reference.py --check
+
+      # TNC compares status/return code/message exactly, final x within 2e-3, fun within 1e-8
+      # (numerical-gradient 1e-6), grad within 1e-2, analytic counts exactly, and numerical-gradient
+      # nit/nfev within 25% as recorded in tests/data/tnc/README.md.
+      - name: Compare the regenerated TNC data with the committed CSVs
+        run: uv run scripts/gen_minimize_tnc_reference.py --check
+
       - name: Compare the regenerated CG data with the committed CSVs
         run: uv run scripts/gen_minimize_cg_reference.py --check
 
@@ -472,6 +523,11 @@ jobs:
 
       - name: Compare the regenerated MINPACK root data with the committed CSVs
         run: uv run scripts/gen_minpack_root_reference.py --check
+
+      # The trf/dogbox table: status, nfev and njev exact; floats compared at the generator's
+      # SCIPY_REPRO_RTOL = 1e-7, SCIPY_REPRO_ATOL = 1e-12 plus recorded RUNS_EXCEPTIONS; Rust tests state their own tolerances.
+      - name: Compare the regenerated trf/dogbox least-squares data with the committed CSVs
+        run: uv run scripts/gen_least_squares_trf_reference.py --check
 
       - name: Compare the regenerated curve_fit data with the committed CSVs
         run: uv run scripts/gen_curve_fit_reference.py --check
@@ -676,6 +732,8 @@ jobs:
         run: uv run scripts/gen_integrate_samples_reference.py --check
       - name: Compare regenerated tanhsinh and nsum references with SciPy 1.16.3 and mpmath
         run: uv run scripts/gen_integrate_tanhsinh_reference.py --check
+      - name: quad_vec --check
+        run: uv run crates/tsci-integrate/tests/quad_vec_reference.py --check
 
   tsci-integrate-pure-rust:
     name: tsci-integrate has no native build dependency

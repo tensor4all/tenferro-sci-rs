@@ -7,23 +7,25 @@
 //! `LICENSE-NOTICE-minpack`.
 //!
 //! [`curve_fit`] and [`curve_fit_with_jacobian`] fit a parametric model
-//! `y ≈ f(xdata, params)` on top of [`crate::least_squares`] (unconstrained
-//! MINPACK Levenberg–Marquardt, `method="lm"`). Observation uncertainties may
+//! `y ≈ f(xdata, params)` on top of [`crate::least_squares`]. Observation uncertainties may
 //! be omitted, given as a scalar or 1-D standard-deviation vector
 //! (`Sigma::Scalar`, `Sigma::StdDev`), or given as a symmetric positive-definite
 //! 2-D covariance matrix (`Sigma::Covariance`) factored by Cholesky
 //! (`L Lᵀ = C`) through `colmat`.
 //!
 //! Parameter covariance `pcov` is estimated from the weighted Jacobian `J` at
-//! the converged solution by a thin SVD through `colmat`:
-//! `pcov = V Σ⁻² Vᵀ`, using SciPy's singular-value cut-off
-//! `threshold = f64::EPSILON * max(m, n) * s[0]`. When the Jacobian is
-//! rank-deficient (`s[0] <= 0` or any singular value `<= threshold`), when
-//! `absolute_sigma` is `false` and `m <= n`, or when intermediate values
-//! overflow, every entry of `pcov` is set to `f64::INFINITY` and
-//! [`Report::covariance_indeterminate`] is `true` (matching SciPy's
-//! `OptimizeWarning` behavior). Otherwise, when `absolute_sigma` is `false`,
-//! `pcov` is scaled by the reduced residual variance `chisq / (m - n)`.
+//! the converged solution by a thin SVD through `colmat` with SciPy's
+//! singular-value cut-off `threshold = f64::EPSILON * max(m, n) * s[0]`. For
+//! `method="lm"`, `pcov = V Σ⁻² Vᵀ`; a rank-deficient Jacobian
+//! (`s[0] <= 0` or any singular value `<= threshold`) or non-finite intermediate
+//! value sets every entry to `f64::INFINITY` with
+//! [`Report::covariance_indeterminate`] `true`. For `trf`/`dogbox`, `pcov` uses
+//! SciPy's Moore–Penrose branch: singular values at or below the cut-off are
+//! dropped, so a rank-deficient fit keeps the finite pseudoinverse covariance
+//! with zero null directions. When `absolute_sigma` is `false`, `pcov` is
+//! scaled by `2 * least_squares.cost / (m - n)` (equal to the raw weighted
+//! residual variance `chisq / (m - n)` for linear loss); `m <= n` yields
+//! `+inf` `pcov` and `covariance_indeterminate = true`.
 //!
 //! # SciPy mapping
 //!
@@ -31,15 +33,26 @@
 //! |---|---|---|
 //! | `curve_fit(method="lm", jac=None)` | [`curve_fit`] | Checked on 33 cases from SciPy `TestCurveFit` plus exponential-decay and Lorentzian physics fits (`tests/data/curve_fit/README.md`): `popt` within `1e-5` relative of SciPy `curve_fit(method="lm")` (`1e-6` vs `least_squares(method="lm")`); `pcov` within `2e-4` relative of SciPy `curve_fit(method="lm")` (`1e-6` vs `least_squares`+SVD); rank-deficient and zero-dof (`absolute_sigma=false`) cases return exact `+inf` `pcov` |
 //! | `curve_fit(method="lm", jac=callable)` | [`curve_fit_with_jacobian`] | Same tolerances as above; analytic Jacobian is column-major `m × n` matching `least_squares` and `colmat` |
+//! | `curve_fit(bounds=...)`, default method (`None`) | [`curve_fit`], [`curve_fit_with_jacobian`] with [`crate::least_squares::Options::bounds`] | Resolves to `lm` without finite bounds and `trf` with finite bounds, matching SciPy; the bounded cases in `tests/data/curve_fit/bounded_runs.csv` compare `popt`, `pcov` and `chisq` within `1e-7` relative (generator) and the Rust tests state their tolerances |
+//! | `curve_fit(method="trf"\|"dogbox", bounds=..., jac=callable)` | [`curve_fit`], [`curve_fit_with_jacobian`] with `solver.method` | Supports `trf` and `dogbox` bounds, robust losses and underdetermined fits; `pcov` uses SciPy's Moore–Penrose pseudoinverse branch (singular values at or below `eps * max(m, n) * s[0]` dropped), not the `lm` inf-on-rank-deficient branch |
 //! | `full_output=True` | [`Report`] | Always populated with `popt`, `pcov`, `covariance_indeterminate`, `fvec`, `chisq`, `optimality`, `status`, `nfev`, `njev`, `function_evaluations`, `jacobian_evaluations`, and `n_observations` |
 //! | `nan_policy` (`"raise"`, `"omit"`) | [`NanPolicy`] | `"raise"` rejects any non-finite data; `"omit"` filters `NaN` observations from `xdata`, `ydata`, and `sigma` before fitting; `"propagate"` is rejected in SciPy and omitted from [`NanPolicy`] |
 //!
 //! Deliberate API differences from SciPy:
 //!
 //! - `p0` is required because Rust closures do not expose parameter count via
-//!   runtime introspection; pass `&vec![1.0; n]` to match SciPy's `p0=None`.
-//! - Bounds (`trf`/`dogbox`) are not included in this unconstrained `method="lm"`
-//!   implementation.
+//!   runtime introspection; pass `&vec![1.0; n]` for unbounded fits to match
+//!   SciPy's all-ones `p0=None`. For bounded fits SciPy's `p0=None` uses
+//!   `_initialize_feasible` (bound midpoint, or `lb + 1` / `ub - 1`), so pass
+//!   that point explicitly.
+//! - `method` and `bounds` live in [`Options::solver`]
+//!   ([`crate::least_squares::Options::method`] and
+//!   [`crate::least_squares::Options::bounds`]); there is no second copy on
+//!   [`Options`]. `method: None` resolves to `lm` without finite bounds and
+//!   `trf` with them; an explicit `lm` with finite bounds is rejected.
+//!   Migration: the former `curve_fit::Options::method` field moved to
+//!   `solver.method`, and `least_squares::Options::x_scale: Some(v)` is now
+//!   `least_squares::XScale::Fixed(v)`.
 //! - `Sigma::Scalar` and `Sigma::StdDev` require finite strictly positive standard
 //!   deviations rather than dividing by zero.
 //!
@@ -128,39 +141,32 @@ pub enum NanPolicy {
     Omit,
 }
 
-/// Nonlinear least-squares backend used by [`curve_fit`].
-///
-/// # Examples
-///
-/// ```
-/// use tsci_optimize::curve_fit::Method;
-///
-/// assert_eq!(Method::default(), Method::LevenbergMarquardt);
-/// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Method {
-    /// Unconstrained MINPACK Levenberg–Marquardt via [`crate::least_squares`].
-    #[default]
-    LevenbergMarquardt,
-}
+pub use crate::least_squares::{Bounds, Method};
 
 /// Configuration for [`curve_fit`] and [`curve_fit_with_jacobian`].
 ///
 /// [`Default`] selects unweighted observations (`sigma: None`), relative covariance scaling
-/// (`absolute_sigma: false`), [`Method::LevenbergMarquardt`], [`NanPolicy::Raise`], and
-/// [`least_squares::Options::default`].
+/// (`absolute_sigma: false`), [`NanPolicy::Raise`], and
+/// [`least_squares::Options::default`] (whose `method: None` resolves to `lm`
+/// without finite bounds and `trf` with them). Method and bounds are configured
+/// on [`Options::solver`] only.
 ///
 /// # Examples
 ///
 /// ```
 /// use tsci_optimize::curve_fit::{Method, NanPolicy, Options};
+/// use tsci_optimize::least_squares;
 ///
 /// let options = Options {
 ///     absolute_sigma: true,
 ///     nan_policy: NanPolicy::Omit,
+///     solver: least_squares::Options {
+///         method: Some(Method::TrustRegionReflective),
+///         ..least_squares::Options::default()
+///     },
 ///     ..Options::default()
 /// };
-/// assert_eq!(options.method, Method::LevenbergMarquardt);
+/// assert_eq!(options.solver.method, Some(Method::TrustRegionReflective));
 /// assert!(options.absolute_sigma);
 /// ```
 #[derive(Clone, Debug, Default)]
@@ -168,13 +174,14 @@ pub struct Options {
     /// Observation uncertainty (`None` uses uniform unit weights).
     pub sigma: Option<Sigma>,
     /// If `true`, `sigma` is treated in an absolute sense (`pcov = V Σ⁻² Vᵀ`).
-    /// If `false` (default), `pcov` is scaled by the reduced residual variance `chisq / (m - n)`.
+    /// If `false` (default), `pcov` is scaled by
+    /// `2 * least_squares.cost / (m - n)` (equal to the raw weighted residual
+    /// variance `chisq / (m - n)` for linear loss).
     pub absolute_sigma: bool,
-    /// Nonlinear least-squares backend.
-    pub method: Method,
     /// Handling of `NaN` values in `xdata` and `ydata`.
     pub nan_policy: NanPolicy,
-    /// Options forwarded to [`crate::least_squares`].
+    /// Options forwarded to [`crate::least_squares`], including `method` and
+    /// `bounds`.
     pub solver: least_squares::Options,
 }
 
@@ -204,25 +211,32 @@ pub struct Report {
     /// (`pcov[i + j * n] = Cov(popt[i], popt[j])`).
     ///
     /// Filled with `f64::INFINITY` whenever [`Self::covariance_indeterminate`] is `true`.
+    /// For `trf`/`dogbox` a rank-deficient Jacobian gives the finite Moore–Penrose
+    /// pseudoinverse covariance instead of `+inf`. With `absolute_sigma = true`,
+    /// an entry can also overflow to `+inf` while `covariance_indeterminate`
+    /// stays `false`, matching SciPy's NaN-only covariance warning check.
     pub pcov: Vec<f64>,
-    /// `true` when `pcov` could not be estimated (rank-deficient Jacobian under SciPy's SVD
-    /// cut-off, `m <= n` with `absolute_sigma = false`, or non-finite intermediate values).
+    /// `true` when `pcov` could not be estimated (`method="lm"` rank-deficient Jacobian under
+    /// SciPy's SVD cut-off, `m <= n` with `absolute_sigma = false`, or non-finite intermediate
+    /// values).
     pub covariance_indeterminate: bool,
     /// Weighted residual vector at `popt` (`fvec` in SciPy's `infodict`).
     pub fvec: Vec<f64>,
-    /// Sum of squared weighted residuals `sum(fvec[i]^2)` (equal to `2 * least_squares.cost`).
+    /// Sum of squared weighted residuals `sum(fvec[i]^2)` (equal to `2 * least_squares.cost`
+    /// for linear loss).
     pub chisq: f64,
-    /// Infinity norm of `Jᵀ fvec` reported by the underlying LM solver.
+    /// First-order optimality measure reported by the underlying solver.
     pub optimality: f64,
-    /// Termination condition of the underlying LM solver.
+    /// Termination condition of the underlying solver.
     pub status: LeastSquaresStatus,
     /// Residual evaluation count using `least_squares`'s SciPy convention (excluding FD probes).
     pub nfev: usize,
-    /// Analytic Jacobian evaluation count (`None` for finite differences).
+    /// Jacobian evaluation count: `None` for finite-difference `method="lm"`,
+    /// `Some` for analytic `lm` and for every `trf`/`dogbox` run.
     pub njev: Option<usize>,
     /// Actual number of model callback calls, including finite-difference probes.
     pub function_evaluations: usize,
-    /// Number of Jacobian construction passes performed by the LM iterations.
+    /// Number of Jacobian construction passes performed by the solver.
     pub jacobian_evaluations: usize,
     /// Number of active observations after applying [`NanPolicy`].
     pub n_observations: usize,
@@ -339,7 +353,7 @@ pub enum Error {
     /// Underlying [`crate::least_squares`] validation, callback, or option error.
     #[error(transparent)]
     Solver(#[from] least_squares::Error),
-    /// The LM solver terminated without converging (for example, `max_nfev` reached).
+    /// The solver terminated without converging (for example, `max_nfev` reached).
     #[error("optimal parameters not found (solver status: {status:?})")]
     DidNotConverge { status: LeastSquaresStatus },
     /// Colmat's SVD did not converge when estimating `pcov`.
@@ -347,7 +361,7 @@ pub enum Error {
     SvdDidNotConverge,
 }
 
-/// Fits a model `f(xdata, params)` to `(xdata, ydata)` using finite-difference LM least squares.
+/// Fits a model `f(xdata, params)` to `(xdata, ydata)` using finite-difference least squares.
 ///
 /// # Errors
 ///
@@ -594,13 +608,6 @@ fn prepare_data(
     };
 
     let m = y_clean.len();
-    if m < n {
-        return Err(Error::TooFewDataPoints {
-            observations: m,
-            parameters: n,
-        });
-    }
-
     let transform = build_sigma_transform(sigma_clean, m)?;
     Ok(PreparedData {
         x: x_clean,
@@ -641,16 +648,23 @@ fn build_sigma_transform(sigma: Option<Sigma>, m: usize) -> Result<SigmaTransfor
     }
 }
 
-fn compute_pcov_svd(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RankPolicy {
+    LmCutoff,
+    MoorePenrose,
+}
+
+fn compute_pcov(
     jac: &[f64],
     m: usize,
     n: usize,
-    chisq: f64,
+    cost_for_scaling: f64,
     absolute_sigma: bool,
+    policy: RankPolicy,
 ) -> Result<(Vec<f64>, bool), Error> {
     let indeterminate = || Ok((vec![f64::INFINITY; n * n], true));
 
-    if jac.iter().any(|v| !v.is_finite()) {
+    if jac.iter().any(|value| !value.is_finite()) {
         return indeterminate();
     }
 
@@ -659,70 +673,98 @@ fn compute_pcov_svd(
         .thin_svd(Par::Seq)
         .map_err(|_| Error::SvdDidNotConverge)?;
     let s = svd.S().column_vector();
-    let s0 = s[0];
-    if !s0.is_finite() || s0 <= 0.0 {
-        return indeterminate();
-    }
-
-    // SciPy's SVD singular-value cut-off: eps * max(m, n) * s[0].
-    let threshold = f64::EPSILON * (m.max(n) as f64) * s0;
-    if (0..n).any(|k| !s[k].is_finite() || s[k] <= threshold) {
-        return indeterminate();
-    }
-    if !absolute_sigma && m <= n {
-        return indeterminate();
-    }
-
     let v = svd.V();
-    let w = Mat::<f64>::from_fn(n, n, |i, k| v[(i, k)] / s[k]);
-    for k in 0..n {
-        for i in 0..n {
-            if !w[(i, k)].is_finite() {
+    let k = m.min(n);
+    let kept: Vec<usize> = match policy {
+        RankPolicy::LmCutoff => {
+            let s0 = s[0];
+            if !s0.is_finite() || s0 <= 0.0 {
                 return indeterminate();
+            }
+            let threshold = f64::EPSILON * (m.max(n) as f64) * s0;
+            if (0..n).any(|index| !s[index].is_finite() || s[index] <= threshold) {
+                return indeterminate();
+            }
+            if !absolute_sigma && m <= n {
+                return indeterminate();
+            }
+            (0..n).collect()
+        }
+        RankPolicy::MoorePenrose => {
+            let s0 = if k > 0 { s[0] } else { 0.0 };
+            let threshold = if s0.is_finite() {
+                f64::EPSILON * (m.max(n) as f64) * s0
+            } else {
+                0.0
+            };
+            (0..k).filter(|&index| s[index] > threshold).collect()
+        }
+    };
+
+    let mut pcov_mat = Mat::<f64>::zeros(n, n);
+    if !kept.is_empty() {
+        let mut w = Mat::<f64>::zeros(n, kept.len());
+        for (column, &index) in kept.iter().enumerate() {
+            for row in 0..n {
+                let value = v[(row, index)] / s[index];
+                if !value.is_finite() {
+                    return indeterminate();
+                }
+                w[(row, column)] = value;
             }
         }
+        matmul(
+            pcov_mat.as_mut(),
+            Accum::Replace,
+            w.as_ref(),
+            w.as_ref().transpose(),
+            1.0,
+            Par::Seq,
+        );
     }
 
-    // pcov = V Σ⁻² Vᵀ = (V Σ⁻¹) (V Σ⁻¹)ᵀ via colmat GEMM.
-    let mut pcov_mat = Mat::<f64>::zeros(n, n);
-    matmul(
-        pcov_mat.as_mut(),
-        Accum::Replace,
-        w.as_ref(),
-        w.as_ref().transpose(),
-        1.0,
-        Par::Seq,
-    );
-
+    let reject_non_finite = policy == RankPolicy::LmCutoff;
     let mut pcov = Vec::with_capacity(n * n);
-    for j in 0..n {
-        for i in 0..n {
-            let val = pcov_mat[(i, j)];
-            if !val.is_finite() {
+    for column in 0..n {
+        for row in 0..n {
+            let value = pcov_mat[(row, column)];
+            if (reject_non_finite && !value.is_finite()) || value.is_nan() {
                 return indeterminate();
             }
-            pcov.push(val);
+            pcov.push(value);
         }
     }
 
     if !absolute_sigma {
-        let s_sq = chisq / ((m - n) as f64);
+        if m <= n {
+            return indeterminate();
+        }
+        let s_sq = cost_for_scaling / ((m - n) as f64);
         if !s_sq.is_finite() {
             return indeterminate();
         }
         if s_sq == 0.0 {
             pcov.fill(0.0);
         } else {
-            for val in &mut pcov {
-                *val *= s_sq;
-                if !val.is_finite() {
+            for value in &mut pcov {
+                *value *= s_sq;
+                if !value.is_finite() {
                     return indeterminate();
                 }
             }
         }
     }
-
     Ok((pcov, false))
+}
+
+fn bounds_are_bounded(bounds: Option<&Bounds>) -> bool {
+    bounds.is_some_and(|bounds| {
+        bounds
+            .lower()
+            .iter()
+            .zip(bounds.upper())
+            .any(|(&lo, &hi)| lo != f64::NEG_INFINITY || hi != f64::INFINITY)
+    })
 }
 
 fn run<F, J>(
@@ -737,13 +779,30 @@ where
     F: FnMut(&[f64], &[f64]) -> Vec<f64>,
     J: FnMut(&[f64], &[f64]) -> Vec<f64>,
 {
-    let Method::LevenbergMarquardt = options.method;
+    let resolved_method = match options.solver.method {
+        Some(method) => method,
+        None => {
+            if bounds_are_bounded(options.solver.bounds.as_ref()) {
+                Method::TrustRegionReflective
+            } else {
+                Method::LevenbergMarquardt
+            }
+        }
+    };
     let prepared = prepare_data(xdata, ydata, p0, options)?;
     let m = prepared.y.len();
     let n = p0.len();
+    if resolved_method == Method::LevenbergMarquardt && m < n {
+        return Err(Error::TooFewDataPoints {
+            observations: m,
+            parameters: n,
+        });
+    }
 
     let mut model_error: Option<Error> = None;
     let mut jac_error: Option<Error> = None;
+    let mut solver_options = options.solver.clone();
+    solver_options.method = Some(resolved_method);
 
     let eval_result = {
         let x_ref = &prepared.x;
@@ -759,7 +818,7 @@ where
                         actual: r.len(),
                     });
                 }
-                return vec![f64::NAN; m];
+                return Vec::new();
             }
             for (ri, &yi) in r.iter_mut().zip(y_ref) {
                 *ri -= yi;
@@ -780,7 +839,7 @@ where
                             actual: j.len(),
                         });
                     }
-                    return vec![f64::NAN; expected];
+                    return Vec::new();
                 }
                 transform_ref.apply_jacobian(&mut j, m, n);
                 j
@@ -791,7 +850,7 @@ where
             &mut wrapped_fun,
             wrapped_jac,
             p0,
-            &options.solver,
+            &solver_options,
         )
     };
 
@@ -808,6 +867,9 @@ where
     let final_jac = match maybe_jac {
         Some(j) => j,
         None => {
+            if resolved_method != Method::LevenbergMarquardt {
+                return Err(Error::Solver(least_squares::Error::NumericalFailure));
+            }
             if let Some(mut jac_fn) = jac {
                 let mut j = jac_fn(&prepared.x, &ls_report.x);
                 let expected = m * n;
@@ -836,7 +898,7 @@ where
                                 actual: r.len(),
                             });
                         }
-                        return vec![f64::NAN; m];
+                        return Vec::new();
                     }
                     for (ri, &yi) in r.iter_mut().zip(y_ref) {
                         *ri -= yi;
@@ -848,7 +910,7 @@ where
                     &mut wrapped_fun,
                     &ls_report.x,
                     &ls_report.fun,
-                    options.solver.epsfcn,
+                    solver_options.epsfcn,
                 );
                 if let Some(err) = fallback_err {
                     return Err(err);
@@ -858,9 +920,21 @@ where
         }
     };
 
-    let chisq = 2.0 * ls_report.cost;
-    let (pcov, covariance_indeterminate) =
-        compute_pcov_svd(&final_jac, m, n, chisq, options.absolute_sigma)?;
+    let chisq = ls_report.fun.iter().map(|value| value * value).sum::<f64>();
+    let covariance_cost = 2.0 * ls_report.cost;
+    let policy = if resolved_method == Method::LevenbergMarquardt {
+        RankPolicy::LmCutoff
+    } else {
+        RankPolicy::MoorePenrose
+    };
+    let (pcov, covariance_indeterminate) = compute_pcov(
+        &final_jac,
+        m,
+        n,
+        covariance_cost,
+        options.absolute_sigma,
+        policy,
+    )?;
 
     Ok(Report {
         popt: ls_report.x,
