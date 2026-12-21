@@ -216,6 +216,7 @@ mod kronrod;
 mod newton_cotes;
 mod nquad;
 mod quad;
+mod quad_vec;
 mod quadpack;
 mod samples;
 
@@ -228,6 +229,9 @@ pub use nquad::{
     NQuadResult, NQuadTolerance,
 };
 pub use quad::{pointwise, quad, Integrand, QuadIer, QuadOptions, QuadResult};
+pub use quad_vec::{
+    QuadVecNorm, QuadVecOptions, QuadVecQuadrature, QuadVecReport, QuadVecState, QuadVecStatus,
+};
 pub use samples::{
     cumulative_simpson, cumulative_trapezoid, romb, simpson, trapezoid, SampleSpacing,
 };
