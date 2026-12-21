@@ -28,7 +28,10 @@
 use colmat::dyn_stack::{MemBuffer, MemStack};
 use colmat::linalg::cholesky::llt::factor::cholesky_in_place;
 use colmat::linalg::solvers::Llt;
-use colmat::mat::Mat;
+use colmat::linalg::triangular_solve::{
+    solve_lower_triangular_in_place, solve_upper_triangular_in_place,
+};
+use colmat::mat::{Mat, MatMut, MatRef};
 use colmat::Par;
 
 use super::config::TrustRegionConfig;
@@ -183,6 +186,8 @@ fn estimate_smallest_singular_value(l: &[f64], n: usize) -> (f64, Vec<f64>) {
     // Golub & Van Loan, algorithm 3.5.1, p. 142, adapted for lower triangular.
     let mut p = vec![0.0; n];
     let mut w = vec![0.0; n];
+    // contraction-kernel-ok: the condition-estimator sign choice (Golub & Van Loan 3.5.1) picks each
+    // w[k] from two candidates by comparing partial sums; it is not a solve colmat offers
     for k in 0..n {
         let diag = l[k + k * n]; // L[k,k] = U[k,k]
         let wp = (1.0 - p[k]) / diag;
@@ -214,14 +219,13 @@ fn estimate_smallest_singular_value(l: &[f64], n: usize) -> (f64, Vec<f64>) {
     // Step 2: solve Lᵀ v = w (SciPy: U v = w; U = Lᵀ, upper triangular).
     // Backward substitution on Lᵀ = forward substitution on L's rows.
     // (Lᵀ v)_i = sum_j L[j,i] v[j] = L[i,i] v[i] + sum_{j>i} L[j,i] v[j] = w[i]
-    let mut v = vec![0.0; n];
-    for i in (0..n).rev() {
-        let mut s = w[i];
-        for j in (i + 1)..n {
-            s -= l[j + i * n] * v[j]; // L[j,i] = (Lᵀ)[i,j]
-        }
-        v[i] = s / l[i + i * n];
-    }
+    let mut v = w.clone();
+    let l_mat = MatRef::from_column_major_slice(l, n, n);
+    solve_upper_triangular_in_place(
+        l_mat.transpose(),
+        MatMut::from_column_major_slice_mut(&mut v, n, 1),
+        Par::Seq,
+    );
 
     let v_norm = l2_norm(&v);
     let w_norm = l2_norm(&w);
@@ -264,13 +268,15 @@ fn singular_leading_submatrix(a: &[f64], l: &[f64], n: usize, k: usize) -> (f64,
         // Backward substitution on L[:k,:k]ᵀ:
         // (Lᵀ x)_i = sum_j L[j,i] x[j] for i,j < k
         // = L[i,i] x[i] + sum_{j>i, j<k} L[j,i] x[j] = -L[k,i]
-        for i in (0..k).rev() {
-            let mut s = -l[k + i * n]; // -L[k,i] = -U[i,k]
-            for j in (i + 1)..k {
-                s -= l[j + i * n] * v[j]; // L[j,i] = (Lᵀ)[i,j]
-            }
-            v[i] = s / l[i + i * n];
+        for i in 0..k {
+            v[i] = -l[k + i * n]; // -L[k,i] = -U[i,k]
         }
+        let l_mat = MatRef::from_column_major_slice(l, n, n);
+        solve_upper_triangular_in_place(
+            l_mat.submatrix(0, 0, k, k).transpose(),
+            MatMut::from_column_major_slice_mut(&mut v[..k], k, 1),
+            Par::Seq,
+        );
     }
     (delta, v)
 }
@@ -335,6 +341,25 @@ pub struct TrustExactState {
     chol_buf: Mat<f64>,
     /// Scratch buffer for the MemStack.
     mem: MemBuffer,
+}
+
+// Manual: the Cholesky and MemStack scratch buffers carry no state worth printing.
+impl core::fmt::Debug for TrustExactState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TrustExactState")
+            .field("x", &self.x)
+            .field("f", &self.f)
+            .field("g", &self.g)
+            .field("trust_radius", &self.trust_radius)
+            .field("phase", &self.phase)
+            .field("lambda_lb", &self.lambda_lb)
+            .field("iterations", &self.iterations)
+            .field("nfev", &self.nfev)
+            .field("njev", &self.njev)
+            .field("nhev", &self.nhev)
+            .field("terminated", &self.terminated)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TrustExactState {
@@ -765,29 +790,18 @@ impl TrustExactState {
                 // Extract L (lower triangle of chol_buf).
                 // Solve (H + lambda*I) p = -g via L Lᵀ p = -g.
                 let l_buf = self.chol_buf.as_ref();
-                // contraction-kernel-ok: forward/backward triangular solves
-                // against the in-place Cholesky factor stored in chol_buf;
-                // colmat's triangular solve API requires ownership of the
-                // factor matrix which is borrowed mutably elsewhere in this
-                // method.
-                // Forward solve: L y = -g
-                let mut y = vec![0.0; n];
-                for i in 0..n {
-                    let mut s = -self.g[i];
-                    for j in 0..i {
-                        s -= l_buf[(i, j)] * y[j];
-                    }
-                    y[i] = s / l_buf[(i, i)];
-                }
-                // Backward solve: Lᵀ p = y
-                let mut p_vec = vec![0.0; n];
-                for i in (0..n).rev() {
-                    let mut s = y[i];
-                    for j in (i + 1)..n {
-                        s -= l_buf[(j, i)] * p_vec[j];
-                    }
-                    p_vec[i] = s / l_buf[(i, i)];
-                }
+                // Solve (H + lambda*I) p = -g as L y = -g, then Lᵀ p = y.
+                let mut p_vec: Vec<f64> = self.g.iter().map(|g| -g).collect();
+                solve_lower_triangular_in_place(
+                    l_buf,
+                    MatMut::from_column_major_slice_mut(&mut p_vec, n, 1),
+                    Par::Seq,
+                );
+                solve_upper_triangular_in_place(
+                    l_buf.transpose(),
+                    MatMut::from_column_major_slice_mut(&mut p_vec, n, 1),
+                    Par::Seq,
+                );
                 let p_norm = l2_norm(&p_vec);
 
                 // Check for interior convergence.
@@ -797,18 +811,13 @@ impl TrustExactState {
                     break;
                 }
 
-                // contraction-kernel-ok: triangular solve L w = p against the
-                // in-place Cholesky factor in chol_buf; same borrow constraint
-                // as the forward/backward solves above.
                 // Solve L w = p (SciPy: Uᵀ w = p; Uᵀ = L, lower triangular).
-                let mut w = vec![0.0; n];
-                for i in 0..n {
-                    let mut s = p_vec[i];
-                    for j in 0..i {
-                        s -= l_buf[(i, j)] * w[j];
-                    }
-                    w[i] = s / l_buf[(i, i)];
-                }
+                let mut w = p_vec.clone();
+                solve_lower_triangular_in_place(
+                    l_buf,
+                    MatMut::from_column_major_slice_mut(&mut w, n, 1),
+                    Par::Seq,
+                );
                 let w_norm = l2_norm(&w);
 
                 // Newton step for lambda (formula 4.44 p.87 from Nocedal & Wright).
@@ -979,18 +988,12 @@ impl TrustExactState {
                 return;
             }
         };
-        // contraction-kernel-ok: pᵀHp is a scalar quadratic form on a dense
-        // n×n Hessian stored as a flat column-major slice inside HessianData;
-        // colmat's MatRef requires a contiguous slice borrow that conflicts
-        // with the mutable self.p borrow in this method.
-        let mut gp = 0.0;
-        let mut php = 0.0;
-        for i in 0..n {
-            gp += self.g[i] * self.p[i];
-            for j in 0..n {
-                php += self.p[i] * hd.h[i + j * n] * self.p[j];
-            }
-        }
+        // H·p through colmat, then the two dot products (as in dogleg).
+        let hp = MatRef::from_column_major_slice(&hd.h, n, n)
+            * MatRef::from_column_major_slice(&self.p, n, 1);
+        let hp = hp.col(0);
+        let gp = dot(&self.g, &self.p);
+        let php: f64 = (0..n).map(|i| self.p[i] * hp[i]).sum();
         self.predicted_value = self.f + gp + 0.5 * php;
         if !self.predicted_value.is_finite() {
             self.terminated = Some(Termination::NonFiniteValue);

@@ -55,6 +55,7 @@ import scipy.optimize as so
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates" / "tsci-optimize" / "tests" / "data" / "trust_exact"
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
+SCIPY_REPRO_RTOL = 1e-8
 
 
 def fl(x) -> str:
@@ -258,6 +259,65 @@ def generate() -> dict[str, str]:
     return {"runs.csv": header + buf.getvalue()}
 
 
+EXACT_COLUMNS = ("id", "problem", "options", "x0", "success", "status", "nit",
+                 "nfev", "njev", "nhev")
+NUMERIC_COLUMNS = ("x", "fun", "jac")
+
+
+def scaled_numeric_difference(old: str, new: str) -> float:
+    """Largest component difference scaled by max(1, |old|, |new|)."""
+    if old == new:
+        return 0.0
+    old_values, new_values = old.split(";"), new.split(";")
+    if len(old_values) != len(new_values):
+        return math.inf
+    largest = 0.0
+    for old_text, new_text in zip(old_values, new_values):
+        a, b = float(old_text), float(new_text)
+        if math.isnan(a) or math.isnan(b) or math.isinf(a) or math.isinf(b):
+            if a == b or (math.isnan(a) and math.isnan(b)):
+                continue
+            return math.inf
+        largest = max(largest, abs(a - b) / max(1.0, abs(a), abs(b)))
+    return largest
+
+
+def check_file(name: str, committed: str, regenerated: str) -> bool:
+    """Compare one CSV, ignoring the `#` header lines (generation date,
+    Python version): exact columns exactly, floats within SCIPY_REPRO_RTOL,
+    because the subproblem goes through LAPACK, whose rounding depends on
+    the platform."""
+    def rows(text):
+        return list(csv.DictReader(
+            ln for ln in text.splitlines() if not ln.startswith("#")))
+    old_rows, new_rows = rows(committed), rows(regenerated)
+    if len(old_rows) != len(new_rows):
+        print(f"FAIL {name}: {len(old_rows)} rows committed, "
+              f"{len(new_rows)} regenerated")
+        return False
+    ok = True
+    largest = 0.0
+    for ro, rn in zip(old_rows, new_rows):
+        if list(ro) != list(rn):
+            print(f"FAIL {name}: header mismatch")
+            return False
+        for col in EXACT_COLUMNS:
+            if ro[col] != rn[col]:
+                print(f"FAIL {name}[{ro['id']}].{col}: {ro[col]!r} != "
+                      f"{rn[col]!r}")
+                ok = False
+        for col in NUMERIC_COLUMNS:
+            diff = scaled_numeric_difference(ro[col], rn[col])
+            largest = max(largest, diff)
+            if diff > SCIPY_REPRO_RTOL:
+                print(f"FAIL {name}[{ro['id']}].{col}: scaled diff "
+                      f"{diff:.3e} > {SCIPY_REPRO_RTOL:.0e}")
+                ok = False
+    print(f"{name}: {len(old_rows)} rows, largest scaled diff {largest:.3e} "
+          f"(bound {SCIPY_REPRO_RTOL:.0e})")
+    return ok
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true",
@@ -273,15 +333,7 @@ def main() -> int:
                 print(f"MISSING: {path}")
                 ok = False
                 continue
-            committed = path.read_text()
-            # Strip `#` comment lines (they embed the generation date and
-            # Python version, which change between runs) before comparing.
-            committed_data = [ln for ln in committed.splitlines()
-                              if not ln.startswith("#")]
-            content_data = [ln for ln in content.splitlines()
-                            if not ln.startswith("#")]
-            if committed_data != content_data:
-                print(f"DIFFERS: {path}")
+            if not check_file(name, path.read_text(), content):
                 ok = False
         if ok:
             print("OK: all files match")
