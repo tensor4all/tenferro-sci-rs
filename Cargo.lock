@@ -2044,6 +2044,7 @@ dependencies = [
  "tenferro-cpu",
  "tenferro-runtime",
  "tenferro-tensor",
+ "tenferro-xla",
  "thiserror 2.0.21",
 ]
 

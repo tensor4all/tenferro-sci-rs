@@ -16,3 +16,6 @@ tenferro-cpu = { workspace = true, default-features = true }
 tenferro-runtime.workspace = true
 tenferro-tensor.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tenferro-xla.workspace = true

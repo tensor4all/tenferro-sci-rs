@@ -67,10 +67,10 @@ use std::any::Any;
 use std::hash::Hasher;
 use std::sync::{Arc, LazyLock};
 
-use tenferro_ad::{EagerSession, EagerTensor};
-use tenferro_cpu::CpuEngine;
 use computegraph::graph::GraphBuilder;
 use computegraph::types::ValueRef;
+use tenferro_ad::{EagerSession, EagerTensor};
+use tenferro_cpu::CpuEngine;
 use tenferro_runtime::extension::{
     execute_fusible_body, ExtensionAliasDeclaration, ExtensionEffectDeclaration,
     ExtensionLoweringResult, ExtensionOp, ExtensionShapeContext,
