@@ -17,8 +17,8 @@ use crate::{SpecialOp, SPECIAL_EXTENSION_FAMILY_ID};
 /// Return the semantic-program AD rule set for [`SpecialOp`].
 ///
 /// The one rule registers definitional linearization, its linear transpose and
-/// the direct primal VJP for the whole family. The rules read only the primal
-/// input, `x`.
+/// the direct primal VJP for the whole family. Every rule reads the primal
+/// input `x`; the scaled Bessel rules also read the saved primal output 0.
 ///
 /// # Errors
 ///
@@ -63,7 +63,8 @@ impl SemanticLinearizeRule for SpecialAdRule {
             AdValue::Absent => AdValue::Absent,
             AdValue::Value(tangent) => {
                 let x = request.primal_inputs()[0];
-                let gradient = gradient(builder, op, x, SemanticAdRuleRole::Linearize)?;
+                let output = request.primal_outputs()[0];
+                let gradient = gradient(builder, op, x, output, SemanticAdRuleRole::Linearize)?;
                 AdValue::Value(builder.add_op(CoreSemanticOp::Mul, &[tangent, gradient])?[0])
             }
         };
@@ -77,8 +78,6 @@ impl SemanticLinearTransposeRule for SpecialAdRule {
     }
 
     fn residual_mask(&self) -> ResidualSpec {
-        // `I0e` and `I1e` VJP rules re-emit `I0e(x)` / `I1e(x)`, which CSE-deduplicates
-        // to primal output `0` under `tenferro-ad` 0.16.0's eager residual audit.
         ResidualSpec::input(0).with_output(0)
     }
 
@@ -93,6 +92,7 @@ impl SemanticLinearTransposeRule for SpecialAdRule {
                 builder,
                 op,
                 request.primal_input_value(0)?,
+                request.primal_output_value(0)?,
                 request.cotangent_outputs()[0],
                 SemanticAdRuleRole::LinearTranspose,
             )?
@@ -109,8 +109,6 @@ impl SemanticPrimalVjpRule for SpecialAdRule {
     }
 
     fn residual_mask(&self) -> ResidualSpec {
-        // `I0e` and `I1e` VJP rules re-emit `I0e(x)` / `I1e(x)`, which CSE-deduplicates
-        // to primal output `0` under `tenferro-ad` 0.16.0's eager residual audit.
         ResidualSpec::input(0).with_output(0)
     }
 
@@ -125,6 +123,7 @@ impl SemanticPrimalVjpRule for SpecialAdRule {
                 builder,
                 op,
                 request.primal_input_value(0)?,
+                request.primal_output_value(0)?,
                 request.cotangent_outputs()[0],
                 SemanticAdRuleRole::PrimalVjp,
             )?
@@ -139,13 +138,14 @@ fn vjp(
     builder: &mut SemanticProgramBuilder,
     op: SpecialOp,
     x: ProgramValue,
+    output: ProgramValue,
     cotangent: AdValue,
     role: SemanticAdRuleRole,
 ) -> Result<AdValue, SemanticAdError> {
     let AdValue::Value(cotangent) = cotangent else {
         return Ok(AdValue::Absent);
     };
-    let gradient = gradient(builder, op, x, role)?;
+    let gradient = gradient(builder, op, x, output, role)?;
     Ok(AdValue::Value(
         builder.add_op(CoreSemanticOp::Mul, &[cotangent, gradient])?[0],
     ))
@@ -157,6 +157,7 @@ fn gradient(
     builder: &mut SemanticProgramBuilder,
     op: SpecialOp,
     x: ProgramValue,
+    output: ProgramValue,
     role: SemanticAdRuleRole,
 ) -> Result<ProgramValue, SemanticAdError> {
     match op {
@@ -171,23 +172,22 @@ fn gradient(
             Ok(extension(builder, SpecialOp::Polygamma(next), x)?)
         }
         SpecialOp::I0e => {
-            // i0e'(x) = i1e(x) - sign(x) i0e(x).
-            let i0e = extension(builder, SpecialOp::I0e, x)?;
+            // i0e'(x) = i1e(x) - sign(x) i0e(x); `output` is the saved i0e(x).
             let i1e = extension(builder, SpecialOp::I1e, x)?;
             let sign = builder.add_op(CoreSemanticOp::Sign, &[x])?[0];
-            let product = builder.add_op(CoreSemanticOp::Mul, &[sign, i0e])?[0];
+            let product = builder.add_op(CoreSemanticOp::Mul, &[sign, output])?[0];
             Ok(builder.add_op(CoreSemanticOp::Sub, &[i1e, product])?[0])
         }
         SpecialOp::I1e => {
-            // i1e'(x) = i0e(x) - i1e(x)/x - sign(x) i1e(x). Near zero the
-            // quotient loses precision when i1e(x) rounds to zero (including
-            // subnormal x), so use the even Taylor expansion
-            // 1/2 - |x| + 15/16 x^2 below 1e-8 (truncation error O(x^3)).
+            // i1e'(x) = i0e(x) - i1e(x)/x - sign(x) i1e(x); `output` is the
+            // saved i1e(x). Near zero the quotient loses precision when i1e(x)
+            // rounds to zero (including subnormal x), so use the even Taylor
+            // expansion 1/2 - |x| + 15/16 x^2 below 1e-8 (truncation error
+            // O(x^3)).
             let i0e = extension(builder, SpecialOp::I0e, x)?;
-            let i1e = extension(builder, SpecialOp::I1e, x)?;
             let sign = builder.add_op(CoreSemanticOp::Sign, &[x])?[0];
-            let quotient = builder.add_op(CoreSemanticOp::Div, &[i1e, x])?[0];
-            let sign_term = builder.add_op(CoreSemanticOp::Mul, &[sign, i1e])?[0];
+            let quotient = builder.add_op(CoreSemanticOp::Div, &[output, x])?[0];
+            let sign_term = builder.add_op(CoreSemanticOp::Mul, &[sign, output])?[0];
             let first = builder.add_op(CoreSemanticOp::Sub, &[i0e, quotient])?[0];
             let formula = builder.add_op(CoreSemanticOp::Sub, &[first, sign_term])?[0];
             let abs_x = builder.add_op(CoreSemanticOp::Abs, &[x])?[0];
