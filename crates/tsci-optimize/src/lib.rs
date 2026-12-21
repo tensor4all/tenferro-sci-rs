@@ -149,9 +149,11 @@ pub mod minimize_scalar;
 mod minpack;
 pub mod nelder_mead;
 mod optimizer;
+pub mod powell;
 mod real;
 pub mod root;
 pub mod root_scalar;
+pub mod tnc;
 pub mod vector;
 
 pub use optimizer::{minimize, Optimizer};
