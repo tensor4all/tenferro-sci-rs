@@ -17,8 +17,8 @@ use crate::{SpecialOp, SPECIAL_EXTENSION_FAMILY_ID};
 /// Return the semantic-program AD rule set for [`SpecialOp`].
 ///
 /// The one rule registers definitional linearization, its linear transpose and
-/// the direct primal VJP for the whole family. The rules read only the primal
-/// input, `x`.
+/// the direct primal VJP for the whole family. Every rule reads the primal
+/// input `x`; the scaled Bessel rules also read the saved primal output 0.
 ///
 /// # Errors
 ///

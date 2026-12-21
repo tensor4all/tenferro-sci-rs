@@ -6,9 +6,15 @@
 //! `crates/tsci-specials/tests/data/` and the exact constants `pi^2/6`,
 //! `pi^2/2`, `-2 zeta(3)`, `pi^4/15` and `1/2` at zero.
 
+use std::sync::Arc;
+
+use tenferro_ad::semantic_extension::AdValue;
 use tenferro_ad::{AdContext, EagerRuntime};
 use tenferro_cpu::CpuEngine;
-use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext, TracedTensor};
+use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
+use tenferro_runtime::{
+    DType, DimExpr, ExecutionEngine, GraphCompiler, Runtime, TraceContext, TracedTensor,
+};
 use tenferro_special::{semantic_ad_rules, EagerSpecialOps, SpecialOp, TracedSpecialOps};
 use tenferro_tensor::Tensor;
 
@@ -348,28 +354,87 @@ fn eager_vjp_uses_the_same_rules() {
 fn i0e_i1e_residual_spec_declares_output_zero() {
     let rules = semantic_ad_rules().unwrap();
     let family = tenferro_special::SPECIAL_EXTENSION_FAMILY_ID;
-    let vjp_mask = rules.lookup_primal_vjp(family).unwrap().residual_mask();
-    let transpose_mask = rules
-        .lookup_linear_transpose(family)
-        .unwrap()
-        .residual_mask();
+    let vjp_rule = rules.lookup_primal_vjp(family).unwrap();
+    let transpose_rule = rules.lookup_linear_transpose(family).unwrap();
+    let vjp_mask = vjp_rule.residual_mask();
     assert!(vjp_mask.declares_input(0));
     assert!(vjp_mask.declares_output(0));
-    assert_eq!(transpose_mask, vjp_mask);
+    assert_eq!(transpose_rule.residual_mask(), vjp_mask);
 
-    let ad = ad_context();
-    let trace = TraceContext::new();
-    let x = trace
-        .from_vec_col_major(vec![2], vec![0.5_f64, 1.0])
-        .unwrap();
-    let cotangent = trace
-        .from_vec_col_major(vec![2], vec![1.0_f64, 1.0])
-        .unwrap();
+    let shape = || ProgramInputSpec::new(DType::F64, [DimExpr::Const(2)]);
     let expected = [
         (SpecialOp::I0e, [-0.4886144672642784, -0.257849192243932]),
         (SpecialOp::I1e, [0.175_772_860_894_535, 0.04993877689422355]),
     ];
     for (op, derivative) in expected {
+        let mut source_builder = SemanticProgramBuilder::new();
+        let source_x = source_builder.input(shape()).unwrap();
+        let source_y = source_builder
+            .add_extension(Arc::new(op), &[source_x])
+            .unwrap()[0];
+        let source = source_builder.finish(&[source_y]).unwrap();
+        let operation = source.program.operations().next().unwrap();
+
+        for role in ["primal_vjp", "linear_transpose"] {
+            let mut builder = SemanticProgramBuilder::new();
+            let x = builder.input(shape()).unwrap();
+            let saved_y = builder.input(shape()).unwrap();
+            let seed = builder.input(shape()).unwrap();
+            let cotangent = if role == "primal_vjp" {
+                rules
+                    .primal_vjp_operation(
+                        operation,
+                        &[x],
+                        &[saved_y],
+                        &[AdValue::Value(seed)],
+                        &[true],
+                        &mut builder,
+                    )
+                    .unwrap()
+            } else {
+                rules
+                    .linear_transpose_operation(
+                        operation,
+                        &[x],
+                        &[saved_y],
+                        &[AdValue::Value(seed)],
+                        &[true],
+                        &[],
+                        &mut builder,
+                    )
+                    .unwrap()
+            };
+            let AdValue::Value(cotangent) = cotangent[0] else {
+                panic!("{role} for {op:?} returned no cotangent");
+            };
+            let derived = builder.finish(&[cotangent]).unwrap();
+            let operations: Vec<_> = derived.program.operations().collect();
+            assert!(
+                operations
+                    .iter()
+                    .any(|operation| { operation.inputs().contains(&saved_y) }),
+                "{role} for {op:?} must read the saved primal output 0"
+            );
+            assert!(
+                operations.iter().all(|operation| {
+                    !matches!(
+                        operation.op(),
+                        tenferro_runtime::program::SemanticOpRef::Extension(extension)
+                            if extension.family_id() == family && extension.payload_eq(&op)
+                    )
+                }),
+                "{role} for {op:?} must not re-emit its own op"
+            );
+        }
+
+        let ad = ad_context();
+        let trace = TraceContext::new();
+        let x = trace
+            .from_vec_col_major(vec![2], vec![0.5_f64, 1.0])
+            .unwrap();
+        let cotangent = trace
+            .from_vec_col_major(vec![2], vec![1.0_f64, 1.0])
+            .unwrap();
         let y = apply_traced(op, &x);
         let vjp = run_traced(&ad.vjp(&y, &x, &cotangent).unwrap());
         assert_eq!(vjp.as_slice::<f64>().unwrap(), &derivative);
