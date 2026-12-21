@@ -343,3 +343,35 @@ fn eager_vjp_uses_the_same_rules() {
         );
     }
 }
+
+#[test]
+fn i0e_i1e_residual_spec_declares_output_zero() {
+    let rules = semantic_ad_rules().unwrap();
+    let family = tenferro_special::SPECIAL_EXTENSION_FAMILY_ID;
+    let vjp_mask = rules.lookup_primal_vjp(family).unwrap().residual_mask();
+    let transpose_mask = rules
+        .lookup_linear_transpose(family)
+        .unwrap()
+        .residual_mask();
+    assert!(vjp_mask.declares_input(0));
+    assert!(vjp_mask.declares_output(0));
+    assert_eq!(transpose_mask, vjp_mask);
+
+    let ad = ad_context();
+    let trace = TraceContext::new();
+    let x = trace
+        .from_vec_col_major(vec![2], vec![0.5_f64, 1.0])
+        .unwrap();
+    let cotangent = trace
+        .from_vec_col_major(vec![2], vec![1.0_f64, 1.0])
+        .unwrap();
+    let expected = [
+        (SpecialOp::I0e, [-0.4886144672642784, -0.257849192243932]),
+        (SpecialOp::I1e, [0.175_772_860_894_535, 0.04993877689422355]),
+    ];
+    for (op, derivative) in expected {
+        let y = apply_traced(op, &x);
+        let vjp = run_traced(&ad.vjp(&y, &x, &cotangent).unwrap());
+        assert_eq!(vjp.as_slice::<f64>().unwrap(), &derivative);
+    }
+}
