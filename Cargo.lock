@@ -2039,6 +2039,7 @@ dependencies = [
 name = "tenferro-nn"
 version = "0.17.0"
 dependencies = [
+ "computegraph",
  "tenferro-ad",
  "tenferro-cpu",
  "tenferro-runtime",

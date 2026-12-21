@@ -60,6 +60,7 @@
 #![deny(missing_docs)]
 
 mod ad;
+mod lowering;
 pub use ad::semantic_ad_rules;
 
 use std::any::Any;
@@ -68,11 +69,13 @@ use std::sync::{Arc, LazyLock};
 
 use tenferro_ad::{EagerSession, EagerTensor};
 use tenferro_cpu::CpuEngine;
+use computegraph::graph::GraphBuilder;
+use computegraph::types::ValueRef;
 use tenferro_runtime::extension::{
-    execute_fusible_body, ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp,
-    ExtensionShapeContext,
+    execute_fusible_body, ExtensionAliasDeclaration, ExtensionEffectDeclaration,
+    ExtensionLoweringResult, ExtensionOp, ExtensionShapeContext,
 };
-use tenferro_runtime::{DType, SymDim, TracedTensor};
+use tenferro_runtime::{DType, StdTensorOp, SymDim, TracedTensor};
 use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan};
 use tenferro_tensor::{AsView, Engine, Tensor};
 
@@ -225,6 +228,20 @@ impl ExtensionOp for GeluTanh {
 
     fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
         gelu_tanh_body(dtype)
+    }
+
+    /// Lowers to primitive standard ops (`Constant`, `BroadcastInDim`, `Mul`,
+    /// `Add`, `Tanh`) in the op order of the core `GeluTanh` lowering, so a
+    /// peer lowerer such as `tenferro-xla` can compile the node. Symbolic
+    /// input shapes return `Unsupported`.
+    fn lower_to_standard_ops(
+        &self,
+        builder: &mut GraphBuilder<StdTensorOp>,
+        inputs: &[ValueRef<StdTensorOp>],
+        input_dtypes: &[DType],
+        input_shapes: &[&[SymDim]],
+    ) -> ExtensionLoweringResult {
+        lowering::lower_gelu_tanh(builder, inputs, input_dtypes, input_shapes)
     }
 }
 
