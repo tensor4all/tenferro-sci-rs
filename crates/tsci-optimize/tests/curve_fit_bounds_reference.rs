@@ -299,12 +299,23 @@ fn bounded_curve_fit_cases_match_scipy_1163() {
     assert!(cases.len() >= 11, "expected the bounded reference rows");
     for case in cases {
         let report = run_case(&case, &inputs);
-        let (popt_rtol, pcov_rtol) = if case.method == "default" || case.method == "lm" {
+        let bounded = case
+            .lb
+            .iter()
+            .zip(&case.ub)
+            .any(|(&lo, &hi)| lo != f64::NEG_INFINITY || hi != f64::INFINITY);
+        let resolved_lm = match case.method.as_str() {
+            "lm" => true,
+            "trf" | "dogbox" => false,
+            "default" => !bounded,
+            other => panic!("unexpected method {other}"),
+        };
+        let (popt_rtol, pcov_rtol) = if resolved_lm {
             (POPT_LM_RTOL, PCOV_LM_RTOL)
         } else {
             (POPT_TRF_RTOL, PCOV_TRF_RTOL)
         };
-        let popt_atol = if case.method == "default" || case.method == "lm" {
+        let popt_atol = if resolved_lm {
             ZERO_ATOL
         } else {
             POPT_TRF_ATOL
@@ -317,7 +328,7 @@ fn bounded_curve_fit_cases_match_scipy_1163() {
             "popt",
             &case.id,
         );
-        let pcov_atol = if case.method == "default" || case.method == "lm" {
+        let pcov_atol = if resolved_lm {
             ZERO_ATOL
         } else {
             PCOV_TRF_ATOL
@@ -330,14 +341,23 @@ fn bounded_curve_fit_cases_match_scipy_1163() {
             "pcov",
             &case.id,
         );
-        let chisq_bound = ZERO_ATOL.max(CHISQ_RTOL * report.chisq.abs().max(case.chisq.abs()));
-        assert!(
-            (report.chisq - case.chisq).abs() <= chisq_bound,
-            "{}: chisq {} vs SciPy {}",
-            case.id,
-            report.chisq,
-            case.chisq
-        );
+        if report.chisq != case.chisq {
+            assert!(
+                report.chisq.is_finite() && case.chisq.is_finite(),
+                "{}: chisq non-finite mismatch {} vs SciPy {}",
+                case.id,
+                report.chisq,
+                case.chisq
+            );
+            let chisq_bound = ZERO_ATOL.max(CHISQ_RTOL * report.chisq.abs().max(case.chisq.abs()));
+            assert!(
+                (report.chisq - case.chisq).abs() <= chisq_bound,
+                "{}: chisq {} vs SciPy {}",
+                case.id,
+                report.chisq,
+                case.chisq
+            );
+        }
         assert_eq!(
             report.covariance_indeterminate, case.indeterminate,
             "{}: indeterminate",

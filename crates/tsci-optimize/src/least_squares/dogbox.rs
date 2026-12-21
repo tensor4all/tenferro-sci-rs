@@ -6,8 +6,9 @@
 //! `scipy/optimize/_lsq/dogbox.py` (`dogbox`, `dogleg_step`,
 //! `find_intersection`) and its helpers in
 //! `scipy/optimize/_lsq/common.py`. The dense Gauss-Newton least-squares solve
-//! uses `colmat`'s SVD least-squares solver with SciPy's `rcond=-1` cut-off
-//! (machine epsilon relative to the largest singular value).
+//! uses `colmat`'s SVD least-squares solver with NumPy `rcond=-1`'s cut-off,
+//! LAPACK `DLAMCH('Epsilon') = f64::EPSILON / 2` relative to the largest
+//! singular value.
 
 use colmat::dyn_stack::{MemBuffer, MemStack};
 use colmat::linalg::svd::{svd_lstsq, svd_lstsq_scratch, SvdLstsqParams};
@@ -43,9 +44,10 @@ fn dense_lstsq(jac: &[f64], m: usize, n: usize, rhs: &[f64]) -> Result<Vec<f64>,
         ParShape::Seq,
         Default::default(),
     ));
-    // NumPy's `lstsq(..., rcond=-1)` uses machine epsilon relative to sigma_max.
+    // NumPy's `lstsq(..., rcond=-1)` reaches LAPACK `DGELSD`, whose negative
+    // `RCOND` means `DLAMCH('Epsilon') = f64::EPSILON / 2` relative to sigma_max.
     let params: Spec<SvdLstsqParams, f64> = Spec::new(SvdLstsqParams {
-        rel_tol: Some(EPS),
+        rel_tol: Some(EPS / 2.0),
         ..auto!(f64)
     });
     svd_lstsq(
@@ -190,7 +192,7 @@ where
     let f_true_initial = evaluator.initial_residual(&x)?;
     let m = f_true_initial.len();
     let n = x.len();
-    let mut jac = evaluator.jacobian(&x, Some(&f_true_initial))?;
+    let mut jac = evaluator.jacobian(&x, &f_true_initial)?;
     let mut f_true = f_true_initial;
     let mut f = f_true.clone();
     let mut cost = loss_cost(options.loss, &f_true, options.f_scale);
@@ -356,7 +358,7 @@ where
             x = trial.x;
             f_true = trial.f;
             cost = trial.cost;
-            jac = evaluator.jacobian(&x, Some(&f_true))?;
+            jac = evaluator.jacobian(&x, &f_true)?;
             f = f_true.clone();
             scale_for_robust_loss(options.loss, &mut jac, &mut f, m, n, options.f_scale);
             g = compute_grad(&jac, &f, m, n);

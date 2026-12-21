@@ -411,8 +411,9 @@ pub struct Report {
     /// `0.5 * f_scale^2 * sum(rho((fun[i] / f_scale)^2))` for a robust loss.
     pub cost: f64,
     /// First-order optimality measure as SciPy reports it: the infinity norm of
-    /// `Jᵀ f` for unbounded `lm`/`trf`/`dogbox`, the Coleman–Li scaled gradient
-    /// for bounded `trf`, and the free-variable gradient for `dogbox`.
+    /// the (loss-weighted) gradient `Jᵀ f` for unbounded `lm`/`trf`/`dogbox`,
+    /// the Coleman–Li scaled gradient for bounded `trf`, and the free-variable
+    /// gradient for `dogbox`.
     /// `least_squares(method="lm")` recomputes it at returned `x`; `leastsq` uses
     /// the last Jacobian/residual pair to preserve its callback counts. If an
     /// explicit `max_nfev` prevents completion of the Jacobian at the returned
@@ -422,7 +423,9 @@ pub struct Report {
     pub status: LeastSquaresStatus,
     /// Function-evaluation count using this API's SciPy convention.
     /// `least_squares` excludes finite-difference probes for all methods;
-    /// `leastsq` includes them.
+    /// `leastsq` includes them. For `trf`/`dogbox`, skipped non-finite trial
+    /// points count here even though the callback is not invoked (they appear
+    /// in neither `function_evaluations` nor a callback call).
     pub nfev: usize,
     /// Jacobian evaluation count. `trf` and `dogbox` report `Some` for both
     /// analytic and finite-difference Jacobians, matching SciPy; `least_squares(method="lm")`
@@ -958,7 +961,7 @@ where
         Ok(residual)
     }
 
-    fn jacobian(&mut self, x: &[f64], f0: Option<&[f64]>) -> Result<Vec<f64>, Error> {
+    fn jacobian(&mut self, x: &[f64], f0: &[f64]) -> Result<Vec<f64>, Error> {
         self.njev += 1;
         if let Some(jacobian) = self.jac.as_mut() {
             let values = jacobian(x);
@@ -969,25 +972,6 @@ where
         let bounds = self.bounds;
         let fun = &mut self.fun;
         let evaluations = &mut self.function_evaluations;
-        let owned_base = match f0 {
-            Some(_) => None,
-            None => {
-                *evaluations += 1;
-                let values = fun(x);
-                if values.len() != m {
-                    return Err(Error::ResidualDimension {
-                        expected: m,
-                        actual: values.len(),
-                    });
-                }
-                Some(values)
-            }
-        };
-        let base = match (f0, owned_base.as_deref()) {
-            (Some(values), _) => values,
-            (None, Some(values)) => values,
-            (None, None) => return Err(Error::NumericalFailure),
-        };
         let mut options = DiffOptions::new(DifferenceMethod::TwoPoint);
         if let Some(bounds) = bounds {
             options = options.with_bounds(bounds);
@@ -996,7 +980,7 @@ where
             *evaluations += 1;
             fun(point)
         };
-        let jacobian = finite_diff::approx_derivative_with_f0(x, &mut counted, &options, base)
+        let jacobian = finite_diff::approx_derivative_with_f0(x, &mut counted, &options, f0)
             .map_err(map_finite_difference_error)?;
         validate_jacobian(jacobian.as_column_major_slice().to_vec(), m, n)
     }

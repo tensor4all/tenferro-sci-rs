@@ -56,9 +56,10 @@ configuration. The generator `--check` compares its structural columns exactly
 and `p0`, `popt`, `pcov`, `chisq` within `rtol = 1e-7`, `atol = 1e-12`. The
 Rust test `tests/curve_fit_bounds_reference.rs` compares `popt` within
 `1e-6` (`atol = 1e-10`) and `pcov` within `1e-6` (`atol = 1e-10`) for
-`trf`/`dogbox`, and `popt` within `1e-5`, `pcov` within `2e-4`
-(`atol = 1e-10`) for the default/`lm` all-infinite-bounds row; `chisq` uses
-`rtol = 1e-6`. `chisq` is the raw weighted residual sum of squares even when a
+`trf`/`dogbox` (including the bounded default-method row, which resolves to
+`trf`), and `popt` within `1e-5`, `pcov` within `2e-4` (`atol = 1e-10`) for
+the all-infinite-bounds default/`lm` row; `chisq` uses `rtol = 1e-6` and
+requires finite operands unless both sides match exactly. `chisq` is the raw weighted residual sum of squares even when a
 robust loss is forwarded to `least_squares`; the covariance scaling uses
 `2 * least_squares.cost` separately.
 

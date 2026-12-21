@@ -432,7 +432,7 @@ fn trivial_cost_gradient(loss: Loss, f: f64, df: f64, f_scale: f64) -> (f64, f64
         }
         Loss::Cauchy => {
             let root = 1.0_f64.hypot(u);
-            (2.0 * root.ln(), 1.0 / (root * root))
+            (2.0 * root.ln(), (1.0 / root) / root)
         }
         Loss::Arctan => {
             let z = u * u;
@@ -656,75 +656,96 @@ fn large_robust_residuals_keep_finite_cost_and_optimality() {
     let f = 1e155_f64;
     for method in [Method::TrustRegionReflective, Method::Dogbox] {
         for loss in [Loss::Huber, Loss::SoftL1, Loss::Cauchy, Loss::Arctan] {
-            let options = Options {
-                method: Some(method),
-                loss,
-                max_nfev: Some(1),
-                ..Options::default()
-            };
-            let report = least_squares::least_squares_with_jacobian(
-                |x: &[f64]| vec![x[0]],
-                |_x: &[f64]| vec![1.0],
-                &[f],
-                &options,
-            )
-            .unwrap();
-            let (expected_cost, expected_gradient) = trivial_cost_gradient(loss, f, 1.0, 1.0);
-            assert!(
-                report.cost.is_finite(),
-                "{method:?} {loss:?}: cost {}",
-                report.cost
-            );
-            assert!(
-                report.optimality.is_finite(),
-                "{method:?} {loss:?}: optimality {}",
-                report.optimality
-            );
-            assert!(
-                (report.cost - expected_cost).abs() <= 1e-12 * expected_cost.abs().max(1.0),
-                "{method:?} {loss:?}: cost {} vs {expected_cost}",
-                report.cost
-            );
-            assert!(
-                (report.optimality - expected_gradient.abs()).abs()
-                    <= 1e-12 * expected_gradient.abs().max(1.0),
-                "{method:?} {loss:?}: optimality {} vs {}",
-                report.optimality,
-                expected_gradient.abs()
-            );
+            for df in [1.0, 1e155] {
+                let options = Options {
+                    method: Some(method),
+                    loss,
+                    max_nfev: Some(1),
+                    ..Options::default()
+                };
+                let report = least_squares::least_squares_with_jacobian(
+                    |x: &[f64]| vec![x[0]],
+                    |_x: &[f64]| vec![df],
+                    &[f],
+                    &options,
+                )
+                .unwrap();
+                let (expected_cost, expected_gradient) = trivial_cost_gradient(loss, f, df, 1.0);
+                assert!(
+                    report.cost.is_finite(),
+                    "{method:?} {loss:?} df={df}: cost {}",
+                    report.cost
+                );
+                assert!(
+                    report.optimality.is_finite(),
+                    "{method:?} {loss:?} df={df}: optimality {}",
+                    report.optimality
+                );
+                assert!(
+                    (report.cost - expected_cost).abs() <= 1e-12 * expected_cost.abs().max(1.0),
+                    "{method:?} {loss:?} df={df}: cost {} vs {expected_cost}",
+                    report.cost
+                );
+                assert!(
+                    (report.optimality - expected_gradient.abs()).abs()
+                        <= 1e-12 * expected_gradient.abs().max(1.0),
+                    "{method:?} {loss:?} df={df}: optimality {} vs {}",
+                    report.optimality,
+                    expected_gradient.abs()
+                );
+            }
         }
     }
 }
 
 #[test]
 fn zero_jacobian_with_disabled_gtol_never_calls_with_nonfinite_point() {
-    let calls = Cell::new(0usize);
-    let saw_nonfinite = Cell::new(false);
-    let options = Options {
-        method: Some(Method::TrustRegionReflective),
-        ftol: 0.0,
-        gtol: 0.0,
-        xtol: 1e-8,
-        max_nfev: Some(5),
-        ..Options::default()
-    };
-    let report = least_squares::least_squares_with_jacobian(
-        |x: &[f64]| {
-            calls.set(calls.get() + 1);
-            if x.iter().any(|value| !value.is_finite()) {
-                saw_nonfinite.set(true);
+    for method in [Method::TrustRegionReflective, Method::Dogbox] {
+        for bounds in [None, Some(Bounds::new(vec![0.0], vec![2.0]).unwrap())] {
+            let calls = Cell::new(0usize);
+            let saw_nonfinite = Cell::new(false);
+            let options = Options {
+                method: Some(method),
+                bounds: bounds.clone(),
+                gtol: 0.0,
+                max_nfev: Some(5),
+                ..Options::default()
+            };
+            let report = least_squares::least_squares_with_jacobian(
+                |x: &[f64]| {
+                    calls.set(calls.get() + 1);
+                    if x.iter().any(|value| !value.is_finite()) {
+                        saw_nonfinite.set(true);
+                    }
+                    vec![5.0]
+                },
+                |_x: &[f64]| vec![0.0],
+                &[1.0],
+                &options,
+            )
+            .unwrap();
+            assert!(
+                !saw_nonfinite.get(),
+                "{method:?}: callback received a non-finite point"
+            );
+            assert_eq!(
+                report.function_evaluations,
+                calls.get(),
+                "{method:?}: function_evaluations"
+            );
+            if method == Method::TrustRegionReflective {
+                assert_eq!(
+                    report.status.code(),
+                    0,
+                    "{method:?}: status must be max_nfev"
+                );
+                assert_eq!(report.nfev, 5, "{method:?}: nfev");
+            } else {
+                assert_eq!(report.status.code(), 4, "{method:?}: status");
+                assert_eq!(report.nfev, 2, "{method:?}: nfev");
             }
-            vec![5.0]
-        },
-        |_x: &[f64]| vec![0.0],
-        &[1.0],
-        &options,
-    )
-    .unwrap();
-    assert!(!saw_nonfinite.get(), "callback received a non-finite point");
-    assert_eq!(report.status.code(), 0, "status must be max_nfev");
-    assert_eq!(report.nfev, 5);
-    assert_eq!(report.function_evaluations, calls.get());
+        }
+    }
 }
 
 #[test]
@@ -736,20 +757,71 @@ fn dogbox_reports_residual_and_cost_at_the_snapped_bound_point() {
     };
     let report = least_squares::least_squares(|x: &[f64]| vec![x[0]], &[1.0], &options).unwrap();
     assert_eq!(report.status, LeastSquaresStatus::Gtol);
+    assert_eq!(report.x, vec![0.3]);
+    assert_eq!(report.fun, vec![0.3]);
+    assert_eq!(report.cost, 0.5 * 0.3 * 0.3);
+}
+
+#[test]
+fn huber_extreme_scales_keep_finite_cost_and_optimality() {
+    for (f_scale, expected_cost, expected_gradient) in [(1e200, 0.5, 1.0), (1e-200, 1e-200, 1e-200)]
+    {
+        for method in [Method::TrustRegionReflective, Method::Dogbox] {
+            let options = Options {
+                method: Some(method),
+                loss: Loss::Huber,
+                f_scale,
+                max_nfev: Some(1),
+                ..Options::default()
+            };
+            let report = least_squares::least_squares_with_jacobian(
+                |x: &[f64]| vec![x[0]],
+                |_x: &[f64]| vec![1.0],
+                &[1.0],
+                &options,
+            )
+            .unwrap();
+            assert!(
+                (report.cost - expected_cost).abs() <= 1e-12 * expected_cost.max(1e-300),
+                "{method:?} f_scale={f_scale}: cost {} vs {expected_cost}",
+                report.cost
+            );
+            assert!(
+                (report.optimality - expected_gradient).abs()
+                    <= 1e-12 * expected_gradient.max(1e-300),
+                "{method:?} f_scale={f_scale}: optimality {} vs {expected_gradient}",
+                report.optimality
+            );
+        }
+    }
+}
+
+#[test]
+fn narrow_huge_bounds_keep_the_feasible_start_finite() {
+    let lower = 1e308_f64;
+    let upper = 1.00000000001e308_f64;
+    let options = Options {
+        method: Some(Method::TrustRegionReflective),
+        bounds: Some(Bounds::new(vec![lower], vec![upper]).unwrap()),
+        max_nfev: Some(2),
+        ..Options::default()
+    };
+    let report = least_squares::least_squares_with_jacobian(
+        |x: &[f64]| vec![x[0] * 1e-308 - 1.0],
+        |_x: &[f64]| vec![1e-308],
+        &[lower],
+        &options,
+    )
+    .unwrap();
+    assert!(report.x[0].is_finite(), "x {} is not finite", report.x[0]);
     assert!(
-        (report.x[0] - 0.3).abs() <= 1e-15,
-        "x {} is not the bound 0.3",
+        report.x[0] >= lower && report.x[0] <= upper,
+        "x {} is outside [{lower}, {upper}]",
         report.x[0]
     );
     assert!(
-        (report.fun[0] - report.x[0]).abs() <= 1e-15,
-        "fun {} was evaluated at a different point than x {}",
-        report.fun[0],
-        report.x[0]
-    );
-    assert!(
-        (report.cost - 0.5 * report.x[0] * report.x[0]).abs() <= 1e-15,
-        "cost {} does not match 0.5 * x^2",
+        report.cost.is_finite(),
+        "cost {} is not finite",
         report.cost
     );
 }

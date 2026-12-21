@@ -51,19 +51,6 @@ pub(super) fn norm_inf(x: &[f64]) -> f64 {
     })
 }
 
-pub(super) fn matvec(a: &[f64], rows: usize, cols: usize, x: &[f64]) -> Vec<f64> {
-    let mut out = vec![0.0; rows];
-    matmul(
-        MatMut::from_column_major_slice_mut(&mut out, rows, 1),
-        Accum::Replace,
-        MatRef::from_column_major_slice(a, rows, cols),
-        MatRef::from_column_major_slice(x, cols, 1),
-        1.0,
-        Par::Seq,
-    );
-    out
-}
-
 pub(super) fn matref_vecmul(a: MatRef<'_, f64>, x: &[f64]) -> Vec<f64> {
     let mut out = vec![0.0; a.nrows()];
     matmul(
@@ -77,17 +64,12 @@ pub(super) fn matref_vecmul(a: MatRef<'_, f64>, x: &[f64]) -> Vec<f64> {
     out
 }
 
+pub(super) fn matvec(a: &[f64], rows: usize, cols: usize, x: &[f64]) -> Vec<f64> {
+    matref_vecmul(MatRef::from_column_major_slice(a, rows, cols), x)
+}
+
 pub(super) fn compute_grad(jac: &[f64], f: &[f64], m: usize, n: usize) -> Vec<f64> {
-    let mut out = vec![0.0; n];
-    matmul(
-        MatMut::from_column_major_slice_mut(&mut out, n, 1),
-        Accum::Replace,
-        MatRef::from_column_major_slice(jac, m, n).transpose(),
-        MatRef::from_column_major_slice(f, m, 1),
-        1.0,
-        Par::Seq,
-    );
-    out
+    matref_vecmul(MatRef::from_column_major_slice(jac, m, n).transpose(), f)
 }
 
 pub(super) fn in_bounds(x: &[f64], lb: &[f64], ub: &[f64]) -> bool {
@@ -186,7 +168,7 @@ pub(super) fn make_strictly_feasible(x: &[f64], lb: &[f64], ub: &[f64], rstep: f
             };
         }
         if x_new[i] < lb[i] || x_new[i] > ub[i] {
-            x_new[i] = 0.5 * (lb[i] + ub[i]);
+            x_new[i] = lb[i].midpoint(ub[i]);
         }
     }
     x_new
@@ -466,61 +448,95 @@ pub(super) fn update_tr_radius(
     (new_delta, ratio)
 }
 
+/// Returns `(per-residual cost, rho1, curvature)` for the robust loss.
+///
+/// `rho1 = rho'(z)` and `curvature = rho1 + 2 * rho''(z) * u^2` are formed
+/// directly from `u = |f| / f_scale` so that extreme scales do not overflow
+/// `f_scale^2` or cancel `0 * inf`.
 fn loss_terms(loss: Loss, f: f64, f_scale: f64) -> (f64, f64, f64) {
     let u = (f / f_scale).abs();
-    let z = u * u;
-    if u.is_infinite() {
-        return match loss {
-            Loss::Linear => (f64::INFINITY, 1.0, 0.0),
-            Loss::Huber | Loss::SoftL1 | Loss::Cauchy => (f64::INFINITY, 0.0, 0.0),
-            Loss::Arctan => (std::f64::consts::FRAC_PI_2, 0.0, 0.0),
-        };
-    }
     match loss {
-        Loss::Linear => (z, 1.0, 0.0),
+        Loss::Linear => (0.5 * f * f, 1.0, 1.0),
         Loss::Huber => {
-            if z <= 1.0 {
-                (z, 1.0, 0.0)
-            } else if z.is_finite() {
-                (2.0 * z.powf(0.5) - 1.0, z.powf(-0.5), -0.5 * z.powf(-1.5))
+            if u <= 1.0 {
+                (0.5 * f * f, 1.0, 1.0)
             } else {
-                (2.0 * u - 1.0, 1.0 / u, -0.5 / (u * u * u))
+                let cost = f_scale * (f.abs() - 0.5 * f_scale);
+                let rho1 = 1.0 / u;
+                (cost, rho1, 0.0)
             }
         }
         Loss::SoftL1 => {
-            let t = 1.0 + z;
-            if t.is_finite() {
-                let root = t.sqrt();
-                (2.0 * (z / (root + 1.0)), t.powf(-0.5), -0.5 * t.powf(-1.5))
+            let s = 1.0_f64.hypot(u);
+            let cost = if u.is_infinite() {
+                f_scale * f.abs()
             } else {
-                let root = 1.0_f64.hypot(u);
-                (
-                    2.0 * u * (u / (root + 1.0)),
-                    1.0 / root,
-                    -0.5 / (root * root * root),
-                )
-            }
+                f.abs() * (f.abs() / (s + 1.0))
+            };
+            let rho1 = if s.is_infinite() { 0.0 } else { 1.0 / s };
+            let curvature = if s.is_infinite() {
+                0.0
+            } else {
+                (1.0 / s) / (s * s)
+            };
+            (cost, rho1, curvature)
         }
         Loss::Cauchy => {
-            let t = 1.0 + z;
-            if t.is_finite() {
-                (z.ln_1p(), 1.0 / t, -1.0 / (t * t))
+            let s = 1.0_f64.hypot(u);
+            let cost = if u <= 1.0 {
+                let z = u * u;
+                if z == 0.0 {
+                    0.5 * f * f
+                } else {
+                    0.5 * f * f * (z.ln_1p() / z)
+                }
             } else {
-                let root = 1.0_f64.hypot(u);
-                (
-                    2.0 * root.ln(),
-                    1.0 / (root * root),
-                    -1.0 / (root * root * root * root),
-                )
-            }
+                let ln_s = s.ln();
+                (f_scale * ln_s) * f_scale
+            };
+            let rho1 = (1.0 / s) / s;
+            let curvature = if u <= 1.0 {
+                let u2 = u * u;
+                rho1 * (1.0 - u2) / (1.0 + u2)
+            } else {
+                let inv = 1.0 / u;
+                let inv2 = inv * inv;
+                rho1 * (inv2 - 1.0) / (1.0 + inv2)
+            };
+            (cost, rho1, curvature)
         }
         Loss::Arctan => {
-            if z.is_finite() {
-                let t = 1.0 + z * z;
-                (z.atan(), 1.0 / t, -2.0 * z / (t * t))
+            let z = u * u;
+            let cost = if u <= 1.0 {
+                if z == 0.0 {
+                    0.5 * f * f
+                } else {
+                    0.5 * f * f * (z.atan() / z)
+                }
             } else {
-                (std::f64::consts::FRAC_PI_2, 0.0, 0.0)
-            }
+                let atan_value = if z.is_finite() {
+                    z.atan()
+                } else {
+                    std::f64::consts::FRAC_PI_2
+                };
+                0.5 * (f_scale * atan_value) * f_scale
+            };
+            let (rho1, curvature) = if u <= 1.0 {
+                let u4 = z * z;
+                (
+                    1.0 / (1.0 + u4),
+                    (1.0 - 3.0 * u4) / ((1.0 + u4) * (1.0 + u4)),
+                )
+            } else {
+                let inv = 1.0 / u;
+                let inv2 = inv * inv;
+                let inv4 = inv2 * inv2;
+                (
+                    inv4 / (1.0 + inv4),
+                    inv2 * (inv2 - 3.0) / ((1.0 + inv2) * (1.0 + inv2)),
+                )
+            };
+            (cost, rho1, curvature)
         }
     }
 }
@@ -529,13 +545,9 @@ pub(super) fn loss_cost(loss: Loss, f: &[f64], f_scale: f64) -> f64 {
     if loss == Loss::Linear {
         return 0.5 * dot(f, f);
     }
-    let c2 = f_scale * f_scale;
-    let mut sum = 0.0;
-    for &fi in f {
-        let (rho0, _, _) = loss_terms(loss, fi, f_scale);
-        sum += rho0;
-    }
-    0.5 * c2 * sum
+    f.iter()
+        .map(|&value| loss_terms(loss, value, f_scale).0)
+        .sum()
 }
 
 pub(super) fn scale_for_robust_loss(
@@ -549,16 +561,11 @@ pub(super) fn scale_for_robust_loss(
     if loss == Loss::Linear {
         return;
     }
-    let c2 = f_scale * f_scale;
     let mut j_scale = vec![0.0; m];
     for i in 0..m {
         let raw = f[i];
-        let (_, rho1, rho2) = loss_terms(loss, raw, f_scale);
-        let rho2_scaled = rho2 / c2;
-        let mut curvature = rho1 + 2.0 * rho2_scaled * raw * raw;
-        if curvature < EPS {
-            curvature = EPS;
-        }
+        let (_, rho1, curvature) = loss_terms(loss, raw, f_scale);
+        let curvature = if curvature < EPS { EPS } else { curvature };
         let sqrt_curvature = curvature.sqrt();
         j_scale[i] = sqrt_curvature;
         f[i] = raw * rho1 / sqrt_curvature;

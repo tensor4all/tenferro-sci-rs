@@ -183,7 +183,7 @@ where
     let f_true_initial = evaluator.initial_residual(&x)?;
     let m = f_true_initial.len();
     let n = x.len();
-    let mut jac = evaluator.jacobian(&x, Some(&f_true_initial))?;
+    let mut jac = evaluator.jacobian(&x, &f_true_initial)?;
     let mut f_true = f_true_initial;
     let mut f = f_true.clone();
     let mut cost = loss_cost(options.loss, &f_true, options.f_scale);
@@ -268,10 +268,25 @@ where
         while actual_reduction <= 0.0 && nfev < options.max_nfev {
             let (p_h, new_alpha) = solve_lsq_trust_region(n, m, &uf, &s_vec, svd.V(), delta, alpha);
             alpha = new_alpha;
+            if !p_h.iter().all(|value| value.is_finite()) {
+                nfev += 1;
+                delta = 0.25 * norm2(&p_h);
+                continue;
+            }
             let p: Vec<f64> = (0..n).map(|i| d[i] * p_h[i]).collect();
-            let (step, step_h, predicted_reduction) = select_step(
+            let p_h_norm = norm2(&p_h);
+            let selected = select_step(
                 &x, &j_h, m, n, &diag_h, &g_h, p, p_h, &d, delta, lb, ub, theta,
-            )?;
+            );
+            let (step, step_h, predicted_reduction) = match selected {
+                Ok(values) => values,
+                Err(Error::NumericalFailure) => {
+                    nfev += 1;
+                    delta = 0.25 * p_h_norm;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let x_plus: Vec<f64> = x.iter().zip(&step).map(|(&xi, &si)| xi + si).collect();
             let x_new = make_strictly_feasible(&x_plus, lb, ub, 0.0);
             let step_h_norm = norm2(&step_h);
@@ -319,7 +334,7 @@ where
             x = x_new;
             f_true = f_new.clone();
             cost = cost_new;
-            jac = evaluator.jacobian(&x, Some(&f_true))?;
+            jac = evaluator.jacobian(&x, &f_true)?;
             f = f_true.clone();
             scale_for_robust_loss(options.loss, &mut jac, &mut f, m, n, options.f_scale);
             g = compute_grad(&jac, &f, m, n);
@@ -349,7 +364,7 @@ where
     let f_true_initial = evaluator.initial_residual(&x)?;
     let m = f_true_initial.len();
     let n = x.len();
-    let mut jac = evaluator.jacobian(&x, Some(&f_true_initial))?;
+    let mut jac = evaluator.jacobian(&x, &f_true_initial)?;
     let mut f_true = f_true_initial;
     let mut f = f_true.clone();
     let mut cost = loss_cost(options.loss, &f_true, options.f_scale);
@@ -461,7 +476,7 @@ where
             x = x_new;
             f_true = f_new.clone();
             cost = cost_new;
-            jac = evaluator.jacobian(&x, Some(&f_true))?;
+            jac = evaluator.jacobian(&x, &f_true)?;
             f = f_true.clone();
             scale_for_robust_loss(options.loss, &mut jac, &mut f, m, n, options.f_scale);
             g = compute_grad(&jac, &f, m, n);

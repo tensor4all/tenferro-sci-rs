@@ -212,7 +212,9 @@ pub struct Report {
     ///
     /// Filled with `f64::INFINITY` whenever [`Self::covariance_indeterminate`] is `true`.
     /// For `trf`/`dogbox` a rank-deficient Jacobian gives the finite Moore–Penrose
-    /// pseudoinverse covariance instead of `+inf`.
+    /// pseudoinverse covariance instead of `+inf`. With `absolute_sigma = true`,
+    /// an entry can also overflow to `+inf` while `covariance_indeterminate`
+    /// stays `false`, matching SciPy's NaN-only covariance warning check.
     pub pcov: Vec<f64>,
     /// `true` when `pcov` could not be estimated (`method="lm"` rank-deficient Jacobian under
     /// SciPy's SVD cut-off, `m <= n` with `absolute_sigma = false`, or non-finite intermediate
