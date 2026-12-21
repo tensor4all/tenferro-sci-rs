@@ -868,13 +868,12 @@ impl QuadVecState {
         let mut popped = Vec::new();
         let mut err_sum = 0.0;
         for j in 0..PARALLEL_COUNT {
-            if self.intervals.is_empty() {
-                break;
-            }
             if j > 0 && err_sum > self.global_error - tol / 8.0 {
                 break;
             }
-            let entry = self.intervals.pop().expect("non-empty heap");
+            let Some(entry) = self.intervals.pop() else {
+                break;
+            };
             err_sum += entry.err;
             popped.push(entry);
         }
@@ -902,10 +901,13 @@ impl QuadVecState {
     }
 
     fn consume_round(&mut self, values: &[f64]) {
-        let round = self
-            .pending_round
-            .take()
-            .expect("consume_round called without pending round");
+        let Some(round) = self.pending_round.take() else {
+            // Every non-terminal state has a scheduled round; if none is present,
+            // terminate instead of panicking so `advance_zero_node_rounds` cannot spin.
+            self.pending_nodes.clear();
+            self.status = Some(QuadVecStatus::NotConverged);
+            return;
+        };
 
         match round {
             PendingRound::Initial {
