@@ -1,0 +1,1 @@
+`tenferro-nn`: `GeluTanh` implements `lower_to_standard_ops` (primitive `Constant`/`BroadcastInDim`/`Mul`/`Add`/`Tanh`, in the op order of the core `GeluTanh` lowering), so `tenferro-xla` lowers a traced `gelu_tanh` extension node to StableHLO (tensor4all/tenferro-rs#3183).

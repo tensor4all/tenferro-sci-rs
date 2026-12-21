@@ -11,7 +11,7 @@
 //! difference quadratic's reported gradient norm uses an absolute `1e-7`
 //! bound because it is sensitive to floating-point finite-difference arithmetic.
 
-use tsci_optimize::least_squares::{self, LeastSquaresStatus, Options};
+use tsci_optimize::least_squares::{self, LeastSquaresStatus, Options, XScale};
 
 const DATA: &str = include_str!("data/minpack/least_squares.csv");
 const LEASTSQ_DATA: &str = include_str!("data/minpack/leastsq.csv");
@@ -427,7 +427,7 @@ fn extreme_finite_parameters_and_scales_do_not_panic_or_return_non_finite_report
         |_x: &[f64]| vec![1.0],
         &[f64::MAX],
         &Options {
-            x_scale: Some(vec![f64::MIN_POSITIVE]),
+            x_scale: XScale::Fixed(vec![f64::MIN_POSITIVE]),
             ..Options::leastsq_default()
         },
     );

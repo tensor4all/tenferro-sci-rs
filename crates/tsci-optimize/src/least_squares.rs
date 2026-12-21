@@ -1,46 +1,73 @@
-//! Nonlinear least squares with the MINPACK Levenberg–Marquardt algorithm.
+//! Nonlinear least squares with MINPACK Levenberg–Marquardt, the Trust Region
+//! Reflective algorithm, and the rectangular trust-region dogleg algorithm.
 //!
-//! The implementation follows SciPy 1.16.3's `least_squares(method="lm")` and
-//! `leastsq` wrappers and the `lmdif`/`lmder` routines in
-//! `scipy/optimize/__minpack.c` (commit
-//! `b9105ccc2237f57acb1060202cd77f6dd264fb34`). Dense QR factorizations and
-//! least-squares solves use `colmat`. The public Jacobian callback returns an
-//! `m × n` matrix in **column-major** order, matching colmat's dense buffers.
-//! `least_squares` recomputes `optimality` at the returned point. Legacy
-//! `leastsq` preserves SciPy's callback counts and reports optimality using its
-//! last Jacobian and the residual from before a terminating accepted step, so
-//! that value can describe the preceding iterate rather than returned `x`.
+//! Provenance: the Levenberg–Marquardt path follows SciPy v1.16.3 (commit
+//! `b9105ccc2237f57acb1060202cd77f6dd264fb34`), `scipy/optimize/__minpack.c`
+//! (`lmdif`/`lmder`) and its Python wrappers; the bounded trust-region paths
+//! follow `scipy/optimize/_lsq/{least_squares.py,trf.py,dogbox.py,common.py}`
+//! at the same commit. Dense decompositions, solves and products use `colmat`.
+//! The public Jacobian callback returns an `m × n` matrix in **column-major**
+//! order, matching colmat's dense buffers.
+//!
+//! [`Options::default`] keeps the crate's historical `method="lm"` default
+//! ([`Method::LevenbergMarquardt`]) so existing callers and the MINPACK
+//! callback cap keep their behavior; SciPy 1.16.3's `least_squares` defaults
+//! to `method="trf"`, so pass `method: Some(Method::TrustRegionReflective)` or
+//! `Some(Method::Dogbox)` explicitly. `trf` and `dogbox` accept bounds and the
+//! built-in robust losses, and follow SciPy's `nfev`/`njev` conventions: the
+//! explicit residual count excludes finite-difference probes and `njev` is
+//! always reported. `least_squares(method="lm")` recomputes `optimality` at
+//! the returned point. Legacy `leastsq` preserves SciPy's callback counts and
+//! reports optimality using its last Jacobian and the residual from before a
+//! terminating accepted step.
 //!
 //! # SciPy mapping
 //!
 //! | `scipy.optimize` | `tsci_optimize::least_squares` | Agreement |
 //! |---|---|---|
-//! | `least_squares(method="lm")` | [`least_squares`], [`least_squares_with_jacobian`] | SciPy 1.16.3 solutions, costs, statuses, and default wrapper `nfev` match on committed Rosenbrock, linear, and noisy quadratic cases, except that the noisy finite-difference quadratic stops with status 4 (ftol and xtol) where SciPy reports 1 (gtol) with colmat 0.36.0; its final finite-difference optimality has the measured rounding difference below |
+//! | `least_squares(method="lm")` | [`least_squares`], [`least_squares_with_jacobian`] with [`Method::LevenbergMarquardt`] | SciPy 1.16.3 solutions, costs, statuses, and default wrapper `nfev` match on committed Rosenbrock, linear, and noisy quadratic cases, except that the noisy finite-difference quadratic stops with status 4 (ftol and xtol) where SciPy reports 1 (gtol) with colmat 0.36.0; its final finite-difference optimality has the measured rounding difference below |
+//! | `least_squares(method="trf")` (`_lsq/trf.py`, `_lsq/common.py`) | [`least_squares`], [`least_squares_with_jacobian`] with [`Method::TrustRegionReflective`] | Recorded SciPy 1.16.3 `trf` runs with and without bounds, every built-in loss, default/array/`"jac"` `x_scale`, and analytic and 2-point Jacobians match `status`, `nfev`, and `njev` exactly, and `x`, `cost`, `fun`, `optimality` within the tolerances in `tests/data/least_squares_trf/README.md` |
+//! | `least_squares(method="dogbox")` (`_lsq/dogbox.py`, `_lsq/common.py`) | [`least_squares`], [`least_squares_with_jacobian`] with [`Method::Dogbox`] | The same recorded cases for `dogbox`, including the `rcond=-1` dense least-squares cut-off; `dogbox.rs` clips and snaps a bound hit to `lb`/`ub` before evaluating the trial residual rather than after acceptance (~1 ulp divergence from SciPy) |
+//! | `loss="linear" \| "soft_l1" \| "huber" \| "cauchy" \| "arctan"`, `f_scale` | [`Loss`], [`Options::loss`], [`Options::f_scale`] | SciPy's loss formulas and residual/Jacobian scaling are checked against recorded SciPy runs and closed-form cost/gradient values; a callable loss is out of scope |
+//! | `bounds` | [`Bounds`], [`Options::bounds`] | Validated coordinatewise bounds reusing [`crate::finite_diff::Bounds`]; non-NaN endpoints (infinities allowed), strict lower < upper, and an initial point inside the bounds are required for `trf`/`dogbox`; `lm` rejects finite bounds |
+//! | `x_scale` (array or `"jac"`) | [`XScale`], [`Options::x_scale`] | `Default`, `Jacobian` (`"jac"`), and `Fixed(Vec<f64>)`; SciPy's per-method default is kept (`lm`: Jacobian/MINPACK scaling, `trf`/`dogbox`: 1.0) |
 //! | `leastsq` | [`leastsq`], [`leastsq_with_jacobian`] | Same MINPACK solver and residual/Jacobian conventions; `nfev` includes finite-difference residual probes as in SciPy's legacy wrapper; the noisy finite-difference quadratic reports xtol (info 2) with colmat 0.36.0 and ftol+xtol (info 3) with 0.34.0 where SciPy reports ftol (ier 1) |
 //!
 //! MINPACK's original packed `qrfac`/`qrsolv` work arrays are replaced by
 //! `colmat::Mat::col_piv_qr` and its least-squares solve. This changes rounding
 //! and may change iteration counts or exit codes near termination boundaries;
 //! the reference-data README in `tests/data/minpack` records the traces for the
-//! rows that moved between colmat 0.34.0 and 0.36.0.
-//! The noisy quadratic callback evaluates `a * (x * x)`, matching the
-//! square-first arithmetic in SciPy's fixture generator. With the same callback
-//! arithmetic, the default modern `least_squares` counts match SciPy, and so
-//! does its status with colmat 0.34.0; with 0.36.0 it stops one Jacobian
-//! earlier on ftol and xtol (status 4, see the table above). Its final
-//! finite-difference `optimality` can differ by less than `1e-7`.
-//! Legacy finite-difference `leastsq` still stops on xtol alone (info 2) or on
-//! ftol and xtol (info 3) where SciPy reaches ftol only (ier 1). The
-//! analytic-Jacobian root LM fixture converges to rounding noise, and the sign
-//! of its last actual reduction decides between xtol only (SciPy's status 2,
-//! also colmat 0.34.0) and ftol and xtol (3, colmat 0.36.0). The returned
-//! quadratic parameters are checked with the analytic stationarity residual.
-//! These remaining boundaries reflect
-//! the different QR/damped-solve paths: this crate uses colmat instead of
-//! MINPACK's packed `qrfac`/`qrsolv` work arrays. The core optimizer follows
-//! MINPACK's scaled trust-region LM method and `lmpar` bracket/Newton control.
-//! MINPACK's required notice is in `LICENSE-NOTICE-minpack`, alongside SciPy's
+//! rows that moved between colmat 0.34.0 and 0.36.0. The noisy quadratic
+//! callback evaluates `a * (x * x)`, matching the square-first arithmetic in
+//! SciPy's fixture generator. With the same callback arithmetic, the default
+//! modern `least_squares` counts match SciPy, and so does its status with
+//! colmat 0.34.0; with 0.36.0 it stops one Jacobian earlier on ftol and xtol
+//! (status 4, see the table above). Its final finite-difference `optimality`
+//! can differ by less than `1e-7`. Legacy finite-difference `leastsq` still
+//! stops on xtol alone (info 2) or on ftol and xtol (info 3) where SciPy
+//! reaches ftol only (ier 1). The analytic-Jacobian root LM fixture converges
+//! to rounding noise, and the sign of its last actual reduction decides
+//! between xtol only (SciPy's status 2, also colmat 0.34.0) and ftol and xtol
+//! (3, colmat 0.36.0). The returned quadratic parameters are checked with the
+//! analytic stationarity residual. MINPACK's required notice is in
+//! `LICENSE-NOTICE-minpack`, alongside SciPy's
 //! `LICENSE-BSD-3-Clause-scipy` text.
+//!
+//! Migration from the pre-`trf` API: [`Options::x_scale`] is now an [`XScale`]
+//! (`None` becomes `XScale::Default`, `Some(v)` becomes `XScale::Fixed(v)`),
+//! and [`Options::method`] selects the algorithm (`None` keeps the historical
+//! `lm` default for [`least_squares`]/[`leastsq`], and
+//! [`crate::curve_fit`] resolves it from the bounds).
+//!
+//! For `trf` and `dogbox`, the dense SVD (`trf`) and dense least-squares
+//! (`dogbox`, NumPy `rcond=-1`, i.e. machine epsilon relative to the largest
+//! singular value) go through `colmat`; `tr_solver="lsmr"`, `jac_sparsity`, and
+//! callable losses are out of scope. `trf` and `dogbox` keep SciPy's status
+//! priority: the outer-loop `gtol` check runs after an accepted step and before
+//! the step status or evaluation cap is honored. Their explicit `max_nfev`
+//! limits the SciPy `nfev` count (solver residual calls), while
+//! `function_evaluations` counts every callback including finite-difference
+//! probes; the legacy `lm` path keeps its existing hard callback cap.
 //!
 //! # Example
 //!
@@ -54,11 +81,118 @@
 //! # Ok::<(), tsci_optimize::least_squares::Error>(())
 //! ```
 
+mod common;
+mod dogbox;
+mod trf;
+
+pub use crate::finite_diff::Bounds;
+use crate::finite_diff::{self, DiffOptions, DifferenceMethod, FiniteDifferenceError};
 use crate::minpack::{self, Api};
+
+/// Nonlinear least-squares algorithm.
+///
+/// [`Options::method`] is `None` by default, which selects
+/// [`Method::LevenbergMarquardt`] for [`least_squares`] and [`leastsq`] (the
+/// crate's historical default) and resolves to `lm` without bounds and `trf`
+/// with finite bounds inside [`crate::curve_fit`], matching SciPy 1.16.3's
+/// `curve_fit(method=None)`.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::least_squares::{least_squares, Method, Options};
+///
+/// let options = Options {
+///     method: Some(Method::TrustRegionReflective),
+///     ..Options::default()
+/// };
+/// let report = least_squares(|x: &[f64]| vec![x[0] - 2.0], &[0.0], &options)?;
+/// assert!((report.x[0] - 2.0).abs() < 1e-6);
+/// # Ok::<(), tsci_optimize::least_squares::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Method {
+    /// Trust Region Reflective (`trf`), supporting bounds and robust losses.
+    TrustRegionReflective,
+    /// Rectangular trust-region dogleg (`dogbox`), supporting bounds and
+    /// robust losses.
+    Dogbox,
+    /// MINPACK Levenberg–Marquardt (`lm`), the default for this crate's
+    /// [`least_squares`] and [`leastsq`] entry points.
+    #[default]
+    LevenbergMarquardt,
+}
+
+/// Built-in robust loss function for `trf` and `dogbox`.
+///
+/// The loss is applied as `rho((f_i / f_scale)^2)`; `f_scale` is
+/// [`Options::f_scale`]. A callable loss is out of scope.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::least_squares::{least_squares, Loss, Method, Options};
+///
+/// let options = Options {
+///     method: Some(Method::TrustRegionReflective),
+///     loss: Loss::SoftL1,
+///     f_scale: 0.1,
+///     ..Options::default()
+/// };
+/// let report = least_squares(|x: &[f64]| vec![x[0] - 2.0], &[0.0], &options)?;
+/// assert!((report.x[0] - 2.0).abs() < 1e-6);
+/// # Ok::<(), tsci_optimize::least_squares::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Loss {
+    /// Standard least squares, `rho(z) = z`.
+    #[default]
+    Linear,
+    /// Smooth approximation of the L1 loss, `rho(z) = 2 * ((1 + z)^0.5 - 1)`.
+    SoftL1,
+    /// Huber loss, `rho(z) = z` for `z <= 1`, else `2 * z^0.5 - 1`.
+    Huber,
+    /// Cauchy loss, `rho(z) = ln(1 + z)`.
+    Cauchy,
+    /// Arctangent loss, `rho(z) = arctan(z)`.
+    Arctan,
+}
+
+/// Characteristic variable scale for [`Options::x_scale`].
+///
+/// # Examples
+///
+/// ```
+/// use tsci_optimize::least_squares::{least_squares, Method, Options, XScale};
+///
+/// let options = Options {
+///     method: Some(Method::TrustRegionReflective),
+///     x_scale: XScale::Jacobian,
+///     ..Options::default()
+/// };
+/// let report = least_squares(|x: &[f64]| vec![x[0] - 1.0], &[0.0], &options)?;
+/// assert!((report.x[0] - 1.0).abs() < 1e-6);
+/// # Ok::<(), tsci_optimize::least_squares::Error>(())
+/// ```
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum XScale {
+    /// The method's SciPy default: Jacobian/MINPACK scaling for `lm`, and
+    /// `1.0` for `trf` and `dogbox`.
+    #[default]
+    Default,
+    /// `x_scale="jac"`: column norms of the Jacobian, updated on accepted
+    /// steps.
+    Jacobian,
+    /// Explicit positive finite characteristic scales.
+    Fixed(Vec<f64>),
+}
 
 /// Solver options shared by [`least_squares`], [`leastsq`] and their analytic-Jacobian variants.
 ///
-/// [`Default`] matches SciPy 1.16.3's `least_squares(method="lm")` tolerances and scaling. Use
+/// [`Default`] matches SciPy 1.16.3's `least_squares` tolerances. It keeps
+/// [`Method::LevenbergMarquardt`] as the crate's default; set
+/// [`Options::method`] to `Some(Method::TrustRegionReflective)` or
+/// `Some(Method::Dogbox)` for bounds and robust losses. Use
 /// [`Options::leastsq_default`] for the legacy `leastsq` defaults.
 ///
 /// # Examples
@@ -71,23 +205,43 @@ use crate::minpack::{self, Api};
 /// ```
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Relative cost-reduction tolerance. Must exceed machine epsilon for `least_squares`.
+    /// Relative cost-reduction tolerance. For `lm` it must be at least machine
+    /// epsilon; for `trf`/`dogbox`, `0.0` disables it (SciPy's `None`) and at
+    /// least one of `ftol`, `xtol`, `gtol` must be at least machine epsilon.
     pub ftol: f64,
-    /// Relative step tolerance. Must exceed machine epsilon for `least_squares`.
+    /// Relative step tolerance. Same method rules as [`Options::ftol`].
     pub xtol: f64,
-    /// Jacobian-residual orthogonality tolerance. Must exceed machine epsilon for `least_squares`.
+    /// Gradient-orthogonality tolerance. Same method rules as [`Options::ftol`].
     pub gtol: f64,
-    /// Maximum residual-callback evaluations; `None` selects the API's SciPy-compatible default.
-    /// An explicit limit counts every callback, including finite-difference probes and wrapper
-    /// startup calls made by `root`/`fsolve`.
+    /// Maximum residual-callback count; `None` selects `100 * n` (SciPy's
+    /// default). For `lm` an explicit limit caps every actual callback,
+    /// including finite-difference probes and wrapper startup calls made by
+    /// `root`/`fsolve`. For `trf`/`dogbox` it caps the SciPy `nfev` count
+    /// (solver residual calls), while finite-difference probes are still
+    /// counted in [`Report::function_evaluations`].
     pub max_nfev: Option<usize>,
-    /// Estimated relative error in residuals used to size forward-difference steps.
+    /// Estimated relative error in residuals used to size forward-difference
+    /// steps for `lm`.
     pub epsfcn: f64,
-    /// Initial trust-region factor, multiplied by `||diag * x0||` (or used directly at zero).
+    /// Initial trust-region factor for `lm`, multiplied by `||diag * x0||`
+    /// (or used directly at zero).
     pub factor: f64,
-    /// Characteristic variable scales. When present, each `diag[j]` is `1 / x_scale[j]`.
-    /// `None` scales columns from the Jacobian as MINPACK does.
-    pub x_scale: Option<Vec<f64>>,
+    /// Characteristic variable scales.
+    pub x_scale: XScale,
+    /// Algorithm selection; `None` selects [`Method::LevenbergMarquardt`] for
+    /// [`least_squares`]/[`leastsq`] and is resolved by
+    /// [`crate::curve_fit`] from its bounds.
+    pub method: Option<Method>,
+    /// Coordinatewise box bounds. `None` means unbounded. `trf` and `dogbox`
+    /// require strict lower < upper and `x0` inside the bounds; `lm` accepts
+    /// only unbounded endpoints.
+    pub bounds: Option<Bounds>,
+    /// Built-in robust loss for `trf` and `dogbox`; `lm` accepts only
+    /// [`Loss::Linear`].
+    pub loss: Loss,
+    /// Soft margin for the robust loss. Ignored for [`Loss::Linear`]; must be
+    /// positive and finite otherwise.
+    pub f_scale: f64,
 }
 
 impl Default for Options {
@@ -99,7 +253,11 @@ impl Default for Options {
             max_nfev: None,
             epsfcn: f64::EPSILON,
             factor: 100.0,
-            x_scale: None,
+            x_scale: XScale::Default,
+            method: None,
+            bounds: None,
+            loss: Loss::Linear,
+            f_scale: 1.0,
         }
     }
 }
@@ -109,7 +267,7 @@ impl Options {
     ///
     /// The default `gtol` is zero, `ftol` and `xtol` are `1.49012e-8`, and the default
     /// evaluation limit is `200 * (n + 1)` for finite differences or `100 * (n + 1)` for an
-    /// analytic Jacobian.
+    /// analytic Jacobian. The method is pinned to [`Method::LevenbergMarquardt`].
     ///
     /// # Examples
     ///
@@ -125,14 +283,15 @@ impl Options {
             ftol: 1.49012e-8,
             xtol: 1.49012e-8,
             gtol: 0.0,
+            method: Some(Method::LevenbergMarquardt),
             ..Self::default()
         }
     }
 }
 
-/// Named termination condition from MINPACK's LM driver.
+/// Named termination condition of the least-squares solvers.
 ///
-/// `code()` follows SciPy `least_squares(method="lm")`; `minpack_info()` follows SciPy's
+/// `code()` follows SciPy `least_squares` (all methods); `minpack_info()` follows SciPy's
 /// `leastsq` `ier` / MINPACK `info` code.
 ///
 /// # Examples
@@ -164,7 +323,7 @@ pub enum LeastSquaresStatus {
 }
 
 impl LeastSquaresStatus {
-    /// Returns SciPy `least_squares(method="lm")` status (`0` for max evaluations, `1`–`4` for success).
+    /// Returns SciPy `least_squares` status (`0` for max evaluations, `1`–`4` for success).
     /// Precision-limited MINPACK exits have no SciPy `least_squares` status and return `-1` here;
     /// inspect [`Self::minpack_info`] when using [`leastsq`].
     ///
@@ -231,7 +390,7 @@ impl LeastSquaresStatus {
     }
 }
 
-/// Result of an LM least-squares run.
+/// Result of a least-squares run.
 ///
 /// # Examples
 ///
@@ -248,24 +407,35 @@ pub struct Report {
     pub x: Vec<f64>,
     /// Residual vector at `x`.
     pub fun: Vec<f64>,
-    /// Cost `0.5 * sum(fun[i] * fun[i])`.
+    /// Objective value: `0.5 * sum(fun[i] * fun[i])` for linear loss, or
+    /// `0.5 * f_scale^2 * sum(rho((fun[i] / f_scale)^2))` for a robust loss.
     pub cost: f64,
-    /// Infinity norm of `Jᵀ f`. `least_squares` recomputes it at returned `x`;
-    /// `leastsq` uses the last Jacobian/residual pair to preserve its callback counts.
-    /// If an explicit `max_nfev` prevents completion of the Jacobian at the returned point,
-    /// this is `NaN` because optimality is unavailable within the callback budget.
+    /// First-order optimality measure as SciPy reports it: the infinity norm of
+    /// the (loss-weighted) gradient `Jᵀ f` for unbounded `lm`/`trf`/`dogbox`,
+    /// the Coleman–Li scaled gradient for bounded `trf`, and the free-variable
+    /// gradient for `dogbox`.
+    /// `least_squares(method="lm")` recomputes it at returned `x`; `leastsq` uses
+    /// the last Jacobian/residual pair to preserve its callback counts. If an
+    /// explicit `max_nfev` prevents completion of the Jacobian at the returned
+    /// point, this is `NaN` because optimality is unavailable within the callback budget.
     pub optimality: f64,
-    /// Named MINPACK exit condition.
+    /// Named termination condition.
     pub status: LeastSquaresStatus,
     /// Function-evaluation count using this API's SciPy convention.
-    /// `least_squares` excludes finite-difference probes; `leastsq` includes them.
+    /// `least_squares` excludes finite-difference probes for all methods;
+    /// `leastsq` includes them. For `trf`/`dogbox`, skipped non-finite trial
+    /// points count here even though the callback is not invoked (they appear
+    /// in neither `function_evaluations` nor a callback call).
     pub nfev: usize,
-    /// Analytic-Jacobian evaluation count for `least_squares`; `None` for finite differences and `leastsq`.
+    /// Jacobian evaluation count. `trf` and `dogbox` report `Some` for both
+    /// analytic and finite-difference Jacobians, matching SciPy; `least_squares(method="lm")`
+    /// reports `Some` only for an analytic Jacobian; `leastsq` reports `None`.
     pub njev: Option<usize>,
     /// Actual number of calls to the residual callback, including finite-difference probes.
     pub function_evaluations: usize,
-    /// Jacobian construction passes performed by the LM iterations; excludes the final wrapper
-    /// recomputation used to report `least_squares` optimality.
+    /// Jacobian construction passes performed by the solver; for `lm` this
+    /// excludes the final wrapper recomputation used to report `least_squares`
+    /// optimality, and for `trf`/`dogbox` it equals `njev`.
     pub jacobian_evaluations: usize,
 }
 
@@ -305,22 +475,58 @@ pub enum Error {
     /// An analytic Jacobian callback returned a non-finite entry.
     #[error("Jacobian callback returned a non-finite value at flat column-major index {index}")]
     NonFiniteJacobian { index: usize },
+    /// The bounds vector length does not match the parameter vector length.
+    #[error("bounds have length {actual}, but x0 has length {expected}")]
+    BoundsDimension {
+        /// Number of parameters.
+        expected: usize,
+        /// Number of bound entries.
+        actual: usize,
+    },
+    /// A lower bound is not strictly less than its upper bound.
+    #[error("lower bound is not strictly less than upper bound at coordinate {index}")]
+    BoundsNotStrict {
+        /// Coordinate with invalid bounds.
+        index: usize,
+    },
+    /// The initial point lies outside the supplied bounds.
+    #[error("initial point is outside the bounds at coordinate {index}")]
+    InitialOutOfBounds {
+        /// Coordinate outside the bounds.
+        index: usize,
+    },
+    /// The finite-difference Jacobian computation failed.
+    #[error(transparent)]
+    FiniteDifference(#[from] FiniteDifferenceError),
+    /// A dense SVD or least-squares decomposition did not converge.
+    #[error("dense decomposition did not converge")]
+    SvdDidNotConverge,
+    /// A trust-region subproblem encountered a degenerate numerical state.
+    #[error("trust-region subproblem failed")]
+    NumericalFailure,
     /// A tolerance, scale or evaluation limit is outside the supported range.
     #[error("invalid least-squares option: {0}")]
     InvalidOption(&'static str),
 }
 
-/// Minimizes `0.5 * ||fun(x)||²` using MINPACK's finite-difference LM path.
+/// Minimizes `0.5 * f_scale^2 * sum(rho((fun_i / f_scale)^2))` (linear loss
+/// reduces to `0.5 * sum(fun_i^2)`) using finite-difference Jacobians.
 ///
-/// `fun` returns a residual vector. The residual count is inferred from its first call and must
-/// be at least `x0.len()`. The default evaluation limit is `100 * n`, matching SciPy 1.16.3's
-/// `least_squares(method="lm")`.
+/// `fun` returns a residual vector. The residual count is inferred from its first call.
+/// [`Options::method`] selects the algorithm: `None` and
+/// [`Method::LevenbergMarquardt`] use MINPACK's LM (which requires at least `x0.len()`
+/// residuals), while [`Method::TrustRegionReflective`] and [`Method::Dogbox`] accept
+/// bounds, robust losses and underdetermined systems. The default evaluation limit is
+/// `100 * n` for all methods.
 ///
 /// # Errors
 ///
 /// Returns [`Error::EmptyX0`], [`Error::TooFewResiduals`], [`Error::ResidualDimension`],
-/// [`Error::NonFiniteInput`], [`Error::NonFiniteResidual`], [`Error::NonFiniteResult`], or
-/// [`Error::InvalidOption`] when input, a callback result, or the reported cost is not finite.
+/// [`Error::NonFiniteInput`], [`Error::NonFiniteResidual`], [`Error::NonFiniteResult`],
+/// [`Error::BoundsDimension`], [`Error::BoundsNotStrict`], [`Error::InitialOutOfBounds`],
+/// [`Error::FiniteDifference`], [`Error::SvdDidNotConverge`], [`Error::NumericalFailure`],
+/// or [`Error::InvalidOption`] for invalid input, a callback result, or an unrepresentable
+/// result.
 ///
 /// # Examples
 ///
@@ -335,21 +541,25 @@ pub fn least_squares<F>(fun: F, x0: &[f64], options: &Options) -> Result<Report,
 where
     F: FnMut(&[f64]) -> Vec<f64>,
 {
-    run::<F, fn(&[f64]) -> Vec<f64>>(fun, None, x0, options, Api::LeastSquares)
+    run_least_squares::<F, fn(&[f64]) -> Vec<f64>>(fun, None, x0, options).map(|(report, _)| report)
 }
 
-/// Minimizes `0.5 * ||fun(x)||²` using the analytic-Jacobian LM path.
+/// Minimizes `0.5 * f_scale^2 * sum(rho((fun_i / f_scale)^2))` (linear loss
+/// reduces to `0.5 * sum(fun_i^2)`) using an analytic Jacobian.
 ///
 /// `jac` returns an `m × n` matrix in column-major order: all `m` entries of column zero come
 /// first, followed by column one, and so on. The Jacobian must match the residual dimension
-/// inferred from the first `fun` call.
+/// inferred from the first `fun` call. [`Options::method`] selects the algorithm as for
+/// [`least_squares`].
 ///
 /// # Errors
 ///
 /// Returns [`Error::EmptyX0`], [`Error::TooFewResiduals`], [`Error::ResidualDimension`],
 /// [`Error::JacobianDimension`], [`Error::NonFiniteInput`], [`Error::NonFiniteResidual`],
-/// [`Error::NonFiniteJacobian`], [`Error::NonFiniteResult`], or [`Error::InvalidOption`] for
-/// invalid input, callback output, or an unrepresentable result.
+/// [`Error::NonFiniteJacobian`], [`Error::NonFiniteResult`], [`Error::BoundsDimension`],
+/// [`Error::BoundsNotStrict`], [`Error::InitialOutOfBounds`], [`Error::SvdDidNotConverge`],
+/// [`Error::NumericalFailure`], or [`Error::InvalidOption`] for invalid input, callback
+/// output, or an unrepresentable result.
 ///
 /// # Examples
 ///
@@ -374,14 +584,16 @@ where
     F: FnMut(&[f64]) -> Vec<f64>,
     J: FnMut(&[f64]) -> Vec<f64>,
 {
-    run(fun, Some(jac), x0, options, Api::LeastSquares)
+    run_least_squares(fun, Some(jac), x0, options).map(|(report, _)| report)
 }
 
 /// Legacy SciPy `leastsq`-style name for finite-difference Levenberg–Marquardt.
 ///
 /// This convenience API returns a [`Report`] instead of SciPy's tuple. Its default options are
-/// available through [`Options::leastsq_default`]. Unlike `least_squares`, `nfev` includes the
-/// residual calls used for finite differences, matching SciPy's legacy wrapper.
+/// available through [`Options::leastsq_default`]. The method is always
+/// [`Method::LevenbergMarquardt`]; other methods, finite bounds, and nonlinear losses are
+/// rejected. Unlike `least_squares`, `nfev` includes the residual calls used for finite
+/// differences, matching SciPy's legacy wrapper.
 ///
 /// # Errors
 ///
@@ -400,7 +612,7 @@ pub fn leastsq<F>(fun: F, x0: &[f64], options: &Options) -> Result<Report, Error
 where
     F: FnMut(&[f64]) -> Vec<f64>,
 {
-    run::<F, fn(&[f64]) -> Vec<f64>>(fun, None, x0, options, Api::Leastsq)
+    run_legacy::<F, fn(&[f64]) -> Vec<f64>>(fun, None, x0, options)
 }
 
 /// Legacy SciPy `leastsq`-style name for analytic-Jacobian Levenberg–Marquardt.
@@ -435,14 +647,14 @@ where
     F: FnMut(&[f64]) -> Vec<f64>,
     J: FnMut(&[f64]) -> Vec<f64>,
 {
-    run(fun, Some(jac), x0, options, Api::Leastsq)
+    run_legacy(fun, Some(jac), x0, options)
 }
 
-/// Internal entry point for [`crate::curve_fit`], reusing the LM solver and
-/// returning the final Jacobian evaluated at `report.x` when available.
+/// Internal entry point for [`crate::curve_fit`], dispatching on the selected
+/// method and returning the final Jacobian at `report.x` when available.
 pub(crate) fn least_squares_with_final_jacobian<F, J>(
-    mut fun: F,
-    mut jac: Option<J>,
+    fun: F,
+    jac: Option<J>,
     x0: &[f64],
     options: &Options,
 ) -> Result<(Report, Option<Vec<f64>>), Error>
@@ -450,14 +662,7 @@ where
     F: FnMut(&[f64]) -> Vec<f64>,
     J: FnMut(&[f64]) -> Vec<f64>,
 {
-    match jac.as_mut() {
-        Some(jac) => {
-            minpack::lm_with_final_jacobian(&mut fun, Some(jac), x0, options, Api::LeastSquares)
-        }
-        None => {
-            minpack::lm_with_final_jacobian::<F>(&mut fun, None, x0, options, Api::LeastSquares)
-        }
-    }
+    run_least_squares(fun, jac, x0, options)
 }
 
 /// Internal entry point for SciPy's root LM wrapper, where `diag` contains
@@ -479,19 +684,304 @@ where
     }
 }
 
-fn run<F, J>(
+fn run_least_squares<F, J>(
     mut fun: F,
     mut jac: Option<J>,
     x0: &[f64],
     options: &Options,
-    api: Api,
+) -> Result<(Report, Option<Vec<f64>>), Error>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+    J: FnMut(&[f64]) -> Vec<f64>,
+{
+    let method = options.method.unwrap_or(Method::LevenbergMarquardt);
+    match method {
+        Method::LevenbergMarquardt => {
+            validate_lm_options(x0, options)?;
+            match jac.as_mut() {
+                Some(jac) => minpack::lm_with_final_jacobian(
+                    &mut fun,
+                    Some(jac),
+                    x0,
+                    options,
+                    Api::LeastSquares,
+                ),
+                None => minpack::lm_with_final_jacobian::<F>(
+                    &mut fun,
+                    None,
+                    x0,
+                    options,
+                    Api::LeastSquares,
+                ),
+            }
+        }
+        Method::TrustRegionReflective | Method::Dogbox => {
+            validate_trust_region_options(x0, options)?;
+            let n = x0.len();
+            let (lb, ub) = match &options.bounds {
+                Some(bounds) => (bounds.lower().to_vec(), bounds.upper().to_vec()),
+                None => (vec![f64::NEG_INFINITY; n], vec![f64::INFINITY; n]),
+            };
+            let x_start = if method == Method::TrustRegionReflective {
+                common::make_strictly_feasible(x0, &lb, &ub, 1e-10)
+            } else {
+                x0.to_vec()
+            };
+            let max_nfev = options.max_nfev.unwrap_or_else(|| 100 * n);
+            let mut evaluator = Evaluator::new(fun, jac, options.bounds.as_ref());
+            let solver_options = SolverOptions {
+                ftol: options.ftol,
+                xtol: options.xtol,
+                gtol: options.gtol,
+                max_nfev,
+                loss: options.loss,
+                f_scale: options.f_scale,
+                x_scale: &options.x_scale,
+            };
+            let (report, final_jac) = match method {
+                Method::TrustRegionReflective => {
+                    trf::trf(&mut evaluator, &x_start, &lb, &ub, &solver_options)?
+                }
+                Method::Dogbox => {
+                    dogbox::dogbox(&mut evaluator, &x_start, &lb, &ub, &solver_options)?
+                }
+                Method::LevenbergMarquardt => return Err(Error::NumericalFailure),
+            };
+            Ok((report, Some(final_jac)))
+        }
+    }
+}
+
+fn run_legacy<F, J>(
+    mut fun: F,
+    mut jac: Option<J>,
+    x0: &[f64],
+    options: &Options,
 ) -> Result<Report, Error>
 where
     F: FnMut(&[f64]) -> Vec<f64>,
     J: FnMut(&[f64]) -> Vec<f64>,
 {
+    if options
+        .method
+        .is_some_and(|method| method != Method::LevenbergMarquardt)
+    {
+        return Err(Error::InvalidOption("leastsq supports only method 'lm'"));
+    }
+    validate_lm_options(x0, options)?;
     match jac.as_mut() {
-        Some(jac) => minpack::lm(&mut fun, Some(jac), x0, options, api),
-        None => minpack::lm::<F>(&mut fun, None, x0, options, api),
+        Some(jac) => minpack::lm(&mut fun, Some(jac), x0, options, Api::Leastsq),
+        None => minpack::lm::<F>(&mut fun, None, x0, options, Api::Leastsq),
+    }
+}
+
+fn validate_lm_options(x0: &[f64], options: &Options) -> Result<(), Error> {
+    if let Some(bounds) = &options.bounds {
+        if bounds.lower().len() != x0.len() || bounds.upper().len() != x0.len() {
+            return Err(Error::BoundsDimension {
+                expected: x0.len(),
+                actual: bounds.lower().len(),
+            });
+        }
+        if bounds
+            .lower()
+            .iter()
+            .zip(bounds.upper())
+            .any(|(&lo, &hi)| lo != f64::NEG_INFINITY || hi != f64::INFINITY)
+        {
+            return Err(Error::InvalidOption("method 'lm' does not support bounds"));
+        }
+    }
+    if options.loss != Loss::Linear {
+        return Err(Error::InvalidOption(
+            "method 'lm' supports only linear loss",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_trust_region_options(x0: &[f64], options: &Options) -> Result<(), Error> {
+    if x0.is_empty() {
+        return Err(Error::EmptyX0);
+    }
+    if let Some(index) = x0.iter().position(|value| !value.is_finite()) {
+        return Err(Error::NonFiniteInput { index });
+    }
+    if let Some(bounds) = &options.bounds {
+        let n = x0.len();
+        if bounds.lower().len() != n || bounds.upper().len() != n {
+            return Err(Error::BoundsDimension {
+                expected: n,
+                actual: bounds.lower().len(),
+            });
+        }
+        for (index, (&lo, &hi)) in bounds.lower().iter().zip(bounds.upper()).enumerate() {
+            if lo.is_nan() || hi.is_nan() || lo >= hi {
+                return Err(Error::BoundsNotStrict { index });
+            }
+        }
+        for (index, &value) in x0.iter().enumerate() {
+            if value < bounds.lower()[index] || value > bounds.upper()[index] {
+                return Err(Error::InitialOutOfBounds { index });
+            }
+        }
+    }
+    if options.loss != Loss::Linear && (!options.f_scale.is_finite() || options.f_scale <= 0.0) {
+        return Err(Error::InvalidOption("f_scale must be positive and finite"));
+    }
+    for (name, value) in [
+        ("ftol", options.ftol),
+        ("xtol", options.xtol),
+        ("gtol", options.gtol),
+    ] {
+        if !value.is_finite() || value < 0.0 {
+            return Err(Error::InvalidOption(name));
+        }
+    }
+    if options.ftol < f64::EPSILON && options.xtol < f64::EPSILON && options.gtol < f64::EPSILON {
+        return Err(Error::InvalidOption(
+            "at least one tolerance must exceed machine epsilon",
+        ));
+    }
+    if options.max_nfev == Some(0) {
+        return Err(Error::InvalidOption("max_nfev"));
+    }
+    if !options.epsfcn.is_finite() || options.epsfcn < 0.0 {
+        return Err(Error::InvalidOption("epsfcn"));
+    }
+    if !options.factor.is_finite() || options.factor <= 0.0 {
+        return Err(Error::InvalidOption("factor"));
+    }
+    if let XScale::Fixed(scale) = &options.x_scale {
+        if scale.len() != x0.len() {
+            return Err(Error::InvalidOption("x_scale length"));
+        }
+        if scale
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+        {
+            return Err(Error::InvalidOption(
+                "x_scale entries must be positive and finite",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_jacobian(values: Vec<f64>, m: usize, n: usize) -> Result<Vec<f64>, Error> {
+    let expected = m * n;
+    if values.len() != expected {
+        return Err(Error::JacobianDimension {
+            expected,
+            actual: values.len(),
+        });
+    }
+    if let Some(index) = values.iter().position(|value| !value.is_finite()) {
+        return Err(Error::NonFiniteJacobian { index });
+    }
+    Ok(values)
+}
+
+fn map_finite_difference_error(error: FiniteDifferenceError) -> Error {
+    match error {
+        FiniteDifferenceError::OutputDimensionMismatch { expected, actual } => {
+            Error::ResidualDimension { expected, actual }
+        }
+        FiniteDifferenceError::NonFinitePoint { index } => Error::NonFiniteInput { index },
+        other => Error::FiniteDifference(other),
+    }
+}
+
+pub(super) struct SolverOptions<'a> {
+    pub ftol: f64,
+    pub xtol: f64,
+    pub gtol: f64,
+    pub max_nfev: usize,
+    pub loss: Loss,
+    pub f_scale: f64,
+    pub x_scale: &'a XScale,
+}
+
+struct Evaluator<'a, F, J> {
+    fun: F,
+    jac: Option<J>,
+    bounds: Option<&'a Bounds>,
+    m: usize,
+    n: usize,
+    function_evaluations: usize,
+    njev: usize,
+}
+
+impl<'a, F, J> Evaluator<'a, F, J>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+    J: FnMut(&[f64]) -> Vec<f64>,
+{
+    fn new(fun: F, jac: Option<J>, bounds: Option<&'a Bounds>) -> Self {
+        Self {
+            fun,
+            jac,
+            bounds,
+            m: 0,
+            n: 0,
+            function_evaluations: 0,
+            njev: 0,
+        }
+    }
+
+    fn initial_residual(&mut self, x: &[f64]) -> Result<Vec<f64>, Error> {
+        if let Some(index) = x.iter().position(|value| !value.is_finite()) {
+            return Err(Error::NonFiniteInput { index });
+        }
+        self.n = x.len();
+        self.function_evaluations += 1;
+        let residual = (self.fun)(x);
+        if residual.is_empty() {
+            return Err(Error::TooFewResiduals {
+                residuals: 0,
+                variables: self.n,
+            });
+        }
+        if let Some(index) = residual.iter().position(|value| !value.is_finite()) {
+            return Err(Error::NonFiniteResidual { index });
+        }
+        self.m = residual.len();
+        Ok(residual)
+    }
+
+    fn trial_residual(&mut self, x: &[f64]) -> Result<Vec<f64>, Error> {
+        self.function_evaluations += 1;
+        let residual = (self.fun)(x);
+        if residual.len() != self.m {
+            return Err(Error::ResidualDimension {
+                expected: self.m,
+                actual: residual.len(),
+            });
+        }
+        Ok(residual)
+    }
+
+    fn jacobian(&mut self, x: &[f64], f0: &[f64]) -> Result<Vec<f64>, Error> {
+        self.njev += 1;
+        if let Some(jacobian) = self.jac.as_mut() {
+            let values = jacobian(x);
+            return validate_jacobian(values, self.m, self.n);
+        }
+        let m = self.m;
+        let n = self.n;
+        let bounds = self.bounds;
+        let fun = &mut self.fun;
+        let evaluations = &mut self.function_evaluations;
+        let mut options = DiffOptions::new(DifferenceMethod::TwoPoint);
+        if let Some(bounds) = bounds {
+            options = options.with_bounds(bounds);
+        }
+        let mut counted = |point: &[f64]| {
+            *evaluations += 1;
+            fun(point)
+        };
+        let jacobian = finite_diff::approx_derivative_with_f0(x, &mut counted, &options, f0)
+            .map_err(map_finite_difference_error)?;
+        validate_jacobian(jacobian.as_column_major_slice().to_vec(), m, n)
     }
 }

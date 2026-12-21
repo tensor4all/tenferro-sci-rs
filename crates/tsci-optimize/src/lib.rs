@@ -9,7 +9,9 @@
 //! `f64` slices and the compact Hessian solves through `colmat`. [`bfgs`] is SciPy's `minimize(method="BFGS")` with a dense
 //! inverse Hessian ([`bfgs::InverseHessian`], host memory); [`minimize`] selects the algorithm by the type of its
 //! configuration ([`Optimizer`]), there is no method enum.
-//! The crate depends on `thiserror`, `colmat`, and `num-complex` (pure Rust, `std` feature only).
+//! [`powell`] adds Powell's derivative-free direction-set method (bounds, `direc`, and a nested scalar line
+//! search); [`tnc`] translates SciPy's C TNC truncated-Newton solver with its MIT notice. The crate depends
+//! on `thiserror`, `colmat`, and `num-complex` (pure Rust, `std` feature only).
 //!
 //! # SciPy mapping
 //!
@@ -23,7 +25,10 @@
 //! | `_linesearch.scalar_search_wolfe2` (`_zoom`, `_cubicmin`, `_quadmin`) | [`linesearch::scalar_search_wolfe2`], [`linesearch::zoom::Zoom`] | Steps within 1e-12 relative, the kind and order of every φ/φ'/extra-condition request and the counts equal on the recorded runs; a NaN or −inf φ and a non-finite φ' stop the search ([`linesearch::zoom::Reason::NonFiniteValue`]) where SciPy goes on, a +inf φ is a failed trial as in SciPy (`tests/data/zoom/README.md`) |
 //! | `optimize.line_search` (`_linesearch.line_search_wolfe2`) | the scalar driver and [`linesearch::zoom`]; the vector form comes with the `Vector` trait | The scalar part as above; the recorded line runs replay SciPy's own φ/φ' values |
 //! | `leastsq`, `least_squares(method="lm")` (`_minpack_py`, `_lsq.least_squares`, MINPACK `lmdif`/`lmder`) | [`least_squares`] | Noisy quadratic and Rosenbrock solutions/costs agree within the fixture tolerances; evaluation counts and stable Rosenbrock status cases agree; noisy finite-difference status and optimality rounding are recorded explicitly in `tests/data/minpack/README.md` |
+//! | `least_squares(method="trf")` (`_lsq/trf.py`, `_lsq/common.py`) | [`least_squares`], [`least_squares::least_squares_with_jacobian`], [`least_squares::Method::TrustRegionReflective`] | 106 recorded SciPy 1.16.3 `trf`/`dogbox` rows: `status`, `nfev`, `njev` exact; `x`, `fun`, `cost` within `1e-6` relative (`1e-9` absolute); `optimality` within `1e-6` relative and `1e-6` absolute (`tests/data/least_squares_trf/README.md`) |
+//! | `least_squares(method="dogbox")` (`_lsq/dogbox.py`, `_lsq/common.py`) | [`least_squares`], [`least_squares::least_squares_with_jacobian`], [`least_squares::Method::Dogbox`] | Same recorded rows, including bounds, every built-in loss, `x_scale` array/`"jac"`, underdetermined problems, and the `rcond=-1` dense least-squares cut-off; `dogbox.rs` clips and snaps a bound hit to `lb`/`ub` before evaluating the trial residual (~1 ulp divergence from SciPy) |
 //! | `curve_fit(method="lm")` (`_minpack_py.curve_fit`, unweighted, scalar/1-D/2-D `sigma`, `absolute_sigma`, `nan_policy`, `full_output`, unconstrained) | [`curve_fit::curve_fit`], [`curve_fit::curve_fit_with_jacobian`] | Built on [`least_squares`] with colmat SVD covariance (`V Σ⁻² Vᵀ`, SciPy cut-off) and colmat Cholesky whitening for 2-D `sigma`; 33 cases from SciPy `TestCurveFit` plus exponential-decay and Lorentzian physics fits agree within `1e-5` (`popt`) / `2e-4` (`pcov`) of SciPy `curve_fit(method="lm")` and within `1e-6` (`popt`, `pcov`) of `least_squares(method="lm")`+SVD; rank-deficient and zero-dof (`absolute_sigma=false`) cases return exact `+inf` `pcov` (`tests/data/curve_fit/README.md`) |
+//! | `curve_fit(bounds=..., method="trf"\|"dogbox")` (`_minpack_py.curve_fit`, `_lsq`) | [`curve_fit::curve_fit`], [`curve_fit::curve_fit_with_jacobian`], [`least_squares::Options`] | Method/bounds are owned by `Options::solver`; default `None` resolves to `lm` without finite bounds and `trf` with them; `trf`/`dogbox` use the Moore–Penrose pseudoinverse covariance branch (`eps * max(m, n) * s[0]` cut-off), including underdetermined and rank-deficient fits (`tests/data/curve_fit/README.md`) |
 //! | `fsolve`, `root(method="hybr"\|"lm")` (`_minpack_py`, MINPACK `hybrd`/`hybrj`/`dogleg`) | [`root`] | Pressure-network and Rosenbrock solutions, status codes, and wrapper count conventions are checked against SciPy; `root(method="lm")` reuses [`least_squares`] |
 //! | `minimize(method="L-BFGS-B", bounds=None)` (`_lbfgsb_py._minimize_lbfgsb`, `__lbfgsb.c`) | [`minimize`], [`lbfgs::LbfgsState`], [`lbfgs::LbfgsConfig::scipy_default`] | On every recorded run: counts of evaluations, iterations, stored pairs and restarts and the termination equal; every requested point within `32 ε` times the absolute-value scale of its computation plus the measured deviation of SciPy's own direction from the exact one (`C_X · ε · x_scale + x_slack`; `tests/data/lbfgs/README.md` derives both; five long small-memory runs are cut at a recorded `maxiter`, because last-digit differences are amplified past that point). Live runs on closed-form problems: the same counts as SciPy on the committed problems |
 //! | `minimize(method="L-BFGS-B", bounds!=None)` (`_lbfgsb_py._minimize_lbfgsb`, `__lbfgsb.c`) | [`lbfgsb::minimize`], [`lbfgsb::LbfgsbState`], [`lbfgsb::LbfgsbConfig`] | The five recorded runs match SciPy's request and accepted-iterate counts exactly; points, objectives, and gradients compare within the per-component scaled `1e-8` bound in `tests/data/lbfgsb/README.md` |
@@ -37,6 +42,8 @@
 //! | `scipy.optimize._optimize.approx_fprime` | [`finite_diff::approx_fprime`] | Scalar and vector outputs, signed absolute steps, rounded displacement, and objective call order match recorded SciPy runs within `2e-8` scaled componentwise |
 //! | `scipy.optimize._optimize.check_grad` | [`finite_diff::check_grad`] | Full-gradient norm and caller-supplied direction match recorded SciPy runs within `2e-8` scaled componentwise; the explicit direction makes the random-direction case reproducible |
 //! | `minimize(method="Nelder-Mead")`, `fmin` (`_optimize._minimize_neldermead`) | [`nelder_mead::NelderMeadState`], [`nelder_mead::minimize`], [`nelder_mead::fmin`] | Recorded requests, accepted best points, final simplex, status, iterations and evaluation counts match SciPy 1.16.3; values are within `2e-10 * max(1, abs(a), abs(b))` (`tests/data/nelder_mead/README.md`) |
+//! | `minimize(method="Powell", bounds=...)`, `fmin_powell` (`_optimize._minimize_powell`, `_linesearch_powell`, `_line_for_search`) | [`powell::PowellState`], [`powell::minimize`], [`powell::fmin_powell`] | Status, iterations and evaluation counts match SciPy 1.16.3; `x`, `fun`, `direc` and `allvecs` within `1e-8 * max(1, abs(a), abs(b))` on every recorded run, with the flat-`x[0]` entropy cases compared as stated in `tests/data/powell/README.md` |
+//! | `minimize(method="TNC", bounds=...)`, `fmin_tnc` (`_tnc._minimize_tnc`, `_tnc.fmin_tnc`, `optimize/tnc/tnc.c`) | [`tnc::TncState`], [`tnc::minimize`], [`tnc::minimize_numerical`], [`tnc::fmin_tnc`] | Status, `ReturnCode`, success and message match SciPy 1.16.3 exactly; final `x` within `2e-3`, `fun` within `1e-8` (`1e-6` numerical gradient), `grad` within `1e-2`, all scaled by `max(1, abs(a), abs(b))`; analytic counts exact and numerical-gradient counts within `25%` (`tests/data/tnc/README.md`) |
 //! | `linear_sum_assignment(cost_matrix, maximize)` (`rectangular_lsap.cpp`, `_lsap.c`) | [`linear_sum_assignment::linear_sum_assignment`] | The assignment (ties included), the outcome and the row-order total equal SciPy's exactly on 104 recorded cases; the optimal total equals exhaustive search on every shape up to `6 x 6` (`tests/data/linear_sum_assignment/README.md`). The cost matrix is column-major |
 //!
 //! `maxcor`, `gtol`, `ftol`, `maxiter`, `maxfun` and `maxls` are the fields of [`lbfgs::LbfgsConfig`] of the same
@@ -152,9 +159,11 @@ pub mod minimize_scalar;
 mod minpack;
 pub mod nelder_mead;
 mod optimizer;
+pub mod powell;
 mod real;
 pub mod root;
 pub mod root_scalar;
+pub mod tnc;
 pub mod trust_region;
 pub mod vector;
 

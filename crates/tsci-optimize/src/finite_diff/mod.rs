@@ -34,4 +34,5 @@ pub use config::{
     Bounds, DiffOptions, DifferenceMethod, FiniteDifferenceError, FunctionValue, InputScalar,
     Jacobian, StepSize,
 };
+pub(crate) use derivative::approx_derivative_with_f0;
 pub use derivative::{approx_derivative, approx_fprime};

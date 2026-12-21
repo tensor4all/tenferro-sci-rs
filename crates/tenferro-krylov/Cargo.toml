@@ -8,7 +8,6 @@ repository.workspace = true
 license = "MIT OR Apache-2.0"
 keywords = ["krylov", "lanczos", "gmres", "tensor", "scipy"]
 categories = ["mathematics", "science"]
-publish = false
 
 [dependencies]
 krylov.workspace = true
@@ -18,4 +17,4 @@ tenferro-tensor.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-tenferro-cpu.workspace = true
+tenferro-cpu = { workspace = true, default-features = true }

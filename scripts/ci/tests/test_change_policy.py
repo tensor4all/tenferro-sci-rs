@@ -26,7 +26,7 @@ class ClassifyTests(unittest.TestCase):
 
     def test_manifest_lockfile_and_runpod_files_need_the_gpu_run(self) -> None:
         for path in ("Cargo.toml", "Cargo.lock", ".github/workflows/runpod-gpu-test.yml",
-                     "scripts/ci/runpod_provision.py"):
+                     "scripts/ci/runpod_provision.py", "scripts/ci/install_cutensor.sh"):
             with self.subTest(path=path):
                 self.assertTrue(policy.classify([path], CRATES)["run_gpu"])
 
@@ -40,7 +40,10 @@ class ClassifyTests(unittest.TestCase):
         self.assertTrue(policy.classify([], CRATES)["run_gpu"])
 
     def test_committed_crate_list_is_read(self) -> None:
-        self.assertEqual(policy.gpu_crates(), ["tenferro-gpu-smoke"])
+        self.assertEqual(
+            policy.gpu_crates(),
+            ["tenferro-fft", "tenferro-einsum", "tenferro-ext-tropical", "tenferro-gpu-smoke"],
+        )
 
     def test_main_writes_json_and_github_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

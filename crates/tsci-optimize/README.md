@@ -4,6 +4,8 @@ Pure Rust optimization algorithms on caller-defined vectors and scalar
 functions. The crate provides bounded and unconstrained L-BFGS, BFGS,
 Nelder–Mead, nonlinear conjugate gradient, strong-Wolfe line searches, MINPACK Levenberg–Marquardt least squares,
 nonlinear curve fitting with SVD covariance estimation (`curve_fit`),
+trust-region reflective and dogbox nonlinear least squares with bounds and
+robust losses (`least_squares`),
 nonlinear systems, scalar root finding, fixed-point iteration, scalar
 minimization, finite-difference derivatives, and the rectangular linear sum
 assignment problem.
@@ -26,8 +28,11 @@ has a dedicated matrix regression. BFGS updates are also checked against exact
 mpmath results. The mapping table and fixture READMEs state the tolerances for
 each comparison.
 
-The LM APIs, callback layout, SciPy evaluation-count conventions, and measured
-status/rounding deviations are documented in the
+The `trf`/`dogbox` APIs, bounds, built-in losses, `x_scale`, and callback-count
+conventions are documented in the same module and in
+`tests/data/least_squares_trf/README.md`. The LM APIs, callback layout, SciPy
+evaluation-count conventions, and measured status/rounding deviations are
+documented in the
 [`least_squares` module](https://docs.rs/tsci-optimize/latest/tsci_optimize/least_squares/)
 and `tests/data/minpack/README.md`. `LICENSE-NOTICE-minpack` contains the
 MINPACK-1 notice required by the solver source lineage.
@@ -41,6 +46,14 @@ SciPy's `fminbound` scalar-only return is represented by the same richer report.
 
 Nelder–Mead tests replay objective requests, accepted best points, final simplex
 values, counts, and statuses against SciPy.
+
+Powell (`tsci_optimize::powell`) and TNC (`tsci_optimize::tnc`) are ask/tell
+state machines with closure drivers. Powell reuses the scalar minimizers for
+its bounded and unbounded line searches and supports `direc` and per-coordinate
+bounds; TNC is a translation of SciPy's `optimize/tnc/tnc.c` with its MIT
+notice (`LICENSE-MIT-tnc`) and a typed `ReturnCode`. Their reference runs and
+tolerances are documented in `tests/data/powell/README.md` and
+`tests/data/tnc/README.md`.
 
 ## Linear sum assignment
 

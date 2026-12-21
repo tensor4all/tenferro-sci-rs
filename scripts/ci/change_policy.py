@@ -36,6 +36,7 @@ GPU_FILES = frozenset(
         "scripts/ci/gpu_crates.txt",
         "scripts/ci/install_cuda_runtime_tree.sh",
         "scripts/ci/install_cuda_toolkit_hosted.sh",
+        "scripts/ci/install_cutensor.sh",
         "scripts/ci/check_cuda_headers.py",
         "scripts/ci/prepare_gpu_execution_payload.sh",
         "scripts/ci/runpod_config.json",
