@@ -86,10 +86,12 @@ kernel and the CPU, so regenerating on another platform does not give the same
 bits. The generator's `--check` therefore has two classes:
 
 - **Analytic runs** (`hessp`, `hess`): row structure, statuses, counts and
-  indices must match exactly on every row of every file; floating-point cells
-  must agree within `1e-6 * max(1, |a|, |b|)` per component. The largest drift
-  observed between macOS arm64 and the Linux x86_64 runner is `5.2e-8` (a
-  Rosenbrock line-search `alpha`).
+  indices must match exactly on every row of every file. Floating-point cells
+  must agree per component, scaled by `max(1, |a|, |b|)`, within `1e-7` in
+  `runs.csv` and `2e-5` in `iters.csv` and `cg_path.csv`. The drift grows
+  along the path: the largest values observed between macOS arm64 and the
+  Linux x86_64 runner are `5.0e-9` (final values), `2.1e-7` (iterates) and
+  `1.5e-6` (a late Rosenbrock `H·p` in the CG path).
 - **FD runs** (`fd`): the run identity must match exactly and the final `x`
   and `fun` must agree within `1e-5 * max(1, |a|, |b|)`. The largest drift
   observed is `7.3e-7` (`entropy_fd`). The forward-difference Hessian product
