@@ -1894,7 +1894,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-einsum"
-version = "0.1.0"
+version = "0.17.0"
 dependencies = [
  "computegraph",
  "cpueinsum",
@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-ext-tropical"
-version = "0.1.0"
+version = "0.17.0"
 dependencies = [
  "computegraph",
  "criterion",
@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-fft"
-version = "0.1.0"
+version = "0.17.0"
 dependencies = [
  "computegraph",
  "criterion",
@@ -1973,7 +1973,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-gpu-smoke"
-version = "0.1.0"
+version = "0.17.0"
 dependencies = [
  "num-complex",
  "tenferro-cpu",
@@ -2025,7 +2025,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-krylov"
-version = "0.1.0"
+version = "0.17.0"
 dependencies = [
  "krylov",
  "num-complex",
@@ -2037,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-nn"
-version = "0.1.0"
+version = "0.17.0"
 dependencies = [
  "tenferro-ad",
  "tenferro-cpu",
@@ -2066,7 +2066,7 @@ dependencies = [
 
 [[package]]
 name = "tenferro-special"
-version = "0.1.0"
+version = "0.17.0"
 dependencies = [
  "tenferro-ad",
  "tenferro-cpu",
@@ -2274,7 +2274,7 @@ dependencies = [
 
 [[package]]
 name = "tsci-integrate"
-version = "0.1.0"
+version = "0.17.0"
 dependencies = [
  "colmat 0.36.0",
  "num-complex",
@@ -2283,7 +2283,7 @@ dependencies = [
 
 [[package]]
 name = "tsci-interpolate"
-version = "0.1.0"
+version = "0.17.0"
 dependencies = [
  "colmat 0.36.0",
  "num-complex",
@@ -2294,7 +2294,7 @@ dependencies = [
 
 [[package]]
 name = "tsci-optimize"
-version = "0.1.0"
+version = "0.17.0"
 dependencies = [
  "colmat 0.36.0",
  "num-complex",
@@ -2303,7 +2303,7 @@ dependencies = [
 
 [[package]]
 name = "tsci-specials"
-version = "0.1.0"
+version = "0.17.0"
 dependencies = [
  "astro-float-num",
  "colmat 0.36.0",

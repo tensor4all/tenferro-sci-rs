@@ -10,7 +10,6 @@ readme = "README.md"
 documentation = "https://docs.rs/tsci-optimize"
 keywords = ["optimization", "lbfgs", "nelder-mead", "line-search", "scipy"]
 categories = ["mathematics", "science"]
-publish = false
 
 [package.metadata.docs.rs]
 all-features = true

@@ -9,7 +9,6 @@ authors = [
     "GiggleLiu <cacate0129@gmail.com>",
     "Satoshi Terasaki <https://github.com/terasakisatoshi>",
 ]
-publish = false
 readme = "README.md"
 repository.workspace = true
 homepage = "https://tensor4all.org/tenferro-rs/"
