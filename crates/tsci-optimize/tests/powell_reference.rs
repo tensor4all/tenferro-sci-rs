@@ -11,6 +11,7 @@ type Row = HashMap<String, String>;
 const REPLAY_RTOL: f64 = 1e-8;
 const ENTROPY_RTOL: f64 = 1e-4;
 const ENTROPY_MAXFEV_MARGIN: usize = 40;
+const MIXED_INF_MAXFEV_MARGIN: usize = 5;
 
 fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/powell")
@@ -194,6 +195,15 @@ fn powell_replays_scipy_reference_runs() {
             assert!(
                 difference <= ENTROPY_MAXFEV_MARGIN,
                 "{id}: nfev {}, expected {expected_nfev} within {ENTROPY_MAXFEV_MARGIN} (flat x0 direction)",
+                report.evaluations
+            );
+        } else if id == "squares5_mixed_inf"
+            && !cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        {
+            let difference = report.evaluations.abs_diff(expected_nfev);
+            assert!(
+                difference <= MIXED_INF_MAXFEV_MARGIN,
+                "{id}: nfev {}, expected {expected_nfev} within {MIXED_INF_MAXFEV_MARGIN} (platform libm atan/tan in half-infinite line search)",
                 report.evaluations
             );
         } else {

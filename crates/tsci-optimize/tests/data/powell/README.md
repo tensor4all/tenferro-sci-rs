@@ -16,13 +16,19 @@ bounded Powell tests), plus Rosenbrock, a bound-active quadratic, a custom
 
 ## Platform note
 
-Some Brent line-search stopping counts depend on platform floating-point/libm
-details: on Linux x86_64, `squares5_mixed_inf` evaluates the objective `779`
-times (matching this crate's scalar Rust replay) and `entropy_unbounded`
-evaluates `104` times, whereas macOS ARM64 SciPy evaluates `784` and `105`
-times respectively. The committed tables are therefore canonical for pinned
-SciPy 1.16.3 / NumPy 2.3.5 on Linux x86_64, and `squares5_mixed_inf` keeps an
-exact `nfev` check rather than loosening the tolerance.
+Some Brent line-search stopping counts depend on platform floating-point/`libm`
+details. In particular, `squares5_mixed_inf` has half-infinite bounds, so
+Powell's line search maps the search interval through `atan`/`tan`, which calls
+the platform `libm` in both SciPy and Rust (`f64::atan`/`f64::tan`): on Linux
+x86_64 (glibc `libm`), both SciPy and this crate's Rust replay evaluate
+`squares5_mixed_inf` `779` times (and SciPy evaluates `entropy_unbounded` `104`
+times), whereas on macOS ARM64 (Apple `libm`), both SciPy and this crate's Rust
+replay evaluate `squares5_mixed_inf` `784` times (and SciPy evaluates
+`entropy_unbounded` `105` times). The committed tables are therefore canonical
+for pinned SciPy 1.16.3 / NumPy 2.3.5 on Linux x86_64: `tests/powell_reference.rs`
+enforces exact `nfev` (`779`) for `squares5_mixed_inf` on Linux x86_64 and allows
+a margin of `5` evaluations on other platforms to cover the observed `779`/`784`
+`libm` difference.
 
 Even across Linux x86_64 CPUs, NumPy's SIMD `exp` differs by 1 ULP between
 AVX2 and AVX-512 (as on GitHub Actions `ubuntu-24.04` runners). On
@@ -57,6 +63,12 @@ by this crate's scalar arithmetic. For `entropy_unbounded` and
   Linux x86_64; SciPy's own test allows up to `136` calls), because the
   flat-direction Brent search stops at a different point of the numerical
   plateau. `entropy_bounded` matches `nfev` exactly (`153`).
+
+For `squares5_mixed_inf`, `nfev` matches the committed Linux x86_64 count
+(`779`) exactly on Linux x86_64 and allows a margin of `5` evaluations on other
+platforms (covering `784` on macOS ARM64 from platform `libm` `atan`/`tan` in
+the half-infinite line search); `x`, `fun`, `direc`, `nit`, and `status` still
+use the default `1e-8` / exact checks on every platform.
 
 All other cases match `x`, `fun`, `direc`, `allvecs`, `nit`, `nfev`, and
 `status` within `1e-8` (and counts exactly) against the canonical Linux x86_64
