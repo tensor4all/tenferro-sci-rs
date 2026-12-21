@@ -346,3 +346,108 @@ fn cuda_in_place_reserves_no_grid_sized_scratch() {
     drop(output);
     println!("grid {grid_bytes} in_place {in_place} out_of_place {out_of_place}");
 }
+
+/// An imported read-only CUDA buffer (for example from a read-only DLPack
+/// import or active read-only export) must be rejected by in-place cuFFT
+/// before planning or writing, while an owned writable CUDA buffer with the
+/// same payload succeeds and matches CPU in-place FFT.
+#[test]
+#[ignore = "requires CUDA cuFFT hardware and library"]
+fn cuda_in_place_rejects_imported_read_only_storage_while_owned_writable_succeeds() {
+    use tenferro_tensor::{
+        AllocationDomainId, AllocationId, BackendStorage, DeviceId, DeviceKind, Error,
+        GpuBackendKind, MemoryKind, Placement, StorageBuffer, TypedTensor,
+    };
+
+    #[derive(Debug)]
+    struct ImportedReadOnlyCudaStorage {
+        len: usize,
+        domain: AllocationDomainId,
+        id: AllocationId,
+    }
+
+    impl BackendStorage<Complex64> for ImportedReadOnlyCudaStorage {
+        fn backend_family(&self) -> &'static str {
+            "cuda"
+        }
+
+        fn len(&self) -> usize {
+            self.len
+        }
+
+        fn allocation_domain(&self) -> Option<AllocationDomainId> {
+            Some(self.domain)
+        }
+
+        fn allocation_id(&self) -> Option<AllocationId> {
+            Some(self.id)
+        }
+
+        fn is_read_only(&self) -> bool {
+            true
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    let mut cuda = support::cuda_engine();
+    let mut cpu = CpuEngine::serial();
+    let mut executor = FftExecutor::default();
+    let options = FftOptions::default().axis(-1).norm(FftNorm::Backward);
+    let host = complex_f64(&[3, 4], 0.5);
+
+    // 1. Imported read-only CUDA storage in the same allocation domain is rejected
+    //    with Error::ReadOnlyStorage (RuntimeState) before any plan is cached.
+    let placement = Placement {
+        memory_kind: MemoryKind::Device,
+        device: Some(DeviceId {
+            kind: DeviceKind::Gpu(GpuBackendKind::Cuda),
+            ordinal: cuda.runtime().device_ordinal(),
+        }),
+        cpu_affinity: None,
+    };
+    let mut imported_read_only = TypedTensor::<Complex64>::from_buffer_col_major(
+        vec![3, 4],
+        StorageBuffer::Backend(Box::new(ImportedReadOnlyCudaStorage {
+            len: 12,
+            domain: cuda.runtime().allocation_domain_id(),
+            id: AllocationId::from_backend_id(9_999),
+        })),
+        placement,
+    )
+    .unwrap();
+    let write = TypedTensorWrite::from_tensor(&mut imported_read_only).into_tensor_write();
+    assert!(write.is_read_only());
+    let err = executor
+        .fft_in_place(write, &options, &mut cuda)
+        .expect_err("imported read-only CUDA storage must be rejected by in-place cuFFT");
+    assert!(
+        matches!(err, Error::ReadOnlyStorage { .. }),
+        "expected Error::ReadOnlyStorage, got: {err:?}"
+    );
+    assert_eq!(err.kind(), ErrorKind::RuntimeState);
+    assert_eq!(
+        support::engine_cache_stats(&mut cuda).entries,
+        0,
+        "read-only rejection must happen before caching a cuFFT plan"
+    );
+
+    // 2. Owned writable control with the same shape/values succeeds in place on the
+    //    same engine and matches the CPU in-place reference.
+    let mut owned = support::upload_cuda(&cuda, &host);
+    let owned_write = TensorWrite::from_tensor(&mut owned);
+    assert!(!owned_write.is_read_only());
+    executor
+        .fft_in_place(owned_write, &options, &mut cuda)
+        .expect("owned writable CUDA buffer must succeed in-place");
+    support::assert_cuda_resident(&owned, cuda.runtime().allocation_domain_id());
+
+    let mut expected = host.duplicate().unwrap();
+    executor
+        .fft_in_place(TensorWrite::from_tensor(&mut expected), &options, &mut cpu)
+        .unwrap();
+    let actual = support::download_cuda(&cuda, &owned).unwrap();
+    assert_host_close(&actual, &expected, 1.0e-12);
+}

@@ -129,6 +129,7 @@ pub(crate) fn execute_c2c_with_limit(
     work_area_limit: usize,
 ) -> tenferro_tensor::Result<()> {
     validate_cuda_read_domain(&data.as_read(), engine.runtime().allocation_domain_id())?;
+    data.ensure_writable(op)?;
     if !data.is_col_major_contiguous()? {
         return Err(tenferro_tensor::Error::unsupported(
             op,
