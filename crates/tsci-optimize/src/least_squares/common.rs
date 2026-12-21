@@ -533,7 +533,7 @@ fn loss_terms(loss: Loss, f: f64, f_scale: f64) -> (f64, f64, f64) {
                 let inv4 = inv2 * inv2;
                 (
                     inv4 / (1.0 + inv4),
-                    inv2 * (inv2 - 3.0) / ((1.0 + inv2) * (1.0 + inv2)),
+                    inv4 * (inv4 - 3.0) / ((1.0 + inv4) * (1.0 + inv4)),
                 )
             };
             (cost, rho1, curvature)
@@ -594,5 +594,33 @@ pub(super) fn resolve_scale(
             let scale_inv = scale.iter().map(|value| 1.0 / value).collect();
             (scale.clone(), scale_inv, false)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arctan_loss_curvature_matches_analytic_formula_across_u_one() {
+        for &u in &[0.5_f64, 1.0, 1.0 + 1e-9, 2.0, 10.0] {
+            let f_scale = 1.5;
+            let f = u * f_scale;
+            let (_, rho1, curvature) = loss_terms(Loss::Arctan, f, f_scale);
+            let u4 = u.powi(4);
+            let expected_rho1 = 1.0 / (1.0 + u4);
+            let expected_curvature = (1.0 - 3.0 * u4) / ((1.0 + u4) * (1.0 + u4));
+            assert!(
+                (rho1 - expected_rho1).abs() <= 1e-14 * expected_rho1.abs().max(1.0),
+                "u={u}: got rho1={rho1}, expected {expected_rho1}"
+            );
+            assert!(
+                (curvature - expected_curvature).abs() <= 1e-14 * expected_curvature.abs().max(1.0),
+                "u={u}: got curvature={curvature}, expected {expected_curvature}"
+            );
+        }
+        let (_, rho1_huge, curvature_huge) = loss_terms(Loss::Arctan, 1e100, 1.0);
+        assert!(rho1_huge.is_finite() && rho1_huge == 0.0);
+        assert!(curvature_huge.is_finite() && curvature_huge == 0.0);
     }
 }

@@ -31,11 +31,22 @@ SciPy `None` (`ftol`/`xtol`/`gtol`, stored as disabled `0.0` in Rust) or no
 explicit cap (`max_nfev`).
 
 The generator `--check` compares the structural columns exactly and floats
-with relative tolerance `1e-7` and absolute tolerance `1e-12`, plus recorded
+with relative tolerance `1e-7` and absolute tolerance `1e-12`, plus 11 recorded
 per-cell exceptions in `RUNS_EXCEPTIONS` (`scripts/gen_least_squares_trf_reference.py`)
 for cross-platform / BLAS-kernel float drift in SciPy's own `trf`/`dogbox`
-solvers on near-zero residuals/gradients and finite-difference `soft_l1` rows.
-The Rust test
+solvers between the committed macOS aarch64 (Accelerate) table and Linux x86_64
+(OpenBLAS). The `1e-12` absolute floor absorbs machine-epsilon noise around zero
+(`trf_rosen_cropped_bounds` `cost ~ 6.6e-15`, `trf_near_rank` `fun ~ -7.4e-10` /
+`optimality ~ 7.1e-9`, and `trf_exp_noise01_loss_soft_l1` `optimality ~ 5.0e-9`);
+the recorded exceptions cover `trf_rosen_cropped_bounds` (`fun ~ -1.15e-7`,
+`optimality ~ 2.67e-6`, rel up to `4.7e-4`, bound `2e-3`), near-zero `optimality`
+on `ftol` stops (`trf_exp_noise1_loss_huber ~ 4.15e-5`,
+`dogbox_exp_noise01_loss_arctan ~ 1.13e-5`, `dogbox_exp_noise1_loss_huber ~ 8.40e-5`,
+rel up to `2.1e-6`, bounds `1e-6..1e-5`), and the 2-point finite-difference
+`soft_l1` rows (`trf_exp_noise1_loss_soft_l1_fd` and
+`dogbox_exp_noise1_loss_soft_l1_fd`: `x`/`fun` rel up to `4.5e-7`, bounds
+`5e-7..2e-6`; `optimality ~ 3.37e-5` / `2.91e-6`, abs up to `2.9e-7`, rel up to
+`8.9e-3` / `9.8e-2`, bounds `3e-2` / `0.25`). The Rust test
 `tests/least_squares_trf_reference.rs` compares `status`, `nfev`, and `njev`
 exactly, `x`, `fun`, and `cost` with relative tolerance `1e-6` and absolute
 tolerance `1e-9`, and `optimality` with relative tolerance `1e-6` and absolute
