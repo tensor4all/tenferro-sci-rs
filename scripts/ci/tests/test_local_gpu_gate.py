@@ -248,6 +248,23 @@ class PublishTests(unittest.TestCase):
             with self.subTest(output=output):
                 self.assertEqual(gate.test_summaries(output), [line])
 
+    def test_executed_cuda_cases_are_extracted_and_skip_ignored_lines(self) -> None:
+        output = (
+            "test cpu_only_case ... ok\n"
+            "test in_place::cuda_in_place_rejects_imported_read_only_storage_while_owned_writable_succeeds ... \x1b[32mok\x1b[0m\n"
+            "test cuda_tropical_dot_general_max_plus_and_min_plus_match_cpu ... ignored\n"
+            "test cufft_c2c_matches_cpu ... ok\n"
+            "test cuda_eager_tensor::cuda_einsum_ownership_copies_stay_resident ... FAILED\n"
+        )
+        self.assertEqual(
+            gate.executed_cuda_cases(output),
+            [
+                "in_place::cuda_in_place_rejects_imported_read_only_storage_while_owned_writable_succeeds (ok)",
+                "cufft_c2c_matches_cpu (ok)",
+                "cuda_eager_tensor::cuda_einsum_ownership_copies_stay_resident (FAILED)",
+            ],
+        )
+
 
 class PublishFlowTests(unittest.TestCase):
     """`publish` posts the record and dispatches the relay, or touches nothing."""
@@ -402,6 +419,27 @@ class EvidenceBodyTests(unittest.TestCase):
                                   steps=steps)
         self.assertNotIn(gate.marker_line(SHA), body)
         self.assertTrue(body.startswith(f"<!-- local-gpu-gate:v1:{SHA}:failed -->"))
+
+    def test_body_includes_executed_cuda_cases_when_present(self) -> None:
+        env = {"CUDARC_CUDA_VERSION": "12080", "TENFERRO_CUDA_ARTIFACT_CACHE": "~/c"}
+        steps = [("CUDA tests", ["cargo", "test"], env)]
+        facts = {"gpus": "A100", "driver_cuda": "12.9", "toolkit": "12.6"}
+        cases = [
+            "in_place::cuda_in_place_rejects_imported_read_only_storage_while_owned_writable_succeeds (ok)",
+            "cuda_tropical_dot_general_max_plus_and_min_plus_match_cpu (ok)",
+        ]
+        body = gate.evidence_body(
+            sha=SHA,
+            passed=True,
+            facts=facts,
+            env=env,
+            results=[("CUDA tests", ["cargo", "test"], 0, ["test result: ok. 2 passed"])],
+            steps=steps,
+            cuda_cases=cases,
+        )
+        self.assertIn("Executed CUDA test cases (2)", body)
+        for case in cases:
+            self.assertIn(case, body)
 
 
 if __name__ == "__main__":

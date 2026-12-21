@@ -9,15 +9,18 @@ come from `scripts/ci/gpu_crates.txt`.
     python3 scripts/ci/local_gpu_gate.py run                 # on the GPU host, at the PR head
     python3 scripts/ci/local_gpu_gate.py publish --pr 1234   # after the head is pushed
 
-`run` builds every crate listed in `gpu_crates.txt` with its `cuda` feature and
-runs `cargo test --profile ci` on them, then writes an evidence record keyed by
-the commit to `target/local-gpu-gate/<sha>.json`. It refuses to run while the
-list is empty: a pass that tested nothing is not evidence. `publish` posts that
-record as a PR comment whose first line is the marker
-`<!-- local-gpu-gate:v1:<sha>:passed -->` and dispatches `local-gpu-gate.yml` on
-trusted `main`, whose `relay` step re-verifies the dispatching account's role,
-the PR, its `gpu-validated-locally` label, its head SHA and the comment, and only
-then publishes the `CI GPU gate` check run on the head.
+`run` builds every crate listed in `gpu_crates.txt` with its `cuda` feature (plus
+required extra features such as `autodiff` for `tenferro-fft` and
+`tenferro-einsum`) and runs `cargo test --profile ci --lib --tests -- --include-ignored`
+on them so ignored on-device CUDA cases actually execute, then writes an
+evidence record keyed by the commit to `target/local-gpu-gate/<sha>.json`. It
+refuses to run while the list is empty: a pass that tested nothing is not
+evidence. `publish` posts that record as a PR comment whose first line is the
+marker `<!-- local-gpu-gate:v1:<sha>:passed -->` and dispatches
+`local-gpu-gate.yml` on trusted `main`, whose `relay` step re-verifies the
+dispatching account's role, the PR, its `gpu-validated-locally` label, its head
+SHA and the comment, and only then publishes the `CI GPU gate` check run on the
+head.
 
 A push moves the head, the published check stays on the old SHA, and the new head
 needs a new local run. The check is advisory until branch protection says
@@ -230,6 +233,24 @@ def test_summaries(text: str) -> list[str]:
             if re.match(r"^\s*test result: ", line)]
 
 
+CUDA_CASE_LINE = re.compile(
+    r"^\s*test\s+(\S*(?:cuda|cufft)\S*)\s+\.\.\.\s+(ok|FAILED)\s*$",
+    re.IGNORECASE,
+)
+
+
+def executed_cuda_cases(text: str) -> list[str]:
+    """The executed CUDA/cuFFT test cases (`<name> (<status>)`) from `cargo test` output."""
+
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    cases = []
+    for line in plain.splitlines():
+        match = CUDA_CASE_LINE.match(line)
+        if match:
+            cases.append(f"{match.group(1)} ({match.group(2)})")
+    return cases
+
+
 def stream(command: Sequence[str], env: dict[str, str], log: Path) -> tuple[int, str]:
     """Run `command`, echoing and logging its output; return the code and output."""
 
@@ -323,7 +344,8 @@ def redact_home(text: str) -> str:
 def evidence_body(*, sha: str, passed: bool, facts: dict[str, str],
                   env: dict[str, str],
                   results: Sequence[tuple[str, Sequence[str], int, Sequence[str]]],
-                  steps: Sequence[tuple[str, Sequence[str], dict[str, str]]]) -> str:
+                  steps: Sequence[tuple[str, Sequence[str], dict[str, str]]],
+                  cuda_cases: Sequence[str] = ()) -> str:
     """The public PR comment for one run (no private paths; Host line is intended)."""
 
     verdict = "passed" if passed else "failed"
@@ -346,6 +368,16 @@ def evidence_body(*, sha: str, passed: bool, facts: dict[str, str],
     for name, *_ in steps:
         if name not in ran:
             lines.append(f"| {name} | NOT RUN (an earlier step failed) | |")
+    if cuda_cases:
+        lines += [
+            "",
+            f"<details><summary>Executed CUDA test cases ({len(cuda_cases)})</summary>",
+            "",
+            "```text",
+            *cuda_cases,
+            "```",
+            "</details>",
+        ]
     lines += ["", "Commands:", "", "```text"]
     lines += [shlex.join(command) for _, command, *_ in results]
     lines += ["```"]
@@ -384,10 +416,12 @@ def run(args: argparse.Namespace) -> int:
     steps = lane_steps(crates, env, args.jobs)
 
     results = []
+    cuda_cases: list[str] = []
     passed = True
     for name, command, step_env in steps:
         code, output = stream(command, step_env, log)
         results.append((name, command, code, test_summaries(output)))
+        cuda_cases.extend(executed_cuda_cases(output))
         if code != 0:
             passed = False
             break
@@ -399,7 +433,7 @@ def run(args: argparse.Namespace) -> int:
         return 2
 
     body = evidence_body(sha=sha, passed=passed, facts=facts, env=env,
-                         results=results, steps=steps)
+                         results=results, steps=steps, cuda_cases=cuda_cases)
     record = {
         "sha": sha,
         "passed": passed,
@@ -408,6 +442,7 @@ def run(args: argparse.Namespace) -> int:
         "toolkit": facts["toolkit"],
         "commands": [shlex.join(command) for _, command, *_ in results],
         "summaries": {name: list(summary) for name, _, _, summary in results},
+        "cuda_cases": cuda_cases,
         "body": body,
     }
     (out / f"{sha}.json").write_text(json.dumps(record, indent=2))

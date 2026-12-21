@@ -15,13 +15,14 @@ layout handling, errors, and omissions of each transform.
 CPU transforms use RustFFT by default and can select FFTW at runtime. The
 CUDA path uses cuFFT. WebGPU, Metal, and
 the Apple shared CPU/Metal path are not provided today; see
-[Devices and GPU](devices-and-gpu.md). The public API is ordinary Rust trait methods, so most users do not need to
+[Devices and GPU](https://github.com/tensor4all/tenferro-rs/blob/main/docs/guides/devices-and-gpu.md). The public API is ordinary Rust trait methods, so most users do not need to
 work with the lower-level extension machinery directly.
 
 ## Setup
 
-When working from a local checkout, use paths that match your project layout.
-For a scratch crate created directly inside the `tenferro-rs` checkout, include
+When working from a local `tenferro-sci-rs` checkout, use a local path for
+`tenferro-fft` alongside the released `0.16.0` core crates from crates.io. For
+a scratch crate created directly inside the `tenferro-sci-rs` checkout, include
 an empty `[workspace]` table:
 
 ```toml
@@ -33,10 +34,10 @@ Then add the dependencies:
 ```toml
 [dependencies]
 num-complex = "0.4"
-tenferro-runtime = { path = "../crates/tenferro-runtime" }
-tenferro-tensor = { path = "../crates/tenferro-tensor" }
-tenferro-cpu = { path = "../crates/tenferro-cpu" }
-tenferro-ad = { path = "../crates/tenferro-ad" }
+tenferro-runtime = "0.16.0"
+tenferro-tensor = "0.16.0"
+tenferro-cpu = "0.16.0"
+tenferro-ad = "0.16.0"
 tenferro-fft = { path = "../crates/tenferro-fft", features = ["autodiff"] }
 ```
 
@@ -47,7 +48,7 @@ local build can take a few minutes on a fresh machine.
 
 For FFTW on CPU, enable the `fftw` feature and install both FFTW 3 precisions.
 Load the provider with `Fftw::load` and select it on your CPU engine with
-`Fftw::install`. The [crate README](https://github.com/tensor4all/tenferro-rs/blob/main/crates/tenferro-fft/README.md)
+`Fftw::install`. The [crate README](../../crates/tenferro-fft/README.md)
 shows a complete setup, threading options, and licensing terms.
 
 Loading the FFTW provider calls `fftw_make_planner_thread_safe`, so FFTW's own
@@ -245,8 +246,7 @@ an A100 or another configured CUDA host:
 TENFERRO_REQUIRE_CUDA=1 \
 CUDA_PATH=/usr/local/cuda \
 LD_LIBRARY_PATH=/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-} \
-cargo run -p tenferro-tutorial-code --no-default-features \
-  --features cuda,doc-snippets --bin cuda_fft
+cargo run -p tenferro-fft --features cuda --example cuda_fft
 ```
 
 CUDA supports one-dimensional transforms with these dtype combinations:
@@ -441,7 +441,7 @@ the extension.
 
 Every FFT is real-linear, so the registered extension rules give each
 transform a JVP that applies the same transform to the tangent. VJPs apply the
-adjoint under the cotangent convention of [Complex Autodiff](complex-ad.md)
+adjoint under the cotangent convention of [Complex Autodiff](https://github.com/tensor4all/tenferro-rs/blob/main/docs/guides/complex-ad.md)
 (`<a, b> = Re(conj(a) * b)`), with the normalization swapped (`Backward` and
 `Forward` exchange, `Ortho` stays):
 
@@ -471,11 +471,11 @@ the same `AdContext`.
 
 ## Status
 
-`tenferro-fft` currently lives in the top-level `tenferro-fft` crate. It
+`tenferro-fft` lives in `crates/tenferro-fft` in this workspace. It
 supports `fft`, `ifft`, `rfft`, `irfft` and the multidimensional `fftn`,
 `ifftn`, `rfftn`, `irfftn` through CPU RustFFT on host tensors and CUDA cuFFT
 on exact CUDA residency. A multidimensional transform runs one one-axis
 transform per axis, with the intermediate spectra kept on the device.
 
 For the general extension mechanism, see
-[Custom Tensor Operations](custom-operations.md).
+[Custom Tensor Operations](https://github.com/tensor4all/tenferro-rs/blob/main/docs/guides/custom-operations.md).

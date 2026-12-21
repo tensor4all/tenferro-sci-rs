@@ -123,4 +123,4 @@ Only fixed-shape extension plans that expand to the supported standard
 operation subset can use this path. Dynamic extension-runtime execution still
 runs through `Runtime::prepare` / `Runtime::run` with installed extension modules. For the full environment setup and
 the external OpenXLA execution check for this generated einsum module, see the
-[XLA and PJRT guide](../guides/xla.md).
+[XLA and PJRT guide](https://github.com/tensor4all/tenferro-rs/blob/main/docs/guides/xla.md).

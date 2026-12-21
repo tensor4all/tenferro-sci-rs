@@ -1,7 +1,7 @@
 # Einsum
 
 For choosing between ordinary calls, compatible plan reuse and programmatic
-labels, start with [Ordinary calls and prepared execution](ordinary-and-prepared-execution.md).
+labels, start with [Ordinary calls and prepared execution](https://github.com/tensor4all/tenferro-rs/blob/main/docs/guides/ordinary-and-prepared-execution.md).
 
 `einsum` is a standard extension, not part of `tenferro` core. Add the
 `tenferro-einsum` crate and import its operation traits. The spec is a string
@@ -24,10 +24,11 @@ einsum extension ops. The generated
 [operation registry](../spec/generated/api-ops.md#einsum) states the layout,
 error, and omission contract of each entry.
 
-When working from a local checkout, use paths that match your project layout.
-For a scratch crate created directly inside the `tenferro-rs` checkout, include
-an empty `[workspace]` table so Cargo does not try to enroll it in the parent
-workspace:
+When working from a local `tenferro-sci-rs` checkout, use a local path for
+`tenferro-einsum` alongside the released `0.16.0` core crates from crates.io.
+For a scratch crate created directly inside the `tenferro-sci-rs` checkout,
+include an empty `[workspace]` table so Cargo does not try to enroll it in the
+parent workspace:
 
 ```toml
 [workspace]
@@ -37,13 +38,13 @@ Then add the dependencies:
 
 ```toml
 [dependencies]
-tenferro-runtime = { path = "../crates/tenferro-runtime" }
-tenferro-tensor = { path = "../crates/tenferro-tensor" }
-tenferro-cpu = { path = "../crates/tenferro-cpu" }
+tenferro-runtime = "0.16.0"
+tenferro-tensor = "0.16.0"
+tenferro-cpu = "0.16.0"
 tenferro-einsum = { path = "../crates/tenferro-einsum", features = ["autodiff"] }
 
 # Only needed for EagerTensor/autodiff examples.
-tenferro-ad = { path = "../crates/tenferro-ad" }
+tenferro-ad = "0.16.0"
 num-complex = "0.4"
 ```
 
@@ -70,7 +71,7 @@ turning them into a standalone `src/main.rs`.
 Most examples on this page use `CpuEngine::serial()` because their work is
 tiny. Production code builds one pooled engine,
 `CpuEngine::new(Pool::builder().threads(n).build()?)`, and passes it to every
-call; see [CPU Execution and Thread Pools](cpu-execution.md).
+call; see [CPU Execution and Thread Pools](https://github.com/tensor4all/tenferro-rs/blob/main/docs/guides/cpu-execution.md).
 
 ## Concrete Tensor And TypedTensor
 
@@ -229,7 +230,7 @@ the transpose and `EinsumOptions::conj` carries the conjugation, one entry per
 operand: `"ki,kj->ij"` with the mask `[Yes, No]` is `A^H B`, `"ik,jk->ij"` with
 `[No, Yes]` is `A B^H`. For a two-operand product, `dot_general_with` and
 `DotGeneralOptions` pass the conjugation straight to the CPU contraction kernel;
-see [Conjugated Products](linear-algebra.md#conjugated-products).
+see [Conjugated Products](https://github.com/tensor4all/tenferro-rs/blob/main/docs/guides/linear-algebra.md#conjugated-products).
 
 The einsum mask conjugates the selected operand into a temporary before the
 contraction; it never builds a transpose. A plan prepared with
