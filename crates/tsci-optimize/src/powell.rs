@@ -550,7 +550,7 @@ where
                     Ok(ScalarStep::Evaluate(request)) => {
                         let point = scalar_point(&run, request.x, ctx);
                         self.scalar = Some(run);
-                        self.request(ctx, point, Pending::Line);
+                        self.request(point, Pending::Line);
                     }
                     Ok(ScalarStep::Done(report)) => self.handle_line_done(ctx, report, run),
                     Err(_) => self.finish(),
@@ -669,14 +669,13 @@ where
         self.terminated
     }
 
-    fn request(&mut self, ctx: &mut V::Ctx, point: V, pending: Pending<V>) {
+    fn request(&mut self, point: V, pending: Pending<V>) {
         if self.evaluations >= self.maxfev {
             self.scalar = None;
             self.pending = None;
             self.finish();
             return;
         }
-        let _ = ctx;
         self.candidate = point;
         self.pending = Some(pending);
     }
@@ -765,7 +764,7 @@ where
         };
         let point = scalar_point(&run, request.x, ctx);
         self.scalar = Some(run);
-        self.request(ctx, point, Pending::Line);
+        self.request(point, Pending::Line);
     }
 
     fn handle_line_done(&mut self, ctx: &mut V::Ctx, report: ScalarReport, run: ScalarRun<V>) {
@@ -849,7 +848,6 @@ where
         let mut x2 = self.x.clone();
         x2.axpy(ctx, scale, &direc1);
         self.request(
-            ctx,
             x2,
             Pending::Extrapolation {
                 fx: self.fx,

@@ -363,9 +363,9 @@ pub enum StartError {
         /// Number of offset entries.
         actual: usize,
     },
-    /// The finite-difference numerical gradient failed on the starting point.
-    #[error("numerical gradient failed at the starting point")]
-    NumericalGradient,
+    /// An evaluation failed: a gradient dimension mismatch or a numerical-gradient failure.
+    #[error("evaluation failed")]
+    Evaluation,
 }
 
 /// Error from answering a TNC evaluation request.
@@ -2335,7 +2335,7 @@ fn numeric_bounds(options: &TncOptions, n: usize) -> Result<FiniteDiffBounds, St
             upper[i] = hi.unwrap_or(f64::INFINITY);
         }
     }
-    FiniteDiffBounds::new(lower, upper).map_err(|_| StartError::NumericalGradient)
+    FiniteDiffBounds::new(lower, upper).map_err(|_| StartError::Evaluation)
 }
 
 struct CachedPoint<V> {
@@ -2396,7 +2396,7 @@ where
                 };
                 state
                     .tell(value, &gradient)
-                    .map_err(|_| StartError::NumericalGradient)?;
+                    .map_err(|_| StartError::Evaluation)?;
             }
             Step::Converged(code) => break code,
         }
@@ -2409,7 +2409,6 @@ where
         cache.valid = true;
         cache.gradient_valid = true;
     }
-    let _ = cache.gradient_valid;
     Ok(Report::from_state(
         &state,
         code,
@@ -2483,7 +2482,7 @@ where
                 },
                 &options,
             )
-            .map_err(|_| StartError::NumericalGradient)?;
+            .map_err(|_| StartError::Evaluation)?;
             for i in 0..n {
                 cache.gradient.as_mut()[i] = jacobian.get(0, i).unwrap_or(f64::NAN);
             }
@@ -2507,7 +2506,7 @@ where
                 )?;
                 state
                     .tell(cache.value, &cache.gradient)
-                    .map_err(|_| StartError::NumericalGradient)?;
+                    .map_err(|_| StartError::Evaluation)?;
             }
             Step::Converged(code) => break code,
         }

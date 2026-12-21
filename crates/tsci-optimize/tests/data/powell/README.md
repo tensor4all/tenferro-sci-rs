@@ -42,8 +42,9 @@ All other cases match `x`, `fun`, `direc`, `allvecs`, `nit`, `nfev`, and
 
 - `callback`, `disp`, `messages`, and the stderr progress output are not
   provided, matching the other closure drivers in this crate.
-- `maxfev = 0` terminates with status 1 (`MaxEvaluations`) without evaluating
-  the objective; SciPy's wrapper raises `_MaxFuncCallError` before its loop.
+- `maxfev = 0` evaluates the starting point once (`nfev = 1`) and terminates
+  with status 1 (`MaxEvaluations`); SciPy's wrapper raises
+  `_MaxFuncCallError` on its initial `func(x)`.
 - If the extrapolation direction is all zeros while bounds are supplied,
   SciPy's `_line_for_search` reduces an empty array and raises; this crate
   returns `(0, 0)` and continues.

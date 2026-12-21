@@ -257,6 +257,25 @@ fn nan_objective_returns_nonfinite_status() {
 }
 
 #[test]
+fn zero_maxfev_evaluates_once_and_reports_max_evaluations() {
+    let config = PowellConfig::new(PowellOptions {
+        maxfev: Some(0),
+        ..PowellOptions::default()
+    })
+    .expect("valid config");
+    let report = minimize(
+        |_: &mut (), x: &Vec<f64>| x[0] * x[0],
+        vec![1.0],
+        &config,
+        &mut (),
+    )
+    .expect("valid start");
+    assert_eq!(report.evaluations, 1);
+    assert_eq!(report.termination, Termination::MaxEvaluations);
+    assert_eq!(report.status, 1);
+}
+
+#[test]
 fn bounded_powell_solution_lies_on_bounds() {
     let config = PowellConfig::new(PowellOptions {
         bounds: Some(vec![(Some(0.0), Some(1.0)), (Some(-1.0), Some(1.0))]),
