@@ -6,59 +6,26 @@ use tenferro_ad::{EagerRuntime, EagerTensor};
 use tenferro_cpu::CpuEngine;
 use tenferro_fft::FftOptions;
 use tenferro_fft::{EagerFftOps, FftNorm};
-use tenferro_gpu::cuda::gpu_available;
 use tenferro_runtime::{ExtensionCacheLimits, Tensor};
 use tenferro_tensor::{TensorDeviceTransfer, TensorRead};
 
-/// Whether `error` is the pending eager-runtime gap rather than a test failure.
-///
-/// `EagerRuntime::ensure_engine` registers CPU engine kinds only on this branch
-/// (`crates/tenferro-ad/src/eager_backend.rs`, `TODO(#2206 gpu)`), so an eager
-/// CUDA operation cannot run until that port lands. Every other error fails the
-/// test.
-#[cfg(feature = "autodiff")]
-fn cuda_eager_registration_missing(error: &tenferro_ad::Error) -> bool {
-    matches!(
-        error,
-        tenferro_ad::Error::Unsupported {
-            op: "EagerRuntime::ensure_engine",
-            ..
-        }
-    )
-}
-
-/// Create a CUDA eager leaf, returning `None` while the eager runtime cannot
-/// register CUDA engine kinds.
-///
-/// ponytail: the three eager CUDA FFT cases self-skip until `tenferro-ad`
-/// registers CUDA engine kinds (`eager_backend.rs`, `TODO(#2206 gpu)`); they
-/// start running unchanged as soon as that lands, and every other error still
-/// fails the test.
+/// Create a CUDA eager leaf, failing loudly if CUDA eager registration or
+/// upload fails so an ignored hardware test never returns `ok` silently.
 #[cfg(feature = "autodiff")]
 fn cuda_leaf(
     ctx: &std::sync::Arc<EagerRuntime>,
     engine: &mut tenferro_gpu::cuda::CudaEngine,
     tensor: Tensor,
-) -> Option<EagerTensor> {
-    match ctx.with_eager_session(engine, |session| session.constant_from(tensor)) {
-        Ok(leaf) => Some(leaf),
-        Err(error) if cuda_eager_registration_missing(&error) => {
-            eprintln!(
-                "skipped: tenferro-ad does not register CUDA engine kinds yet (TODO #2206 gpu)"
-            );
-            None
-        }
-        Err(error) => panic!("CUDA eager leaf creation failed: {error}"),
-    }
+) -> EagerTensor {
+    ctx.with_eager_session(engine, |session| session.constant_from(tensor))
+        .expect("CUDA eager leaf creation failed")
 }
 
 #[cfg(feature = "autodiff")]
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_eager_fft_rfft_irfft_select_cuda_and_keep_cpu_control_on_host() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut engine = support::cuda_engine();
@@ -68,10 +35,7 @@ fn cuda_eager_fft_rfft_irfft_select_cuda_and_keep_cpu_control_on_host() {
     let real_domain = TensorRead::from_tensor(&real_device)
         .allocation_domain()
         .unwrap();
-    let eager_real = match cuda_leaf(&ctx, &mut engine, real_device) {
-        Some(leaf) => leaf,
-        None => return,
-    };
+    let eager_real = cuda_leaf(&ctx, &mut engine, real_device);
     let eager_spectrum = ctx
         .with_eager_session(&mut engine, |session| session.rfft(&eager_real))
         .unwrap();
@@ -138,10 +102,7 @@ fn cuda_eager_fft_rfft_irfft_select_cuda_and_keep_cpu_control_on_host() {
     let complex_device = engine
         .upload_host_tensor(TensorRead::from_tensor(&complex_host))
         .unwrap();
-    let eager_complex = match cuda_leaf(&ctx, &mut engine, complex_device) {
-        Some(leaf) => leaf,
-        None => return,
-    };
+    let eager_complex = cuda_leaf(&ctx, &mut engine, complex_device);
     let eager_fft = ctx
         .with_eager_session(&mut engine, |session| session.fft(&eager_complex))
         .unwrap();
@@ -185,9 +146,7 @@ fn cuda_eager_fft_rfft_irfft_select_cuda_and_keep_cpu_control_on_host() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_eager_engine_cache_limit_reduction_evicts_and_preserves_results() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut engine = support::cuda_engine();
@@ -197,10 +156,7 @@ fn cuda_eager_engine_cache_limit_reduction_evicts_and_preserves_results() {
         .allocation_domain()
         .unwrap();
     let ctx = EagerRuntime::new().unwrap();
-    let input = match cuda_leaf(&ctx, &mut engine, device) {
-        Some(leaf) => leaf,
-        None => return,
-    };
+    let input = cuda_leaf(&ctx, &mut engine, device);
     let first = ctx
         .with_eager_session(&mut engine, |session| {
             let output = session.rfft(&input)?;
@@ -269,9 +225,7 @@ fn cuda_eager_engine_cache_limit_reduction_evicts_and_preserves_results() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_eager_zero_batch_returns_empty_outputs_without_engine_cache() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut engine = support::cuda_engine();
     let ctx = EagerRuntime::new().unwrap();
@@ -280,10 +234,7 @@ fn cuda_eager_zero_batch_returns_empty_outputs_without_engine_cache() {
     let domain = TensorRead::from_tensor(&device)
         .allocation_domain()
         .unwrap();
-    let input = match cuda_leaf(&ctx, &mut engine, device) {
-        Some(leaf) => leaf,
-        None => return,
-    };
+    let input = cuda_leaf(&ctx, &mut engine, device);
     let output = ctx
         .with_eager_session(&mut engine, |session| {
             session.fft_with(&input, &FftOptions::default().axis(1))
@@ -313,10 +264,7 @@ fn cuda_eager_zero_batch_returns_empty_outputs_without_engine_cache() {
     let real_device = engine
         .upload_host_tensor(TensorRead::from_tensor(&real_host))
         .unwrap();
-    let real_input = match cuda_leaf(&ctx, &mut engine, real_device) {
-        Some(leaf) => leaf,
-        None => return,
-    };
+    let real_input = cuda_leaf(&ctx, &mut engine, real_device);
     let real_output = ctx
         .with_eager_session(&mut engine, |session| {
             session.rfft_with(&real_input, &FftOptions::default().axis(2))

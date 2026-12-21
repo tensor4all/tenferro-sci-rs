@@ -2,15 +2,12 @@ use super::common::*;
 use super::support;
 use tenferro_cpu::CpuEngine;
 use tenferro_fft::{FftExecutor, FftNorm};
-use tenferro_gpu::cuda::gpu_available;
 use tenferro_tensor::{Tensor, TensorRead};
 
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_c2c_f32_f64_forward_inverse() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();
@@ -47,9 +44,7 @@ fn cuda_c2c_f32_f64_forward_inverse() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_c2c_explicit_three_by_four_case() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();
@@ -73,9 +68,7 @@ fn cuda_c2c_explicit_three_by_four_case() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_r2c_c2r_f32_f64() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();
@@ -112,9 +105,7 @@ fn cuda_r2c_c2r_f32_f64() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_real_fft_completes_even_and_odd_hermitian_spectrum() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();
@@ -142,9 +133,7 @@ fn cuda_real_fft_completes_even_and_odd_hermitian_spectrum() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_irfft_explicit_even_and_odd_lengths_c32_c64() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();
@@ -180,7 +169,7 @@ fn cuda_irfft_explicit_even_and_odd_lengths_c32_c64() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_zero_padding_matches_explicit_padding_real_and_complex() {
-    assert!(gpu_available(), "requires CUDA hardware");
+    support::require_cuda_device();
 
     let mut cuda = support::cuda_engine();
     let cases = [
@@ -243,9 +232,7 @@ fn cuda_zero_padding_matches_explicit_padding_real_and_complex() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_axes_final_middle_and_negative() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();
@@ -268,9 +255,7 @@ fn cuda_axes_final_middle_and_negative() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_multiple_interleaved_column_major_batches() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();
@@ -290,9 +275,7 @@ fn cuda_multiple_interleaved_column_major_batches() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_zero_transform_axis_with_nonzero_batch_is_padded_on_device() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();
@@ -346,9 +329,7 @@ fn cuda_zero_transform_axis_with_nonzero_batch_is_padded_on_device() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_lengths_equal_truncated_and_zero_padded() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();
@@ -384,9 +365,7 @@ fn cuda_lengths_equal_truncated_and_zero_padded() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_backward_forward_and_ortho_norms() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();

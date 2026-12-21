@@ -233,22 +233,133 @@ def test_summaries(text: str) -> list[str]:
             if re.match(r"^\s*test result: ", line)]
 
 
-CUDA_CASE_LINE = re.compile(
-    r"^\s*test\s+(\S*(?:cuda|cufft)\S*)\s+\.\.\.\s+(ok|FAILED)\s*$",
-    re.IGNORECASE,
-)
+TEST_CASE_LINE = re.compile(r"^\s*test\s+(\S+)\s+\.\.\.\s+(ok|FAILED)\s*$")
+
+# Exact libtest identities of the on-device CUDA hardware tests per crate.
+# Host-only tests whose names happen to contain `cuda` or `cufft` (for example
+# `cuda::tests::source_contract::cuda_sources_do_not_cross_the_explicit_transfer_boundary`)
+# are intentionally excluded and must never count as GPU evidence.
+EXPECTED_DEVICE_CASES: dict[str, tuple[str, ...]] = {
+    "tenferro-fft": (
+        "cuda::tests::canonicalization::cuda_padding_is_zero_c32",
+        "cuda::tests::canonicalization::cuda_padding_is_zero_c64",
+        "cuda::tests::canonicalization::cuda_padding_is_zero_f32",
+        "cuda::tests::canonicalization::cuda_padding_is_zero_f64",
+        "cuda::tests::ffi::cufft_library_is_loaded_once_per_process",
+        "cuda::tests::in_place::a_split_batch_matches_the_cpu_and_an_oversized_line_writes_nothing",
+        "cuda::tests::into_device_destinations_match_cpu_without_host_transfers",
+        "provider::tests::in_place_fft_visits_the_cuda_capability_once",
+        "cache::cuda_cufft_drop_and_reallocate_after_vendor_barrier_is_safe",
+        "cache::cuda_engine_cache_clear_and_eviction_are_safe_after_launch",
+        "cache::cuda_engine_cache_limit_reduction_evicts_and_preserves_results",
+        "cache::cuda_engine_plans_reuse_after_the_engine_is_moved",
+        "cache::cuda_engines_own_separate_plan_stores_keyed_by_runtime_identity",
+        "cache::cuda_plans_live_in_the_engine_not_the_caller_owned_cache",
+        "concrete::cuda_axes_final_middle_and_negative",
+        "concrete::cuda_backward_forward_and_ortho_norms",
+        "concrete::cuda_c2c_explicit_three_by_four_case",
+        "concrete::cuda_c2c_f32_f64_forward_inverse",
+        "concrete::cuda_irfft_explicit_even_and_odd_lengths_c32_c64",
+        "concrete::cuda_lengths_equal_truncated_and_zero_padded",
+        "concrete::cuda_multiple_interleaved_column_major_batches",
+        "concrete::cuda_r2c_c2r_f32_f64",
+        "concrete::cuda_real_fft_completes_even_and_odd_hermitian_spectrum",
+        "concrete::cuda_zero_padding_matches_explicit_padding_real_and_complex",
+        "concrete::cuda_zero_transform_axis_with_nonzero_batch_is_padded_on_device",
+        "eager::cuda_eager_engine_cache_limit_reduction_evicts_and_preserves_results",
+        "eager::cuda_eager_fft_rfft_irfft_select_cuda_and_keep_cpu_control_on_host",
+        "eager::cuda_eager_zero_batch_returns_empty_outputs_without_engine_cache",
+        "in_place::cuda_in_place_matches_cpu_and_into_for_every_axis_selection",
+        "in_place::cuda_in_place_plans_are_reused_and_separate_from_out_of_place_plans",
+        "in_place::cuda_in_place_plans_with_large_device_tables_are_not_retained",
+        "in_place::cuda_in_place_refusals_leave_data_unchanged_and_plan_nothing",
+        "in_place::cuda_in_place_rejects_imported_read_only_storage_while_owned_writable_succeeds",
+        "in_place::cuda_in_place_reserves_no_grid_sized_scratch",
+        "in_place::cuda_in_place_view_leaves_the_rest_of_its_allocation_unchanged",
+        "in_place::cuda_single_axis_in_place_round_trips",
+        "traced::cuda_runs_keep_cufft_plans_in_the_engine",
+        "traced::cuda_traced_execution_uses_explicit_engine_and_fft_module_registration",
+        "traced::cuda_traced_missing_extension_module_is_an_explicit_error",
+        "traced::cuda_traced_runtime_mismatch_is_rejected_without_host_fallback",
+        "traced::cuda_traced_zero_batch_returns_empty_outputs_without_engine_cache",
+        "validation::cuda_validation_rejects_host_foreign_integer_bool_and_invalid_lengths",
+        "zero_batch::cuda_zero_batch_returns_empty_resident_outputs_without_cache_entries",
+    ),
+    "tenferro-einsum": (
+        "cuda_eager_tensor::cuda_eager_three_operand_einsum_stays_resident",
+        "cuda_eager_tensor::cuda_einsum_ownership_copies_stay_resident",
+        "cuda_sampled_einsum::cuda_pairs_step_with_a_rank_eleven_result_matches_the_host_c64",
+        "cuda_sampled_einsum::cuda_pairs_step_with_a_rank_eleven_result_matches_the_host_f64",
+    ),
+    "tenferro-ext-tropical": (
+        "cuda_tropical_dot_general_max_plus_and_min_plus_match_cpu",
+    ),
+    "tenferro-gpu-smoke": (
+        "cufft_c2c_matches_cpu",
+    ),
+}
 
 
-def executed_cuda_cases(text: str) -> list[str]:
-    """The executed CUDA/cuFFT test cases (`<name> (<status>)`) from `cargo test` output."""
+def expected_device_cases(crates: Sequence[str]) -> list[str]:
+    """The exact on-device CUDA test identities expected for `crates`."""
+
+    cases: list[str] = []
+    seen: set[str] = set()
+    for crate in crates:
+        crate_cases = EXPECTED_DEVICE_CASES.get(crate)
+        if not crate_cases:
+            raise ValueError(
+                f"crate {crate!r} has no expected on-device CUDA cases registered in "
+                "EXPECTED_DEVICE_CASES"
+            )
+        for case in crate_cases:
+            if case in seen:
+                raise ValueError(f"duplicate expected CUDA test case: {case!r}")
+            seen.add(case)
+            cases.append(case)
+    return cases
+
+
+def audit_cuda_cases(
+    text: str,
+    expected_cases: Sequence[str],
+) -> tuple[list[str], list[str], list[str]]:
+    """Audit `cargo test` output against exact `expected_cases`.
+
+    Returns `(executed, missing, failed)` where:
+    - `executed` lists `"<exact_name> (<ok|FAILED>)"` for matched expected cases;
+    - `missing` lists expected cases with no `ok` or `FAILED` line;
+    - `failed` lists expected cases that reported `FAILED`.
+    """
 
     plain = re.sub(r"\x1b\[[0-9;]*m", "", text)
-    cases = []
+    expected_set = set(expected_cases)
+    executed: list[str] = []
+    statuses: dict[str, set[str]] = {}
     for line in plain.splitlines():
-        match = CUDA_CASE_LINE.match(line)
-        if match:
-            cases.append(f"{match.group(1)} ({match.group(2)})")
-    return cases
+        match = TEST_CASE_LINE.match(line)
+        if not match:
+            continue
+        name, status = match.group(1), match.group(2)
+        if name not in expected_set:
+            continue
+        executed.append(f"{name} ({status})")
+        statuses.setdefault(name, set()).add(status)
+    missing = [name for name in expected_cases if name not in statuses]
+    failed = [name for name in expected_cases if "FAILED" in statuses.get(name, ())]
+    return executed, missing, failed
+
+
+def executed_cuda_cases(
+    text: str,
+    expected_cases: Sequence[str] | None = None,
+) -> list[str]:
+    """The executed expected CUDA test cases (`<name> (<status>)`) from `cargo test` output."""
+
+    if expected_cases is None:
+        expected_cases = expected_device_cases(read_crates(CRATES_FILE))
+    executed, _, _ = audit_cuda_cases(text, expected_cases)
+    return executed
 
 
 def stream(command: Sequence[str], env: dict[str, str], log: Path) -> tuple[int, str]:
@@ -345,7 +456,8 @@ def evidence_body(*, sha: str, passed: bool, facts: dict[str, str],
                   env: dict[str, str],
                   results: Sequence[tuple[str, Sequence[str], int, Sequence[str]]],
                   steps: Sequence[tuple[str, Sequence[str], dict[str, str]]],
-                  cuda_cases: Sequence[str] = ()) -> str:
+                  cuda_cases: Sequence[str] = (),
+                  missing_cuda_cases: Sequence[str] = ()) -> str:
     """The public PR comment for one run (no private paths; Host line is intended)."""
 
     verdict = "passed" if passed else "failed"
@@ -378,6 +490,16 @@ def evidence_body(*, sha: str, passed: bool, facts: dict[str, str],
             "```",
             "</details>",
         ]
+    if missing_cuda_cases:
+        lines += [
+            "",
+            f"<details><summary>Missing expected CUDA test cases ({len(missing_cuda_cases)})</summary>",
+            "",
+            "```text",
+            *missing_cuda_cases,
+            "```",
+            "</details>",
+        ]
     lines += ["", "Commands:", "", "```text"]
     lines += [shlex.join(command) for _, command, *_ in results]
     lines += ["```"]
@@ -389,6 +511,12 @@ def run(args: argparse.Namespace) -> int:
     if not crates:
         print(f"{CRATES_FILE.relative_to(ROOT)} lists no crate: there is nothing to "
               "validate on a GPU, and an empty pass is not evidence.", file=sys.stderr)
+        return 2
+    try:
+        expected_cases = expected_device_cases(crates)
+    except ValueError as error:
+        print(f"{error}; refusing to run without expected on-device evidence.",
+              file=sys.stderr)
         return 2
     if dirty := git("status", "--porcelain"):
         print(f"The worktree is not clean; commit first:\n{dirty}", file=sys.stderr)
@@ -416,15 +544,33 @@ def run(args: argparse.Namespace) -> int:
     steps = lane_steps(crates, env, args.jobs)
 
     results = []
-    cuda_cases: list[str] = []
+    combined_output: list[str] = []
     passed = True
     for name, command, step_env in steps:
         code, output = stream(command, step_env, log)
         results.append((name, command, code, test_summaries(output)))
-        cuda_cases.extend(executed_cuda_cases(output))
+        combined_output.append(output)
         if code != 0:
             passed = False
             break
+    cuda_cases, missing_cases, failed_cases = audit_cuda_cases(
+        "".join(combined_output), expected_cases
+    )
+    if passed and (not expected_cases or missing_cases or failed_cases):
+        passed = False
+        if missing_cases:
+            print(
+                f"Expected on-device CUDA test cases did not execute ({len(missing_cases)} "
+                f"missing): {', '.join(missing_cases[:5])}"
+                + (" ..." if len(missing_cases) > 5 else ""),
+                file=sys.stderr,
+            )
+        if failed_cases:
+            print(
+                f"Expected on-device CUDA test cases failed ({len(failed_cases)}): "
+                f"{', '.join(failed_cases)}",
+                file=sys.stderr,
+            )
     # The build and tests read the worktree for a long time; evidence is valid
     # only if what they read is still exactly the commit it names.
     if passed and (git("rev-parse", "HEAD") != sha or git("status", "--porcelain")):
@@ -432,8 +578,16 @@ def run(args: argparse.Namespace) -> int:
               "Leave the worktree untouched while `run` executes.", file=sys.stderr)
         return 2
 
-    body = evidence_body(sha=sha, passed=passed, facts=facts, env=env,
-                         results=results, steps=steps, cuda_cases=cuda_cases)
+    body = evidence_body(
+        sha=sha,
+        passed=passed,
+        facts=facts,
+        env=env,
+        results=results,
+        steps=steps,
+        cuda_cases=cuda_cases,
+        missing_cuda_cases=missing_cases,
+    )
     record = {
         "sha": sha,
         "passed": passed,
@@ -442,7 +596,9 @@ def run(args: argparse.Namespace) -> int:
         "toolkit": facts["toolkit"],
         "commands": [shlex.join(command) for _, command, *_ in results],
         "summaries": {name: list(summary) for name, _, _, summary in results},
+        "expected_cuda_cases": expected_cases,
         "cuda_cases": cuda_cases,
+        "missing_cuda_cases": missing_cases,
         "body": body,
     }
     (out / f"{sha}.json").write_text(json.dumps(record, indent=2))

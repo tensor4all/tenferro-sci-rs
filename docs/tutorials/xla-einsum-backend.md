@@ -12,7 +12,7 @@ executor. The Rust API shown here produces StableHLO; the environment-gated
 OpenXLA test described below executes the same generated einsum module through
 `run_hlo_module` when that tool is configured.
 
-<!-- snippet-source: docs/tutorial-code/src/bin/xla_einsum_backend.rs -->
+<!-- snippet-source: crates/tenferro-einsum/examples/xla_einsum_backend.rs -->
 ```rust
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::TracedEinsumOps;

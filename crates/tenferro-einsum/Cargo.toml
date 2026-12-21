@@ -113,3 +113,7 @@ path = "tests/plan_cache_memory.rs"
 [[test]]
 name = "xla_lowering"
 path = "tests/xla_lowering.rs"
+
+[[test]]
+name = "doc_snippets"
+path = "tests/doc_snippets.rs"

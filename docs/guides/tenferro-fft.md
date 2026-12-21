@@ -125,7 +125,7 @@ execution session, verify that the result is still CUDA-resident, synchronize,
 and download only when host assertions are needed. The complete runnable
 example is the source of truth for this guide:
 
-<!-- snippet-source: docs/tutorial-code/src/bin/cuda_fft.rs -->
+<!-- snippet-source: crates/tenferro-fft/examples/cuda_fft.rs -->
 ```rust
 //! Explicit CUDA cuFFT execution with host/device transfers at visible boundaries.
 
@@ -285,7 +285,7 @@ sliced, or negative-stride), and typed `TypedTensor<T>` / `TypedTensorView<T>`
 values. On the CPU provider a compact column-major operand is read in place and
 any other view is gathered once into a compact buffer on the same device.
 
-<!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#tenferro_fft_22 -->
+<!-- snippet-source: crates/tenferro-fft/tests/doc_snippets.rs#tenferro_fft_22 -->
 ```rust
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
@@ -353,12 +353,12 @@ executable consuming-FFT examples.
 
 ### Traced Graphs
 
-<!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#tenferro_fft_traced -->
+<!-- snippet-source: crates/tenferro-fft/examples/traced_fft.rs -->
 ```rust
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
 use tenferro_fft::TracedFftOps;
-use tenferro_runtime::{TraceContext, ExecutionEngine, GraphCompiler, Runtime, TracedTensor};
+use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
 
 fn cpu_runtime_with_fft(engine: &CpuEngine) -> Result<Runtime, Box<dyn std::error::Error>> {
     let mut builder = Runtime::builder();
@@ -371,16 +371,17 @@ fn cpu_runtime_with_fft(engine: &CpuEngine) -> Result<Runtime, Box<dyn std::erro
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let trace = TraceContext::new();
-    let x = trace.from_vec_col_major(
-        vec![4],
-        vec![
-            Complex64::new(1.0, 0.0),
-            Complex64::new(2.0, 0.0),
-            Complex64::new(3.0, 0.0),
-            Complex64::new(4.0, 0.0),
-        ],
-    )
-    .unwrap();
+    let x = trace
+        .from_vec_col_major(
+            vec![4],
+            vec![
+                Complex64::new(1.0, 0.0),
+                Complex64::new(2.0, 0.0),
+                Complex64::new(3.0, 0.0),
+                Complex64::new(4.0, 0.0),
+            ],
+        )
+        .unwrap();
     let y = x.fft()?;
 
     let mut compiler = GraphCompiler::new();

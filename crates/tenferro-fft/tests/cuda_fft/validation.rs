@@ -3,7 +3,6 @@ use std::error::Error as StdError;
 use super::common::*;
 use super::support;
 use tenferro_fft::{FftExecutor, FftNorm, FFT_EXTENSION_FAMILY_ID};
-use tenferro_gpu::cuda::gpu_available;
 use tenferro_runtime::Tensor;
 use tenferro_tensor::{Error, ErrorKind, ValidationError, ValidationKind};
 
@@ -73,9 +72,7 @@ fn assert_validation_error(
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_validation_rejects_host_foreign_integer_bool_and_invalid_lengths() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cuda = support::cuda_engine();
     let mut executor = FftExecutor::default();

@@ -133,6 +133,10 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: python3 scripts/check-crate-boundaries.py
 
+      - name: Check doc snippet sync
+        if: steps.ws.outputs.present == 'true'
+        run: python3 scripts/check_doc_snippets.py
+
       # Unit tests of the scripts under scripts/ci (stdlib only; no network, no GPU, nothing dispatched or published).
       - name: Test the CI scripts
         run: python3 -m unittest discover -s scripts/ci/tests

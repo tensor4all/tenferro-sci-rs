@@ -1,6 +1,15 @@
-use tenferro_gpu::cuda::{download_tensor, upload_tensor, CudaDeviceId, CudaEngine};
+use tenferro_gpu::cuda::{download_tensor, gpu_available, upload_tensor, CudaDeviceId, CudaEngine};
 use tenferro_runtime::{ExecutionEngine, ExtensionCacheStore, Tensor};
 use tenferro_tensor::TensorRead;
+
+/// Require a usable CUDA device for an ignored hardware test.
+///
+/// These tests stay `#[ignore]` during ordinary CPU runs, and must fail loudly
+/// instead of returning early with `ok` when explicitly selected (e.g. via
+/// `--include-ignored` or the GPU gate).
+pub fn require_cuda_device() {
+    assert!(gpu_available(), "requires CUDA cuFFT hardware and library");
+}
 
 /// Open the CUDA engine every ignored CUDA FFT test runs on.
 ///

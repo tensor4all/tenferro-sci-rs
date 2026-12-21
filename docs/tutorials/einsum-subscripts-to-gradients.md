@@ -9,7 +9,7 @@ The example below starts with eager `"ij,jk->ik"`, compares two contraction
 planning choices for a three-operand contraction, then differentiates
 `sum(einsum("ij,jk->ik"))` with respect to the left operand.
 
-<!-- snippet-source: docs/tutorial-code/src/bin/einsum_subscripts_to_gradients.rs -->
+<!-- snippet-source: crates/tenferro-einsum/examples/einsum_subscripts_to_gradients.rs -->
 ```rust
 use tenferro_ad::EagerRuntime;
 use tenferro_cpu::CpuEngine;

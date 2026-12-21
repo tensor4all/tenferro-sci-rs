@@ -80,29 +80,28 @@ to run the contraction immediately on an explicit backend without autodiff.
 Arrays, slices, and vectors such as `[&lhs, &rhs]` implement `EinsumOps`
 directly; their receiver type is the list of borrowed tensor references.
 
-<!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#einsum_12 -->
+<!-- snippet-source: crates/tenferro-einsum/tests/doc_snippets.rs#einsum_12 -->
 ```rust
 use num_complex::Complex64;
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EinsumOps;
 use tenferro_tensor::{
-    Tensor, TensorWrite, TypedTensor, TypedTensorView,
-    TypedTensorViewMut, TypedTensorWrite};
+    Tensor, TensorWrite, TypedTensor, TypedTensorView, TypedTensorViewMut, TypedTensorWrite,
+};
 
-let lhs = Tensor::from_vec_col_major(
-    vec![2, 3],
-    vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0],
-)?;
-let rhs = Tensor::from_vec_col_major(
-    vec![3, 2],
-    vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0],
-)?;
+let lhs = Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])?;
+let rhs = Tensor::from_vec_col_major(vec![3, 2], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])?;
 let mut engine = CpuEngine::serial();
 let product = [&lhs, &rhs].einsum("ij,jk->ik", &mut engine)?;
 assert_eq!(product.as_slice::<f64>()?, &[22.0, 28.0, 49.0, 64.0]);
 
 let mut product_out = Tensor::from_vec_col_major(vec![2, 2], vec![0.0_f64; 4])?;
-[&lhs, &rhs].einsum_into("ij,jk->ik", &tenferro_einsum::EinsumOptions::default(), &mut engine, tenferro_tensor::Dest::overwrite(TensorWrite::from_tensor(&mut product_out)))?;
+[&lhs, &rhs].einsum_into(
+    "ij,jk->ik",
+    &tenferro_einsum::EinsumOptions::default(),
+    &mut engine,
+    tenferro_tensor::Dest::overwrite(TensorWrite::from_tensor(&mut product_out)),
+)?;
 assert_eq!(product_out.as_slice::<f64>()?, &[22.0, 28.0, 49.0, 64.0]);
 
 let complex_lhs = TypedTensor::<Complex64>::from_vec_col_major(
@@ -127,9 +126,13 @@ assert_eq!(
 let borrowed = TypedTensorView::from_slice([2, 2], [1, 2], 0, complex_lhs.as_slice()?)?;
 let borrowed_rhs = complex_rhs.as_view();
 let mut borrowed_storage = [Complex64::new(0.0, 0.0); 4];
-let borrowed_out =
-    TypedTensorViewMut::from_slice([2, 1], [2, 4], 1, &mut borrowed_storage)?;
-[borrowed, borrowed_rhs].einsum_into("ij,jk->ik", &tenferro_einsum::EinsumOptions::default(), &mut engine, tenferro_tensor::Dest::overwrite(TypedTensorWrite::from_view(borrowed_out)))?;
+let borrowed_out = TypedTensorViewMut::from_slice([2, 1], [2, 4], 1, &mut borrowed_storage)?;
+[borrowed, borrowed_rhs].einsum_into(
+    "ij,jk->ik",
+    &tenferro_einsum::EinsumOptions::default(),
+    &mut engine,
+    tenferro_tensor::Dest::overwrite(TypedTensorWrite::from_view(borrowed_out)),
+)?;
 assert_eq!(
     [borrowed_storage[1], borrowed_storage[3]],
     [Complex64::new(23.0, 2.0), Complex64::new(36.0, 3.0)],
@@ -148,7 +151,7 @@ axes right-align and broadcast dimensions of size one. The programmatic
 > order containing ellipsis is also rejected during parsing; use flat `...`
 > notation or `EinsumNotation` instead.
 
-<!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#einsum_20 -->
+<!-- snippet-source: crates/tenferro-einsum/tests/doc_snippets.rs#einsum_20 -->
 ```rust
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::{EinsumAxis, EinsumNotation, EinsumOps};
@@ -158,10 +161,22 @@ let lhs = Tensor::from_vec_col_major(vec![2, 2, 3], vec![1.0_f64; 12])?;
 let rhs = Tensor::from_vec_col_major(vec![1, 3, 2], vec![1.0_f64; 6])?;
 let notation = EinsumNotation::new(
     &[
-        &[EinsumAxis::Ellipsis, EinsumAxis::Label(0), EinsumAxis::Label(1)],
-        &[EinsumAxis::Ellipsis, EinsumAxis::Label(1), EinsumAxis::Label(2)],
+        &[
+            EinsumAxis::Ellipsis,
+            EinsumAxis::Label(0),
+            EinsumAxis::Label(1),
+        ],
+        &[
+            EinsumAxis::Ellipsis,
+            EinsumAxis::Label(1),
+            EinsumAxis::Label(2),
+        ],
     ],
-    &[EinsumAxis::Ellipsis, EinsumAxis::Label(0), EinsumAxis::Label(2)],
+    &[
+        EinsumAxis::Ellipsis,
+        EinsumAxis::Label(0),
+        EinsumAxis::Label(2),
+    ],
 );
 let mut engine = CpuEngine::serial();
 let string_result = [&lhs, &rhs].einsum("...ij,...jk->...ik", &mut engine)?;
@@ -188,7 +203,7 @@ optimizes the contraction tree once; `plan.execute(inputs, exec)` and
 shape before running the stored tree. Per-operand conjugation is fixed when the
 plan is prepared, through `EinsumOptions::conj`.
 
-<!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#einsum_13 -->
+<!-- snippet-source: crates/tenferro-einsum/tests/doc_snippets.rs#einsum_13 -->
 ```rust
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::{ConcreteEinsumPlan, EinsumOps};
@@ -206,7 +221,11 @@ let mut engine = CpuEngine::serial();
 let result = inputs.einsum("ij,j->i", &mut engine)?;
 assert_eq!(result.as_slice::<f64>()?, &[140.0, 320.0]);
 
-let plan = ConcreteEinsumPlan::prepare(&inputs.clone(), "ij,j->i", &tenferro_einsum::EinsumOptions::default())?;
+let plan = ConcreteEinsumPlan::prepare(
+    &inputs.clone(),
+    "ij,j->i",
+    &tenferro_einsum::EinsumOptions::default(),
+)?;
 let planned = plan.execute(&inputs, &mut engine)?;
 assert_eq!(planned.as_slice::<f64>()?, &[140.0, 320.0]);
 
@@ -216,7 +235,11 @@ let inputs = [
     TensorRead::from_view(TensorView::F64(matrix)),
     TensorRead::from_tensor(&vector),
 ];
-plan.execute_into(&inputs, &mut engine, tenferro_tensor::Dest::overwrite(TensorWrite::from_tensor(&mut planned_out)))?;
+plan.execute_into(
+    &inputs,
+    &mut engine,
+    tenferro_tensor::Dest::overwrite(TensorWrite::from_tensor(&mut planned_out)),
+)?;
 assert_eq!(planned_out.as_slice::<f64>()?, &[140.0, 320.0]);
 ```
 <!-- end-snippet-source -->
@@ -241,7 +264,7 @@ mask; each iteration then runs the stored plan on the new weights. The same
 options reach the other tiers: `sess.einsum_with(&[&d, &c, &d], spec, &opts)`
 on an eager session and `trace.einsum_with(..)` on a trace.
 
-<!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#einsum_conjugated -->
+<!-- snippet-source: crates/tenferro-einsum/tests/doc_snippets.rs#einsum_conjugated -->
 ```rust
 use num_complex::Complex64 as C;
 use tenferro_cpu::{CpuEngine, Pool};
@@ -252,10 +275,18 @@ use tenferro_tensor::Conj;
 let mut engine = CpuEngine::new(Pool::builder().threads(4).build()?);
 let d = TypedTensor::<C>::from_vec_col_major(
     vec![2, 2],
-    vec![C::new(1.0, 1.0), C::new(0.0, 2.0), C::new(3.0, 0.0), C::new(1.0, -1.0)],
+    vec![
+        C::new(1.0, 1.0),
+        C::new(0.0, 2.0),
+        C::new(3.0, 0.0),
+        C::new(1.0, -1.0),
+    ],
 )?;
 let weights = |scale: f64| {
-    TypedTensor::<C>::from_vec_col_major(vec![2], vec![C::new(scale, 0.0), C::new(0.5 * scale, 0.0)])
+    TypedTensor::<C>::from_vec_col_major(
+        vec![2],
+        vec![C::new(scale, 0.0), C::new(0.5 * scale, 0.0)],
+    )
 };
 
 // Unprepared: D diag(c) D^H in one call. The labels `jk` carry the transpose
@@ -268,7 +299,8 @@ let chi = [&d, &c, &d].einsum_with("ik,k,jk->ij", &conj_last, &mut engine)?;
 // plan once, outside the loop. Each iteration then runs the stored plan on
 // the new weights.
 let d_conj = d.conj(&mut engine)?;
-let plan = ConcreteEinsumPlan::prepare(&[&d, &c, &d_conj], "ik,k,jk->ij", &EinsumOptions::default())?;
+let plan =
+    ConcreteEinsumPlan::prepare(&[&d, &c, &d_conj], "ik,k,jk->ij", &EinsumOptions::default())?;
 for scale in [1.0, 2.0] {
     let c = weights(scale)?;
     let chi_at = plan.execute(&[&d, &c, &d_conj], &mut engine)?;
@@ -290,21 +322,15 @@ for the route and its version constraint.
 Use the traced route when einsum should be part of a graph compiled by
 `GraphCompiler`, prepared by `Runtime::prepare` and executed by `Runtime::run`.
 
-<!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#einsum_14 -->
+<!-- snippet-source: crates/tenferro-einsum/tests/doc_snippets.rs#einsum_14 -->
 ```rust
 use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine};
 use tenferro_einsum::TracedEinsumOps;
-use tenferro_runtime::{TraceContext, ExecutionEngine, GraphCompiler, Runtime, Tensor};
+use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, Tensor, TraceContext};
 let trace = TraceContext::new();
 
-let a = Tensor::from_vec_col_major(
-    vec![2, 3],
-    vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0],
-)?;
-let b = Tensor::from_vec_col_major(
-    vec![3, 2],
-    vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0],
-)?;
+let a = Tensor::from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])?;
+let b = Tensor::from_vec_col_major(vec![3, 2], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])?;
 
 let a_in = trace.input_concrete_shape(a.dtype(), &[2, 3])?;
 let b_in = trace.input_concrete_shape(b.dtype(), &[3, 2])?;
@@ -340,7 +366,7 @@ The `"i->ii"` form embeds a vector on a diagonal. This is a tenferro extension
 to the common NumPy/PyTorch einsum surface; NumPy rejects repeated output
 labels in that form.
 
-<!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#einsum_15 -->
+<!-- snippet-source: crates/tenferro-einsum/tests/doc_snippets.rs#einsum_15 -->
 ```rust
 use tenferro_ad::{EagerRuntime, Tensor};
 use tenferro_cpu::CpuEngine;
@@ -348,10 +374,7 @@ use tenferro_einsum::EagerEinsumOps;
 
 let ctx = EagerRuntime::new()?;
 let mut engine = CpuEngine::serial();
-let u = ctx.variable_from(Tensor::from_vec_col_major(
-    vec![2],
-    vec![1.0_f64, 2.0],
-)?)?;
+let u = ctx.variable_from(Tensor::from_vec_col_major(vec![2], vec![1.0_f64, 2.0])?)?;
 let v = ctx.variable_from(Tensor::from_vec_col_major(
     vec![3],
     vec![3.0_f64, 4.0, 5.0],
@@ -386,24 +409,18 @@ contracts the last `n` axes of the left tensor with the first `n` axes of the
 right tensor. `TensorDotAxes::Axes` accepts explicit axis pairs, including
 negative axes.
 
-<!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#einsum_16 -->
+<!-- snippet-source: crates/tenferro-einsum/tests/doc_snippets.rs#einsum_16 -->
 ```rust
 use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine};
 use tenferro_einsum::{TensorDotAxes, TracedTensordotOps};
-use tenferro_runtime::{TraceContext, ExecutionEngine, GraphCompiler, Runtime, TracedTensor};
+use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
 let trace = TraceContext::new();
 
-let lhs = trace.from_vec_col_major(
-    vec![2, 3],
-    vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0],
-)?;
+let lhs = trace.from_vec_col_major(vec![2, 3], vec![1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])?;
 let rhs = trace.from_vec_col_major(
     vec![3, 4],
     vec![
-        1.0_f64, 2.0, 3.0,
-        4.0, 5.0, 6.0,
-        7.0, 8.0, 9.0,
-        10.0, 11.0, 12.0,
+        1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0,
     ],
 )?;
 let out = lhs.tensordot(&rhs, TensorDotAxes::Count(1))?;
@@ -453,10 +470,10 @@ contracts the first two operands, and every later step folds the running result
 with the next operand. It is predictable, not cheap; the automatic plan is
 usually much faster.
 
-<!-- snippet-source: docs/tutorial-code/src/bin/math_snippets.rs#einsum_17 -->
+<!-- snippet-source: crates/tenferro-einsum/tests/doc_snippets.rs#einsum_17 -->
 ```rust
 use tenferro_einsum::{EinsumOptimize, EinsumOptions, TracedEinsumOps};
-use tenferro_runtime::{TraceContext, DType};
+use tenferro_runtime::{DType, TraceContext};
 let trace = TraceContext::new();
 
 let a = trace.input_concrete_shape(DType::F64, &[2, 3])?;

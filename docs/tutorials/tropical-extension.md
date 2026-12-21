@@ -39,7 +39,7 @@ The public API is crate-owned, while the low-level graph node is an `ExtensionOp
 
 Eager execution can call the tropical einsum implementation directly:
 
-<!-- snippet-source: docs/tutorial-code/src/bin/extension_snippets.rs#tropical_extension_5 -->
+<!-- snippet-source: crates/tenferro-ext-tropical/tests/doc_snippets.rs#tropical_extension_5 -->
 ```rust
 use tenferro_ext_tropical::{einsum::tropical_einsum_with_argmax, TropicalKind};
 use tenferro_runtime::Tensor;
@@ -53,11 +53,11 @@ let out = tropical_einsum_with_argmax(TropicalKind::MaxPlus, &[&a, &b], "ij,jk->
 Traced execution emits an extension op, so the runtime must install the
 tropical extension modules:
 
-<!-- snippet-source: docs/tutorial-code/src/bin/extension_snippets.rs#tropical_extension_6 -->
+<!-- snippet-source: crates/tenferro-ext-tropical/tests/doc_snippets.rs#tropical_extension_6 -->
 ```rust
 use tenferro_cpu::{runtime_engine_id, runtime_engine_registration, CpuEngine};
 use tenferro_ext_tropical::{extension_modules, traced::tropical_dot_general_fused};
-use tenferro_runtime::{TraceContext, ExecutionEngine, GraphCompiler, Runtime, TracedTensor};
+use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
 let trace = TraceContext::new();
 
 let a = trace.from_vec_col_major(vec![2, 2], vec![1.0_f64, 3.0, 4.0, 0.0])?;

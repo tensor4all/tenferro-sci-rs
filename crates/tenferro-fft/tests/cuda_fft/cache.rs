@@ -6,7 +6,7 @@ use super::common::*;
 use super::support;
 use tenferro_cpu::CpuEngine;
 use tenferro_fft::{FftExecutor, FftNorm, FftPlanCache};
-use tenferro_gpu::cuda::{gpu_available, CudaRuntimeIdentity};
+use tenferro_gpu::cuda::CudaRuntimeIdentity;
 use tenferro_runtime::ExtensionCacheLimits;
 use tenferro_tensor::TensorRead;
 
@@ -24,9 +24,7 @@ fn assert_executor_cache_empty(executor: &FftExecutor) {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_plans_live_in_the_engine_not_the_caller_owned_cache() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();
@@ -194,9 +192,7 @@ fn cuda_plans_live_in_the_engine_not_the_caller_owned_cache() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_engines_own_separate_plan_stores_keyed_by_runtime_identity() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut first = support::cuda_engine();
@@ -239,9 +235,7 @@ fn identity_hash(identity: &CudaRuntimeIdentity) -> u64 {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_engine_plans_reuse_after_the_engine_is_moved() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let host = complex_f64(&[4], 0.5);
@@ -303,9 +297,7 @@ fn cuda_engine_plans_reuse_after_the_engine_is_moved() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_engine_cache_limit_reduction_evicts_and_preserves_results() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();
@@ -379,9 +371,7 @@ fn cuda_engine_cache_limit_reduction_evicts_and_preserves_results() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_engine_cache_clear_and_eviction_are_safe_after_launch() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();
@@ -471,9 +461,7 @@ fn cuda_engine_cache_clear_and_eviction_are_safe_after_launch() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_cufft_drop_and_reallocate_after_vendor_barrier_is_safe() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();

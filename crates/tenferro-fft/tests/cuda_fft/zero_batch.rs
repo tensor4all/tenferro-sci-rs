@@ -2,15 +2,12 @@ use super::common::*;
 use super::support;
 use tenferro_cpu::CpuEngine;
 use tenferro_fft::{FftExecutor, FftNorm};
-use tenferro_gpu::cuda::gpu_available;
 use tenferro_tensor::TensorRead;
 
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_zero_batch_returns_empty_resident_outputs_without_cache_entries() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut cuda = support::cuda_engine();

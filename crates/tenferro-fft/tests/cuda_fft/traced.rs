@@ -4,7 +4,6 @@ use num_complex::{Complex32, Complex64};
 use std::error::Error as StdError;
 use tenferro_cpu::CpuEngine;
 use tenferro_fft::FftNorm;
-use tenferro_gpu::cuda::gpu_available;
 
 use tenferro_runtime::{DType, Error, ErrorPhase, PrepareError, Tensor};
 use tenferro_tensor::TensorRead;
@@ -12,9 +11,7 @@ use tenferro_tensor::TensorRead;
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_traced_execution_uses_explicit_engine_and_fft_module_registration() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut engine = support::cuda_engine();
@@ -45,9 +42,7 @@ fn cuda_traced_execution_uses_explicit_engine_and_fft_module_registration() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_traced_missing_extension_module_is_an_explicit_error() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut engine = support::cuda_engine();
     let host = complex_f64(&[4], 0.5);
@@ -91,9 +86,7 @@ fn cuda_traced_missing_extension_module_is_an_explicit_error() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_traced_runtime_mismatch_is_rejected_without_host_fallback() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut first = support::cuda_engine();
     let second = support::cuda_engine();
@@ -120,9 +113,7 @@ fn cuda_traced_runtime_mismatch_is_rejected_without_host_fallback() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_runs_keep_cufft_plans_in_the_engine() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut cpu = CpuEngine::serial();
     let mut engine = support::cuda_engine();
@@ -218,9 +209,7 @@ fn cuda_runs_keep_cufft_plans_in_the_engine() {
 #[test]
 #[ignore = "requires CUDA cuFFT hardware and library"]
 fn cuda_traced_zero_batch_returns_empty_outputs_without_engine_cache() {
-    if !gpu_available() {
-        return;
-    }
+    support::require_cuda_device();
 
     let mut engine = support::cuda_engine();
     for (host, dtype, shape, expected_shape, axis) in [
