@@ -2,17 +2,18 @@
 # scipy 1.16.3, numpy 2.3.5, python 3.12.15
 # scipy_commit=b9105ccc2237f57acb1060202cd77f6dd264fb34
 # target=scipy.optimize._tnc._minimize_tnc, fmin_tnc and optimize/tnc/tnc.c
-id,api,objective,x0,bounds,analytic,maxfun,max_cgit,eta,stepmx,accuracy,ftol,xtol,pgtol,rescale,eps
-tnc1_analytic,minimize,f1,-2.0;1.0,-inf:none|-1.5:none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
-tnc1_approx,minimize,f1,-2.0;1.0,-inf:none|-1.5:none,false,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
-tnc1_fmin_analytic,fmin_tnc,f1,-2.0;1.0,-inf:none|-1.5:none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
-tnc1_fmin_approx,fmin_tnc,f1,-2.0;1.0,-inf:none|-1.5:none,false,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
-tnc1_maxfun5,minimize,f1,-2.0;1.0,-inf:none|-1.5:none,true,5,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
-tnc2,minimize,f1,-2.0;1.0,-inf:none|1.5:none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
-tnc3,minimize,f3,10.0;1.0,-inf:none|0.0:none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
-tnc4,minimize,f4,1.125;0.125,1.0:none|0.0:none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
-tnc5,minimize,f5,0.0;0.0,-1.5:4.0|-3.0:3.0,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
-tnc38,minimize,f38,-3.0;-1.0;-3.0;-1.0,-10.0:10.0|-10.0:10.0|-10.0:10.0|-10.0:10.0,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
-tnc45,minimize,f45,2.0;2.0;2.0;2.0;2.0,0.0:1.0|0.0:2.0|0.0:3.0|0.0:4.0|0.0:5.0,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
-quad_bounds,minimize,quad_bounds,0.0;0.0,0.0:1.0|-1.0:1.0,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
-rosen4_approx,minimize,rosen4,1.0;2.0;3.0;4.0,0.0:10.0|0.0:10.0|0.0:10.0|0.0:10.0,false,1000,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+id,api,objective,x0,bounds,scale,offset,analytic,maxfun,max_cgit,eta,stepmx,accuracy,ftol,xtol,pgtol,rescale,eps
+tnc1_analytic,minimize,f1,-2.0;1.0,-inf:none|-1.5:none,none,none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+tnc1_approx,minimize,f1,-2.0;1.0,-inf:none|-1.5:none,none,none,false,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+tnc1_fmin_analytic,fmin_tnc,f1,-2.0;1.0,-inf:none|-1.5:none,none,none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+tnc1_fmin_approx,fmin_tnc,f1,-2.0;1.0,-inf:none|-1.5:none,none,none,false,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+tnc1_maxfun5,minimize,f1,-2.0;1.0,-inf:none|-1.5:none,none,none,true,5,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+tnc1_scale_offset,minimize,f1,-2.0;1.0,-inf:none|-1.5:none,2.0;1.5,0.5;-0.25,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+tnc2,minimize,f1,-2.0;1.0,-inf:none|1.5:none,none,none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+tnc3,minimize,f3,10.0;1.0,-inf:none|0.0:none,none,none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+tnc4,minimize,f4,1.125;0.125,1.0:none|0.0:none,none,none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+tnc5,minimize,f5,0.0;0.0,-1.5:4.0|-3.0:3.0,none,none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+tnc38,minimize,f38,-3.0;-1.0;-3.0;-1.0,-10.0:10.0|-10.0:10.0|-10.0:10.0|-10.0:10.0,none,none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+tnc45,minimize,f45,2.0;2.0;2.0;2.0;2.0,0.0:1.0|0.0:2.0|0.0:3.0|0.0:4.0|0.0:5.0,none,none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+quad_bounds,minimize,quad_bounds,0.0;0.0,0.0:1.0|-1.0:1.0,none,none,true,200,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08
+rosen4_approx,minimize,rosen4,1.0;2.0;3.0;4.0,0.0:10.0|0.0:10.0|0.0:10.0|0.0:10.0,none,none,false,1000,-1,-1.0,0.0,0.0,-1.0,-1.0,-1.0,-1.0,1e-08

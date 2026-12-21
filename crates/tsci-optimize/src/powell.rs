@@ -2,7 +2,7 @@
 //!
 //! Translated from SciPy v1.16.3 (commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`),
 //! `scipy/optimize/_optimize.py`: `_minimize_powell`, `fmin_powell`, `_linesearch_powell`,
-//! `_line_for_search`, `_recover_from_bracket_error`. The line minimizations reuse this
+//! `_line_for_search`. The line minimizations reuse this
 //! crate's [`crate::minimize_scalar`] ask/tell states (`Brent` with a downhill bracket and
 //! `bounded` Brent), matching SciPy's `_minimize_scalar_brent` and `_minimize_scalar_bounded`.
 //! SciPy is BSD-3-Clause; its license text is shipped as `LICENSE-BSD-3-Clause-scipy`.
@@ -886,7 +886,7 @@ where
         self.terminated = Some(termination);
     }
 
-    pub(super) fn into_report(self, termination: Termination) -> Report<V> {
+    fn into_report(self, termination: Termination) -> Report<V> {
         Report {
             x: self.x,
             fun: self.fval,

@@ -60,8 +60,9 @@ HEADER = (
 )
 
 CASE_COLUMNS = [
-    "id", "api", "objective", "x0", "bounds", "analytic", "maxfun", "max_cgit",
-    "eta", "stepmx", "accuracy", "ftol", "xtol", "pgtol", "rescale", "eps",
+    "id", "api", "objective", "x0", "bounds", "scale", "offset", "analytic",
+    "maxfun", "max_cgit", "eta", "stepmx", "accuracy", "ftol", "xtol", "pgtol",
+    "rescale", "eps",
 ]
 RUN_COLUMNS = [
     "id", "status", "success", "message", "nit", "nfev", "x", "fun", "grad",
@@ -75,6 +76,8 @@ class Case:
     objective: str
     x0: tuple[float, ...]
     bounds: tuple[tuple[float | None, float | None], ...] | None = None
+    scale: tuple[float, ...] | None = None
+    offset: tuple[float, ...] | None = None
     analytic: bool = True
     maxfun: int | None = 200
     max_cgit: int = -1
@@ -202,6 +205,10 @@ def cases() -> list[Case]:
         Case("tnc1_fmin_analytic", "fmin_tnc", "f1", (-2.0, 1.0), ((-math.inf, None), (-1.5, None))),
         Case("tnc1_fmin_approx", "fmin_tnc", "f1", (-2.0, 1.0), ((-math.inf, None), (-1.5, None)), analytic=False),
         Case("tnc1_maxfun5", "minimize", "f1", (-2.0, 1.0), ((-math.inf, None), (-1.5, None)), maxfun=5),
+        Case(
+            "tnc1_scale_offset", "minimize", "f1", (-2.0, 1.0),
+            ((-math.inf, None), (-1.5, None)), scale=(2.0, 1.5), offset=(0.5, -0.25),
+        ),
         Case("tnc2", "minimize", "f1", (-2.0, 1.0), ((-math.inf, None), (1.5, None))),
         Case("tnc3", "minimize", "f3", (10.0, 1.0), ((-math.inf, None), (0.0, None))),
         Case("tnc4", "minimize", "f4", (1.125, 0.125), ((1.0, None), (0.0, None))),
@@ -257,6 +264,8 @@ def case_row(case: Case):
         "objective": case.objective,
         "x0": vec(case.x0),
         "bounds": bound_cell(case.bounds),
+        "scale": "none" if case.scale is None else vec(case.scale),
+        "offset": "none" if case.offset is None else vec(case.offset),
         "analytic": str(case.analytic).lower(),
         "maxfun": optional_int(case.maxfun),
         "max_cgit": str(case.max_cgit),
@@ -292,6 +301,8 @@ def run_case(case: Case):
         "gtol": case.pgtol,
         "rescale": case.rescale,
         "eps": case.eps,
+        "scale": None if case.scale is None else np.asarray(case.scale, dtype=float),
+        "offset": None if case.offset is None else np.asarray(case.offset, dtype=float),
         "disp": False,
     }
     bounds = None

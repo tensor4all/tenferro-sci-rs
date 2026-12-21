@@ -196,8 +196,8 @@ fn tnc_replays_scipy_reference_runs() {
         let options = TncOptions {
             bounds: optional_bounds(case),
             eps: number(case, "eps"),
-            scale: None,
-            offset: None,
+            scale: (case["scale"] != "none").then(|| vector(&case["scale"])),
+            offset: (case["offset"] != "none").then(|| vector(&case["offset"])),
             max_cgit: case["max_cgit"].parse().expect("max_cgit"),
             max_fun: (case["maxfun"] != "none").then(|| case["maxfun"].parse().expect("maxfun")),
             eta: number(case, "eta"),
@@ -308,14 +308,12 @@ fn tnc_replays_scipy_reference_runs() {
             },
         );
         let expected_grad = vector(&run["grad"]);
-        if expected_grad.iter().any(|value| value.is_finite()) {
-            close_with(
-                &format!("{id}.grad"),
-                report.grad.as_slice(),
-                &expected_grad,
-                GRAD_RTOL,
-            );
-        }
+        close_with(
+            &format!("{id}.grad"),
+            report.grad.as_slice(),
+            &expected_grad,
+            GRAD_RTOL,
+        );
     }
 }
 

@@ -1324,7 +1324,6 @@ struct LineSearch {
     tempgfull: Vec<f64>,
     newgfull: Vec<f64>,
     getptc: Getptc,
-    pivot: Vec<i32>,
     max_lsit: usize,
     itcnt: usize,
     ualpha: f64,
@@ -1366,7 +1365,6 @@ impl LineSearch {
             tempgfull: vec![0.0; n],
             newgfull: vec![0.0; n],
             getptc,
-            pivot: core.pivot.clone(),
             max_lsit: 64,
             itcnt: 0,
             ualpha: 0.0,
@@ -1422,10 +1420,8 @@ impl LineSearch {
     fn finish(&mut self, core: &mut Core, itest: GetptcRc) -> LsOutcome {
         let rc = if itest == GetptcRc::Ok {
             LsRc::Ok
-        } else if self.itcnt > self.max_lsit || itest != GetptcRc::Eval {
-            LsRc::Fail
         } else {
-            LsRc::MaxFun
+            LsRc::Fail
         };
         self.finalize(core, rc);
         LsOutcome::Done(rc)
@@ -1439,7 +1435,6 @@ impl LineSearch {
             daxpy(n, self.getptc.xmin, &self.p, &mut core.x);
             dcopy(n, &self.newgfull, &mut core.gfull);
         }
-        let _ = &self.pivot;
     }
 }
 
@@ -2065,7 +2060,6 @@ impl Core {
 pub struct TncState<V> {
     core: Core,
     point: V,
-    final_x: V,
     terminated: Option<ReturnCode>,
 }
 
@@ -2094,22 +2088,20 @@ where
     pub fn new(config: &TncConfig, _ctx: &mut V::Ctx, x0: V) -> Result<Self, StartError> {
         let mut core = Core::new(config, x0.as_ref())?;
         let action = core.begin();
-        let mut point = x0.clone();
-        let mut final_x = x0.clone();
+        let mut point = x0;
         let mut terminated = None;
         match action {
             CoreAction::Request(values) => {
                 point.as_mut().copy_from_slice(&values);
             }
             CoreAction::Done(code) => {
-                final_x.as_mut().copy_from_slice(&core.finished_x);
+                point.as_mut().copy_from_slice(&core.finished_x);
                 terminated = Some(code);
             }
         }
         Ok(Self {
             core,
             point,
-            final_x,
             terminated,
         })
     }
@@ -2167,7 +2159,7 @@ where
                 self.point.as_mut().copy_from_slice(&values);
             }
             CoreAction::Done(code) => {
-                self.final_x.as_mut().copy_from_slice(&self.core.finished_x);
+                self.point.as_mut().copy_from_slice(&self.core.finished_x);
                 self.terminated = Some(code);
             }
         }
@@ -2186,7 +2178,7 @@ where
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn x(&self) -> &V {
-        &self.final_x
+        &self.point
     }
 
     /// The internal objective value (scaled by `fscale` before unscaling at termination).
@@ -2364,7 +2356,6 @@ where
     V: Vector + AsRef<[f64]> + AsMut<[f64]>,
     F: FnMut(&mut V::Ctx, &V, &mut V) -> f64,
 {
-    let n = x0.as_ref().len();
     if !bounds_are_ordered(cfg.options()) {
         let state = TncState::new(cfg, ctx, x0.clone())?;
         let code = state.terminated.unwrap_or(ReturnCode::Infeasible);
@@ -2403,7 +2394,6 @@ where
                     cache.gradient_valid = true;
                     (cache.value, cache.gradient.clone())
                 };
-                let _ = n;
                 state
                     .tell(value, &gradient)
                     .map_err(|_| StartError::NumericalGradient)?;
