@@ -277,17 +277,35 @@ def gpu_facts() -> dict[str, str]:
     }
 
 
+CUDA_EXTRA_FEATURES: dict[str, tuple[str, ...]] = {
+    # Eager CUDA tests in tenferro-fft (`cuda_fft/eager.rs`) and tenferro-einsum
+    # (`cuda_eager_tensor.rs`) are gated on both `cuda` and `autodiff`.
+    "tenferro-fft": ("autodiff",),
+    "tenferro-einsum": ("autodiff",),
+}
+
+
 def lane_steps(crates: Sequence[str], env: dict[str, str],
                jobs: int) -> list[tuple[str, list[str], dict[str, str]]]:
-    """The GPU lane: the listed crates' tests with their `cuda` feature."""
+    """The GPU lane: the listed crates' tests with `cuda` (and required extra features).
+
+    Passes `--lib --tests -- --include-ignored` so ignored CUDA hardware tests
+    actually execute on the GPU host instead of being skipped silently.
+    """
 
     if not crates:
         return []
     packages = [arg for name in crates for arg in ("-p", name)]
-    features = ",".join(f"{name}/cuda" for name in crates)
+    feature_list = []
+    for name in crates:
+        feature_list.append(f"{name}/cuda")
+        for extra in CUDA_EXTRA_FEATURES.get(name, ()):
+            feature_list.append(f"{name}/{extra}")
+    features = ",".join(feature_list)
     return [
         ("CUDA tests", ["cargo", "test", "--locked", "--profile", "ci",
-                        "-j", str(jobs), *packages, "--features", features],
+                        "-j", str(jobs), *packages, "--features", features,
+                        "--lib", "--tests", "--", "--include-ignored"],
          dict(env, RUST_TEST_THREADS="1")),
     ]
 

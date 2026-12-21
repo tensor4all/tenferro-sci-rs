@@ -335,15 +335,19 @@ class CrateListTests(unittest.TestCase):
 
     def test_lane_tests_each_listed_crate_with_its_cuda_feature(self) -> None:
         self.assertEqual(gate.lane_steps([], {}, 4), [])
-        steps = gate.lane_steps(["tenferro-fft", "tenferro-special"], {"BASE": "1"}, 4)
+        steps = gate.lane_steps(["tenferro-fft", "tenferro-einsum", "tenferro-special"], {"BASE": "1"}, 4)
         self.assertEqual(len(steps), 1)
         name, command, env = steps[0]
         self.assertEqual(name, "CUDA tests")
         self.assertEqual(command[:5], ["cargo", "test", "--locked", "--profile", "ci"])
-        self.assertEqual(command[command.index("--features") + 1],
-                         "tenferro-fft/cuda,tenferro-special/cuda")
+        self.assertEqual(
+            command[command.index("--features") + 1],
+            "tenferro-fft/cuda,tenferro-fft/autodiff,tenferro-einsum/cuda,tenferro-einsum/autodiff,tenferro-special/cuda",
+        )
         self.assertIn("tenferro-fft", command)
+        self.assertIn("tenferro-einsum", command)
         self.assertIn("tenferro-special", command)
+        self.assertEqual(command[-4:], ["--lib", "--tests", "--", "--include-ignored"])
         self.assertEqual(env["BASE"], "1")
 
 

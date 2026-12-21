@@ -3,6 +3,10 @@
 //! `tropical_dot_general` and `tropical_reduce_sum` compose core tenferro graph
 //! operations (`BroadcastInDim`, `Add`, `ReduceMax`) so they execute natively on
 //! `CudaEngine` with explicit upload/download boundaries.
+//!
+//! Ignored by default because it needs an NVIDIA CUDA device; GPU lanes run it
+//! with `--ignored` / `--include-ignored`, and a missing device fails rather
+//! than silently passing.
 #![cfg(feature = "cuda")]
 
 use tenferro_cpu::CpuEngine;
@@ -88,10 +92,12 @@ fn compile_binary(
 }
 
 #[test]
+#[ignore = "requires a CUDA device"]
 fn cuda_tropical_dot_general_max_plus_and_min_plus_match_cpu() {
-    if !gpu_available() {
-        return;
-    }
+    assert!(
+        gpu_available(),
+        "no CUDA device: this test requires a CUDA device"
+    );
     let mut cuda = CudaEngine::open(CudaDeviceId::from_ordinal(0)).unwrap();
 
     let a_host =
