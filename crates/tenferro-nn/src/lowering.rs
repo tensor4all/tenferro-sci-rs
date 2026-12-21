@@ -87,7 +87,7 @@ pub(crate) fn lower_gelu_tanh(
     input_dtypes: &[DType],
     input_shapes: &[&[SymDim]],
 ) -> ExtensionLoweringResult {
-    let (&[ref x], &[dtype], &[shape]) = (inputs, input_dtypes, input_shapes) else {
+    let ([x], &[dtype], &[shape]) = (inputs, input_dtypes, input_shapes) else {
         return Err(ExtensionLoweringError::new(format!(
             "gelu_tanh extension expects 1 input, got values={}, dtypes={}, shapes={}",
             inputs.len(),

@@ -212,12 +212,22 @@ fn gelu_tanh_lowering_rejects_bad_metadata_and_defers_symbolic_shapes() {
 
     let symbolic = [SymDim::tensor_axis(0, 0)];
     let outcome = GeluTanh
-        .lower_to_standard_ops(&mut builder, &[x.clone()], &[DType::F64], &[&symbolic])
+        .lower_to_standard_ops(
+            &mut builder,
+            std::slice::from_ref(&x),
+            &[DType::F64],
+            &[&symbolic],
+        )
         .expect("a symbolic shape is a capability miss, not an error");
     assert_eq!(outcome, ExtensionStandardLowering::Unsupported);
 
     let err = GeluTanh
-        .lower_to_standard_ops(&mut builder, &[x.clone()], &[DType::I64], &[&static_shape])
+        .lower_to_standard_ops(
+            &mut builder,
+            std::slice::from_ref(&x),
+            &[DType::I64],
+            &[&static_shape],
+        )
         .unwrap_err();
     assert!(err.to_string().contains("F32 and F64"), "{err}");
 
