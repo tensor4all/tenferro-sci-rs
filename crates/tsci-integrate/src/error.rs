@@ -213,4 +213,20 @@ pub enum QuadratureError {
     /// `nquad` was given no integration variables.
     #[error("nquad needs at least one integration variable")]
     NoLevels,
+
+    /// `QuadVecState::new` was given a zero output width.
+    #[error("quad_vec output width must be at least 1, got {width}")]
+    InvalidWidth {
+        /// The rejected output width.
+        width: usize,
+    },
+
+    /// `QuadVecState::new` was given a negative or NaN tolerance.
+    #[error("invalid quad_vec {name} tolerance {value}: must be non-negative and not NaN")]
+    InvalidQuadVecTolerance {
+        /// Tolerance parameter name (`"epsabs"` or `"epsrel"`).
+        name: &'static str,
+        /// Rejected tolerance value.
+        value: f64,
+    },
 }

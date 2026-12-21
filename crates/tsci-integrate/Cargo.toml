@@ -10,7 +10,6 @@ readme = "README.md"
 documentation = "https://docs.rs/tsci-integrate"
 keywords = ["integration", "quadrature", "quadpack", "simpson", "scipy"]
 categories = ["mathematics", "science"]
-publish = false
 
 [package.metadata.docs.rs]
 all-features = true

@@ -1,0 +1,37 @@
+name: cuFFT device smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cufft-device:
+    # Use a dedicated, repo-restricted runner for trusted dispatch refs only.
+    runs-on: [self-hosted, linux, cufft-local]
+    timeout-minutes: 30
+    env:
+      CUDARC_CUDA_VERSION: '12080'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Run the tenferro CUDA integration smoke
+        run: |
+          set -euo pipefail
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          cargo test --locked -p tenferro-gpu-smoke --features cuda --test cufft_smoke -- cufft_c2c_matches_cpu --ignored --exact --color never | tee "$log"
+          test "$(grep -c '^test result: ' "$log")" -eq 1
+          grep -Eq '^test cufft_c2c_matches_cpu \.\.\. ok$' "$log"
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$log"
+      - name: Compare cuFFT against the fixed reference and record the device
+        run: |
+          set -o pipefail
+          python3 scripts/ci/cufft_device_smoke.py | tee cufft-device-smoke.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cufft-device-smoke-${{ github.sha }}
+          path: cufft-device-smoke.jsonl
+          if-no-files-found: error
