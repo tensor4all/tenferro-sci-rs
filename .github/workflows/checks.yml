@@ -35,7 +35,10 @@ jobs:
       - name: Point tenferro crates at tenferro-rs main
         if: steps.ws.outputs.present == 'true' && inputs.tenferro == 'main'
         run: |
-          sed -i -E 's#^(tenferro-[a-z-]+) = "[^"]+"#\1 = { git = "https://github.com/tensor4all/tenferro-rs", branch = "main" }#' Cargo.toml
+          sed -i -E \
+            -e 's#^(tenferro-[a-z-]+) = "[^"]+"#\1 = { git = "https://github.com/tensor4all/tenferro-rs", branch = "main" }#' \
+            -e 's#^(tenferro-[a-z-]+) = \{ version = "[^"]+", default-features = false \}#\1 = { git = "https://github.com/tensor4all/tenferro-rs", branch = "main", default-features = false }#' \
+            Cargo.toml
           grep '^tenferro-' Cargo.toml || true
           echo "LOCKED=" >> "$GITHUB_ENV"
 
@@ -59,6 +62,33 @@ jobs:
       - name: cargo test
         if: steps.ws.outputs.present == 'true'
         run: cargo test --profile ci $LOCKED --workspace
+
+      # Migrated tenferro extension crates keep `autodiff` and `tropical-gemm` opt-in.
+      # Test and clippy them explicitly so AD rules, eager sessions, and optional tropical GEMM stay green.
+      - name: cargo clippy migrated extensions (autodiff, tropical-gemm)
+        if: steps.ws.outputs.present == 'true'
+        run: >-
+          cargo clippy $LOCKED
+          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
+          --features tenferro-fft/autodiff,tenferro-einsum/autodiff,tenferro-ext-tropical/autodiff,tenferro-ext-tropical/tropical-gemm
+          --all-targets -- -D warnings
+
+      - name: cargo test migrated extensions (autodiff, tropical-gemm)
+        if: steps.ws.outputs.present == 'true'
+        run: >-
+          cargo test --profile ci $LOCKED
+          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
+          --features tenferro-fft/autodiff,tenferro-einsum/autodiff,tenferro-ext-tropical/autodiff,tenferro-ext-tropical/tropical-gemm
+
+      - name: cargo doc migrated extensions (autodiff, tropical-gemm)
+        if: steps.ws.outputs.present == 'true'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: >-
+          cargo doc $LOCKED
+          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
+          --features tenferro-fft/autodiff,tenferro-einsum/autodiff,tenferro-ext-tropical/autodiff,tenferro-ext-tropical/tropical-gemm
+          --no-deps
 
       # `xprec` (double-double `Df64`) is opt-in, so the steps above do not build it. These keep the optional path from rotting, inside
       # this (required) job so that a broken `--features xprec` blocks the merge; cost: one more build and test run of `tsci-specials`.
@@ -179,9 +209,13 @@ jobs:
       - name: cargo package workspace without verification
         run: cargo package --locked --allow-dirty --workspace --no-verify
 
-      # One call, so that tsci-interpolate resolves tsci-optimize from the packages of the same call.
-      - name: Verify the core packages
-        run: cargo package --locked --allow-dirty -p tsci-specials -p tsci-optimize -p tsci-interpolate -p tsci-integrate
+      # One call, so that tsci-interpolate resolves tsci-optimize and tenferro-ext-tropical resolves
+      # tenferro-einsum from the packages of the same call.
+      - name: Verify the core and migrated extension packages
+        run: >-
+          cargo package --locked --allow-dirty
+          -p tsci-specials -p tsci-optimize -p tsci-interpolate -p tsci-integrate
+          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
 
       - name: List packaged files and record archive sizes
         shell: bash

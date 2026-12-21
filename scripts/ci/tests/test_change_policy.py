@@ -40,7 +40,10 @@ class ClassifyTests(unittest.TestCase):
         self.assertTrue(policy.classify([], CRATES)["run_gpu"])
 
     def test_committed_crate_list_is_read(self) -> None:
-        self.assertEqual(policy.gpu_crates(), ["tenferro-gpu-smoke"])
+        self.assertEqual(
+            policy.gpu_crates(),
+            ["tenferro-fft", "tenferro-einsum", "tenferro-ext-tropical", "tenferro-gpu-smoke"],
+        )
 
     def test_main_writes_json_and_github_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

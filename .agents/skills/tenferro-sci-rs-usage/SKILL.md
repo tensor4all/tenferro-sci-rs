@@ -21,8 +21,13 @@ For detailed package boundaries and numerical contracts, read
 - Use `tsci-integrate` for sample-based 1-D numerical integration (`trapezoid`,
   `cumulative_trapezoid`, `simpson`, `cumulative_simpson`, `romb`) corresponding
   to `scipy.integrate`.
-- The tensor-facing `tenferro-*` wrappers are planned; the current crates are
-  independent cores and do not accept tenferro tensors.
+- For tenferro tensor extensions in this workspace, use `tenferro-fft` (FFTs,
+  real FFTs, DCT/DST, DHT), `tenferro-einsum` (Einstein summation, contraction
+  planning, slicing, AD), `tenferro-ext-tropical` (tropical semiring einsum and
+  AD), `tenferro-special` (elementwise special functions with AD),
+  `tenferro-krylov` (Lanczos/CG/GMRES), and `tenferro-nn` (`gelu_tanh`).
+  The remaining SciPy-module wrappers (`tenferro-optimize`, `tenferro-integrate`,
+  `tenferro-interpolate`) are planned.
 
 Cargo package names use hyphens; Rust crate identifiers use underscores:
 `tsci-specials` becomes `tsci_specials`, `tsci-optimize` becomes

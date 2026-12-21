@@ -387,7 +387,7 @@ pub struct SampledEinsumReport {
 ///
 /// # Gradients
 ///
-/// [`Self::execute_eager`] records ordinary operations, so reverse and forward
+/// `Self::execute_eager` (behind the `autodiff` feature) records ordinary operations, so reverse and forward
 /// mode follow. They give the derivative of a function of the sampled outputs
 /// `Y` only: right for VMC (`ψ(σ)`, `∂ψ(σ)/∂θ`), **not** the gradient of a
 /// function of the full contraction, because the unsampled entries are never

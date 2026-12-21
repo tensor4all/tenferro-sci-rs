@@ -7,7 +7,7 @@
 
 use tenferro_cpu::CpuEngine;
 use tenferro_ext_tropical::traced::{
-    tropical_dot_general, tropical_dot_general_min_plus, tropical_reduce_sum,
+    min_plus_dot_general, tropical_dot_general, tropical_reduce_sum,
 };
 use tenferro_gpu::cuda::{
     cuda_runtime_engine_registration, download_tensor, gpu_available, upload_tensor, CudaDeviceId,
@@ -110,7 +110,7 @@ fn cuda_tropical_dot_general_max_plus_and_min_plus_match_cpu() {
         max_cpu.as_slice::<f64>().unwrap()
     );
 
-    let min_program = compile_binary(&[2, 3], &[3, 2], tropical_dot_general_min_plus);
+    let min_program = compile_binary(&[2, 3], &[3, 2], min_plus_dot_general);
     let min_cpu = run_cpu(&min_program, &[&a_host, &b_host]);
     let min_dev = run_cuda(&mut cuda, &min_program, &[&a_dev, &b_dev]);
     let min_actual = download_tensor(cuda.runtime(), &min_dev).unwrap();

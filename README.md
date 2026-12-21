@@ -5,8 +5,12 @@ in the role SciPy plays for NumPy: Krylov solvers, optimizers, special
 functions, integrators and interpolation. CPU first, autodiff wherever
 possible, GPU where it pays.
 
-**Status:** Four independent core crates are implemented; none is published
-yet. The tensor-facing `tenferro-*` crates remain planned. The design is in
+**Status:** Four independent core crates (`tsci-specials`, `tsci-optimize`,
+`tsci-interpolate`, `tsci-integrate`) and six tensor-facing `tenferro-*`
+extension crates (`tenferro-fft`, `tenferro-einsum`, `tenferro-ext-tropical`,
+`tenferro-special`, `tenferro-krylov`, `tenferro-nn`) live in this workspace
+(plus the test-only `tenferro-gpu-smoke` crate). None has been published from
+this workspace yet. The design is in
 [tensor4all-meta · docs/design/tenferro-sci.md](https://github.com/tensor4all/tensor4all-meta/blob/main/docs/design/tenferro-sci.md).
 
 Coding agents choosing or calling a core should load the bundled
@@ -49,6 +53,9 @@ batching and traced use on top.
 | [`tenferro-special`](crates/tenferro-special) | Elementwise `lgamma`, `digamma`, `polygamma(n, x)` (with `trigamma` at `n = 1`), `i0e` and `i1e` as tenferro extension ops on concrete, eager and traced tensors, for `F32` and `F64`; semantic AD rules (`lgamma → digamma`, `polygamma(n) → polygamma(n + 1)`, `i0e`/`i1e` as the scaled-Bessel derivative chain, with the removable `i1e'(0) = 1/2`), CPU only. Checked against mpmath reference tables, special values, concrete/eager/traced agreement and AD checks. | not published |
 | [`tenferro-krylov`](crates/tenferro-krylov) | The forward path of [`krylov`](https://github.com/Ryo-wtnb11/krylov-rs) 0.4.0 (re-exported) on tenferro tensors: `TensorVec` (a tensor of any shape as a `krylov::Vector`, through tenferro's session BLAS-1) and `TensorBasis` (the basis as one tensor, block operations as single contractions); a closure over tensors is the linear map. `eigsolve` (Lanczos; SciPy `eigsh` with `LM`/`LA`/`SA`), `linsolve` with `Cg` and `Gmres` (SciPy `cg`, `gmres`), for `f64` and `Complex64` on the CPU engine, checked against dense ground truth and SciPy 1.16.3. No autodiff rule or traced operation yet (#3). | not published |
 | [`tenferro-nn`](crates/tenferro-nn) | Neural-network ops as out-of-tree tenferro extensions. `gelu_tanh` (`0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`, `f32`/`f64`) is exposed on direct concrete tensors (`NnOps`), eager sessions (`EagerNnOps`), and traced graphs (`TracedNnOps` / `gelu_tanh`) as one `ExtensionOp` node whose standalone kernel and fusible elementwise body (tenferro-rs#3181 D4) come from one constructor, so the native planner may splice it into an adjacent elementwise region with bit-identical results. One semantic AD rule (`semantic_ad_rules`) saves only `x`; checked on the CPU engine against the formula and bitwise against tenferro's core `gelu_tanh` on the direct, untracked eager, tracked eager, trace, and AD paths. | not published |
+| [`tenferro-fft`](crates/tenferro-fft) | Complex (`fft`/`ifft`/`fftn`/`ifftn`), real (`rfft`/`irfft`/`rfftn`/`irfftn`), R2R (DCT/DST I–IV), and DHT transforms on concrete, eager, and traced tensors, with `FftExecutor` plan caching, in-place and `_into` execution, optional autodiff (`autodiff`), optional cuFFT (`cuda`), and optional runtime-loaded FFTW (`fftw`; see `crates/tenferro-fft/NOTICE`). Guide: [`docs/guides/tenferro-fft.md`](docs/guides/tenferro-fft.md). Migrated from `tensor4all/tenferro-rs` (`01ed8d9f`). | migrated (pending cutover release) |
+| [`tenferro-einsum`](crates/tenferro-einsum) | Einstein summation (`Subscripts`, contraction-order planning via `omeco`, concrete/eager/traced APIs, `EinsumPlan`, slicing, sampled einsum, extension runtime, semantic AD rules behind `autodiff`, CUDA execution behind `cuda`, and StableHLO/PJRT XLA lowering tests against `tenferro-xla`). Guide and tutorials: [`docs/guides/einsum.md`](docs/guides/einsum.md), [`docs/tutorials/einsum-subscripts-to-gradients.md`](docs/tutorials/einsum-subscripts-to-gradients.md), [`docs/tutorials/xla-einsum-backend.md`](docs/tutorials/xla-einsum-backend.md). Migrated from `tensor4all/tenferro-rs` (`01ed8d9f`). | migrated (pending cutover release) |
+| [`tenferro-ext-tropical`](crates/tenferro-ext-tropical) | Tropical semiring extension (`MaxPlus`, `MinPlus`, `MaxMul`), eager tropical einsum with argmax, compositional and fused traced tropical matmul/einsum extension ops, optional `tropical-gemm` acceleration, optional semantic AD rules (`autodiff`), and CUDA compositional coverage (`cuda`). Tutorial: [`docs/tutorials/tropical-extension.md`](docs/tutorials/tropical-extension.md). Migrated from `tensor4all/tenferro-rs` (`01ed8d9f`). | migrated (pending cutover release) |
 
 ## Using `tsci-specials`: `f64` by default, double-double opt-in
 

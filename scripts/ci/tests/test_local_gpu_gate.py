@@ -307,7 +307,10 @@ class PublishFlowTests(unittest.TestCase):
 
 class CrateListTests(unittest.TestCase):
     def test_the_committed_list_holds_the_cufft_smoke_crate(self) -> None:
-        self.assertEqual(gate.read_crates(gate.CRATES_FILE), ["tenferro-gpu-smoke"])
+        self.assertEqual(
+            gate.read_crates(gate.CRATES_FILE),
+            ["tenferro-fft", "tenferro-einsum", "tenferro-ext-tropical", "tenferro-gpu-smoke"],
+        )
 
     def test_names_comments_and_duplicates(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

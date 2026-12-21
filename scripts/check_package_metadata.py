@@ -6,6 +6,8 @@ from pathlib import Path
 
 
 CORES = ("tsci-specials", "tsci-optimize", "tsci-interpolate", "tsci-integrate")
+MIGRATED_EXTENSIONS = ("tenferro-fft", "tenferro-einsum", "tenferro-ext-tropical")
+CHECKED_PACKAGES = (*CORES, *MIGRATED_EXTENSIONS)
 
 
 def fail(message: str) -> None:
@@ -23,7 +25,7 @@ def main() -> None:
     members = set(metadata.get("workspace_members", []))
     errors: list[str] = []
 
-    for name in CORES:
+    for name in CHECKED_PACKAGES:
         package = packages.get(name)
         if package is None:
             errors.append(f"{name}: not present in cargo metadata")
@@ -69,8 +71,22 @@ def main() -> None:
             if not isinstance(configured_features, list):
                 errors.append(f"{name}: docs.rs must configure all features or list the feature set")
             else:
-                package_features = set(package.get("features", {})) - {"default"}
-                missing = package_features - set(configured_features)
+                features_map = package.get("features") or {}
+                enabled = set(configured_features)
+                if docs_rs.get("no-default-features") is not True and "default" in features_map:
+                    enabled.add("default")
+                # Expand transitive same-crate features enabled by `default` or listed features.
+                queue = list(enabled)
+                while queue:
+                    feat = queue.pop()
+                    for dep in features_map.get(feat, []):
+                        if dep in features_map and dep not in enabled:
+                            enabled.add(dep)
+                            queue.append(dep)
+                # Test-only features (such as `tenferro-einsum`'s `ledger`) are intentionally excluded from docs.rs.
+                ignored_test_features = {"default", "ledger"}
+                package_features = set(features_map) - ignored_test_features
+                missing = package_features - enabled
                 if missing:
                     errors.append(f"{name}: docs.rs does not build features: {', '.join(sorted(missing))}")
 
