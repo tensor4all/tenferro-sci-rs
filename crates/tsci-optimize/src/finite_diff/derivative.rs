@@ -101,8 +101,42 @@ where
 /// ```
 pub fn approx_derivative<T, F, R>(
     x: &[f64],
+    function: F,
+    options: &DiffOptions<'_>,
+) -> Result<Jacobian, FiniteDifferenceError>
+where
+    T: InputScalar,
+    F: FnMut(&[T]) -> R,
+    R: Into<FunctionValue<T>>,
+{
+    approx_derivative_with_base(x, function, options, None)
+}
+
+/// Computes a two-point real Jacobian when the base residual `f0` at `x` is
+/// already available (SciPy's `VectorFunction` passes `f0` to `approx_derivative`
+/// and does not evaluate the base point again).
+pub(crate) fn approx_derivative_with_f0<F>(
+    x: &[f64],
+    function: F,
+    options: &DiffOptions<'_>,
+    f0: &[f64],
+) -> Result<Jacobian, FiniteDifferenceError>
+where
+    F: FnMut(&[f64]) -> Vec<f64>,
+{
+    approx_derivative_with_base::<f64, F, Vec<f64>>(
+        x,
+        function,
+        options,
+        Some(FunctionValue::Vector(f0.to_vec())),
+    )
+}
+
+fn approx_derivative_with_base<T, F, R>(
+    x: &[f64],
     mut function: F,
     options: &DiffOptions<'_>,
+    provided_f0: Option<FunctionValue<T>>,
 ) -> Result<Jacobian, FiniteDifferenceError>
 where
     T: InputScalar,
@@ -140,7 +174,10 @@ where
     };
 
     let mut point = real_input::<T>(x);
-    let f0 = evaluate(&mut function, &point, None)?;
+    let f0 = match provided_f0 {
+        Some(value) => value,
+        None => evaluate(&mut function, &point, None)?,
+    };
     let rows = f0.as_slice().len();
     let mut values = Vec::with_capacity(rows.saturating_mul(x.len()));
 

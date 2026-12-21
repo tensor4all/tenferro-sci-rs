@@ -508,7 +508,7 @@ where
                 max_nfev: options.max_nfev,
                 epsfcn: options.epsfcn,
                 factor: options.factor,
-                x_scale: None,
+                ..least_squares::Options::default()
             };
             let analytic_jacobian = jac.is_some();
             let report = least_squares::leastsq_with_minpack_diag(

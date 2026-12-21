@@ -18,6 +18,7 @@ import datetime
 import math
 import platform
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -535,7 +536,11 @@ def render_runs(cases: list[dict[str, object]], datasets: dict[str, dict[str, ob
             opts["max_nfev"] = case["max_nfev"]
         if case["x_scale"] is not None:
             opts["x_scale"] = case["x_scale"]
-        result = least_squares(fun, np.asarray(case["x0"], dtype=float), jac=jac_arg, **opts)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            result = least_squares(
+                fun, np.asarray(case["x0"], dtype=float), jac=jac_arg, **opts
+            )
         out.append(
             {
                 "id": case["id"],

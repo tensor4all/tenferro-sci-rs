@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use tsci_optimize::curve_fit::{
-    self, curve_fit, curve_fit_with_jacobian, Error, Method, NanPolicy, Options, Report, Sigma,
+    self, curve_fit, curve_fit_with_jacobian, Error, NanPolicy, Options, Report, Sigma,
 };
 use tsci_optimize::least_squares;
 
@@ -423,7 +423,6 @@ fn run_case(case: &Case, inputs: &HashMap<String, Dataset>) -> Report {
     let options = Options {
         sigma,
         absolute_sigma: case.absolute_sigma,
-        method: Method::LevenbergMarquardt,
         nan_policy: match case.nan_policy.as_str() {
             "raise" => NanPolicy::Raise,
             "omit" => NanPolicy::Omit,
