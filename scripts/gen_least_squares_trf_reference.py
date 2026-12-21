@@ -359,6 +359,15 @@ def build_cases(datasets: dict[str, dict[str, object]]) -> list[dict[str, object
                 f_scale=0.1,
                 data="exp_noise_0.1",
             )
+            add(
+                f"{method}_trivial_a3_loss_{loss}_bounded",
+                "trivial_a3",
+                method,
+                [2.5],
+                bounds=([0.5], [2.5]),
+                loss=loss,
+                f_scale=1.0,
+            )
         add(
             f"{method}_exp_noise1_loss_huber",
             "exp_noise_1.0",

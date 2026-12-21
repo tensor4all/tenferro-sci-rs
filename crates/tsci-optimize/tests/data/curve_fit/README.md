@@ -9,12 +9,14 @@ and Python 3.12 against SciPy commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`
 - `inputs.csv`: deterministic noisy datasets (`x`, `y`, optional 1-D `sigma_1d`,
   optional column-major 2-D `sigma_2d`) shared between the SciPy generator and
   the Rust integration tests.
-- `bounded_runs.csv`: 10 `curve_fit(bounds=...)` cases covering the default
+- `bounded_runs.csv`: 11 `curve_fit(bounds=...)` cases covering the default
   method (`None`, resolving to `trf` with finite bounds and `lm` with
   all-infinite bounds), explicit `trf`/`dogbox`, starts on a bound, an
-  underdetermined `m < n` fit (`absolute_sigma` true/false), and a
-  rank-deficient model under `trf` (Moore–Penrose pseudoinverse covariance,
-  finite with zero null directions, unlike `lm`'s `+inf` `pcov`).
+  underdetermined `m < n` fit (`absolute_sigma` true/false), a rank-deficient
+  model under `trf` (Moore–Penrose pseudoinverse covariance, finite with zero
+  null directions, unlike `lm`'s `+inf` `pcov`), and a relative-sigma
+  `soft_l1` fit whose `pcov` scaling uses `2 * cost` while `chisq` stays the
+  raw weighted RSS.
 - `runs.csv`: 33 unconstrained `method="lm"` test cases covering:
   - SciPy `TestCurveFit` cases: one-argument power fit, two-argument power fit,
     double-Gaussian regression `#2639`, `test_pcov` (1-D `sigma`, `3 * sigma`,

@@ -12,7 +12,7 @@ NumPy 2.3.5, and Python 3.12 (2026-12-21) against SciPy commit
   `ExponentialFittingProblem` (`noise = 0.1, 1.0`, `RandomState(0)`, 11 points)
   and the 6 × 2 near-rank dogbox fixture (second singular value ≈ 3.5e-16,
   above machine epsilon but below `max(m, n) * eps`).
-- `runs.csv`: 96 `scipy.optimize.least_squares` rows for `trf` and `dogbox`:
+- `runs.csv`: 106 `scipy.optimize.least_squares` rows for `trf` and `dogbox`:
   unbounded and bounded problems (interior, solution on a bound, starts on a
   bound), every built-in loss (`linear`, `soft_l1`, `huber`, `cauchy`, `arctan`)
   with default and non-default `f_scale`, `x_scale` default/array/`"jac"`,

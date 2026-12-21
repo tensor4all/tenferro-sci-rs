@@ -526,7 +526,7 @@ def build_bounded_cases(datasets: dict[str, dict[str, object]]) -> list[dict[str
     x_wide = np.array([0.0, 1.0])
     y_wide = np.array([1.0, 3.0])
     p_exp = datasets["physics_exp_decay"]
-    return [
+    cases = [
         {
             "id": "bounded_linear_default_trf",
             "model": "linear",
@@ -687,7 +687,29 @@ def build_bounded_cases(datasets: dict[str, dict[str, object]]) -> list[dict[str
             "method": "trf",
             "bounds": ([0.0, 0.0], [5.0, 5.0]),
         },
+        {
+            "id": "bounded_exp_decay_soft_l1_rel_sigma",
+            "model": "exp_decay",
+            "f": model_exp_decay,
+            "jac": jac_exp_decay,
+            "x": p_exp["x"],
+            "y": p_exp["y"],
+            "p0": [1.0, 1.0, 1.0],
+            "sigma": p_exp["sigma_1d"],
+            "sigma_kind": "1d",
+            "absolute_sigma": False,
+            "nan_policy": "raise",
+            "max_nfev": None,
+            "method": "trf",
+            "bounds": ([0.0, 0.0, 0.0], [5.0, 5.0, 5.0]),
+            "loss": "soft_l1",
+            "f_scale": 0.1,
+        },
     ]
+    for case in cases:
+        case.setdefault("loss", "linear")
+        case.setdefault("f_scale", 1.0)
+    return cases
 
 
 def render_bounded_runs(cases: list[dict[str, object]]) -> str:
@@ -703,6 +725,9 @@ def render_bounded_runs(cases: list[dict[str, object]]) -> str:
         "method",
         "bounds_lb",
         "bounds_ub",
+        "loss",
+        "f_scale",
+        "sigma",
         "sigma_kind",
         "absolute_sigma",
         "nan_policy",
@@ -725,6 +750,9 @@ def render_bounded_runs(cases: list[dict[str, object]]) -> str:
             "bounds": c["bounds"],
             "full_output": True,
         }
+        if c["method"] in ("trf", "dogbox"):
+            kw["loss"] = c["loss"]
+            kw["f_scale"] = c["f_scale"]
         if c["nan_policy"] == "omit":
             kw["nan_policy"] = "omit"
         if c["max_nfev"] is not None:
@@ -741,6 +769,9 @@ def render_bounded_runs(cases: list[dict[str, object]]) -> str:
                 "method": "default" if c["method"] is None else c["method"],
                 "bounds_lb": cell(c["bounds"][0]),
                 "bounds_ub": cell(c["bounds"][1]),
+                "loss": c["loss"],
+                "f_scale": cell(c["f_scale"]),
+                "sigma": cell(c["sigma"]),
                 "sigma_kind": c["sigma_kind"],
                 "absolute_sigma": cell(bool(c["absolute_sigma"])),
                 "nan_policy": c["nan_policy"],
@@ -862,8 +893,9 @@ def main() -> int:
         print(f"bounded columns differ: committed={old_b_cols}, regenerated={new_b_cols}")
         return 1
     exact_b = [
-        "model", "jac", "method", "bounds_lb", "bounds_ub", "sigma_kind",
-        "absolute_sigma", "nan_policy", "max_nfev", "n_obs", "indeterminate",
+        "model", "jac", "method", "bounds_lb", "bounds_ub", "loss", "f_scale",
+        "sigma_kind", "absolute_sigma", "nan_policy", "max_nfev", "n_obs",
+        "indeterminate",
     ]
     for old, new in zip(old_b_rows, new_b_rows):
         for col in exact_b:
@@ -874,7 +906,7 @@ def main() -> int:
     bad += check(
         old_b_rows,
         new_b_rows,
-        {col: (lambda o, n, c=col: cmp_b(o, n, c)) for col in ["p0", "popt", "pcov", "chisq"]},
+        {col: (lambda o, n, c=col: cmp_b(o, n, c)) for col in ["p0", "sigma", "popt", "pcov", "chisq"]},
         SCIPY_REPRO_RTOL,
         {},
     )
