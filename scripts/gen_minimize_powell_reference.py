@@ -429,13 +429,16 @@ def check_tables(data_dir: Path) -> int:
                     0.4,
                     "flat x0 direction changes the Brent iteration count",
                 ),
+                # Observed between the committed AVX2 table and a GitHub Actions AVX-512 host
+                # (CI run 50765594225): x[1:] rel 7.6e-3, fun rel 7.2e-6. Bounds are the next
+                # decade up; the AVX2 host reproduces the table exactly.
                 ("entropy_bounded", "x"): (
-                    2e-2,
-                    "flat x0 direction interacts with [-pi, pi] bounds under SIMD exp rounding",
+                    1e-2,
+                    "flat x0 direction meets [-pi, pi] bounds; AVX-512 vs AVX2 np.exp; observed 7.6e-3",
                 ),
                 ("entropy_bounded", "fun"): (
-                    2e-5,
-                    "flat x0 direction interacts with [-pi, pi] bounds under SIMD exp rounding; SciPy test_powell_bounded uses rtol=1e-5",
+                    1e-5,
+                    "flat x0 direction meets [-pi, pi] bounds; AVX-512 vs AVX2 np.exp; observed 7.2e-6 (SciPy test_powell_bounded rtol=1e-5)",
                 ),
                 ("entropy_bounded", "nfev"): (
                     0.4,

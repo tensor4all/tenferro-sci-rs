@@ -89,10 +89,14 @@ SciPy tables in memory and compares them with the committed CSVs:
   - `entropy_unbounded`: `1e-4` relative on `x[1:]` and `direc` columns `1:`
     (`x[0]` and `direc` column `0` skipped), `1e-8` on `fun`, and `0.4`
     relative on `nfev` (relative to `max(1, |a|, |b|)`).
-  - `entropy_bounded`: `2e-2` relative on `x[1:]` (`x[0]` skipped), `2e-5`
-    relative on `fun` (matching SciPy's `test_powell_bounded` `rtol=1e-5`),
+  - `entropy_bounded`: `1e-2` relative on `x[1:]` (`x[0]` skipped), `1e-5`
+    relative on `fun` (equal to SciPy's `test_powell_bounded` `rtol=1e-5`),
     `0.4` relative on `nfev`, and `direc` skipped because the flat bounded
     direction flips which basis row Powell replaces under AVX-512 vs AVX2
-    `np.exp` rounding.
+    `np.exp` rounding (observed `direc` difference `1.0`, a whole row).
+    Each bound is the next decade above the difference observed between the
+    committed AVX2 table and a GitHub Actions AVX-512 runner (CI run
+    `50765594225`): `x[1:]` `7.6e-3`, `fun` `7.2e-6`, `nfev` `5.2e-2`. On an
+    AVX2 host the regenerated table matches the committed one exactly.
 
 Regenerating the data is a separate commit.
