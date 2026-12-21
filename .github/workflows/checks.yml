@@ -708,6 +708,8 @@ jobs:
         run: uv run scripts/gen_integrate_samples_reference.py --check
       - name: Compare regenerated tanhsinh and nsum references with SciPy 1.16.3 and mpmath
         run: uv run scripts/gen_integrate_tanhsinh_reference.py --check
+      - name: quad_vec --check
+        run: uv run crates/tsci-integrate/tests/quad_vec_reference.py --check
 
   tsci-integrate-pure-rust:
     name: tsci-integrate has no native build dependency
