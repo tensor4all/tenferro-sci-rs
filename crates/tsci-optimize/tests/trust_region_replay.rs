@@ -355,11 +355,32 @@ enum HessKind {
     Dense,
 }
 
-fn replay(problem: &Problem) -> TrustRegionState<Vec<f64>> {
-    replay_with(problem, HessKind::Product)
+/// One judged trial point.
+struct Trial {
+    /// The trial point `x + p`, as asked.
+    point: Vec<f64>,
+    /// Whether the step was accepted: `njev` counts accepted steps only.
+    accepted: bool,
+    /// The accepted iterate after the decision.
+    x_after: Vec<f64>,
+    /// The trust radius after the decision.
+    radius_after: f64,
 }
 
-fn replay_with(problem: &Problem, kind: HessKind) -> TrustRegionState<Vec<f64>> {
+/// Everything the state machine asked and decided, in order.
+#[derive(Default)]
+struct Path {
+    /// The `(x, p)` of every Hessian-vector request.
+    products: Vec<(Vec<f64>, Vec<f64>)>,
+    trials: Vec<Trial>,
+}
+
+fn replay(problem: &Problem) -> TrustRegionState<Vec<f64>> {
+    replay_with(problem, HessKind::Product).0
+}
+
+fn replay_with(problem: &Problem, kind: HessKind) -> (TrustRegionState<Vec<f64>>, Path) {
+    let mut path = Path::default();
     let cfg = TrustRegionConfig::scipy_default(problem.n);
     let mut state = TrustRegionState::new(&cfg, &mut (), problem.x0.to_vec());
     loop {
@@ -367,19 +388,56 @@ fn replay_with(problem: &Problem, kind: HessKind) -> TrustRegionState<Vec<f64>> 
             Step::Evaluate { x } => {
                 let f = (problem.fun)(x);
                 let g = (problem.grad)(x);
+                let point = x.clone();
+                let (is_trial, njev) = (state.evaluations() > 0, state.gradient_requests());
                 state.tell(&cfg, &mut (), f, &g);
+                if is_trial {
+                    path.trials.push(Trial {
+                        point,
+                        accepted: state.gradient_requests() > njev,
+                        x_after: state.x().clone(),
+                        radius_after: state.trust_radius(),
+                    });
+                }
             }
             Step::HessVec { x, p } => {
                 let hp = match kind {
                     HessKind::Product => (problem.hessp)(x, p),
                     HessKind::Dense => dense_matvec(&(problem.hess)(x), p),
                 };
+                path.products.push((x.clone(), p.clone()));
                 state.tell_hessp(&cfg, &mut (), &hp);
             }
             Step::Converged(_) => break,
         }
     }
-    state
+    (state, path)
+}
+
+/// Largest componentwise difference, relative to `max(1, |a|, |b|)`; infinite if the lengths differ.
+fn scaled_diff(a: &[f64], b: &[f64]) -> f64 {
+    if a.len() != b.len() {
+        return f64::INFINITY;
+    }
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| (a - b).abs() / a.abs().max(b.abs()).max(1.0))
+        .fold(0.0, |m, d| if d <= m { m } else { d })
+}
+
+/// The recorded `(x, d)` of every `hessp` call SciPy made in `run`, in order.
+fn load_products(run: &str) -> Vec<(Vec<f64>, Vec<f64>)> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/trust_region_ncg/cg_path.csv"
+    );
+    let content = std::fs::read_to_string(path).expect("cg_path.csv");
+    content
+        .lines()
+        .map(|line| line.split(',').collect::<Vec<_>>())
+        .filter(|cols| cols[0] == run)
+        .map(|cols| (parse_vec(cols[3]), parse_vec(cols[4])))
+        .collect()
 }
 
 fn expected_termination(status: i32) -> Termination {
@@ -539,57 +597,79 @@ fn trust_region_ncg_hessp_and_hess_paths_agree() {
 #[test]
 fn trust_region_ncg_our_hessp_hess_callers_same_path() {
     // A caller that forms the dense H(x) and multiplies it by p rounds differently from a
-    // closed-form H·p (the entropy problem sums in another order). The state machine must
-    // still follow the same path: same termination and counters, x within 1e-12.
-    let mut errors: Vec<String> = Vec::new();
-
+    // closed-form H·p (the entropy problem sums in another order). The state machine must still
+    // follow the same path: the same trial points in the same order (within PATH_TOL), each
+    // accepted or rejected alike and leaving the same iterate and trust radius, the same H·p
+    // requests, and the same termination.
+    let (mut accepted, mut rejected) = (0, 0);
     for prob in &problems() {
-        let product = replay_with(prob, HessKind::Product);
-        let dense = replay_with(prob, HessKind::Dense);
+        let name = prob.name;
+        let (product, a) = replay_with(prob, HessKind::Product);
+        let (dense, b) = replay_with(prob, HessKind::Dense);
 
-        let x_ok = product
-            .x()
-            .iter()
-            .zip(dense.x())
-            .all(|(&a, &b)| (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0));
-        if !x_ok {
-            errors.push(format!(
-                "{}: x {:?} (product) vs {:?} (dense)",
-                prob.name,
-                product.x(),
-                dense.x()
-            ));
-        }
-        if product.termination() != dense.termination() {
-            errors.push(format!(
-                "{}: termination {:?} vs {:?}",
-                prob.name,
-                product.termination(),
-                dense.termination()
-            ));
-        }
-        for (what, a, b) in [
-            ("nit", product.iterations(), dense.iterations()),
-            ("nfev", product.evaluations(), dense.evaluations()),
-            (
-                "njev",
-                product.gradient_requests(),
-                dense.gradient_requests(),
-            ),
-            (
-                "nhev",
-                product.hess_vec_requests(),
-                dense.hess_vec_requests(),
-            ),
-        ] {
-            if a != b {
-                errors.push(format!(
-                    "{}: {what} {a} (product) vs {b} (dense)",
-                    prob.name
-                ));
+        assert_eq!(a.trials.len(), b.trials.len(), "{name}: trial count");
+        assert_eq!(a.trials.len(), product.iterations(), "{name}: nit");
+        for (k, (a, b)) in a.trials.iter().zip(&b.trials).enumerate() {
+            let d = scaled_diff(&a.point, &b.point);
+            assert!(d <= PATH_TOL, "{name}: trial {k} differs by {d:e}");
+            assert_eq!(a.accepted, b.accepted, "{name}: decision {k}");
+            let d = scaled_diff(&a.x_after, &b.x_after);
+            assert!(d <= PATH_TOL, "{name}: iterate {k} differs by {d:e}");
+            let d = scaled_diff(&[a.radius_after], &[b.radius_after]);
+            assert!(d <= PATH_TOL, "{name}: radius {k} differs by {d:e}");
+            if a.accepted {
+                accepted += 1;
+                assert_eq!(a.x_after, a.point, "{name}: accepted step {k}");
+            } else {
+                rejected += 1;
             }
         }
+        assert_same_products(name, &a.products, &b.products);
+        assert_eq!(product.termination(), dense.termination(), "{name}");
+        assert_eq!(product.evaluations(), dense.evaluations(), "{name}: nfev");
+        assert_eq!(
+            product.gradient_requests(),
+            dense.gradient_requests(),
+            "{name}: njev"
+        );
     }
+    // The problems exercise both decisions.
+    assert!(accepted > 0 && rejected > 0, "{accepted} / {rejected}");
+}
 
-    assert!(errors.is_empty(), "{}", errors.join("\n"));
+/// Bound on each path entry, relative to `max(1, |a|, |b|)`. Observed on macOS arm64: 2.7e-16; the
+/// margin covers another platform's `exp` and `cos`.
+const PATH_TOL: f64 = 1e-12;
+
+fn assert_same_products(name: &str, a: &[(Vec<f64>, Vec<f64>)], b: &[(Vec<f64>, Vec<f64>)]) {
+    assert_eq!(a.len(), b.len(), "{name}: number of H·p requests");
+    let mut worst = (0.0_f64, 0.0_f64);
+    for (k, ((xa, pa), (xb, pb))) in a.iter().zip(b).enumerate() {
+        let (dx, dp) = (scaled_diff(xa, xb), scaled_diff(pa, pb));
+        worst = (worst.0.max(dx), worst.1.max(dp));
+        assert!(
+            dx <= PATH_TOL && dp <= PATH_TOL,
+            "{name}: H·p request {k} differs: x by {dx:e}, p by {dp:e}"
+        );
+    }
+    println!(
+        "{name}: largest path difference x {:e}, p {:e}",
+        worst.0, worst.1
+    );
+}
+
+#[test]
+fn trust_region_ncg_follows_scipys_recorded_path() {
+    // cg_path.csv holds every hessp call SciPy made: the CG directions, the boundary candidates
+    // and, last in each outer iteration, the proposed step p. The trial point is x + p, and a
+    // step was accepted exactly if the next row starts from it, so matching the ordered (x, p)
+    // sequence matches SciPy's trial points and acceptance decisions, not only its endpoint.
+    for prob in &problems() {
+        let scipy = load_products(&format!("{}_hessp", prob.name));
+        assert!(!scipy.is_empty(), "{}: no recorded path", prob.name);
+        for kind in [HessKind::Product, HessKind::Dense] {
+            let (_, ours) = replay_with(prob, kind);
+            assert_same_products(prob.name, &ours.products, &scipy);
+        }
+    }
 }

@@ -26,17 +26,21 @@
 //! solve for the Newton point, matrix-vector products for the Cauchy point
 //! and model prediction) goes through `colmat` inside the state.
 //!
-//! The state works on `Vec<f64>` directly (like [`crate::least_squares`]),
-//! not on the generic [`crate::Vector`] trait: the dense Cholesky
-//! factorization needs raw slice access that the BLAS-1 `Vector` trait
-//! deliberately does not expose.
+//! The outer loop (trial acceptance, radius updates, counters, stopping rules)
+//! is the one trust-ncg uses. Only the public state is fixed to `Vec<f64>`
+//! (like [`crate::least_squares`]) instead of the generic [`crate::Vector`]
+//! trait: the dense Cholesky factorization needs raw slice access that the
+//! BLAS-1 `Vector` trait deliberately does not expose.
 
 use colmat::linalg::solvers::Solve;
 use colmat::mat::MatRef;
 use colmat::{Par, Side};
 
 use super::config::TrustRegionConfig;
+use super::dense;
+use super::outer::{boundary_intersections, OuterLoop};
 use super::state::Termination;
+use crate::Vector;
 
 /// What the caller does next in a dogleg run.
 ///
@@ -107,32 +111,14 @@ enum Phase {
 /// ```
 #[derive(Clone, Debug)]
 pub struct DoglegState {
-    // Current accepted iterate.
-    x: Vec<f64>,
-    f: f64,
-    g: Vec<f64>,
-    g_norm: f64,
-    // Trust radius.
-    trust_radius: f64,
+    // Iterate, trust radius, acceptance, stopping rules and counters.
+    outer: OuterLoop<Vec<f64>>,
     phase: Phase,
-    // Dimension (fixed at construction).
-    n: usize,
-    // Cached dense Hessian at the current iterate (column-major n×n).
-    // Valid when `phase == Phase::EvaluateTrial` or after a rejected step.
+    // Cached dense Hessian at the current iterate (column-major n×n); a
+    // rejected step reuses it.
     hess: Vec<f64>,
-    // Proposed step from the subproblem solve.
-    p: Vec<f64>,
-    hits_boundary: bool,
-    // Model prediction at p.
-    predicted_value: f64,
-    // Trial point.
-    x_trial: Vec<f64>,
-    // Counters.
-    iterations: usize,
-    nfev: usize,
-    njev: usize,
-    nhev: usize,
-    terminated: Option<Termination>,
+    // The caller's gradient, copied into the vector type of the outer loop.
+    grad: Vec<f64>,
 }
 
 impl DoglegState {
@@ -151,23 +137,10 @@ impl DoglegState {
     pub fn new(cfg: &TrustRegionConfig, x0: Vec<f64>) -> Self {
         let n = x0.len();
         Self {
-            g: vec![0.0; n],
-            p: vec![0.0; n],
-            x_trial: vec![0.0; n],
+            grad: vec![0.0; n],
             hess: vec![0.0; n * n],
-            x: x0,
-            f: f64::NAN,
-            g_norm: f64::NAN,
-            trust_radius: cfg.initial_trust_radius(),
+            outer: OuterLoop::new(cfg, x0),
             phase: Phase::Start,
-            n,
-            hits_boundary: false,
-            predicted_value: f64::NAN,
-            iterations: 0,
-            nfev: 0,
-            njev: 0,
-            nhev: 0,
-            terminated: None,
         }
     }
 
@@ -185,12 +158,14 @@ impl DoglegState {
     /// assert!(matches!(state.ask(), DoglegStep::Evaluate { .. }));
     /// ```
     pub fn ask(&self) -> DoglegStep<'_> {
-        match self.terminated {
+        match self.outer.terminated {
             Some(t) => DoglegStep::Converged(t),
             None => match self.phase {
-                Phase::Start => DoglegStep::Evaluate { x: &self.x },
-                Phase::Hessian => DoglegStep::Hessian { x: &self.x },
-                Phase::EvaluateTrial => DoglegStep::Evaluate { x: &self.x_trial },
+                Phase::Start => DoglegStep::Evaluate { x: &self.outer.x },
+                Phase::Hessian => DoglegStep::Hessian { x: &self.outer.x },
+                Phase::EvaluateTrial => DoglegStep::Evaluate {
+                    x: &self.outer.x_trial,
+                },
             },
         }
     }
@@ -211,19 +186,27 @@ impl DoglegState {
     /// assert!(matches!(state.ask(), DoglegStep::Hessian { .. } | DoglegStep::Converged(_)));
     /// ```
     pub fn tell(&mut self, cfg: &TrustRegionConfig, f: f64, grad: &[f64]) {
-        if self.terminated.is_some() {
+        if self.outer.terminated.is_some() {
             return;
         }
-        if grad.len() != self.n {
-            self.terminated = Some(Termination::NonFiniteValue);
+        if grad.len() != self.grad.len() {
+            self.outer.stop(Termination::NonFiniteValue);
             return;
         }
         match self.phase {
-            Phase::Start => self.tell_start(cfg, f, grad),
-            Phase::EvaluateTrial => self.tell_trial(cfg, f, grad),
+            Phase::Start => {
+                self.grad.clone_from_slice(grad);
+                if self.outer.start(cfg, &mut (), f, &self.grad) {
+                    self.phase = Phase::Hessian;
+                }
+            }
+            Phase::EvaluateTrial => {
+                self.grad.clone_from_slice(grad);
+                self.tell_trial(cfg, f);
+            }
             // A tell during Hessian is a protocol violation.
             Phase::Hessian => {
-                self.terminated = Some(Termination::NonFiniteValue);
+                self.outer.stop(Termination::NonFiniteValue);
             }
         }
     }
@@ -249,22 +232,22 @@ impl DoglegState {
     /// state.tell_hessian(&cfg, &[1.0]);
     /// assert!(matches!(state.ask(), DoglegStep::Evaluate { .. } | DoglegStep::Converged(_)));
     /// ```
-    pub fn tell_hessian(&mut self, cfg: &TrustRegionConfig, hess: &[f64]) {
-        if self.terminated.is_some() {
+    pub fn tell_hessian(&mut self, _cfg: &TrustRegionConfig, hess: &[f64]) {
+        if self.outer.terminated.is_some() {
             return;
         }
         if self.phase != Phase::Hessian {
-            self.terminated = Some(Termination::NonFiniteValue);
+            self.outer.stop(Termination::NonFiniteValue);
             return;
         }
-        if hess.len() != self.n * self.n {
-            self.terminated = Some(Termination::NonFiniteValue);
+        if hess.len() != self.hess.len() {
+            self.outer.stop(Termination::NonFiniteValue);
             return;
         }
-        self.nhev += 1;
+        self.outer.nhev += 1;
         // Cache the Hessian for potential reuse on rejected steps.
         self.hess.clone_from_slice(hess);
-        self.solve_subproblem(cfg);
+        self.solve_subproblem();
     }
 
     /// The last accepted iterate (`x0` before the first iteration).
@@ -278,7 +261,7 @@ impl DoglegState {
     /// assert_eq!(state.x(), &[3.0]);
     /// ```
     pub fn x(&self) -> &[f64] {
-        &self.x
+        &self.outer.x
     }
 
     /// `f` at [`x`](Self::x); NaN before the first `tell`.
@@ -293,7 +276,7 @@ impl DoglegState {
     /// assert_eq!(state.f(), 2.0);
     /// ```
     pub fn f(&self) -> f64 {
-        self.f
+        self.outer.f
     }
 
     /// The gradient at [`x`](Self::x).
@@ -308,7 +291,7 @@ impl DoglegState {
     /// assert_eq!(state.grad(), &[2.0]);
     /// ```
     pub fn grad(&self) -> &[f64] {
-        &self.g
+        &self.outer.g
     }
 
     /// The current trust radius.
@@ -323,7 +306,7 @@ impl DoglegState {
     /// assert_eq!(state.trust_radius(), cfg.initial_trust_radius());
     /// ```
     pub fn trust_radius(&self) -> f64 {
-        self.trust_radius
+        self.outer.trust_radius
     }
 
     /// Accepted iterations (SciPy's `nit`).
@@ -338,7 +321,7 @@ impl DoglegState {
     /// assert_eq!(state.iterations(), 0);
     /// ```
     pub fn iterations(&self) -> usize {
-        self.iterations
+        self.outer.iterations
     }
 
     /// Function evaluations (SciPy's `nfev`).
@@ -353,7 +336,7 @@ impl DoglegState {
     /// assert_eq!(state.evaluations(), 1);
     /// ```
     pub fn evaluations(&self) -> usize {
-        self.nfev
+        self.outer.nfev
     }
 
     /// Gradient evaluations (SciPy's `njev`).
@@ -368,7 +351,7 @@ impl DoglegState {
     /// assert_eq!(state.gradient_requests(), 1);
     /// ```
     pub fn gradient_requests(&self) -> usize {
-        self.njev
+        self.outer.njev
     }
 
     /// Dense Hessian evaluations.
@@ -391,7 +374,7 @@ impl DoglegState {
     /// assert_eq!(state.hessian_requests(), 1);
     /// ```
     pub fn hessian_requests(&self) -> usize {
-        self.nhev
+        self.outer.nhev
     }
 
     /// Why the run ended, `None` while it is running.
@@ -406,239 +389,106 @@ impl DoglegState {
     /// assert_eq!(state.termination(), None);
     /// ```
     pub fn termination(&self) -> Option<Termination> {
-        self.terminated
+        self.outer.terminated
     }
 }
 
 impl DoglegState {
-    /// The initial evaluation at `x0`.
-    fn tell_start(&mut self, cfg: &TrustRegionConfig, f: f64, grad: &[f64]) {
-        self.nfev += 1;
-        self.njev += 1;
-        let g_norm = l2_norm(grad);
-        if !(f.is_finite() && g_norm.is_finite()) {
-            self.terminated = Some(Termination::NonFiniteValue);
-            return;
-        }
-        self.f = f;
-        self.g.clone_from_slice(grad);
-        self.g_norm = g_norm;
-        if g_norm < cfg.gtol() {
-            self.terminated = Some(Termination::GradTol);
-            return;
-        }
-        self.phase = Phase::Hessian;
-    }
-
-    /// Solves the dogleg subproblem at the current iterate, using the cached
-    /// Hessian in `self.hess`. Computes the step `p`, the model prediction
-    /// `m(p)`, and sets up the trial point evaluation.
-    fn solve_subproblem(&mut self, _cfg: &TrustRegionConfig) {
-        let n = self.n;
-        if self.hess.iter().any(|v| !v.is_finite()) {
-            self.terminated = Some(Termination::NonFiniteValue);
-            return;
-        }
-
-        let h_mat = MatRef::from_column_major_slice(&self.hess, n, n);
-
-        // Newton point: solve H p_n = -g via Cholesky (H must be PD).
-        // SciPy: cho_solve(cho_factor(B), -g).
-        let llt = match h_mat.llt(Side::Lower, Par::Seq) {
-            Ok(llt) => llt,
-            Err(_) => {
-                self.terminated = Some(Termination::LinalgError);
+    /// Solves the subproblem at the current iterate with the cached Hessian and
+    /// sets up the trial point.
+    fn solve_subproblem(&mut self) {
+        let outer = &mut self.outer;
+        let (p, hits_boundary) = match dogleg_step(&self.hess, &outer.g, outer.trust_radius) {
+            Ok(step) => step,
+            Err(reason) => {
+                outer.stop(reason);
                 return;
             }
         };
-        let neg_g: Vec<f64> = self.g.iter().map(|v| -v).collect();
-        let neg_g_mat = MatRef::from_column_major_slice(&neg_g, n, 1);
-        let newton_sol = llt.solve(neg_g_mat, Par::Seq);
-        let newton_col = newton_sol.col(0);
-        let mut p_newton = vec![0.0; n];
-        for i in 0..n {
-            p_newton[i] = newton_col[i];
+        let hp = dense::product(&self.hess, &p);
+        if outer.propose(&mut (), &p, &hp, hits_boundary) {
+            self.phase = Phase::EvaluateTrial;
         }
-        let newton_norm = l2_norm(&p_newton);
-        if !newton_norm.is_finite() {
-            self.terminated = Some(Termination::NonFiniteValue);
-            return;
-        }
+    }
 
-        // If the Newton point is inside the trust region, use it.
-        if newton_norm < self.trust_radius {
-            self.p.clone_from_slice(&p_newton);
-            self.hits_boundary = false;
-            self.finish_subproblem();
-            return;
-        }
-
-        // Cauchy point: p_u = -(gᵀg / gᵀHg) g. Compute Hg = H @ g via colmat.
-        let g_mat = MatRef::from_column_major_slice(&self.g, n, 1);
-        let hg_mat = h_mat * g_mat;
-        let hg_col = hg_mat.col(0);
-        let mut gg = 0.0;
-        let mut ghg = 0.0;
-        for i in 0..n {
-            gg += self.g[i] * self.g[i];
-            ghg += self.g[i] * hg_col[i];
-        }
-        if !gg.is_finite() || !ghg.is_finite() {
-            self.terminated = Some(Termination::NonFiniteValue);
-            return;
-        }
-        // SciPy's DoglegSubproblem.cauchy_point has no curvature check: it
-        // computes -(g·g / g·Bg) * g unconditionally.
-        let alpha = gg / ghg;
-        let p_cauchy: Vec<f64> = self.g.iter().map(|gi| -alpha * gi).collect();
-        let cauchy_norm = l2_norm(&p_cauchy);
-        if !cauchy_norm.is_finite() {
-            self.terminated = Some(Termination::NonFiniteValue);
-            return;
-        }
-
-        // If the Cauchy point is outside the trust region, scale to boundary.
-        if cauchy_norm >= self.trust_radius {
-            let scale = self.trust_radius / cauchy_norm;
-            for (pi, &ci) in self.p.iter_mut().zip(p_cauchy.iter()) {
-                *pi = ci * scale;
-            }
-            self.hits_boundary = true;
-            self.finish_subproblem();
-            return;
-        }
-
-        // Dogleg path: intersection of the segment from Cauchy to Newton
-        // with the trust boundary. Solve ||p_u + t*(p_n - p_u)||² = Δ²
-        // using the numerically stable form from SciPy's
-        // get_boundaries_intersections (Matrix Computations p. 97).
-        let mut diff = vec![0.0; n];
-        for i in 0..n {
-            diff[i] = p_newton[i] - p_cauchy[i];
-        }
-        let a = dot(&diff, &diff);
-        let b = 2.0 * dot(&p_cauchy, &diff);
-        let c = dot(&p_cauchy, &p_cauchy) - self.trust_radius * self.trust_radius;
-        let Some(t) = segment_boundary_t(a, b, c) else {
-            self.terminated = Some(Termination::NonFiniteValue);
+    /// The trial point evaluation, with the gradient in `self.grad`.
+    fn tell_trial(&mut self, cfg: &TrustRegionConfig, f_trial: f64) {
+        let g_trial_norm = self.grad.norm(&mut ());
+        let Some(accepted) = self.outer.judge(cfg, f_trial, g_trial_norm) else {
             return;
         };
-        for i in 0..n {
-            self.p[i] = p_cauchy[i] + t * diff[i];
-        }
-        self.hits_boundary = true;
-        self.finish_subproblem();
-    }
-
-    /// After the step `p` is determined, computes the model prediction
-    /// `m(p) = f + gᵀp + ½pᵀ(H·p)` and sets up the trial point evaluation.
-    fn finish_subproblem(&mut self) {
-        let n = self.n;
-        let h_mat = MatRef::from_column_major_slice(&self.hess, n, n);
-        // Compute H·p via colmat.
-        let p_mat = MatRef::from_column_major_slice(&self.p, n, 1);
-        let hp_mat = h_mat * p_mat;
-        let hp_col = hp_mat.col(0);
-        // m(p) = f + gᵀp + ½pᵀ(H·p)
-        let mut gp = 0.0;
-        let mut php = 0.0;
-        for i in 0..n {
-            gp += self.g[i] * self.p[i];
-            php += self.p[i] * hp_col[i];
-        }
-        self.predicted_value = self.f + gp + 0.5 * php;
-        if !self.predicted_value.is_finite() {
-            self.terminated = Some(Termination::NonFiniteValue);
-            return;
-        }
-        // Set up the trial point.
-        for i in 0..n {
-            self.x_trial[i] = self.x[i] + self.p[i];
-        }
-        self.phase = Phase::EvaluateTrial;
-    }
-
-    /// The trial point evaluation: compute ρ, update the trust radius, and
-    /// accept or reject the step.
-    fn tell_trial(&mut self, cfg: &TrustRegionConfig, f_trial: f64, grad_trial: &[f64]) {
-        self.nfev += 1;
-        let g_trial_norm = l2_norm(grad_trial);
-        if !(f_trial.is_finite() && g_trial_norm.is_finite()) {
-            self.terminated = Some(Termination::NonFiniteValue);
-            return;
-        }
-        let actual_reduction = self.f - f_trial;
-        let predicted_reduction = self.f - self.predicted_value;
-        if predicted_reduction <= 0.0 {
-            self.terminated = Some(Termination::BadApproximation);
-            return;
-        }
-        let rho = actual_reduction / predicted_reduction;
-        // Update the trust radius (same rule as trust-ncg and SciPy).
-        if rho < 0.25 {
-            self.trust_radius *= 0.25;
-        } else if rho > 0.75 && self.hits_boundary {
-            self.trust_radius = (2.0 * self.trust_radius).min(cfg.max_trust_radius());
-        }
-        // Accept or reject. As in trust-ncg, SciPy's ScalarFunction evaluates
-        // `fun` at every trial point (nfev) but `jac` only at accepted points
-        // (njev).
-        let accepted = rho > cfg.eta();
         if accepted {
-            self.njev += 1;
-            self.x.clone_from_slice(&self.x_trial);
-            self.f = f_trial;
-            self.g.clone_from_slice(grad_trial);
-            self.g_norm = g_trial_norm;
+            self.outer.accept(f_trial, &self.grad, g_trial_norm);
         }
-        self.iterations += 1;
-        // Convergence checks (SciPy's order).
-        if self.g_norm < cfg.gtol() {
-            self.terminated = Some(Termination::GradTol);
+        if !self.outer.end_iteration(cfg) {
             return;
         }
-        if self.iterations >= cfg.maxiter() {
-            self.terminated = Some(Termination::MaxIter);
-            return;
-        }
-        // Next outer iteration. On a rejected step the iterate is unchanged:
-        // re-solve the subproblem with the cached Hessian and the updated
-        // trust radius, matching SciPy's ScalarFunction cache (sf.hess(x) is
-        // evaluated once per distinct x). On an accepted step, request the
-        // Hessian at the new iterate.
+        // On a rejected step the iterate is unchanged: re-solve with the cached
+        // Hessian and the updated radius, matching SciPy's ScalarFunction cache
+        // (sf.hess(x) is evaluated once per distinct x).
         if accepted {
             self.phase = Phase::Hessian;
         } else {
-            self.solve_subproblem(cfg);
+            self.solve_subproblem();
         }
     }
 }
 
-/// Euclidean norm of a slice.
-/// The larger root `t` of `a t² + b t + c = 0`, where the dogleg segment
-/// `p_u + t (p_n - p_u)` meets the trust boundary.
-///
-/// SciPy's `get_boundaries_intersections` (`_trustregion.py`, commit
-/// b9105ccc2237f57acb1060202cd77f6dd264fb34) computes both roots in the stable
-/// form `ta = -aux / (2a)`, `tb = -2c / aux` with `aux = b + copysign(√disc, b)`,
-/// and the dogleg takes the larger. Which of the two is larger depends on the
-/// sign of `b`, so both are needed. `None` if the roots are not finite.
-fn segment_boundary_t(a: f64, b: f64, c: f64) -> Option<f64> {
-    let sqrt_discriminant = (b * b - 4.0 * a * c).sqrt();
-    let aux = b + sqrt_discriminant.copysign(b);
-    let ta = -aux / (2.0 * a);
-    let tb = -2.0 * c / aux;
-    let t = ta.max(tb);
-    (sqrt_discriminant.is_finite() && ta.is_finite() && tb.is_finite()).then_some(t)
-}
+/// The dogleg step for the column-major Hessian `hess` and gradient `g`, and
+/// whether it lies on the trust boundary (SciPy's `DoglegSubproblem.solve`).
+fn dogleg_step(
+    hess: &[f64],
+    g: &Vec<f64>,
+    trust_radius: f64,
+) -> Result<(Vec<f64>, bool), Termination> {
+    let ctx = &mut ();
+    if hess.iter().any(|v| !v.is_finite()) {
+        return Err(Termination::NonFiniteValue);
+    }
+    let n = g.len();
 
-fn l2_norm(v: &[f64]) -> f64 {
-    v.iter().map(|x| x * x).sum::<f64>().sqrt()
-}
+    // Newton point: solve H p_n = -g via Cholesky (H must be PD).
+    // SciPy: cho_solve(cho_factor(B), -g).
+    let llt = MatRef::from_column_major_slice(hess, n, n)
+        .llt(Side::Lower, Par::Seq)
+        .map_err(|_| Termination::LinalgError)?;
+    let mut neg_g = g.clone();
+    neg_g.scale(ctx, -1.0);
+    let newton = llt.solve(MatRef::from_column_major_slice(&neg_g, n, 1), Par::Seq);
+    let p_newton: Vec<f64> = newton.col(0).iter().copied().collect();
+    let newton_norm = p_newton.norm(ctx);
+    if !newton_norm.is_finite() {
+        return Err(Termination::NonFiniteValue);
+    }
+    if newton_norm < trust_radius {
+        return Ok((p_newton, false));
+    }
 
-/// Inner product of two slices.
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    // Cauchy point: p_u = -(gᵀg / gᵀHg) g. SciPy's cauchy_point has no
+    // curvature check either.
+    let hg = dense::product(hess, g);
+    let mut p_cauchy = g.clone();
+    let alpha = g.dot(ctx, g) / g.dot(ctx, &hg);
+    p_cauchy.scale(ctx, -alpha);
+    let cauchy_norm = p_cauchy.norm(ctx);
+    if !cauchy_norm.is_finite() {
+        return Err(Termination::NonFiniteValue);
+    }
+    if cauchy_norm >= trust_radius {
+        p_cauchy.scale(ctx, trust_radius / cauchy_norm);
+        return Ok((p_cauchy, true));
+    }
+
+    // The segment from the Cauchy to the Newton point leaves the region at the
+    // larger root.
+    let mut diff = p_newton;
+    diff.axpy(ctx, -1.0, &p_cauchy);
+    let (ta, tb) = boundary_intersections(ctx, &p_cauchy, &diff, trust_radius);
+    if !(ta.is_finite() && tb.is_finite()) {
+        return Err(Termination::NonFiniteValue);
+    }
+    p_cauchy.axpy(ctx, tb, &diff);
+    Ok((p_cauchy, true))
 }
 
 /// Final result of a dogleg run.
@@ -758,46 +608,18 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::segment_boundary_t;
-
-    /// The larger root by the textbook formula, for well-conditioned inputs.
-    fn larger_root(a: f64, b: f64, c: f64) -> f64 {
-        (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a)
-    }
+    use super::*;
 
     #[test]
-    fn boundary_root_is_the_larger_root_for_every_sign_of_b() {
-        // c < 0: the Cauchy point is inside the region, so one root is
-        // negative and one positive; the dogleg needs the positive one.
-        for (a, b, c) in [
-            (1.0, 2.0, -3.0),
-            (1.0, -2.0, -3.0),
-            (2.0, 0.0, -8.0),
-            (2.0, -0.0, -8.0),
-        ] {
-            let t = segment_boundary_t(a, b, c).expect("finite roots");
-            let want = larger_root(a, b, c);
-            assert!(t > 0.0, "a={a} b={b} c={c}: t={t}");
-            assert!(
-                (t - want).abs() <= 4.0 * f64::EPSILON * want,
-                "a={a} b={b} c={c}: {t} vs {want}"
-            );
-        }
-    }
-
-    #[test]
-    fn negative_b_no_longer_picks_the_negative_root() {
-        // The previous code returned tb = -2c / aux only; with b < 0, aux < 0
-        // and c < 0 that is the negative root (-1 here instead of 3).
-        let (a, b, c): (f64, f64, f64) = (1.0, -2.0, -3.0);
-        let aux = b + (b * b - 4.0 * a * c).sqrt().copysign(b);
-        assert_eq!(-2.0 * c / aux, -1.0);
-        assert_eq!(segment_boundary_t(a, b, c), Some(3.0));
-    }
-
-    #[test]
-    fn degenerate_roots_are_rejected() {
-        assert_eq!(segment_boundary_t(1.0, 0.0, 0.0), None);
-        assert_eq!(segment_boundary_t(1.0, f64::NAN, -1.0), None);
+    fn segment_step_takes_the_larger_root() {
+        // H = diag(1, 10), g = (1, 1): Newton point (-1, -0.1), Cauchy point
+        // -(2/11)(1, 1). For radius 0.5 the step lies between them, on the
+        // boundary and ahead of the Cauchy point.
+        let (p, hits) = dogleg_step(&[1.0, 0.0, 0.0, 10.0], &vec![1.0, 1.0], 0.5).unwrap();
+        assert!(hits);
+        assert!((p.norm(&mut ()) - 0.5).abs() < 1e-15);
+        let t = (p[0] + 2.0 / 11.0) / (-1.0 + 2.0 / 11.0);
+        assert!(t > 0.0 && t < 1.0, "t = {t}");
+        assert!((p[1] - (-2.0 / 11.0 + t * (-0.1 + 2.0 / 11.0))).abs() < 1e-15);
     }
 }

@@ -58,6 +58,17 @@ SciPy's acceptance criterion: the `hessp` and `hess` variants produce identical 
 convention). The replay test `trust_region_ncg_hessp_and_hess_paths_agree` verifies this
 against the recorded data.
 
+Equal endpoints and counts do not prove an equal path, so two more tests compare the paths in
+order, each entry within `1e-12 * max(1, |a|, |b|)`:
+
+- `trust_region_ncg_follows_scipys_recorded_path` replays every row of `cg_path.csv`. The last row
+  of an outer iteration is the proposed step `p`, the trial point is `x + p`, and the step was
+  accepted exactly if the next row starts from it; so the sequence of `(x, d)` fixes SciPy's trial
+  points and acceptance decisions. It runs for a closed-form `H·p` caller and for one that forms
+  the dense `H(x)`.
+- `trust_region_ncg_our_hessp_hess_callers_same_path` compares those two callers with each other:
+  trial points, acceptance decisions, iterates, trust radii and `H·p` requests.
+
 ## Tolerances
 
 `x` and `fun` are compared with a tolerance of `8 * f64::EPSILON * max(|value|, 1)` (a few

@@ -15,7 +15,7 @@ fn omeco_round_trip_keeps_the_pairs() {
     let subs = Subscripts::new(&[&[0, 1], &[1, 2], &[2, 3], &[3, 0]], &[]);
     let shapes = [&[2, 3][..], &[3, 4], &[4, 5], &[5, 2]];
     let tree = ContractionTree::from_pairs(&subs, &shapes, &[(1, 2), (0, 4), (3, 5)]).unwrap();
-    let pairs = omeco_pairs(&to_omeco(&tree, |_| true), 4).unwrap();
+    let pairs = omeco_pairs(&to_omeco(&tree), 4).unwrap();
     assert_eq!(pairs, vec![(1, 2), (0, 4), (3, 5)]);
 }
 

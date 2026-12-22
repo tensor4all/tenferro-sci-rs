@@ -658,4 +658,61 @@ fn check_fftw_r2r_and_dht_allocations(provider: &tenferro_fft::Fftw) {
         (0, 0),
         "FFTW warmed paired r2r/dht allocated {warm_count} ({warm_bytes} B)"
     );
+
+    // Warmed zero-allocation check for batched contiguous C2C (`plan_many`) under FFTW.
+    let c2c_shape = [64usize, 512];
+    let c2c_strides = [1isize, 64];
+    let c2c_opts = tenferro_fft::FftOptions::default().axis(0);
+    let mut c64_buf: Vec<Complex64> = (0..64 * 512)
+        .map(|i| Complex64::new((i % 13) as f64 * 0.25, (i % 7) as f64 * 0.125))
+        .collect();
+    let mut c32_buf: Vec<num_complex::Complex32> = c64_buf
+        .iter()
+        .map(|v| num_complex::Complex32::new(v.re as f32, v.im as f32))
+        .collect();
+    for _ in 0..2 {
+        let v = TypedTensorViewMut::from_slice(c2c_shape, c2c_strides, 0, &mut c64_buf).unwrap();
+        executor
+            .fft_in_place(
+                TypedTensorWrite::from_view(v).into_tensor_write(),
+                &c2c_opts,
+                &mut engine,
+            )
+            .unwrap();
+        let v = TypedTensorViewMut::from_slice(c2c_shape, c2c_strides, 0, &mut c32_buf).unwrap();
+        executor
+            .fft_in_place(
+                TypedTensorWrite::from_view(v).into_tensor_write(),
+                &c2c_opts,
+                &mut engine,
+            )
+            .unwrap();
+    }
+    let (warm_c2c_count, warm_c2c_bytes, warm_c2c_largest) = measure(|| {
+        for _ in 0..4 {
+            let v =
+                TypedTensorViewMut::from_slice(c2c_shape, c2c_strides, 0, &mut c64_buf).unwrap();
+            executor
+                .fft_in_place(
+                    TypedTensorWrite::from_view(v).into_tensor_write(),
+                    &c2c_opts,
+                    &mut engine,
+                )
+                .unwrap();
+            let v =
+                TypedTensorViewMut::from_slice(c2c_shape, c2c_strides, 0, &mut c32_buf).unwrap();
+            executor
+                .fft_in_place(
+                    TypedTensorWrite::from_view(v).into_tensor_write(),
+                    &c2c_opts,
+                    &mut engine,
+                )
+                .unwrap();
+        }
+    });
+    assert_eq!(
+        (warm_c2c_count, warm_c2c_largest),
+        (0, 0),
+        "FFTW warmed batched C2C allocated {warm_c2c_count} ({warm_c2c_bytes} B)"
+    );
 }

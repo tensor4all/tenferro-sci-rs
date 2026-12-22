@@ -36,6 +36,7 @@
 //! - [`Step::Converged`] signals termination.
 
 use super::config::TrustRegionConfig;
+use super::outer::{boundary_intersections, OuterLoop};
 use crate::Vector;
 
 /// Why the iteration ended.
@@ -131,13 +132,8 @@ enum Phase {
 /// ```
 #[derive(Clone, Debug)]
 pub struct TrustRegionState<V> {
-    // Current accepted iterate.
-    x: V,
-    f: f64,
-    g: V,
-    g_norm: f64,
-    // Trust radius.
-    trust_radius: f64,
+    // Iterate, trust radius, acceptance, stopping rules and counters.
+    outer: OuterLoop<V>,
     phase: Phase,
     // CG subproblem solver workspace.
     cg_z: V,
@@ -155,17 +151,6 @@ pub struct TrustRegionState<V> {
     // Proposed step from the subproblem solve.
     p: V,
     hits_boundary: bool,
-    // Model prediction workspace.
-    hp: V,
-    predicted_value: f64,
-    // Trial point.
-    x_trial: V,
-    // Counters.
-    iterations: usize,
-    nfev: usize,
-    njev: usize,
-    nhev: usize,
-    terminated: Option<Termination>,
 }
 
 impl<V: Vector> TrustRegionState<V> {
@@ -183,7 +168,6 @@ impl<V: Vector> TrustRegionState<V> {
     /// ```
     pub fn new(cfg: &TrustRegionConfig, _ctx: &mut V::Ctx, x0: V) -> Self {
         Self {
-            g: x0.clone(),
             cg_z: x0.clone(),
             cg_r: x0.clone(),
             cg_d: x0.clone(),
@@ -193,23 +177,12 @@ impl<V: Vector> TrustRegionState<V> {
             boundary_pa: x0.clone(),
             boundary_pb: x0.clone(),
             p: x0.clone(),
-            hp: x0.clone(),
-            x_trial: x0.clone(),
-            x: x0,
-            f: f64::NAN,
-            g_norm: f64::NAN,
-            trust_radius: cfg.initial_trust_radius(),
+            outer: OuterLoop::new(cfg, x0),
             phase: Phase::Start,
             cg_r_squared: f64::NAN,
             cg_tolerance: f64::NAN,
             boundary_m_pa: f64::NAN,
             hits_boundary: false,
-            predicted_value: f64::NAN,
-            iterations: 0,
-            nfev: 0,
-            njev: 0,
-            nhev: 0,
-            terminated: None,
         }
     }
 
@@ -226,27 +199,29 @@ impl<V: Vector> TrustRegionState<V> {
     /// assert!(matches!(state.ask(), Step::Evaluate { .. }));
     /// ```
     pub fn ask(&self) -> Step<'_, V> {
-        match self.terminated {
+        match self.outer.terminated {
             Some(t) => Step::Converged(t),
             None => match self.phase {
-                Phase::Start => Step::Evaluate { x: &self.x },
+                Phase::Start => Step::Evaluate { x: &self.outer.x },
                 Phase::CgSolve => Step::HessVec {
-                    x: &self.x,
+                    x: &self.outer.x,
                     p: &self.cg_d,
                 },
                 Phase::BoundaryComparePa => Step::HessVec {
-                    x: &self.x,
+                    x: &self.outer.x,
                     p: &self.boundary_pa,
                 },
                 Phase::BoundaryComparePb => Step::HessVec {
-                    x: &self.x,
+                    x: &self.outer.x,
                     p: &self.boundary_pb,
                 },
                 Phase::ModelPredict => Step::HessVec {
-                    x: &self.x,
+                    x: &self.outer.x,
                     p: &self.p,
                 },
-                Phase::EvaluateTrial => Step::Evaluate { x: &self.x_trial },
+                Phase::EvaluateTrial => Step::Evaluate {
+                    x: &self.outer.x_trial,
+                },
             },
         }
     }
@@ -266,7 +241,13 @@ impl<V: Vector> TrustRegionState<V> {
     /// assert!(matches!(state.ask(), Step::HessVec { .. } | Step::Converged(_)));
     /// ```
     pub fn tell(&mut self, cfg: &TrustRegionConfig, ctx: &mut V::Ctx, f: f64, grad: &V) {
-        if self.terminated.is_some() {
+        if self.outer.terminated.is_some() {
+            return;
+        }
+        let ok = grad.dim() == self.outer.x.dim();
+        debug_assert!(ok, "tell: grad must have the length of x0");
+        if !ok {
+            self.outer.stop(Termination::NonFiniteValue);
             return;
         }
         match self.phase {
@@ -277,7 +258,7 @@ impl<V: Vector> TrustRegionState<V> {
             | Phase::BoundaryComparePa
             | Phase::BoundaryComparePb
             | Phase::ModelPredict => {
-                self.terminated = Some(Termination::NonFiniteValue);
+                self.outer.stop(Termination::NonFiniteValue);
             }
         }
     }
@@ -298,36 +279,42 @@ impl<V: Vector> TrustRegionState<V> {
     ///     state.tell_hessp(&cfg, &mut (), &hp);
     /// }
     /// ```
-    pub fn tell_hessp(&mut self, cfg: &TrustRegionConfig, ctx: &mut V::Ctx, hp: &V) {
-        if self.terminated.is_some() {
+    pub fn tell_hessp(&mut self, _cfg: &TrustRegionConfig, ctx: &mut V::Ctx, hp: &V) {
+        if self.outer.terminated.is_some() {
+            return;
+        }
+        let ok = hp.dim() == self.outer.x.dim();
+        debug_assert!(ok, "tell_hessp: hp must have the length of x0");
+        if !ok {
+            self.outer.stop(Termination::NonFiniteValue);
             return;
         }
         match self.phase {
             Phase::CgSolve => {
-                self.nhev += 1;
+                self.outer.nhev += 1;
                 self.cg_bd.clone_from(hp);
-                self.cg_step(cfg, ctx);
+                self.cg_step(ctx);
             }
             Phase::BoundaryComparePa => {
-                self.nhev += 1;
+                self.outer.nhev += 1;
                 // m(pa) = f + gᵀpa + ½paᵀ(H·pa)
-                let gpa = self.g.dot(ctx, &self.boundary_pa);
+                let gpa = self.outer.g.dot(ctx, &self.boundary_pa);
                 let pap = self.boundary_pa.dot(ctx, hp);
-                self.boundary_m_pa = self.f + gpa + 0.5 * pap;
+                self.boundary_m_pa = self.outer.f + gpa + 0.5 * pap;
                 if !self.boundary_m_pa.is_finite() {
-                    self.terminated = Some(Termination::NonFiniteValue);
+                    self.outer.stop(Termination::NonFiniteValue);
                     return;
                 }
                 self.phase = Phase::BoundaryComparePb;
             }
             Phase::BoundaryComparePb => {
-                self.nhev += 1;
+                self.outer.nhev += 1;
                 // m(pb) = f + gᵀpb + ½pbᵀ(H·pb)
-                let gpb = self.g.dot(ctx, &self.boundary_pb);
+                let gpb = self.outer.g.dot(ctx, &self.boundary_pb);
                 let pbp = self.boundary_pb.dot(ctx, hp);
-                let m_pb = self.f + gpb + 0.5 * pbp;
+                let m_pb = self.outer.f + gpb + 0.5 * pbp;
                 if !m_pb.is_finite() {
-                    self.terminated = Some(Termination::NonFiniteValue);
+                    self.outer.stop(Termination::NonFiniteValue);
                     return;
                 }
                 // Pick the boundary point with the lower model value.
@@ -340,13 +327,14 @@ impl<V: Vector> TrustRegionState<V> {
                 self.phase = Phase::ModelPredict;
             }
             Phase::ModelPredict => {
-                self.nhev += 1;
-                self.hp.clone_from(hp);
-                self.model_predict_done(cfg, ctx);
+                self.outer.nhev += 1;
+                if self.outer.propose(ctx, &self.p, hp, self.hits_boundary) {
+                    self.phase = Phase::EvaluateTrial;
+                }
             }
             // A tell_hessp during Start or EvaluateTrial is a protocol violation.
             Phase::Start | Phase::EvaluateTrial => {
-                self.terminated = Some(Termination::NonFiniteValue);
+                self.outer.stop(Termination::NonFiniteValue);
             }
         }
     }
@@ -361,7 +349,7 @@ impl<V: Vector> TrustRegionState<V> {
     /// assert_eq!(state.x(), &vec![3.0]);
     /// ```
     pub fn x(&self) -> &V {
-        &self.x
+        &self.outer.x
     }
 
     /// `f` at [`x`](Self::x); NaN before the first `tell`.
@@ -374,7 +362,7 @@ impl<V: Vector> TrustRegionState<V> {
     /// assert!(state.f().is_nan());
     /// ```
     pub fn f(&self) -> f64 {
-        self.f
+        self.outer.f
     }
 
     /// The gradient at [`x`](Self::x).
@@ -387,7 +375,7 @@ impl<V: Vector> TrustRegionState<V> {
     /// assert_eq!(state.grad().len(), 2);
     /// ```
     pub fn grad(&self) -> &V {
-        &self.g
+        &self.outer.g
     }
 
     /// The current trust radius.
@@ -400,7 +388,7 @@ impl<V: Vector> TrustRegionState<V> {
     /// assert_eq!(state.trust_radius(), 1.0);
     /// ```
     pub fn trust_radius(&self) -> f64 {
-        self.trust_radius
+        self.outer.trust_radius
     }
 
     /// Accepted iterations (SciPy's `nit`).
@@ -413,7 +401,7 @@ impl<V: Vector> TrustRegionState<V> {
     /// assert_eq!(state.iterations(), 0);
     /// ```
     pub fn iterations(&self) -> usize {
-        self.iterations
+        self.outer.iterations
     }
 
     /// Function evaluations (SciPy's `nfev`).
@@ -426,7 +414,7 @@ impl<V: Vector> TrustRegionState<V> {
     /// assert_eq!(state.evaluations(), 0);
     /// ```
     pub fn evaluations(&self) -> usize {
-        self.nfev
+        self.outer.nfev
     }
 
     /// Gradient evaluations (SciPy's `njev`).
@@ -439,7 +427,7 @@ impl<V: Vector> TrustRegionState<V> {
     /// assert_eq!(state.gradient_requests(), 0);
     /// ```
     pub fn gradient_requests(&self) -> usize {
-        self.njev
+        self.outer.njev
     }
 
     /// Hessian-vector product requests (SciPy's `nhev` for the `hessp=` path).
@@ -452,7 +440,7 @@ impl<V: Vector> TrustRegionState<V> {
     /// assert_eq!(state.hess_vec_requests(), 0);
     /// ```
     pub fn hess_vec_requests(&self) -> usize {
-        self.nhev
+        self.outer.nhev
     }
 
     /// Why the run ended, `None` while it is running.
@@ -465,38 +453,24 @@ impl<V: Vector> TrustRegionState<V> {
     /// assert_eq!(state.termination(), None);
     /// ```
     pub fn termination(&self) -> Option<Termination> {
-        self.terminated
+        self.outer.terminated
     }
 }
 
 impl<V: Vector> TrustRegionState<V> {
     /// The initial evaluation at `x0`.
     fn tell_start(&mut self, cfg: &TrustRegionConfig, ctx: &mut V::Ctx, f: f64, grad: &V) {
-        self.nfev += 1;
-        self.njev += 1;
-        let g_norm = grad.norm(ctx);
-        if !(f.is_finite() && g_norm.is_finite()) {
-            self.terminated = Some(Termination::NonFiniteValue);
-            return;
+        if self.outer.start(cfg, ctx, f, grad) {
+            self.start_subproblem(ctx);
         }
-        self.f = f;
-        self.g.clone_from(grad);
-        self.g_norm = g_norm;
-        // SciPy: while m.jac_mag >= gtol — do not even start if the gradient
-        // is small enough.
-        if g_norm < cfg.gtol() {
-            self.terminated = Some(Termination::GradTol);
-            return;
-        }
-        self.start_subproblem(cfg, ctx);
     }
 
     /// Starts the CG subproblem solve at the current iterate.
-    fn start_subproblem(&mut self, _cfg: &TrustRegionConfig, ctx: &mut V::Ctx) {
+    fn start_subproblem(&mut self, ctx: &mut V::Ctx) {
         // tolerance = min(0.5, sqrt(||g||₂)) * ||g||₂
-        self.cg_tolerance = 0.5f64.min(self.g_norm.sqrt()) * self.g_norm;
+        self.cg_tolerance = 0.5f64.min(self.outer.g_norm.sqrt()) * self.outer.g_norm;
         // Stop if the gradient is already below the tolerance.
-        if self.g_norm < self.cg_tolerance {
+        if self.outer.g_norm < self.cg_tolerance {
             // p = 0, hits_boundary = false. Go directly to model prediction.
             self.p.clone_from(&self.cg_z);
             self.p.scale(ctx, 0.0);
@@ -505,25 +479,25 @@ impl<V: Vector> TrustRegionState<V> {
             return;
         }
         // z = 0, r = g, d = -g
-        self.cg_z.clone_from(&self.g);
+        self.cg_z.clone_from(&self.outer.g);
         self.cg_z.scale(ctx, 0.0);
-        self.cg_r.clone_from(&self.g);
-        self.cg_d.clone_from(&self.g);
+        self.cg_r.clone_from(&self.outer.g);
+        self.cg_d.clone_from(&self.outer.g);
         self.cg_d.scale(ctx, -1.0);
         self.cg_r_squared = self.cg_r.dot(ctx, &self.cg_r);
         if !self.cg_r_squared.is_finite() {
-            self.terminated = Some(Termination::NonFiniteValue);
+            self.outer.stop(Termination::NonFiniteValue);
             return;
         }
         self.phase = Phase::CgSolve;
     }
 
     /// One step of the CG subproblem solver (Steihaug's method).
-    fn cg_step(&mut self, _cfg: &TrustRegionConfig, ctx: &mut V::Ctx) {
+    fn cg_step(&mut self, ctx: &mut V::Ctx) {
         // dBd = d · (H·d)
         let dbd = self.cg_d.dot(ctx, &self.cg_bd);
         if !dbd.is_finite() {
-            self.terminated = Some(Termination::NonFiniteValue);
+            self.outer.stop(Termination::NonFiniteValue);
             return;
         }
         if dbd <= 0.0 {
@@ -531,7 +505,8 @@ impl<V: Vector> TrustRegionState<V> {
             // SciPy evaluates the model at both boundary intersection points
             // (self(pa) and self(pb), each one HessVec request) and picks the
             // lower. Set up the comparison: pa = z + ta·d, pb = z + tb·d.
-            let (ta, tb) = self.boundary_intersections(ctx, self.trust_radius);
+            let (ta, tb) =
+                boundary_intersections(ctx, &self.cg_z, &self.cg_d, self.outer.trust_radius);
             self.boundary_pa.clone_from(&self.cg_z);
             self.boundary_pa.axpy(ctx, ta, &self.cg_d);
             self.boundary_pb.clone_from(&self.cg_z);
@@ -546,13 +521,14 @@ impl<V: Vector> TrustRegionState<V> {
         self.cg_z_next.axpy(ctx, alpha, &self.cg_d);
         let z_next_norm = self.cg_z_next.norm(ctx);
         if !z_next_norm.is_finite() {
-            self.terminated = Some(Termination::NonFiniteValue);
+            self.outer.stop(Termination::NonFiniteValue);
             return;
         }
-        if z_next_norm >= self.trust_radius {
+        if z_next_norm >= self.outer.trust_radius {
             // Step exceeds trust radius: go to the boundary. SciPy picks
             // p = z + tb·d (the positive root) without a model comparison.
-            let (_ta, tb) = self.boundary_intersections(ctx, self.trust_radius);
+            let (_ta, tb) =
+                boundary_intersections(ctx, &self.cg_z, &self.cg_d, self.outer.trust_radius);
             self.p.clone_from(&self.cg_z);
             self.p.axpy(ctx, tb, &self.cg_d);
             self.hits_boundary = true;
@@ -564,7 +540,7 @@ impl<V: Vector> TrustRegionState<V> {
         self.cg_r_next.axpy(ctx, alpha, &self.cg_bd);
         let r_next_squared = self.cg_r_next.dot(ctx, &self.cg_r_next);
         if !r_next_squared.is_finite() {
-            self.terminated = Some(Termination::NonFiniteValue);
+            self.outer.stop(Termination::NonFiniteValue);
             return;
         }
         if r_next_squared.sqrt() < self.cg_tolerance {
@@ -586,45 +562,8 @@ impl<V: Vector> TrustRegionState<V> {
         // Continue CG loop: next ask is HessVec for the new d.
     }
 
-    /// Solves `‖z + t·d‖₂ == trust_radius` for `t`, returning `(ta, tb)`
-    /// sorted from low to high. Uses the numerically stable form from
-    /// SciPy's `get_boundaries_intersections` (Matrix Computations p. 97).
-    fn boundary_intersections(&self, ctx: &mut V::Ctx, trust_radius: f64) -> (f64, f64) {
-        let a = self.cg_d.dot(ctx, &self.cg_d);
-        let b = 2.0 * self.cg_z.dot(ctx, &self.cg_d);
-        let c = self.cg_z.dot(ctx, &self.cg_z) - trust_radius * trust_radius;
-        let sqrt_discriminant = (b * b - 4.0 * a * c).sqrt();
-        // Numerically stable form (Matrix Computations p. 97).
-        let aux = b + sqrt_discriminant.copysign(b);
-        let ta = -aux / (2.0 * a);
-        let tb = -2.0 * c / aux;
-        if ta <= tb {
-            (ta, tb)
-        } else {
-            (tb, ta)
-        }
-    }
-
-    /// The CG solve produced a step `p`; now waiting for `H·p` to compute the
-    /// model prediction. This method is called from `tell_hessp` when the
-    /// phase is `ModelPredict`.
-    fn model_predict_done(&mut self, _cfg: &TrustRegionConfig, ctx: &mut V::Ctx) {
-        // predicted_value = m(p) = f + gᵀp + ½pᵀ(H·p)
-        let gp = self.g.dot(ctx, &self.p);
-        let php = self.p.dot(ctx, &self.hp);
-        self.predicted_value = self.f + gp + 0.5 * php;
-        if !self.predicted_value.is_finite() {
-            self.terminated = Some(Termination::NonFiniteValue);
-            return;
-        }
-        // Set up the trial point evaluation.
-        self.x_trial.clone_from(&self.x);
-        self.x_trial.axpy(ctx, 1.0, &self.p);
-        self.phase = Phase::EvaluateTrial;
-    }
-
-    /// The trial point evaluation: compute ρ, update the trust radius, and
-    /// accept or reject the step.
+    /// The trial point evaluation: judge the step, apply it if accepted, and
+    /// start the next subproblem.
     fn tell_trial(
         &mut self,
         cfg: &TrustRegionConfig,
@@ -632,51 +571,15 @@ impl<V: Vector> TrustRegionState<V> {
         f_trial: f64,
         grad_trial: &V,
     ) {
-        self.nfev += 1;
         let g_trial_norm = grad_trial.norm(ctx);
-        if !(f_trial.is_finite() && g_trial_norm.is_finite()) {
-            self.terminated = Some(Termination::NonFiniteValue);
+        let Some(accepted) = self.outer.judge(cfg, f_trial, g_trial_norm) else {
             return;
-        }
-        // actual_reduction = f(x) - f(x + p)
-        let actual_reduction = self.f - f_trial;
-        // predicted_reduction = m(0) - m(p) = f(x) - predicted_value
-        let predicted_reduction = self.f - self.predicted_value;
-        if predicted_reduction <= 0.0 {
-            self.terminated = Some(Termination::BadApproximation);
-            return;
-        }
-        let rho = actual_reduction / predicted_reduction;
-        // Update the trust radius.
-        if rho < 0.25 {
-            self.trust_radius *= 0.25;
-        } else if rho > 0.75 && self.hits_boundary {
-            self.trust_radius = (2.0 * self.trust_radius).min(cfg.max_trust_radius());
-        }
-        // Accept or reject the step. SciPy's ScalarFunction evaluates `fun` at
-        // every trial point (counted in nfev) but only evaluates `jac` when the
-        // subproblem's `jac` property is accessed — which happens only for
-        // accepted steps (the convergence check `m.jac_mag < gtol`). Rejected
-        // trial points therefore count in nfev but not in njev.
-        let accepted = rho > cfg.eta();
+        };
         if accepted {
-            self.njev += 1;
-            self.x.clone_from(&self.x_trial);
-            self.f = f_trial;
-            self.g.clone_from(grad_trial);
-            self.g_norm = g_trial_norm;
+            self.outer.accept(f_trial, grad_trial, g_trial_norm);
         }
-        self.iterations += 1;
-        // Convergence checks (SciPy's order).
-        if self.g_norm < cfg.gtol() {
-            self.terminated = Some(Termination::GradTol);
-            return;
+        if self.outer.end_iteration(cfg) {
+            self.start_subproblem(ctx);
         }
-        if self.iterations >= cfg.maxiter() {
-            self.terminated = Some(Termination::MaxIter);
-            return;
-        }
-        // Next outer iteration.
-        self.start_subproblem(cfg, ctx);
     }
 }

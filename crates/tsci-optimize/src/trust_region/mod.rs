@@ -93,8 +93,10 @@
 //!   SIAM J. Sci. Stat. Comput., vol. 4(3), pp. 553-572, 1983.
 
 mod config;
+mod dense;
 mod dogleg;
 mod driver;
+mod outer;
 mod state;
 mod trust_exact;
 
