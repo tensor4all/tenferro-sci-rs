@@ -135,9 +135,10 @@ def points():
     add(711.5)
     for x in (900.0, 1499.0, 1501.0, 1e4, 1e6, 1e8, 1e15, 1e16, 1e22, 1e100, 1e300, 1.7976931348623157e308):
         add(x)
-    for lo2, hi2, count in ((-20, 1, 25), (1, 7, 120), (7, 9.4, 40), (9.4, 60, 25)):
+    # Exact arithmetic only: a power with a random exponent depends on the platform's libm.
+    for lo2, hi2, count in ((-20, 0, 25), (1, 6, 120), (7, 8, 40), (9, 60, 25)):
         for _ in range(count):
-            x = 2 ** rng.uniform(lo2, hi2)
+            x = math.ldexp(1.0 + rng.random(), rng.randint(lo2, hi2))
             add(x)
             add(x, x * rng.uniform(-1, 1) * 2.0**-54)
     for x in (0.3, 5.0, 33.0, 60.0, 200.0, 3000.0):
