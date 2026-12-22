@@ -12,10 +12,8 @@
 //!   `TreeSASlicer::fast().with_sc_target(target)`. With the automatic order
 //!   the slicer may also reshape the tree; an explicit `Tree`, `Nested`,
 //!   `Path` or `False` order is kept exactly and only labels are chosen.
-//!   omeco 0.2.6 cannot exclude labels, so when its slicer picks an output
-//!   label the slicer is rerun on the network without output labels, with
-//!   the target lowered by log2 of the output's size (a tensor holds at most
-//!   every output label). A plan that still misses the target is a
+//!   The output labels are passed as the slicer's `forbidden_slices`, so it
+//!   never picks one. A plan that still misses the target is a
 //!   [`Error::MemoryTargetUnmet`](crate::Error::MemoryTargetUnmet) before
 //!   anything runs.
 //! - **Execution** takes, per slice, metadata-only views of the operands that
@@ -197,9 +195,8 @@ pub struct SlicedEinsumReport {
 ///
 /// Explicit [`SliceOptions::labels`] with any order, or a target the tree
 /// already meets, give the same plan every time. When omeco's slicer chooses
-/// the labels, omeco 0.2.6 breaks ties between equally useful labels in
-/// `HashMap` order, so two plannings may slice different labels; every such
-/// plan is checked against the target.
+/// the labels, it breaks ties deterministically (omeco 0.2.7 or later); every
+/// such plan is checked against the target.
 ///
 /// # Scope (v0)
 ///
@@ -290,8 +287,7 @@ impl SlicedEinsumPlan {
     ///   or of extent 0, or a slice count that overflows `usize`;
     /// - [`Error::MemoryTargetUnmet`](crate::Error::MemoryTargetUnmet) (kind
     ///   `Validation(InvalidArgument)`) when no plan meets the target: the
-    ///   output alone exceeds it, the slicer chose an output label, or the
-    ///   sliced tree still exceeds it.
+    ///   output alone exceeds it, or the sliced tree still exceeds it.
     pub fn prepare<I: EinsumInputs + ?Sized>(
         inputs: &I,
         spec: &(impl EinsumSpec + ?Sized),
@@ -356,28 +352,7 @@ impl SlicedEinsumPlan {
             let fixed = sliced_size(&sizes, &labels);
             let with_fixed = tree_cost(&tree, |label| fixed[&label] as f64);
             if with_fixed.largest.log2() > target + LOG2_TOLERANCE && reads.len() > 1 {
-                let output = &subscripts.output;
-                let mut sliced =
-                    run_slicer(&tree, subscripts, &fixed, target, reshapes_tree, false);
-                if sliced
-                    .as_ref()
-                    .is_some_and(|s| s.slicing.iter().any(|l| output.contains(l)))
-                {
-                    // omeco 0.2.6 cannot exclude labels from slicing. Hide the
-                    // output labels from it instead, and lower the target by
-                    // the output's size: a tensor holds at most every output
-                    // label, so its true size is at most its size without
-                    // them times the output's size.
-                    let stripped_target = target - output_elements.log2();
-                    sliced = run_slicer(
-                        &tree,
-                        subscripts,
-                        &fixed,
-                        stripped_target,
-                        reshapes_tree,
-                        true,
-                    );
-                }
+                let sliced = run_slicer(&tree, subscripts, &fixed, target, reshapes_tree);
                 let sliced = sliced.ok_or_else(|| {
                     target_unmet(
                         target,
@@ -391,14 +366,6 @@ impl SlicedEinsumPlan {
                         continue;
                     }
                     labels.push(label);
-                    if output.contains(&label) {
-                        return Err(target_unmet(
-                            target,
-                            with_fixed.largest,
-                            &labels,
-                            "omeco's slicer chose an output label, and only contracted labels can be sliced",
-                        ));
-                    }
                 }
                 if reshapes_tree {
                     pairs = omeco_pairs(&sliced.eins, subscripts.inputs.len())?;
@@ -897,41 +864,41 @@ fn tree_cost(tree: &ContractionTree, size: impl Fn(u32) -> f64) -> TreeCost {
     }
 }
 
-/// Run omeco's slicer (fast preset) on `tree` at the extents `sizes`. Without
-/// `reshape` the slicer anneals nothing and only picks labels. With
-/// `strip_output` the output labels are removed from the network it sees.
+/// Run omeco's slicer (fast preset) on `tree` at the extents `sizes`, with the
+/// output labels forbidden. Without `reshape` the slicer anneals nothing and
+/// only picks labels.
 fn run_slicer(
     tree: &ContractionTree,
     subscripts: &Subscripts,
     sizes: &HashMap<u32, usize>,
     target: f64,
     reshape: bool,
-    strip_output: bool,
 ) -> Option<omeco::SlicedEinsum<u32>> {
-    let mut slicer = TreeSASlicer::fast().with_sc_target(target);
+    let nested = to_omeco(tree);
+    let index = omeco::slicer::label_index_map(&nested, &subscripts.inputs);
+    let forbidden = subscripts
+        .output
+        .iter()
+        .filter_map(|label| index.get(label).copied())
+        .collect();
+    let mut slicer = TreeSASlicer::fast()
+        .with_sc_target(target)
+        .with_forbidden_slices(forbidden);
     if !reshape {
         slicer = slicer.with_niters(0);
     }
-    let keep = |label: &u32| !strip_output || !subscripts.output.contains(label);
-    let ixs: Vec<Vec<u32>> = subscripts
-        .inputs
-        .iter()
-        .map(|axes| axes.iter().copied().filter(keep).collect())
-        .collect();
-    omeco::slice_code(&to_omeco(tree, keep), sizes, &slicer, &ixs)
+    omeco::slice_code(&nested, sizes, &slicer, &subscripts.inputs)
 }
 
-/// `tree` in omeco's nested form, each step one binary node, keeping the
-/// labels `keep` accepts.
-fn to_omeco(tree: &ContractionTree, keep: impl Fn(&u32) -> bool) -> OmecoNested<u32> {
+/// `tree` in omeco's nested form, each step one binary node.
+fn to_omeco(tree: &ContractionTree) -> OmecoNested<u32> {
     let n = tree.subscripts.inputs.len();
     let mut nodes: Vec<Option<OmecoNested<u32>>> =
         (0..n).map(|i| Some(OmecoNested::leaf(i))).collect();
     for step in 0..tree.step_count() {
         let (left, right) = tree.step_pair(step).expect("step within step_count");
         let (lhs, rhs, out) = tree.step_subscripts(step).expect("step within step_count");
-        let filtered = |labels: &[u32]| labels.iter().copied().filter(&keep).collect::<Vec<_>>();
-        let eins = OmecoEinCode::new(vec![filtered(lhs), filtered(rhs)], filtered(out));
+        let eins = OmecoEinCode::new(vec![lhs.to_vec(), rhs.to_vec()], out.to_vec());
         let args = vec![
             nodes[left]
                 .take()

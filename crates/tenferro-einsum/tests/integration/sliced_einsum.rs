@@ -740,3 +740,153 @@ fn a_slice_count_that_overflows_is_a_planning_error() {
         "{error}"
     );
 }
+
+/// Unit-valued operands: planning reads only dtypes and shapes. `a..f` have
+/// extent 8 (`uniform`) or 2 to 7.
+fn planning_operands(spec: &str, uniform: bool) -> Vec<Tensor> {
+    let (operands, _) = spec.split_once("->").unwrap();
+    operands
+        .split(',')
+        .map(|term| {
+            let shape: Vec<usize> = term
+                .bytes()
+                .map(|l| {
+                    if uniform {
+                        8
+                    } else {
+                        usize::from(l - b'a') % 6 + 2
+                    }
+                })
+                .collect();
+            let n = shape.iter().product();
+            Tensor::from_vec_col_major(shape, vec![1.0_f64; n]).unwrap()
+        })
+        .collect()
+}
+
+/// The parts of a report that identify a plan: the set of sliced labels, the
+/// slice count, and the per-slice largest intermediate, peak and flops.
+type PlanSummary = (String, usize, f64, f64, f64);
+
+/// A [`PlanSummary`] written as a literal.
+type Expected = (&'static str, usize, f64, f64, f64);
+
+fn assert_plan(actual: &PlanSummary, expected: Expected, context: &str) {
+    let (labels, count, largest, peak, flops) = expected;
+    assert_eq!(
+        actual,
+        &(labels.to_string(), count, largest, peak, flops),
+        "{context}"
+    );
+}
+
+fn summary(
+    spec: &str,
+    uniform: bool,
+    options: &EinsumOptions,
+    target: f64,
+) -> (PlanSummary, Vec<u32>) {
+    let tensors = planning_operands(spec, uniform);
+    let inputs: Vec<&Tensor> = tensors.iter().collect();
+    let slicing = SliceOptions::default().target_log2_elements(target);
+    let plan = SlicedEinsumPlan::prepare(&inputs, spec, options, &slicing).unwrap();
+    let report = plan.report();
+    let mut labels: Vec<char> = report
+        .sliced_labels
+        .iter()
+        .map(|&l| char::from_u32(l).unwrap())
+        .collect();
+    labels.sort_unstable();
+    (
+        (
+            labels.into_iter().collect(),
+            report.slice_count,
+            report.slice_largest_intermediate_elements,
+            report.slice_peak_intermediate_elements,
+            report.slice_flops,
+        ),
+        report.sliced_labels.clone(),
+    )
+}
+
+/// Automatic plans whose slicer never picked an output label: recorded with
+/// omeco 0.2.6, before the output labels were passed as forbidden slices.
+#[test]
+fn automatic_plans_that_never_chose_an_output_label_are_unchanged() {
+    let dense_d = |peak, flops| ("d", 5, 36.0, peak, flops);
+    let uniform_ac: Expected = ("ac", 64, 64.0, 80.0, 1088.0);
+    let cases: [(&str, bool, f64, Expected); 7] = [
+        ("abc,cde,efa,bdf->", false, 7.0, dense_d(57.0, 417.0)),
+        ("abc,cde,efa,bdf->a", false, 7.0, dense_d(60.0, 420.0)),
+        ("abc,cde,efa,bdf->ab", false, 7.0, dense_d(60.0, 420.0)),
+        ("abc,cde,efa,bdf->b", false, 7.0, dense_d(57.0, 417.0)),
+        ("abe,bcf,cdg,dah->eg", true, 6.0, uniform_ac),
+        ("abe,bcf,cdg,dah->eg", true, 7.0, uniform_ac),
+        ("abe,bcf,cdg,dah->eg", true, 8.0, uniform_ac),
+    ];
+    for (spec, uniform, target, expected) in cases {
+        let (actual, _) = summary(spec, uniform, &EinsumOptions::default(), target);
+        assert_plan(&actual, expected, &format!("{spec} target {target}"));
+    }
+}
+
+/// Networks on which omeco's slicer picks an output label when it is allowed
+/// to.
+#[test]
+fn the_slicer_never_slices_an_output_label() {
+    let path =
+        EinsumOptions::default().optimize(EinsumOptimize::Path(vec![(0, 1), (0, 1), (0, 1)]));
+    let auto = EinsumOptions::default();
+    // (output, uniform extents, order, target, plan) of `abc,cde,efa,bdf`.
+    let cases: [(&str, bool, &EinsumOptions, f64, Expected); 6] = [
+        ("ab", true, &auto, 6.0, ("cde", 512, 64.0, 192.0, 640.0)),
+        ("fd", true, &auto, 6.0, ("abc", 512, 64.0, 128.0, 640.0)),
+        ("b", true, &auto, 3.0, ("acdef", 32768, 8.0, 17.0, 17.0)),
+        ("a", false, &auto, 4.0, ("bde", 90, 2.0, 6.0, 24.0)),
+        ("fd", false, &auto, 7.0, ("b", 3, 60.0, 95.0, 695.0)),
+        ("ab", true, &path, 6.0, ("cde", 512, 64.0, 192.0, 640.0)),
+    ];
+    for (output, uniform, options, target, expected) in cases {
+        let spec = format!("abc,cde,efa,bdf->{output}");
+        let (actual, sliced) = summary(&spec, uniform, options, target);
+        for l in output.chars() {
+            assert!(!sliced.contains(&label(l)), "{spec}: sliced output {l}");
+        }
+        assert_plan(&actual, expected, &format!("{spec} target {target}"));
+    }
+}
+
+/// Integer-valued operands, so every summation order is exact. The expected
+/// values are a brute-force sum over `a..f` computed outside this library.
+#[test]
+fn sliced_results_match_a_fixed_numeric_fixture() {
+    let tensors: Vec<Tensor> = (0..4)
+        .map(|i| {
+            let data = (0..64)
+                .map(|k| f64::from((k * (2 * i + 3) + i) % 7 - 3))
+                .collect();
+            Tensor::from_vec_col_major(vec![4, 4, 4], data).unwrap()
+        })
+        .collect();
+    let inputs: Vec<&Tensor> = tensors.iter().collect();
+    let expected = [
+        84.0, -22.0, -58.0, 4.0, 40.0, -18.0, 29.0, -113.0, //
+        -26.0, -8.0, 73.0, -14.0, 117.0, 15.0, -24.0, 28.0,
+    ];
+    let mut engine = CpuEngine::serial();
+    for slicing in [
+        SliceOptions::default().target_log2_elements(4.0),
+        SliceOptions::default().labels([label('c'), label('f')]),
+    ] {
+        let plan = SlicedEinsumPlan::prepare(
+            &inputs,
+            "abc,cde,efa,bdf->ab",
+            &EinsumOptions::default(),
+            &slicing,
+        )
+        .unwrap();
+        assert!(plan.slice_count() > 1);
+        let sliced = plan.execute(&inputs, &mut engine).unwrap();
+        assert_eq!(sliced.as_slice::<f64>().unwrap(), &expected);
+    }
+}
