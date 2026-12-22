@@ -2666,3 +2666,30 @@ CPython 3.12. None is reported upstream.
   `tests/complex_misc.rs` checks the four xsref rows with `x < 0` against mpmath
   instead of xsref's value (`known_xsf_disagreement`) and every other row against
   both.
+
+## SciPy 1.16.3 and scipy/xsf: `itstruve0`, `it2struve0`, `itmodstruve0` lose accuracy at moderate and large `x`
+
+- **Affects:** SciPy 1.16.3 `scipy.special.itstruve0`, `it2struve0`, `itmodstruve0`; `it2struve0`
+  also in xsf `31177fd9` (`include/xsf/cpu/struve.h`, `detail::itth0`).
+- **Evidence** (relative errors of SciPy 1.16.3 against `scripts/gen_struve_integrals_reference.py`,
+  mpmath 1.3.0):
+  - `itstruve0`: 3.3e-8 at 25, 5.8e-6 at 30, and wrong above 30: `itstruve0(31)` is 5.5327 instead
+    of 2.9462, `itstruve0(700)` is -7.918 instead of 4.986.
+  - `it2struve0`: 4.0e-8 at 24, 1.2e-7 at 29.5, 5.8e-10 at 700.
+  - `itmodstruve0`: 1.8e-8 at 20.5, 6.0e-10 at 31, 1.9e-14 at 77. It is `inf` at 711.5, where the
+    value is 1.4987e307.
+- **Cause:** for `it2struve0`, polynomials with 5 to 7 significant digits above `x = 24.5` and an
+  alternating series that cancels by about `exp(x)` below. The latter also limits `itstruve0` below 30.
+- **Upstream:** xsf `31177fd9` has regression tests for the corrected `itstruve0` above 30
+  (`test_itstruve0.cpp`) and for `itmodstruve0` (scipy/xsf#400). `it2struve0`: not reported.
+- **Here:** independent algorithms, `16 ε` for every `x` (`src/generic/struve_integrals.rs`).
+  `tests/struve_integrals.rs` compares with SciPy only where SciPy is right, to its accuracy.
+
+## scipy/xsref: the `it2struve0` table holds another integral
+
+- **Affects:** xsref `c5fde949`, `scipy_special_tests/it2struve0`.
+- **Evidence:** the table has 0.6135989761565441 at `x = 1`, which is `∫_0^1 H_0(t)/t dt`.
+  SciPy defines `it2struve0(x) = ∫_x^∞ H_0(t)/t dt`, 0.9571973506383524 at 1 (the two add to
+  `π/2`). The tolerances, 0.56 to 4.6, accept xsf's values, so the table checks nothing.
+- **Upstream:** not reported.
+- **Here:** `tests/struve_integrals.rs` compares `π/2 - it2struve0(x)` with the table, to 4 ulp.
