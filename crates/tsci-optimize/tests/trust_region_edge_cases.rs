@@ -173,3 +173,41 @@ fn driver_matches_the_state_machine_on_rosenbrock() {
     assert_eq!(report.hess_vec_requests, state.hess_vec_requests());
     assert!((report.x[0] - 1.0).abs() < 1e-4 && (report.x[1] - 1.0).abs() < 1e-4);
 }
+
+/// Drives `x² / 2` from 2 up to the first H·p request.
+fn at_first_product(cfg: &TrustRegionConfig) -> TrustRegionState<Vec<f64>> {
+    let mut state = TrustRegionState::new(cfg, &mut (), vec![2.0]);
+    state.tell(cfg, &mut (), 2.0, &vec![2.0]);
+    assert!(matches!(state.ask(), Step::HessVec { .. }));
+    state
+}
+
+// A length mismatch is a caller bug: `debug_assert` reports it in debug builds, and release builds
+// stop the run instead of computing with a truncated vector.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "tell: grad must have the length of x0")]
+fn wrong_gradient_length_panics_in_debug_builds() {
+    let cfg = TrustRegionConfig::scipy_default(1);
+    TrustRegionState::new(&cfg, &mut (), vec![2.0]).tell(&cfg, &mut (), 2.0, &vec![2.0, 0.0]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "tell_hessp: hp must have the length of x0")]
+fn wrong_product_length_panics_in_debug_builds() {
+    let cfg = TrustRegionConfig::scipy_default(1);
+    at_first_product(&cfg).tell_hessp(&cfg, &mut (), &vec![1.0, 0.0]);
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn wrong_lengths_stop_the_run_in_release_builds() {
+    let cfg = TrustRegionConfig::scipy_default(1);
+    let mut state = TrustRegionState::new(&cfg, &mut (), vec![2.0]);
+    state.tell(&cfg, &mut (), 2.0, &vec![2.0, 0.0]);
+    assert_eq!(state.termination(), Some(Termination::NonFiniteValue));
+    let mut state = at_first_product(&cfg);
+    state.tell_hessp(&cfg, &mut (), &vec![1.0, 0.0]);
+    assert_eq!(state.termination(), Some(Termination::NonFiniteValue));
+}

@@ -27,7 +27,9 @@ use crate::{FftOperation, R2rKind, FFT_EXTENSION_FAMILY_ID};
 // threaded solvers), so these libraries stay loaded after their last plan is
 // evicted.
 static LOADED: Mutex<Vec<(Arc<Api>, bool)>> = Mutex::new(Vec::new());
-const UNALIGNED: c_uint = 1 << 1;
+const FFTW_MEASURE: c_uint = 0;
+const FFTW_UNALIGNED: c_uint = 1 << 1;
+const FFTW_ESTIMATE: c_uint = 1 << 6;
 
 /// tenferro's own planner lock. It is held around `fftw_init_threads`, around
 /// setting the planner thread count together with the plan creation that
@@ -42,14 +44,69 @@ fn planner() -> MutexGuard<'static, ()> {
 
 type PlanComplex =
     unsafe extern "C" fn(c_int, *mut c_void, *mut c_void, c_int, c_uint) -> *mut c_void;
+type PlanComplexMany = unsafe extern "C" fn(
+    c_int,
+    *const c_int,
+    c_int,
+    *mut c_void,
+    *const c_int,
+    c_int,
+    c_int,
+    *mut c_void,
+    *const c_int,
+    c_int,
+    c_int,
+    c_int,
+    c_uint,
+) -> *mut c_void;
 type PlanReal = unsafe extern "C" fn(c_int, *mut c_void, *mut c_void, c_uint) -> *mut c_void;
 type PlanR2r = unsafe extern "C" fn(c_int, *mut c_void, *mut c_void, c_int, c_uint) -> *mut c_void;
 type Execute = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void);
 type Destroy = unsafe extern "C" fn(*mut c_void);
+type AlignmentOf = unsafe extern "C" fn(*mut c_void) -> c_int;
+type FftwMalloc = unsafe extern "C" fn(usize) -> *mut c_void;
+type FftwFree = unsafe extern "C" fn(*mut c_void);
 type InitThreads = unsafe extern "C" fn() -> c_int;
 type SetThreads = unsafe extern "C" fn(c_int);
 type GetThreads = unsafe extern "C" fn() -> c_int;
 type MakePlannerThreadSafe = unsafe extern "C" fn();
+
+/// Optional FFTW alignment-query and SIMD-aligned allocation entry points.
+#[derive(Clone, Copy, Debug)]
+struct AlignApi {
+    alignment_of: AlignmentOf,
+    malloc: FftwMalloc,
+    free: FftwFree,
+}
+
+/// Private FFTW-allocated planning buffer guaranteed to satisfy alignment class 0.
+struct FftwBuffer {
+    ptr: NonNull<c_void>,
+    free: FftwFree,
+}
+
+impl FftwBuffer {
+    fn alloc_zeroed(align: AlignApi, bytes: usize) -> Option<Self> {
+        // SAFETY: `align.malloc` is FFTW's `fftw_malloc`/`fftwf_malloc`.
+        let raw = unsafe { (align.malloc)(bytes.max(1)) };
+        let ptr = NonNull::new(raw)?;
+        // SAFETY: `raw` is a fresh exclusive allocation of at least `bytes`
+        // bytes. Zero-initializing avoids reading uninitialized bytes or
+        // subnormal bit patterns when `FFTW_MEASURE` times candidate plans.
+        unsafe { std::ptr::write_bytes(ptr.as_ptr().cast::<u8>(), 0, bytes) };
+        Some(Self {
+            ptr,
+            free: align.free,
+        })
+    }
+}
+
+impl Drop for FftwBuffer {
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` was returned by the matching `fftw_malloc`.
+        unsafe { (self.free)(self.ptr.as_ptr()) };
+    }
+}
 
 /// FFTW 3.3.9+ threading entry points, from the core or the companion library.
 #[derive(Clone, Copy, Debug)]
@@ -366,8 +423,18 @@ impl Fftw {
         self.0.threads.get() > 1
     }
 
-    /// Cached plan for `operation` of length `len`. `threaded` plans with the
-    /// runtime's FFTW thread count; otherwise the plan is single-threaded.
+    /// Returns `true` when `ptr` has FFTW SIMD alignment class 0 for scalar
+    /// precision `T` and the loaded library supports alignment-aware planning.
+    pub(crate) fn is_aligned<T: crate::cache::CachedFftPlanScalar>(
+        &self,
+        ptr: *const Complex<T>,
+    ) -> bool {
+        self.0.api::<T>().is_aligned(ptr.cast())
+    }
+
+    /// Cached single-lane plan for `operation` of length `len`. `threaded`
+    /// plans with the runtime's FFTW thread count; otherwise the plan is
+    /// single-threaded. Uses `FFTW_UNALIGNED` so it is safe on any slice.
     pub(crate) fn plan<T: crate::cache::CachedFftPlanScalar>(
         &self,
         store: &mut ExtensionCacheStore,
@@ -386,29 +453,92 @@ impl Fftw {
         } else {
             1
         };
-        let identity = (Arc::as_ptr(&self.0), len, operation, threads);
+        let key = PlanKey {
+            runtime: Arc::as_ptr(&self.0) as usize,
+            len,
+            howmany: 1,
+            batch_stride: len,
+            operation,
+            threads,
+            aligned: false,
+        };
+        self.cached_plan(store, key)
+    }
+
+    /// Cached batched in-place C2C plan for `howmany` transforms of length
+    /// `len` separated by `batch_stride` complex elements (`idist = odist`).
+    ///
+    /// Cache entries are keyed by provider runtime, shape (`len`), `howmany`,
+    /// `batch_stride`, operation, thread count, and alignment class policy.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn plan_many<T: crate::cache::CachedFftPlanScalar>(
+        &self,
+        store: &mut ExtensionCacheStore,
+        len: usize,
+        howmany: usize,
+        batch_stride: usize,
+        operation: FftOperation,
+        threaded: bool,
+        aligned: bool,
+    ) -> tenferro_tensor::Result<Arc<LanePlan<T>>> {
+        debug_assert!(matches!(
+            operation,
+            FftOperation::C2cForward | FftOperation::C2cInverse
+        ));
+        // INVARIANT: load_impl checks that the configured count fits in a C int.
+        let threads = if threaded {
+            self.threads().get() as c_int
+        } else {
+            1
+        };
+        let aligned = aligned && self.0.api::<T>().align.is_some();
+        let batch_stride = if howmany == 1 { len } else { batch_stride };
+        let key = PlanKey {
+            runtime: Arc::as_ptr(&self.0) as usize,
+            len,
+            howmany,
+            batch_stride,
+            operation,
+            threads,
+            aligned,
+        };
+        self.cached_plan(store, key)
+    }
+
+    fn cached_plan<T: crate::cache::CachedFftPlanScalar>(
+        &self,
+        store: &mut ExtensionCacheStore,
+        key: PlanKey,
+    ) -> tenferro_tensor::Result<Arc<LanePlan<T>>> {
         let mut hasher = DefaultHasher::new();
-        identity.hash(&mut hasher);
+        key.hash(&mut hasher);
         std::any::TypeId::of::<T>().hash(&mut hasher);
-        let key = ExtensionCacheKey::new(FFT_EXTENSION_FAMILY_ID, "fftw-plans", hasher.finish());
-        if let Some(plan) = store.get::<Arc<LanePlan<T>>>(&key) {
-            if (
-                Arc::as_ptr(&plan.runtime),
-                plan.len,
-                plan.operation,
-                plan.threads,
-            ) == identity
-            {
+        let cache_key =
+            ExtensionCacheKey::new(FFT_EXTENSION_FAMILY_ID, "fftw-plans", hasher.finish());
+        if let Some(plan) = store.get::<Arc<LanePlan<T>>>(&cache_key) {
+            if plan.key == key {
                 return Ok(plan.clone());
             }
         }
         let plan = Arc::new(
-            LanePlan::new(self.0.clone(), len, operation, threads)
+            LanePlan::new(self.0.clone(), key)
                 .map_err(|source| tenferro_tensor::Error::backend_source("fft", source))?,
         );
-        store.put(key, plan.clone(), std::mem::size_of::<LanePlan<T>>());
+        store.put(cache_key, plan.clone(), std::mem::size_of::<LanePlan<T>>());
         Ok(plan)
     }
+}
+
+/// Exact cache identity for an FFTW plan.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct PlanKey {
+    runtime: usize,
+    len: usize,
+    howmany: usize,
+    batch_stride: usize,
+    operation: FftOperation,
+    threads: c_int,
+    aligned: bool,
 }
 
 #[derive(Debug)]
@@ -433,6 +563,7 @@ impl Runtime {
 #[derive(Debug)]
 struct Api {
     complex: PlanComplex,
+    complex_many: PlanComplexMany,
     r2c: PlanReal,
     c2r: PlanReal,
     execute_complex: Execute,
@@ -442,6 +573,8 @@ struct Api {
     r2r: PlanR2r,
     execute_r2r: Execute,
     destroy: Destroy,
+    /// Alignment query and SIMD-aligned allocation helpers, when exported.
+    align: Option<AlignApi>,
     /// `fftw_make_planner_thread_safe`, when the installation exports it.
     make_planner_thread_safe: Option<MakePlannerThreadSafe>,
     /// Required for a threaded runtime; otherwise present when the installation exports it.
@@ -478,6 +611,17 @@ fn load_library(path: &Path) -> Result<Library, FftwError> {
 }
 
 impl Api {
+    /// Returns `true` when `ptr` has FFTW alignment class 0 and the library
+    /// supports alignment-aware planning.
+    fn is_aligned(&self, ptr: *const c_void) -> bool {
+        let Some(align) = self.align else {
+            return false;
+        };
+        // SAFETY: `fftw_alignment_of` only inspects the address modulo FFTW's
+        // compiled SIMD alignment without dereferencing `ptr`.
+        unsafe { (align.alignment_of)(ptr.cast_mut()) == 0 }
+    }
+
     /// Make this FFTW installation's planner thread-safe and, for a threaded
     /// runtime, initialize FFTW's threads. Each happens once per installation
     /// in the process.
@@ -547,6 +691,18 @@ impl Api {
         }
         let complex_name = format!("{prefix}_plan_dft_1d");
         let complex: PlanComplex = symbol(&library, &path, complex_name.clone())?;
+        let complex_many: PlanComplexMany =
+            symbol(&library, &path, format!("{prefix}_plan_many_dft"))?;
+        // Alignment-aware planning uses `fftw_alignment_of` (FFTW 3.3.0+) plus
+        // `fftw_malloc`/`fftw_free` for class-0 private planning buffers. If
+        // any symbol is missing, planning safely falls back to `FFTW_UNALIGNED`.
+        let align = (|| {
+            Some(AlignApi {
+                alignment_of: symbol(&library, &path, format!("{prefix}_alignment_of")).ok()?,
+                malloc: symbol(&library, &path, format!("{prefix}_malloc")).ok()?,
+                free: symbol(&library, &path, format!("{prefix}_free")).ok()?,
+            })
+        })();
         // Threading lives in the core library when it exports `init_threads`,
         // and otherwise in the companion library, which may be absent.
         let init_name = format!("{prefix}_init_threads");
@@ -595,6 +751,7 @@ impl Api {
         };
         Ok(Self {
             complex,
+            complex_many,
             r2c: symbol(&library, &path, format!("{prefix}_plan_dft_r2c_1d"))?,
             c2r: symbol(&library, &path, format!("{prefix}_plan_dft_c2r_1d"))?,
             execute_complex: symbol(&library, &path, format!("{prefix}_execute_dft"))?,
@@ -603,6 +760,7 @@ impl Api {
             r2r: symbol(&library, &path, format!("{prefix}_plan_r2r_1d"))?,
             execute_r2r: symbol(&library, &path, format!("{prefix}_execute_r2r"))?,
             destroy: symbol(&library, &path, format!("{prefix}_destroy_plan"))?,
+            align,
             make_planner_thread_safe,
             threads,
             _library: library,
@@ -614,10 +772,7 @@ impl Api {
 pub(crate) struct LanePlan<T> {
     handle: NonNull<c_void>,
     runtime: Arc<Runtime>,
-    len: usize,
-    operation: FftOperation,
-    /// FFTW planner thread count the plan was created with.
-    threads: c_int,
+    key: PlanKey,
     scalar: PhantomData<T>,
 }
 
@@ -628,26 +783,94 @@ unsafe impl<T: Send> Send for LanePlan<T> {}
 unsafe impl<T: Sync> Sync for LanePlan<T> {}
 
 impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
-    fn new(
-        runtime: Arc<Runtime>,
-        len: usize,
-        operation: FftOperation,
-        plan_threads: c_int,
-    ) -> Result<Self, FftwError> {
+    fn new(runtime: Arc<Runtime>, key: PlanKey) -> Result<Self, FftwError> {
+        let PlanKey {
+            len,
+            howmany,
+            batch_stride,
+            operation,
+            threads: plan_threads,
+            aligned,
+            ..
+        } = key;
+        if howmany == 0 || (howmany > 1 && batch_stride < len) {
+            return Err(FftwError::Plan { operation, len });
+        }
         let n = c_int::try_from(len).map_err(|_| FftwError::Length(len))?;
-        let flags = UNALIGNED
-            | match runtime.planning {
-                FftwPlanning::Estimate => 1 << 6,
-                FftwPlanning::Measure => 0,
-            };
+        let howmany_c = c_int::try_from(howmany).map_err(|_| FftwError::Length(howmany))?;
+        let dist_c = c_int::try_from(batch_stride).map_err(|_| FftwError::Length(batch_stride))?;
         let api = runtime.api::<T>();
         let complex = matches!(
             operation,
             FftOperation::C2cForward | FftOperation::C2cInverse
         );
         let r2r = operation.is_r2r_or_dht();
+        if howmany > 1 && !complex {
+            return Err(FftwError::Plan { operation, len });
+        }
+        // Alignment-aware FFTW planner flags:
+        // - `FftwPlanning::Estimate` (`FFTW_ESTIMATE`) picks a plan without
+        //   timing candidates; `FftwPlanning::Measure` (`FFTW_MEASURE`) times
+        //   candidates on our private planning buffer so caller data is never
+        //   mutated.
+        // - Omitting `FFTW_UNALIGNED` lets FFTW select direct SIMD codelets
+        //   (e.g. batched AVX `n1fv_*_avx`) on caller buffers instead of
+        //   falling back to scalar codelets or internal aligned copies.
+        //   However, FFTW's new-array execute contract requires the execution
+        //   buffer to match the planning buffer's `fftw_alignment_of` class
+        //   whenever `FFTW_UNALIGNED` is omitted; violating this is UB and can
+        //   fault on aligned SIMD loads/stores.
+        // - We therefore omit `FFTW_UNALIGNED` only when planning on a private
+        //   `fftw_malloc` buffer (verified class 0) for caller buffers verified
+        //   to satisfy `fftw_alignment_of == 0`. For arbitrary slices (`Complex`
+        //   only guarantees 4/8-byte alignment in Rust, offset views, or odd
+        //   sub-slice starts), we keep `FFTW_UNALIGNED`.
+        let effort = match runtime.planning {
+            FftwPlanning::Estimate => FFTW_ESTIMATE,
+            FftwPlanning::Measure => FFTW_MEASURE,
+        };
+        let mut use_aligned = aligned && complex;
+        let complex_elems = if complex {
+            howmany
+                .checked_sub(1)
+                .and_then(|m| m.checked_mul(batch_stride))
+                .and_then(|span| span.checked_add(len))
+                .ok_or(FftwError::Length(len))?
+        } else {
+            0
+        };
+        let aligned_buf = if use_aligned {
+            if let Some(align) = api.align {
+                let bytes = complex_elems
+                    .checked_mul(std::mem::size_of::<Complex<T>>())
+                    .ok_or(FftwError::Length(complex_elems))?;
+                let buf = FftwBuffer::alloc_zeroed(align, bytes)
+                    .ok_or(FftwError::Plan { operation, len })?;
+                // SAFETY: `buf.ptr` is owned by `buf`.
+                if unsafe { (align.alignment_of)(buf.ptr.as_ptr()) == 0 } {
+                    Some(buf)
+                } else {
+                    use_aligned = false;
+                    None
+                }
+            } else {
+                use_aligned = false;
+                None
+            }
+        } else {
+            None
+        };
+        let flags = if use_aligned {
+            effort
+        } else {
+            FFTW_UNALIGNED | effort
+        };
         let spectrum_len = if complex {
-            len
+            if aligned_buf.is_some() {
+                0
+            } else {
+                complex_elems
+            }
         } else if r2r {
             0
         } else {
@@ -659,7 +882,9 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
         } else {
             vec![T::zero(); len]
         };
-        let s = spectrum.as_mut_ptr().cast();
+        let s = aligned_buf
+            .as_ref()
+            .map_or_else(|| spectrum.as_mut_ptr().cast(), |buf| buf.ptr.as_ptr());
         let r = real.as_mut_ptr().cast();
         let raw = {
             let _planner = planner();
@@ -687,8 +912,32 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
             // tenferro's without it, serializes the call with other planning.
             unsafe {
                 match operation {
-                    FftOperation::C2cForward => (api.complex)(n, s, s, -1, flags),
-                    FftOperation::C2cInverse => (api.complex)(n, s, s, 1, flags),
+                    FftOperation::C2cForward | FftOperation::C2cInverse => {
+                        let sign = if operation == FftOperation::C2cForward {
+                            -1
+                        } else {
+                            1
+                        };
+                        if howmany > 1 {
+                            (api.complex_many)(
+                                1,
+                                &n,
+                                howmany_c,
+                                s,
+                                std::ptr::null(),
+                                1,
+                                dist_c,
+                                s,
+                                std::ptr::null(),
+                                1,
+                                dist_c,
+                                sign,
+                                flags,
+                            )
+                        } else {
+                            (api.complex)(n, s, s, sign, flags)
+                        }
+                    }
                     FftOperation::R2cFull | FftOperation::R2cOnesided => (api.r2c)(n, r, s, flags),
                     FftOperation::C2r => (api.c2r)(n, s, r, flags),
                     FftOperation::R2r(kind) => (api.r2r)(n, r, r, fftw_r2r_kind(kind), flags),
@@ -699,27 +948,64 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
         Ok(Self {
             handle: NonNull::new(raw).ok_or(FftwError::Plan { operation, len })?,
             runtime,
-            len,
-            operation,
-            threads: plan_threads,
+            key: PlanKey {
+                aligned: use_aligned,
+                ..key
+            },
             scalar: PhantomData,
         })
     }
 
+    pub(crate) fn is_aligned(&self, ptr: *const Complex<T>) -> bool {
+        self.runtime.api::<T>().is_aligned(ptr.cast())
+    }
+
+    fn required_complex_len(&self) -> usize {
+        (self.key.howmany - 1) * self.key.batch_stride + self.key.len
+    }
+
     pub(crate) fn complex(&self, values: &mut [Complex<T>]) {
         assert!(matches!(
-            self.operation,
+            self.key.operation,
             FftOperation::C2cForward | FftOperation::C2cInverse
         ));
-        assert_eq!(values.len(), self.len);
+        assert_eq!(self.key.howmany, 1);
+        assert_eq!(values.len(), self.key.len);
+        if self.key.aligned {
+            assert!(
+                self.is_aligned(values.as_ptr()),
+                "aligned FFTW 1D plan executed on unaligned buffer"
+            );
+        }
         let p = values.as_mut_ptr().cast();
-        // SAFETY: validated in-place array of the plan's exact length and precision.
+        // SAFETY: validated in-place array of the plan's exact length, precision,
+        // and alignment class (when planned without `FFTW_UNALIGNED`).
+        unsafe { (self.runtime.api::<T>().execute_complex)(self.handle.as_ptr(), p, p) };
+    }
+
+    pub(crate) fn complex_many(&self, values: &mut [Complex<T>]) {
+        assert!(matches!(
+            self.key.operation,
+            FftOperation::C2cForward | FftOperation::C2cInverse
+        ));
+        assert!(values.len() >= self.required_complex_len());
+        if self.key.aligned {
+            assert!(
+                self.is_aligned(values.as_ptr()),
+                "aligned FFTW batched plan executed on unaligned buffer"
+            );
+        }
+        let p = values.as_mut_ptr().cast();
+        // SAFETY: validated in-place contiguous/strided batch buffer covering
+        // `(howmany - 1) * batch_stride + len` elements of precision `T`, and
+        // matching the plan's alignment class when planned without `FFTW_UNALIGNED`.
         unsafe { (self.runtime.api::<T>().execute_complex)(self.handle.as_ptr(), p, p) };
     }
 
     pub(crate) fn real(&self, real: &mut [T], spectrum: &mut [Complex<T>]) {
-        assert_eq!(real.len(), self.len);
-        assert_eq!(spectrum.len(), self.len / 2 + 1);
+        assert_eq!(self.key.howmany, 1);
+        assert_eq!(real.len(), self.key.len);
+        assert_eq!(spectrum.len(), self.key.len / 2 + 1);
         let api = self.runtime.api::<T>();
         let r = real.as_mut_ptr().cast();
         let s = spectrum.as_mut_ptr().cast();
@@ -727,7 +1013,7 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
         // slices are disjoint and match the original plan. UNALIGNED permits
         // different alignments from the original allocations.
         unsafe {
-            match self.operation {
+            match self.key.operation {
                 FftOperation::R2cFull | FftOperation::R2cOnesided => {
                     (api.execute_r2c)(self.handle.as_ptr(), r, s)
                 }
@@ -742,8 +1028,9 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
     /// Run the R2R/DHT plan in place on one gathered lane. The result is
     /// FFTW's unnormalized transform; the caller applies any normalization.
     pub(crate) fn r2r(&self, values: &mut [T]) {
-        assert!(self.operation.is_r2r_or_dht());
-        assert_eq!(values.len(), self.len);
+        assert!(self.key.operation.is_r2r_or_dht());
+        assert_eq!(self.key.howmany, 1);
+        assert_eq!(values.len(), self.key.len);
         let p = values.as_mut_ptr().cast();
         // SAFETY: validated in-place array of the plan's exact length and
         // precision; UNALIGNED permits a different alignment from planning.
@@ -775,5 +1062,298 @@ impl<T> Drop for LanePlan<T> {
         // still loaded. tenferro's planner lock and FFTW's, when installed,
         // serialize destruction with planning.
         unsafe { (self.runtime.api::<T>().destroy)(self.handle.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use num_complex::{Complex32, Complex64};
+    use tenferro_runtime::{ExtensionCacheLimits, ExtensionCacheSelector};
+
+    fn load_provider(planning: FftwPlanning, threads: usize) -> Option<Fftw> {
+        let threads = NonZeroUsize::new(threads).unwrap();
+        let directory = std::env::var_os("TENFERRO_TEST_FFTW_DIR");
+        let result = match directory.as_deref() {
+            Some(dir) => Fftw::load_from(Path::new(dir), planning, threads),
+            None => Fftw::load(planning, threads),
+        };
+        match result {
+            Ok(fftw) => Some(fftw),
+            Err(FftwError::Load { .. })
+                if directory.is_none()
+                    && std::env::var_os("TENFERRO_TEST_REQUIRE_FFTW").is_none() =>
+            {
+                eprintln!("skipping FFTW unit test: libfftw3 not installed");
+                None
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    #[test]
+    fn plan_many_matches_per_transform_and_keys_cache_by_shape_howmany_stride_and_alignment() {
+        for planning in [FftwPlanning::Estimate, FftwPlanning::Measure] {
+            let Some(provider) = load_provider(planning, 2) else {
+                return;
+            };
+            let mut store = ExtensionCacheStore::with_limits(ExtensionCacheLimits::new(
+                NonZeroUsize::new(64).unwrap(),
+            ));
+
+            // 1. Contiguous Complex64 batch (aligned + unaligned offset) vs per-transform 1D.
+            let len = 64usize;
+            let howmany = 16usize;
+            let src64: Vec<Complex64> = (0..len * howmany)
+                .map(|i| {
+                    Complex64::new(
+                        ((i * 13 % 29) as f64 - 14.0) / 7.0,
+                        ((i * 7 % 23) as f64 - 11.0) / 5.0,
+                    )
+                })
+                .collect();
+            for op in [FftOperation::C2cForward, FftOperation::C2cInverse] {
+                let single = provider.plan::<f64>(&mut store, len, op, false).unwrap();
+                let mut ref_buf = src64.clone();
+                for lane in ref_buf.chunks_exact_mut(len) {
+                    single.complex(lane);
+                }
+
+                // Aligned buffer (probe at offset 0 or 1 until alignment class 0, if supported).
+                let mut aligned_backing = vec![Complex64::new(0.0, 0.0); len * howmany + 8];
+                let aligned_off =
+                    (0..8).find(|&off| provider.is_aligned::<f64>(aligned_backing[off..].as_ptr()));
+                if let Some(off) = aligned_off {
+                    let slice = &mut aligned_backing[off..off + len * howmany];
+                    slice.copy_from_slice(&src64);
+                    let many_aligned = provider
+                        .plan_many::<f64>(&mut store, len, howmany, len, op, false, true)
+                        .unwrap();
+                    many_aligned.complex_many(slice);
+                    for (a, e) in slice.iter().zip(&ref_buf) {
+                        assert!(
+                            (*a - *e).norm() <= 1e-12 * (1.0 + e.norm()),
+                            "c64 aligned plan_many ({planning:?}, {op:?}): {a} != {e}"
+                        );
+                    }
+                }
+
+                // Unaligned plan on an offset slice.
+                let mut unaligned_buf = vec![Complex64::new(-99.0, 42.0); 1];
+                unaligned_buf.extend_from_slice(&src64);
+                let many_unaligned = provider
+                    .plan_many::<f64>(&mut store, len, howmany, len, op, false, false)
+                    .unwrap();
+                many_unaligned.complex_many(&mut unaligned_buf[1..]);
+                assert_eq!(unaligned_buf[0], Complex64::new(-99.0, 42.0));
+                for (a, e) in unaligned_buf[1..].iter().zip(&ref_buf) {
+                    assert!(
+                        (*a - *e).norm() <= 1e-12 * (1.0 + e.norm()),
+                        "c64 unaligned plan_many ({planning:?}, {op:?}): {a} != {e}"
+                    );
+                }
+            }
+
+            // 2. Contiguous Complex32 batch on an explicitly unaligned (8 mod 16) offset vs 1D.
+            let src32: Vec<Complex32> = src64
+                .iter()
+                .map(|v| Complex32::new(v.re as f32, v.im as f32))
+                .collect();
+            let single32 = provider
+                .plan::<f32>(&mut store, len, FftOperation::C2cForward, false)
+                .unwrap();
+            let mut ref32 = src32.clone();
+            for lane in ref32.chunks_exact_mut(len) {
+                single32.complex(lane);
+            }
+            let mut unaligned32 = vec![Complex32::new(-5.0, 3.0); 1];
+            unaligned32.extend_from_slice(&src32);
+            let slice_off = if provider.is_aligned::<f32>(unaligned32[1..].as_ptr()) {
+                0
+            } else {
+                1
+            };
+            let many32 = provider
+                .plan_many::<f32>(
+                    &mut store,
+                    len,
+                    howmany,
+                    len,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            many32.complex_many(&mut unaligned32[slice_off..slice_off + len * howmany]);
+            for (a, e) in unaligned32[slice_off..slice_off + len * howmany]
+                .iter()
+                .zip(&ref32)
+            {
+                assert!(
+                    (*a - *e).norm() <= 1e-5 * (1.0 + e.norm()),
+                    "c32 unaligned plan_many ({planning:?}): {a} != {e}"
+                );
+            }
+
+            // 3. Padded batch_stride > len leaves sentinel gaps intact and matches 1D.
+            let pad_len = 16usize;
+            let pad_howmany = 4usize;
+            let pad_stride = 20usize;
+            let sentinel = Complex64::new(123.5, -456.25);
+            let mut padded = vec![sentinel; pad_howmany * pad_stride];
+            let mut ref_padded = padded.clone();
+            let single16 = provider
+                .plan::<f64>(&mut store, pad_len, FftOperation::C2cForward, false)
+                .unwrap();
+            for b in 0..pad_howmany {
+                for k in 0..pad_len {
+                    let v = Complex64::new((b * 31 + k) as f64 * 0.25, -((k % 5) as f64));
+                    padded[b * pad_stride + k] = v;
+                    ref_padded[b * pad_stride + k] = v;
+                }
+                single16.complex(&mut ref_padded[b * pad_stride..b * pad_stride + pad_len]);
+            }
+            let padded_plan = provider
+                .plan_many::<f64>(
+                    &mut store,
+                    pad_len,
+                    pad_howmany,
+                    pad_stride,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            padded_plan.complex_many(&mut padded);
+            for b in 0..pad_howmany {
+                for k in 0..pad_len {
+                    let a = padded[b * pad_stride + k];
+                    let e = ref_padded[b * pad_stride + k];
+                    assert!((a - e).norm() <= 1e-12 * (1.0 + e.norm()), "{a} != {e}");
+                }
+                for k in pad_len..pad_stride {
+                    assert_eq!(padded[b * pad_stride + k], sentinel);
+                }
+            }
+
+            // 4. Plan cache keys distinguish shape (len), howmany, batch_stride, threads, aligned.
+            let mut key_store = ExtensionCacheStore::with_limits(ExtensionCacheLimits::new(
+                NonZeroUsize::new(64).unwrap(),
+            ));
+            let stats = |s: &ExtensionCacheStore| s.stats(ExtensionCacheSelector::All);
+            let p1 = provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    4,
+                    16,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            assert_eq!(stats(&key_store).entries, 1);
+            let p1_hit = provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    4,
+                    16,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            assert!(Arc::ptr_eq(&p1, &p1_hit));
+            assert_eq!(stats(&key_store).entries, 1);
+            assert_eq!(stats(&key_store).hits, 1);
+
+            // Distinct howmany, batch_stride, len, threads, aligned each produce a new entry.
+            provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    8,
+                    16,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    4,
+                    20,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    32,
+                    4,
+                    32,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    4,
+                    16,
+                    FftOperation::C2cForward,
+                    true,
+                    false,
+                )
+                .unwrap();
+            let expected_entries = if provider.0.api::<f64>().align.is_some() {
+                provider
+                    .plan_many::<f64>(
+                        &mut key_store,
+                        16,
+                        4,
+                        16,
+                        FftOperation::C2cForward,
+                        false,
+                        true,
+                    )
+                    .unwrap();
+                6
+            } else {
+                5
+            };
+            assert_eq!(stats(&key_store).entries, expected_entries);
+
+            // 5. Invalid batch parameters return a typed error cleanly.
+            assert!(provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    0,
+                    16,
+                    FftOperation::C2cForward,
+                    false,
+                    false
+                )
+                .is_err());
+            assert!(provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    4,
+                    8,
+                    FftOperation::C2cForward,
+                    false,
+                    false
+                )
+                .is_err());
+        }
     }
 }

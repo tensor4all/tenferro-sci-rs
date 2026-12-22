@@ -122,6 +122,14 @@ impl Vector for SaturatingVector {
             .iter()
             .fold(0.0_f64, |largest, value| largest.max(value.abs()))
     }
+
+    fn norm_l1(&self, _ctx: &mut ()) -> f64 {
+        self.0.iter().map(|value| value.abs()).sum()
+    }
+
+    fn dim(&self) -> usize {
+        self.0.len()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -165,6 +173,14 @@ impl Vector for CountingVector {
 
     fn norm_inf(&self, _ctx: &mut usize) -> f64 {
         self.0.iter().fold(0.0, |largest, x| largest.max(x.abs()))
+    }
+
+    fn norm_l1(&self, _ctx: &mut usize) -> f64 {
+        self.0.iter().map(|x| x.abs()).sum()
+    }
+
+    fn dim(&self) -> usize {
+        self.0.len()
     }
 }
 
