@@ -47,6 +47,17 @@ approximately satisfies `‖p‖ = Δ`. Key components:
 - **Singular leading submatrix** computation when Cholesky fails
 - **Uncertainty bounds** on λ with geometric-mean updates (UPDATE_COEFF = 0.01)
 
+## Differences from SciPy's subproblem solver
+
+SciPy 1.16.3 refactorizes at an updated damping factor with `c, info = self.cholesky(...)` and then
+keeps using the old factor `U`. The port uses the new factor. On 5000 random subproblems (n = 1 to 6,
+one-off comparison on macOS arm64, 2026-12-22) the steps agree within `2e-9` of the trust radius on
+4967, and all 5000 agree within `6e-12` once that line of SciPy assigns `U`. None of the runs
+recorded here depends on it.
+
+SciPy's loop also has no guard against a damping factor that rounding keeps from changing; the port
+does (`stalled_damping_factor_still_gives_a_step` in `trust_exact.rs`).
+
 ## Convention note
 
 SciPy uses LAPACK `potrf` with `lower=False` (upper triangular `U`, `H = UᵀU`).

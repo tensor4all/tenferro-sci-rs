@@ -26,7 +26,7 @@
 //! the mapping from SciPy's `U` is noted at each site.
 
 use colmat::dyn_stack::{MemBuffer, MemStack};
-use colmat::linalg::cholesky::llt::factor::cholesky_in_place;
+use colmat::linalg::cholesky::llt::factor::{cholesky_in_place, LltError};
 use colmat::linalg::solvers::Llt;
 use colmat::linalg::triangular_solve::{
     solve_lower_triangular_in_place, solve_upper_triangular_in_place,
@@ -35,12 +35,19 @@ use colmat::mat::{Mat, MatMut, MatRef};
 use colmat::Par;
 
 use super::config::TrustRegionConfig;
+use super::dense;
+use super::outer::{boundary_intersections, OuterLoop};
 use super::state::Termination;
+use crate::Vector;
 
 const UPDATE_COEFF: f64 = 0.01;
 const K_EASY: f64 = 0.1;
 const K_HARD: f64 = 0.2;
 const EPS: f64 = f64::EPSILON;
+
+/// Limit on the damping updates of one subproblem solve. A normal solve takes
+/// a handful; reaching the limit means that rounding keeps λ from converging.
+const MAX_DAMPING_UPDATES: usize = 1000;
 
 /// What the caller does next in a trust-exact run.
 ///
@@ -227,8 +234,8 @@ fn estimate_smallest_singular_value(l: &[f64], n: usize) -> (f64, Vec<f64>) {
         Par::Seq,
     );
 
-    let v_norm = l2_norm(&v);
-    let w_norm = l2_norm(&w);
+    let v_norm = v.norm(&mut ());
+    let w_norm = w.norm(&mut ());
     let s_min = w_norm / v_norm;
     let z_min: Vec<f64> = v.iter().map(|x| x / v_norm).collect();
     (s_min, z_min)
@@ -281,11 +288,6 @@ fn singular_leading_submatrix(a: &[f64], l: &[f64], n: usize, k: usize) -> (f64,
     (delta, v)
 }
 
-/// Euclidean norm of a slice.
-fn l2_norm(v: &[f64]) -> f64 {
-    v.iter().map(|x| x * x).sum::<f64>().sqrt()
-}
-
 /// The state of a trust-exact run.
 ///
 /// The caller answers [`TrustExactStep::Evaluate`] with `f` and the
@@ -307,57 +309,31 @@ fn l2_norm(v: &[f64]) -> f64 {
 /// assert_eq!((state.iterations(), state.evaluations()), (0, 0));
 /// ```
 pub struct TrustExactState {
-    x: Vec<f64>,
-    f: f64,
-    g: Vec<f64>,
-    g_norm: f64,
-    trust_radius: f64,
+    /// Iterate, trust radius, acceptance, stopping rules and counters.
+    outer: OuterLoop<Vec<f64>>,
     phase: Phase,
-    n: usize,
-    /// Hessian data at the current iterate.
+    /// Hessian data at the current iterate; set by the first Hessian.
     hd: Option<HessianData>,
-    /// Hessian data at the trial point (for m_proposed).
-    hd_trial: Option<HessianData>,
-    /// Proposed step from the subproblem solve.
-    p: Vec<f64>,
-    hits_boundary: bool,
-    predicted_value: f64,
-    x_trial: Vec<f64>,
+    /// The caller's last gradient (at the trial point while its Hessian is
+    /// awaited), with its norm and the objective there.
+    grad: Vec<f64>,
+    grad_norm: f64,
     f_trial: f64,
-    g_trial: Vec<f64>,
-    g_trial_norm: f64,
-    /// Whether the current trial step was accepted (set in EvaluateTrial,
-    /// consumed in HessianTrial).
+    /// Whether the trial step was accepted; applied once its Hessian is known.
     trial_accepted: bool,
-    /// Damping factor state carried between outer iterations.
-    lambda_lb: Option<f64>,
-    previous_tr_radius: f64,
-    iterations: usize,
-    nfev: usize,
-    njev: usize,
-    nhev: usize,
-    terminated: Option<Termination>,
-    /// Scratch buffer for Cholesky factorization.
-    chol_buf: Mat<f64>,
-    /// Scratch buffer for the MemStack.
-    mem: MemBuffer,
+    /// Lower damping bound and trust radius of the last solve at this iterate.
+    /// SciPy keeps them on the subproblem object, so an accepted step resets them.
+    previous_solve: Option<(f64, f64)>,
+    chol: Cholesky,
 }
 
 // Manual: the Cholesky and MemStack scratch buffers carry no state worth printing.
 impl core::fmt::Debug for TrustExactState {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("TrustExactState")
-            .field("x", &self.x)
-            .field("f", &self.f)
-            .field("g", &self.g)
-            .field("trust_radius", &self.trust_radius)
+            .field("outer", &self.outer)
             .field("phase", &self.phase)
-            .field("lambda_lb", &self.lambda_lb)
-            .field("iterations", &self.iterations)
-            .field("nfev", &self.nfev)
-            .field("njev", &self.njev)
-            .field("nhev", &self.nhev)
-            .field("terminated", &self.terminated)
+            .field("previous_solve", &self.previous_solve)
             .finish_non_exhaustive()
     }
 }
@@ -376,34 +352,16 @@ impl TrustExactState {
     /// ```
     pub fn new(cfg: &TrustRegionConfig, x0: Vec<f64>) -> Self {
         let n = x0.len();
-        let scratch = Llt::<f64>::new_scratch(n, Par::Seq.shape());
         Self {
-            g: vec![0.0; n],
-            p: vec![0.0; n],
-            x_trial: vec![0.0; n],
-            g_trial: vec![0.0; n],
-            chol_buf: Mat::zeros(n, n),
-            mem: MemBuffer::new(scratch),
-            x: x0,
-            f: f64::NAN,
-            g_norm: f64::NAN,
-            trust_radius: cfg.initial_trust_radius(),
+            outer: OuterLoop::new(cfg, x0),
             phase: Phase::Start,
-            n,
             hd: None,
-            hd_trial: None,
-            hits_boundary: false,
-            predicted_value: f64::NAN,
+            grad: vec![0.0; n],
+            grad_norm: f64::NAN,
             f_trial: f64::NAN,
-            g_trial_norm: f64::NAN,
             trial_accepted: false,
-            lambda_lb: None,
-            previous_tr_radius: -1.0,
-            iterations: 0,
-            nfev: 0,
-            njev: 0,
-            nhev: 0,
-            terminated: None,
+            previous_solve: None,
+            chol: Cholesky::new(n),
         }
     }
 
@@ -419,13 +377,17 @@ impl TrustExactState {
     /// assert!(matches!(state.ask(), TrustExactStep::Evaluate { .. }));
     /// ```
     pub fn ask(&self) -> TrustExactStep<'_> {
-        match self.terminated {
+        match self.outer.terminated {
             Some(t) => TrustExactStep::Converged(t),
             None => match self.phase {
-                Phase::Start => TrustExactStep::Evaluate { x: &self.x },
-                Phase::Hessian => TrustExactStep::Hessian { x: &self.x },
-                Phase::EvaluateTrial => TrustExactStep::Evaluate { x: &self.x_trial },
-                Phase::HessianTrial => TrustExactStep::Hessian { x: &self.x_trial },
+                Phase::Start => TrustExactStep::Evaluate { x: &self.outer.x },
+                Phase::Hessian => TrustExactStep::Hessian { x: &self.outer.x },
+                Phase::EvaluateTrial => TrustExactStep::Evaluate {
+                    x: &self.outer.x_trial,
+                },
+                Phase::HessianTrial => TrustExactStep::Hessian {
+                    x: &self.outer.x_trial,
+                },
             },
         }
     }
@@ -444,18 +406,34 @@ impl TrustExactState {
     /// assert!(matches!(state.ask(), TrustExactStep::Hessian { .. } | TrustExactStep::Converged(_)));
     /// ```
     pub fn tell(&mut self, cfg: &TrustRegionConfig, f: f64, grad: &[f64]) {
-        if self.terminated.is_some() {
+        if self.outer.terminated.is_some() {
             return;
         }
-        if grad.len() != self.n {
-            self.terminated = Some(Termination::NonFiniteValue);
+        if grad.len() != self.grad.len() {
+            self.outer.stop(Termination::NonFiniteValue);
             return;
         }
         match self.phase {
-            Phase::Start => self.tell_start(cfg, f, grad),
-            Phase::EvaluateTrial => self.tell_trial(cfg, f, grad),
+            Phase::Start => {
+                self.grad.clone_from_slice(grad);
+                if self.outer.start(cfg, &mut (), f, &self.grad) {
+                    self.phase = Phase::Hessian;
+                }
+            }
+            Phase::EvaluateTrial => {
+                self.grad.clone_from_slice(grad);
+                self.grad_norm = self.grad.norm(&mut ());
+                self.f_trial = f;
+                if let Some(accepted) = self.outer.judge(cfg, f, self.grad_norm) {
+                    self.trial_accepted = accepted;
+                    // SciPy creates m_proposed (evaluating its Hessian) before
+                    // it applies the acceptance decision, so the Hessian at the
+                    // trial point is requested either way.
+                    self.phase = Phase::HessianTrial;
+                }
+            }
             Phase::Hessian | Phase::HessianTrial => {
-                self.terminated = Some(Termination::NonFiniteValue);
+                self.outer.stop(Termination::NonFiniteValue);
             }
         }
     }
@@ -475,32 +453,36 @@ impl TrustExactState {
     /// assert!(matches!(state.ask(), TrustExactStep::Evaluate { .. } | TrustExactStep::Converged(_)));
     /// ```
     pub fn tell_hessian(&mut self, cfg: &TrustRegionConfig, hess: &[f64]) {
-        if self.terminated.is_some() {
+        if self.outer.terminated.is_some() {
             return;
         }
-        if hess.len() != self.n * self.n {
-            self.terminated = Some(Termination::NonFiniteValue);
+        if hess.len() != self.grad.len() * self.grad.len() {
+            self.outer.stop(Termination::NonFiniteValue);
             return;
         }
         if hess.iter().any(|v| !v.is_finite()) {
-            self.terminated = Some(Termination::NonFiniteValue);
+            self.outer.stop(Termination::NonFiniteValue);
             return;
         }
         match self.phase {
             Phase::Hessian => {
-                self.nhev += 1;
-                let hd = HessianData::new(hess, self.n);
-                self.hd = Some(hd);
-                self.solve_and_set_trial(cfg);
+                self.outer.nhev += 1;
+                self.hd = Some(HessianData::new(hess, self.grad.len()));
+                self.solve_subproblem();
             }
             Phase::HessianTrial => {
-                self.nhev += 1;
-                let hd_trial = HessianData::new(hess, self.n);
-                self.hd_trial = Some(hd_trial);
-                self.after_hessian_trial(cfg);
+                self.outer.nhev += 1;
+                if self.trial_accepted {
+                    self.outer.accept(self.f_trial, &self.grad, self.grad_norm);
+                    self.hd = Some(HessianData::new(hess, self.grad.len()));
+                    self.previous_solve = None;
+                }
+                if self.outer.end_iteration(cfg) {
+                    self.solve_subproblem();
+                }
             }
             _ => {
-                self.terminated = Some(Termination::NonFiniteValue);
+                self.outer.stop(Termination::NonFiniteValue);
             }
         }
     }
@@ -515,7 +497,7 @@ impl TrustExactState {
     /// assert_eq!(state.x(), &[3.0]);
     /// ```
     pub fn x(&self) -> &[f64] {
-        &self.x
+        &self.outer.x
     }
 
     /// `f` at [`x`](Self::x); NaN before the first `tell`.
@@ -528,7 +510,7 @@ impl TrustExactState {
     /// assert!(state.f().is_nan());
     /// ```
     pub fn f(&self) -> f64 {
-        self.f
+        self.outer.f
     }
 
     /// The gradient at [`x`](Self::x).
@@ -541,7 +523,7 @@ impl TrustExactState {
     /// assert_eq!(state.grad().len(), 2);
     /// ```
     pub fn grad(&self) -> &[f64] {
-        &self.g
+        &self.outer.g
     }
 
     /// The current trust radius.
@@ -554,7 +536,7 @@ impl TrustExactState {
     /// assert_eq!(state.trust_radius(), 1.0);
     /// ```
     pub fn trust_radius(&self) -> f64 {
-        self.trust_radius
+        self.outer.trust_radius
     }
 
     /// Accepted iterations (SciPy's `nit`).
@@ -567,7 +549,7 @@ impl TrustExactState {
     /// assert_eq!(state.iterations(), 0);
     /// ```
     pub fn iterations(&self) -> usize {
-        self.iterations
+        self.outer.iterations
     }
 
     /// Function evaluations (SciPy's `nfev`).
@@ -580,7 +562,7 @@ impl TrustExactState {
     /// assert_eq!(state.evaluations(), 0);
     /// ```
     pub fn evaluations(&self) -> usize {
-        self.nfev
+        self.outer.nfev
     }
 
     /// Gradient evaluations (SciPy's `njev`).
@@ -593,7 +575,7 @@ impl TrustExactState {
     /// assert_eq!(state.gradient_requests(), 0);
     /// ```
     pub fn gradient_requests(&self) -> usize {
-        self.njev
+        self.outer.njev
     }
 
     /// Dense Hessian evaluations (SciPy's `nhev`).
@@ -606,7 +588,7 @@ impl TrustExactState {
     /// assert_eq!(state.hessian_requests(), 0);
     /// ```
     pub fn hessian_requests(&self) -> usize {
-        self.nhev
+        self.outer.nhev
     }
 
     /// Why the run ended, `None` while it is running.
@@ -619,414 +601,288 @@ impl TrustExactState {
     /// assert_eq!(state.termination(), None);
     /// ```
     pub fn termination(&self) -> Option<Termination> {
-        self.terminated
+        self.outer.terminated
     }
 }
-
-// Implementation of the state machine internals follows in the next section.
 
 impl TrustExactState {
-    fn tell_start(&mut self, cfg: &TrustRegionConfig, f: f64, grad: &[f64]) {
-        self.nfev += 1;
-        self.njev += 1;
-        let g_norm = l2_norm(grad);
-        if !(f.is_finite() && g_norm.is_finite()) {
-            self.terminated = Some(Termination::NonFiniteValue);
+    /// Solves the subproblem at the current iterate and sets up the trial point.
+    fn solve_subproblem(&mut self) {
+        let outer = &mut self.outer;
+        let Some(hd) = &self.hd else {
+            outer.stop(Termination::NonFiniteValue);
             return;
-        }
-        self.f = f;
-        self.g.clone_from_slice(grad);
-        self.g_norm = g_norm;
-        if g_norm < cfg.gtol() {
-            self.terminated = Some(Termination::GradTol);
-            return;
-        }
-        self.phase = Phase::Hessian;
-    }
-
-    fn tell_trial(&mut self, cfg: &TrustRegionConfig, f_trial: f64, grad_trial: &[f64]) {
-        self.nfev += 1;
-        let g_trial_norm = l2_norm(grad_trial);
-        if !(f_trial.is_finite() && g_trial_norm.is_finite()) {
-            self.terminated = Some(Termination::NonFiniteValue);
-            return;
-        }
-        self.f_trial = f_trial;
-        self.g_trial.clone_from_slice(grad_trial);
-        self.g_trial_norm = g_trial_norm;
-
-        let actual_reduction = self.f - f_trial;
-        let predicted_reduction = self.f - self.predicted_value;
-        if predicted_reduction <= 0.0 {
-            self.terminated = Some(Termination::BadApproximation);
-            return;
-        }
-        let rho = actual_reduction / predicted_reduction;
-        if rho < 0.25 {
-            self.trust_radius *= 0.25;
-        } else if rho > 0.75 && self.hits_boundary {
-            self.trust_radius = (2.0 * self.trust_radius).min(cfg.max_trust_radius());
-        }
-        self.trial_accepted = rho > cfg.eta();
-        self.iterations += 1;
-        // SciPy creates m_proposed (evaluating its Hessian) before the
-        // acceptance decision is applied. Request the Hessian at the trial
-        // point regardless of acceptance.
-        self.phase = Phase::HessianTrial;
-    }
-
-    /// After receiving the Hessian at the trial point: apply the acceptance
-    /// decision, check convergence, and solve the next subproblem.
-    fn after_hessian_trial(&mut self, cfg: &TrustRegionConfig) {
-        if self.trial_accepted {
-            self.njev += 1;
-            self.x.clone_from_slice(&self.x_trial);
-            self.f = self.f_trial;
-            self.g.clone_from_slice(&self.g_trial);
-            self.g_norm = self.g_trial_norm;
-            self.hd = self.hd_trial.take();
-            // Reset the iterative subproblem state: SciPy re-instantiates
-            // IterativeSubproblem at each accepted iterate, so lambda_lb
-            // and previous_tr_radius must not carry over.
-            self.lambda_lb = None;
-            self.previous_tr_radius = -1.0;
-        }
-        // Convergence checks (SciPy's order).
-        if self.g_norm < cfg.gtol() {
-            self.terminated = Some(Termination::GradTol);
-            return;
-        }
-        if self.iterations >= cfg.maxiter() {
-            self.terminated = Some(Termination::MaxIter);
-            return;
-        }
-        self.solve_and_set_trial(cfg);
-    }
-
-    /// Solves the trust-region subproblem at the current iterate using the
-    /// iterative damping-factor method, then sets up the trial point.
-    ///
-    /// This is a port of `IterativeSubproblem.solve()` from SciPy's
-    /// `_trustregion_exact.py`.
-    fn solve_and_set_trial(&mut self, _cfg: &TrustRegionConfig) {
-        let hd = match &self.hd {
-            Some(hd) => hd,
-            None => {
-                self.terminated = Some(Termination::NonFiniteValue);
+        };
+        let radius = outer.trust_radius;
+        // A lower bound on λ found for a larger radius still holds.
+        let known_lb = match self.previous_solve {
+            Some((lb, previous_radius)) if radius < previous_radius => lb,
+            _ => 0.0,
+        };
+        let step = match solve_exact(hd, &outer.g, outer.g_norm, radius, known_lb, &mut self.chol) {
+            Ok(step) => step,
+            Err(reason) => {
+                outer.stop(reason);
                 return;
             }
         };
-        let n = self.n;
-        let tr_radius = self.trust_radius;
-        let jac_mag = self.g_norm;
-
-        // Initial values for the damping factor (SciPy's _initial_values).
-        let mut lambda_ub =
-            (jac_mag / tr_radius + (-hd.gershgorin_lb).min(hd.hess_fro).min(hd.hess_inf)).max(0.0);
-        let mut lambda_lb = (0.0f64)
-            .max(-hd.min_diag)
-            .max(jac_mag / tr_radius - hd.gershgorin_ub.min(hd.hess_fro).min(hd.hess_inf));
-        // Improve bounds with previous info.
-        if tr_radius < self.previous_tr_radius
-            && let Some(prev_lb) = self.lambda_lb
-        {
-            lambda_lb = lambda_lb.max(prev_lb);
+        self.previous_solve = Some((step.lambda_lb, radius));
+        let hp = dense::product(&hd.h, &step.p);
+        if outer.propose(&mut (), &step.p, &hp, step.hits_boundary) {
+            self.phase = Phase::EvaluateTrial;
         }
-        let mut lambda_current = if lambda_lb == 0.0 {
-            0.0
-        } else {
-            (lambda_lb * lambda_ub)
-                .sqrt()
-                .max(lambda_lb + UPDATE_COEFF * (lambda_ub - lambda_lb))
-        };
+    }
+}
 
-        let mut hits_boundary = true;
-        let mut already_factorized = false;
-        // Factorization result: (upper triangle of L buffer, info).
-        // info = 0 means success; info > 0 means pivot index (0-based) + 1.
-        let mut factorized = false;
-        let mut info: usize = 0;
+/// Cholesky factor of `H + λI` with its workspace.
+struct Cholesky {
+    /// `L` in the lower triangle after a successful [`factor`](Self::factor).
+    l: Mat<f64>,
+    mem: MemBuffer,
+}
 
-        let p: Vec<f64>;
-        loop {
-            // Compute Cholesky factorization of H + lambda*I.
-            if already_factorized {
-                already_factorized = false;
-            } else {
-                // Build H + lambda*I into chol_buf (column-major).
-                for j in 0..n {
-                    for i in 0..n {
-                        let mut v = hd.h[i + j * n];
-                        if i == j {
-                            v += lambda_current;
-                        }
-                        self.chol_buf[(i, j)] = v;
-                    }
-                }
-                let stack = MemStack::new(&mut self.mem);
-                let result = cholesky_in_place(
-                    self.chol_buf.as_mut(),
-                    Default::default(),
-                    Par::Seq,
-                    stack,
-                    Default::default(),
-                );
-                match result {
-                    Ok(_) => {
-                        factorized = true;
-                        info = 0;
-                    }
-                    Err(colmat::linalg::cholesky::llt::factor::LltError::NonPositivePivot {
-                        index,
-                    }) => {
-                        factorized = false;
-                        info = index + 1; // Convert to 1-based like LAPACK.
-                    }
-                }
+impl Cholesky {
+    fn new(n: usize) -> Self {
+        Self {
+            l: Mat::zeros(n, n),
+            mem: MemBuffer::new(Llt::<f64>::new_scratch(n, Par::Seq.shape())),
+        }
+    }
+
+    /// Factorizes `H + λI`; `Err` holds the 0-based index of the first
+    /// non-positive pivot (LAPACK's `info - 1`).
+    fn factor(&mut self, h: &[f64], lambda: f64) -> Result<(), usize> {
+        let n = self.l.nrows();
+        self.l.copy_from(MatRef::from_column_major_slice(h, n, n));
+        for i in 0..n {
+            self.l[(i, i)] += lambda;
+        }
+        cholesky_in_place(
+            self.l.as_mut(),
+            Default::default(),
+            Par::Seq,
+            MemStack::new(&mut self.mem),
+            Default::default(),
+        )
+        .map(|_| ())
+        .map_err(|LltError::NonPositivePivot { index }| index)
+    }
+
+    /// `L⁻¹ v`.
+    fn solve_l(&self, v: &[f64]) -> Vec<f64> {
+        let mut out = v.to_vec();
+        solve_lower_triangular_in_place(
+            self.l.as_ref(),
+            MatMut::from_column_major_slice_mut(&mut out, v.len(), 1),
+            Par::Seq,
+        );
+        out
+    }
+
+    /// `L⁻ᵀ v`.
+    fn solve_lt(&self, v: &[f64]) -> Vec<f64> {
+        let mut out = v.to_vec();
+        solve_upper_triangular_in_place(
+            self.l.as_ref().transpose(),
+            MatMut::from_column_major_slice_mut(&mut out, v.len(), 1),
+            Par::Seq,
+        );
+        out
+    }
+
+    /// `L` as a column-major slice with a zero upper triangle.
+    fn lower(&self) -> Vec<f64> {
+        let n = self.l.nrows();
+        let mut out = vec![0.0; n * n];
+        for j in 0..n {
+            for i in j..n {
+                out[i + j * n] = self.l[(i, j)];
             }
+        }
+        out
+    }
+}
 
-            if factorized && jac_mag > hd.close_to_zero {
-                // Successful factorization, gradient not close to zero.
-                // Extract L (lower triangle of chol_buf).
-                // Solve (H + lambda*I) p = -g via L Lᵀ p = -g.
-                let l_buf = self.chol_buf.as_ref();
-                // Solve (H + lambda*I) p = -g as L y = -g, then Lᵀ p = y.
-                let mut p_vec: Vec<f64> = self.g.iter().map(|g| -g).collect();
-                solve_lower_triangular_in_place(
-                    l_buf,
-                    MatMut::from_column_major_slice_mut(&mut p_vec, n, 1),
-                    Par::Seq,
-                );
-                solve_upper_triangular_in_place(
-                    l_buf.transpose(),
-                    MatMut::from_column_major_slice_mut(&mut p_vec, n, 1),
-                    Par::Seq,
-                );
-                let p_norm = l2_norm(&p_vec);
+/// Result of one subproblem solve.
+#[derive(Debug)]
+struct ExactStep {
+    p: Vec<f64>,
+    hits_boundary: bool,
+    /// The final lower bound on the damping factor.
+    lambda_lb: f64,
+}
 
-                // Check for interior convergence.
-                if p_norm <= tr_radius && lambda_current == 0.0 {
-                    hits_boundary = false;
-                    p = p_vec;
-                    break;
+/// The next damping factor inside the bounds (SciPy's safeguarded geometric mean).
+fn damping_between(lb: f64, ub: f64) -> f64 {
+    (lb * ub).sqrt().max(lb + UPDATE_COEFF * (ub - lb))
+}
+
+/// The damping factor after one that was too small: `next`, or `lambda` plus a
+/// growing `nudge` if rounding left `next` no larger than `lambda`.
+fn increased(lambda: f64, next: f64, nudge: &mut f64) -> f64 {
+    if next > lambda {
+        return next;
+    }
+    while lambda + *nudge <= lambda {
+        *nudge *= 2.0;
+    }
+    let next = lambda + *nudge;
+    *nudge *= 2.0;
+    next
+}
+
+/// Solves the trust-region subproblem nearly exactly (SciPy's
+/// `IterativeSubproblem.solve`). `known_lb` is a lower bound on the damping
+/// factor from an earlier solve at the same iterate, or 0.
+///
+/// SciPy's loop has no iteration limit and repeats forever once rounding keeps
+/// λ from changing. Safeguards make this one finite; none acts while λ
+/// still moves as SciPy's does:
+///
+/// - a λ that is too small (failed factorization, or a step outside the
+///   boundary) always increases ([`increased`]);
+/// - with a negligible gradient, a λ at rounding level counts as λ = 0;
+/// - a step inside the boundary is taken as the hard case once the bounds have
+///   collapsed onto its λ;
+/// - a solve that is not done after [`MAX_DAMPING_UPDATES`] ends the run with
+///   [`Termination::LinalgError`].
+fn solve_exact(
+    hd: &HessianData,
+    g: &[f64],
+    g_norm: f64,
+    radius: f64,
+    known_lb: f64,
+    chol: &mut Cholesky,
+) -> Result<ExactStep, Termination> {
+    let ctx = &mut ();
+    let n = g.len();
+    let mut neg_g = g.to_vec();
+    neg_g.scale(ctx, -1.0);
+
+    // Initial bounds and damping factor (SciPy's _initial_values).
+    let mut lambda_ub =
+        (g_norm / radius + (-hd.gershgorin_lb).min(hd.hess_fro).min(hd.hess_inf)).max(0.0);
+    let mut lambda_lb = (0.0f64)
+        .max(-hd.min_diag)
+        .max(g_norm / radius - hd.gershgorin_ub.min(hd.hess_fro).min(hd.hess_inf))
+        .max(known_lb);
+    let mut lambda = if lambda_lb == 0.0 {
+        0.0
+    } else {
+        damping_between(lambda_lb, lambda_ub)
+    };
+    // Smallest increase of a λ that is too small; doubled at each use.
+    let mut nudge = hd.close_to_zero.max(f64::MIN_POSITIVE);
+
+    let mut factored = chol.factor(&hd.h, lambda);
+    for _ in 0..MAX_DAMPING_UPDATES {
+        match factored {
+            Ok(()) if g_norm > hd.close_to_zero => {
+                // (H + λI) p = -g as L y = -g, Lᵀ p = y.
+                let y = chol.solve_l(&neg_g);
+                let mut p = chol.solve_lt(&y);
+                let p_norm = p.norm(ctx);
+                if p_norm <= radius && lambda == 0.0 {
+                    return Ok(ExactStep {
+                        p,
+                        hits_boundary: false,
+                        lambda_lb,
+                    });
                 }
+                // Newton step for λ (Nocedal & Wright, formula 4.44, p. 87).
+                let w_norm = chol.solve_l(&p).norm(ctx);
+                let ratio = p_norm / w_norm;
+                let lambda_new = lambda + ratio * ratio * (p_norm - radius) / radius;
 
-                // Solve L w = p (SciPy: Uᵀ w = p; Uᵀ = L, lower triangular).
-                let mut w = p_vec.clone();
-                solve_lower_triangular_in_place(
-                    l_buf,
-                    MatMut::from_column_major_slice_mut(&mut w, n, 1),
-                    Par::Seq,
-                );
-                let w_norm = l2_norm(&w);
-
-                // Newton step for lambda (formula 4.44 p.87 from Nocedal & Wright).
-                let delta_lambda =
-                    (p_norm / w_norm) * (p_norm / w_norm) * (p_norm - tr_radius) / tr_radius;
-                let lambda_new = lambda_current + delta_lambda;
-
-                if p_norm < tr_radius {
-                    // Inside boundary: check the hard case.
-                    // Extract lower triangle of L into a flat buffer for the
-                    // singular value estimation.
-                    let mut l_flat = vec![0.0; n * n];
-                    for j in 0..n {
-                        for i in j..n {
-                            l_flat[i + j * n] = l_buf[(i, j)];
-                        }
-                    }
-                    let (s_min, z_min) = estimate_smallest_singular_value(&l_flat, n);
-
-                    // Boundary intersections along z_min from p.
-                    let (ta, tb) = boundary_intersections(&p_vec, &z_min, tr_radius);
+                if p_norm < radius {
+                    // Inside the boundary: check for the hard case.
+                    let (s_min, z_min) = estimate_smallest_singular_value(&chol.lower(), n);
+                    let (ta, tb) = boundary_intersections(ctx, &p, &z_min, radius);
                     let step_len = if ta.abs() < tb.abs() { ta } else { tb };
-
-                    // Quadratic term pᵀ(H + lambda*I)p.
-                    let mut quadratic_term = 0.0;
-                    for i in 0..n {
-                        for j in 0..n {
-                            let mut hij = hd.h[i + j * n];
-                            if i == j {
-                                hij += lambda_current;
-                            }
-                            quadratic_term += p_vec[i] * hij * p_vec[j];
-                        }
-                    }
-
+                    // pᵀ(H + λI)p = ‖Lᵀp‖² = ‖y‖².
+                    let quadratic_term = y.dot(ctx, &y);
                     let relative_error = (step_len * step_len * s_min * s_min)
-                        / (quadratic_term + lambda_current * tr_radius * tr_radius);
-                    if relative_error <= K_HARD {
-                        // Hard case convergence: augment p with step_len * z_min.
-                        for i in 0..n {
-                            p_vec[i] += step_len * z_min[i];
+                        / (quadratic_term + lambda * radius * radius);
+                    lambda_ub = lambda;
+                    if relative_error > K_HARD {
+                        lambda_lb = lambda_lb.max(lambda - s_min * s_min);
+                        factored = chol.factor(&hd.h, lambda_new);
+                        if factored.is_ok() {
+                            lambda = lambda_new;
+                            continue;
                         }
-                        p = p_vec;
-                        break;
-                    }
-
-                    // Update uncertainty bounds.
-                    lambda_ub = lambda_current;
-                    lambda_lb = lambda_lb.max(lambda_current - s_min * s_min);
-
-                    // Try factorizing at lambda_new.
-                    for j in 0..n {
-                        for i in 0..n {
-                            let mut v = hd.h[i + j * n];
-                            if i == j {
-                                v += lambda_new;
-                            }
-                            self.chol_buf[(i, j)] = v;
-                        }
-                    }
-                    let stack = MemStack::new(&mut self.mem);
-                    let result = cholesky_in_place(
-                        self.chol_buf.as_mut(),
-                        Default::default(),
-                        Par::Seq,
-                        stack,
-                        Default::default(),
-                    );
-                    if result.is_ok() {
-                        lambda_current = lambda_new;
-                        already_factorized = true;
-                        factorized = true;
-                        info = 0;
-                    } else {
                         lambda_lb = lambda_lb.max(lambda_new);
-                        lambda_current = (lambda_lb * lambda_ub)
-                            .sqrt()
-                            .max(lambda_lb + UPDATE_COEFF * (lambda_ub - lambda_lb));
-                        factorized = false;
+                        lambda = damping_between(lambda_lb, lambda_ub);
+                    }
+                    // Hard case; also taken when the bounds have collapsed onto
+                    // this λ, so that no better one can be represented.
+                    if relative_error <= K_HARD || lambda >= lambda_ub {
+                        p.axpy(ctx, step_len, &z_min);
+                        return Ok(ExactStep {
+                            p,
+                            hits_boundary: true,
+                            lambda_lb,
+                        });
                     }
                 } else {
-                    // Outside boundary.
-                    let relative_error = (p_norm - tr_radius).abs() / tr_radius;
-                    if relative_error <= K_EASY {
-                        p = p_vec;
-                        break;
+                    if (p_norm - radius).abs() / radius <= K_EASY {
+                        return Ok(ExactStep {
+                            p,
+                            hits_boundary: true,
+                            lambda_lb,
+                        });
                     }
-                    lambda_lb = lambda_current;
-                    lambda_current = lambda_new;
-                    factorized = false;
+                    lambda_lb = lambda;
+                    lambda = increased(lambda, lambda_new, &mut nudge);
                 }
-            } else if factorized && jac_mag <= hd.close_to_zero {
+            }
+            Ok(()) => {
                 // Gradient very close to zero.
-                if lambda_current == 0.0 {
-                    p = vec![0.0; n];
-                    hits_boundary = false;
-                    break;
+                if lambda == 0.0 {
+                    return Ok(ExactStep {
+                        p: vec![0.0; n],
+                        hits_boundary: false,
+                        lambda_lb,
+                    });
                 }
-                let l_buf = self.chol_buf.as_ref();
-                let mut l_flat = vec![0.0; n * n];
-                for j in 0..n {
-                    for i in j..n {
-                        l_flat[i + j * n] = l_buf[(i, j)];
-                    }
+                let (s_min, mut z_min) = estimate_smallest_singular_value(&chol.lower(), n);
+                if radius * radius * s_min * s_min <= K_HARD * lambda * radius * radius {
+                    z_min.scale(ctx, radius);
+                    return Ok(ExactStep {
+                        p: z_min,
+                        hits_boundary: true,
+                        lambda_lb,
+                    });
                 }
-                let (s_min, z_min) = estimate_smallest_singular_value(&l_flat, n);
-                let step_len = tr_radius;
-
-                if step_len * step_len * s_min * s_min
-                    <= K_HARD * lambda_current * tr_radius * tr_radius
-                {
-                    p = z_min.iter().map(|z| step_len * z).collect();
-                    break;
+                if lambda <= hd.close_to_zero {
+                    // H is positive semidefinite up to rounding: like λ = 0
+                    // above. For a singular H the test on s_min never passes and
+                    // λ would shrink forever.
+                    return Ok(ExactStep {
+                        p: vec![0.0; n],
+                        hits_boundary: false,
+                        lambda_lb,
+                    });
                 }
-
-                lambda_ub = lambda_current;
-                lambda_lb = lambda_lb.max(lambda_current - s_min * s_min);
-                lambda_current = (lambda_lb * lambda_ub)
-                    .sqrt()
-                    .max(lambda_lb + UPDATE_COEFF * (lambda_ub - lambda_lb));
-                factorized = false;
-            } else {
-                // Unsuccessful factorization.
-                // info is 1-based (LAPACK convention); k0 = info - 1 is 0-based.
-                let k0 = info - 1;
-                // Build flat buffers for singular_leading_submatrix.
-                let mut l_flat = vec![0.0; n * n];
-                {
-                    let l_buf = self.chol_buf.as_ref();
-                    for j in 0..n {
-                        for i in j..n {
-                            l_flat[i + j * n] = l_buf[(i, j)];
-                        }
-                    }
+                lambda_ub = lambda;
+                lambda_lb = lambda_lb.max(lambda - s_min * s_min);
+                lambda = damping_between(lambda_lb, lambda_ub);
+            }
+            Err(pivot) => {
+                let mut a = hd.h.clone();
+                for i in 0..n {
+                    a[i + i * n] += lambda;
                 }
-                // H + lambda_current*I as a flat buffer.
-                let mut a_flat = vec![0.0; n * n];
-                for j in 0..n {
-                    for i in 0..n {
-                        let mut v = hd.h[i + j * n];
-                        if i == j {
-                            v += lambda_current;
-                        }
-                        a_flat[i + j * n] = v;
-                    }
-                }
-                let (delta, v) = singular_leading_submatrix(&a_flat, &l_flat, n, k0);
-                let v_norm = l2_norm(&v);
-
-                lambda_lb = lambda_lb.max(lambda_current + delta / (v_norm * v_norm));
-                lambda_current = (lambda_lb * lambda_ub)
-                    .sqrt()
-                    .max(lambda_lb + UPDATE_COEFF * (lambda_ub - lambda_lb));
-                factorized = false;
+                let (delta, v) = singular_leading_submatrix(&a, &chol.lower(), n, pivot);
+                let v_norm = v.norm(ctx);
+                lambda_lb = lambda_lb.max(lambda + delta / (v_norm * v_norm));
+                lambda = increased(lambda, damping_between(lambda_lb, lambda_ub), &mut nudge);
+                lambda_ub = lambda_ub.max(lambda);
             }
         }
-
-        self.lambda_lb = Some(lambda_lb);
-        self.previous_tr_radius = tr_radius;
-        self.p = p;
-        self.hits_boundary = hits_boundary;
-
-        // Compute the model prediction m(p) = f + gᵀp + ½pᵀ(H·p).
-        let hd = match &self.hd {
-            Some(hd) => hd,
-            None => {
-                self.terminated = Some(Termination::NonFiniteValue);
-                return;
-            }
-        };
-        // H·p through colmat, then the two dot products (as in dogleg).
-        let hp = MatRef::from_column_major_slice(&hd.h, n, n)
-            * MatRef::from_column_major_slice(&self.p, n, 1);
-        let hp = hp.col(0);
-        let gp = dot(&self.g, &self.p);
-        let php: f64 = (0..n).map(|i| self.p[i] * hp[i]).sum();
-        self.predicted_value = self.f + gp + 0.5 * php;
-        if !self.predicted_value.is_finite() {
-            self.terminated = Some(Termination::NonFiniteValue);
-            return;
-        }
-        for i in 0..n {
-            self.x_trial[i] = self.x[i] + self.p[i];
-        }
-        self.phase = Phase::EvaluateTrial;
+        factored = chol.factor(&hd.h, lambda);
     }
-}
-
-/// Solves `‖p + t·d‖₂ == trust_radius` for `t`, returning `(ta, tb)`
-/// sorted from low to high. Same numerically stable form as SciPy's
-/// `get_boundaries_intersections` (Matrix Computations p. 97).
-fn boundary_intersections(p: &[f64], d: &[f64], trust_radius: f64) -> (f64, f64) {
-    let a = dot(d, d);
-    let b = 2.0 * dot(p, d);
-    let c = dot(p, p) - trust_radius * trust_radius;
-    let sqrt_discriminant = (b * b - 4.0 * a * c).sqrt();
-    let aux = b + sqrt_discriminant.copysign(b);
-    let ta = -aux / (2.0 * a);
-    let tb = -2.0 * c / aux;
-    if ta <= tb {
-        (ta, tb)
-    } else {
-        (tb, ta)
-    }
-}
-
-/// Inner product of two slices.
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    Err(Termination::LinalgError)
 }
 
 /// Final result of a trust-exact run.
@@ -1122,5 +978,125 @@ where
         evaluations: state.evaluations(),
         gradient_requests: state.gradient_requests(),
         hessian_requests: state.hessian_requests(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SplitMix64: a fixed sequence, so that a failure is reproducible.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+
+        /// Small integers and zeros (exact ties, singular matrices) or a full mantissa.
+        fn entry(&mut self) -> f64 {
+            match self.below(3) {
+                0 => 0.0,
+                1 => self.below(7) as f64 - 3.0,
+                _ => 2.0 * (self.next() >> 11) as f64 / (1u64 << 53) as f64 - 1.0,
+            }
+        }
+
+        /// A power of ten from 1e-lo to 1e+hi.
+        fn scale(&mut self, lo: i32, hi: i32) -> f64 {
+            10f64.powi(self.below((lo + hi + 1) as u64) as i32 - lo)
+        }
+    }
+
+    fn model(h: &[f64], g: &Vec<f64>, p: &Vec<f64>) -> f64 {
+        g.dot(&mut (), p) + 0.5 * p.dot(&mut (), &dense::product(h, p))
+    }
+
+    #[test]
+    fn every_random_degenerate_subproblem_is_solved() {
+        // H has zeros, ties and singular blocks, g goes down to rounding level, and the scales
+        // spread over many decades: the inputs on which λ can stop moving.
+        let mut rng = Rng(197);
+        let mut solved = 0;
+        for case in 0..20_000 {
+            let n = 1 + rng.below(4) as usize;
+            let (h_scale, g_scale) = (rng.scale(12, 12), rng.scale(24, 6));
+            let radius = rng.scale(8, 3);
+            let mut h = vec![0.0; n * n];
+            for j in 0..n {
+                for i in 0..=j {
+                    let v = h_scale * rng.entry();
+                    h[i + j * n] = v;
+                    h[j + i * n] = v;
+                }
+            }
+            let g: Vec<f64> = (0..n).map(|_| g_scale * rng.entry()).collect();
+            let g_norm = g.norm(&mut ());
+            if g_norm == 0.0 {
+                continue;
+            }
+            let hd = HessianData::new(&h, n);
+            let input = format!("case {case}: H = {h:?}, g = {g:?}, radius = {radius:e}");
+            let p = solve_exact(&hd, &g, g_norm, radius, 0.0, &mut Cholesky::new(n))
+                .unwrap_or_else(|reason| panic!("{input}: {reason:?}"))
+                .p;
+            solved += 1;
+            let p_norm = p.norm(&mut ());
+            if p_norm == 0.0 {
+                assert!(g_norm <= hd.close_to_zero, "{input}: zero step");
+                continue;
+            }
+            assert!(
+                p_norm <= (1.0 + K_EASY) * radius * (1.0 + 1e-12),
+                "{input}: norm {p_norm:e}"
+            );
+            // At least half the reduction of the Cauchy point, up to rounding in the model.
+            let ghg = g.dot(&mut (), &dense::product(&h, &g));
+            let mut t = radius / g_norm;
+            if ghg > 0.0 {
+                t = t.min(g_norm / ghg * g_norm);
+            }
+            let mut cauchy = g.clone();
+            cauchy.scale(&mut (), -t);
+            let rounding = hd.close_to_zero * p_norm * p_norm;
+            let (m, m_cauchy) = (model(&h, &g, &p), model(&h, &g, &cauchy));
+            assert!(
+                m <= 0.5 * m_cauchy + rounding,
+                "{input}: model {m:e}, Cauchy {m_cauchy:e}"
+            );
+        }
+        assert!(solved > 15_000, "{solved}");
+    }
+
+    /// One example of each way in which λ stops moving in SciPy's loop.
+    #[test]
+    fn stalled_damping_factor_still_gives_a_step() {
+        let solve = |h: &[f64], g: &[f64], radius: f64| {
+            let g_norm = g.to_vec().norm(&mut ());
+            let hd = HessianData::new(h, g.len());
+            solve_exact(&hd, g, g_norm, radius, 0.0, &mut Cholesky::new(g.len())).unwrap()
+        };
+        // The factorization fails at the collapsed bound λ = 1.
+        let step = solve(&[-1.0], &[1e-20], 1.0);
+        assert!(step.hits_boundary && step.p[0].abs() == 1.0, "{step:?}");
+        // Outside the boundary, where the Newton update of λ rounds to nothing.
+        let step = solve(&[-10.0], &[-2e-14], 10.0);
+        assert!(step.hits_boundary, "{step:?}");
+        assert!((step.p[0] - 10.0).abs() <= 1.0, "{step:?}");
+        // A singular positive-semidefinite H with a gradient at rounding level: no useful step.
+        let step = solve(&[1000.0, 0.0, 0.0, 0.0], &[0.0, 1e-16], 1.0);
+        assert_eq!(step.p, vec![0.0, 0.0]);
+        assert!(!step.hits_boundary);
+        // The bounds collapse on a λ whose step stays inside the boundary.
+        let step = solve(&[0.0, 0.0, 0.0, 3e-7], &[0.0, 7.305816619675709e-22], 1e3);
+        assert!(step.p.norm(&mut ()) <= 1e3 * (1.0 + 1e-12), "{step:?}");
     }
 }

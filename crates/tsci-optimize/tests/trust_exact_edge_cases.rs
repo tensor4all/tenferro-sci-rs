@@ -142,3 +142,18 @@ fn driver_matches_the_state_machine_on_rosenbrock() {
     assert_eq!(report.gradient_requests, state.gradient_requests());
     assert_eq!(report.hessian_requests, state.hessian_requests());
 }
+
+#[test]
+fn collapsed_damping_interval_does_not_hang() {
+    // H = [-1], g = [1e-20], radius 1: both damping bounds round to 1, where H + λI = 0 has no
+    // Cholesky factor and the correction to λ is zero. The step must still be the global minimizer
+    // of the model, a unit step to the boundary.
+    let cfg = TrustRegionConfig::new(1e-21, 1.0, 1000.0, 0.15, 1).unwrap();
+    let mut state = TrustExactState::new(&cfg, vec![0.0]);
+    state.tell(&cfg, 0.0, &[1e-20]);
+    state.tell_hessian(&cfg, &[-1.0]);
+    match state.ask() {
+        TrustExactStep::Evaluate { x } => assert_eq!(x[0].abs(), 1.0),
+        step => panic!("expected a trial point, got {step:?}"),
+    }
+}
