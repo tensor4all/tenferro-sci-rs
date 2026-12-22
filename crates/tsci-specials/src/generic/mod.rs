@@ -38,6 +38,7 @@ mod phase;
 pub(crate) mod poch;
 pub(crate) mod reduce;
 pub(crate) mod spence;
+pub(crate) mod spherical_bessel;
 pub(crate) mod stirling2;
 #[rustfmt::skip]
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
