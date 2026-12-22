@@ -88,6 +88,7 @@ def relay_errors(
     errors = []
     if ref != "refs/heads/main":
         errors.append(f"the relay must run from trusted main, not {ref}")
+    # This script runs on each repository's trusted `main`.
     if actor != ALLOWED_BOT and actor_role not in ALLOWED_ROLES:
         errors.append(f"{actor} has role '{actor_role}' (requires admin or maintain)")
     if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
@@ -618,7 +619,7 @@ def publish_errors(*, record: dict, pr: dict, labels: Sequence[str], role: str,
     """Every reason `publish` must not post this evidence to this PR."""
 
     errors = []
-    if login != ALLOWED_BOT and role not in ALLOWED_ROLES:
+    if role not in ALLOWED_ROLES:
         errors.append(f"{login} has role '{role}' (requires admin or maintain)")
     if not record.get("passed"):
         errors.append("the recorded local run did not pass")
