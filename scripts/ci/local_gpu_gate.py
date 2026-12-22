@@ -45,6 +45,8 @@ MARKER_PREFIX = "local-gpu-gate:v1"
 WORKFLOW = "local-gpu-gate.yml"
 CHECK_NAME = "CI GPU gate"
 ALLOWED_ROLES = ("admin", "maintain")
+# The swarm App is not a collaborator (its role_name is empty): allowed by login.
+ALLOWED_BOT = "agent-swarm-shinaoka[bot]"
 SUMMARY_LIMIT = 60000
 DEFAULT_REPOSITORY = "tensor4all/tenferro-sci-rs"
 
@@ -86,7 +88,7 @@ def relay_errors(
     errors = []
     if ref != "refs/heads/main":
         errors.append(f"the relay must run from trusted main, not {ref}")
-    if actor_role not in ALLOWED_ROLES:
+    if actor != ALLOWED_BOT and actor_role not in ALLOWED_ROLES:
         errors.append(f"{actor} has role '{actor_role}' (requires admin or maintain)")
     if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
         errors.append(f"head_sha is not a full commit SHA: {head_sha!r}")
@@ -616,7 +618,7 @@ def publish_errors(*, record: dict, pr: dict, labels: Sequence[str], role: str,
     """Every reason `publish` must not post this evidence to this PR."""
 
     errors = []
-    if role not in ALLOWED_ROLES:
+    if login != ALLOWED_BOT and role not in ALLOWED_ROLES:
         errors.append(f"{login} has role '{role}' (requires admin or maintain)")
     if not record.get("passed"):
         errors.append("the recorded local run did not pass")
