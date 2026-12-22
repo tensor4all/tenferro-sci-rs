@@ -3,8 +3,8 @@
 //!
 //! Semantics derived from reading SciPy v1.16.3 (commit
 //! b9105ccc2237f57acb1060202cd77f6dd264fb34)
-//! `scipy/optimize/_trustregion.py::_minimize_trust_region`; the Rust is not a
-//! translation. SciPy is BSD-3-Clause (`LICENSE-BSD-3-Clause-scipy`).
+//! `scipy/optimize/_trustregion.py` (`_minimize_trust_region`,
+//! `BaseQuadraticSubproblem`); the Rust is not a translation. SciPy is BSD-3-Clause (`LICENSE-BSD-3-Clause-scipy`).
 //!
 //! A solver's state machine holds one [`OuterLoop`] and decides only how a step
 //! `p` is found and which evaluations that takes. The iterate, the trust
@@ -158,5 +158,64 @@ impl<V: Vector> OuterLoop<V> {
             return false;
         }
         true
+    }
+}
+
+/// Solves `‖z + t·d‖₂ = trust_radius` for `t`, returning the two roots from low
+/// to high (SciPy's `get_boundaries_intersections`). They are NaN or infinite
+/// for `d = 0` and when the line misses the boundary.
+pub(super) fn boundary_intersections<V: Vector>(
+    ctx: &mut V::Ctx,
+    z: &V,
+    d: &V,
+    trust_radius: f64,
+) -> (f64, f64) {
+    let a = d.dot(ctx, d);
+    let b = 2.0 * z.dot(ctx, d);
+    let c = z.dot(ctx, z) - trust_radius * trust_radius;
+    quadratic_roots(a, b, c)
+}
+
+/// The roots of `a t² + b t + c = 0` from low to high, in the numerically
+/// stable form of Golub & Van Loan, *Matrix Computations*, p. 97. Which of the
+/// two expressions is the larger root depends on the sign of `b`.
+fn quadratic_roots(a: f64, b: f64, c: f64) -> (f64, f64) {
+    let sqrt_discriminant = (b * b - 4.0 * a * c).sqrt();
+    let aux = b + sqrt_discriminant.copysign(b);
+    let ta = -aux / (2.0 * a);
+    let tb = -2.0 * c / aux;
+    if ta <= tb {
+        (ta, tb)
+    } else {
+        (tb, ta)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roots_are_ordered_for_every_sign_of_b() {
+        // Exact in binary floating point.
+        assert_eq!(quadratic_roots(1.0, 2.0, -3.0), (-3.0, 1.0));
+        assert_eq!(quadratic_roots(1.0, -2.0, -3.0), (-1.0, 3.0));
+        assert_eq!(quadratic_roots(2.0, 0.0, -8.0), (-2.0, 2.0));
+        assert_eq!(quadratic_roots(2.0, -0.0, -8.0), (-2.0, 2.0));
+    }
+
+    #[test]
+    fn degenerate_quadratics_have_no_finite_root_pair() {
+        for (a, b, c) in [(1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (1.0, f64::NAN, -1.0)] {
+            let (lo, hi) = quadratic_roots(a, b, c);
+            assert!(!(lo.is_finite() && hi.is_finite()), "{a} {b} {c}");
+        }
+    }
+
+    #[test]
+    fn boundary_points_lie_on_the_boundary() {
+        // z = (0, 3), d = (1, 0), radius 5: t = ±4.
+        let (z, d) = (vec![0.0, 3.0], vec![1.0, 0.0]);
+        assert_eq!(boundary_intersections(&mut (), &z, &d, 5.0), (-4.0, 4.0));
     }
 }

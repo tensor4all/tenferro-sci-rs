@@ -36,7 +36,7 @@
 //! - [`Step::Converged`] signals termination.
 
 use super::config::TrustRegionConfig;
-use super::outer::OuterLoop;
+use super::outer::{boundary_intersections, OuterLoop};
 use crate::Vector;
 
 /// Why the iteration ended.
@@ -505,7 +505,8 @@ impl<V: Vector> TrustRegionState<V> {
             // SciPy evaluates the model at both boundary intersection points
             // (self(pa) and self(pb), each one HessVec request) and picks the
             // lower. Set up the comparison: pa = z + ta·d, pb = z + tb·d.
-            let (ta, tb) = self.boundary_intersections(ctx);
+            let (ta, tb) =
+                boundary_intersections(ctx, &self.cg_z, &self.cg_d, self.outer.trust_radius);
             self.boundary_pa.clone_from(&self.cg_z);
             self.boundary_pa.axpy(ctx, ta, &self.cg_d);
             self.boundary_pb.clone_from(&self.cg_z);
@@ -526,7 +527,8 @@ impl<V: Vector> TrustRegionState<V> {
         if z_next_norm >= self.outer.trust_radius {
             // Step exceeds trust radius: go to the boundary. SciPy picks
             // p = z + tb·d (the positive root) without a model comparison.
-            let (_ta, tb) = self.boundary_intersections(ctx);
+            let (_ta, tb) =
+                boundary_intersections(ctx, &self.cg_z, &self.cg_d, self.outer.trust_radius);
             self.p.clone_from(&self.cg_z);
             self.p.axpy(ctx, tb, &self.cg_d);
             self.hits_boundary = true;
@@ -558,25 +560,6 @@ impl<V: Vector> TrustRegionState<V> {
         std::mem::swap(&mut self.cg_r, &mut self.cg_r_next);
         self.cg_r_squared = r_next_squared;
         // Continue CG loop: next ask is HessVec for the new d.
-    }
-
-    /// Solves `‖z + t·d‖₂ == trust_radius` for `t`, returning `(ta, tb)`
-    /// sorted from low to high. Uses the numerically stable form from
-    /// SciPy's `get_boundaries_intersections` (Matrix Computations p. 97).
-    fn boundary_intersections(&self, ctx: &mut V::Ctx) -> (f64, f64) {
-        let a = self.cg_d.dot(ctx, &self.cg_d);
-        let b = 2.0 * self.cg_z.dot(ctx, &self.cg_d);
-        let c = self.cg_z.dot(ctx, &self.cg_z) - self.outer.trust_radius * self.outer.trust_radius;
-        let sqrt_discriminant = (b * b - 4.0 * a * c).sqrt();
-        // Numerically stable form (Matrix Computations p. 97).
-        let aux = b + sqrt_discriminant.copysign(b);
-        let ta = -aux / (2.0 * a);
-        let tb = -2.0 * c / aux;
-        if ta <= tb {
-            (ta, tb)
-        } else {
-            (tb, ta)
-        }
     }
 
     /// The trial point evaluation: judge the step, apply it if accepted, and
