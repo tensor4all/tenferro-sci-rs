@@ -81,6 +81,7 @@
 //!   algorithm 7.2) and page 73 (dogleg).
 
 mod config;
+mod dense;
 mod dogleg;
 mod driver;
 mod outer;
