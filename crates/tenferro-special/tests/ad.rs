@@ -425,6 +425,12 @@ fn residual_mask_declares_output_zero_only_for_ops_that_read_it() {
                 "{role} for {op:?}: use of the saved primal output 0"
             );
             assert!(
+                operations
+                    .iter()
+                    .any(|operation| operation.inputs().contains(&x)),
+                "{role} for {op:?} must read the declared primal input 0"
+            );
+            assert!(
                 operations.iter().all(|operation| {
                     !matches!(
                         operation.op(),
