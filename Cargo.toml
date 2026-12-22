@@ -28,7 +28,7 @@ cpueinsum = { version = "0.21.0", default-features = false }
 criterion = "0.5"
 libloading = "0.8"
 lru = "0.18.5"
-omeco = "0.2.4"
+omeco = "0.2.7"
 serde_json = "1"
 syn = "2"
 tinyvec = { version = "1", features = ["alloc"] }
