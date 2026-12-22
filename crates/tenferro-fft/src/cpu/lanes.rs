@@ -48,6 +48,12 @@ pub(super) enum Input<'a, T> {
 pub(super) trait Projection<T, O>: Sync {
     fn project(&self, value: Complex<T>) -> O;
 
+    /// Returns `true` when `initialize_contiguous` will initialize a contiguous
+    /// complex destination in place without an elementwise projection.
+    fn is_contiguous_identity(&self) -> bool {
+        false
+    }
+
     /// For an identity projection, initialize the entire output and return that
     /// same span as complex values. Returning None leaves the output untouched.
     fn initialize_contiguous<'a>(
@@ -72,6 +78,11 @@ impl<T: Copy> Projection<T, Complex<T>> for ComplexIdentity {
     #[inline]
     fn project(&self, value: Complex<T>) -> Complex<T> {
         value
+    }
+
+    #[inline]
+    fn is_contiguous_identity(&self) -> bool {
+        true
     }
 
     #[inline]
@@ -114,8 +125,255 @@ impl<T> Output<'_, T> {
 pub(super) const MIN_PARALLEL_ELEMENTS: usize = 32 * 1024;
 
 // L1-friendly working set (in complex elements) for scaling contiguous
-// RustFFT batches and packing adjacent strided lines in place.
+// batches and packing adjacent strided lines in place.
 const IN_PLACE_BLOCK_ELEMENTS: usize = 2048;
+
+// L2-friendly working set (in complex elements) for unscaled contiguous FFTW
+// `plan_many` batches. Bounds private planning buffers (<= 256 KiB for c64)
+// and keeps cached `howmany` counts small while still capturing direct batched
+// SIMD codelets.
+#[cfg(feature = "fftw")]
+const FFTW_BATCH_BLOCK_ELEMENTS: usize = 16 * 1024;
+#[cfg(feature = "fftw")]
+const FFTW_MAX_BATCH_LANES: usize = 1024;
+
+#[cfg(feature = "fftw")]
+fn fftw_batch_lanes(
+    fft_len: usize,
+    lanes: usize,
+    jobs: usize,
+    per_job: usize,
+    unit_scale: bool,
+) -> usize {
+    if per_job <= 1 {
+        return 1;
+    }
+    let block_elements = if unit_scale {
+        FFTW_BATCH_BLOCK_ELEMENTS
+    } else {
+        IN_PLACE_BLOCK_ELEMENTS
+    };
+    let raw_max = (block_elements / fft_len).clamp(1, FFTW_MAX_BATCH_LANES);
+    let max_lanes = 1usize << raw_max.ilog2();
+    if max_lanes <= 1 {
+        return 1;
+    }
+    if per_job <= max_lanes {
+        if jobs == 1 || lanes.is_multiple_of(per_job) {
+            per_job
+        } else {
+            1usize << per_job.ilog2()
+        }
+    } else {
+        max_lanes
+    }
+}
+
+#[cfg(feature = "fftw")]
+struct FftwContiguousPlans<T> {
+    batch_lanes: usize,
+    batch_aligned: Option<std::sync::Arc<crate::fftw::LanePlan<T>>>,
+    batch_unaligned: Option<std::sync::Arc<crate::fftw::LanePlan<T>>>,
+    lane_aligned: Option<std::sync::Arc<crate::fftw::LanePlan<T>>>,
+    lane_unaligned: Option<std::sync::Arc<crate::fftw::LanePlan<T>>>,
+}
+
+#[cfg(feature = "fftw")]
+#[derive(Clone, Copy)]
+struct FftwAlignmentDemand {
+    batch_lanes: usize,
+    batch_aligned: bool,
+    batch_unaligned: bool,
+    lane_aligned: bool,
+    lane_unaligned: bool,
+}
+
+#[cfg(feature = "fftw")]
+impl FftwAlignmentDemand {
+    /// Inspect the exact job, chunk, and remainder start pointers for `output`
+    /// before any write or parallel fork so planning creates only the aligned
+    /// and/or unaligned FFTW plans that execution will actually invoke.
+    fn scan<T: CachedFftPlanScalar>(
+        provider: &crate::Fftw,
+        base_ptr: *const Complex<T>,
+        lanes: usize,
+        fft_len: usize,
+        jobs: usize,
+        per_job: usize,
+        unit_scale: bool,
+    ) -> Self {
+        let batch_lanes = fftw_batch_lanes(fft_len, lanes, jobs, per_job, unit_scale);
+        let mut batch_aligned = false;
+        let mut batch_unaligned = false;
+        let mut lane_aligned = false;
+        let mut lane_unaligned = false;
+
+        let active_jobs = lanes.div_ceil(per_job);
+        let chunk_elems = batch_lanes * fft_len;
+        let elem_bytes = std::mem::size_of::<Complex<T>>();
+        let lane_stride_bytes = fft_len * elem_bytes;
+        let chunk_stride_bytes = chunk_elems * elem_bytes;
+
+        for job in 0..active_jobs {
+            let start_lane = job * per_job;
+            let job_lanes = (start_lane + per_job).min(lanes) - start_lane;
+            let full_chunks = if batch_lanes > 1 {
+                job_lanes / batch_lanes
+            } else {
+                0
+            };
+            let rem_lanes = job_lanes - full_chunks * batch_lanes;
+
+            if full_chunks > 0 {
+                // SAFETY: `start_lane * fft_len < lanes * fft_len`, within the caller buffer.
+                let first = unsafe { base_ptr.add(start_lane * fft_len) };
+                if provider.is_aligned::<T>(first) {
+                    batch_aligned = true;
+                } else {
+                    batch_unaligned = true;
+                }
+                // Any FFTW SIMD alignment modulus (16/32/64 bytes) divides 64, so
+                // when `chunk_stride_bytes % 64 == 0` every chunk in this job shares
+                // the alignment class of `first`. Otherwise inspect subsequent starts.
+                if full_chunks > 1 && !chunk_stride_bytes.is_multiple_of(64) {
+                    for chunk_idx in 1..full_chunks {
+                        // SAFETY: within `lanes * fft_len` elements of `base_ptr`.
+                        let ptr = unsafe { first.add(chunk_idx * chunk_elems) };
+                        if provider.is_aligned::<T>(ptr) {
+                            batch_aligned = true;
+                        } else {
+                            batch_unaligned = true;
+                        }
+                        if batch_aligned && batch_unaligned {
+                            break;
+                        }
+                    }
+                }
+            }
+            if rem_lanes > 0 {
+                let rem_start = start_lane + full_chunks * batch_lanes;
+                // SAFETY: `rem_start * fft_len < lanes * fft_len`, within the caller buffer.
+                let first = unsafe { base_ptr.add(rem_start * fft_len) };
+                if provider.is_aligned::<T>(first) {
+                    lane_aligned = true;
+                } else {
+                    lane_unaligned = true;
+                }
+                if rem_lanes > 1 && !lane_stride_bytes.is_multiple_of(64) {
+                    for rem_idx in 1..rem_lanes {
+                        // SAFETY: within `lanes * fft_len` elements of `base_ptr`.
+                        let ptr = unsafe { first.add(rem_idx * fft_len) };
+                        if provider.is_aligned::<T>(ptr) {
+                            lane_aligned = true;
+                        } else {
+                            lane_unaligned = true;
+                        }
+                        if lane_aligned && lane_unaligned {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        Self {
+            batch_lanes,
+            batch_aligned,
+            batch_unaligned,
+            lane_aligned,
+            lane_unaligned,
+        }
+    }
+}
+
+#[cfg(feature = "fftw")]
+impl<T: CachedFftPlanScalar> FftwContiguousPlans<T> {
+    fn plan(
+        provider: &crate::Fftw,
+        cache: &mut tenferro_runtime::ExtensionCacheStore,
+        demand: FftwAlignmentDemand,
+        fft_len: usize,
+        operation: FftOperation,
+        threaded: bool,
+    ) -> tenferro_tensor::Result<Self> {
+        let batch_aligned = demand
+            .batch_aligned
+            .then(|| {
+                provider.plan_many::<T>(
+                    cache,
+                    fft_len,
+                    demand.batch_lanes,
+                    fft_len,
+                    operation,
+                    threaded,
+                    true,
+                )
+            })
+            .transpose()?;
+        let batch_unaligned = demand
+            .batch_unaligned
+            .then(|| {
+                provider.plan_many::<T>(
+                    cache,
+                    fft_len,
+                    demand.batch_lanes,
+                    fft_len,
+                    operation,
+                    threaded,
+                    false,
+                )
+            })
+            .transpose()?;
+        let lane_aligned = demand
+            .lane_aligned
+            .then(|| provider.plan_many::<T>(cache, fft_len, 1, fft_len, operation, threaded, true))
+            .transpose()?;
+        let lane_unaligned = demand
+            .lane_unaligned
+            .then(|| {
+                provider.plan_many::<T>(cache, fft_len, 1, fft_len, operation, threaded, false)
+            })
+            .transpose()?;
+
+        Ok(Self {
+            batch_lanes: demand.batch_lanes,
+            batch_aligned,
+            batch_unaligned,
+            lane_aligned,
+            lane_unaligned,
+        })
+    }
+
+    fn exec_batch(&self, chunk: &mut [Complex<T>]) {
+        match (&self.batch_aligned, &self.batch_unaligned) {
+            (Some(aligned), Some(unaligned)) => {
+                if aligned.is_aligned(chunk.as_ptr()) {
+                    aligned.complex_many(chunk);
+                } else {
+                    unaligned.complex_many(chunk);
+                }
+            }
+            (Some(aligned), None) => aligned.complex_many(chunk),
+            (None, Some(unaligned)) => unaligned.complex_many(chunk),
+            (None, None) => unreachable!("pre-scan planned every executed batch chunk"),
+        }
+    }
+
+    fn exec_lane(&self, lane: &mut [Complex<T>]) {
+        match (&self.lane_aligned, &self.lane_unaligned) {
+            (Some(aligned), Some(unaligned)) => {
+                if aligned.is_aligned(lane.as_ptr()) {
+                    aligned.complex(lane);
+                } else {
+                    unaligned.complex(lane);
+                }
+            }
+            (Some(aligned), None) => aligned.complex(lane),
+            (None, Some(unaligned)) => unaligned.complex(lane),
+            (None, None) => unreachable!("pre-scan planned every executed remainder lane"),
+        }
+    }
+}
 
 /// Lane jobs for one transform, and whether each lane runs a threaded FFTW plan.
 ///
@@ -238,6 +496,7 @@ where
     }
     #[cfg_attr(not(feature = "fftw"), allow(unused_variables))]
     let (jobs, fftw_threads) = lane_parallelism(plans, lanes, output_len, &exec);
+    let scale = scale_for::<T>(norm, operation.is_forward(), fft_len)?;
     // Every lane here is a full complex transform, including the mirrored
     // spectrum of `C2r`, so FFTW needs a c2c plan in the operation's direction.
     #[cfg(feature = "fftw")]
@@ -246,6 +505,98 @@ where
     } else {
         FftOperation::C2cInverse
     };
+    let contiguous_c2c = stride == 1
+        && in_len == fft_len
+        && out_axis_len == fft_len
+        && matches!(
+            operation,
+            FftOperation::C2cForward | FftOperation::C2cInverse
+        )
+        && (input.is_none()
+            || (matches!(input, Some(Input::Complex(_))) && project.is_contiguous_identity()));
+    if contiguous_c2c {
+        let per_job = lanes.div_ceil(jobs);
+        #[cfg(feature = "fftw")]
+        let fftw_contiguous = plans
+            .fftw()
+            .map(|(provider, cache)| {
+                let demand = FftwAlignmentDemand::scan(
+                    provider,
+                    output.as_ptr().cast::<Complex<T>>(),
+                    lanes,
+                    fft_len,
+                    jobs,
+                    per_job,
+                    scale == T::one(),
+                );
+                fftw_region(fftw_threads, exec.reborrow(), || {
+                    FftwContiguousPlans::plan(
+                        provider,
+                        cache,
+                        demand,
+                        fft_len,
+                        fftw_operation,
+                        fftw_threads,
+                    )
+                })
+            })
+            .transpose()?;
+        #[cfg(feature = "fftw")]
+        let plan = fftw_contiguous
+            .is_none()
+            .then(|| cached_fft_plan::<T, _>(plans, fft_len, operation.is_forward()));
+        #[cfg(not(feature = "fftw"))]
+        let plan = Some(cached_fft_plan::<T, _>(
+            plans,
+            fft_len,
+            operation.is_forward(),
+        ));
+        let scratch_len = plan
+            .as_ref()
+            .map_or(0, |plan| plan.get_inplace_scratch_len());
+        let values = match input.as_ref() {
+            None => {
+                debug_assert_eq!(std::mem::size_of::<O>(), std::mem::size_of::<Complex<T>>());
+                debug_assert_eq!(
+                    std::mem::align_of::<O>(),
+                    std::mem::align_of::<Complex<T>>()
+                );
+                // SAFETY: execute's in-place caller supplies an exclusive
+                // initialized Complex<T> span and uses the identity projection.
+                Some(unsafe {
+                    std::slice::from_raw_parts_mut(
+                        output.as_mut_ptr().cast::<Complex<T>>(),
+                        output.len(),
+                    )
+                })
+            }
+            Some(Input::Complex(source)) => {
+                // INVARIANT: equal axis lengths and the checked layout and span
+                // lengths above ensure source and output have the same length.
+                // Planning completed above, preserving validation-before-write.
+                project.initialize_contiguous(source, output)
+            }
+            _ => None,
+        };
+        if let Some(values) = values {
+            return execute_in_place_contiguous(
+                values,
+                lanes,
+                fft_len,
+                scale,
+                jobs,
+                per_job,
+                scratch_len,
+                plan.as_deref(),
+                #[cfg(feature = "fftw")]
+                fftw_contiguous.as_ref(),
+                #[cfg(feature = "fftw")]
+                fftw_threads,
+                buffers,
+                exec,
+            );
+        }
+    }
     #[cfg(feature = "fftw")]
     let fftw = plans
         .fftw()
@@ -265,60 +616,9 @@ where
         fft_len,
         operation.is_forward(),
     ));
-    let scale = scale_for::<T>(norm, operation.is_forward(), fft_len)?;
     let scratch_len = plan
         .as_ref()
         .map_or(0, |plan| plan.get_inplace_scratch_len());
-    if stride == 1
-        && in_len == fft_len
-        && out_axis_len == fft_len
-        && matches!(
-            operation,
-            FftOperation::C2cForward | FftOperation::C2cInverse
-        )
-    {
-        let values = match input.as_ref() {
-            None => {
-                debug_assert_eq!(std::mem::size_of::<O>(), std::mem::size_of::<Complex<T>>());
-                debug_assert_eq!(
-                    std::mem::align_of::<O>(),
-                    std::mem::align_of::<Complex<T>>()
-                );
-                // SAFETY: execute's in-place caller supplies an exclusive
-                // initialized Complex<T> span and uses the identity projection.
-                Some(unsafe {
-                    std::slice::from_raw_parts_mut(
-                        output.as_mut_ptr().cast::<Complex<T>>(),
-                        output.len(),
-                    )
-                })
-            }
-            Some(Input::Complex(source)) if plan.is_some() => {
-                // INVARIANT: equal axis lengths and the checked layout and span
-                // lengths above ensure source and output have the same length.
-                project.initialize_contiguous(source, output)
-            }
-            _ => None,
-        };
-        if let Some(values) = values {
-            return execute_in_place_contiguous(
-                values,
-                lanes,
-                fft_len,
-                scale,
-                jobs,
-                lanes.div_ceil(jobs),
-                scratch_len,
-                plan.as_deref(),
-                #[cfg(feature = "fftw")]
-                fftw.as_deref(),
-                #[cfg(feature = "fftw")]
-                fftw_threads,
-                buffers,
-                exec,
-            );
-        }
-    }
     let out = Output {
         pointer: output.as_mut_ptr(),
         _borrow: PhantomData,
@@ -531,7 +831,7 @@ fn execute_in_place_contiguous<T>(
     per_job: usize,
     scratch_len: usize,
     plan: Option<&dyn rustfft::Fft<T>>,
-    #[cfg(feature = "fftw")] fftw: Option<&crate::fftw::LanePlan<T>>,
+    #[cfg(feature = "fftw")] fftw: Option<&FftwContiguousPlans<T>>,
     #[cfg(feature = "fftw")] fftw_threads: bool,
     buffers: &mut BufferPool,
     exec: Exec<'_>,
@@ -560,9 +860,23 @@ where
             }
         }
         #[cfg(feature = "fftw")]
-        if let Some(plan) = fftw {
-            for lane in job_values.chunks_exact_mut(fft_len) {
-                plan.complex(lane);
+        if let Some(fftw) = fftw {
+            let mut rest = job_values;
+            if fftw.batch_lanes > 1 {
+                let chunk_elems = fftw.batch_lanes * fft_len;
+                while rest.len() >= chunk_elems {
+                    let (chunk, tail) = rest.split_at_mut(chunk_elems);
+                    fftw.exec_batch(chunk);
+                    if scale != T::one() {
+                        for value in chunk.iter_mut() {
+                            *value = *value * scale;
+                        }
+                    }
+                    rest = tail;
+                }
+            }
+            for lane in rest.chunks_exact_mut(fft_len) {
+                fftw.exec_lane(lane);
                 if scale != T::one() {
                     for value in lane.iter_mut() {
                         *value = *value * scale;
