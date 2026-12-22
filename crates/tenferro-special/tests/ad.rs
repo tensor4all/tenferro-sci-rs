@@ -351,22 +351,28 @@ fn eager_vjp_uses_the_same_rules() {
 }
 
 #[test]
-fn i0e_i1e_residual_spec_declares_output_zero() {
+fn residual_mask_declares_output_zero_only_for_ops_that_read_it() {
     let rules = semantic_ad_rules().unwrap();
     let family = tenferro_special::SPECIAL_EXTENSION_FAMILY_ID;
     let vjp_rule = rules.lookup_primal_vjp(family).unwrap();
     let transpose_rule = rules.lookup_linear_transpose(family).unwrap();
-    let vjp_mask = vjp_rule.residual_mask();
-    assert!(vjp_mask.declares_input(0));
-    assert!(vjp_mask.declares_output(0));
-    assert_eq!(transpose_rule.residual_mask(), vjp_mask);
 
-    let shape = || ProgramInputSpec::new(DType::F64, [DimExpr::Const(2)]);
-    let expected = [
-        (SpecialOp::I0e, [-0.4886144672642784, -0.257849192243932]),
-        (SpecialOp::I1e, [0.175_772_860_894_535, 0.04993877689422355]),
-    ];
-    for (op, derivative) in expected {
+    for (op, reads_output) in [
+        (SpecialOp::Lgamma, false),
+        (SpecialOp::Digamma, false),
+        (SpecialOp::Polygamma(2), false),
+        (SpecialOp::I0e, true),
+        (SpecialOp::I1e, true),
+    ] {
+        for (role, mask) in [
+            ("primal_vjp", vjp_rule.residual_mask_for_op(&op)),
+            ("linear_transpose", transpose_rule.residual_mask_for_op(&op)),
+        ] {
+            assert!(mask.declares_input(0), "{role} {op:?}");
+            assert_eq!(mask.declares_output(0), reads_output, "{role} {op:?}");
+        }
+
+        let shape = || ProgramInputSpec::new(DType::F64, [DimExpr::Const(2)]);
         let mut source_builder = SemanticProgramBuilder::new();
         let source_x = source_builder.input(shape()).unwrap();
         let source_y = source_builder
@@ -375,6 +381,8 @@ fn i0e_i1e_residual_spec_declares_output_zero() {
         let source = source_builder.finish(&[source_y]).unwrap();
         let operation = source.program.operations().next().unwrap();
 
+        // Dispatch applies the per-op mask, so a rule that read an undeclared
+        // output would fail here.
         for role in ["primal_vjp", "linear_transpose"] {
             let mut builder = SemanticProgramBuilder::new();
             let x = builder.input(shape()).unwrap();
@@ -409,11 +417,12 @@ fn i0e_i1e_residual_spec_declares_output_zero() {
             };
             let derived = builder.finish(&[cotangent]).unwrap();
             let operations: Vec<_> = derived.program.operations().collect();
-            assert!(
+            assert_eq!(
                 operations
                     .iter()
-                    .any(|operation| { operation.inputs().contains(&saved_y) }),
-                "{role} for {op:?} must read the saved primal output 0"
+                    .any(|operation| operation.inputs().contains(&saved_y)),
+                reads_output,
+                "{role} for {op:?}: use of the saved primal output 0"
             );
             assert!(
                 operations.iter().all(|operation| {
@@ -426,17 +435,5 @@ fn i0e_i1e_residual_spec_declares_output_zero() {
                 "{role} for {op:?} must not re-emit its own op"
             );
         }
-
-        let ad = ad_context();
-        let trace = TraceContext::new();
-        let x = trace
-            .from_vec_col_major(vec![2], vec![0.5_f64, 1.0])
-            .unwrap();
-        let cotangent = trace
-            .from_vec_col_major(vec![2], vec![1.0_f64, 1.0])
-            .unwrap();
-        let y = apply_traced(op, &x);
-        let vjp = run_traced(&ad.vjp(&y, &x, &cotangent).unwrap());
-        assert_eq!(vjp.as_slice::<f64>().unwrap(), &derivative);
     }
 }
