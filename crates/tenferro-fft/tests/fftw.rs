@@ -1075,3 +1075,157 @@ fn fftw_r2r_and_dht_in_place_match_into_rustfft_and_use_native_plans() {
         }
     }
 }
+
+/// Batched contiguous C2C (`fftw_plan_many_dft` / `fftwf_plan_many_dft`) across
+/// aligned buffers, explicitly unaligned offset views, remainder lanes, odd
+/// lengths, parallel job boundaries, `Estimate` vs `Measure`, and all norms
+/// matches per-transform execution within tight tolerance.
+#[test]
+fn batched_contiguous_c2c_matches_per_transform_across_alignments_norms_and_remainders() {
+    use tenferro_tensor::{Dest, TypedTensorViewMut, TypedTensorWrite};
+
+    for planning in [FftwPlanning::Estimate, FftwPlanning::Measure] {
+        let Some(serial_provider) = load(planning, NonZeroUsize::MIN) else {
+            return;
+        };
+        let Some(threaded_provider) = load(planning, NonZeroUsize::new(2).unwrap()) else {
+            return;
+        };
+
+        let mut fftw_serial = CpuEngine::serial();
+        serial_provider.install(&mut fftw_serial);
+        let mut fftw_threaded = CpuEngine::serial();
+        threaded_provider.install(&mut fftw_threaded);
+        let mut fftw_team =
+            CpuEngine::new(tenferro_cpu::Pool::builder().threads(4).build().unwrap());
+        threaded_provider.install(&mut fftw_team);
+        let mut rustfft = CpuEngine::serial();
+
+        // Cover:
+        // - `[64, 512]`: exact power-of-two multiple of batch chunks
+        // - `[128, 300]`: full batch chunks + remainder lanes
+        // - `[13, 37]`: odd transform length and odd batch count
+        // - `[5, 1001]`: parallel 4-job fork (`per_job = 251`) where odd job
+        //   offsets alternate SIMD alignment classes in Complex32
+        for (fft_len, lanes) in [(64usize, 512usize), (128, 300), (13, 37), (5, 1001)] {
+            let shape = [fft_len, lanes];
+            let strides = [1isize, fft_len as isize];
+            let count = fft_len * lanes;
+            let data64: Vec<Complex64> = (0..count)
+                .map(|i| {
+                    Complex64::new(
+                        ((i * 11) % 23) as f64 / 6.0 - 1.75,
+                        ((i * 7) % 19) as f64 / 5.0 - 1.5,
+                    )
+                })
+                .collect();
+            let data32: Vec<Complex32> = data64
+                .iter()
+                .map(|v| Complex32::new(v.re as f32, v.im as f32))
+                .collect();
+            let t64 = Tensor::from_vec_col_major(shape, data64.clone()).unwrap();
+            let t32 = Tensor::from_vec_col_major(shape, data32.clone()).unwrap();
+
+            for norm in [FftNorm::Backward, FftNorm::Forward, FftNorm::Ortho] {
+                let opts = FftOptions::default().axis(0).norm(norm);
+                let mut ref_exec = FftExecutor::default();
+                let ref64 = ref_exec.fft_with(&t64, &opts, &mut rustfft).unwrap();
+                let ref32 = ref_exec.fft_with(&t32, &opts, &mut rustfft).unwrap();
+
+                for engine in [&mut fftw_serial, &mut fftw_threaded, &mut fftw_team] {
+                    let mut exec = FftExecutor::default();
+
+                    // Out-of-place `fft_with` and `fft_into` (c64 and c32).
+                    let out64 = exec.fft_with(&t64, &opts, engine).unwrap();
+                    assert_close(
+                        &out64,
+                        &ref64,
+                        1e-12,
+                        &format!("c64 fft_with {planning:?} {shape:?} {norm:?}"),
+                    );
+                    let mut into32 =
+                        Tensor::from_vec_col_major(shape, vec![Complex32::new(0.0, 0.0); count])
+                            .unwrap();
+                    exec.fft_into(&t32, &opts, engine, Dest::overwrite(&mut into32))
+                        .unwrap();
+                    assert_close(
+                        &into32,
+                        &ref32,
+                        3e-5,
+                        &format!("c32 fft_into {planning:?} {shape:?} {norm:?}"),
+                    );
+
+                    // In-place on offset 0 (aligned) and offset 1 (unaligned in c32/c64)
+                    // with sentinels guarding both boundaries, plus inverse round-trip.
+                    for offset in [0usize, 1] {
+                        let offset_i = offset as isize;
+                        let sentinel64 = Complex64::new(-91.25, 44.5);
+                        let mut buf64 = vec![sentinel64; offset];
+                        buf64.extend_from_slice(&data64);
+                        buf64.push(sentinel64);
+                        let view =
+                            TypedTensorViewMut::from_slice(shape, strides, offset_i, &mut buf64)
+                                .unwrap();
+                        exec.fft_in_place(
+                            TypedTensorWrite::from_view(view).into_tensor_write(),
+                            &opts,
+                            engine,
+                        )
+                        .unwrap();
+                        assert!(buf64[..offset].iter().all(|&v| v == sentinel64));
+                        assert_eq!(buf64[offset + count], sentinel64);
+                        for (a, e) in buf64[offset..offset + count]
+                            .iter()
+                            .zip(ref64.as_slice::<Complex64>().unwrap())
+                        {
+                            assert!(
+                                (*a - *e).norm() <= 1e-12 * (1.0 + e.norm()),
+                                "c64 in-place {planning:?} {shape:?} {norm:?} off={offset}: {a} != {e}"
+                            );
+                        }
+                        let view =
+                            TypedTensorViewMut::from_slice(shape, strides, offset_i, &mut buf64)
+                                .unwrap();
+                        exec.ifft_in_place(
+                            TypedTensorWrite::from_view(view).into_tensor_write(),
+                            &opts,
+                            engine,
+                        )
+                        .unwrap();
+                        for (a, orig) in buf64[offset..offset + count].iter().zip(&data64) {
+                            assert!(
+                                (*a - *orig).norm() <= 1e-12 * (1.0 + orig.norm()),
+                                "c64 round-trip {planning:?} {shape:?} {norm:?} off={offset}: {a} != {orig}"
+                            );
+                        }
+
+                        let sentinel32 = Complex32::new(-91.25, 44.5);
+                        let mut buf32 = vec![sentinel32; offset];
+                        buf32.extend_from_slice(&data32);
+                        buf32.push(sentinel32);
+                        let view =
+                            TypedTensorViewMut::from_slice(shape, strides, offset_i, &mut buf32)
+                                .unwrap();
+                        exec.fft_in_place(
+                            TypedTensorWrite::from_view(view).into_tensor_write(),
+                            &opts,
+                            engine,
+                        )
+                        .unwrap();
+                        assert!(buf32[..offset].iter().all(|&v| v == sentinel32));
+                        assert_eq!(buf32[offset + count], sentinel32);
+                        for (a, e) in buf32[offset..offset + count]
+                            .iter()
+                            .zip(ref32.as_slice::<Complex32>().unwrap())
+                        {
+                            assert!(
+                                (*a - *e).norm() <= 3e-5 * (1.0 + e.norm()),
+                                "c32 in-place {planning:?} {shape:?} {norm:?} off={offset}: {a} != {e}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

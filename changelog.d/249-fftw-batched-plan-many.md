@@ -1,0 +1,1 @@
+- CPU contiguous complex-to-complex FFTs under the FFTW provider now batch transforms via `fftw_plan_many_dft` / `fftwf_plan_many_dft` with alignment-aware planning (`fftw_alignment_of` and `fftw_malloc` private planning buffers, falling back to `FFTW_UNALIGNED` when alignment class 0 is not met) and keep warmed steady-state execution allocation-free.

@@ -844,8 +844,8 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
                 let bytes = complex_elems
                     .checked_mul(std::mem::size_of::<Complex<T>>())
                     .ok_or(FftwError::Length(complex_elems))?;
-                let buf =
-                    FftwBuffer::alloc_zeroed(align, bytes).ok_or(FftwError::Plan { operation, len })?;
+                let buf = FftwBuffer::alloc_zeroed(align, bytes)
+                    .ok_or(FftwError::Plan { operation, len })?;
                 // SAFETY: `buf.ptr` is owned by `buf`.
                 if unsafe { (align.alignment_of)(buf.ptr.as_ptr()) == 0 } {
                     Some(buf)
@@ -1062,5 +1062,298 @@ impl<T> Drop for LanePlan<T> {
         // still loaded. tenferro's planner lock and FFTW's, when installed,
         // serialize destruction with planning.
         unsafe { (self.runtime.api::<T>().destroy)(self.handle.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use num_complex::{Complex32, Complex64};
+    use tenferro_runtime::{ExtensionCacheLimits, ExtensionCacheSelector};
+
+    fn load_provider(planning: FftwPlanning, threads: usize) -> Option<Fftw> {
+        let threads = NonZeroUsize::new(threads).unwrap();
+        let directory = std::env::var_os("TENFERRO_TEST_FFTW_DIR");
+        let result = match directory.as_deref() {
+            Some(dir) => Fftw::load_from(Path::new(dir), planning, threads),
+            None => Fftw::load(planning, threads),
+        };
+        match result {
+            Ok(fftw) => Some(fftw),
+            Err(FftwError::Load { .. })
+                if directory.is_none()
+                    && std::env::var_os("TENFERRO_TEST_REQUIRE_FFTW").is_none() =>
+            {
+                eprintln!("skipping FFTW unit test: libfftw3 not installed");
+                None
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    #[test]
+    fn plan_many_matches_per_transform_and_keys_cache_by_shape_howmany_stride_and_alignment() {
+        for planning in [FftwPlanning::Estimate, FftwPlanning::Measure] {
+            let Some(provider) = load_provider(planning, 2) else {
+                return;
+            };
+            let mut store = ExtensionCacheStore::with_limits(ExtensionCacheLimits::new(
+                NonZeroUsize::new(64).unwrap(),
+            ));
+
+            // 1. Contiguous Complex64 batch (aligned + unaligned offset) vs per-transform 1D.
+            let len = 64usize;
+            let howmany = 16usize;
+            let src64: Vec<Complex64> = (0..len * howmany)
+                .map(|i| {
+                    Complex64::new(
+                        ((i * 13 % 29) as f64 - 14.0) / 7.0,
+                        ((i * 7 % 23) as f64 - 11.0) / 5.0,
+                    )
+                })
+                .collect();
+            for op in [FftOperation::C2cForward, FftOperation::C2cInverse] {
+                let single = provider.plan::<f64>(&mut store, len, op, false).unwrap();
+                let mut ref_buf = src64.clone();
+                for lane in ref_buf.chunks_exact_mut(len) {
+                    single.complex(lane);
+                }
+
+                // Aligned buffer (probe at offset 0 or 1 until alignment class 0, if supported).
+                let mut aligned_backing = vec![Complex64::new(0.0, 0.0); len * howmany + 8];
+                let aligned_off =
+                    (0..8).find(|&off| provider.is_aligned::<f64>(aligned_backing[off..].as_ptr()));
+                if let Some(off) = aligned_off {
+                    let slice = &mut aligned_backing[off..off + len * howmany];
+                    slice.copy_from_slice(&src64);
+                    let many_aligned = provider
+                        .plan_many::<f64>(&mut store, len, howmany, len, op, false, true)
+                        .unwrap();
+                    many_aligned.complex_many(slice);
+                    for (a, e) in slice.iter().zip(&ref_buf) {
+                        assert!(
+                            (*a - *e).norm() <= 1e-12 * (1.0 + e.norm()),
+                            "c64 aligned plan_many ({planning:?}, {op:?}): {a} != {e}"
+                        );
+                    }
+                }
+
+                // Unaligned plan on an offset slice.
+                let mut unaligned_buf = vec![Complex64::new(-99.0, 42.0); 1];
+                unaligned_buf.extend_from_slice(&src64);
+                let many_unaligned = provider
+                    .plan_many::<f64>(&mut store, len, howmany, len, op, false, false)
+                    .unwrap();
+                many_unaligned.complex_many(&mut unaligned_buf[1..]);
+                assert_eq!(unaligned_buf[0], Complex64::new(-99.0, 42.0));
+                for (a, e) in unaligned_buf[1..].iter().zip(&ref_buf) {
+                    assert!(
+                        (*a - *e).norm() <= 1e-12 * (1.0 + e.norm()),
+                        "c64 unaligned plan_many ({planning:?}, {op:?}): {a} != {e}"
+                    );
+                }
+            }
+
+            // 2. Contiguous Complex32 batch on an explicitly unaligned (8 mod 16) offset vs 1D.
+            let src32: Vec<Complex32> = src64
+                .iter()
+                .map(|v| Complex32::new(v.re as f32, v.im as f32))
+                .collect();
+            let single32 = provider
+                .plan::<f32>(&mut store, len, FftOperation::C2cForward, false)
+                .unwrap();
+            let mut ref32 = src32.clone();
+            for lane in ref32.chunks_exact_mut(len) {
+                single32.complex(lane);
+            }
+            let mut unaligned32 = vec![Complex32::new(-5.0, 3.0); 1];
+            unaligned32.extend_from_slice(&src32);
+            let slice_off = if provider.is_aligned::<f32>(unaligned32[1..].as_ptr()) {
+                0
+            } else {
+                1
+            };
+            let many32 = provider
+                .plan_many::<f32>(
+                    &mut store,
+                    len,
+                    howmany,
+                    len,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            many32.complex_many(&mut unaligned32[slice_off..slice_off + len * howmany]);
+            for (a, e) in unaligned32[slice_off..slice_off + len * howmany]
+                .iter()
+                .zip(&ref32)
+            {
+                assert!(
+                    (*a - *e).norm() <= 1e-5 * (1.0 + e.norm()),
+                    "c32 unaligned plan_many ({planning:?}): {a} != {e}"
+                );
+            }
+
+            // 3. Padded batch_stride > len leaves sentinel gaps intact and matches 1D.
+            let pad_len = 16usize;
+            let pad_howmany = 4usize;
+            let pad_stride = 20usize;
+            let sentinel = Complex64::new(123.5, -456.25);
+            let mut padded = vec![sentinel; pad_howmany * pad_stride];
+            let mut ref_padded = padded.clone();
+            let single16 = provider
+                .plan::<f64>(&mut store, pad_len, FftOperation::C2cForward, false)
+                .unwrap();
+            for b in 0..pad_howmany {
+                for k in 0..pad_len {
+                    let v = Complex64::new((b * 31 + k) as f64 * 0.25, -((k % 5) as f64));
+                    padded[b * pad_stride + k] = v;
+                    ref_padded[b * pad_stride + k] = v;
+                }
+                single16.complex(&mut ref_padded[b * pad_stride..b * pad_stride + pad_len]);
+            }
+            let padded_plan = provider
+                .plan_many::<f64>(
+                    &mut store,
+                    pad_len,
+                    pad_howmany,
+                    pad_stride,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            padded_plan.complex_many(&mut padded);
+            for b in 0..pad_howmany {
+                for k in 0..pad_len {
+                    let a = padded[b * pad_stride + k];
+                    let e = ref_padded[b * pad_stride + k];
+                    assert!((a - e).norm() <= 1e-12 * (1.0 + e.norm()), "{a} != {e}");
+                }
+                for k in pad_len..pad_stride {
+                    assert_eq!(padded[b * pad_stride + k], sentinel);
+                }
+            }
+
+            // 4. Plan cache keys distinguish shape (len), howmany, batch_stride, threads, aligned.
+            let mut key_store = ExtensionCacheStore::with_limits(ExtensionCacheLimits::new(
+                NonZeroUsize::new(64).unwrap(),
+            ));
+            let stats = |s: &ExtensionCacheStore| s.stats(ExtensionCacheSelector::All);
+            let p1 = provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    4,
+                    16,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            assert_eq!(stats(&key_store).entries, 1);
+            let p1_hit = provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    4,
+                    16,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            assert!(Arc::ptr_eq(&p1, &p1_hit));
+            assert_eq!(stats(&key_store).entries, 1);
+            assert_eq!(stats(&key_store).hits, 1);
+
+            // Distinct howmany, batch_stride, len, threads, aligned each produce a new entry.
+            provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    8,
+                    16,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    4,
+                    20,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    32,
+                    4,
+                    32,
+                    FftOperation::C2cForward,
+                    false,
+                    false,
+                )
+                .unwrap();
+            provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    4,
+                    16,
+                    FftOperation::C2cForward,
+                    true,
+                    false,
+                )
+                .unwrap();
+            let expected_entries = if provider.0.api::<f64>().align.is_some() {
+                provider
+                    .plan_many::<f64>(
+                        &mut key_store,
+                        16,
+                        4,
+                        16,
+                        FftOperation::C2cForward,
+                        false,
+                        true,
+                    )
+                    .unwrap();
+                6
+            } else {
+                5
+            };
+            assert_eq!(stats(&key_store).entries, expected_entries);
+
+            // 5. Invalid batch parameters return a typed error cleanly.
+            assert!(provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    0,
+                    16,
+                    FftOperation::C2cForward,
+                    false,
+                    false
+                )
+                .is_err());
+            assert!(provider
+                .plan_many::<f64>(
+                    &mut key_store,
+                    16,
+                    4,
+                    8,
+                    FftOperation::C2cForward,
+                    false,
+                    false
+                )
+                .is_err());
+        }
     }
 }
