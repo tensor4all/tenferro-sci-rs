@@ -1,0 +1,1 @@
+- `tenferro-ext-tropical` no longer stores or exposes a per-operation specialization projection, following the removal of `PreparedOperation::specialization` in tenferro-rs (tensor4all/tenferro-rs#3315). This needs a tenferro release that includes that change.
