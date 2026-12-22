@@ -70,6 +70,7 @@
 
 mod config;
 mod driver;
+mod outer;
 mod state;
 
 pub use config::{ConfigError, TrustRegionConfig};
