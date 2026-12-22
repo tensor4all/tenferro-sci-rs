@@ -135,6 +135,14 @@ impl Vector for OverflowAxpy {
     fn norm_inf(&self, _ctx: &mut ()) -> f64 {
         self.0.iter().map(|value| value.abs()).fold(0.0, f64::max)
     }
+
+    fn norm_l1(&self, _ctx: &mut ()) -> f64 {
+        self.0.iter().map(|value| value.abs()).sum()
+    }
+
+    fn dim(&self) -> usize {
+        self.0.len()
+    }
 }
 
 #[test]

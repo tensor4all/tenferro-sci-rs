@@ -7,8 +7,12 @@
 //! `scipy.optimize.scalar_search_wolfe1` around it; it works on plain `f64` scalar functions φ(α) and φ'(α). [`lbfgsb`]
 //! adds coordinate bounds with SciPy's generalized Cauchy point and reduced free-subspace minimization; it uses host
 //! `f64` slices and the compact Hessian solves through `colmat`. [`bfgs`] is SciPy's `minimize(method="BFGS")` with a dense
-//! inverse Hessian ([`bfgs::InverseHessian`], host memory); [`minimize`] selects the algorithm by the type of its
-//! configuration ([`Optimizer`]), there is no method enum.
+//! inverse Hessian ([`bfgs::InverseHessian`], host memory). [`newton_cg`] is SciPy's
+//! `minimize(method="Newton-CG")` with an inner conjugate-gradient loop that asks for
+//! Hessian-vector products through the ask/tell protocol; it has its own `minimize`
+//! entry point because the Hessian-vector callback does not fit the [`Optimizer`]
+//! closure signature. For the methods that do fit, [`minimize`] selects the algorithm
+//! by the type of its configuration ([`Optimizer`]); there is no method enum.
 //! [`powell`] adds Powell's derivative-free direction-set method (bounds, `direc`, and a nested scalar line
 //! search); [`tnc`] translates SciPy's C TNC truncated-Newton solver with its MIT notice. The crate depends
 //! on `thiserror`, `colmat`, and `num-complex` (pure Rust, `std` feature only).
@@ -35,6 +39,7 @@
 //! | `minimize(method="BFGS")` (`_optimize._minimize_bfgs`, `_line_search_wolfe12`) | [`bfgs::BfgsState`], [`bfgs::minimize`], [`bfgs::BfgsConfig::scipy_default`] | Evaluation and iteration counts and termination equal and requested points within the tolerance of `tests/data/bfgs/README.md` on the runs where `wolfe2` never fires; on the recorded fallback runs per run, as `tests/data/bfgs/README.md` states (`exact`, `outcome` or `divergence`) |
 //! | `optimize.bracket`, `minimize_scalar` (`brent`, `golden`, `bounded`) and `fminbound` | [`minimize_scalar`] | Recorded requests and results replay within the tolerances documented in `tests/data/minimize_scalar/README.md`; counts and statuses match on those runs. Explicit method selection is used, and `fminbound` returns a report rather than only `x`. |
 //! | `minimize(method="CG")`, `fmin_cg` (`_optimize._minimize_cg, _line_search_wolfe12`) | [`cg::CgState`], [`cg::minimize`], [`cg::fmin_cg`], [`cg::CgConfig::scipy_default`] | Recorded analytic runs replay accepted points, nfev, njev, termination and PR+ Wolfe decisions; 71 numerical corner starts replay with default epsilon; see tests/data/cg/README.md |
+//! | `minimize(method="Newton-CG")`, `fmin_ncg` (`_optimize._minimize_newtoncg`, `_line_search_wolfe12`) | [`newton_cg::NewtonCgState`], [`newton_cg::minimize`], [`newton_cg::fmin_ncg`], [`newton_cg::NewtonCgConfig::scipy_default`] | Final `x`, `fun` within `1e-8 * max(1, \|a\|, \|b\|)` per component; `nit`, `nfev`, `njev`, `nhev`, status equal on the recorded runs; `hessp` and `hess` variants give the same iterate sequence; see `tests/data/newton_cg/README.md` |
 //! | `scipy.optimize._numdiff.approx_derivative` (`_compute_absolute_step`, `_adjust_scheme_to_bounds`) | [`finite_diff::approx_derivative`] | 2-point, 3-point, and complex-step values and evaluation traces match recorded SciPy runs within `2e-8` scaled componentwise; bounds and actual rounded steps are covered |
 //! | `scipy.optimize._optimize.approx_fprime` | [`finite_diff::approx_fprime`] | Scalar and vector outputs, signed absolute steps, rounded displacement, and objective call order match recorded SciPy runs within `2e-8` scaled componentwise |
 //! | `scipy.optimize._optimize.check_grad` | [`finite_diff::check_grad`] | Full-gradient norm and caller-supplied direction match recorded SciPy runs within `2e-8` scaled componentwise; the explicit direction makes the random-direction case reproducible |
@@ -155,6 +160,7 @@ pub mod linesearch;
 pub mod minimize_scalar;
 mod minpack;
 pub mod nelder_mead;
+pub mod newton_cg;
 mod optimizer;
 pub mod powell;
 mod real;
