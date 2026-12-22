@@ -277,51 +277,56 @@ fn zero_curvature_uses_steepest_descent_fallback() {
 // wolfe2 (Zoom) fallback path
 // ---------------------------------------------------------------------------
 
-/// Forces the wolfe2 fallback by using Wolfe parameters that wolfe1 cannot
-/// satisfy, then verifies the run still terminates cleanly. This exercises
-/// the `start_wolfe2` → `Zoom` → `zoom_next` → `zoom_done` path that none of
-/// the recorded runs trigger.
+/// Forces the `start_wolfe2` → `Zoom` → `zoom_next` → `zoom_done` path, which
+/// none of the recorded runs trigger, with a scripted oracle on R^1, and pins
+/// the counters when `Zoom` rejects a trial without asking for its derivative.
+///
+/// `f(0) = 0`, `g(0) = -1` and `H = 1` give the direction `p = 1`, so the trial
+/// point equals the step `α`:
+///
+/// - `α = 1`: `f = +inf`, so `wolfe1` hands over to `wolfe2`, which rejects the
+///   cached value and brackets `[0, 1]`.
+/// - `α = 1/2`: `f = 1 > f(0)` fails sufficient decrease, so `Zoom` shrinks the
+///   bracket and never asks for φ'. This trial counts in `nfev` only.
+/// - `α = 1/12` (minimizer of the quadratic through φ(0), φ'(0), φ(1/2)):
+///   `f = -1/2`, `g = 0` satisfies strong Wolfe.
 #[test]
-fn wolfe2_fallback_terminates_cleanly() {
-    // c1 very close to c2 makes the Wolfe conditions hard to satisfy,
-    // pushing wolfe1 toward its iteration limit and into the wolfe2 fallback.
-    let cfg = NewtonCgConfig::new(1e-5, 0.499, 0.5, 200).expect("valid config");
+fn wolfe2_rejected_trial_does_not_count_a_gradient() {
+    let cfg = NewtonCgConfig::new(1e-5, 1e-4, 0.9, 1).expect("valid config");
     let mut ctx = ();
-    // Rosenbrock in 1D: f(x) = (1-x)^2 + 100*(x - x^2)^2 is just (1-x)^2 in 1D.
-    // Use a simple quadratic where the line search has to work.
-    let mut state = NewtonCgState::new(&cfg, &mut ctx, vec![10.0]);
-    let mut grad = vec![0.0; 1];
-    let mut hp = vec![0.0; 1];
-    let mut eval_count = 0;
+    let mut state = NewtonCgState::new(&cfg, &mut ctx, vec![0.0]);
+    let script = [
+        // (x, f, g)
+        (0.0, 0.0, -1.0),
+        (1.0, f64::INFINITY, 0.0),
+        (0.5, 1.0, 0.0),
+        (1.0 / 12.0, -0.5, 0.0),
+    ];
+    let mut evals = 0;
     loop {
         match state.ask() {
             Step::Evaluate { x } => {
-                eval_count += 1;
-                let point = x.clone();
-                grad[0] = point[0] - 3.0;
-                let f = 0.5 * (point[0] - 3.0) * (point[0] - 3.0);
-                state.tell(&cfg, &mut ctx, f, &grad);
+                assert!(evals < script.len(), "unexpected evaluation at {x:?}");
+                let (at, f, g) = script[evals];
+                assert!((x[0] - at).abs() < 1e-15, "trial {evals}: {x:?} != {at}");
+                evals += 1;
+                state.tell(&cfg, &mut ctx, f, &vec![g]);
             }
             Step::HessVec { p, .. } => {
-                hp[0] = p[0]; // H = [[1]]
+                let hp = p.clone(); // H = [[1]]
                 state.tell_hessp(&cfg, &mut ctx, &hp);
             }
-            Step::Converged(_) => break,
-        }
-        if eval_count > 500 {
-            panic!("run did not terminate after 500 evaluations");
+            Step::Converged(t) => {
+                assert_eq!(t, Termination::MaxIter);
+                break;
+            }
         }
     }
-    assert!(state.termination().is_some(), "run must terminate");
-    // The gradient count must not exceed the evaluation count: njev <= nfev
-    // always holds because every gradient evaluation happens at an evaluated
-    // point. This is the invariant the count_grad() fix preserves.
-    assert!(
-        state.gradient_requests() <= state.evaluations(),
-        "njev ({}) must be <= nfev ({})",
-        state.gradient_requests(),
-        state.evaluations()
-    );
+    assert_eq!(evals, script.len());
+    assert_eq!(state.iterations(), 1);
+    assert_eq!(state.evaluations(), 4, "nfev");
+    // Gradients are requested at α = 0, 1 (`wolfe1`) and 1/12, not at 1/2.
+    assert_eq!(state.gradient_requests(), 3, "njev");
 }
 
 /// Pins the njev counting invariant on the wolfe1 path: every wolfe1 trial
