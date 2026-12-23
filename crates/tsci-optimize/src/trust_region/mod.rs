@@ -51,10 +51,10 @@
 //! - `nhev` counts Hessian-vector product requests, matching SciPy's `hessp=`
 //!   path. SciPy's `hess=` path counts distinct dense Hessian evaluations
 //!   instead; the iterate sequence is the same.
-//! - [`DoglegState`] and [`TrustExactState`] work on `Vec<f64>` directly (like [`crate::least_squares`]),
-//!   not on the generic [`crate::Vector`] trait: the dense Cholesky
-//!   factorization needs raw slice access that the BLAS-1 `Vector` trait
-//!   deliberately does not expose.
+//! - [`DoglegState`] and [`TrustExactState`] are host-only because their state
+//!   is dense: their vector type must expose its entries
+//!   (`AsRef<[f64]> + AsMut<[f64]>`), the bound [`crate::bfgs::BfgsState`] has.
+//!   [`TrustRegionState`] takes any [`crate::Vector`].
 //! - trust-exact: when SciPy's subproblem solver has factorized `H + λI` at an
 //!   updated λ inside the boundary, it goes on with the factor of the previous
 //!   λ (the new one is stored in an unused variable). [`TrustExactState`] uses
@@ -64,6 +64,11 @@
 //!   changing (for example `H = [-1]`, `g = [1e-20]`, radius 1).
 //!   [`TrustExactState`] moves λ on, takes the step at the collapsed bounds, or
 //!   ends with [`Termination::LinalgError`] after a fixed number of updates.
+//! - trust-exact: a damping factor that is not finite, as when `‖g‖/Δ`
+//!   overflows for a tiny trust radius, ends the run with
+//!   [`Termination::LinalgError`].
+//! - trust-exact: a run that stops at `x0` before the first iteration requests
+//!   no Hessian (`nhev = 0`); SciPy has already evaluated one (`nhev = 1`).
 //!
 //! # Example
 //!

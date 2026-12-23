@@ -249,7 +249,7 @@ fn load_runs() -> Vec<ReferenceRun> {
 // Replay
 // ---------------------------------------------------------------------------
 
-fn replay(problem: &Problem) -> DoglegState {
+fn replay(problem: &Problem) -> DoglegState<Vec<f64>> {
     let cfg = TrustRegionConfig::new(
         problem.gtol,
         problem.initial_trust_radius,
@@ -258,17 +258,17 @@ fn replay(problem: &Problem) -> DoglegState {
         200 * problem.n.max(1),
     )
     .expect("valid config");
-    let mut state = DoglegState::new(&cfg, problem.x0.to_vec());
+    let mut state = DoglegState::new(&cfg, &mut (), problem.x0.to_vec());
     loop {
         match state.ask() {
             DoglegStep::Evaluate { x } => {
                 let f = (problem.fun)(x);
                 let g = (problem.grad)(x);
-                state.tell(&cfg, f, &g);
+                state.tell(&cfg, &mut (), f, &g);
             }
             DoglegStep::Hessian { x } => {
                 let h = (problem.hess)(x);
-                state.tell_hessian(&cfg, &h);
+                state.tell_hessian(&cfg, &mut (), &h);
             }
             DoglegStep::Converged(_) => break,
         }

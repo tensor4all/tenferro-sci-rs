@@ -15,7 +15,8 @@
 //! minimum eigenvector) is detected via smallest-singular-value estimation.
 //!
 //! Like dogleg, this requires the dense Hessian. All linear algebra goes
-//! through `colmat`. The state works on `Vec<f64>` directly.
+//! through `colmat`. The state is generic over [`crate::Vector`] with the
+//! host-memory bound of [`crate::bfgs::BfgsState`]; see [`TrustExactState`].
 //!
 //! ## Convention note
 //!
@@ -57,24 +58,24 @@ const MAX_DAMPING_UPDATES: usize = 1000;
 /// use tsci_optimize::trust_region::{TrustExactState, TrustExactStep, TrustRegionConfig};
 ///
 /// let cfg = TrustRegionConfig::scipy_default(2);
-/// let state = TrustExactState::new(&cfg, vec![1.0, -1.0]);
+/// let state = TrustExactState::new(&cfg, &mut (), vec![1.0, -1.0]);
 /// match state.ask() {
 ///     TrustExactStep::Evaluate { x } => assert_eq!(x, &[1.0, -1.0]),
 ///     _ => panic!("nothing is evaluated yet"),
 /// }
 /// ```
 #[derive(Debug)]
-pub enum TrustExactStep<'a> {
+pub enum TrustExactStep<'a, V> {
     /// Compute `f(x)` and its gradient, then call [`TrustExactState::tell`].
     Evaluate {
         /// The point to evaluate, borrowed from the state.
-        x: &'a [f64],
+        x: &'a V,
     },
     /// Compute the dense Hessian `H(x)` as a column-major `n × n` slice, then
     /// call [`TrustExactState::tell_hessian`].
     Hessian {
         /// The point at which the Hessian is evaluated.
-        x: &'a [f64],
+        x: &'a V,
     },
     /// The run is over.
     Converged(Termination),
@@ -296,7 +297,14 @@ fn singular_leading_submatrix(a: &[f64], l: &[f64], n: usize, k: usize) -> (f64,
 ///
 /// Unlike dogleg, the Hessian is requested at every trial point (not just
 /// accepted ones), matching SciPy's `IterativeSubproblem.__init__` which
-/// eagerly accesses `self.hess`. This means `nhev = 1 + nit = nfev`.
+/// eagerly accesses `self.hess`. This means `nhev = 1 + nit = nfev`, except
+/// for a run that stops at `x0` before the first iteration: it requests no
+/// Hessian (`nhev = 0`), where SciPy has already evaluated one (`nhev = 1`).
+///
+/// **Trust-exact is host-only because its state is dense.** `V` must therefore
+/// expose its entries (`AsRef<[f64]>`, `AsMut<[f64]>`), because the Cholesky
+/// factorization of `H + λI` needs them. This is a bound of this state alone,
+/// not of [`Vector`], as for [`BfgsState`](crate::bfgs::BfgsState).
 ///
 /// # Examples
 ///
@@ -304,19 +312,19 @@ fn singular_leading_submatrix(a: &[f64], l: &[f64], n: usize, k: usize) -> (f64,
 /// use tsci_optimize::trust_region::{TrustExactState, TrustRegionConfig};
 ///
 /// let cfg = TrustRegionConfig::scipy_default(3);
-/// let state = TrustExactState::new(&cfg, vec![0.0; 3]);
+/// let state = TrustExactState::new(&cfg, &mut (), vec![0.0; 3]);
 /// assert_eq!(state.x(), &[0.0; 3]);
 /// assert_eq!((state.iterations(), state.evaluations()), (0, 0));
 /// ```
-pub struct TrustExactState {
+pub struct TrustExactState<V> {
     /// Iterate, trust radius, acceptance, stopping rules and counters.
-    outer: OuterLoop<Vec<f64>>,
+    outer: OuterLoop<V>,
     phase: Phase,
     /// Hessian data at the current iterate; set by the first Hessian.
     hd: Option<HessianData>,
     /// The caller's last gradient (at the trial point while its Hessian is
     /// awaited), with its norm and the objective there.
-    grad: Vec<f64>,
+    grad: V,
     grad_norm: f64,
     f_trial: f64,
     /// Whether the trial step was accepted; applied once its Hessian is known.
@@ -328,7 +336,7 @@ pub struct TrustExactState {
 }
 
 // Manual: the Cholesky and MemStack scratch buffers carry no state worth printing.
-impl core::fmt::Debug for TrustExactState {
+impl<V: core::fmt::Debug> core::fmt::Debug for TrustExactState<V> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("TrustExactState")
             .field("outer", &self.outer)
@@ -338,7 +346,7 @@ impl core::fmt::Debug for TrustExactState {
     }
 }
 
-impl TrustExactState {
+impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> TrustExactState<V> {
     /// A state at `x0`; nothing is evaluated yet.
     ///
     /// # Examples
@@ -347,16 +355,16 @@ impl TrustExactState {
     /// use tsci_optimize::trust_region::{TrustExactState, TrustRegionConfig};
     ///
     /// let cfg = TrustRegionConfig::scipy_default(3);
-    /// let state = TrustExactState::new(&cfg, vec![0.0; 3]);
+    /// let state = TrustExactState::new(&cfg, &mut (), vec![0.0; 3]);
     /// assert_eq!(state.x(), &[0.0; 3]);
     /// ```
-    pub fn new(cfg: &TrustRegionConfig, x0: Vec<f64>) -> Self {
-        let n = x0.len();
+    pub fn new(cfg: &TrustRegionConfig, _ctx: &mut V::Ctx, x0: V) -> Self {
+        let n = x0.as_ref().len();
         Self {
+            grad: x0.clone(),
             outer: OuterLoop::new(cfg, x0),
             phase: Phase::Start,
             hd: None,
-            grad: vec![0.0; n],
             grad_norm: f64::NAN,
             f_trial: f64::NAN,
             trial_accepted: false,
@@ -373,10 +381,10 @@ impl TrustExactState {
     /// use tsci_optimize::trust_region::{TrustExactState, TrustExactStep, TrustRegionConfig};
     ///
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let state = TrustExactState::new(&cfg, vec![2.0]);
+    /// let state = TrustExactState::new(&cfg, &mut (), vec![2.0]);
     /// assert!(matches!(state.ask(), TrustExactStep::Evaluate { .. }));
     /// ```
-    pub fn ask(&self) -> TrustExactStep<'_> {
+    pub fn ask(&self) -> TrustExactStep<'_, V> {
         match self.outer.terminated {
             Some(t) => TrustExactStep::Converged(t),
             None => match self.phase {
@@ -401,28 +409,28 @@ impl TrustExactState {
     /// use tsci_optimize::trust_region::{TrustExactState, TrustExactStep, TrustRegionConfig};
     ///
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let mut state = TrustExactState::new(&cfg, vec![2.0]);
-    /// state.tell(&cfg, 2.0, &[2.0]);
+    /// let mut state = TrustExactState::new(&cfg, &mut (), vec![2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]);
     /// assert!(matches!(state.ask(), TrustExactStep::Hessian { .. } | TrustExactStep::Converged(_)));
     /// ```
-    pub fn tell(&mut self, cfg: &TrustRegionConfig, f: f64, grad: &[f64]) {
+    pub fn tell(&mut self, cfg: &TrustRegionConfig, ctx: &mut V::Ctx, f: f64, grad: &V) {
         if self.outer.terminated.is_some() {
             return;
         }
-        if grad.len() != self.grad.len() {
+        if grad.as_ref().len() != self.grad.as_ref().len() {
             self.outer.stop(Termination::NonFiniteValue);
             return;
         }
         match self.phase {
             Phase::Start => {
-                self.grad.clone_from_slice(grad);
-                if self.outer.start(cfg, &mut (), f, &self.grad) {
+                self.grad.clone_from(grad);
+                if self.outer.start(cfg, ctx, f, grad) {
                     self.phase = Phase::Hessian;
                 }
             }
             Phase::EvaluateTrial => {
-                self.grad.clone_from_slice(grad);
-                self.grad_norm = self.grad.norm(&mut ());
+                self.grad.clone_from(grad);
+                self.grad_norm = grad.norm(ctx);
                 self.f_trial = f;
                 if let Some(accepted) = self.outer.judge(cfg, f, self.grad_norm) {
                     self.trial_accepted = accepted;
@@ -441,22 +449,28 @@ impl TrustExactState {
     /// Passes the dense Hessian at the point last asked by
     /// [`TrustExactStep::Hessian`], as a column-major `n × n` slice.
     ///
+    /// The Hessian must be symmetric. This is not checked: the Cholesky
+    /// factorization reads only the lower triangle, while the eigenvalue bounds
+    /// and the model prediction use the full matrix, so for an asymmetric `hess`
+    /// the step and its model disagree.
+    ///
     /// # Examples
     ///
     /// ```
     /// use tsci_optimize::trust_region::{TrustExactState, TrustExactStep, TrustRegionConfig};
     ///
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let mut state = TrustExactState::new(&cfg, vec![2.0]);
-    /// state.tell(&cfg, 2.0, &[2.0]);
-    /// state.tell_hessian(&cfg, &[1.0]);
+    /// let mut state = TrustExactState::new(&cfg, &mut (), vec![2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]);
+    /// state.tell_hessian(&cfg, &mut (), &[1.0]);
     /// assert!(matches!(state.ask(), TrustExactStep::Evaluate { .. } | TrustExactStep::Converged(_)));
     /// ```
-    pub fn tell_hessian(&mut self, cfg: &TrustRegionConfig, hess: &[f64]) {
+    pub fn tell_hessian(&mut self, cfg: &TrustRegionConfig, ctx: &mut V::Ctx, hess: &[f64]) {
         if self.outer.terminated.is_some() {
             return;
         }
-        if hess.len() != self.grad.len() * self.grad.len() {
+        let n = self.grad.as_ref().len();
+        if hess.len() != n * n {
             self.outer.stop(Termination::NonFiniteValue);
             return;
         }
@@ -467,18 +481,18 @@ impl TrustExactState {
         match self.phase {
             Phase::Hessian => {
                 self.outer.nhev += 1;
-                self.hd = Some(HessianData::new(hess, self.grad.len()));
-                self.solve_subproblem();
+                self.hd = Some(HessianData::new(hess, n));
+                self.solve_subproblem(ctx);
             }
             Phase::HessianTrial => {
                 self.outer.nhev += 1;
                 if self.trial_accepted {
                     self.outer.accept(self.f_trial, &self.grad, self.grad_norm);
-                    self.hd = Some(HessianData::new(hess, self.grad.len()));
+                    self.hd = Some(HessianData::new(hess, n));
                     self.previous_solve = None;
                 }
                 if self.outer.end_iteration(cfg) {
-                    self.solve_subproblem();
+                    self.solve_subproblem(ctx);
                 }
             }
             _ => {
@@ -493,10 +507,10 @@ impl TrustExactState {
     ///
     /// ```
     /// use tsci_optimize::trust_region::{TrustExactState, TrustRegionConfig};
-    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), vec![3.0]);
+    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), &mut (), vec![3.0]);
     /// assert_eq!(state.x(), &[3.0]);
     /// ```
-    pub fn x(&self) -> &[f64] {
+    pub fn x(&self) -> &V {
         &self.outer.x
     }
 
@@ -506,7 +520,7 @@ impl TrustExactState {
     ///
     /// ```
     /// use tsci_optimize::trust_region::{TrustExactState, TrustRegionConfig};
-    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), vec![3.0]);
+    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), &mut (), vec![3.0]);
     /// assert!(state.f().is_nan());
     /// ```
     pub fn f(&self) -> f64 {
@@ -519,10 +533,10 @@ impl TrustExactState {
     ///
     /// ```
     /// use tsci_optimize::trust_region::{TrustExactState, TrustRegionConfig};
-    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(2), vec![3.0, 4.0]);
+    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(2), &mut (), vec![3.0, 4.0]);
     /// assert_eq!(state.grad().len(), 2);
     /// ```
-    pub fn grad(&self) -> &[f64] {
+    pub fn grad(&self) -> &V {
         &self.outer.g
     }
 
@@ -532,7 +546,7 @@ impl TrustExactState {
     ///
     /// ```
     /// use tsci_optimize::trust_region::{TrustExactState, TrustRegionConfig};
-    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), vec![3.0]);
+    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), &mut (), vec![3.0]);
     /// assert_eq!(state.trust_radius(), 1.0);
     /// ```
     pub fn trust_radius(&self) -> f64 {
@@ -545,7 +559,7 @@ impl TrustExactState {
     ///
     /// ```
     /// use tsci_optimize::trust_region::{TrustExactState, TrustRegionConfig};
-    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), vec![3.0]);
+    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), &mut (), vec![3.0]);
     /// assert_eq!(state.iterations(), 0);
     /// ```
     pub fn iterations(&self) -> usize {
@@ -558,7 +572,7 @@ impl TrustExactState {
     ///
     /// ```
     /// use tsci_optimize::trust_region::{TrustExactState, TrustRegionConfig};
-    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), vec![3.0]);
+    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), &mut (), vec![3.0]);
     /// assert_eq!(state.evaluations(), 0);
     /// ```
     pub fn evaluations(&self) -> usize {
@@ -571,7 +585,7 @@ impl TrustExactState {
     ///
     /// ```
     /// use tsci_optimize::trust_region::{TrustExactState, TrustRegionConfig};
-    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), vec![3.0]);
+    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), &mut (), vec![3.0]);
     /// assert_eq!(state.gradient_requests(), 0);
     /// ```
     pub fn gradient_requests(&self) -> usize {
@@ -584,7 +598,7 @@ impl TrustExactState {
     ///
     /// ```
     /// use tsci_optimize::trust_region::{TrustExactState, TrustRegionConfig};
-    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), vec![3.0]);
+    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), &mut (), vec![3.0]);
     /// assert_eq!(state.hessian_requests(), 0);
     /// ```
     pub fn hessian_requests(&self) -> usize {
@@ -597,7 +611,7 @@ impl TrustExactState {
     ///
     /// ```
     /// use tsci_optimize::trust_region::{TrustExactState, TrustRegionConfig};
-    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), vec![3.0]);
+    /// let state = TrustExactState::new(&TrustRegionConfig::scipy_default(1), &mut (), vec![3.0]);
     /// assert_eq!(state.termination(), None);
     /// ```
     pub fn termination(&self) -> Option<Termination> {
@@ -605,9 +619,9 @@ impl TrustExactState {
     }
 }
 
-impl TrustExactState {
+impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> TrustExactState<V> {
     /// Solves the subproblem at the current iterate and sets up the trial point.
-    fn solve_subproblem(&mut self) {
+    fn solve_subproblem(&mut self, ctx: &mut V::Ctx) {
         let outer = &mut self.outer;
         let Some(hd) = &self.hd else {
             outer.stop(Termination::NonFiniteValue);
@@ -619,7 +633,14 @@ impl TrustExactState {
             Some((lb, previous_radius)) if radius < previous_radius => lb,
             _ => 0.0,
         };
-        let step = match solve_exact(hd, &outer.g, outer.g_norm, radius, known_lb, &mut self.chol) {
+        let step = match solve_exact(
+            hd,
+            outer.g.as_ref(),
+            outer.g_norm,
+            radius,
+            known_lb,
+            &mut self.chol,
+        ) {
             Ok(step) => step,
             Err(reason) => {
                 outer.stop(reason);
@@ -627,8 +648,9 @@ impl TrustExactState {
             }
         };
         self.previous_solve = Some((step.lambda_lb, radius));
-        let hp = dense::product(&hd.h, &step.p);
-        if outer.propose(&mut (), &step.p, &hp, step.hits_boundary) {
+        let hp = dense::vector_like(&outer.x, &dense::product(&hd.h, &step.p));
+        let p = dense::vector_like(&outer.x, &step.p);
+        if outer.propose(ctx, &p, &hp, step.hits_boundary) {
             self.phase = Phase::EvaluateTrial;
         }
     }
@@ -718,7 +740,8 @@ fn damping_between(lb: f64, ub: f64) -> f64 {
 }
 
 /// The damping factor after one that was too small: `next`, or `lambda` plus a
-/// growing `nudge` if rounding left `next` no larger than `lambda`.
+/// growing `nudge` if rounding left `next` no larger than `lambda`. `lambda`
+/// must be finite: no nudge moves an infinite one.
 fn increased(lambda: f64, next: f64, nudge: &mut f64) -> f64 {
     if next > lambda {
         return next;
@@ -744,6 +767,8 @@ fn increased(lambda: f64, next: f64, nudge: &mut f64) -> f64 {
 /// - with a negligible gradient, a λ at rounding level counts as λ = 0;
 /// - a step inside the boundary is taken as the hard case once the bounds have
 ///   collapsed onto its λ;
+/// - a λ that is not finite (`‖g‖/Δ` overflows) ends the run with
+///   [`Termination::LinalgError`];
 /// - a solve that is not done after [`MAX_DAMPING_UPDATES`] ends the run with
 ///   [`Termination::LinalgError`].
 fn solve_exact(
@@ -776,6 +801,10 @@ fn solve_exact(
 
     let mut factored = chol.factor(&hd.h, lambda);
     for _ in 0..MAX_DAMPING_UPDATES {
+        // ‖g‖/Δ overflows for a tiny or underflowed radius; no λ solves that.
+        if !lambda.is_finite() {
+            return Err(Termination::LinalgError);
+        }
         match factored {
             Ok(()) if g_norm > hd.close_to_zero => {
                 // (H + λI) p = -g as L y = -g, Lᵀ p = y.
@@ -925,6 +954,8 @@ pub struct TrustExactReport {
 /// callback, using the nearly exact trust-region method (SciPy's
 /// `method="trust-exact"`).
 ///
+/// The Hessian must be symmetric; see [`TrustExactState::tell_hessian`].
+///
 /// # Examples
 ///
 /// ```
@@ -953,18 +984,18 @@ where
     H: FnMut(&[f64], &mut [f64]),
 {
     let n = x0.len();
-    let mut state = TrustExactState::new(cfg, x0);
+    let mut state = TrustExactState::new(cfg, &mut (), x0);
     let mut grad = vec![0.0; n];
     let mut hess_buf = vec![0.0; n * n];
     let termination = loop {
         match state.ask() {
             TrustExactStep::Evaluate { x } => {
                 let value = f(x, &mut grad);
-                state.tell(cfg, value, &grad);
+                state.tell(cfg, &mut (), value, &grad);
             }
             TrustExactStep::Hessian { x } => {
                 hess(x, &mut hess_buf);
-                state.tell_hessian(cfg, &hess_buf);
+                state.tell_hessian(cfg, &mut (), &hess_buf);
             }
             TrustExactStep::Converged(reason) => break reason,
         }
@@ -1074,6 +1105,38 @@ mod tests {
             );
         }
         assert!(solved > 15_000, "{solved}");
+    }
+
+    #[test]
+    fn extreme_scales_always_terminate() {
+        // Scales over the whole exponent range: norms, bounds and λ overflow or underflow. A step
+        // may overflow too; `OuterLoop::propose` ends the run with `NonFiniteValue` on it.
+        let mut rng = Rng(231);
+        let mut solved = 0;
+        for case in 0..4_000 {
+            let n = 1 + rng.below(3) as usize;
+            let (h_scale, g_scale) = (rng.scale(320, 300), rng.scale(320, 300));
+            let radius = rng.scale(323, 300);
+            let mut h = vec![0.0; n * n];
+            for j in 0..n {
+                for i in 0..=j {
+                    let v = h_scale * rng.entry();
+                    h[i + j * n] = v;
+                    h[j + i * n] = v;
+                }
+            }
+            let g: Vec<f64> = (0..n).map(|_| g_scale * rng.entry()).collect();
+            let g_norm = g.norm(&mut ());
+            if g_norm == 0.0 || radius == 0.0 {
+                continue;
+            }
+            let hd = HessianData::new(&h, n);
+            match solve_exact(&hd, &g, g_norm, radius, 0.0, &mut Cholesky::new(n)) {
+                Ok(_) => solved += 1,
+                Err(reason) => assert_eq!(reason, Termination::LinalgError, "case {case}"),
+            }
+        }
+        assert!(solved > 500, "{solved}");
     }
 
     /// One example of each way in which λ stops moving in SciPy's loop.

@@ -27,10 +27,8 @@
 //! and model prediction) goes through `colmat` inside the state.
 //!
 //! The outer loop (trial acceptance, radius updates, counters, stopping rules)
-//! is the one trust-ncg uses. Only the public state is fixed to `Vec<f64>`
-//! (like [`crate::least_squares`]) instead of the generic [`crate::Vector`]
-//! trait: the dense Cholesky factorization needs raw slice access that the
-//! BLAS-1 `Vector` trait deliberately does not expose.
+//! is the one trust-ncg uses. The state is generic over [`crate::Vector`] with
+//! the host-memory bound of [`crate::bfgs::BfgsState`]; see [`DoglegState`].
 
 use colmat::linalg::solvers::Solve;
 use colmat::mat::MatRef;
@@ -51,24 +49,24 @@ use crate::Vector;
 /// use tsci_optimize::trust_region::TrustRegionConfig;
 ///
 /// let cfg = TrustRegionConfig::scipy_default(2);
-/// let state = DoglegState::new(&cfg, vec![1.0, -1.0]);
+/// let state = DoglegState::new(&cfg, &mut (), vec![1.0, -1.0]);
 /// match state.ask() {
 ///     DoglegStep::Evaluate { x } => assert_eq!(x, &vec![1.0, -1.0]),
 ///     _ => panic!("nothing is evaluated yet"),
 /// }
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum DoglegStep<'a> {
+pub enum DoglegStep<'a, V> {
     /// Compute `f(x)` and its gradient, then call [`DoglegState::tell`].
     Evaluate {
         /// The point to evaluate, borrowed from the state.
-        x: &'a [f64],
+        x: &'a V,
     },
     /// Compute the dense Hessian `H(x)` as a column-major `n × n` slice, then
     /// call [`DoglegState::tell_hessian`].
     Hessian {
         /// The point at which the Hessian is evaluated (the current iterate).
-        x: &'a [f64],
+        x: &'a V,
     },
     /// The run is over.
     Converged(Termination),
@@ -92,6 +90,11 @@ enum Phase {
 /// slice. All linear algebra goes through `colmat` inside the state; the
 /// caller never sees a factorization.
 ///
+/// **Dogleg is host-only because its state is dense.** `V` must therefore
+/// expose its entries (`AsRef<[f64]>`, `AsMut<[f64]>`), because the Cholesky
+/// factorization of the dense Hessian needs them. This is a bound of this state
+/// alone, not of [`Vector`], as for [`BfgsState`](crate::bfgs::BfgsState).
+///
 /// The Hessian is cached in the state: on a rejected step the iterate `x` is
 /// unchanged, so the next outer iteration re-solves the subproblem with the
 /// cached Hessian and the updated trust radius, without requesting the
@@ -105,23 +108,21 @@ enum Phase {
 /// use tsci_optimize::trust_region::TrustRegionConfig;
 ///
 /// let cfg = TrustRegionConfig::scipy_default(3);
-/// let state = DoglegState::new(&cfg, vec![0.0; 3]);
+/// let state = DoglegState::new(&cfg, &mut (), vec![0.0; 3]);
 /// assert_eq!(state.x(), &[0.0; 3]);
 /// assert_eq!((state.iterations(), state.evaluations()), (0, 0));
 /// ```
 #[derive(Clone, Debug)]
-pub struct DoglegState {
+pub struct DoglegState<V> {
     // Iterate, trust radius, acceptance, stopping rules and counters.
-    outer: OuterLoop<Vec<f64>>,
+    outer: OuterLoop<V>,
     phase: Phase,
     // Cached dense Hessian at the current iterate (column-major n×n); a
     // rejected step reuses it.
     hess: Vec<f64>,
-    // The caller's gradient, copied into the vector type of the outer loop.
-    grad: Vec<f64>,
 }
 
-impl DoglegState {
+impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> DoglegState<V> {
     /// A state at `x0`; nothing is evaluated yet.
     ///
     /// # Examples
@@ -131,13 +132,12 @@ impl DoglegState {
     /// use tsci_optimize::trust_region::TrustRegionConfig;
     ///
     /// let cfg = TrustRegionConfig::scipy_default(3);
-    /// let state = DoglegState::new(&cfg, vec![0.0; 3]);
+    /// let state = DoglegState::new(&cfg, &mut (), vec![0.0; 3]);
     /// assert_eq!(state.x(), &[0.0; 3]);
     /// ```
-    pub fn new(cfg: &TrustRegionConfig, x0: Vec<f64>) -> Self {
-        let n = x0.len();
+    pub fn new(cfg: &TrustRegionConfig, _ctx: &mut V::Ctx, x0: V) -> Self {
+        let n = x0.as_ref().len();
         Self {
-            grad: vec![0.0; n],
             hess: vec![0.0; n * n],
             outer: OuterLoop::new(cfg, x0),
             phase: Phase::Start,
@@ -154,10 +154,10 @@ impl DoglegState {
     /// use tsci_optimize::trust_region::TrustRegionConfig;
     ///
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let state = DoglegState::new(&cfg, vec![2.0]);
+    /// let state = DoglegState::new(&cfg, &mut (), vec![2.0]);
     /// assert!(matches!(state.ask(), DoglegStep::Evaluate { .. }));
     /// ```
-    pub fn ask(&self) -> DoglegStep<'_> {
+    pub fn ask(&self) -> DoglegStep<'_, V> {
         match self.outer.terminated {
             Some(t) => DoglegStep::Converged(t),
             None => match self.phase {
@@ -180,29 +180,27 @@ impl DoglegState {
     /// use tsci_optimize::trust_region::TrustRegionConfig;
     ///
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
+    /// let mut state = DoglegState::new(&cfg, &mut (), vec![2.0]);
     /// // f(x) = x^2 / 2 at x = 2: f = 2, g = 2
-    /// state.tell(&cfg, 2.0, &[2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]);
     /// assert!(matches!(state.ask(), DoglegStep::Hessian { .. } | DoglegStep::Converged(_)));
     /// ```
-    pub fn tell(&mut self, cfg: &TrustRegionConfig, f: f64, grad: &[f64]) {
+    pub fn tell(&mut self, cfg: &TrustRegionConfig, ctx: &mut V::Ctx, f: f64, grad: &V) {
         if self.outer.terminated.is_some() {
             return;
         }
-        if grad.len() != self.grad.len() {
+        if grad.as_ref().len() != self.outer.x.as_ref().len() {
             self.outer.stop(Termination::NonFiniteValue);
             return;
         }
         match self.phase {
             Phase::Start => {
-                self.grad.clone_from_slice(grad);
-                if self.outer.start(cfg, &mut (), f, &self.grad) {
+                if self.outer.start(cfg, ctx, f, grad) {
                     self.phase = Phase::Hessian;
                 }
             }
             Phase::EvaluateTrial => {
-                self.grad.clone_from_slice(grad);
-                self.tell_trial(cfg, f);
+                self.tell_trial(cfg, ctx, f, grad);
             }
             // A tell during Hessian is a protocol violation.
             Phase::Hessian => {
@@ -215,7 +213,12 @@ impl DoglegState {
     /// [`DoglegStep::Hessian`], as a column-major `n × n` slice; the next
     /// [`ask`](Self::ask) says what is next.
     ///
-    /// The Hessian must be positive definite: the Newton point is computed by
+    /// The Hessian must be symmetric. This is not checked: the Cholesky
+    /// factorization reads only the lower triangle, while the Cauchy point and
+    /// the model prediction use the full matrix, so for an asymmetric `hess` the
+    /// step and its model disagree.
+    ///
+    /// The Hessian must also be positive definite: the Newton point is computed by
     /// Cholesky factorization, and a non-PD Hessian ends the run with
     /// [`Termination::LinalgError`] (SciPy's status 3).
     ///
@@ -226,13 +229,13 @@ impl DoglegState {
     /// use tsci_optimize::trust_region::TrustRegionConfig;
     ///
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
-    /// state.tell(&cfg, 2.0, &[2.0]);
+    /// let mut state = DoglegState::new(&cfg, &mut (), vec![2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]);
     /// // H = [[1]] (column-major 1x1)
-    /// state.tell_hessian(&cfg, &[1.0]);
+    /// state.tell_hessian(&cfg, &mut (), &[1.0]);
     /// assert!(matches!(state.ask(), DoglegStep::Evaluate { .. } | DoglegStep::Converged(_)));
     /// ```
-    pub fn tell_hessian(&mut self, _cfg: &TrustRegionConfig, hess: &[f64]) {
+    pub fn tell_hessian(&mut self, _cfg: &TrustRegionConfig, ctx: &mut V::Ctx, hess: &[f64]) {
         if self.outer.terminated.is_some() {
             return;
         }
@@ -247,7 +250,7 @@ impl DoglegState {
         self.outer.nhev += 1;
         // Cache the Hessian for potential reuse on rejected steps.
         self.hess.clone_from_slice(hess);
-        self.solve_subproblem();
+        self.solve_subproblem(ctx);
     }
 
     /// The last accepted iterate (`x0` before the first iteration).
@@ -257,10 +260,10 @@ impl DoglegState {
     /// ```
     /// # use tsci_optimize::trust_region::DoglegState;
     /// # use tsci_optimize::trust_region::TrustRegionConfig;
-    /// let state = DoglegState::new(&TrustRegionConfig::scipy_default(1), vec![3.0]);
+    /// let state = DoglegState::new(&TrustRegionConfig::scipy_default(1), &mut (), vec![3.0]);
     /// assert_eq!(state.x(), &[3.0]);
     /// ```
-    pub fn x(&self) -> &[f64] {
+    pub fn x(&self) -> &V {
         &self.outer.x
     }
 
@@ -271,8 +274,8 @@ impl DoglegState {
     /// ```
     /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
-    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// let mut state = DoglegState::new(&cfg, &mut (), vec![2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]); // f(x) = x^2 / 2 at x = 2
     /// assert_eq!(state.f(), 2.0);
     /// ```
     pub fn f(&self) -> f64 {
@@ -286,11 +289,11 @@ impl DoglegState {
     /// ```
     /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
-    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// let mut state = DoglegState::new(&cfg, &mut (), vec![2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]); // f(x) = x^2 / 2 at x = 2
     /// assert_eq!(state.grad(), &[2.0]);
     /// ```
-    pub fn grad(&self) -> &[f64] {
+    pub fn grad(&self) -> &V {
         &self.outer.g
     }
 
@@ -301,8 +304,8 @@ impl DoglegState {
     /// ```
     /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
-    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// let mut state = DoglegState::new(&cfg, &mut (), vec![2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]); // f(x) = x^2 / 2 at x = 2
     /// assert_eq!(state.trust_radius(), cfg.initial_trust_radius());
     /// ```
     pub fn trust_radius(&self) -> f64 {
@@ -316,8 +319,8 @@ impl DoglegState {
     /// ```
     /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
-    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// let mut state = DoglegState::new(&cfg, &mut (), vec![2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]); // f(x) = x^2 / 2 at x = 2
     /// assert_eq!(state.iterations(), 0);
     /// ```
     pub fn iterations(&self) -> usize {
@@ -331,8 +334,8 @@ impl DoglegState {
     /// ```
     /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
-    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// let mut state = DoglegState::new(&cfg, &mut (), vec![2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]); // f(x) = x^2 / 2 at x = 2
     /// assert_eq!(state.evaluations(), 1);
     /// ```
     pub fn evaluations(&self) -> usize {
@@ -346,8 +349,8 @@ impl DoglegState {
     /// ```
     /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
-    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// let mut state = DoglegState::new(&cfg, &mut (), vec![2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]); // f(x) = x^2 / 2 at x = 2
     /// assert_eq!(state.gradient_requests(), 1);
     /// ```
     pub fn gradient_requests(&self) -> usize {
@@ -368,9 +371,9 @@ impl DoglegState {
     /// ```
     /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
-    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
-    /// state.tell_hessian(&cfg, &[1.0]);
+    /// let mut state = DoglegState::new(&cfg, &mut (), vec![2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]); // f(x) = x^2 / 2 at x = 2
+    /// state.tell_hessian(&cfg, &mut (), &[1.0]);
     /// assert_eq!(state.hessian_requests(), 1);
     /// ```
     pub fn hessian_requests(&self) -> usize {
@@ -384,8 +387,8 @@ impl DoglegState {
     /// ```
     /// # use tsci_optimize::trust_region::{DoglegState, TrustRegionConfig};
     /// let cfg = TrustRegionConfig::scipy_default(1);
-    /// let mut state = DoglegState::new(&cfg, vec![2.0]);
-    /// state.tell(&cfg, 2.0, &[2.0]); // f(x) = x^2 / 2 at x = 2
+    /// let mut state = DoglegState::new(&cfg, &mut (), vec![2.0]);
+    /// state.tell(&cfg, &mut (), 2.0, &vec![2.0]); // f(x) = x^2 / 2 at x = 2
     /// assert_eq!(state.termination(), None);
     /// ```
     pub fn termination(&self) -> Option<Termination> {
@@ -393,32 +396,34 @@ impl DoglegState {
     }
 }
 
-impl DoglegState {
+impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> DoglegState<V> {
     /// Solves the subproblem at the current iterate with the cached Hessian and
     /// sets up the trial point.
-    fn solve_subproblem(&mut self) {
+    fn solve_subproblem(&mut self, ctx: &mut V::Ctx) {
         let outer = &mut self.outer;
-        let (p, hits_boundary) = match dogleg_step(&self.hess, &outer.g, outer.trust_radius) {
+        let (p, hits_boundary) = match dogleg_step(&self.hess, outer.g.as_ref(), outer.trust_radius)
+        {
             Ok(step) => step,
             Err(reason) => {
                 outer.stop(reason);
                 return;
             }
         };
-        let hp = dense::product(&self.hess, &p);
-        if outer.propose(&mut (), &p, &hp, hits_boundary) {
+        let hp = dense::vector_like(&outer.x, &dense::product(&self.hess, &p));
+        let p = dense::vector_like(&outer.x, &p);
+        if outer.propose(ctx, &p, &hp, hits_boundary) {
             self.phase = Phase::EvaluateTrial;
         }
     }
 
-    /// The trial point evaluation, with the gradient in `self.grad`.
-    fn tell_trial(&mut self, cfg: &TrustRegionConfig, f_trial: f64) {
-        let g_trial_norm = self.grad.norm(&mut ());
+    /// The trial point evaluation.
+    fn tell_trial(&mut self, cfg: &TrustRegionConfig, ctx: &mut V::Ctx, f_trial: f64, grad: &V) {
+        let g_trial_norm = grad.norm(ctx);
         let Some(accepted) = self.outer.judge(cfg, f_trial, g_trial_norm) else {
             return;
         };
         if accepted {
-            self.outer.accept(f_trial, &self.grad, g_trial_norm);
+            self.outer.accept(f_trial, grad, g_trial_norm);
         }
         if !self.outer.end_iteration(cfg) {
             return;
@@ -429,7 +434,7 @@ impl DoglegState {
         if accepted {
             self.phase = Phase::Hessian;
         } else {
-            self.solve_subproblem();
+            self.solve_subproblem(ctx);
         }
     }
 }
@@ -438,7 +443,7 @@ impl DoglegState {
 /// whether it lies on the trust boundary (SciPy's `DoglegSubproblem.solve`).
 fn dogleg_step(
     hess: &[f64],
-    g: &Vec<f64>,
+    g: &[f64],
     trust_radius: f64,
 ) -> Result<(Vec<f64>, bool), Termination> {
     let ctx = &mut ();
@@ -452,7 +457,7 @@ fn dogleg_step(
     let llt = MatRef::from_column_major_slice(hess, n, n)
         .llt(Side::Lower, Par::Seq)
         .map_err(|_| Termination::LinalgError)?;
-    let mut neg_g = g.clone();
+    let mut neg_g = g.to_vec();
     neg_g.scale(ctx, -1.0);
     let newton = llt.solve(MatRef::from_column_major_slice(&neg_g, n, 1), Par::Seq);
     let p_newton: Vec<f64> = newton.col(0).iter().copied().collect();
@@ -467,8 +472,8 @@ fn dogleg_step(
     // Cauchy point: p_u = -(gᵀg / gᵀHg) g. SciPy's cauchy_point has no
     // curvature check either.
     let hg = dense::product(hess, g);
-    let mut p_cauchy = g.clone();
-    let alpha = g.dot(ctx, g) / g.dot(ctx, &hg);
+    let mut p_cauchy = g.to_vec();
+    let alpha = p_cauchy.dot(ctx, &p_cauchy) / p_cauchy.dot(ctx, &hg);
     p_cauchy.scale(ctx, -alpha);
     let cauchy_norm = p_cauchy.norm(ctx);
     if !cauchy_norm.is_finite() {
@@ -537,8 +542,8 @@ pub struct DoglegReport {
 ///
 /// The objective callback evaluates value and gradient together. The Hessian
 /// callback receives the current iterate `x` and writes the dense `n × n`
-/// Hessian in column-major order into `h`. The Hessian must be positive
-/// definite at every iterate; a non-PD Hessian ends the run with
+/// Hessian in column-major order into `h`. The Hessian must be symmetric
+/// (see [`DoglegState::tell_hessian`]) and positive definite at every iterate; a non-PD Hessian ends the run with
 /// [`Termination::LinalgError`].
 ///
 /// # Examples
@@ -578,18 +583,18 @@ where
     H: FnMut(&[f64], &mut [f64]),
 {
     let n = x0.len();
-    let mut state = DoglegState::new(cfg, x0);
+    let mut state = DoglegState::new(cfg, &mut (), x0);
     let mut grad = vec![0.0; n];
     let mut hess_buf = vec![0.0; n * n];
     let termination = loop {
         match state.ask() {
             DoglegStep::Evaluate { x } => {
                 let value = f(x, &mut grad);
-                state.tell(cfg, value, &grad);
+                state.tell(cfg, &mut (), value, &grad);
             }
             DoglegStep::Hessian { x } => {
                 hess(x, &mut hess_buf);
-                state.tell_hessian(cfg, &hess_buf);
+                state.tell_hessian(cfg, &mut (), &hess_buf);
             }
             DoglegStep::Converged(reason) => break reason,
         }
@@ -615,7 +620,7 @@ mod tests {
         // H = diag(1, 10), g = (1, 1): Newton point (-1, -0.1), Cauchy point
         // -(2/11)(1, 1). For radius 0.5 the step lies between them, on the
         // boundary and ahead of the Cauchy point.
-        let (p, hits) = dogleg_step(&[1.0, 0.0, 0.0, 10.0], &vec![1.0, 1.0], 0.5).unwrap();
+        let (p, hits) = dogleg_step(&[1.0, 0.0, 0.0, 10.0], &[1.0, 1.0], 0.5).unwrap();
         assert!(hits);
         assert!((p.norm(&mut ()) - 0.5).abs() < 1e-15);
         let t = (p[0] + 2.0 / 11.0) / (-1.0 + 2.0 / 11.0);

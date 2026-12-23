@@ -189,7 +189,7 @@ fn load_runs() -> Vec<ReferenceRun> {
     runs
 }
 
-fn replay(problem: &Problem) -> TrustExactState {
+fn replay(problem: &Problem) -> TrustExactState<Vec<f64>> {
     let cfg = TrustRegionConfig::new(
         problem.gtol,
         problem.initial_trust_radius,
@@ -198,17 +198,17 @@ fn replay(problem: &Problem) -> TrustExactState {
         200 * problem.n.max(1),
     )
     .expect("valid config");
-    let mut state = TrustExactState::new(&cfg, problem.x0.to_vec());
+    let mut state = TrustExactState::new(&cfg, &mut (), problem.x0.to_vec());
     loop {
         match state.ask() {
             TrustExactStep::Evaluate { x } => {
                 let f = (problem.fun)(x);
                 let g = (problem.grad)(x);
-                state.tell(&cfg, f, &g);
+                state.tell(&cfg, &mut (), f, &g);
             }
             TrustExactStep::Hessian { x } => {
                 let h = (problem.hess)(x);
-                state.tell_hessian(&cfg, &h);
+                state.tell_hessian(&cfg, &mut (), &h);
             }
             TrustExactStep::Converged(_) => break,
         }

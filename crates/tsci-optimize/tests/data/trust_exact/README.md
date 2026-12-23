@@ -31,6 +31,8 @@ Produced on macOS 15.6.1 arm64, Python 3.12.11, SciPy 1.16.3, NumPy 2.3.5.
   evaluated at every trial point (when `m_proposed = subproblem(x_proposed, ...)`
   is created before the acceptance decision), not just accepted ones. This
   differs from dogleg where the Hessian is lazy and cached on rejected steps.
+  A run that stops at `x0` (`nit` = 0) is the exception: the port requests no
+  Hessian (`nhev` = 0), where SciPy reports 1. No recorded run does this.
 
 ## Algorithm
 

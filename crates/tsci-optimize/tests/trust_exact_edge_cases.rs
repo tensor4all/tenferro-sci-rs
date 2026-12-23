@@ -5,23 +5,24 @@
 use tsci_optimize::trust_region::{
     minimize_trust_exact, Termination, TrustExactState, TrustExactStep, TrustRegionConfig,
 };
+use tsci_optimize::Vector;
 
 fn run(
     cfg: &TrustRegionConfig,
     x0: Vec<f64>,
     mut fg: impl FnMut(&[f64]) -> (f64, Vec<f64>),
     mut hess: impl FnMut(&[f64]) -> Vec<f64>,
-) -> TrustExactState {
-    let mut state = TrustExactState::new(cfg, x0);
+) -> TrustExactState<Vec<f64>> {
+    let mut state = TrustExactState::new(cfg, &mut (), x0);
     loop {
         match state.ask() {
             TrustExactStep::Evaluate { x } => {
                 let (f, g) = fg(x);
-                state.tell(cfg, f, &g);
+                state.tell(cfg, &mut (), f, &g);
             }
             TrustExactStep::Hessian { x } => {
                 let h = hess(x);
-                state.tell_hessian(cfg, &h);
+                state.tell_hessian(cfg, &mut (), &h);
             }
             TrustExactStep::Converged(_) => return state,
         }
@@ -149,11 +150,104 @@ fn collapsed_damping_interval_does_not_hang() {
     // Cholesky factor and the correction to λ is zero. The step must still be the global minimizer
     // of the model, a unit step to the boundary.
     let cfg = TrustRegionConfig::new(1e-21, 1.0, 1000.0, 0.15, 1).unwrap();
-    let mut state = TrustExactState::new(&cfg, vec![0.0]);
-    state.tell(&cfg, 0.0, &[1e-20]);
-    state.tell_hessian(&cfg, &[-1.0]);
+    let mut state = TrustExactState::new(&cfg, &mut (), vec![0.0]);
+    state.tell(&cfg, &mut (), 0.0, &vec![1e-20]);
+    state.tell_hessian(&cfg, &mut (), &[-1.0]);
     match state.ask() {
         TrustExactStep::Evaluate { x } => assert_eq!(x[0].abs(), 1.0),
         step => panic!("expected a trial point, got {step:?}"),
     }
+}
+
+#[test]
+fn tiny_trust_radius_ends_with_a_linalg_error() {
+    // ‖g‖/Δ overflows, so no damping factor can be represented.
+    let cfg = TrustRegionConfig::new(1e-4, 1e-320, 1000.0, 0.15, 10).unwrap();
+    let state = run(&cfg, vec![1.0], half_square, |_| vec![1.0]);
+    assert_eq!(state.termination(), Some(Termination::LinalgError));
+    assert_eq!(state.iterations(), 0);
+}
+
+#[test]
+fn shrinking_trust_radius_ends_with_a_linalg_error() {
+    // Every trial point is worse, so each iteration quarters the radius until the
+    // damping factor overflows.
+    let cfg = TrustRegionConfig::new(1e-4, 1.0, 1000.0, 0.15, 10_000).unwrap();
+    let fg = |x: &[f64]| (if x[0] == 0.0 { 0.0 } else { 1.0 }, vec![1.0]);
+    let state = run(&cfg, vec![0.0], fg, |_| vec![1.0]);
+    assert_eq!(state.termination(), Some(Termination::LinalgError));
+    assert!(state.iterations() < 1_000, "{}", state.iterations());
+    assert_eq!(state.x(), &[0.0]);
+}
+
+/// A host vector that is not `Vec<f64>`; its context counts the operations.
+#[derive(Clone, Debug, PartialEq)]
+struct Counted(Vec<f64>);
+
+impl AsRef<[f64]> for Counted {
+    fn as_ref(&self) -> &[f64] {
+        &self.0
+    }
+}
+
+impl AsMut<[f64]> for Counted {
+    fn as_mut(&mut self) -> &mut [f64] {
+        &mut self.0
+    }
+}
+
+impl Vector for Counted {
+    type Ctx = usize;
+    fn axpy(&mut self, ctx: &mut usize, a: f64, x: &Self) {
+        *ctx += 1;
+        self.0.axpy(&mut (), a, &x.0);
+    }
+    fn scale(&mut self, ctx: &mut usize, a: f64) {
+        *ctx += 1;
+        self.0.scale(&mut (), a);
+    }
+    fn dot(&self, ctx: &mut usize, x: &Self) -> f64 {
+        *ctx += 1;
+        self.0.dot(&mut (), &x.0)
+    }
+    fn norm(&self, ctx: &mut usize) -> f64 {
+        *ctx += 1;
+        self.0.norm(&mut ())
+    }
+    fn norm_inf(&self, ctx: &mut usize) -> f64 {
+        *ctx += 1;
+        self.0.norm_inf(&mut ())
+    }
+    fn norm_l1(&self, ctx: &mut usize) -> f64 {
+        *ctx += 1;
+        self.0.norm_l1(&mut ())
+    }
+    fn dim(&self) -> usize {
+        self.0.len()
+    }
+}
+
+#[test]
+fn any_host_vector_type_runs_on_the_callers_context() {
+    let cfg = TrustRegionConfig::scipy_default(2);
+    let mut ops = 0;
+    let mut state = TrustExactState::new(&cfg, &mut ops, Counted(vec![-1.2, 1.0]));
+    loop {
+        match state.ask() {
+            TrustExactStep::Evaluate { x } => {
+                let (f, g) = rosenbrock(x.as_ref());
+                state.tell(&cfg, &mut ops, f, &Counted(g));
+            }
+            TrustExactStep::Hessian { x } => {
+                let h = rosenbrock_hess(x.as_ref());
+                state.tell_hessian(&cfg, &mut ops, &h);
+            }
+            TrustExactStep::Converged(_) => break,
+        }
+    }
+    let expected = run(&cfg, vec![-1.2, 1.0], rosenbrock, rosenbrock_hess);
+    assert_eq!(state.termination(), Some(Termination::GradTol));
+    assert_eq!(&state.x().0, expected.x());
+    assert_eq!(state.iterations(), expected.iterations());
+    assert!(ops > 0);
 }
