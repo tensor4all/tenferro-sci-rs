@@ -1,6 +1,6 @@
 //! Spherical Bessel functions of integer order and their derivatives
-//! (SciPy's `spherical_jn`, `spherical_yn`, `spherical_in`, `spherical_kn`) for
-//! real arguments. The engine is `generic/spherical_bessel.rs`.
+//! (SciPy's `spherical_jn`, `spherical_yn`, `spherical_in`, `spherical_kn`) and the
+//! Riccati–Bessel functions (`riccati_jn`, `riccati_yn`) for real arguments. The engine is `generic/spherical_bessel.rs`.
 
 use crate::generic::spherical_bessel as g;
 use crate::Real;
@@ -171,4 +171,63 @@ pub fn spherical_kn<T: Real>(n: i64, x: T) -> T {
 /// ```
 pub fn spherical_kn_derivative<T: Real>(n: i64, x: T) -> T {
     g::kn_derivative(n, x)
+}
+
+/// The Riccati–Bessel functions of the first kind `u_i(x) = x j_i(x)` and their derivatives
+/// `u_i'(x)` for all orders `i = 0..=n` (`scipy.special.riccati_jn`), with `j_i` as
+/// [`spherical_jn`]: `(values, derivatives)`, each of length `n + 1`.
+///
+/// Real `x` of either sign, `u_i(-x) = (-1)^(i+1) u_i(x)`. At `x = 0` every value is 0 and the
+/// derivatives are `1, 0, 0, ...`. NaN for a NaN argument and at `x = ±∞`, where the functions
+/// oscillate without a limit.
+///
+/// **Accuracy** (tested against high-precision references up to order 2500, `ε = 2^-52` for `f64`
+/// and `2^-104` for `Df64`): `(8 + i) ε M`, where `M = abs(u_i)` for `x <= i + 1/2` and
+/// `M = sqrt(u_i^2 + v_i^2)` beyond, `v_i = x y_i(x)`: relative where `u_i` is monotonic, absolute
+/// next to the zeros. For a derivative `M` is the sum of those of `u_i` and `u_i'`. Subnormal
+/// results add `4 + i/x` units of the smallest subnormal.
+///
+/// **Work:** about `2n` recurrence steps, a few hundred more next to `x = n`.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::riccati_jn;
+///
+/// // u_0(x) = sin(x), u_1(x) = sin(x)/x - cos(x)
+/// let (u, du) = riccati_jn(1, 2.0_f64);
+/// assert!((u[0] - 2.0_f64.sin()).abs() < 1e-15);
+/// assert!((u[1] - (2.0_f64.sin() / 2.0 - 2.0_f64.cos())).abs() < 1e-15);
+/// assert!((du[0] - 2.0_f64.cos()).abs() < 1e-15);
+/// ```
+pub fn riccati_jn<T: Real>(n: usize, x: T) -> (Vec<T>, Vec<T>) {
+    g::riccati_j(n, x)
+}
+
+/// The Riccati–Bessel functions of the second kind `v_i(x) = x y_i(x)` and their derivatives
+/// `v_i'(x)` for all orders `i = 0..=n` (`scipy.special.riccati_yn`), with `y_i` as
+/// [`spherical_yn`]: `(values, derivatives)`, each of length `n + 1`. As in SciPy there is no minus
+/// sign in the definition.
+///
+/// Real `x` of either sign, `v_i(-x) = (-1)^i v_i(x)`. At `x = 0` (of either sign) the limits from
+/// the right: `v_0 = -1`, `v_0' = 0`, and `-∞` and `+∞` for `i >= 1`, also on overflow for
+/// `x > 0`. NaN as [`riccati_jn`]. SciPy returns `-1e300` and `1e300` for these infinities, and
+/// also for every `x < 0` (`docs/upstream-issues.md`).
+///
+/// Accuracy as [`riccati_jn`], with the roles of `u_i` and `v_i` exchanged. **Work:** `n`
+/// recurrence steps.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::riccati_yn;
+///
+/// // v_0(x) = -cos(x), v_1(x) = -cos(x)/x - sin(x)
+/// let (v, dv) = riccati_yn(1, 2.0_f64);
+/// assert!((v[0] + 2.0_f64.cos()).abs() < 1e-15);
+/// assert!((v[1] + 2.0_f64.cos() / 2.0 + 2.0_f64.sin()).abs() < 1e-15);
+/// assert!((dv[0] - 2.0_f64.sin()).abs() < 1e-15);
+/// ```
+pub fn riccati_yn<T: Real>(n: usize, x: T) -> (Vec<T>, Vec<T>) {
+    g::riccati_y(n, x)
 }
