@@ -35,7 +35,7 @@ tinyvec = { version = "1", features = ["alloc"] }
 tropical-gemm = { version = "0.2", default-features = false }
 
 # Exact pin: the families it provides are re-exported by `tsci-specials`.
-few_special_functions = "=0.2.2"
+few_special_functions = "=0.2.3"
 # Exact pin: re-exported by `tenferro-krylov`, so a user needs one dependency (#105).
 krylov = "=0.4.0"
 # The public complex scalar of `tsci-interpolate`; the same type as `colmat::c64`, which colmat already requires (0.4.x).

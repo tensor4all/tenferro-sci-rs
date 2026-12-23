@@ -292,7 +292,7 @@
 //! [`voigt`], [`parabolic_cylinder`], [`struve`], [`jahnke_emden`] and [`mathieu`]
 //! are re-exported from
 //! [`few_special_functions`](https://crates.io/crates/few_special_functions)
-//! 0.2.2, pinned exactly in the workspace manifest. They take `f64` (some also
+//! 0.2.3, pinned exactly in the workspace manifest. They take `f64` (some also
 //! `Complex64` from `num-complex` 0.4) and have no `Df64` form. Domain errors
 //! give NaN, as above. Each function that iterates also has a `*_checked` form
 //! that returns [`SpecialError`] when an iteration reaches its cap; the plain
@@ -321,6 +321,7 @@
 //! | [`parabolic_cylinder`] | `U`, `V`, `D_ν` and derivatives | 176, 54 | 1.8e-13 |
 //! | [`parabolic_cylinder`] | `W` and its derivative | 48 | 4.6e-11 |
 //! | [`struve`] | `H_ν(x)`, `L_ν(x)` of real order | 162, 150 | 3.7e-13 (6.6e-14 for \|ν\| ≤ 50) |
+//! | [`struve`] | the same for `100 < \|ν\| ≤ 10000` | 50, 50 | 1.4e-11 |
 //! | [`jahnke_emden`] | `Λ_ν(x)` and its derivative | 124 | 1.4e-13 |
 //! | [`mathieu`] | `a_m(q)`, `b_m(q)` (error / max(\|a\|, m², \|q\|)) | 936 | 6.7e-16 |
 //! | [`mathieu`] | `ce_m`, `se_m` (error / max(\|value\|, 1)) and derivatives | 936 | 9.5e-15, 2.4e-14 |
@@ -328,8 +329,13 @@
 //! The [`mathieu`] functions take `x` in radians; SciPy's `mathieu_cem` and
 //! `mathieu_sem` take degrees.
 //!
+//! SciPy's `struve(v, x)` is [`struve::struve_h`] and its `modstruve(v, x)` is
+//! [`struve::struve_l`], also exported as [`modstruve`].
+//!
 //! `tests/few_special_functions.rs` checks one mpmath value per family through
-//! these re-exports.
+//! these re-exports, and `tests/struve.rs` checks xsref's `struve_h` and
+//! `struve_l` tables (1,149 rows, `f64` only) to `1e-12` relative; measured
+//! maxima 7.6e-13 and 1.8e-13.
 //!
 //! # Validation
 //!
@@ -441,6 +447,19 @@ pub use few_special_functions::{
     bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
     mathieu, parabolic_cylinder, struve, voigt, whittaker, SpecialError,
 };
+
+/// The modified Struve function `L_v(x)` of real order (`scipy.special.modstruve`,
+/// DLMF 11.2.2): [`struve::struve_l`] under SciPy's name, `f64` only.
+///
+/// ```
+/// use tsci_specials::modstruve;
+/// // L_{1/2}(x) = sqrt(2/(πx)) (cosh x − 1), DLMF 11.4.7.
+/// let x = 2.0_f64;
+/// let want = (2.0 / (core::f64::consts::PI * x)).sqrt() * (x.cosh() - 1.0);
+/// assert!((modstruve(0.5, x) - want).abs() <= 1e-14 * want);
+/// ```
+#[doc(inline)]
+pub use few_special_functions::struve::struve_l as modstruve;
 
 /// Γ(x), the gamma function (DLMF 5.2.1).
 ///
