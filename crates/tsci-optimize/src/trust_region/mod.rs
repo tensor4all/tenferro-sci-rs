@@ -43,10 +43,10 @@
 //! - `nhev` counts Hessian-vector product requests, matching SciPy's `hessp=`
 //!   path. SciPy's `hess=` path counts distinct dense Hessian evaluations
 //!   instead; the iterate sequence is the same.
-//! - [`DoglegState`] works on `Vec<f64>` directly (like [`crate::least_squares`]),
-//!   not on the generic [`crate::Vector`] trait: the dense Cholesky
-//!   factorization needs raw slice access that the BLAS-1 `Vector` trait
-//!   deliberately does not expose.
+//! - [`DoglegState`] is host-only because its state is dense: its vector type
+//!   must expose its entries (`AsRef<[f64]> + AsMut<[f64]>`), the bound
+//!   [`crate::bfgs::BfgsState`] has. [`TrustRegionState`] takes any
+//!   [`crate::Vector`].
 //!
 //! # Example
 //!
