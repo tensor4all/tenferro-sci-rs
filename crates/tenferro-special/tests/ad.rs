@@ -6,14 +6,18 @@
 //! `crates/tsci-specials/tests/data/` and the exact constants `pi^2/6`,
 //! `pi^2/2`, `-2 zeta(3)`, `pi^4/15` and `1/2` at zero.
 
+use std::any::Any;
+use std::hash::Hasher;
 use std::sync::Arc;
 
-use tenferro_ad::semantic_extension::AdValue;
+use tenferro_ad::extension::ExtensionOp;
+use tenferro_ad::semantic_extension::{AdValue, ResidualSpec};
 use tenferro_ad::{AdContext, EagerRuntime};
 use tenferro_cpu::CpuEngine;
+use tenferro_runtime::extension::ExtensionShapeContext;
 use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
 use tenferro_runtime::{
-    DType, DimExpr, ExecutionEngine, GraphCompiler, Runtime, TraceContext, TracedTensor,
+    DType, DimExpr, ExecutionEngine, GraphCompiler, Runtime, SymDim, TraceContext, TracedTensor,
 };
 use tenferro_special::{semantic_ad_rules, EagerSpecialOps, SpecialOp, TracedSpecialOps};
 use tenferro_tensor::Tensor;
@@ -350,6 +354,44 @@ fn eager_vjp_uses_the_same_rules() {
     }
 }
 
+#[derive(Debug)]
+struct UnknownSpecialPayload;
+
+impl ExtensionOp for UnknownSpecialPayload {
+    fn family_id(&self) -> &'static str {
+        tenferro_special::SPECIAL_EXTENSION_FAMILY_ID
+    }
+
+    fn payload_hash(&self, _hasher: &mut dyn Hasher) {}
+
+    fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+        other.as_any().is::<Self>()
+    }
+
+    fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+        Arc::new(Self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn input_count(&self) -> usize {
+        1
+    }
+
+    fn output_count(&self) -> usize {
+        1
+    }
+
+    fn infer_output_meta(
+        &self,
+        ctx: &mut ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+        Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
+    }
+}
+
 #[test]
 fn residual_mask_declares_output_zero_only_for_ops_that_read_it() {
     let rules = semantic_ad_rules().unwrap();
@@ -357,9 +399,30 @@ fn residual_mask_declares_output_zero_only_for_ops_that_read_it() {
     let vjp_rule = rules.lookup_primal_vjp(family).unwrap();
     let transpose_rule = rules.lookup_linear_transpose(family).unwrap();
 
+    let expected_family_mask = ResidualSpec::input(0).with_output(0);
+    assert_eq!(vjp_rule.residual_mask(), expected_family_mask);
+    assert_eq!(transpose_rule.residual_mask(), expected_family_mask);
+    assert_eq!(
+        vjp_rule.residual_mask_for_op(&UnknownSpecialPayload),
+        expected_family_mask
+    );
+    assert_eq!(
+        transpose_rule.residual_mask_for_op(&UnknownSpecialPayload),
+        expected_family_mask
+    );
+    assert_ne!(
+        vjp_rule.residual_mask_for_op(&SpecialOp::Lgamma),
+        vjp_rule.residual_mask_for_op(&SpecialOp::I0e)
+    );
+    assert_ne!(
+        transpose_rule.residual_mask_for_op(&SpecialOp::Lgamma),
+        transpose_rule.residual_mask_for_op(&SpecialOp::I0e)
+    );
+
     for (op, reads_output) in [
         (SpecialOp::Lgamma, false),
         (SpecialOp::Digamma, false),
+        (SpecialOp::Polygamma(0), false),
         (SpecialOp::Polygamma(2), false),
         (SpecialOp::I0e, true),
         (SpecialOp::I1e, true),
