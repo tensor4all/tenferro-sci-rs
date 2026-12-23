@@ -242,7 +242,7 @@ def parity():
 FILES = {"spherical_bessel.csv": mathematical, "spherical_bessel_scipy.csv": parity}
 
 
-def check(name, text):
+def check(name, text, functions=FUNCTIONS):
     """References: identical. SciPy: 1e-10 relative (libm and compiler differ between hosts)."""
     old, new = parse_csv((DATA / name).read_text()), parse_csv(text)
     if old[0] != new[0] or len(old[1]) != len(new[1]):
@@ -251,8 +251,12 @@ def check(name, text):
         for c in old[0]:
             u, v = float(a[c]), float(b[c])
             same = u == v or (math.isnan(u) and math.isnan(v))
-            if not same and name.endswith("scipy.csv") and c in FUNCTIONS:
-                same = abs(u - v) <= 1e-10 * max(abs(u), abs(v))
+            if not same and name.endswith("scipy.csv") and c in functions:
+                size = max(abs(u), abs(v))
+                if c in ("kn", "knd") and float(a["x"]) < 0:
+                    # k_n(-x) = -pi i_n(x) -+ k_n(x) cancels: k_0'(-1) = 0 is returned as rounding noise.
+                    size = max(size, math.pi * abs(float(a["in" + c[2:]])))
+                same = abs(u - v) <= 1e-10 * size
             if not same:
                 raise SystemExit(f"{name}: {c} at {a}: committed {u!r}, now {v!r}")
     print(f"{name}: {len(old[1])} rows agree")
