@@ -793,6 +793,14 @@ fn replays_scipy_test_cases() {
                 run.f
             ));
         }
+        // SciPy's `assert_allclose(x_opt, x)` of its `tol=1e-8` runs (`rtol = 1e-7`).
+        if run.id.contains("_tol_") && state.x().iter().any(|x| (x - 1.0).abs() > 1e-7) {
+            errors.push(format!(
+                "{}: x = {:?} is not the optimum",
+                run.id,
+                state.x()
+            ));
+        }
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }

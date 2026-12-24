@@ -237,26 +237,54 @@ fn gradient_very_close_to_zero() {
 /// Rows of the random entries whose step differs from SciPy's only because of its old factor.
 const STALE_ROWS: usize = 6;
 
-/// The random entry (problem, radius) whose accurate solve has two minimizers, mirror images
-/// in the eigenvector `v` of the smallest eigenvalue, of which SciPy returns one and the port
-/// may return the other. `g` is orthogonal to `v` (the hard case), so both reach the same model
-/// value and length, and rounding decides between them.
-const MIRRORED_ROW: (&str, f64) = ("hard_3", 3.3);
-
-/// `p` reflected in the eigenvector of the smallest eigenvalue of the symmetric `h`, after a
-/// check that `g` is orthogonal to that eigenvector.
-fn mirrored(h: &[f64], g: &[f64], p: &[f64]) -> Vec<f64> {
-    let n = g.len();
-    let eigen = Mat::from_fn(n, n, |i, j| h[i + j * n])
+/// The eigenvalues of the symmetric `h` in nondecreasing order, and its eigenvectors.
+fn eigen(h: &[f64], n: usize) -> (Vec<f64>, Vec<Vec<f64>>) {
+    let evd = Mat::from_fn(n, n, |i, j| h[i + j * n])
         .self_adjoint_eigen(Side::Lower, Par::Seq)
         .unwrap();
-    // Eigenvalues are in nondecreasing order.
-    let v: Vec<f64> = (0..n).map(|i| eigen.U()[(i, 0)]).collect();
-    let g_along_v = g.to_vec().dot(&mut (), &v);
-    assert!(g_along_v.abs() < 1e-12, "g·v = {g_along_v:e}");
+    let values = (0..n).map(|i| evd.S().column_vector()[i]).collect();
+    let vectors = (0..n)
+        .map(|j| (0..n).map(|i| evd.U()[(i, j)]).collect())
+        .collect();
+    (values, vectors)
+}
+
+/// `p` reflected in the hyperplane orthogonal to the unit vector `v`.
+fn reflected(p: &[f64], v: &Vec<f64>) -> Vec<f64> {
     let mut q = p.to_vec();
-    q.axpy(&mut (), -2.0 * p.to_vec().dot(&mut (), &v), &v);
+    q.axpy(&mut (), -2.0 * p.to_vec().dot(&mut (), v), v);
     q
+}
+
+/// A step and whether it hits the boundary.
+type Step<'a> = (&'a [f64], bool);
+
+/// Whether `ours` is the other minimizer of the subproblem that `recorded` solves.
+///
+/// In the hard case the smallest eigenvalue of `H` is negative and `g` is orthogonal to its
+/// eigenvector `v`, so a boundary step and its reflection in `v` have the same length and model
+/// value: both are minimizers, and rounding picks one. SciPy's choice depends on the BLAS kernel.
+/// Accepted only for an accurate solve of a `hard_*` problem, both steps on the boundary, a
+/// simple negative smallest eigenvalue, `g·v` at rounding level, and the reflected step within
+/// the same `1.5e-6` as any other.
+fn is_mirrored(
+    name: &str,
+    accurate: bool,
+    h: &[f64],
+    g: &[f64],
+    ours: Step,
+    recorded: Step,
+) -> bool {
+    if !(accurate && name.starts_with("hard_") && ours.1 && recorded.1) {
+        return false;
+    }
+    let (values, vectors) = eigen(h, g.len());
+    let simple = values[1] - values[0] > 1e-8 * values[0].abs().max(1.0);
+    let g_along_v = g.to_vec().dot(&mut (), &vectors[0]);
+    values[0] < 0.0
+        && simple
+        && g_along_v.abs() < 1e-12
+        && almost_equal(ours.0, &reflected(recorded.0, &vectors[0]), 6)
 }
 
 /// The data rows of a generated CSV, without `#` lines and the column names.
@@ -337,11 +365,19 @@ fn random_entries() {
             // the new factor assigned it gives our step.
             if hits(r[8]) && same(r[9], r[10]) {
                 stale.push(at);
-            } else if accurate
-                && (name, radius) == MIRRORED_ROW
-                && step.hits_boundary == hits(r[7])
-                && almost_equal(&step.p, &mirrored(h, g, &vector(r[6])), 6)
-            {
+            } else if is_mirrored(
+                name,
+                accurate,
+                h,
+                g,
+                (&step.p, step.hits_boundary),
+                (&vector(r[6]), hits(r[7])),
+            ) {
+                let j_scipy = model(h, g, &vector(r[6]));
+                assert!(
+                    (j - j_scipy).abs() <= 8.0 * EPS * j_scipy.abs().max(1.0),
+                    "{at}: model {j:e}, SciPy's {j_scipy:e}"
+                );
                 println!("mirrored minimizer: {at}");
             } else {
                 failures.push(format!(
@@ -361,4 +397,49 @@ fn random_entries() {
         failures.join("\n")
     );
     assert_eq!(stale.len(), STALE_ROWS, "{stale:#?}");
+}
+
+/// Negative controls of [`is_mirrored`].
+#[test]
+fn reflection_is_refused_outside_the_hard_case() {
+    let problems: Vec<Vec<&str>> = rows(include_str!(
+        "../../../tests/data/trust_exact/subproblem_problems.csv"
+    ))
+    .collect();
+    // `(H, g)`, the eigenvectors of `H` and SciPy's accurate boundary step at radius 3.3.
+    let case = |name: &str| {
+        let problem = problems.iter().find(|r| r[0] == name).unwrap();
+        let (h, g) = (vector(problem[1]), vector(problem[2]));
+        let row = rows(include_str!(
+            "../../../tests/data/trust_exact/subproblem_solves.csv"
+        ))
+        .find(|r| r[0] == name && r[1] == "3.3" && r[2] == "none")
+        .unwrap();
+        assert_eq!(row[7], "true", "{name}");
+        let (_, vectors) = eigen(&h, g.len());
+        (h, g, vectors, vector(row[6]))
+    };
+    let check = |name: &str, accurate: bool, k: usize| {
+        let (h, g, vectors, p) = case(name);
+        let other = reflected(&p, &vectors[k]);
+        assert!(!almost_equal(&other, &p, 6), "{name}: a different step");
+        is_mirrored(name, accurate, &h, &g, (&other, true), (&p, true))
+    };
+    assert!(check("hard_3", true, 0));
+    // Not an accurate solve.
+    assert!(!check("hard_3", false, 0));
+    // A wrong step: the reflection in another eigenvector.
+    assert!(!check("hard_3", true, 1));
+    // An easy problem, by its name and, under a hard name, by `g·v`.
+    assert!(!check("easy_3", true, 0));
+    let (h, g, vectors, p) = case("easy_3");
+    let other = reflected(&p, &vectors[0]);
+    assert!(!is_mirrored(
+        "hard_3",
+        true,
+        &h,
+        &g,
+        (&other, true),
+        (&p, true)
+    ));
 }
