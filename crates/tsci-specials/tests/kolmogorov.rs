@@ -488,19 +488,23 @@ mod df64 {
             // Condition number of the inverse at the reference, from the smaller
             // tail `q` and the density there.
             let q = r.x.hi().min((Df64::from(1.0) - r.x).hi());
+            if q == 0.0 {
+                // `p = 0` or `1`: an exact value.
+                return floor;
+            }
             let slope = if r.name.starts_with("kolm") {
                 kolmogp(r.want).hi().abs()
             } else {
                 smirnovp(r.n, r.want).hi().abs()
             };
-            let kappa = relative(q) / (64.0 * U) / (w.abs() * slope);
-            assert!(
-                kappa.is_finite(),
-                "{}({}, {:e})",
-                r.name,
-                r.n,
-                r.x.hi()
-            );
+            // A reference rounded to 1 (within 1e-150 of the root) has density
+            // 0: no conditioning term there.
+            let kappa = if slope == 0.0 && w == 1.0 {
+                0.0
+            } else {
+                relative(q) / (64.0 * U) / (w.abs() * slope)
+            };
+            assert!(kappa.is_finite(), "{}({}, {:e})", r.name, r.n, r.x.hi());
             return 64.0 * U * w.abs() * (1.0 + kappa) + floor;
         }
         let mut b = relative(w) + floor;
@@ -641,9 +645,10 @@ mod df64 {
         let mut close = |name: &str, n: i64, x: Df64, side: Df64, slope: Df64, p: Df64| {
             let q = p.hi().min((one - p).hi());
             // A root at 1 or next to it may be unrepresentable.
-            let allowed = 64.0
-                * U
-                * ((x * slope).hi().abs() + relative(q) / (64.0 * U) + relative(p.hi()) / (64.0 * U));
+            let allowed = 64.0 * U * (x * slope).hi().abs()
+                + relative(q)
+                + relative(p.hi())
+                + 4.0 * f64::from_bits(1);
             let error = (side - p).hi().abs();
             worst = worst.max(error / allowed);
             assert!(

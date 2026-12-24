@@ -58,15 +58,19 @@ pub(super) fn airy<T: Real>(z: T) -> T {
 
 /// `phase` modulo `2 pi`, converted to the scalar type.
 fn reduce<T: Real>(phase: B, pi: &B, p: usize, cc: &mut Consts) -> T {
-    let reduced = phase.rem(&pi.mul(&B::from_f64(2., p), p, R::ToEven));
-    let Ok((sign, digits, exp)) = reduced.convert_to_radix(Radix::Bin, R::ToEven, cc) else {
+    to_scalar(&phase.rem(&pi.mul(&B::from_f64(2., p), p, R::ToEven)), cc)
+}
+
+/// The leading 192 bits of a finite `value`, in the scalar type.
+pub(super) fn to_scalar<T: Real>(value: &B, cc: &mut Consts) -> T {
+    let Ok((sign, digits, exp)) = value.convert_to_radix(Radix::Bin, R::ToEven, cc) else {
         return T::nan();
     };
     let mut out = T::zero();
     for (j, chunk) in digits.chunks(48).take(4).enumerate() {
         let n = chunk.iter().fold(0_u64, |a, &b| (a << 1) | u64::from(b));
-        let scale = 2_f64.powi(exp - (j * 48 + chunk.len()) as i32);
-        out = out + T::from_dd(n as f64 * scale, 0.);
+        let shift = exp - (j * 48 + chunk.len()) as i32;
+        out = out + super::ldexp(T::from_dd(n as f64, 0.), shift);
     }
     if sign == Sign::Neg {
         -out
