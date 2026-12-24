@@ -362,6 +362,58 @@ fn i_any_order<T: Real>(v: T, x: T, scaled: bool) -> Sc<T> {
     i.add(kv.scale(mul(T::FRAC_2_PI(), s)))
 }
 
+/// Whether the term `I_{v+shift}(x)` of a derivative sum needs the unrounded
+/// order: a negative order, `v` within `1/256` of an integer, an inexact sum
+/// `v + shift`. The caller evaluates every other term at that one sum, not at
+/// another rounding of it.
+/// Next to a negative integer `I` is sensitive to the order: `1e-17 - 1` is
+/// `-1`, and `I_{-1+1e-17} - I_1 = (2/π) sin(π 1e-17) K_1` is `2e-9` at
+/// `x = 1e-8`, against `I_1 = 5e-9`.
+pub(crate) fn needs_unrounded<T: Real>(v: T, shift: i32) -> bool {
+    let m = k::<T>(f64::from(shift));
+    let order = v + m;
+    v.is_finite()
+        && v != v.floor()
+        && order < T::zero()
+        && order - m != v
+        && (v - v.round()).abs() < k(1. / 256.)
+}
+
+/// `sin πa` of `a = -(v + shift)`, from the unrounded `v`.
+pub(crate) fn reflected_sine<T: Real>(v: T, shift: i32) -> T {
+    let s = sinpi(v);
+    if shift % 2 == 0 {
+        -s
+    } else {
+        s
+    }
+}
+
+/// `I_{v+shift}(x)` as a scaled number, which neither overflows nor underflows,
+/// for finite `v` and finite `x != 0` (`x < 0` for an integer `v` only). The
+/// order is not rounded where that matters (`needs_unrounded`).
+pub(crate) fn i_shifted_sc<T: Real>(v: T, shift: i32, x: T) -> Sc<T> {
+    let order = v + k::<T>(f64::from(shift));
+    let ax = x.abs();
+    let mut value = if needs_unrounded(v, shift) {
+        let a = -order;
+        let weight = mul(T::FRAC_2_PI(), reflected_sine(v, shift));
+        i_positive(a, ax, false).add(k_positive(a, ax, false).scale(weight))
+    } else {
+        i_any_order(order, ax, false)
+    };
+    let half = order * k(0.5);
+    if x < T::zero() && order == order.floor() && half != half.floor() {
+        value.m = -value.m;
+    }
+    value
+}
+
+/// `K_{v+shift}(x)` as a scaled number, for finite `v` and finite `x > 0`.
+pub(crate) fn k_shifted_sc<T: Real>(v: T, shift: i32, x: T) -> Sc<T> {
+    k_positive((v + k::<T>(f64::from(shift))).abs(), x, false)
+}
+
 /// `I_v(x)`, or `e^(-abs(x)) I_v(x)` if `scaled`.
 ///
 /// Special values follow SciPy 1.16.3 (`iv`, `ive`): `iv(±inf, x) = 0`, NaN for infinite `x`
