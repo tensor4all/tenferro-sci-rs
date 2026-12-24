@@ -55,3 +55,6 @@ complex_hyp2f1_cancel.csv, imported by scripts/import_xsref.py from scipy/xsref
 c5fde949accb98bcad515b19af1cd64bed8cb19d, including the
 transform_cancellation/hyp2f1 table. Mathematical oracle columns are generated
 independently with mpmath; original inputs, outputs and tolerances are retained.
+
+Scope also includes tests/data/xsref/it1j0y0_*.csv, it2j0y0_*.csv, it1i0k0_*.csv, it2i0k0_*.csv and
+itairy_*.csv, imported from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d by scripts/import_xsref.py.

@@ -45,6 +45,7 @@ import mpmath as mp
 from incomplete_gamma_reference import gamma_ratio, gamma_inverse, record_cases
 import besselpoly_reference
 import gen_struve_integrals_reference as struve_reference
+import gen_bessel_integrals_reference as bessel_integrals_reference
 import pyarrow.parquet as pq
 
 BASE_PREC = 256
@@ -1232,6 +1233,20 @@ FUNCS += [
     (name, name, "d-d", lambda x, name=name: struve_reference.reference(name, x), 0)
     for name in struve_reference.FUNCTIONS
 ]
+# The integrals of the Bessel functions of order 0 and of the Airy functions (#13): xsref's
+# tables it1j0y0, it2j0y0, it1i0k0, it2i0k0 (two outputs) and itairy (four), one file per output.
+for _first, (_table, _sig, _outputs) in zip((0, 2, 4, 6, 8), (
+    ("it1j0y0", "d-d_d", "jy"),
+    ("it2j0y0", "d-d_d", "jy"),
+    ("it1i0k0", "d-d_d", "ik"),
+    ("it2i0k0", "d-d_d", "ik"),
+    ("itairy", "d-d_d_d_d", ("apt", "bpt", "ant", "bnt")),
+)):
+    for _col, _output in enumerate(_outputs):
+        FUNCS.append((
+            f"{_table}_{_output}", _table, _sig,
+            lambda x, n=_first + _col: bessel_integrals_reference.reference(x)[n], _col,
+        ))
 
 
 def _struve_ref(sign):
