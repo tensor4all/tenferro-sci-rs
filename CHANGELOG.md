@@ -9,6 +9,7 @@ All library crates of this workspace are released at 0.18.0 (`tenferro-gpu-smoke
 ### tenferro 0.17
 
 - The `tenferro-*` crates of this workspace now depend on the tenferro 0.17 crates instead of 0.16 (#256).
+- `tenferro-ext-tropical`: adapted to tenferro 0.17's extension interface; its prepared operations no longer store or return a `SpecializationProjection` (#256).
 - `tenferro-special`: the reverse rules declare the saved primal output as a residual only for `I0e` and `I1e`, using tenferro 0.17's per-op `residual_mask_for_op`. `Lgamma`, `Digamma` and `Polygamma` no longer keep their output alive until backward (#256).
 - `tenferro-special`: the `I0e`/`I1e` VJPs read the saved output instead of emitting the same op again (#236).
 
