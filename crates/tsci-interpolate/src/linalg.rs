@@ -13,6 +13,7 @@ use colmat::linalg::gevd::{gevd_cplx, gevd_real, gevd_scratch};
 use colmat::linalg::lu::tridiagonal::{solve_in_place, solve_in_place_scratch};
 use colmat::linalg::matmul::matmul;
 use colmat::mat::{Mat, MatMut, MatRef};
+use colmat::reborrow::ReborrowMut;
 use colmat::traits::ComplexField;
 use colmat::{Accum, Par};
 use num_complex::Complex;
@@ -347,6 +348,37 @@ pub(crate) fn banded_cholesky_solve(
         MemStack::new(&mut buffer),
     );
     Ok(())
+}
+
+/// Solves the least-squares problem `min ||A X - B||` for a real `m x n` matrix `A` with `nz` consecutive nonzeros per row,
+/// by colmat's banded QR (Givens rotations and back substitution). `packed` is `m x nz`: `packed[(i, l)]` is
+/// `A[i, offsets[i] + l]`; `rhs` holds `B` (`m` rows). `offsets` do not decrease, `offsets[i] + nz <= n`, and
+/// `offsets[i] <= i` for `i < n` (colmat panics otherwise). On success the first `n` rows of `rhs` are `X`; `packed` is
+/// overwritten by `R`. An exactly zero diagonal of `R` is reported as `Err(column)`.
+pub(crate) fn banded_qr_solve(
+    packed: MatMut<'_, f64>,
+    offsets: &[usize],
+    n: usize,
+    mut rhs: MatMut<'_, f64>,
+) -> Result<(), usize> {
+    use colmat::linalg::qr::banded::{qr_in_place, BandedQrError};
+    // neither step needs workspace
+    let factor = qr_in_place(
+        packed,
+        offsets,
+        n,
+        rhs.rb_mut(),
+        0,
+        Par::Seq,
+        MemStack::new(&mut []),
+    );
+    factor
+        .solve_in_place(rhs, Par::Seq, MemStack::new(&mut []))
+        .map_err(|error| match error {
+            BandedQrError::ZeroDiagonal { index } => index,
+            // `BandedQrError` is non-exhaustive; any future variant is also a failed solve.
+            _ => 0,
+        })
 }
 
 /// Solves `A X = B` in place for a real dense `n x n` matrix (column-major `a`) with colmat's partially pivoted LU; `rhs` holds the

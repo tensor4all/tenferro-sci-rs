@@ -29,6 +29,12 @@
 //!   second the rounding of the right-hand side. (`A` has nonnegative entries, so the rounding of `N` itself is
 //!   covered by `cond_1(N) ||c||_1` as well.) The generator records `cond_1(N)`, `||N^-1||_1` and `||A^T W^2 |y| ||_1`
 //!   from SciPy's own basis evaluation and `numpy.linalg`.
+//! * `make_lsq_spline` (QR): least-squares perturbation theory (Higham, Accuracy and Stability of Numerical Algorithms,
+//!   2nd ed., Theorems 19.10 and 20.1). Givens QR is backward stable column by column, so the computed `c` solves a
+//!   problem with `||dA|| <= K eps ||A||` and `||db|| <= K eps ||b||`, `A = W A`, `b = W y`; to first order
+//!   `||dc||_2 <= K eps (cond_2(A) ||c||_2 + (||b||_2 + cond_2(A) ||r||_2) / sigma_min(A))`, `r = b - A c`, for each
+//!   batch entry. The crate is compared with this bound against the mpmath solution, and with twice this bound against
+//!   SciPy, whose own QR has the same error. The generator records `cond_2`, `sigma_min`, `||b||` and `||r||`.
 //! * `make_smoothing_spline`: for a fixed `lam` SciPy solves a pentadiagonal system `M = X + lam wE` for natural-spline
 //!   coefficients `c` by a backward-stable banded LU, so its rounding error is at most `K eps cond_1(M) ||c||_1`. The crate
 //!   solves another, better conditioned system (its own error is bounded in `bspline_smoothing_exact.rs`), so the difference
@@ -851,6 +857,209 @@ fn lsq_rows_match_scipy() {
         rows.len()
     );
     worst.print("lsq.csv");
+}
+
+fn check_qr_row<T: Conv>(worst: &mut Worst, r: &Row) {
+    let id = r.get("id").to_string();
+    assert_eq!(r.get("method"), "qr", "{id}");
+    let k: usize = r.get("k").parse().unwrap();
+    let x = r.values("x");
+    let t = r.values("t");
+    let w = r.values("w");
+    let batch_shape = r.batch_shape();
+    let batch: usize = batch_shape.iter().product();
+    let y: Vec<T> = convert(&r.complex_values("y"));
+    let weights = if w.is_empty() { None } else { Some(&w[..]) };
+    let result = make_lsq_spline(&x, &y, &batch_shape, &t, k, weights, LsqMethod::Qr);
+    if r.get("status") == "error" {
+        let error = result.expect_err(&id);
+        assert_eq!(variant(&error), r.get("rust_error"), "{id}: {error}");
+        return;
+    }
+    let spl = result.unwrap_or_else(|e| panic!("{id}: {e}"));
+    assert_eq!(spl.knots(), t.as_slice(), "{id}: the knots are the input");
+    assert_eq!(spl.degree(), k, "{id}");
+    let nt = t.len() - k - 1;
+    let exact: Vec<T> = convert(&r.complex_values("exact_c"));
+    let scipy: Vec<T> = convert(&r.complex_values("out_c"));
+    assert_eq!(spl.coefficients().len(), nt * batch, "{id}");
+    assert_eq!(exact.len(), nt * batch, "{id}");
+    let cond: f64 = r.get("cond2").parse().unwrap();
+    let smin: f64 = r.get("smin").parse().unwrap();
+    let (bnorm, rnorm) = (r.values("bnorm"), r.values("rnorm"));
+    assert_eq!((bnorm.len(), rnorm.len()), (batch, batch), "{id}");
+    // the bound is first order in `K eps cond`
+    assert!(K * EPS * cond < 1e-2, "{id}: cond {cond:e}");
+    let scale: Vec<f64> = (0..batch)
+        .map(|e| {
+            let cnorm = (0..nt)
+                .map(|i| exact[i * batch + e].abs().powi(2))
+                .sum::<f64>()
+                .sqrt();
+            cond * cnorm + (bnorm[e] + cond * rnorm[e]) / smin
+        })
+        .collect();
+    compare(
+        worst,
+        "qr coefficients vs mpmath",
+        &id,
+        spl.coefficients(),
+        &exact,
+        |i| Some(scale[i % batch]),
+    );
+    compare(
+        worst,
+        "qr coefficients vs SciPy",
+        &id,
+        spl.coefficients(),
+        &scipy,
+        |i| Some(2.0 * scale[i % batch]),
+    );
+    let q = r.values("query");
+    let nu_max: usize = r.get("nu_max").parse().unwrap();
+    let want: Vec<T> = convert(&r.complex_values("eval"));
+    let mode = spl.extrapolate();
+    let block = q.len() * batch;
+    assert_eq!(want.len(), (nu_max + 1) * block, "{id}");
+    for nu in 0..=nu_max {
+        let got = spl.eval_with(&q, nu, None);
+        compare(
+            worst,
+            "qr values vs SciPy",
+            &id,
+            &got,
+            &want[nu * block..(nu + 1) * block],
+            |i| {
+                basis_sum(spl.knots(), k, q[i / batch], mode, nu)
+                    .map(|s| 2.0 * s * scale[i % batch])
+            },
+        );
+    }
+}
+
+#[test]
+fn lsq_qr_rows_match_scipy_and_mpmath() {
+    let rows = read_rows("lsq_qr.csv");
+    let mut worst = Worst::default();
+    let (mut ok, mut errors) = (0, 0);
+    for r in &rows {
+        if r.get("status") == "error" {
+            errors += 1;
+        } else {
+            ok += 1;
+        }
+        if r.is_complex() {
+            check_qr_row::<C64>(&mut worst, r);
+        } else {
+            check_qr_row::<f64>(&mut worst, r);
+        }
+    }
+    eprintln!(
+        "lsq_qr.csv: {} rows checked ({ok} results, {errors} errors)",
+        rows.len()
+    );
+    worst.print("lsq_qr.csv");
+}
+
+/// The largest coefficient error of `method` against the mpmath solution of an `lsq_qr.csv` row.
+fn coefficient_error<T: Conv>(r: &Row, method: LsqMethod) -> f64 {
+    let w = r.values("w");
+    let y: Vec<T> = convert(&r.complex_values("y"));
+    let spl = make_lsq_spline(
+        &r.values("x"),
+        &y,
+        &r.batch_shape(),
+        &r.values("t"),
+        r.get("k").parse().unwrap(),
+        if w.is_empty() { None } else { Some(&w) },
+        method,
+    )
+    .unwrap_or_else(|e| panic!("{}: {method:?}: {e}", r.get("id")));
+    let exact: Vec<T> = convert(&r.complex_values("exact_c"));
+    spl.coefficients()
+        .iter()
+        .zip(&exact)
+        .map(|(&got, &want)| (got - want).abs())
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn lsq_qr_is_more_accurate_than_the_normal_equations_on_ill_conditioned_fits() {
+    let rows = read_rows("lsq_qr.csv");
+    let mut checked = 0;
+    for r in rows.iter().filter(|r| r.get("gain") == "1") {
+        let (qr, normal) = if r.is_complex() {
+            (
+                coefficient_error::<C64>(r, LsqMethod::Qr),
+                coefficient_error::<C64>(r, LsqMethod::NormalEquations),
+            )
+        } else {
+            (
+                coefficient_error::<f64>(r, LsqMethod::Qr),
+                coefficient_error::<f64>(r, LsqMethod::NormalEquations),
+            )
+        };
+        eprintln!(
+            "{}: cond_2 {}, error qr {qr:e}, normal equations {normal:e}",
+            r.get("id"),
+            r.get("cond2")
+        );
+        // the expected ratio is of the order of cond_2, at least 2e5 on these fits
+        assert!(
+            100.0 * qr <= normal,
+            "{}: {qr:e} vs {normal:e}",
+            r.get("id")
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 7, "gain rows");
+}
+
+#[test]
+fn lsq_qr_rank_deficiency_names_the_coefficient_and_an_empty_batch_solves_nothing() {
+    let fit = |x: &[f64], t: &[f64], k: usize| {
+        let y = vec![1.0; x.len()];
+        make_lsq_spline(x, &y, &[], t, k, None, LsqMethod::Qr)
+    };
+    // no point in the first knot interval
+    assert_eq!(
+        fit(&[2.5, 3.0], &[0.0, 0.0, 1.0, 2.0, 3.0, 3.0], 1).unwrap_err(),
+        BSplineError::RankDeficient { column: 0 }
+    );
+    assert_eq!(
+        fit(&[0.5, 0.5, 0.5], &[0.0, 0.0, 1.0, 1.0], 1).unwrap_err(),
+        BSplineError::RankDeficient { column: 1 }
+    );
+    let t = [0.0, 0.0, 1.0, 2.0, 3.0, 3.0];
+    assert_eq!(
+        fit(&[0.1, 0.2, 0.3, 0.4, 2.5], &t, 1).unwrap_err(),
+        BSplineError::RankDeficient { column: 3 }
+    );
+    // the Schoenberg-Whitney condition holds, but the second coefficient is 1 / 1e-320
+    assert_eq!(
+        make_lsq_spline(
+            &[0.0, 1e-320],
+            &[0.0, 1.0],
+            &[],
+            &[0.0, 0.0, 1.0, 1.0],
+            1,
+            None,
+            LsqMethod::Qr
+        )
+        .unwrap_err(),
+        BSplineError::RankDeficient { column: 1 }
+    );
+    let empty = make_lsq_spline::<f64>(
+        &[0.5, 0.5],
+        &[],
+        &[0],
+        &[0.0, 0.0, 1.0, 1.0],
+        1,
+        None,
+        LsqMethod::Qr,
+    )
+    .unwrap();
+    assert!(empty.coefficients().is_empty());
 }
 
 /// The tolerance on a GCV `lam`: Brent's stopping rule plus the flatness of the criterion.

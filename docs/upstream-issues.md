@@ -2526,10 +2526,27 @@ CPython 3.12. None is reported upstream.
   points and the process aborts after the call returns (`corrupted size vs. prev_size`).
 - **Cause:** as for `make_interp_spline` above, the test uses `t[-k]` instead of `t[len(t) - k - 1]`;
   `_find_interval(..., extrapolate=0)` returns `-1` for such a point and `norm_eq_lsq` (`__fitpack.cc`) indexes the band
-  and the right-hand side with `left - k + r`, a negative row. The `qr` method has the same test and its own compiled
-  loop (`data_matrix`).
+  and the right-hand side with `left - k + r`, a negative row. The `qr` method has the same test, but its compiled
+  loop (`data_matrix`) checks the interval and raises `RuntimeError: find_interval: out of bounds` instead.
 - **Here:** every point must lie in `t[k] ..= t[n]` for every `k`, otherwise `BSplineError::OutOfBounds`. The two cases
   are rows of `lsq.csv` that record only the Rust error (SciPy is not run on them).
+
+### `make_lsq_spline(method="qr")` does not report a rank-deficient problem
+
+- **Evidence:** `method="qr"` is SciPy's default. With fewer distinct abscissae than basis functions, or a basis
+  function without data, it returns without error or warning. `make_lsq_spline([.5, .5, .5], [1, 2, 3], [0, 0, 1, 1], 1)`
+  gives `c = [-2.2e16, 2.2e16]`; `x = repeat(linspace(0, 1, 5), 4)`, `y = arange(20)`, `t = [0]*4 + [.2, .4, .6, .8] + [1]*4`,
+  `k = 3` gives coefficients up to `1.4e17`; `x = [.1, .2, .3, .4, 2.5]`, `t = [0, 0, 1, 2, 3, 3]`, `k = 1` gives
+  `[nan, nan, -inf, inf]`; all weights zero gives all NaN. With no point in the first knot interval
+  (`x = linspace(2, 3, 12)`, `y = arange(12)`, `t = [0]*4 + [1, 2] + [3]*4`) the coefficients are finite and look
+  reasonable although the first three columns of the matrix are zero. Only fewer points than coefficients raises
+  (`ValueError: nc = 10 > m = 6`).
+- **Cause:** `fpback` (`__fitpack.cc`) divides by the diagonal of `R` without a test, and nothing checks the
+  Schoenberg-Whitney conditions. A diagonal that is zero in exact arithmetic is often a rounding-level number. In the
+  last case `qr_reduce` is called with `startrow = 1`, which takes row 0 to start in column 0 whatever its offset is.
+- **Here:** the Schoenberg-Whitney condition is tested on the data, and a violation is
+  `BSplineError::RankDeficient`; so are an exactly zero diagonal and a non-finite coefficient. The rows `err_*` of
+  `lsq_qr.csv` with that error record what SciPy did (`no error raised` or its exception).
 
 ### `make_smoothing_spline` discards the imaginary part of complex `y`
 
