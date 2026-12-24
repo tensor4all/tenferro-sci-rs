@@ -149,7 +149,6 @@ def rows() -> list[tuple]:
     for v, x in inputs():
         binary64 = v[1] == 0.0 and x[1] == 0.0 and 0.0 < x[0] <= 1e6
         scipy_values = sc.lmbda(v[0], x[0]) if binary64 else None
-        sign = -1 if x[0] < 0 else 1
         for k in orders(v, x):
             value = checked(v, x, k, 0)
             above = checked(v, x, k, 1)

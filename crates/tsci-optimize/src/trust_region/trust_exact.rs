@@ -165,8 +165,20 @@ fn gershgorin_bounds(h: &[f64], n: usize) -> (f64, f64) {
         for j in 0..n {
             row_sum += h[i + j * n].abs();
         }
-        let lower = diag + diag_abs - row_sum;
-        let upper = diag - diag_abs + row_sum;
+        // SciPy's order of operations, except where `diag ± |diag|` overflows
+        // (`|diag| > MAX/2`) although the row sum does not: there `|diag|`
+        // leaves the row sum first.
+        let huge = diag_abs > f64::MAX / 2.0 && row_sum.is_finite();
+        let lower = if huge && diag > 0.0 {
+            diag - (row_sum - diag_abs)
+        } else {
+            diag + diag_abs - row_sum
+        };
+        let upper = if huge && diag < 0.0 {
+            diag + (row_sum - diag_abs)
+        } else {
+            diag - diag_abs + row_sum
+        };
         if lower < lb {
             lb = lower;
         }
@@ -1147,6 +1159,21 @@ mod tests {
             }
         }
         assert!(solved > 500, "{solved}");
+    }
+
+    #[test]
+    fn a_diagonal_above_half_of_max_gives_finite_gershgorin_bounds() {
+        // d > MAX/2, so d + |d| overflows; o and d ± o are exact.
+        let (d, o) = (2f64.powi(1023), 2f64.powi(1020));
+        assert_eq!(gershgorin_bounds(&[d], 1), (d, d));
+        assert_eq!(gershgorin_bounds(&[-d], 1), (-d, -d));
+        assert_eq!(gershgorin_bounds(&[d, o, o, d], 2), (d - o, d + o));
+        assert_eq!(gershgorin_bounds(&[-d, o, o, -d], 2), (-d - o, -d + o));
+        // With an upper bound of -inf the lower bound on λ was +inf: LinalgError.
+        let g = [1.0];
+        let hd = HessianData::new(&[-d], 1);
+        let step = solve_exact(&hd, &g, 1.0, 1.0, 0.0, &mut Cholesky::new(1)).unwrap();
+        assert!(step.hits_boundary && step.p[0].abs() == 1.0, "{step:?}");
     }
 
     /// One example of each way in which λ stops moving in SciPy's loop.

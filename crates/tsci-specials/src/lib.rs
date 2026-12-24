@@ -136,7 +136,7 @@
 //! | `radian(d, m, s)` | [`radian`] | 1e-30 |
 //! | `boxcox(x, lmbda)` | [`boxcox`] | relative, `ε` = `f64` epsilon or `2^-106`, `z = lmbda ln x`: `f64` `ε (4 + 3 max(z, 0))`; `Df64` `4e-30 + 16 ε max(z, 0)`; both plus `2e-323` absolute |
 //! | `boxcox1p(x, lmbda)` | [`boxcox1p`] | as `boxcox`, `z = lmbda ln(1 + x)` |
-//! | `inv_boxcox(y, lmbda)` | [`inv_boxcox`] | relative, `w = ln(1 + lmbda y)/lmbda`: `f64` `ε (4 + 5 abs(w))`; `Df64` `4e-30 + 16 ε abs(w)` |
+//! | `inv_boxcox(y, lmbda)` | [`inv_boxcox`] | relative, `w = ln(1 + lmbda y)/lmbda`: `f64` `ε (4 + 5 abs(w))`; `Df64` `4e-30 + 16 ε abs(w)`; both plus `2e-323` absolute |
 //! | `inv_boxcox1p(y, lmbda)` | [`inv_boxcox1p`] | as `inv_boxcox` with `max(w, 0)` for `abs(w)` |
 //! | `exp2(x)` | [`exp2`] | 1e-30 |
 //! | `exp10(x)` | [`exp10`] | 1e-30 |
