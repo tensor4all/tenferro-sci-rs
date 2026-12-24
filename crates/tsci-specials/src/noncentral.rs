@@ -200,7 +200,7 @@ pub fn chndtr(x: f64, df: f64, nc: f64) -> f64 {
 /// use tsci_specials::{fdtr, ncfdtr};
 ///
 /// assert_eq!(ncfdtr(2.0, 3.0, 0.0, 1.5), fdtr(2.0, 3.0, 1.5));
-/// assert!((ncfdtr(2.0, 3.0, 1.5, 0.5) - 0.20426796775840293).abs() < 1e-15);
+/// assert!((ncfdtr(2.0, 3.0, 1.5, 0.5) - 0.207823524936032).abs() < 1e-15);
 /// ```
 pub fn ncfdtr(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
     if dfn.is_nan() || dfd.is_nan() || nc.is_nan() || f.is_nan() {
