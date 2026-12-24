@@ -2895,7 +2895,8 @@ CPython 3.12. None is reported upstream.
   (SciPy 1.16.3 gives NaN).
 - **Cephes `iv`.** `iv(100, 1e300)` is NaN (`inf`). For subnormal `x`,
   `iv(1e-300, 5e-324)` is NaN in SciPy (1; `0.5 * x` underflows).
-- **Here:** as upstream.
+- **Here:** as upstream, except that the subnormal `x` case of `iv` is computed
+  without halving `x`.
 
 ## SciPy 1.16.3 / scipy/xsf: `ive` of a negative non-integer order loses the `K` term (#13)
 

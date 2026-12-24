@@ -623,6 +623,9 @@ fn hand_written() -> Vec<(usize, f64, f64, f64, f64)> {
         (KV, 50.0, 700.0, 2.7793358770120587e-305, 5e-14),
         // deviation from xsf: the `K` term of `ive` at a negative order and `x > 354`
         (IVE, -1000.5, 662.7434193, 7.21123093136515e-290, 1e-11),
+        // deviation from xsf: `iv` of a subnormal `x`
+        (IV, 0.5, 5e-324, 1.7735048886036274e-162, 1e-13),
+        (IV, 1e-300, 5e-324, 1.0, 1e-15),
         // SciPy: negative and half-integer orders (`test_ticket_853`), overflow range
         (IV, -1.0, 1.0, 0.5651591039924851, 1e-7),
         (IV, -2.0, 1.0, 0.1357476697670383, 1e-7),

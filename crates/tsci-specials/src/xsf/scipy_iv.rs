@@ -428,7 +428,14 @@ pub(crate) fn iv(mut v: f64, x: f64) -> f64 {
         iv_asymptotic_uniform(v, ax)
     } else if ax * ax < (v + 1.0).abs() * MACHEP {
         // tiny x: avoid Wronskian overflow in iv_temme
-        (0.5 * ax).powf(v) * rgamma(v + 1.0)
+        // Deviation from xsf: `0.5 * ax` of a subnormal `ax` is inexact (0 for the
+        // smallest, so `iv(1e-300, 5e-324)` would be 0, not 1).
+        let power = if ax < 2.0 * f64::MIN_POSITIVE {
+            ax.powf(v) * 0.5_f64.powf(v)
+        } else {
+            (0.5 * ax).powf(v)
+        };
+        power * rgamma(v + 1.0)
     } else {
         iv_temme(v, ax)
     };
