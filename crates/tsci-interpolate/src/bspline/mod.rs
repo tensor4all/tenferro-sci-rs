@@ -27,7 +27,7 @@
 mod design;
 mod error;
 mod interp;
-mod kernel;
+pub(crate) mod kernel;
 mod lsq;
 mod periodic;
 mod smoothing;

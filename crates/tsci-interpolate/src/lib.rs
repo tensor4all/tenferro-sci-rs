@@ -65,6 +65,10 @@
 //! | `RegularGridInterpolator(points, values, method, bounds_error, fill_value)` | [`RegularGridInterpolator::new`], [`GridInterpolationOptions`], [`GridInterpolationMethod`] | Linear and slinear agree with SciPy and independent mpmath references within `2e-13` relative to `max(1, abs(reference))`; nearest agrees exactly on the recorded grid and midpoint cases |
 //! | `RegularGridInterpolator.__call__(xi)` | [`RegularGridInterpolator::evaluate`] | Same values and boundary behavior on the 13 recorded 1-D to 4-D cases; this API returns a flat point-major row-major buffer |
 //! | `interpn(points, values, xi, method, bounds_error, fill_value)` | [`interpn`] | Same contract and case-specific tolerances as `RegularGridInterpolator::evaluate` |
+//! | `RegularGridInterpolator(..., method="cubic")`, `"quintic"` | [`GridInterpolationMethod::Cubic`], [`GridInterpolationMethod::Quintic`] | SciPy solves the collocation system with `gcrotmk` (`atol=1e-6`, default `rtol=1e-5`); here it is solved exactly, one axis at a time, so results differ from SciPy's **default** by its solver error, up to `\|A^-T w\|_2 max(1e-6, 1e-5 \|values\|_2)` per value. Against mpmath within the componentwise backward-error bound `B = 16 eps N sum \|c\| prod_d (\|A_d\|^T \|A_d^-T w_d\|)`, and against SciPy with `solver=spsolve` within `2 B` (1-D to 4-D, uneven and ratio-100 spacing, descending axes, complex and batched values, extrapolation) |
+//! | `method="cubic_legacy"`, `"quintic_legacy"` | [`GridInterpolationMethod::CubicLegacy`], [`GridInterpolationMethod::QuinticLegacy`] | Axis by axis as in SciPy; within `B` of mpmath, `2 B` of SciPy and `2 B` of `cubic` / `quintic` |
+//! | `method="pchip"` | [`GridInterpolationMethod::Pchip`] | Axis by axis as in SciPy, real values only; within `16 eps G max\|y\|` of mpmath, `G` the growth of the Hermite pieces at the query, and twice that of SciPy |
+//! | `RegularGridInterpolator.__call__(xi, nu=nu)` | [`RegularGridInterpolator::evaluate_derivative`] | `slinear`, `cubic` and `quintic`, orders through `k + 1`, within the bounds above with the derivative basis |
 //! | `BSpline(t, c, k, extrapolate)`, `BSpline.construct_fast` | [`BSpline::new`] | Validation and error kinds equal on the 6 recorded failures; knots and coefficients stored bit for bit (extra coefficient rows are dropped) |
 //! | `BSpline.__call__(x, nu, extrapolate)` | [`BSpline::eval`], [`BSpline::eval_derivative`], [`BSpline::eval_with`] | Bitwise equal to SciPy on every recorded row (values and derivatives through `nu = k`, the three extrapolation modes, real, complex and batched); the bound is `16 eps` times the absolute-value de Boor sum |
 //! | `BSpline.derivative(nu)`, `.antiderivative(nu)` | [`BSpline::derivative`], [`BSpline::antiderivative`] | Knots and coefficients bitwise equal on the recorded rows (219 rows), the 13 non-differentiable cases rejected with [`BSplineError::NotDifferentiable`] |
@@ -104,6 +108,13 @@
 //! - Degree-one `slinear` is computed by the same multilinear corner blend as `linear`, without a spline solve. It requires
 //!   at least two finite knots on each axis. `linear` and `nearest` also accept singleton axes and strictly monotone axes
 //!   containing infinities; NaN knots are rejected.
+//! - `cubic` and `quintic` are solved exactly (above), so `solver` and `solver_args` do not exist, and the method is fixed
+//!   at construction (SciPy can also change it per call). `slinear_legacy` and `splinef2d` are not provided.
+//! - A NaN coordinate gives NaN with every spline method, and so does an infinite one that `fill_value` does not replace.
+//!   SciPy 1.16.3 raises `ValueError` for `pchip` and the legacy methods in two or more dimensions, and its `cubic` and
+//!   `quintic` values at an infinite coordinate depend on the data. An overflowing intermediate value of an axis-by-axis
+//!   method is [`GridInterpolationError::NonFiniteIntermediate`] (SciPy: `ValueError`), and derivative orders from `k + 2`
+//!   give zero (SciPy aborts the process).
 //! - AAA and the barycentric interpolators use one scalar type for nodes and values. Use `Complex<f64>` for both when
 //!   values are complex.
 //! - SciPy's `y` must be one-dimensional for `AAA`. The Floater-Hormann and polynomial interpolators accept trailing batch
