@@ -2886,7 +2886,8 @@ CPython 3.12. None is reported upstream.
 - **`chndtr` near one:** `chndtr(1008016, 1, 1e6)` is `0.9999683285405953`; the
   value is `0.9999683287581669`.
 - **`ncfdtr`:** NaN at, for example, `(1, 50, 1400, 0.001)`, `(1, 1, 1, 1e-320)`
-  and `nc = 1e16`; `0` for `(8, 3, 5, 1e-80)` (value `1.02e-319`);
+  and `nc = 1e16`, and at every reference row with `nc` of `1.2e27` and above;
+  `0` for `(8, 3, 5, 1e-80)` (value `1.02e-319`);
   `(5, 1e-10, 3, 2)` is right to only `1.4e-8`.
 - **`nctdtr`:** `nctdtr(2, 37, -0.5)` is `3.98e-181`; the value is `3.28e-302`.
   `nctdtr(1e6, 5, -3)` is `5.85e-16`; the value is `6.22e-16`.

@@ -39,7 +39,7 @@ fn rows() -> Vec<Row<'static>> {
             }
         })
         .collect();
-    for (name, n) in [("chndtr", 156), ("ncfdtr", 109), ("nctdtr", 120)] {
+    for (name, n) in [("chndtr", 164), ("ncfdtr", 129), ("nctdtr", 120)] {
         let found = rows.iter().filter(|r| r.name == name).count();
         assert_eq!(found, n, "{name}");
     }
@@ -495,7 +495,9 @@ fn matches_scipy() {
         } else if !agrees {
             // CDFLIB caps nc at 1e9, and its series returns 0 below its absolute tolerance.
             let cdflib = r.name == "chndtr" && (r.args[2] > 1e9 || r.scipy == 0.0);
-            if !cdflib {
+            // Boost's ncfdtr returns NaN at an nc of this size.
+            let boost = r.name == "ncfdtr" && r.args[2] > 1e26 && r.scipy.is_nan();
+            if !(cdflib || boost) {
                 unexplained.push(format!(
                     "{}{:?}: {got:e}, SciPy {:e}",
                     r.name, r.args, r.scipy
@@ -505,4 +507,249 @@ fn matches_scipy() {
     }
     assert_eq!(listed, SCIPY_DIFFERS.len(), "a named row is missing");
     assert!(unexplained.is_empty(), "{}", unexplained.join("\n"));
+}
+
+/// Huge `nc` where `(dfn + nc)/dfn`, its square, `dfn + nc` or `f^2` overflows, or `dfd/f`
+/// underflows: the value is 0 or 1. Finite nontrivial cases of the same kind are reference rows.
+#[test]
+fn overflowing_moments_give_the_limit() {
+    let zero = [
+        (
+            4.1631475595794734e-247,
+            7.00510079495649e291,
+            1.4193644524686053e238,
+            3.050363368855233e-83,
+        ),
+        // The variance overflows.
+        (1e-150, 1e20, 1e50, 1.0),
+        (1e-300, 1e20, 1e300, 1e300),
+        (
+            3.520883399901375e-27,
+            2.9595518341186495e192,
+            4.6660338543209006e260,
+            8.451511122906865e34,
+        ),
+        // The top overflows on the chi-square side.
+        (1e-300, 3.0, 1e100, 1.0),
+    ];
+    for (dfn, dfd, nc, f) in zero {
+        assert_eq!(ncfdtr(dfn, dfd, nc, f), 0.0, "{dfn:e} {dfd:e} {nc:e} {f:e}");
+    }
+    let one = [
+        // f^2 overflows.
+        (1.0, 1e20, 1e30, 1e200),
+        (f64::MAX, 1e20, f64::MAX, 1e200),
+        (
+            1.3955021057457642e303,
+            5.596482680319322e140,
+            5.475471382452772e104,
+            1.9674097117256458e239,
+        ),
+        // dfd/f underflows: x of the chi-square side is zero in f64.
+        (1.0, 100.0, 1e30, f64::MAX),
+    ];
+    for (dfn, dfd, nc, f) in one {
+        assert_eq!(ncfdtr(dfn, dfd, nc, f), 1.0, "{dfn:e} {dfd:e} {nc:e} {f:e}");
+    }
+    // A tiny dfd keeps its mass near zero: F = Q(dfd/2, x/2) with x = dfd (nc/dfn)/f, which
+    // underflows. 1 - (x/2)^a / Gamma(a + 1) with a = 5e-301, x/2 = 5e-501.
+    let got = ncfdtr(1.0, 1e-300, 1e30, 1e230);
+    let want = 5.757042390063405e-298;
+    assert!((got / want - 1.0).abs() < 1e-12, "{got:e}");
+}
+
+/// A huge `dfn` with a tiny `dfd`: adding `j` to `dfn/2` changes nothing, so every term of the
+/// mixture is the central value. `dfd/dfn` underflows here.
+#[test]
+fn huge_dfn_with_tiny_dfd() {
+    for (dfn, dfd, nc, f) in [
+        (
+            2.4179656388247865e215,
+            3.8920418334904377e-113,
+            1.940859900217931e-8,
+            9.126323554142053e-55,
+        ),
+        (
+            2.7039255628376748e214,
+            4.0892172598601206e-137,
+            2.2498493346237056e-15,
+            1.2501305916766885e-81,
+        ),
+    ] {
+        for f in [f, 1.001 * f] {
+            let (got, want) = (ncfdtr(dfn, dfd, nc, f), fdtr(dfn, dfd, f));
+            assert!((got / want - 1.0).abs() < 1e-12, "{got:e} for {want:e}");
+        }
+    }
+}
+
+/// `dfd/dfn` overflows although `dfd/(dfn f)` does not. The denominator does not vary at this
+/// `dfd`, so `F = P(chi2(dfn, nc) <= dfn f)`.
+#[test]
+fn overflowing_dfd_over_dfn() {
+    let (dfn, dfd, nc) = (1e-280, 1e40, 1e20);
+    for k in [-3.0, 0.0, 2.0] {
+        let f = nc / dfn * (1.0 + k * 2e-10);
+        let (got, want) = (ncfdtr(dfn, dfd, nc, f), chndtr(dfn * f, dfn, nc));
+        assert!((got - want).abs() < 1e-5 * want, "{got:e} for {want:e}");
+    }
+}
+
+/// Fixed-seed xorshift in (0, 1).
+struct Stream(u64);
+
+impl Stream {
+    fn unit(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    }
+
+    /// Log-uniform: the whole exponent range, or the ordinary one.
+    fn magnitude(&mut self, wide: bool) -> f64 {
+        let (lo, span) = if wide { (-307.0, 615.0) } else { (-8.0, 26.0) };
+        10f64.powf(lo + span * self.unit())
+    }
+
+    /// One of the two, or a point `k` spreads from `centre`.
+    fn argument(&mut self, wide: bool, centre: f64, spread: f64) -> f64 {
+        if self.unit() < 0.5 {
+            let x = centre + (80.0 * self.unit() - 40.0) * spread;
+            if x.is_finite() && x > 0.0 {
+                return x;
+            }
+        }
+        self.magnitude(wide)
+    }
+}
+
+#[derive(Default)]
+struct Scan {
+    values: usize,
+    decided: usize,
+    failures: Vec<String>,
+}
+
+impl Scan {
+    /// Range, order of two arguments and the value where a limit decides it.
+    fn check(&mut self, label: &str, p: [f64; 2], limit: [Option<f64>; 2]) {
+        for (p, limit) in p.into_iter().zip(limit) {
+            self.values += 1;
+            if !(0.0..=1.0).contains(&p) {
+                self.failures.push(format!("{label}: value {p:e}"));
+            }
+            if let Some(limit) = limit {
+                self.decided += 1;
+                if (p - limit).abs() > 1e-15 {
+                    self.failures.push(format!("{label}: {p:e}, limit {limit}"));
+                }
+            }
+        }
+        let [low, high] = p;
+        let slack = 1e-9 * high.min(1.0 - high) + 4.0 * f64::EPSILON + 1e-300;
+        if low > high + slack {
+            self.failures
+                .push(format!("{label}: decreasing, {low:e} then {high:e}"));
+        }
+    }
+}
+
+/// All three functions over the whole exponent range, ordinary values and points near the
+/// transition: the value is in [0, 1] (so never NaN), does not decrease in the argument, and
+/// is 0 or 1 where concentration decides it. That needs the distance to the transition to be
+/// above the rounding of the arguments as well as above the spread.
+#[test]
+fn scan_of_the_whole_range() {
+    let mut s = Stream(98);
+    let mut scan = Scan::default();
+    for round in 0..1000 {
+        let wide = round % 3 != 0;
+        let step = [1.001, 1.5, 10.0, 1e6][round % 4];
+
+        // chndtr: mean df + nc, standard deviation 2 sqrt(df/2 + nc).
+        let (df, nc) = (s.magnitude(wide), s.magnitude(wide));
+        let mean = df + nc;
+        let sd = 2.0 * (0.5 * df + nc).sqrt();
+        let x = s.argument(wide, mean, sd);
+        let x = [x, (x * step).min(f64::MAX)];
+        let limit = x.map(|x| {
+            if sd < 1e-3 * mean && (x - mean).abs() > 100.0 * sd + 8.0 * f64::EPSILON * mean {
+                Some(if x < mean { 0.0 } else { 1.0 })
+            } else if x > 100.0 * mean + 1e4 {
+                Some(1.0)
+            } else {
+                None
+            }
+        });
+        scan.check(
+            &format!("chndtr({:e}, {df:e}, {nc:e})", x[0]),
+            x.map(|x| chndtr(x, df, nc)),
+            limit,
+        );
+
+        // ncfdtr: numerator (dfn + nc)/dfn (1 +- sqrt(vx)), denominator 1 +- sqrt(2/dfd).
+        let (dfn, dfd, nc) = (s.magnitude(wide), s.magnitude(wide), s.magnitude(wide));
+        let half = 0.5 * dfn + 0.5 * nc;
+        let share = 0.5 * dfn / half;
+        let vx = (2.0 - share) / half;
+        let vd = 2.0 / dfd;
+        let top = 1.0 / share;
+        let f = s.argument(wide, top, top * (vx + vd).sqrt());
+        let f = [f, (f * step).min(f64::MAX)];
+        let limit = f.map(|f| {
+            let r = f * share;
+            let spread = vx.sqrt().hypot(r * vd.sqrt());
+            (r.is_normal()
+                && vx < 1e-6
+                && vd < 1e-6
+                && (r - 1.0).abs() > 100.0 * spread + 8.0 * f64::EPSILON)
+                .then_some(if r < 1.0 { 0.0 } else { 1.0 })
+        });
+        scan.check(
+            &format!("ncfdtr({dfn:e}, {dfd:e}, {nc:e}, {:e})", f[0]),
+            f.map(|f| ncfdtr(dfn, dfd, nc, f)),
+            limit,
+        );
+
+        // nctdtr: about (nc, sqrt(1 + nc^2/(2 df))).
+        let df = s.magnitude(wide);
+        let sign = if s.unit() < 0.5 { -1.0 } else { 1.0 };
+        let nc = sign * s.magnitude(wide);
+        let spread = 1.0f64.hypot(nc / df.sqrt() * std::f64::consts::FRAC_1_SQRT_2);
+        let sign = if s.unit() < 0.5 { -1.0 } else { 1.0 };
+        let near = s.argument(wide, nc.abs(), spread);
+        let t = sign * near;
+        let other = if sign > 0.0 {
+            (t * step).min(f64::MAX)
+        } else {
+            t / step
+        };
+        let t = [t, other];
+        let limit = t.map(|t| {
+            let width = 1.0f64.hypot(t / df.sqrt() * std::f64::consts::FRAC_1_SQRT_2);
+            if df > 1e8 && (t - nc).abs() > 100.0 * width + 8.0 * f64::EPSILON * nc.abs() {
+                Some(if t < nc { 0.0 } else { 1.0 })
+            } else if nc > 40.0 && t <= 0.0 {
+                Some(0.0)
+            } else if nc < -40.0 && t >= 0.0 {
+                Some(1.0)
+            } else {
+                None
+            }
+        });
+        scan.check(
+            &format!("nctdtr({df:e}, {nc:e}, {:e})", t[0]),
+            t.map(|t| nctdtr(df, nc, t)),
+            limit,
+        );
+    }
+    println!(
+        "scan: {} values, {} decided by a limit, {} failures",
+        scan.values,
+        scan.decided,
+        scan.failures.len()
+    );
+    let shown = scan.failures.iter().take(60).cloned().collect::<Vec<_>>();
+    assert!(scan.failures.is_empty(), "{}", shown.join("\n"));
 }

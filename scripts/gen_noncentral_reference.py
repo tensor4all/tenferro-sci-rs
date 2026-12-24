@@ -343,6 +343,18 @@ def ncfdtr_closed(dfn, dfd, nc, f):
     return part(0), part(1), quad(density, points, mp.mpf("1e-8"))
 
 
+def ncfdtr_degenerate(dfn, dfd, nc, f):
+    """Huge nc where the numerator over dfn does not vary: F = Q(dfd/2, dfd top/(2 f))."""
+    n, d, nc, f = map(mp.mpf, (dfn, dfd, nc, f))
+    top = (n + nc) / n
+    # Its relative variance against that of the denominator.
+    assert 2 * (n + 2 * nc) / (n + nc) ** 2 < mp.mpf("1e-24") * 2 / d, "numerator varies"
+    b = d / 2
+    y = b * top / f
+    low, up = gamma_pq(b, y)
+    return up, low, gamma_drop(b, y) * b
+
+
 def ncfdtr_check(dfn, dfd, nc, f, lower):
     n, d, nc, f = map(mp.mpf, (dfn, dfd, nc, f))
     a, b, lam = n / 2, d / 2, nc / 2
@@ -517,6 +529,8 @@ def compute(name, args, method):
     if name == "ncfdtr":
         if method == "closed":
             return ncfdtr_closed(*args)
+        if method == "degenerate":
+            return ncfdtr_degenerate(*args)
         return ncfdtr_sum(*args)
     df, nc, t = map(mp.mpf, args)
     lower, upper = nct_pair(df, nc, t)
@@ -613,6 +627,29 @@ def cases():
         for dfd, nc, z in ((2, 1e10, 0.5), (7, 1e16, 2.0), (40, 1e10, 1.0), (1, 1e24, 0.3),
                            (1000, 1e10, 1.05)):
             add("ncfdtr", [(dfn, dfd, nc, z * (nc + dfn) / dfn)], method="closed")
+
+    # Huge nc on both sides of the switches at nc = 2^90 and dfd = 1e18.
+    switch = 2.0**90
+    for dfn, k in ((1, -30), (3, 0.5)):
+        for nc in (math.nextafter(switch, 0), switch):
+            for dfd in (math.nextafter(1e18, 0), 1e18):
+                f = (nc + dfn) / dfn * (1 + k * math.sqrt(2 / dfd))
+                add("ncfdtr", [(dfn, dfd, nc, f)], method="closed")
+    for nc in (math.nextafter(switch, 0), switch):
+        add("ncfdtr", [(1, 1e22, nc, nc * (1 - 3 * math.sqrt(2 / 1e22)))], method="closed")
+    for dfn, dfd, nc, z in ((1, 7, switch, 2.0), (3, 7, 1e40, 0.7), (1, 1000, 1e100, 1.05)):
+        add("ncfdtr", [(dfn, dfd, nc, z * (nc + dfn) / dfn)], method="closed")
+    for df in (1, 3):
+        for nc in (math.nextafter(switch, 0), switch):
+            for z in (-30, 4):
+                add("chndtr", [((math.sqrt(nc) + z) ** 2, df, nc)], method="closed")
+    # (dfn + nc)/dfn or its square overflows.
+    for dfn, dfd, nc, k in ((1e-150, 1e20, 1e50, -3), (1e-150, 1e20, 1e50, 2),
+                            (1e-100, 1e19, 1e60, 0.5), (1e-200, 1e30, 1e70, -10)):
+        f = nc / dfn * (1 + k * math.sqrt(2 / dfd))
+        add("ncfdtr", [(dfn, dfd, nc, f)], method="degenerate")
+    add("ncfdtr", [(1e-280, 2e-10, 1e30, 1e300), (1e-300, 1e-40, 1e40, 1e300),
+                   (1e-300, 6e-40, 1e40, 1e300)], method="degenerate")
 
     # nctdtr(df, nc, t)
     add("nctdtr", [(3, 5, -2), (5, 1, 2), (10, -2, 1), (2, 3, 4), (7, -4, -6), (0.7, 2, 3),

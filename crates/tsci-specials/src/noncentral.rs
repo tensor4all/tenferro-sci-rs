@@ -179,12 +179,48 @@ pub fn chndtr(x: f64, df: f64, nc: f64) -> f64 {
     )
 }
 
+/// [`ncfdtr`] for `nc >= 2^90`, where the numerator over `dfn` is close to `(dfn + nc)/dfn`.
+/// That value, its square and `dfn + nc` can all overflow, so everything is formed from `r`,
+/// `f` over that value.
+fn ncfdtr_huge_nc(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
+    // (dfn + nc)/2 is always finite; `share` is dfn/(dfn + nc).
+    let half = 0.5 * dfn + 0.5 * nc;
+    let sum = dfn + nc;
+    let share = if sum.is_finite() {
+        dfn / sum
+    } else {
+        0.5 * dfn / half
+    };
+    let r = if share.is_normal() {
+        f * share
+    } else {
+        f / half * (0.5 * dfn)
+    };
+    if dfd < 1e18 {
+        // The numerator varies too little to matter: P(chi2(dfd) >= dfd/r).
+        let x = dfd / r;
+        if x > 1e-290 {
+            return chdtrc(dfd, x);
+        }
+        // Here x underflows, and Q(a, x/2) = 1 - (x/2)^a/Gamma(a + 1) with a = dfd/2.
+        let a = 0.5 * dfd;
+        let ln_r = f.ln() + dfn.ln() - core::f64::consts::LN_2 - half.ln();
+        let ln_y = a.ln() - ln_r;
+        return -(a * ln_y - lgam1p(a)).exp_m1();
+    }
+    // Both normal. The relative variance of the numerator is 2 (dfn + 2 nc)/(dfn + nc)^2.
+    let variance = (2.0 - share) / half;
+    let spread = variance.sqrt().hypot(r * (2.0 / dfd).sqrt());
+    ndtr((r - 1.0) / spread)
+}
+
 /// Non-central F distribution function `P(X <= f)` with `dfn` numerator and `dfd` denominator
 /// degrees of freedom and non-centrality `nc` (of the numerator).
 ///
 /// NaN for a NaN argument, `dfn <= 0`, `dfd <= 0`, `nc < 0` or `f < 0`. `f = +∞` gives 1.
 /// Infinite `dfn`, `dfd` or `nc` otherwise give NaN, as in SciPy. `nc = 0` is [`fdtr`]. At
-/// `nc >= 2^90` the numerator is replaced by its limit.
+/// `nc >= 2^90` the numerator is replaced by its limit, and from `dfd = 1e18` on both chi-square
+/// variables by their normal limits.
 ///
 /// SciPy 1.16.3 (Boost) returns NaN or inaccurate values for some large parameters.
 ///
@@ -222,18 +258,18 @@ pub fn ncfdtr(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
         return 0.0;
     }
     if nc >= HUGE_NC {
-        // The numerator over dfn is (dfn + nc)/dfn to working precision.
-        let top = (dfn + nc) / dfn;
-        return if dfd < 1e18 {
-            chdtrc(dfd, dfd * (top / f))
-        } else {
-            let sd = (2.0 * (dfn + 2.0 * nc) / dfn / dfn + 2.0 * f * f / dfd).sqrt();
-            ndtr((f - top) / sd)
-        };
+        return ncfdtr_huge_nc(dfn, dfd, nc, f);
     }
     let (a, b, lam) = (0.5 * dfn, 0.5 * dfd, 0.5 * nc);
-    // z = dfn f/(dfd + dfn f).
-    let z = 1.0 / (1.0 + dfd / dfn / f);
+    // z = dfn f/(dfd + dfn f). dfd/dfn alone can overflow or underflow where dfd/(dfn f) does
+    // not.
+    let ratio = dfd / dfn;
+    let ratio = if ratio.is_normal() {
+        ratio / f
+    } else {
+        dfd / f / dfn
+    };
+    let z = 1.0 / (1.0 + ratio);
     // The largest term solves j (a + j) = lam z (a + b + j).
     let m = lam * z;
     let root = (m - a).hypot(2.0 * m.sqrt() * (a + b).sqrt());

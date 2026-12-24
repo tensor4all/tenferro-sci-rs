@@ -315,10 +315,12 @@ pub(crate) fn f_tail<T: Real>(a: T, b: T, x: T, shift: T, upper: bool) -> T {
         // Likewise (a/2) cw = (b/2) / (x (1 + b/(ax))) = b/(2x) to 2^-799.
         let ln_cw = ln(b) - ln(a) - ln(x) - log1p(div(div(b, a), x));
         // pa (1 - w), with 1 - w = b/(ax) to 2^-799.
+        // With a shift this is used only for `pa` above 2^600, where `ha` is as large; `b/a`
+        // itself may underflow there.
         let y = if shift == T::zero() {
             div(half(b), x)
         } else {
-            mul(pa, div(div(b, a), x))
+            mul(div(half(b), x), div(pa, ha))
         };
         if let Some(v) = small_argument(ln_cw, hb, pa, y, !upper) {
             return v;
