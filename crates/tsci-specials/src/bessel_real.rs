@@ -7,8 +7,8 @@
 //! `kvp`, `ivp`, `h1vp`, `h2vp`) of SciPy v1.16.3, commit
 //! b9105ccc2237f57acb1060202cd77f6dd264fb34 (BSD-3-Clause-scipy).
 use crate::bessel_ik_range::{outside_port_range, Kind};
-use crate::bessel_y_range::outside_y_range;
-use crate::generic::bessel_jv::second_kind;
+use crate::bessel_y_range::{outside_y_range, AMOS_HALF_PRECISION};
+use crate::generic::bessel_jv::{second_kind, yv_binary64};
 use crate::xsf::bessel_complex as amos;
 use crate::Real;
 /// Real-order cylindrical Bessel function of the first kind, `J_v(x)`.
@@ -93,6 +93,10 @@ fn yv_f64(v: f64, x: f64, scaled: bool) -> f64 {
         return f64::NAN;
     }
     if outside_y_range(v, x) {
+        // `jv_large` has the orders from 16384 on.
+        if x > AMOS_HALF_PRECISION && v.abs() < 16384.0 {
+            return yv_binary64(v, x);
+        }
         return second_kind::positive_argument(v, x);
     }
     let z = num_complex::Complex::new(x, 0.0);
@@ -115,9 +119,12 @@ fn yv_f64(v: f64, x: f64, scaled: bool) -> f64 {
 ///
 /// **`f64`** follows xsf's public wrapper (`92888e60`) inside the range of AMOS:
 /// the real part of [`complex::yv`](crate::complex::yv), with DLMF 10.4.7 for
-/// negative orders. Outside it the algorithm of the `Df64` path, below, is
-/// evaluated in `f64` (**deviation from SciPy**, whose values there are
-/// infinities, zeros or NaN for finite results, or carry few correct digits).
+/// negative orders. Outside it the crate's own algorithm is used (**deviation
+/// from SciPy**, whose values there are infinities, zeros or NaN for finite
+/// results, or carry few correct digits). For `x > 32767` with
+/// `abs(v) < 16384` that is Hankel's expansion (DLMF 10.17.3) and the upward
+/// recurrence in two binary64 words, rounded once, as `jv` does there; else
+/// the algorithm of the `Df64` path, below, evaluated in `f64`.
 /// Outside means `x < 1000 MIN_POSITIVE`, `x > 32767`, `abs(v) > 32767`, or,
 /// below the turning point, `a ln((a + r)/x) - r > 690` (`abs(Y)` near `1e300`;
 /// `> 650` for `v < 0`, where `J` enters the reflection) with `a = abs(v)` and

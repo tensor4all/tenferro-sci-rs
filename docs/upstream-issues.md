@@ -3028,6 +3028,5 @@ CPython 3.12. None is reported upstream.
   0) and `yve(v, 0)` is NaN.
 - **xsref `cyl_bessel_y`:** 84 rows hold NaN where the value is `-inf`, and 10
   rows (large orders at `x = 36367.9...`) differ from the reference by up to a
-  relative `4e-11`. A further 12 rows at `x > 32767` hold the reference value,
-  and this crate differs from it by up to `2.7` units of `2^-52` of the
-  modulus, above xsf's pointwise relative tolerance near zeros of `Y`.
+  relative `4e-11`. The test names these rows and compares them with the
+  reference.

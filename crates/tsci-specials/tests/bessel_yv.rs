@@ -1,6 +1,8 @@
 //! Real `yv`/`yve` (#13). References: `scripts/gen_yv_reference.py` (Arb and
 //! mpmath; SciPy 1.16.3 for parity; xsref at c5fde949). The tolerances are
-//! those of the generator's docstring, fixed before the first Rust run.
+//! those of the generator's docstring, fixed before the first Rust run. The
+//! xsref rows in `f64` use xsf's own criterion, except the named rows whose
+//! table value is wrong ([`XSREF_NAN_V`], [`XSREF_OFF_V`]).
 // `!(error <= bound)` is deliberate: a NaN error must fail.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
@@ -186,11 +188,58 @@ fn f64_cases() -> usize {
         .count()
 }
 
+/// The rows of xsref's `cyl_bessel_y` that hold NaN where `Y_v(x)` overflows to
+/// `-inf`: every one of these orders at every one of these arguments, orders far
+/// outside the range of AMOS. xsref's value there is SciPy's (`fallback`).
+const XSREF_NAN_V: [f64; 14] = [
+    5.6234132519034905e25,
+    -5.6234132519034905e25,
+    1.333521432163324e38,
+    -1.333521432163324e38,
+    3.162277660168379e50,
+    -3.162277660168379e50,
+    7.498942093324558e62,
+    -7.498942093324558e62,
+    1.7782794100389227e75,
+    -1.7782794100389227e75,
+    4.216965034285823e87,
+    -4.216965034285823e87,
+    1e100,
+    -1e100,
+];
+const XSREF_NAN_X: [f64; 6] = [
+    4216.965034285822,
+    31622.776601683792,
+    237137.37056616554,
+    1778279.410038923,
+    13335214.32163324,
+    1e8,
+];
+
+/// The orders of the rows of xsref's `cyl_bessel_y` at [`XSREF_OFF_X`] whose
+/// value is further from the reference than xsf's tolerance allows.
+const XSREF_OFF_V: [f64; 10] = [
+    1006.4598388671875,
+    -1006.4598388671875,
+    1007.4598388671875,
+    1008.4598388671875,
+    -1008.4598388671875,
+    1184.395751953125,
+    -1184.395751953125,
+    1185.395751953125,
+    1186.395751953125,
+    -1186.395751953125,
+];
+const XSREF_OFF_X: f64 = 36367.94921875;
+
 /// xsf's criterion on its own tables, plus the reference bound where the table
-/// falls back to SciPy or claims no accuracy.
+/// falls back to SciPy or claims no accuracy. The rows named above, where the
+/// table's value is wrong, are compared with the reference instead.
 #[test]
 fn f64_matches_xsref() {
     let (mut failures, mut count) = (Vec::new(), 0);
+    let mut nan_seen = [0usize; XSREF_NAN_V.len() * XSREF_NAN_X.len()];
+    let mut off_seen = [0usize; XSREF_OFF_V.len()];
     for (row, scaled, desired, fallback, tol) in xsref_rows() {
         count += 1;
         let got = evaluate(&row, scaled);
@@ -204,6 +253,32 @@ fn f64_matches_xsref() {
         } else {
             by_table
         };
+        let (v, x) = (row.v.0, row.x.0);
+        let nan = (!scaled)
+            .then(|| {
+                let i = XSREF_NAN_V.iter().position(|a| *a == v)?;
+                let j = XSREF_NAN_X.iter().position(|b| *b == x)?;
+                Some(i * XSREF_NAN_X.len() + j)
+            })
+            .flatten();
+        let off = (!scaled && x == XSREF_OFF_X)
+            .then(|| XSREF_OFF_V.iter().position(|a| *a == v))
+            .flatten();
+        let okay = if nan.is_none() && off.is_none() {
+            okay
+        } else {
+            // A named row that its own criterion accepts needs no name.
+            assert!(!okay, "v={v:e} x={x:e}: named, but accepts {got:e}");
+            if let Some(i) = nan {
+                nan_seen[i] += 1;
+                assert!(desired.is_nan(), "v={v:e} x={x:e}: table {desired:e}");
+                got == f64::NEG_INFINITY && row.want.0 == f64::NEG_INFINITY && by_reference
+            } else {
+                off_seen[off.unwrap()] += 1;
+                let distance = |y: f64| ((y - row.want.0) - row.want.1).abs();
+                by_reference && distance(got) < distance(desired)
+            }
+        };
         if !okay {
             failures.push(format!(
                 "scaled={scaled} v={:e} x={:e}: got {got:e}, desired {desired:e} (tol {tol:e}, \
@@ -213,6 +288,8 @@ fn f64_matches_xsref() {
         }
     }
     assert_eq!(count, 7800);
+    assert_eq!(nan_seen, [1; 84]);
+    assert_eq!(off_seen, [1; 10]);
     report("f64 xsref", count, &failures);
 }
 

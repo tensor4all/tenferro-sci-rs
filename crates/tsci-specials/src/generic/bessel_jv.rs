@@ -396,6 +396,12 @@ fn positive<T: Real>(v: T, x: T, need_y: bool, weight: T) -> (T, T) {
     };
     (j, out)
 }
+
+/// [`binary64::yv`], the two-word `Y_v(x)` in `f64` for large arguments.
+pub(crate) fn yv_binary64(v: f64, x: f64) -> f64 {
+    binary64::yv(v, x)
+}
+
 pub(crate) fn jv<T: Real>(v: T, x: T) -> T {
     if v.is_nan() || x.is_nan() || x.is_infinite() {
         return T::nan();

@@ -2,8 +2,10 @@
 //!
 //! The port (AMOS through xsf) declares overflow, underflow or a loss of
 //! precision long before the result leaves `f64`. There the crate's own
-//! algorithm (`generic::bessel_jv::second_kind`, the one of `Df64`) is evaluated
-//! in `f64` instead. The test depends on `v` and `x` only, and each constant
+//! algorithm is evaluated in `f64` instead: that of `Df64`
+//! (`generic::bessel_jv::second_kind`), except for `x > 32767` with
+//! `abs(v) < 16384`, where the two-word Hankel start and upward recurrence of
+//! `generic::bessel_jv::binary64` give the phase its second word. The test depends on `v` and `x` only, and each constant
 //! stands for a limit of the ported code, so these values differ from SciPy
 //! where SciPy is infinite, zero, NaN or inaccurate
 //! (`docs/upstream-issues.md`). Inside the range AMOS returns a number, so
@@ -16,7 +18,7 @@ const AMOS_TINY_X: f64 = 1000.0 * f64::MIN_POSITIVE;
 /// Above `sqrt(min(0.5/eps, i32::MAX/2)) = 32767.99...` in the argument or the
 /// order AMOS reports that more than half of the digits may be lost
 /// (`ierr = 3`), and above about `1.07e9` it gives up (`ierr = 4`).
-const AMOS_HALF_PRECISION: f64 = 32767.0;
+pub(crate) const AMOS_HALF_PRECISION: f64 = 32767.0;
 
 /// AMOS calls a result out of range once the leading exponent of its expansion
 /// passes `elim = 2.303 (1021 log10 2 - 3) = 700.9`, that is, near `1e304`
