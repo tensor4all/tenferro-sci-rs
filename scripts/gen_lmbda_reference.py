@@ -198,10 +198,12 @@ def main() -> int:
             left, right = old[column], new[column]
             if left == right:
                 continue
-            # mpmath columns are exact; SciPy's may differ by rounding between hosts.
+            # mpmath columns are exact; SciPy's may differ by rounding between hosts,
+            # next to a zero relative to the scale of the terms.
             if column.startswith("scipy_") and "none" not in (left, right):
                 a, b = float(left), float(right)
-                if abs(a - b) <= 1e-12 * max(abs(a), abs(b)) + 1e-300:
+                scale = float(old["scale" if column == "scipy_value" else "dscale"])
+                if abs(a - b) <= 1e-12 * max(abs(a), abs(b), scale) + 1e-300:
                     continue
             print(f"row {line} {column}: committed {left}, generated {right}", file=sys.stderr)
             return 1
