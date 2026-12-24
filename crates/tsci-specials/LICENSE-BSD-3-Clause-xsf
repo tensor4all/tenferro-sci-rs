@@ -66,3 +66,7 @@ scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d.
 Scope also includes the regression cases derived from
 tests/xsf_tests/test_{itj0y0,it2i0k0,itairy}.cpp in
 tests/bessel_integrals.rs at scipy/xsf@d3b3d44a13ed20985c154817c37c060542fed15e.
+
+Scope also includes the regression cases derived from
+tests/xsf_tests/test_cyzo.cpp in crates/tsci-specials/tests/bessel_zeros.rs
+at scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d.

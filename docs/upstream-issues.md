@@ -2787,7 +2787,23 @@ CPython 3.12. None is reported upstream.
 - **Evidence:** mpmath 1.3.0 gives `Y_0'(z0) = 0.8794208024971948`. `Y_0` rises from `-∞` through its
   first zero, so the derivative there is positive. `y1_zeros` and `y1p_zeros` have the right sign.
 - **Upstream:** not reported.
-- **Here:** `y0_zeros` returns `Y_0'(z0)` (`tests/bessel_zeros.rs`, against mpmath).
+- **Complex zeros:** `y0_zeros(nt, complex=True)` has the same sign error: at
+  `z0 = -2.4030166 + 0.5398823i` it gives `0.1007477 - 0.8819677i`, which is `Y_1(z0)`.
+- **Here:** `y0_zeros` and `y0_complex_zeros` return `Y_0'(z0)` (`tests/bessel_zeros.rs`,
+  `tests/complex_y_zeros.rs`, against mpmath).
+
+## SciPy 1.16.3: the first complex zero of `Y_1'` has a positive real part (#99)
+
+- **Affects:** the documentation of `scipy.special.y1p_zeros(nt, complex=True)` (likewise
+  `y0_zeros` and `y1_zeros`): "only the complex zeros with negative real part and positive
+  imaginary part".
+- **Observed:** `y1p_zeros(1, complex=True)` returns `0.5767851 + 0.9039848i`. The value is
+  right; the sentence is not.
+- **Evidence:** mpmath 1.3.0 gives a zero of `Y_1'` there, and the argument principle counts it as
+  the first one in the upper half plane
+  (`scripts/gen_complex_y_zeros_reference.py --self-test`).
+- **Upstream:** not reported.
+- **Here:** `y1p_complex_zeros` returns it and says so.
 
 ## SciPy 1.16.3 and scipy/xsf: `itstruve0`, `it2struve0`, `itmodstruve0` lose accuracy at moderate and large `x`
 
@@ -3030,3 +3046,18 @@ CPython 3.12. None is reported upstream.
   rows (large orders at `x = 36367.9...`) differ from the reference by up to a
   relative `4e-11`. The test names these rows and compares them with the
   reference.
+
+## SciPy 1.16.3: complex zeros of `Y_0`, `Y_1` and `Y_1'` lose accuracy just above `abs(z) = 12` (#99)
+
+- **Affects:** SciPy 1.16.3 `scipy.special.y0_zeros`, `y1_zeros`, `y1p_zeros` with
+  `complex=True` (the real zeros go through the same code). Its xsf
+  (`33768a09623689efdf7bcaf0afa167341dda0758`, `include/xsf/specfun/specfun.h`, `cy01`) has
+  coefficient tables for `abs(z) > 12` without their exponents.
+- **Observed:** against mpmath, `y0_zeros` 5 to 7, `y1_zeros` 5 to 7 and `y1p_zeros` 6 to 8 are
+  off by more than `1e-10` relative: up to `1.6e-9` in the zeros and `5.5e-9` in the values.
+- **Evidence:** `scripts/gen_complex_y_zeros_reference.py`, `tests/data/complex_y_zeros*.csv`
+  (mpmath 1.3.0 at two precisions).
+- **Upstream:** fixed in scipy/xsf by `92888e60c07b78ee6c6709b1d50a4f6079abf43d` or earlier
+  (`tests/xsf_tests/test_cyzo.cpp` tests it); SciPy 1.16.3 does not have the fix.
+- **Here:** not translated; `tests/complex_y_zeros.rs` checks against mpmath and names these rows
+  in its SciPy parity test.
