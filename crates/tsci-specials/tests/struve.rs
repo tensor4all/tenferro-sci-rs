@@ -70,6 +70,10 @@ fn modstruve_agrees_with_scipy() {
         );
     }
     // The limits, where SciPy returns +inf (L_{-3/2} = I_{3/2}, DLMF 11.4.4) and NaN.
-    assert_eq!(modstruve(-1.5, 0.0), 0.0);
+    // H_{-3/2} = -J_{3/2}, H_{-5/2} = J_{5/2} (DLMF 11.4.3) likewise.
+    for v in [-1.5, -2.5] {
+        assert_eq!(modstruve(v, 0.0), 0.0);
+        assert_eq!(struve_h(v, 0.0), 0.0);
+    }
     assert_eq!(modstruve(0.0, f64::INFINITY), f64::INFINITY);
 }
