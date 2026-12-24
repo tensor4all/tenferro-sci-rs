@@ -406,7 +406,8 @@ pub struct XsrefRow {
     pub tol_darwin: f64,
     /// mpmath value as a double-double pair, if defined.
     pub dd: Option<(f64, f64)>,
-    /// `|f| + Σ |p ∂f/∂p|` (the hypergeometric tables only), the a priori error scale.
+    /// The a priori error scale: `|f| + Σ |p ∂f/∂p|` (hypergeometric tables), or that over
+    /// `|f|` (`iv`, `ive`, `kv`, `kve`).
     pub dd_scale: Option<f64>,
     /// 1-based line in the CSV file.
     pub line: usize,
@@ -529,6 +530,12 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         "hyp2f1" => (include_str!("../tests/data/xsref/hyp2f1.csv"), 4),
         "hyp2f1_cancel" => (include_str!("../tests/data/xsref/hyp2f1_cancel.csv"), 4),
         "hyperu" => (include_str!("../tests/data/xsref/hyperu.csv"), 3),
+        // Real-order modified Bessel functions (#13): `scripts/import_xsref_bessel_ik.py`;
+        // `iv` is a sample (see its CSV header).
+        "iv" => (include_str!("../tests/data/xsref/iv.csv"), 2),
+        "ive" => (include_str!("../tests/data/xsref/ive.csv"), 2),
+        "kv" => (include_str!("../tests/data/xsref/kv.csv"), 2),
+        "kve" => (include_str!("../tests/data/xsref/kve.csv"), 2),
         "it1j0y0_j" => (include_str!("../tests/data/xsref/it1j0y0_j.csv"), 1),
         "it1j0y0_y" => (include_str!("../tests/data/xsref/it1j0y0_y.csv"), 1),
         "it2j0y0_j" => (include_str!("../tests/data/xsref/it2j0y0_j.csv"), 1),
@@ -548,7 +555,7 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
         .map(|(i, l)| {
             let f: Vec<&str> = l.split(',').collect();
-            // The hypergeometric tables carry one more column, `dd_scale`.
+            // The hypergeometric and real-order Bessel tables carry one more column, `dd_scale`.
             assert!(
                 f.len() == nargs + 7 || f.len() == nargs + 8,
                 "line {}: {l}",

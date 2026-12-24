@@ -208,11 +208,14 @@
 //! | `lqn(n, x)` | [`lqn`] | 2e-29 for `Q_n`; the derivative loses a factor `1/abs(1 - x^2)`; at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `lqmn(m, n, x)` | [`lqmn`] | 2e-29, with a factor `1/abs(1 - x^2)^m` (`m + 1` for the derivative); at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `jve(v,x)` (`cyl_bessel_je`) | [`jve`] | Real-input scale is one; shares [`jv`] domain, accuracy and zero signs |
+//! | `iv(v, x)` (`cyl_bessel_i`) | [`iv`] | `f64`: port of xsf's Cephes `iv`; beyond the range of the ports of these four functions the `Df64` algorithm in `f64`, where SciPy is `inf`, 0, NaN or inaccurate (see [`iv`]); `Df64`: own arithmetic. `256 eps cond abs(f)`, `cond = (abs(f) + abs(x df/dx) + abs(v df/dv))/abs(f)`, `eps` = `2^-52` (`f64`) or `2^-104` (`Df64`) (`tests/bessel_iv_kv.rs`) |
+//! | `ive(v, x)` (`cyl_bessel_ie`) | [`ive`] | `f64`: AMOS within its range, else as [`iv`]; keeps the `K` term SciPy loses at a negative non-integer `v` and `x > 354`. Bound of [`iv`] |
+//! | `kv(v, x)`, `kve(v, x)` (`cyl_bessel_k`, `cyl_bessel_ke`) | [`kv`], [`kve`] | `f64`: AMOS within its range, else as [`iv`]; `Df64`: own arithmetic. Bound of [`iv`] |
 //! | `lmbda(v, x)` | [`lmbda`] | Both arrays; f64 and Df64; even in `x`, so negative `x` is accepted; bound in [`lmbda`] |
 //! | `jv(v,x)` (`cyl_bessel_j`) | [`jv`] | Real inputs, f64 and Df64; condition-aware reference-grid bound and zero conventions in [`jv`] |
 //! | `jvp(v, x, n)` | [`jvp`] | Real inputs, f64 and Df64; the bounds of [`jv`] for the `n + 1` terms of DLMF 10.6.7, absolute where they cancel (see [`jvp`]); `n <= 1023` |
 //! | `jvp`, `yvp`, `ivp`, `kvp`, `h1vp`, `h2vp` (complex `z`) | [`complex::jvp`], [`complex::yvp`], [`complex::ivp`], [`complex::kvp`], [`complex::h1vp`], [`complex::h2vp`] | `f64` sum of the AMOS values (DLMF 10.6.7, 10.29.5), bound in [`complex::jvp`]; `Df64`: documented `f64` fallback; `n <= 1023` |
-//! | `yvp`, `ivp`, `kvp` (real `x`) | not provided yet (#99): `ivp` and `kvp` wait for the real-order `iv`, `kv` (#13) | - |
+//! | `yvp`, `ivp`, `kvp` (real `x`) | not provided yet (#99) | - |
 //! | `yv(v,x)`, `yve(v,x)` (`cyl_bessel_y`, `cyl_bessel_ye`) | [`yv`], [`yve`] | Real inputs, against Arb/mpmath with `M` the envelope of [`yv`]: `f64` `64 2^-52 (1 + abs(v) + x + abs(ln M)) M` (AMOS as xsf inside its range, the crate's own algorithm in `f64` outside); `Df64` `128 2^-106 (1 + min(abs(v), 16384) + abs(ln M)) M`, in its own arithmetic; SciPy's domain and special values, with the deviations listed in [`yv`] and [`yve`] |
 //! | `jv(v, z)`, `jve(v, z)` (complex) | [`complex::jv`], [`complex::jve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `yv(v, z)`, `yve(v, z)` (complex) | [`complex::yv`], [`complex::yve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
@@ -246,6 +249,8 @@
 //! | `spherical_in(n, x)`, `spherical_kn(n, x)` (real `x`, `derivative`) | [`spherical_in`], [`spherical_in_derivative`], [`spherical_kn`], [`spherical_kn_derivative`] | `(8 + n) ε` relative up to `n = 1000`, `8 ε` beyond, `ε` as above; work independent of `n` from 1000; SciPy parity 1e-12 |
 //! | `ai_zeros(nt)`, `bi_zeros(nt)` | [`ai_zeros`], [`bi_zeros`] | `f64` only; zeros and function values `4 ε` relative (`ε = 2^-52`), checked against mpmath through the 20000th; SciPy parity `1e-10` relative |
 //! | `ber_zeros(nt)`, `bei_zeros`, `ker_zeros`, `kei_zeros`, `berp_zeros`, `beip_zeros`, `kerp_zeros`, `keip_zeros`, `kelvin_zeros` | [`ber_zeros`], [`bei_zeros`], [`ker_zeros`], [`kei_zeros`], [`berp_zeros`], [`beip_zeros`], [`kerp_zeros`], [`keip_zeros`], [`kelvin_zeros`] | `f64` only; `8 ε` relative, checked against mpmath through the 5000th; SciPy parity `1e-10` relative |
+//! | `erf_zeros(nt)` | [`erf_zeros`] | `f64` only, no `Df64` version; `1e-13 / (2 abs(z)) + 4 ε abs(z)` (`ε = 2^-52`) in modulus, checked against mpmath up to `n = 100000`; SciPy parity `1e-8` relative |
+//! | `fresnel_zeros(nt)`, `fresnelc_zeros(nt)`, `fresnels_zeros(nt)` | [`fresnel_zeros`], [`fresnelc_zeros`], [`fresnels_zeros`] | `f64` only, no `Df64` version; each component `2e-13 / (π abs(z))` plus `4 ε` of itself, checked against mpmath up to `n = 100000`; SciPy parity `1e-8` relative |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
 //!
@@ -416,8 +421,9 @@
 mod airy_real;
 pub use airy_real::{airy, airye};
 mod airy_zeros;
+mod bessel_ik_range;
 mod bessel_real;
-pub use bessel_real::{besselpoly, jv, jve, jvp, yv, yve};
+pub use bessel_real::{besselpoly, iv, ive, jv, jve, jvp, kv, kve, yv, yve};
 
 mod bessel_integrals;
 mod bessel_ratio;
@@ -427,6 +433,7 @@ mod chi_square;
 pub mod complex;
 mod convenience;
 mod distributions;
+mod erf_zeros;
 mod extra_specials;
 mod gauss_roots;
 mod generic;
@@ -461,6 +468,7 @@ pub use convenience::{
 pub use distributions::{
     bdtr, bdtrc, bdtri, fdtr, fdtrc, fdtri, gdtr, gdtrc, gdtrib, nbdtr, nbdtrc, nbdtri,
 };
+pub use erf_zeros::{erf_zeros, fresnel_zeros, fresnelc_zeros, fresnels_zeros, ErfZerosError};
 pub use extra_specials::{bernoulli, euler, multigammaln, polygamma, SpecialFunctionError};
 pub use gauss_roots::{
     roots_chebyc, roots_chebys, roots_chebyt, roots_chebyu, roots_gegenbauer, roots_genlaguerre,

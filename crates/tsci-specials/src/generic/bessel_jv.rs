@@ -20,7 +20,7 @@ pub(super) fn exp<T: Real>(x: T) -> T {
         x.exp()
     }
 }
-fn gamma_parts<T: Real>(mu: T) -> (T, T) {
+pub(super) fn gamma_parts<T: Real>(mu: T) -> (T, T) {
     let z = mu * mu;
     let mut even = T::zero();
     let mut odd = T::zero();
@@ -32,7 +32,7 @@ fn gamma_parts<T: Real>(mu: T) -> (T, T) {
     }
     (even, odd)
 }
-fn sinc<T: Real>(z: T) -> T {
+pub(super) fn sinc<T: Real>(z: T) -> T {
     let zz = -z * z;
     let mut t = T::one();
     let mut s = t;
@@ -45,7 +45,7 @@ fn sinc<T: Real>(z: T) -> T {
     }
     s
 }
-fn sinhc<T: Real>(z: T) -> T {
+pub(super) fn sinhc<T: Real>(z: T) -> T {
     if z.abs() > k(0.5) {
         return div(z.sinh(), z);
     }

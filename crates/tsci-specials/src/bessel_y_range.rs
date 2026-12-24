@@ -32,7 +32,7 @@ const AMOS_EXPONENT: f64 = 690.0;
 const AMOS_UNDERFLOW_EXPONENT: f64 = 650.0;
 
 /// Whether a finite `v` and a finite `x > 0` are outside the range of AMOS.
-pub(crate) fn outside_port_range(v: f64, x: f64) -> bool {
+pub(crate) fn outside_y_range(v: f64, x: f64) -> bool {
     let a = v.abs();
     if x < AMOS_TINY_X || a > AMOS_HALF_PRECISION || x > AMOS_HALF_PRECISION {
         return true;
