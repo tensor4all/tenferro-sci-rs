@@ -1,4 +1,5 @@
-//! Binomial, negative-binomial, F and gamma distribution functions.
+//! Binomial, negative-binomial, F and gamma distribution functions, and the
+//! gamma shape inverse `gdtrib` (`xsf/cdflib.rs`, `generic/gdtrib.rs`).
 //!
 //! Domain and endpoint conventions follow scipy/xsf
 //! include/xsf/cephes/{bdtr.h,nbdtr.h,fdtr.h,gdtr.h} at
@@ -18,7 +19,7 @@
 use crate::generic::elementary::{expm1, log1p};
 use crate::generic::incomplete_gamma::exp;
 use crate::generic::{add, div, ln, mul};
-use crate::real::{k, Real};
+use crate::real::{k, Real, Strategy};
 
 /// The integer `n` as a normalized `hi + lo` pair, rounded once to `T`.
 fn count<T: Real>(n: i128) -> T {
@@ -447,4 +448,45 @@ pub fn gdtr<T: Real>(a: T, b: T, x: T) -> T {
 /// ```
 pub fn gdtrc<T: Real>(a: T, b: T, x: T) -> T {
     gamma_distribution(a, b, x, true)
+}
+
+/// Shape `b` with `gdtr(a, b, x) = p`, that is `P(b, a x) = p`.
+///
+/// For finite `a > 0`, finite `x >= 0` and `0 <= p <= 1`; other inputs and
+/// NaNs return NaN. At the edges, as in SciPy: `x = 0` gives zero (NaN if
+/// also `p = 0`), and for `x > 0` `p = 0` gives infinity and `p = 1` zero. A
+/// shape beyond the range of the scalar gives infinity.
+///
+/// The smaller of `P` and `Q = 1 - P` is solved for (`p <= 1 - p` selects
+/// `P`), so no digits are lost to the complement beyond those of `p` itself.
+/// With `t` that smaller probability, `y = a x`, `K = t / |b dt/db|` and
+/// `S = y^b e^-y / Gamma(b) / |b dt/db|`, the tests bound the relative error
+/// in `b`, plus four minimum-subnormal units, by
+///
+/// * `f64`: `K (2e-13 + 16 ε |ln t|) + 16 ε S + 8 ε`, `ε = 2^-52`;
+/// * `Df64`: `K (2e-29 + 32 ε |ln t|) + 32 ε S + 64 ε`, `ε = 2^-106`.
+///
+/// `K` is of order one or below. The `f64` path is xsf's `gdtrib`
+/// (bracketing and Chandrupatla's method), except that `a x` is not allowed to
+/// underflow: xsf and SciPy 1.16.3 return 0 for `gdtrib(1e-200, 0.5, 1e-200)`,
+/// whose value is about `7.5e-4`; and a subnormal `p` is solved with scaled
+/// probabilities (at `p = 5e-324` xsf and SciPy are off by up to several
+/// percent). The `Df64` path solves the same equation in
+/// double-double arithmetic.
+///
+/// # Examples
+/// ```
+/// // Shape one is the exponential distribution.
+/// let p = 1.0 - (-2.0_f64).exp();
+/// assert!((tsci_specials::gdtrib(1.0_f64, p, 2.0) - 1.0).abs() < 1e-14);
+/// ```
+pub fn gdtrib<T: Real>(a: T, p: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k(crate::xsf::cdflib::gdtrib(
+            a.approx_f64(),
+            p.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => crate::generic::gdtrib::gdtrib(a, p, x),
+    }
 }
