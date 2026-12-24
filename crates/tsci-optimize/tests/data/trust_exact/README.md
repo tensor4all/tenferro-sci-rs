@@ -2,7 +2,8 @@
 
 SciPy 1.16.3 runs of `scipy.optimize.minimize(fun, x0, jac=grad, hess=hess, method="trust-exact")`
 (`_minimize_trust_region` + `IterativeSubproblem`, `scipy/optimize/_trustregion.py` and
-`_trustregion_exact.py`), recorded for the replay test (`../../trust_exact_replay.rs`).
+`_trustregion_exact.py`), recorded for the replay test (`../../trust_exact_replay.rs`), and SciPy's subproblem answers for
+the unit tests of `src/trust_region/trust_exact/scipy_cases.rs`.
 SciPy v1.16.3 is commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`.
 
 | File | Contents |
@@ -22,6 +23,16 @@ Produced on macOS 15.6.1 arm64, Python 3.12.11, SciPy 1.16.3, NumPy 2.3.5.
 | `himmelblau` | Himmelblau from `(0,0)`; indefinite Hessian at start | Converges (status 0, nit=7); trust-exact handles indefinite Hessians via damping |
 | `hard_case` | `f = -0.5x₀² + 0.5x₁² + x₁ + 0.25x₀⁴` from `(0,0)`; at start H=diag([-1,1]), g=[0,1] is orthogonal to the minimum eigenvector [1,0] | Converges (status 0, nit=5); exercises the hard case detection via smallest-singular-value estimation |
 
+## SciPy's `test_trustregion.py` cases
+
+`scipy_cases.csv` (same columns as `runs.csv`) records Rosenbrock from SciPy's `easy_guess`
+`(2, 2)` with the default tolerance and with `tol=1e-8`, from `hard_guess` `(-1.2, 1)` with
+`tol=1e-8`, and from the optimum `(1, 1)` with `tol=1e-8`. The calls pass `tol` as SciPy's tests
+do. It was generated on Linux x86_64 (2026-12-24); the other files keep their earlier rows. The
+runs with `tol=1e-8` also meet SciPy's `assert_allclose(x_opt, x)` (`rtol = 1e-7`).
+
+At the optimum SciPy reports `nhev = 1` and the port `nhev = 0` (see the counter conventions).
+
 ## Counter conventions
 
 - `nfev` = 1 + `nit` (initial evaluation + one trial point per outer iteration).
@@ -32,7 +43,7 @@ Produced on macOS 15.6.1 arm64, Python 3.12.11, SciPy 1.16.3, NumPy 2.3.5.
   is created before the acceptance decision), not just accepted ones. This
   differs from dogleg where the Hessian is lazy and cached on rejected steps.
   A run that stops at `x0` (`nit` = 0) is the exception: the port requests no
-  Hessian (`nhev` = 0), where SciPy reports 1. No recorded run does this.
+  Hessian (`nhev` = 0), where SciPy reports 1 (`rosenbrock_optimum_tol`).
 
 ## Algorithm
 
@@ -55,7 +66,8 @@ SciPy 1.16.3 refactorizes at an updated damping factor with `c, info = self.chol
 keeps using the old factor `U`. The port uses the new factor. On 5000 random subproblems (n = 1 to 6,
 one-off comparison on macOS arm64, 2026-12-22) the steps agree within `2e-9` of the trust radius on
 4967, and all 5000 agree within `6e-12` once that line of SciPy assigns `U`. None of the runs
-recorded here depends on it.
+in `runs.csv` or `scipy_cases.csv` is known to depend on it; rows of `subproblem_solves.csv` do
+(below).
 
 SciPy's loop also has no guard against a damping factor that rounding keeps from changing; the port
 does (`stalled_damping_factor_still_gives_a_step` in `trust_exact.rs`).
@@ -70,3 +82,28 @@ All helper functions in the Rust port are written against colmat's `L` conventio
 
 `x` and `fun` are compared within `8 * f64::EPSILON * max(|value|, 1)` (a few ulps).
 Counters and termination status are compared exactly.
+
+## SciPy's `test_trustregion_exact.py`
+
+All its tests are ported to `src/trust_region/trust_exact/scipy_cases.rs` with SciPy's
+tolerances. The random ones use the inputs SciPy draws with `np.random.seed(1)`:
+
+| File | Contents |
+|---|---|
+| `subproblem_problems.csv` | 24 pairs `(H, g)`, `n = 5` (3 cases x 8 eigenvalue ranges); `h` is row-major |
+| `subproblem_solves.csv` | for each pair and 9 radii: the accurate solve (`k_easy = k_hard = 1e-10`) and the 3 `(k_opt, k_trf)` solves, 864 rows: SciPy's `p` and `hits_boundary`; `stale_factor`, whether SciPy kept the old Cholesky factor during that solve; `p_fixed` and `hits_boundary_fixed`, SciPy with the new factor assigned |
+
+The port is held to the SciPy test's own inequalities on every row. It is also compared with
+SciPy's step, within `1.5e-6` per component (SciPy's default `assert_array_almost_equal`). Two
+kinds of rows differ, and the test names them:
+
+- **Old Cholesky factor** (6 rows: `hard_4`, radii 0.3, 0.6, 0.8, 1, 1.2, 3.3, `k_opt = 0.9`).
+  `stale_factor` is true and the port matches `p_fixed`.
+- **Mirrored minimizer** (1 row: `hard_3`, radius 3.3, accurate solve). `g` is orthogonal to the
+  eigenvector `v` of the smallest eigenvalue (`g·v = 9e-17`), so `p` and its reflection in `v`
+  are both minimizers. mpmath at 40 and 80 digits gives model values `-23.10088188061092` (port)
+  and `-23.10088188061093` (SciPy), both of length 3.3, with `p·v = -3.0780272` and `+3.0780272`.
+  The sign is decided by rounding in `p·v`. The test accepts SciPy's step reflected in `v`.
+
+`--check` compares the drawn `(H, g)` within `1e-12` and then runs SciPy on the committed
+`(H, g)`, with `p` within `1e-8` and the flags exactly.

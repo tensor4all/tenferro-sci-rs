@@ -85,7 +85,11 @@ fn scalar(text: &str) -> f64 {
 }
 
 fn runs() -> Vec<Run> {
-    table(RUN_DATA)
+    parse_runs(RUN_DATA)
+}
+
+fn parse_runs(data: &str) -> Vec<Run> {
+    table(data)
         .into_iter()
         .map(|row| Run {
             id: row[0].to_owned(),
@@ -331,6 +335,8 @@ fn run_problem_with_hess(run: &Run, hess_kind: HessKind) -> NewtonCgState<Vec<f6
     let n = run.x0.len();
     let cfg = if run.is_xtol0() {
         NewtonCgConfig::new(0.0, 1e-4, 0.9, 200 * n.max(1)).expect("valid config")
+    } else if run.id.contains("_tol_") {
+        NewtonCgConfig::new(1e-8, 1e-4, 0.9, 200 * n.max(1)).expect("valid config")
     } else {
         NewtonCgConfig::scipy_default(n)
     };
@@ -738,4 +744,55 @@ fn fd_caller_converges_on_rosenbrock() {
         "x[1]={} should be near 1",
         state.x()[1]
     );
+}
+
+/// SciPy's `test_trustregion.py` cases run with Newton-CG: the easy start, `tol=1e-8` (SciPy's
+/// `xtol`) from both starts and a start at the optimum, with the tolerances of the other replayed
+/// runs. As there, the `hess=` rows expect the `hessp=` run's `nhev`.
+#[test]
+fn replays_scipy_test_cases() {
+    let cases = parse_runs(include_str!("data/newton_cg/scipy_cases.csv"));
+    assert_eq!(cases.len(), 8);
+    let mut errors = Vec::new();
+    for run in &cases {
+        let state = run_problem_with_hess(run, HessKind::Analytic);
+        let sibling = run.id.replace(&format!("_{}", run.variant), "_hessp");
+        let nhev = cases
+            .iter()
+            .find(|r| r.id == sibling)
+            .expect("sibling")
+            .nhev;
+        let got = (
+            state.termination(),
+            state.iterations(),
+            state.evaluations(),
+            state.gradient_requests(),
+            state.hess_vec_requests(),
+        );
+        let want = (
+            Some(termination_from_scipy(run.status)),
+            run.nit,
+            run.nfev,
+            run.njev,
+            nhev,
+        );
+        if got != want {
+            errors.push(format!(
+                "{}: (termination, nit, nfev, njev, nhev) = {got:?}, SciPy {want:?}",
+                run.id
+            ));
+        }
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-8 * a.abs().max(b.abs()).max(1.0);
+        if !(state.x().iter().zip(&run.x).all(|(&a, &b)| close(a, b)) && close(state.f(), run.f)) {
+            errors.push(format!(
+                "{}: x = {:?}, f = {:e}; SciPy {:?}, {:e}",
+                run.id,
+                state.x(),
+                state.f(),
+                run.x,
+                run.f
+            ));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
