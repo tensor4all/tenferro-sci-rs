@@ -169,6 +169,19 @@ fn tiny_trust_radius_ends_with_a_linalg_error() {
 }
 
 #[test]
+fn damping_bounds_whose_product_overflows_still_give_a_step() {
+    // f = x + x²/2 at 0: g = H = 1, so the step is -Δ with λ = 1/Δ - 1 = 1e200,
+    // and the product of the bounds on λ overflows.
+    let cfg = TrustRegionConfig::new(1e-4, 1e-200, 1000.0, 0.15, 1).unwrap();
+    let fg = |x: &[f64]| (x[0] + 0.5 * x[0] * x[0], vec![1.0 + x[0]]);
+    let state = run(&cfg, vec![0.0], fg, |_| vec![1.0]);
+    assert_eq!(state.termination(), Some(Termination::MaxIter));
+    let step = -state.x()[0];
+    // K_EASY = 0.1, the relative tolerance on the length of a boundary step.
+    assert!((step - 1e-200).abs() <= 0.1 * 1e-200, "{step:e}");
+}
+
+#[test]
 fn shrinking_trust_radius_ends_with_a_linalg_error() {
     // Every trial point is worse, so each iteration quarters the radius until the
     // damping factor overflows.

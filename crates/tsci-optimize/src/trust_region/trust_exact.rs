@@ -736,7 +736,14 @@ struct ExactStep {
 
 /// The next damping factor inside the bounds (SciPy's safeguarded geometric mean).
 fn damping_between(lb: f64, ub: f64) -> f64 {
-    (lb * ub).sqrt().max(lb + UPDATE_COEFF * (ub - lb))
+    let product = lb * ub;
+    let mean = if product.is_normal() {
+        product.sqrt()
+    } else {
+        // The product overflows or underflows where the mean does not.
+        lb.sqrt() * ub.sqrt()
+    };
+    mean.max(lb + UPDATE_COEFF * (ub - lb))
 }
 
 /// The damping factor after one that was too small: `next`, or `lambda` plus a
