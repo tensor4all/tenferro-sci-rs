@@ -5,8 +5,8 @@
 //! calls [`ExtensionOp::lower_to_standard_ops`](tenferro_runtime::extension::ExtensionOp::lower_to_standard_ops)
 //! and lowers the returned standard graph instead. The NN extensions lower to
 //! *primitive* standard ops only (`Constant`, `BroadcastInDim`, `Mul`, `Add`,
-//! `Tanh`), never to the core activation ops of tenferro-rs#3144, which are
-//! removed in M4.
+//! `Tanh`, `Neg`, `Maximum`, `Exp`, `Div`), never to the core activation ops
+//! of tenferro-rs#3144, which are removed in M4.
 
 use computegraph::graph::GraphBuilder;
 use computegraph::types::{OperationRole, ValueRef};
@@ -125,7 +125,10 @@ pub(crate) fn lower_gelu_tanh(
     Ok(ExtensionStandardLowering::Lowered(vec![output]))
 }
 
-/// Lower `silu(x) = x / (1 + exp(-x))` to primitive standard ops.
+/// Lower `silu(x) = x * sigmoid(x)` to primitive standard ops using bounded
+/// exponentials (`a = exp(-max(-x, 0))`, `b = exp(-max(x, 0))`,
+/// `x * (a / (a + b))`) so representable negative-tail values (e.g. `f32 -89`)
+/// are preserved without `exp(-x)` overflow.
 ///
 /// Returns [`ExtensionStandardLowering::Unsupported`] for a symbolic input
 /// shape; an arity mismatch or a dtype other than `F32`/`F64` is an error.
@@ -157,10 +160,16 @@ pub(crate) fn lower_silu(
         dtype,
         shape,
     };
+    let zero = emit.splat(0.0);
     let neg_x = emit.op(StdTensorOp::Neg, vec![x.clone()]);
-    let exp_neg = emit.op(StdTensorOp::Exp, vec![neg_x]);
-    let one = emit.splat(1.0);
-    let denom = emit.binary(StdTensorOp::Add, &one, &exp_neg);
-    let output = emit.binary(StdTensorOp::Div, x, &denom);
+    let max_neg = emit.binary(StdTensorOp::Maximum, &neg_x, &zero);
+    let neg_max_neg = emit.op(StdTensorOp::Neg, vec![max_neg]);
+    let a = emit.op(StdTensorOp::Exp, vec![neg_max_neg]);
+    let max_pos = emit.binary(StdTensorOp::Maximum, x, &zero);
+    let neg_max_pos = emit.op(StdTensorOp::Neg, vec![max_pos]);
+    let b = emit.op(StdTensorOp::Exp, vec![neg_max_pos]);
+    let denom = emit.binary(StdTensorOp::Add, &a, &b);
+    let sig = emit.binary(StdTensorOp::Div, &a, &denom);
+    let output = emit.binary(StdTensorOp::Mul, x, &sig);
     Ok(ExtensionStandardLowering::Lowered(vec![output]))
 }

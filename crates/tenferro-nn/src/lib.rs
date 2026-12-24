@@ -5,26 +5,26 @@
 //! `ExtensionOp::fusible_elementwise_body` (tenferro-rs#3181, decision D4;
 //! spec `docs/spec/extension-op.md` Section 4 in tenferro-rs).
 //!
-//! The first op is [`gelu_tanh`], the tanh approximation of GELU,
-//! `0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`, exposed across the
-//! direct concrete ([`NnOps`]), traced ([`TracedNnOps`] / [`gelu_tanh`]), and
-//! eager ([`EagerNnOps`]) layers as one semantic node ([`GeluTanh`]). Its body
-//! is built by one constructor, [`gelu_tanh_body`], which serves both paths:
+//! The ops are [`gelu_tanh`] (`0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`)
+//! and [`silu`] (`x * sigmoid(x)`), exposed across the direct concrete
+//! ([`NnOps`]), traced ([`TracedNnOps`] / [`gelu_tanh`] / [`silu`]), and eager
+//! ([`EagerNnOps`]) layers as single semantic nodes ([`GeluTanh`], [`Silu`]).
+//! Each op's body is built by one constructor ([`gelu_tanh_body`],
+//! [`silu_body`]), which serves both paths:
 //!
-//! - the standalone kernel (direct [`NnOps::gelu_tanh`] and the extension
-//!   runtime in [`runtime`]): forwards to
+//! - the standalone kernel (direct [`NnOps`] and the extension runtimes in
+//!   [`runtime`] and [`silu_runtime`]): forwards to
 //!   `tenferro_runtime::extension::execute_fusible_body`, which evaluates the
 //!   body;
-//! - the splice: [`GeluTanh::fusible_elementwise_body`] returns the same body,
-//!   so the native planner may fold the op into an adjacent elementwise region
+//! - the splice: `fusible_elementwise_body` returns the same body, so the
+//!   native planner may fold the op into an adjacent elementwise region
 //!   instead of dispatching it as its own command.
 //!
 //! The two results are therefore bit-identical.
 //!
-//! [`semantic_ad_rules`] registers the one semantic AD rule for [`GeluTanh`]:
-//! it saves only the primal input `x` and emits the tanh-approximation
-//! derivative over core ops, so the direct, untracked eager, tracked eager,
-//! trace, and AD paths match the core `gelu_tanh` op.
+//! [`semantic_ad_rules`] registers the semantic AD rules for both [`GeluTanh`]
+//! and [`Silu`]: each saves only the primal input `x` and emits the derivative
+//! over core semantic ops.
 //!
 //! # Examples
 //!
@@ -523,7 +523,7 @@ impl<X: AsView + ?Sized> NnOps for X {
 
 /// Traced neural-network operations on [`TracedTensor`].
 ///
-/// Each call records one [`GeluTanh`] extension node.
+/// Each call records one [`GeluTanh`] or [`Silu`] extension node.
 ///
 /// # Examples
 ///
@@ -593,10 +593,10 @@ impl TracedNnOps for TracedTensor {
 
 /// Eager neural-network operations on [`EagerSession`].
 ///
-/// Executes [`GeluTanh`] on the session's engine and records it for AD when
-/// the input requires gradients or trace capture is active. The runtime must
-/// carry [`semantic_ad_rules`] for reverse-mode AD; execution installs the
-/// CPU extension module on first use when needed.
+/// Executes [`GeluTanh`] or [`Silu`] on the session's engine and records it
+/// for AD when the input requires gradients or trace capture is active. The
+/// runtime must carry [`semantic_ad_rules`] for reverse-mode AD; execution
+/// installs the corresponding CPU extension module on first use when needed.
 ///
 /// # Examples
 ///

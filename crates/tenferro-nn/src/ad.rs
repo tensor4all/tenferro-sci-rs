@@ -1,15 +1,18 @@
-//! Semantic-program AD rule for [`GeluTanh`](crate::GeluTanh).
+//! Semantic-program AD rules for [`GeluTanh`](crate::GeluTanh) and
+//! [`Silu`](crate::Silu).
 //!
-//! One rule serves linearization, linear transpose and direct primal VJP. It
-//! saves only `x` (`ResidualSpec::input(0)`), never the output `y`, and emits
-//! the tanh-approximation derivative over core semantic ops so higher
-//! derivatives linearize the emitted graph in turn.
+//! Each rule serves linearization, linear transpose and direct primal VJP,
+//! saving only `x` (`ResidualSpec::input(0)`), never the output `y`, and
+//! emitting the derivative over core semantic ops so higher derivatives
+//! linearize the emitted graph in turn.
 //!
-//! The emission order mirrors tenferro-ad's core `GeluTanh` rule in
+//! The `GeluTanh` emission order mirrors tenferro-ad's core `GeluTanh` rule in
 //! `crates/tenferro-ad/src/semantic_transform.rs` (tenferro-ad `0.15.1`,
 //! originating at tenferro-rs `314e686a`; MIT OR Apache-2.0, the same dual
 //! license as this crate), so the extension and core paths evaluate the same
-//! operations in the same order.
+//! operations in the same order. `Silu` uses an overflow- and cancellation-safe
+//! bounded-exponential form (`a = exp(-max(-x, 0))`, `b = exp(-max(x, 0))`,
+//! `s = a / (a + b)`, `c = b / (a + b)`, `silu'(x) = s + x * s * c`).
 
 use std::sync::Arc;
 
@@ -30,14 +33,15 @@ const SQRT_2_OVER_PI: f64 = std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts:
 /// Cubic coefficient of the GELU tanh approximation.
 const GELU_TANH_CUBIC: f64 = 0.044_715;
 
-/// Return the semantic-program AD rule set for [`GeluTanh`](crate::GeluTanh).
+/// Return the semantic-program AD rule set for [`GeluTanh`](crate::GeluTanh)
+/// and [`Silu`](crate::Silu).
 ///
-/// The one rule registers linearization, linear transpose and direct primal
-/// VJP; every role reads only the primal input `x`.
+/// Each op registers linearization, linear transpose and direct primal VJP;
+/// every role reads only the primal input `x`.
 ///
 /// # Errors
 ///
-/// Returns [`SemanticExtensionRegistryError::MalformedFamilyId`] if the family
+/// Returns [`SemanticExtensionRegistryError::MalformedFamilyId`] if a family
 /// identifier is invalid, or
 /// [`SemanticExtensionRegistryError::DuplicateRule`] if a role is already
 /// registered.
@@ -46,10 +50,11 @@ const GELU_TANH_CUBIC: f64 = 0.044_715;
 ///
 /// ```
 /// let rules = tenferro_nn::semantic_ad_rules().unwrap();
-/// let family = tenferro_nn::GELU_TANH_FAMILY_ID;
-/// assert!(rules.lookup_linearize(family).is_some());
-/// assert!(rules.lookup_linear_transpose(family).is_some());
-/// assert!(rules.lookup_primal_vjp(family).is_some());
+/// for family in [tenferro_nn::GELU_TANH_FAMILY_ID, tenferro_nn::SILU_FAMILY_ID] {
+///     assert!(rules.lookup_linearize(family).is_some());
+///     assert!(rules.lookup_linear_transpose(family).is_some());
+///     assert!(rules.lookup_primal_vjp(family).is_some());
+/// }
 /// ```
 pub fn semantic_ad_rules() -> Result<SemanticExtensionRuleSet, SemanticExtensionRegistryError> {
     SemanticExtensionRuleSet::new()
@@ -382,19 +387,28 @@ fn silu_vjp(
     ))
 }
 
-/// `silu'(x) = sigmoid(x) * (1 + x * (1 - sigmoid(x)))`.
+/// `silu'(x) = s + x * (s * c)` computed with bounded exponentials so neither
+/// `exp(-x)` overflows on large negative inputs (preventing `0`/`NaN` in higher
+/// derivatives) nor `1 - sigmoid(x)` cancels on large positive inputs:
+/// `a = exp(-max(-x, 0))`, `b = exp(-max(x, 0))`, `d = a + b`,
+/// `s = a / d`, `c = b / d`.
 fn silu_gradient(
     builder: &mut SemanticProgramBuilder,
     x: ProgramValue,
     role: SemanticAdRuleRole,
 ) -> Result<ProgramValue, SemanticAdError> {
-    let one = real_constant_like(builder, x, 1.0, role, SILU_FAMILY_ID, "Silu")?;
+    let zero = real_constant_like(builder, x, 0.0, role, SILU_FAMILY_ID, "Silu")?;
     let neg_x = builder.add_op(CoreSemanticOp::Neg, &[x])?[0];
-    let exp_neg = builder.add_op(CoreSemanticOp::Exp, &[neg_x])?[0];
-    let denom = builder.add_op(CoreSemanticOp::Add, &[one, exp_neg])?[0];
-    let sig = builder.add_op(CoreSemanticOp::Div, &[one, denom])?[0];
-    let one_m_sig = builder.add_op(CoreSemanticOp::Sub, &[one, sig])?[0];
-    let x_term = builder.add_op(CoreSemanticOp::Mul, &[x, one_m_sig])?[0];
-    let bracket = builder.add_op(CoreSemanticOp::Add, &[one, x_term])?[0];
-    Ok(builder.add_op(CoreSemanticOp::Mul, &[sig, bracket])?[0])
+    let max_neg = builder.add_op(CoreSemanticOp::Maximum, &[neg_x, zero])?[0];
+    let neg_max_neg = builder.add_op(CoreSemanticOp::Neg, &[max_neg])?[0];
+    let a = builder.add_op(CoreSemanticOp::Exp, &[neg_max_neg])?[0];
+    let max_pos = builder.add_op(CoreSemanticOp::Maximum, &[x, zero])?[0];
+    let neg_max_pos = builder.add_op(CoreSemanticOp::Neg, &[max_pos])?[0];
+    let b = builder.add_op(CoreSemanticOp::Exp, &[neg_max_pos])?[0];
+    let denom = builder.add_op(CoreSemanticOp::Add, &[a, b])?[0];
+    let s = builder.add_op(CoreSemanticOp::Div, &[a, denom])?[0];
+    let c = builder.add_op(CoreSemanticOp::Div, &[b, denom])?[0];
+    let sc = builder.add_op(CoreSemanticOp::Mul, &[s, c])?[0];
+    let x_sc = builder.add_op(CoreSemanticOp::Mul, &[x, sc])?[0];
+    Ok(builder.add_op(CoreSemanticOp::Add, &[s, x_sc])?[0])
 }
