@@ -55,6 +55,15 @@ fn signed<T: Real>(negative: bool, v: T) -> T {
     }
 }
 
+/// `v n/x`, 0 for an underflowed `v` (`n/x` can overflow there).
+fn over_x<T: Real>(n: i64, v: T, x: T) -> T {
+    if v == T::zero() {
+        v
+    } else {
+        mul(v, div(order(n), x))
+    }
+}
+
 fn odd(n: i64) -> bool {
     n & 1 == 1
 }
@@ -353,7 +362,7 @@ pub(crate) fn jn_derivative<T: Real>(n: i64, x: T) -> T {
         series(n, a, -1.0, true)
     } else {
         let (j, next) = j_pair(n, a);
-        mul(j, div(order(n), a)) - next
+        over_x(n, j, a) - next
     };
     signed(x < T::zero() && !odd(n), v)
 }
@@ -433,7 +442,7 @@ pub(crate) fn i_n_derivative<T: Real>(n: i64, x: T) -> T {
         if next.is_infinite() {
             next
         } else {
-            add(mul(i, div(order(n), a)), next)
+            add(over_x(n, i, a), next)
         }
     };
     signed(x < T::zero() && !odd(n), v)

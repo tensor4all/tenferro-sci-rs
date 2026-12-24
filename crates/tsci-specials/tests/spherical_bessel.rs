@@ -288,6 +288,32 @@ fn special_values_and_domain() {
     special_values::<xprec::Df64>();
 }
 
+/// Large orders at tiny `x`, where `n/x` overflows and `j_n`, `i_n` underflow.
+fn large_orders_at_tiny_arguments<T: Real>() {
+    let inf = T::infinity();
+    for n in [1000, 1001, 16_384, 16_385, 1 << 52, i64::MAX] {
+        for x in [5e-324, 1e-306, 1e-290] {
+            let x = T::from_dd(x, 0.0);
+            for x in [x, -x] {
+                assert_eq!(spherical_jn_derivative(n, x), T::zero(), "j' {n} {x:?}");
+                assert_eq!(spherical_in_derivative(n, x), T::zero(), "i' {n} {x:?}");
+            }
+            assert_eq!(spherical_yn_derivative(n, x), inf, "y' {n} {x:?}");
+            assert_eq!(spherical_kn_derivative(n, x), -inf, "k' {n} {x:?}");
+            let odd = n % 2 == 1;
+            let want = if odd { inf } else { -inf };
+            assert_eq!(spherical_kn_derivative(n, -x), want, "k' {n} {:?}", -x);
+        }
+    }
+}
+
+#[test]
+fn derivatives_of_large_orders_at_tiny_arguments() {
+    large_orders_at_tiny_arguments::<f64>();
+    #[cfg(feature = "xprec")]
+    large_orders_at_tiny_arguments::<xprec::Df64>();
+}
+
 fn reflection<T: Real>() {
     for n in [0, 1, 2, 7, 1000, 1001, 16_384] {
         for r in [0.3, 0.66, 1.0, 2.5] {
