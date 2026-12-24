@@ -126,15 +126,17 @@ pub fn yv<T: Real>(v: T, x: T) -> T {
 /// Exponentially scaled Bessel function of the second kind,
 /// `Y_v(x) exp(-abs(Im x))` (`scipy.special.yve(v, x)` for real arguments).
 ///
-/// The scale is one for real `x`, so the values, domain and accuracy are those
-/// of [`yv`], with SciPy's differences: `yve(v, ±0)` is NaN, and the `f64`
+/// The scale is one for real `x`, so the domain and accuracy bound are those of
+/// [`yv`] (the `f64` values may differ from [`yv`]'s in the last bits, as AMOS
+/// computes the scaled function separately), with SciPy's differences: `yve(v, ±0)` is NaN, and the `f64`
 /// path (AMOS, without the Cephes fallback) is NaN where AMOS loses all
 /// significance (`x` or `v` above about `1e9`). An overflow is `-inf` for the
 /// sign of `Y` (SciPy 1.16.3 returns the opposite infinity; xsf has since fixed
 /// it). `Df64` returns [`yv`]'s value for `x > 0`.
 ///
 /// ```
-/// assert_eq!(tsci_specials::yve(0.5_f64, 1.0), tsci_specials::yv(0.5_f64, 1.0));
+/// let y = tsci_specials::yve(0.5_f64, 1.0);
+/// assert!((y - -0.4310988680183761).abs() < 1e-14);
 /// assert!(tsci_specials::yve(0.5_f64, 0.0).is_nan());
 /// ```
 pub fn yve<T: Real>(v: T, x: T) -> T {

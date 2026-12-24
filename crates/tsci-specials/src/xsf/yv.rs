@@ -80,7 +80,7 @@ pub(crate) fn cyl_bessel_y(v: f64, x: f64) -> f64 {
 pub(crate) fn cyl_bessel_ye(v: f64, x: f64) -> f64 {
     // SciPy's value at 0 for every order (AMOS rejects `z = 0`; xsf's
     // half-integer reflection would drop that NaN).
-    if x < 0.0 || x == 0.0 {
+    if x <= 0.0 {
         return f64::NAN;
     }
     if overflows(v, x, true) {

@@ -1,6 +1,8 @@
 //! Real `yv`/`yve` (#13). References: `scripts/gen_yv_reference.py` (Arb and
 //! mpmath; SciPy 1.16.3 for parity; xsref at c5fde949). The tolerances are
 //! those of the generator's docstring, fixed before the first Rust run.
+// `!(error <= bound)` is deliberate: a NaN error must fail.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 #[path = "../src/refdata.rs"]
 mod refdata;
@@ -423,6 +425,7 @@ fn integer_orders_agree_with_yn_and_all_orders_with_complex_yv() {
 /// xsf `tests/xsf_tests/test_bessel.cpp` (real arguments) and SciPy 1.16.3
 /// `scipy/special/tests/test_basic.py`.
 #[test]
+#[allow(clippy::excessive_precision)] // upstream literals, verbatim
 fn ported_regressions() {
     assert_eq!(yve(10.25, 1e-100), f64::NEG_INFINITY);
     assert_eq!(yv(-200.5, 1.0), 0.0);
