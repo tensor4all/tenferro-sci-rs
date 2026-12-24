@@ -168,7 +168,7 @@ fn zero(kind: Kind, n: u64, k: usize) -> f64 {
     x
 }
 
-fn collect<T>(nt: usize, f: impl Fn(usize) -> T) -> Result<Vec<T>, BesselZerosError> {
+pub(crate) fn collect<T>(nt: usize, f: impl Fn(usize) -> T) -> Result<Vec<T>, BesselZerosError> {
     if nt == 0 {
         return Err(BesselZerosError::InvalidCount(nt));
     }
