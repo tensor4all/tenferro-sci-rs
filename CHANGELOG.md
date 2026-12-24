@@ -1,0 +1,42 @@
+# Changelog
+
+User-visible changes per release. Per-change notes, including those of earlier releases, are in [`changelog.d/`](changelog.d/).
+
+## 0.18.0
+
+All workspace crates are released at 0.18.0. Changes since 0.17.0:
+
+### tenferro 0.17
+
+- The `tenferro-*` crates of this workspace now depend on the tenferro 0.17 crates instead of 0.16 (#256).
+- `tenferro-special`: the reverse rules declare the saved primal output as a residual only for `I0e` and `I1e`, using tenferro 0.17's per-op `residual_mask_for_op`. `Lgamma`, `Digamma` and `Polygamma` no longer keep their output alive until backward (#256).
+- `tenferro-special`: the `I0e`/`I1e` VJPs read the saved output instead of emitting the same op again (#236).
+
+### Breaking changes
+
+- `tsci-optimize`: the `Vector` trait has two new required methods, `norm_l1` and `dim`. Implementations outside the crate have to add them (#226).
+- `tsci-optimize`: `least_squares::Options` has new fields `method`, `bounds`, `loss` and `f_scale`, and `x_scale` changes from `Option<Vec<f64>>` to `XScale` (write `XScale::Fixed(v)` for `Some(v)`) (#240).
+- `tsci-optimize`: `curve_fit::Options::method` is now `solver.method`, and `curve_fit::Method` is the `least_squares::Method` enum with the new `TrustRegionReflective` and `Dogbox` variants (#240).
+- `tsci-interpolate`: `GridInterpolationMethod` and `GridInterpolationError` have new variants, which breaks exhaustive matches on them (#267).
+
+### Added
+
+- `tsci-optimize`: Newton-CG (`newton_cg`, SciPy's `minimize(method="Newton-CG")` and `fmin_ncg`) (#226).
+- `tsci-optimize`: `least_squares` methods `trf` and `dogbox` with bounds, robust losses and `x_scale`, and bounded `curve_fit` (#240).
+- `tsci-optimize`: Powell (`powell`, `fmin_powell`) and truncated Newton (`tnc`, `fmin_tnc`). The crate's license expression now includes `MIT` for the ported TNC code (#241).
+- `tsci-integrate`: `quad_vec` adaptive quadrature for vector-valued integrands, as the ask/tell state `QuadVecState` (#243).
+- `tsci-interpolate`: the `cubic`, `quintic`, `pchip`, `cubic_legacy` and `quintic_legacy` methods of `RegularGridInterpolator` and `interpn`, and `RegularGridInterpolator::evaluate_derivative` (#267).
+- `tsci-interpolate`: `make_lsq_spline` accepts `LsqMethod::Qr`. It allows repeated abscissae and reports a rank-deficient fit as an error. Requires colmat 0.37 (#266).
+- `tsci-specials`: Bessel derivatives `jvp` for real arguments and `complex::{jvp, yvp, ivp, kvp, h1vp, h2vp}` (#270).
+- `tenferro-fft`: Hermitian transforms `hfft` and `ihfft`, `fftshift` and `ifftshift`, and the frequency grids `fftfreq` and `rfftfreq` (#245).
+- `tenferro-nn`: `GeluTanh` lowers to standard ops, so `tenferro-xla` can lower a traced `gelu_tanh` (#246).
+
+### Changed
+
+- `tenferro-einsum`: requires omeco 0.2.7 and forbids slicing output labels in the slicer itself. Sliced plans may slice different labels than before (#247).
+
+### Performance
+
+- `tenferro-fft`: contiguous CPU complex FFTs run directly on the destination buffer (#248).
+- `tenferro-fft`: CPU in-place complex FFTs can process two adjacent strided lines in one RustFFT call (#250).
+- `tenferro-fft`: with the FFTW provider, contiguous CPU complex-to-complex transforms are batched with `fftw_plan_many_dft` (#251).
