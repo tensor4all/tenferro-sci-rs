@@ -285,7 +285,7 @@ and a line, a product and a sum, and the three elementary symmetric functions),
 each with a finite-difference and an analytic Jacobian: 164 runs. The starts are
 rank deficient, within `1e-1` down to `1e-14` of rank deficient, or of full rank.
 `tests/minpack_rank_deficient.rs` runs the same rows. Both require a residual
-2-norm of at most `1e-8`, a max-norm distance to a root of at most `1e-6` and,
+2-norm of at most `1e-6`, a max-norm distance to a root of at most `1e-6` and,
 except on the six rows below, convergence. Rust also checks the callback counts
 and at most `50 (n + 1)` residual calls. Paths, roots and counts are not
 compared with SciPy.
@@ -340,11 +340,29 @@ both, as the last bits change. The residual is then not exactly zero and the
 trust region does not reach `xtol` before ten slow iterations. The tests accept
 status 5 on these rows only.
 
-### Limit of the tolerances
+### Residual bound
 
-The solver's stop test bounds the step relative to `x` (`xtol = 1.49e-8`), not
-the residual. In the jitter run, two Rust runs from starts next to
-`[4, 0, 0, 0]` (the family of rows `010`, `011`) reported status 1 with residual
-`1.6e-8` and `2.9e-8` and distance about `1e-8`, above the `1e-8` residual bound
-here. The committed rows are within it on the host that ran them; another CPU
-could produce such a value.
+The solver's stop test, `delta <= xtol * ||D x||` with `xtol = 1.49e-8`, bounds
+the scaled step, not the residual. An error of that size in the scaled norm
+allows, to first order, a residual of `||J D^-1||_2 * xtol * ||D x||`. `D` holds
+the largest column norms met on the way. With each run's own `D` and `x`, over
+the committed starts and changes of up to `64 * 2^-52` relative, this is at most:
+
+| pressure | circle | product | symmetric |
+| ---: | ---: | ---: | ---: |
+| `6.3e-7` | `1.4e-7` | `7.4e-8` | `8.7e-7` |
+
+The bound `1e-6` is the largest of these, rounded up. It is an estimate, not a
+theorem. The distance bound to a root is `1e-6` as well.
+
+The first version of this test used `1e-8`, chosen without a derivation. SciPy
+exceeds that too: `root(method="hybr")` reports success with residual `4.7e-8`
+from `[3.9999999993365343, 0, 0, 0]` with the analytic Jacobian. Over 32400
+perturbed and random starts of the pressure network (one-off, not committed), 85
+SciPy runs and 91 Rust runs reported success above `1e-8`; the largest residuals
+were `2.8e-8` and `6.7e-8`.
+
+Next to `[4, 0, 0, 0]` with the zeros kept exact (rows `010`, `011`), the rates do
+differ: 25 of 2000 Rust runs and no SciPy run were above `1e-8`. With
+MINPACK's order of floating-point operations and the control flow unchanged, Rust
+gives SciPy's results there, so the difference is rounding.

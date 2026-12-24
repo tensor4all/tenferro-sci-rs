@@ -10,7 +10,10 @@
 use tsci_optimize::root::{self, Method, Options, Status};
 
 const DATA: &str = include_str!("data/minpack/rank_deficient.csv");
-const FNORM_TOL: f64 = 1e-8;
+/// Residual 2-norm. The stop test bounds the scaled step, which allows a residual
+/// of about `||J D^-1|| xtol ||D x||`, at most `8.7e-7` over these starts
+/// (fixture README, "Residual bound").
+const FNORM_TOL: f64 = 1e-6;
 const ROOT_TOL: f64 = 1e-6;
 /// Callback bound per unknown plus one: a quarter of MINPACK's default budget
 /// with a finite-difference Jacobian, `200 (n + 1)`, and half of the one with an

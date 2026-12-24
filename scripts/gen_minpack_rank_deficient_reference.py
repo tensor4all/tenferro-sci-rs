@@ -33,8 +33,9 @@ from reference_data import float_cell, header, parse_csv, vector_cell
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates/tsci-optimize/tests/data/minpack/rank_deficient.csv"
-# Tolerances for every run: residual 2-norm, max-norm distance to a root.
-FNORM_TOL = 1e-8
+# Tolerances for every run: residual 2-norm (what the stop test supports; see
+# "Residual bound" in the fixture README), max-norm distance to a root.
+FNORM_TOL = 1e-6
 ROOT_TOL = 1e-6
 # MINPACK's slow-progress test (status 5) can fire on these rows although the
 # iterate is a root to rounding; see the fixture README.
