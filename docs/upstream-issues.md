@@ -2695,3 +2695,27 @@ CPython 3.12. None is reported upstream.
   `tests/complex_misc.rs` checks the four xsref rows with `x < 0` against mpmath
   instead of xsref's value (`known_xsf_disagreement`) and every other row against
   both.
+
+## SciPy: real `jvp` rounds the shifted order next to a negative integer
+
+- **Affects:** SciPy 1.16.3 `scipy.special.jvp` (`_bessel_diff_formula`), and the
+  same sum in `yvp`, `ivp`, `kvp`, `h1vp`, `h2vp`.
+- **Cause:** the orders `v - n + 2i` are formed in binary64. For `v = 1e-17`,
+  `v - 1` is `-1`, but `J_v` is very sensitive to the order next to a negative
+  integer.
+- **Evidence** (mpmath 1.3.0): `jvp(1e-17, 1e-8, 1)` is `-3.9999999999999994e-9`,
+  SciPy gives `-5e-9`; `jvp(1e-17, 1e-8, 3)` is `2e7`, SciPy gives `3.75e-9`.
+- **Upstream:** not reported.
+- **Here:** the real `jvp` takes the reflection factors of such a term from the
+  unrounded `v`. The complex derivatives round as SciPy does (documented on
+  `complex::jvp`). `tests/bessel_derivatives.rs` checks these rows against
+  mpmath; `scipy_ok = 0` keeps them out of the parity check.
+
+## SciPy: `jvp(100, 0.1, 1)` is off by `2.3e-6` relative
+
+- **Affects:** SciPy 1.16.3 `scipy.special.jvp` with real argument.
+- **Evidence** (mpmath 1.3.0): `jvp(100, 0.1, 1)` is `8.452512350706647e-286`,
+  SciPy gives `8.45251444291437e-286`. The terms are `scipy.special.jv` values.
+- **Upstream:** not reported.
+- **Here:** the terms are `tsci_specials::jv`; the row is checked against mpmath
+  and excluded from the parity check.
