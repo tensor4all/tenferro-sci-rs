@@ -2498,6 +2498,18 @@ CPython 3.12. None is reported upstream.
 - **Cause:** `_deBoor_D` (`__fitpack.cc`) loops `j` from `k - nu + 1`, a non-positive number for `nu > k`, and passes
   `j * sizeof(double)` to `memcpy`; `py_evaluate_spline` only rejects `nu < 0`.
 - **Here:** every `nu > k` evaluates to zero (the value is the zero polynomial's); the reference rows stop at `nu = k + 1`.
+- The same holds for `RegularGridInterpolator(..., method="cubic")(xi, nu=(5, 0))` (`NdBSpline`, `evaluate_ndbspline`):
+  `nu = (4, 0)` returns zeros, `(5, 0)` aborts with the same message and `(6, 0)` segfaults.
+
+### `RegularGridInterpolator` `pchip` and `*_legacy` raise for a NaN or infinite query in two or more dimensions
+
+- **Evidence:** with a 7 x 7 grid and `method="pchip"` (or `"cubic_legacy"`, `"quintic_legacy"`), `bounds_error=False`,
+  `fill_value=None`: `interp([[1.0, nan]])` raises ``ValueError: `y` must contain only finite values.`` (legacy: `Array must
+  not contain infs or nans.`), although `__call__` means to return NaN (`# f(nan) = nan, if any`). `[[nan, 1.0]]`
+  returns NaN, as does 1-D. A finite `fill_value` does not help: one such point makes the whole batch raise.
+- **Cause:** `_evaluate_spline` interpolates the last axis first and passes its NaN result as data to the next fit.
+- **Upstream:** not reported.
+- **Here:** NaN, or `fill_value` for an out-of-bounds point.
 
 ### `make_interp_spline` accepts a last abscissa past the base interval and then writes out of bounds
 

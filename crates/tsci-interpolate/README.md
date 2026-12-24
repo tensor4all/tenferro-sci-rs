@@ -37,8 +37,12 @@ generalized cross-validation choice of the penalty from `tsci-optimize`'s bounde
 `[coefficient, batch...]` and values `[x, batch...]`, row-major.
 
 Rectilinear-grid interpolation uses `RegularGridInterpolator` and `interpn`
-with `linear`, `nearest`, and degree-one `slinear` methods. AAA uses `colmat`
-for its linear algebra. Grid interpolation blends sparse grid corners directly.
+with `linear`, `nearest`, degree-one `slinear`, the tensor-product `cubic` and
+`quintic` splines, and the axis-by-axis `pchip`, `cubic_legacy` and
+`quintic_legacy` methods; `evaluate_derivative` gives partial derivatives of
+`slinear`, `cubic` and `quintic`. AAA uses `colmat` for its linear algebra.
+Linear interpolation blends sparse grid corners directly; spline coefficients
+come from `colmat`'s banded LU, one axis at a time.
 
 See the [SciPy mapping table](https://docs.rs/tsci-interpolate/latest/tsci_interpolate/#scipy-mapping)
 for the function mapping and documented accuracy bounds. The piecewise fixtures
@@ -53,12 +57,17 @@ slice of coordinate slices, one point per slice, and returns a flat
 point-major result whose trailing shape is available from
 `RegularGridInterpolator::component_shape`.
 
-Reference tests replay 13 SciPy 1.16.3 cases on 1-D through 4-D grids. Linear
+Reference tests replay 13 SciPy 1.16.3 cases of the linear, nearest and slinear
+methods on 1-D through 4-D grids. Linear
 and slinear outputs are checked against SciPy and independent mpmath references
 within `2e-13` relative to `max(1, |reference|)`; nearest outputs match exactly
 on the recorded grid and midpoint cases. NaN classification is checked
-separately. These bounds describe the recorded cases, not a uniform guarantee
-for every input.
+separately. A further 83 cases cover the spline methods and derivatives, with a
+bound per output derived from the problem (see
+`tests/data/regular_grid/README.md`). SciPy's `cubic` and `quintic` use an
+iterative solver and are only approximate; here the collocation system is solved
+exactly, so results differ from SciPy's defaults by SciPy's solver error. These
+bounds describe the recorded cases, not a uniform guarantee for every input.
 
 ## AAA accuracy
 
