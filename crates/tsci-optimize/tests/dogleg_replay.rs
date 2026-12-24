@@ -40,6 +40,7 @@
 //! Cholesky factorization and matrix-vector products round differently).
 //! Counters and termination status are compared exactly.
 
+use tsci_optimize::newton_cg::{self, NewtonCgConfig, NewtonCgState};
 use tsci_optimize::trust_region::{DoglegState, DoglegStep, Termination, TrustRegionConfig};
 
 // ---------------------------------------------------------------------------
@@ -221,9 +222,9 @@ fn parse_vec(s: &str) -> Vec<f64> {
     s.split(';').map(|v| v.parse().unwrap()).collect()
 }
 
-fn load_runs() -> Vec<ReferenceRun> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dogleg/runs.csv");
-    let content = std::fs::read_to_string(path).expect("runs.csv");
+fn load_runs(file: &str) -> Vec<ReferenceRun> {
+    let path = format!("{}/tests/data/dogleg/{file}", env!("CARGO_MANIFEST_DIR"));
+    let content = std::fs::read_to_string(path).expect(file);
     let mut runs = Vec::new();
     for line in content.lines() {
         if line.starts_with('#') || line.starts_with("id,") || line.is_empty() {
@@ -290,9 +291,79 @@ fn expected_termination(status: i32) -> Termination {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// Compares a finished run with SciPy's record of it.
+fn compare(run: &ReferenceRun, state: &DoglegState<Vec<f64>>, errors: &mut Vec<String>) {
+    // Final iterate: tolerance-based (Rust/colmat and numpy/SciPy sum in
+    // different orders; last-bit differences are expected).
+    for (i, (&got, &want)) in state.x().iter().zip(run.x.iter()).enumerate() {
+        let tol = 8.0 * f64::EPSILON * want.abs().max(1.0);
+        if (got - want).abs() > tol {
+            errors.push(format!(
+                "{}: x[{i}] = {:.17e}, SciPy {:.17e} (tol {:.3e})",
+                run.id, got, want, tol
+            ));
+        }
+    }
+    // Final function value: same tolerance rationale.
+    let f_tol = 8.0 * f64::EPSILON * run.fun.abs().max(1.0);
+    if (state.f() - run.fun).abs() > f_tol {
+        errors.push(format!(
+            "{}: f = {:.17e}, SciPy {:.17e} (tol {:.3e})",
+            run.id,
+            state.f(),
+            run.fun,
+            f_tol
+        ));
+    }
+    // Counters: exact.
+    if state.iterations() != run.nit {
+        errors.push(format!(
+            "{}: nit = {}, SciPy {}",
+            run.id,
+            state.iterations(),
+            run.nit
+        ));
+    }
+    if state.evaluations() != run.nfev {
+        errors.push(format!(
+            "{}: nfev = {}, SciPy {}",
+            run.id,
+            state.evaluations(),
+            run.nfev
+        ));
+    }
+    if state.gradient_requests() != run.njev {
+        errors.push(format!(
+            "{}: njev = {}, SciPy {}",
+            run.id,
+            state.gradient_requests(),
+            run.njev
+        ));
+    }
+    if state.hessian_requests() != run.nhev {
+        errors.push(format!(
+            "{}: nhev = {}, SciPy {}",
+            run.id,
+            state.hessian_requests(),
+            run.nhev
+        ));
+    }
+    // Termination status.
+    let expected = expected_termination(run.status);
+    if state.termination() != Some(expected) {
+        errors.push(format!(
+            "{}: termination = {:?}, SciPy status {} ({:?})",
+            run.id,
+            state.termination(),
+            run.status,
+            expected
+        ));
+    }
+}
+
 #[test]
 fn dogleg_replay_all_runs() {
-    let runs = load_runs();
+    let runs = load_runs("runs.csv");
     let probs = problems();
     let mut errors: Vec<String> = Vec::new();
 
@@ -303,72 +374,7 @@ fn dogleg_replay_all_runs() {
             .unwrap_or_else(|| panic!("{}: unknown problem", run.id));
         let state = replay(prob);
 
-        // Final iterate: tolerance-based (Rust/colmat and numpy/SciPy sum in
-        // different orders; last-bit differences are expected).
-        for (i, (&got, &want)) in state.x().iter().zip(run.x.iter()).enumerate() {
-            let tol = 8.0 * f64::EPSILON * want.abs().max(1.0);
-            if (got - want).abs() > tol {
-                errors.push(format!(
-                    "{}: x[{i}] = {:.17e}, SciPy {:.17e} (tol {:.3e})",
-                    run.id, got, want, tol
-                ));
-            }
-        }
-        // Final function value: same tolerance rationale.
-        let f_tol = 8.0 * f64::EPSILON * run.fun.abs().max(1.0);
-        if (state.f() - run.fun).abs() > f_tol {
-            errors.push(format!(
-                "{}: f = {:.17e}, SciPy {:.17e} (tol {:.3e})",
-                run.id,
-                state.f(),
-                run.fun,
-                f_tol
-            ));
-        }
-        // Counters: exact.
-        if state.iterations() != run.nit {
-            errors.push(format!(
-                "{}: nit = {}, SciPy {}",
-                run.id,
-                state.iterations(),
-                run.nit
-            ));
-        }
-        if state.evaluations() != run.nfev {
-            errors.push(format!(
-                "{}: nfev = {}, SciPy {}",
-                run.id,
-                state.evaluations(),
-                run.nfev
-            ));
-        }
-        if state.gradient_requests() != run.njev {
-            errors.push(format!(
-                "{}: njev = {}, SciPy {}",
-                run.id,
-                state.gradient_requests(),
-                run.njev
-            ));
-        }
-        if state.hessian_requests() != run.nhev {
-            errors.push(format!(
-                "{}: nhev = {}, SciPy {}",
-                run.id,
-                state.hessian_requests(),
-                run.nhev
-            ));
-        }
-        // Termination status.
-        let expected = expected_termination(run.status);
-        if state.termination() != Some(expected) {
-            errors.push(format!(
-                "{}: termination = {:?}, SciPy status {} ({:?})",
-                run.id,
-                state.termination(),
-                run.status,
-                expected
-            ));
-        }
+        compare(run, &state, &mut errors);
     }
 
     assert!(errors.is_empty(), "{}", errors.join("\n"));
@@ -396,5 +402,85 @@ fn dogleg_nonconvex_start_reports_linalg_error() {
             "{name}: no iteration should complete"
         );
         assert!(state.f().is_finite(), "{name}: f must stay finite");
+    }
+}
+
+/// The starts and tolerance of SciPy's `test_trustregion.py` for one row of `scipy_cases.csv`.
+fn scipy_case(id: &str) -> Problem {
+    let (x0, gtol): (&'static [f64], f64) = match id {
+        "rosenbrock_easy" => (&[2.0, 2.0], 1e-4),
+        "rosenbrock_easy_tol" => (&[2.0, 2.0], 1e-8),
+        "rosenbrock_hard_tol" => (&[-1.2, 1.0], 1e-8),
+        "rosenbrock_optimum_tol" => (&[1.0, 1.0], 1e-8),
+        _ => panic!("unknown case {id}"),
+    };
+    Problem {
+        name: "rosenbrock",
+        n: 2,
+        x0,
+        fun: rosenbrock_fun,
+        grad: rosenbrock_grad,
+        hess: rosenbrock_hess,
+        gtol,
+        initial_trust_radius: 1.0,
+    }
+}
+
+/// SciPy's `test_trustregion.py` runs of dogleg: the easy start, `tol=1e-8` from both starts
+/// and a start at the optimum, with the tolerances of the other replayed runs. At the optimum
+/// SciPy reports `nhev = 1` for a Hessian that no step uses; the port requests none.
+#[test]
+fn dogleg_replay_scipy_test_cases() {
+    let mut runs = load_runs("scipy_cases.csv");
+    assert_eq!(runs.len(), 4);
+    let mut errors: Vec<String> = Vec::new();
+    for run in &mut runs {
+        let state = replay(&scipy_case(&run.id));
+        if run.nit == 0 {
+            assert_eq!((run.id.as_str(), run.nhev), ("rosenbrock_optimum_tol", 1));
+            run.nhev = 0;
+        }
+        compare(run, &state, &mut errors);
+        // SciPy's `assert_allclose(x_opt, x)` of its `tol=1e-8` runs (`rtol = 1e-7`).
+        if run.id.ends_with("_tol") && state.x().iter().any(|x| (x - 1.0).abs() > 1e-7) {
+            errors.push(format!(
+                "{}: x = {:?} is not the optimum",
+                run.id,
+                state.x()
+            ));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+/// SciPy's `test_solver_concordance`: dogleg takes fewer iterations than Newton-CG on
+/// Rosenbrock with `tol=1e-8`, from both starts.
+#[test]
+fn dogleg_takes_fewer_iterations_than_newton_cg() {
+    for id in ["rosenbrock_easy_tol", "rosenbrock_hard_tol"] {
+        let problem = scipy_case(id);
+        let cfg = NewtonCgConfig::new(1e-8, 1e-4, 0.9, 400).expect("valid config");
+        let mut ncg = NewtonCgState::new(&cfg, &mut (), problem.x0.to_vec());
+        loop {
+            match ncg.ask() {
+                newton_cg::Step::Evaluate { x } => {
+                    let (f, g) = (rosenbrock_fun(x), rosenbrock_grad(x));
+                    ncg.tell(&cfg, &mut (), f, &g);
+                }
+                newton_cg::Step::HessVec { x, p } => {
+                    let h = rosenbrock_hess(x);
+                    let hp = vec![h[0] * p[0] + h[2] * p[1], h[1] * p[0] + h[3] * p[1]];
+                    ncg.tell_hessp(&cfg, &mut (), &hp);
+                }
+                newton_cg::Step::Converged(_) => break,
+            }
+        }
+        let dogleg = replay(&problem);
+        assert!(
+            dogleg.iterations() < ncg.iterations(),
+            "{id}: {} >= {}",
+            dogleg.iterations(),
+            ncg.iterations()
+        );
     }
 }
