@@ -793,3 +793,67 @@ fn f64_hand_written_cases() {
 fn df64_hand_written_cases() {
     hand_written_cases::<Df64>("Df64");
 }
+
+/// `v` and `x` up to `f64::MAX`, where `sqrt(v^2 + x^2)` overflows: for large orders the
+/// results are infinite or 0 by the sign of the exponent of DLMF 10.41.3-4, and the orders
+/// `±1/2` have the closed forms of DLMF 10.39.1-2.
+fn largest_arguments<T: Real>(label: &str) {
+    let mut tally = Tally::new(format!("{label} largest arguments"));
+    let t = |a: f64| T::from_dd(a, 0.0);
+    let inf = f64::INFINITY;
+    let sizes = [1e300, 9e307, 1.2e308, 1.27e308, 1.28e308, 1.5e308, f64::MAX];
+    for nu in sizes {
+        for x in sizes {
+            let z = x / nu;
+            let root = 1.0_f64.hypot(z);
+            // `ν η` and `ν η ∓ x` over `ν`; at the root of `η` either limit would do.
+            let eta = root + (z / (1.0 + root)).ln();
+            assert!(eta.abs() > 1e-3);
+            let limit = |positive: bool| if positive { inf } else { 0.0 };
+            let want = [limit(eta > 0.0), 0.0, limit(eta < 0.0), inf];
+            for (k, want) in want.into_iter().enumerate() {
+                for (v, x) in [(nu, x), (-nu, x), (nu, -x)] {
+                    // these orders are even integers; `K` is NaN for `x < 0`
+                    let want = if k >= 2 && x < 0.0 { f64::NAN } else { want };
+                    let got = eval::<T>(k, t(v), t(x)).approx_f64();
+                    tally.add(got == want || (got.is_nan() && want.is_nan()), 0.0, || {
+                        format!("{}({v:e}, {x:e}) = {got:e}, expected {want:e}", KINDS[k])
+                    });
+                }
+            }
+        }
+    }
+    for x in sizes {
+        for v in [0.5, -0.5] {
+            let ive = (2.0 * core::f64::consts::PI).sqrt().recip() / x.sqrt();
+            let kve = core::f64::consts::FRAC_PI_2.sqrt() / x.sqrt();
+            for (k, want) in [inf, ive, 0.0, kve].into_iter().enumerate() {
+                let got = eval::<T>(k, t(v), t(x)).approx_f64();
+                let okay = extended_relative_error(got, want) <= 1e-15;
+                tally.add(okay, 0.0, || {
+                    format!("{}({v}, {x:e}) = {got:e}, expected {want:e}", KINDS[k])
+                });
+            }
+        }
+    }
+    // Next to the root `x/v = 0.6627...` of `η` the size of the result is not determined by
+    // rounded arguments, but it is a number.
+    for k in 0..4 {
+        let got = eval::<T>(k, t(1.5e308), t(9.941151290237724e307)).approx_f64();
+        tally.add(!got.is_nan() && got >= 0.0, 0.0, || {
+            format!("{} next to the root of the exponent: {got:e}", KINDS[k])
+        });
+    }
+    tally.finish();
+}
+
+#[test]
+fn f64_largest_arguments() {
+    largest_arguments::<f64>("f64");
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_largest_arguments() {
+    largest_arguments::<Df64>("Df64");
+}

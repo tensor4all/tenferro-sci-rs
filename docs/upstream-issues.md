@@ -2893,12 +2893,14 @@ CPython 3.12. None is reported upstream.
   `kv(0, 713)` is 1.0459e-311 (the complex `kv` of xsf returns it).
 - **AMOS precision.** `kve(1e6, 1e12)` in xsf is off by a relative 5e-11
   (SciPy 1.16.3 gives NaN).
+- **Largest arguments.** All four are NaN at `(1.5e308, 1.5e308)` (`inf`, 0, 0,
+  `inf`), and `iv(0.5, 8e307)` is NaN (`inf`).
 - **Cephes `iv`.** `iv(100, 1e300)` is NaN (`inf`). For subnormal `x`,
   `iv(1e-300, 5e-324)` is NaN in SciPy (1; `0.5 * x` underflows).
 - **Here:** where the arguments are beyond the range of the port
   (`src/bessel_ik_range.rs`: `abs(x) < 1000 * f64::MIN_POSITIVE`,
   `max(abs(v), abs(x)) > 32767` or a leading exponent beyond `±690` for `ive`,
-  `kv`, `kve`; `abs(v) > 50` with `abs(x) > 1e150` for `iv`), `f64` evaluates
+  `kv`, `kve`; `abs(x) > 1e150` for `iv`), `f64` evaluates
   the crate's `Df64` algorithm, which gives the values above. The differing
   inputs of the reference rows are listed in
   `tests/data/bessel_iv_kv_scipy_differences.csv`. The subnormal `x` case of

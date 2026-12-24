@@ -104,7 +104,7 @@ pub fn jve<T: Real>(v: T, x: T) -> T {
 /// * `ive`, `kv`, `kve`: `abs(x) < 1000 * f64::MIN_POSITIVE`;
 ///   `max(abs(v), abs(x)) > 32767`; or the leading exponent of the value (DLMF
 ///   10.41) beyond `±690`;
-/// * `iv`: `abs(v) > 50` and `abs(x) > 1e150`.
+/// * `iv`: `abs(x) > 1e150`.
 ///
 /// ```
 /// use tsci_specials::iv;

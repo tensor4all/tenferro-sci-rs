@@ -22,11 +22,11 @@ const AMOS_HALF_PRECISION: f64 = 32767.0;
 /// `x > 710 (1 + abs(v))` lies beyond this bound too.
 const AMOS_EXPONENT: f64 = 690.0;
 
-/// Cephes `iv` uses its uniform expansion for `abs(v) > 50` ...
-const CEPHES_UNIFORM_ORDER: f64 = 50.0;
-
-/// ... which forms `sqrt(1 + (x/v)^2)`: the square overflows from `x/v = 1.3e154`.
-const CEPHES_UNIFORM_X: f64 = 1e150;
+/// Cephes `iv` overflows inside its algorithms for a huge `x`: the uniform expansion
+/// (`abs(v) > 50`) squares `x/v`, too large from `1.3e154`, and the continued fraction of
+/// the smaller orders doubles `x`. The result itself is infinite at every order that is not
+/// itself huge.
+const CEPHES_X: f64 = 1e150;
 
 /// The function being evaluated.
 #[derive(Clone, Copy, PartialEq)]
@@ -48,7 +48,7 @@ pub(crate) fn outside_port_range(kind: Kind, v: f64, x: f64) -> bool {
     }
     let (a, ax) = (v.abs(), x.abs());
     if kind == Kind::I {
-        return a > CEPHES_UNIFORM_ORDER && ax > CEPHES_UNIFORM_X;
+        return ax > CEPHES_X;
     }
     if ax < AMOS_TINY_X || a > AMOS_HALF_PRECISION || ax > AMOS_HALF_PRECISION {
         return true;

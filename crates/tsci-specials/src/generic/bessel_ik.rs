@@ -32,7 +32,7 @@ use super::bessel::{debye_j_amplitude, minus_ln2_multiple};
 use super::bessel_jv::{gamma_parts, sinc, sinhc};
 use super::elementary::{log1p, sinpi};
 use super::hyp2f1::{exp_sc, Sc};
-use super::{div, ldexp, ln, mul, sqrt};
+use super::{add, div, ldexp, ln, mul, sqrt};
 use crate::real::{k, Real};
 
 /// Orders above this use the uniform expansion where it converges.
@@ -84,12 +84,18 @@ fn exp_scaled<T: Real>(l: T) -> Sc<T> {
 /// The uniform expansions 10.41.3-4 of `I_ν(x)` (`second = false`) or `K_ν(x)`, the scaled
 /// functions `e^(-x) I`, `e^x K` for `scaled`; `None` where the expansion does not reach `ε`.
 fn uniform<T: Real>(nu: T, x: T, second: bool, scaled: bool) -> Option<Sc<T>> {
+    let order = nu;
     let r = hypot_dd(nu, x);
-    if !r.is_finite() {
-        return None;
-    }
+    // `r` overflows from `max(ν, x)` near `f64::MAX / sqrt 2`: take `ν/4` and `x/4` then. The
+    // expansion depends on `ν/x` and `ν` only; `r` and the exponent are linear in the scale.
+    let (nu, x, r, unit) = if r.is_finite() {
+        (nu, x, r, 1.0)
+    } else {
+        let (nu, x) = (nu * k(0.25), x * k(0.25));
+        (nu, x, hypot_dd(nu, x), 4.0)
+    };
     let p = div(nu, r);
-    let amplitude = debye_j_amplitude(p, if second { -nu } else { nu })?;
+    let amplitude = debye_j_amplitude(p, if second { -order } else { order })?;
     // `ν/(r + x)` without the sum, which may overflow (nor `ν/x` for a tiny `x`)
     let ratio = || {
         if x >= nu {
@@ -108,13 +114,14 @@ fn uniform<T: Real>(nu: T, x: T, second: bool, scaled: bool) -> Option<Sc<T>> {
     };
     // `ν η = r + ν L`, and `ν η - x = ν^2/(r + x) + ν L`
     let lead = if scaled { mul(nu, ratio()) } else { r };
-    let exponent = lead + mul(nu, l);
+    let exponent = mul(add(lead, mul(nu, l)), k(unit));
+    let root = sqrt(r) * k(unit.sqrt());
     Some(if second {
         // (two square roots: `π/(2r)` of a huge `r` would lose its low word)
-        let factor = div(sqrt(T::FRAC_PI_2()), sqrt(r));
+        let factor = div(sqrt(T::FRAC_PI_2()), root);
         exp_scaled(-exponent).scale(mul(factor, amplitude))
     } else {
-        let factor = div(T::one(), mul(sqrt(T::PI() + T::PI()), sqrt(r)));
+        let factor = div(T::one(), mul(sqrt(T::PI() + T::PI()), root));
         exp_scaled(exponent).scale(mul(factor, amplitude))
     })
 }
@@ -350,7 +357,7 @@ fn i_any_order<T: Real>(v: T, x: T, scaled: bool) -> Sc<T> {
     let mut kv = k_positive(nu, x, scaled);
     if scaled {
         // `e^(-x) K = (e^x K) e^(-2x)`
-        kv = kv.mul(exp_scaled(-(x + x)));
+        kv = kv.mul(exp_scaled(-add(x, x)));
     }
     i.add(kv.scale(mul(T::FRAC_2_PI(), s)))
 }
