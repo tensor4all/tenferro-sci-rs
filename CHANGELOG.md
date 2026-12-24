@@ -51,3 +51,7 @@ All workspace crates are released at 0.18.0. Changes since 0.17.0:
 - `tenferro-fft`: with the FFTW provider, contiguous CPU complex-to-complex transforms are batched with `fftw_plan_many_dft` (#251).
 - `tenferro-fft`: with a multi-threaded FFTW provider, scaled contiguous transforms that run threaded plans batch lanes in the same chunk size as unscaled ones (#274).
 - `tsci-optimize`: the MINPACK hybrid solver (`fsolve`, `root` with `hybr`) reuses its step and rank-one update buffers instead of allocating them in every iteration (#275).
+
+### Documentation
+
+- `tsci-optimize`: the `root` module documents how the MINPACK hybrid method behaves when the Jacobian at `x0` is singular: the path, the root reached and `nfev` can differ from SciPy's, and it can report `Status::SlowIterationProgress` at a root, so check `fun` as well as `success`. The solver is unchanged (#273).
