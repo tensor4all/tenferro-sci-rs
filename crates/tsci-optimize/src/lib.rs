@@ -39,6 +39,8 @@
 //! | `minimize(method="BFGS")` (`_optimize._minimize_bfgs`, `_line_search_wolfe12`) | [`bfgs::BfgsState`], [`bfgs::minimize`], [`bfgs::BfgsConfig::scipy_default`] | Evaluation and iteration counts and termination equal and requested points within the tolerance of `tests/data/bfgs/README.md` on the runs where `wolfe2` never fires; on the recorded fallback runs per run, as `tests/data/bfgs/README.md` states (`exact`, `outcome` or `divergence`) |
 //! | `optimize.bracket`, `minimize_scalar` (`brent`, `golden`, `bounded`) and `fminbound` | [`minimize_scalar`] | Recorded requests and results replay within the tolerances documented in `tests/data/minimize_scalar/README.md`; counts and statuses match on those runs. Explicit method selection is used, and `fminbound` returns a report rather than only `x`. |
 //! | `minimize(method="CG")`, `fmin_cg` (`_optimize._minimize_cg, _line_search_wolfe12`) | [`cg::CgState`], [`cg::minimize`], [`cg::fmin_cg`], [`cg::CgConfig::scipy_default`] | Recorded analytic runs replay accepted points, nfev, njev, termination and PR+ Wolfe decisions; 71 numerical corner starts replay with default epsilon; see tests/data/cg/README.md |
+//! | `minimize(method="trust-ncg")` (`_trustregion._minimize_trust_region`, `_trustregion_ncg.CGSteihaugSubproblem`) | [`trust_region::TrustRegionState`], [`trust_region::minimize`], [`trust_region::TrustRegionConfig::scipy_default`] | Final `x`, `fun`, `nit`, `nfev`, `njev` and termination match SciPy 1.16.3 within a few ulps on 5 problems; `nhev` = SciPy's − 1 (SciPy's `ScalarFunction` init adds one FD Hessian evaluation); `hessp` and `hess` variants give identical paths (`tests/data/trust_region_ncg/README.md`) |
+//! | `minimize(method="dogleg")` (`_trustregion._minimize_trust_region`, `_trustregion_dogleg.DoglegSubproblem`) | [`trust_region::DoglegState`], [`trust_region::minimize_dogleg`], [`trust_region::TrustRegionConfig::scipy_default`] | Final `x`, `fun`, `nit`, `nfev`, `njev`, `nhev` and termination match SciPy 1.16.3 within a few ulps on 6 runs (4 converging, 2 non-convex starts reporting `LinalgError`); dense Hessian via colmat Cholesky (`tests/data/dogleg/README.md`) |
 //! | `minimize(method="Newton-CG")`, `fmin_ncg` (`_optimize._minimize_newtoncg`, `_line_search_wolfe12`) | [`newton_cg::NewtonCgState`], [`newton_cg::minimize`], [`newton_cg::fmin_ncg`], [`newton_cg::NewtonCgConfig::scipy_default`] | Final `x`, `fun` within `1e-8 * max(1, \|a\|, \|b\|)` per component; `nit`, `nfev`, `njev`, `nhev`, status equal on the recorded runs; `hessp` and `hess` variants give the same iterate sequence; see `tests/data/newton_cg/README.md` |
 //! | `scipy.optimize._numdiff.approx_derivative` (`_compute_absolute_step`, `_adjust_scheme_to_bounds`) | [`finite_diff::approx_derivative`] | 2-point, 3-point, and complex-step values and evaluation traces match recorded SciPy runs within `2e-8` scaled componentwise; bounds and actual rounded steps are covered |
 //! | `scipy.optimize._optimize.approx_fprime` | [`finite_diff::approx_fprime`] | Scalar and vector outputs, signed absolute steps, rounded displacement, and objective call order match recorded SciPy runs within `2e-8` scaled componentwise |
@@ -167,6 +169,7 @@ mod real;
 pub mod root;
 pub mod root_scalar;
 pub mod tnc;
+pub mod trust_region;
 pub mod vector;
 
 pub use optimizer::{minimize, Optimizer};
