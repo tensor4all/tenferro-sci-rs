@@ -3039,8 +3039,9 @@ CPython 3.12. None is reported upstream.
   `tests/data/bessel_derivatives_real.csv`, column `scipy_ok`). **Not
   reported.** The errors of `yv`, `iv`, `kv` above propagate into the sums;
   the following come from the sum itself.
-- **Rounded shifted order:** the term of order `v - n + 2i` uses the rounded
-  order. `ivp(1e-17, 1e-8, 1)` is `5e-9`, the value is `6e-9`;
+- **Rounded shifted order:** the term of order `v - n + 2i` uses the order
+  rounded twice, as `(v - n) + 2i`, and a term is lost next to integers and
+  half-integers even where `v + (2i - n)` is exact. `ivp(1e-17, 1e-8, 1)` is `5e-9`, the value is `6e-9`;
   `ivp(1e-17, 1e-300, 2)` is `0.5`, the value is `-inf`;
   `yvp(-0.5000000000000001, 1e-12, 1)` has a relative error of `3.5e-4`.
 - **Infinite terms:** a term that overflows makes the sum NaN or infinite
@@ -3052,6 +3053,7 @@ CPython 3.12. None is reported upstream.
   `-5.33...e-128`.
 - **`ivp` at `x = 0`:** `ivp(0.5, 0, 2)` is `+inf`, the limit is `-inf`
   (`iv(v, 0)` is `+inf` for every negative non-integer `v`).
-- **Here:** the unrounded order is used where it matters, a sum with an
+- **Here:** the shifted order is formed with one rounding, the unrounded order
+  is used where that one matters, a sum with an
   infinite term is formed again from scaled terms, and `ivp` takes the sign of
   the limit at 0.
