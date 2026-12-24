@@ -364,6 +364,16 @@ jobs:
       - name: Check mpmath derivatives, tolerances and separate SciPy parity
         run: uv run scripts/gen_bessel_derivative_reference.py --check
 
+  tsci-specials-lmbda-reference:
+    name: tsci-specials lmbda references (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mathematical fixtures and SciPy values
+        run: uv run scripts/gen_lmbda_reference.py --check
+
   extra-specials-reference:
     name: polygamma and extra-special reference data (SciPy 1.16.3)
     if: inputs.tenferro == 'release'
