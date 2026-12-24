@@ -2835,3 +2835,27 @@ CPython 3.12. None is reported upstream.
   newer xsf) every output is NaN, also from `airye`, whose values are of order
   `x^(±1/4)`. Here: `f64` evaluates DLMF 9.7.5 to 9.7.8 above `x = 103`
   (`airy`) and above the gate (`airye`).
+
+## SciPy 1.16.3 / scipy/xsf: `gdtrib` returns wrong shapes outside the ordinary range (#14)
+
+- **Sources:** SciPy v1.16.3 `gdtrib`, which is xsf `include/xsf/cdflib.h`
+  (`gdtrib` is the same in SciPy's pin `33768a09623689efdf7bcaf0afa167341dda0758`
+  and in `92888e60c07b78ee6c6709b1d50a4f6079abf43d`). References: mpmath 1.3.0
+  (`scripts/gen_gdtrib_reference.py`, tables `tests/data/gdtrib*.csv`). Not
+  reported upstream.
+- **Underflowing `a x`:** `gdtrib(1e-200, 0.5, 1e-200)` is `0`; the shape is
+  about `7.5e-4` (`ln(1/2) / ln(1e-400)`). `gdtrib(1e-300, p, 1e-300)` likewise.
+- **Subnormal `p`:** `gdtrib(1, 5e-324, 1)` is `171.42989342714588`; the value
+  is `177.14668035587417` (3 %; up to 5 % on the tables' rows).
+- **Far lower tail at a large shape:** `gdtrib(1, 1e-10, 1e6)` is
+  `1006368.4148838023`; the value is `1006368.4149331182` (4.9e-11 relative,
+  and 7e-7 at `x = 1e12`). cephes stops its lower series after 2000 terms,
+  which is consistent with this; the cause was not traced.
+- **`x` next to overflow:** `gdtrib(1, 0.5, 1.7e308)` is
+  `2.5329366756533707e305`; the value is `1.7e308` to `f64` precision. Cause
+  not traced.
+- **Here:** the `f64` path works from `ln a + ln x` below `a x = 2^-800`,
+  solves a subnormal `p` with scaled probabilities, and uses this crate's
+  `gammainc`, which matches mpmath on all these rows.
+  `tests/data/gdtrib_scipy_differences.csv` lists the 61 table rows that differ
+  from SciPy for the last three reasons (parity only).

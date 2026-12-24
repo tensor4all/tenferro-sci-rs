@@ -779,6 +779,20 @@ jobs:
       - name: Regenerate distribution mathematical and parity data
         run: uv run scripts/gen_distribution_reference.py --check
 
+  gdtrib-reference:
+    name: gdtrib reference data (${{ matrix.table }})
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        table: [gdtrib.csv, gdtrib_special_values.csv, gdtrib_xsref.csv]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Recompute the mathematical and parity data
+        run: uv run scripts/gen_gdtrib_reference.py --check --only ${{ matrix.table }}
+
   bessel-ratio-reference:
     name: Real-order Bessel ratio reference data
     if: inputs.tenferro == 'release'

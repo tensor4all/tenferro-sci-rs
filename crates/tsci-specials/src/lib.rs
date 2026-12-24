@@ -61,6 +61,7 @@
 //! | `fdtr(a,b,x)`, `fdtrc(a,b,x)` | [`fdtr`], [`fdtrc`] | [`betainc`]'s bound plus `16 ε κ`, `κ = x f(x)/F(x)` the condition number of rounding `ax/(b+ax)` |
 //! | `fdtri(a,b,y)` | [`fdtri`] | [`betaincinv`]'s bound, plus 8 ε relative |
 //! | `gdtr(a,b,x)`, `gdtrc(a,b,x)` | [`gdtr`], [`gdtrc`] | [`gammainc`]'s bound plus `8 ε κ`, `κ = y p(y)/P(b,y)` at `y = a x` |
+//! | `gdtrib(a,p,x)` | [`gdtrib`] | Relative error in `b` of `K (B + C abs(ln t)) + C S + 8 ε` (`Df64`: `64 ε`), `K`, `S` the condition numbers of the root in the smaller tail `t` and in `a x`, `B`, `C` those of [`gammainc`]; see [`gdtrib`] |
 //! | `digamma(x)`, `psi(x)`, `polygamma(0, x)` | [`digamma`] | 1e-29 for `Df64`; `f64` mpmath tolerance `5e-13` on the other references and `6e-9` within `2e-8` of a negative integer pole; SciPy parity `3e-12` |
 //! | `digamma(z)`, `psi(z)` (complex) | [`complex::digamma`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: 1e-29 (condition-limited near negative real zeros below `-1`) |
 //! | `zeta(x, q)` | [`zeta`] | 1e-29 |
@@ -436,7 +437,7 @@ pub use convenience::{
     ConvenienceError,
 };
 pub use distributions::{
-    bdtr, bdtrc, bdtri, fdtr, fdtrc, fdtri, gdtr, gdtrc, nbdtr, nbdtrc, nbdtri,
+    bdtr, bdtrc, bdtri, fdtr, fdtrc, fdtri, gdtr, gdtrc, gdtrib, nbdtr, nbdtrc, nbdtri,
 };
 pub use extra_specials::{bernoulli, euler, multigammaln, polygamma, SpecialFunctionError};
 pub use gauss_roots::{
