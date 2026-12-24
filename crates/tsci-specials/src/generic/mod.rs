@@ -33,6 +33,7 @@ pub(crate) mod hyp1f1;
 pub(crate) mod hyp2f1;
 pub(crate) mod hyperu;
 pub(crate) mod kelvin;
+pub(crate) mod kolmogorov;
 pub(crate) mod lambertw;
 pub(crate) mod legendre;
 pub(crate) mod lgam1p;

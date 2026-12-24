@@ -177,13 +177,13 @@
 //! | `chndtr(x, df, nc)` | [`chndtr`] | `f64` only (#98 asks for `Df64` on request); `5e-13 + 64 ε abs(ln q) + 8 ε κ` relative to the smaller tail `q`, `κ` the condition number, plus `2 ε` above 1/2 and 64 minimum-subnormal units; no `nc` cap (SciPy: `1e9`) |
 //! | `ncfdtr(dfn, dfd, nc, f)` | [`ncfdtr`] | `f64` only; `8e-13 + 128 ε abs(ln q) + 8 ε κ`, otherwise as `chndtr` |
 //! | `nctdtr(df, nc, t)` | [`nctdtr`] | `f64` only; `2e-13 + 64 ε abs(ln q) + 8 ε κ`, otherwise as `chndtr` |
-//! | `kolmogorov(x)`, `_kolmogc(x)` | [`kolmogorov`], [`kolmogc`] | `f64` only, `2 ε (4 + abs(ln p)) p` (`ε = 2^-52`); `kolmogc` is 0 for `x <= π/√5968` (true value below 1e-317); no `Df64` version |
-//! | `_kolmogp(x)` | [`kolmogp`] | `f64` only, as `kolmogorov` for the value; `-0` while `exp(-π²/(8x²))` underflows (`x < 0.04069`, true value below 1e-317); no `Df64` version |
-//! | `kolmogi(p)`, `_kolmogci(p)` | [`kolmogi`], [`kolmogci`] | `f64` only, `8 ε` relative; no `Df64` version |
-//! | `smirnov(n, d)` | [`smirnov`] | `f64` only, `2 ε (4 + abs(ln p)) p` for `n <= 10^6`; above, xsf's approximation `exp(-(6nd+1)²/(18n))` (not to `f64` precision); `n` is an `i64` (SciPy: NaN above `2^31 - 1`); no `Df64` version |
-//! | `_smirnovc(n, d)` | [`smirnovc`] | `f64` only, as `smirnov`, plus an absolute `32 ε` where `n d > 1` (formed as `1 - smirnov` there); no `Df64` version |
-//! | `_smirnovp(n, d)` | [`smirnovp`] | `f64` only, as `smirnov`, plus an absolute `4 n ε smirnov(n, d)` where `n d > 1`; at `d = 1/n`, where it jumps by 1, the mean of the one-sided limits; no `Df64` version |
-//! | `smirnovi(n, p)`, `_smirnovci(n, p)` | [`smirnovi`], [`smirnovci`] | `f64` only, `8 ε` relative; no `Df64` version |
+//! | `kolmogorov(x)`, `_kolmogc(x)` | [`kolmogorov`], [`kolmogc`] | `f64`: `2 ε (4 + abs(ln p)) p` (`ε = 2^-52`); `kolmogc` is 0 for `x <= π/√5968` (true value below 1e-317). `Df64`: `64 u (4 + abs(ln p)) p` (`u = 2^-106`), plus 4 minimum-subnormal units |
+//! | `_kolmogp(x)` | [`kolmogp`] | `f64`: as `kolmogorov` for the value; `-0` while `exp(-π²/(8x²))` underflows (`x < 0.04069`, true value below 1e-317). `Df64`: as `kolmogorov` |
+//! | `kolmogi(p)`, `_kolmogci(p)` | [`kolmogi`], [`kolmogci`] | `f64`: `8 ε` relative. `Df64`: `64 u (1 + κ)` relative, `κ = (4 + abs(ln q)) q / abs(x f'(x))` with `q = min(p, 1 - p)` and `f'` the density |
+//! | `smirnov(n, d)` | [`smirnov`] | `f64`: `2 ε (4 + abs(ln p)) p` for `n <= 10^6`; above, xsf's approximation `exp(-(6nd+1)²/(18n))` (not to `f64` precision). `Df64`: `64 u (4 + abs(ln p)) p` for every `n`, plus 4 minimum-subnormal units. `n` is an `i64` (SciPy: NaN above `2^31 - 1`) |
+//! | `_smirnovc(n, d)` | [`smirnovc`] | `f64`: as `smirnov`, plus an absolute `32 ε` where `n d > 1` (formed as `1 - smirnov` there). `Df64`: as `smirnov` |
+//! | `_smirnovp(n, d)` | [`smirnovp`] | `f64`: as `smirnov`, plus an absolute `4 n ε smirnov(n, d)` where `n d > 1`. `Df64`: as `smirnov`. At `d = 1/n`, where it jumps by 1, the mean of the one-sided limits |
+//! | `smirnovi(n, p)`, `_smirnovci(n, p)` | [`smirnovi`], [`smirnovci`] | `f64`: `8 ε` relative. `Df64`: `64 u (1 + κ)` relative, as for `kolmogi` |
 //! | `eval_jacobi(n, α, β, x)`, integer `n` | [`eval_jacobi_int`] | 1e-28 away from zeros, in general `(n + 1) ε` times the largest term of the recurrence over the result (`α + β` not a negative integer below `-1`; NaN there) |
 //! | `eval_sh_jacobi(n, p, q, x)`, integer `n` | [`eval_sh_jacobi_int`] | 1e-28 |
 //! | `eval_gegenbauer(n, α, x)`, integer `n` | [`eval_gegenbauer_int`] | 1e-28 |

@@ -61,6 +61,18 @@ subproblem's `hessp` method checks `if self._hessp is not None` and falls throug
 callable. So SciPy's `nhev` equals `sf.nhev`, the number of distinct dense Hessian
 evaluations — matching our `hessian_requests()` counter exactly.
 
+## SciPy's `test_trustregion.py` cases
+
+`scipy_cases.csv` (same columns as `runs.csv`) records Rosenbrock from SciPy's `easy_guess`
+`(2, 2)` with the default tolerance and with `tol=1e-8`, from `hard_guess` `(-1.2, 1)` with
+`tol=1e-8`, and from the optimum `(1, 1)` with `tol=1e-8`. The calls pass `tol` as SciPy's tests
+do. It was generated on Linux x86_64 (2026-12-24); the other files keep their earlier rows. The
+runs with `tol=1e-8` also meet SciPy's `assert_allclose(x_opt, x)` (`rtol = 1e-7`).
+
+At the optimum SciPy reports `nhev = 1` for a Hessian that no step uses; the port requests none
+(`nhev = 0`). The replay also checks SciPy's `test_solver_concordance` claim that dogleg takes
+fewer iterations than Newton-CG from both starts.
+
 ## Tolerances
 
 `x` and `fun` are compared with a tolerance of `8 * f64::EPSILON * max(|value|, 1)` (a few

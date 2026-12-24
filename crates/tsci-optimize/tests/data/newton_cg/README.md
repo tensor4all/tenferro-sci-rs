@@ -78,6 +78,17 @@ the exact path. The Rust replay therefore verifies termination at a minimum
 - **cosine_1d**: excluded from exact path replay (multi-minima function,
   line-search-path-sensitive); covered by the `xtol=0` termination test.
 
+## SciPy's `test_trustregion.py` cases
+
+`scipy_cases.csv` (same columns as `runs.csv`) records Rosenbrock from SciPy's `easy_guess`
+`(2, 2)` with the default tolerance and with `tol=1e-8`, from `hard_guess` `(-1.2, 1)` with
+`tol=1e-8`, and from the optimum `(1, 1)` with `tol=1e-8`. The calls pass `tol` as SciPy's tests
+do. It was generated on Linux x86_64 (2026-12-24); the other files keep their earlier rows. The
+runs with `tol=1e-8` also meet SciPy's `assert_allclose(x_opt, x)` (`rtol = 1e-7`).
+
+Each case has a `hessp` and a `hess` row (no finite-difference run: SciPy's test has none).
+`tol` is SciPy's `xtol` here. `--check` uses the `runs.csv` bound.
+
 ## Cross-platform reproducibility
 
 The committed data were generated on macOS arm64. SciPy's Newton-CG calls
