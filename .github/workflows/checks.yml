@@ -284,6 +284,16 @@ jobs:
       - name: Require that every suite ran tests
         run: python3 scripts/assert_tests_ran.py test.log crates/tsci-specials/tests
 
+  complex-erf-nonfinite-reference:
+    name: complex erf non-finite reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the recorded SciPy results and the limit rules
+        run: uv run scripts/gen_complex_erf_nonfinite_reference.py --check
+
   incomplete-beta-reference:
     name: incomplete beta reference data (SciPy 1.16.3)
     if: inputs.tenferro == 'release'

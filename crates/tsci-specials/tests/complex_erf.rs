@@ -12,6 +12,9 @@
 //! * `xsf_complex_erf_regressions`: complex regression cases including xsf's
 //!   `tests/xsf_tests/test_wofz.cpp` near-overflow cases (scipy/xsf#675) and
 //!   axis / special-value conventions.
+//! * `nonfinite_inputs_match_scipy`: infinite and NaN components against
+//!   recorded SciPy 1.16.3 values (`data/complex_erf_nonfinite.csv`), except
+//!   the listed rows that differ.
 //! * `complex_erf_identities`: functional identities and symmetries across all
 //!   four quadrants.
 //! * `comparator_rejects_bad_results`: verifies the error metrics reject value
@@ -512,4 +515,169 @@ fn comparator_rejects_bad_results() {
         )
         .is_infinite());
     }
+}
+
+/// Relative tolerance on a finite nonzero expected component.
+const NONFINITE_RTOL: f64 = 1e-15;
+
+/// Same class: NaN, signed infinity or signed zero exactly, otherwise within
+/// `NONFINITE_RTOL`.
+fn same_class(got: f64, want: f64) -> bool {
+    if want.is_nan() {
+        got.is_nan()
+    } else if want.is_infinite() || want == 0.0 {
+        got.to_bits() == want.to_bits()
+    } else {
+        (got - want).abs() <= NONFINITE_RTOL * want.abs()
+    }
+}
+
+/// `(function, re, im)` of a row, spelled as in the CSV.
+type NonfiniteKey = (&'static str, &'static str, &'static str);
+
+// Rows where the crate does not reproduce the recorded SciPy value. They are
+// left out of `nonfinite_inputs_match_scipy` until it is decided which value
+// is right; the CSV keeps SciPy's.
+
+/// `f64` and `Df64` both return `(NaN, NaN)`.
+const DIFFERS_BOTH: [NonfiniteKey; 24] = [
+    ("erfcx", "-1.0", "inf"),
+    ("erfcx", "-1.0", "-inf"),
+    ("erfcx", "-30.0", "inf"),
+    ("erfcx", "-30.0", "-inf"),
+    ("erfcx", "-1e+200", "inf"),
+    ("erfcx", "-1e+200", "-inf"),
+    ("dawsn", "1.0", "inf"),
+    ("dawsn", "1.0", "-inf"),
+    ("dawsn", "-1.0", "inf"),
+    ("dawsn", "-1.0", "-inf"),
+    ("dawsn", "30.0", "inf"),
+    ("dawsn", "30.0", "-inf"),
+    ("dawsn", "-30.0", "inf"),
+    ("dawsn", "-30.0", "-inf"),
+    ("dawsn", "1e+200", "inf"),
+    ("dawsn", "1e+200", "-inf"),
+    ("dawsn", "-1e+200", "inf"),
+    ("dawsn", "-1e+200", "-inf"),
+    ("wofz", "inf", "-1.0"),
+    ("wofz", "inf", "-30.0"),
+    ("wofz", "inf", "-1e+200"),
+    ("wofz", "-inf", "-1.0"),
+    ("wofz", "-inf", "-30.0"),
+    ("wofz", "-inf", "-1e+200"),
+];
+
+/// Only listed for `f64`, which returns `(NaN, NaN)`.
+const DIFFERS_F64: [NonfiniteKey; 12] = [
+    ("dawsn", "inf", "1.0"),
+    ("dawsn", "inf", "-1.0"),
+    ("dawsn", "inf", "30.0"),
+    ("dawsn", "inf", "-30.0"),
+    ("dawsn", "inf", "1e+200"),
+    ("dawsn", "inf", "-1e+200"),
+    ("dawsn", "-inf", "1.0"),
+    ("dawsn", "-inf", "-1.0"),
+    ("dawsn", "-inf", "30.0"),
+    ("dawsn", "-inf", "-30.0"),
+    ("dawsn", "-inf", "1e+200"),
+    ("dawsn", "-inf", "-1e+200"),
+];
+
+/// Only listed for `Df64`: the sign of a zero component, or of both.
+#[cfg(feature = "xprec")]
+const DIFFERS_DF64: [NonfiniteKey; 22] = [
+    ("erf", "inf", "-0.0"),
+    ("erf", "-inf", "-0.0"),
+    ("erf", "nan", "-0.0"),
+    ("erfcx", "0.0", "inf"),
+    ("erfcx", "-0.0", "inf"),
+    ("erfcx", "1.0", "inf"),
+    ("erfcx", "30.0", "inf"),
+    ("erfcx", "1e+200", "inf"),
+    ("erfi", "-0.0", "inf"),
+    ("erfi", "-0.0", "-inf"),
+    ("erfi", "-0.0", "nan"),
+    ("dawsn", "inf", "30.0"),
+    ("dawsn", "inf", "-30.0"),
+    ("dawsn", "inf", "1e+200"),
+    ("dawsn", "inf", "-1e+200"),
+    ("dawsn", "-inf", "-30.0"),
+    ("dawsn", "-inf", "-1e+200"),
+    ("wofz", "-inf", "0.0"),
+    ("wofz", "-inf", "-0.0"),
+    ("wofz", "-inf", "1.0"),
+    ("wofz", "-inf", "30.0"),
+    ("wofz", "-inf", "1e+200"),
+];
+
+/// Every row of `data/complex_erf_nonfinite.csv`: the six functions at inputs
+/// with an infinite or NaN component, against the recorded SciPy 1.16.3 value.
+/// The file also records the mathematical limits and whether SciPy agrees
+/// (`scripts/gen_complex_erf_nonfinite_reference.py`). `Df64` is compared
+/// through its high word. Rows listed in `differs` must still differ, so that
+/// a fixed row cannot stay on the list.
+fn check_nonfinite_inputs<T: Real>(differs: &[&[NonfiniteKey]]) {
+    let text = include_str!("data/complex_erf_nonfinite.csv");
+    let num = |s: &str| s.parse::<f64>().unwrap();
+    let mut rows = 0;
+    let mut skipped = 0;
+    let mut failures = Vec::new();
+    for line in text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.starts_with("function,"))
+    {
+        let f: Vec<&str> = line.split(',').collect();
+        rows += 1;
+        let listed = differs
+            .iter()
+            .copied()
+            .flatten()
+            .any(|&k| k == (f[0], f[1], f[2]));
+        let z = Complex::new(T::from_dd(num(f[1]), 0.0), T::from_dd(num(f[2]), 0.0));
+        let got = eval_complex(f[0], z);
+        let (re, im) = (got.re.approx_f64(), got.im.approx_f64());
+        let matches = same_class(re, num(f[3])) && same_class(im, num(f[4]));
+        if listed {
+            skipped += 1;
+            if matches {
+                failures.push(format!(
+                    "{}({}, {}) now matches SciPy: remove it from the list",
+                    f[0], f[1], f[2]
+                ));
+            }
+        } else if !matches {
+            failures.push(format!(
+                "{}({}, {}) = ({re:?}, {im:?}), SciPy ({}, {})",
+                f[0], f[1], f[2], f[3], f[4]
+            ));
+        }
+    }
+    assert_eq!(skipped, differs.iter().map(|d| d.len()).sum::<usize>());
+    // 6 functions x 57 inputs with a non-finite component.
+    assert_eq!(rows, 342);
+    assert!(
+        failures.is_empty(),
+        "{} non-finite rows differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn nonfinite_inputs_match_scipy() {
+    check_nonfinite_inputs::<f64>(&[&DIFFERS_BOTH, &DIFFERS_F64]);
+    #[cfg(feature = "xprec")]
+    check_nonfinite_inputs::<Df64>(&[&DIFFERS_BOTH, &DIFFERS_DF64]);
+}
+
+#[test]
+fn nonfinite_comparator_rejects_bad_results() {
+    let inf = f64::INFINITY;
+    assert!(!same_class(f64::NAN, inf));
+    assert!(!same_class(inf, f64::NAN));
+    assert!(!same_class(-inf, inf));
+    assert!(!same_class(-0.0, 0.0));
+    assert!(!same_class(1e-300, 0.0));
+    assert!(!same_class(f64::MAX, inf));
+    assert!(!same_class(1.0 + 4e-15, 1.0));
 }

@@ -54,3 +54,11 @@ ported from include/xsf/expint.h, sici.h, hyp2f1.h, tools.h, cpu/specfun.h,
 cpu/specfun/specfun.h and cpu/exp.h at
 scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d. The Zhang–Jin notice
 for exp1, expi and cchg is retained in LICENSE-NOTICE-zhang-jin-specfun.
+
+Scope also includes the complex regression cases derived from
+tests/xsf_tests/test_{airy,bessel,cyl_bessel_k}.cpp (in
+tests/complex_bessel.rs), test_{exp1,hypergeometric,shichi,sici}.cpp (in
+tests/complex_expint_hypergeom.rs), test_{expm1,fresnel,kelvin,riemann_zeta,
+trig}.cpp (in tests/complex_misc.rs), test_digamma.cpp (in
+tests/complex_gamma.rs) and test_amos.cpp (in src/xsf/amos/tests.rs) at
+scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d.
