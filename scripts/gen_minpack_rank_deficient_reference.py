@@ -174,7 +174,10 @@ def render(new_rows):
 
 
 def out_of_tolerance(row):
-    if row["id"] not in ROUNDING_STATUS_ROWS and int(row["success"]) != 1:
+    if row["id"] in ROUNDING_STATUS_ROWS:
+        if int(row["status"]) not in (1, 5):
+            return True
+    elif int(row["success"]) != 1:
         return True
     return not (float(row["fnorm"]) <= FNORM_TOL and float(row["root_dist"]) <= ROOT_TOL)
 
