@@ -40,6 +40,7 @@ mod phase;
 pub(crate) mod poch;
 pub(crate) mod reduce;
 pub(crate) mod spence;
+pub(crate) mod spherical_bessel;
 pub(crate) mod stirling2;
 pub(crate) mod struve_integrals;
 #[rustfmt::skip]

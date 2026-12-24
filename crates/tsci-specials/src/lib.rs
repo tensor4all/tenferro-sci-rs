@@ -227,6 +227,7 @@
 //! | `k0(x)`, `k1(x)`, `k0e(x)`, `k1e(x)` | [`k0`], [`k1`], [`k0e`], [`k1e`] | 1e-30 (measured within `6 2^-106`, 7.4e-32, against Arb; results below 1e-292 have a subnormal low word: `f64` accuracy there) |
 //! | `kn(n, x)` | [`kn`] | `(3.5 abs(n) + 40) 2^-106`, about `4.3e-32 abs(n) + 4.9e-31` (linear cost below `abs(n) = 1000`, then constant-work Debye; results below about 1e-292 have a subnormal low word); `f64` is xsf's series for `x <= 2`, `abs(n) <= 31`, a stable recurrence for `x > 2`, within `abs(n)/2 + 4` ulp, and Debye's expansion for `abs(n) >= 32`, within 4 ulp at a cost independent of `n` (`docs/upstream-issues.md`) |
 //! | `yn(n, x)` | [`yn`] | `Df64`: `(4 abs(n) + 128) 2^-106`, about `4.9e-32 abs(n) + 1.6e-30`, times the modulus `M_n(x) = sqrt(J_n(x)^2 + Y_n(x)^2)` for `abs(n) >= 2`: relative for `x <= n` (`M_n` within 16 % of `abs(Y_n)` there), absolute in units of the amplitude `M_n >= sqrt(2/(π x))` next to the zeros (see [`yn`]); linear below `abs(n) = 1000`, bounded transition recurrence up to `abs(n) < 16384`, then constant-work Debye/Airy; `f64`: at most 66 ULP of `M_n` on 9,637 Arb points for `2 <= n <= 1000` (xsf: 98), no sign or class failures, and no per-order maximum above xsf's (see [`yn`]); `n = 0`, `±1` as `y0`, `y1` |
+//! | `struve(v, x)`, `modstruve(v, x)` | [`struve::struve_h`], [`modstruve`] | `f64` only, from `few_special_functions`: `1e-12` relative on the xsref tables; 0 at `x = 0` for `v = -3/2, -5/2, ...`, where SciPy gives `inf` (`docs/upstream-issues.md`) |
 //! | `itstruve0(x)`, `itmodstruve0(x)` | [`itstruve0`], [`itmodstruve0`] | `16 ε` relative, `ε = 2^-52` (`f64`) or `2^-104` (`Df64`); SciPy 1.16.3's `itstruve0` is wrong for `abs(x) > 30` (`docs/upstream-issues.md`) |
 //! | `it2struve0(x)` | [`it2struve0`] | `16 ε` absolute, relative for `x > 40` (`f64`) or `x > 80` (`Df64`), `ε` as above; SciPy keeps about 7 digits for `x > 24` |
 //! | `itj0y0(x)`, `it2j0y0(x)` | [`itj0y0`], [`it2j0y0`] | `16 ε` relative, `ε = 2^-52` (`f64`) or `2^-104` (`Df64`); the integrals of `Y_0`, relative to the larger of the value and the envelope from `x = 1/4` on; SciPy 1.16.3 is far less accurate in places (`docs/upstream-issues.md`) |
@@ -240,6 +241,8 @@
 //! | `jn_zeros(n, nt)`, `jnp_zeros(n, nt)`, `yn_zeros(n, nt)`, `ynp_zeros(n, nt)`, `jnyn_zeros(n, nt)` | [`jn_zeros`], [`jnp_zeros`], [`yn_zeros`], [`ynp_zeros`], [`jnyn_zeros`] | `f64` only; `2 ε` relative (`ε = 2^-52`), checked against mpmath for `abs(n) <= 16383`, the largest order; SciPy parity `1e-12` relative |
 //! | `y0_zeros(nt)`, `y1_zeros(nt)`, `y1p_zeros(nt)` | [`y0_zeros`], [`y1_zeros`], [`y1p_zeros`] | `f64` only, real zeros only (no `complex=True`); zeros as above, function values `16 ε` relative; SciPy's `y0_zeros` returns `Y_0'` with the wrong sign (`docs/upstream-issues.md`) |
 //! | `jnjnp_zeros(nt)` | [`jnjnp_zeros`] | `f64` only; accuracy as for `jn_zeros`; no limit of 1200 zeros |
+//! | `spherical_jn(n, x)`, `spherical_yn(n, x)` (real `x`, `derivative`) | [`spherical_jn`], [`spherical_jn_derivative`], [`spherical_yn`], [`spherical_yn_derivative`] | `(8 + min(n, 16384)) ε M`, `ε = 2^-52` (`f64`) or `2^-104` (`Df64`), `M` the size of the value for `x <= n + 1/2` and `sqrt(j_n^2 + y_n^2)` beyond (absolute next to the zeros); work independent of `n` from 16,384; SciPy parity 1e-12 |
+//! | `spherical_in(n, x)`, `spherical_kn(n, x)` (real `x`, `derivative`) | [`spherical_in`], [`spherical_in_derivative`], [`spherical_kn`], [`spherical_kn_derivative`] | `(8 + n) ε` relative up to `n = 1000`, `8 ε` beyond, `ε` as above; work independent of `n` from 1000; SciPy parity 1e-12 |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
 //!
@@ -310,7 +313,7 @@
 //! [`voigt`], [`parabolic_cylinder`], [`struve`], [`jahnke_emden`] and [`mathieu`]
 //! are re-exported from
 //! [`few_special_functions`](https://crates.io/crates/few_special_functions)
-//! 0.2.2, pinned exactly in the workspace manifest. They take `f64` (some also
+//! 0.2.3, pinned exactly in the workspace manifest. They take `f64` (some also
 //! `Complex64` from `num-complex` 0.4) and have no `Df64` form. Domain errors
 //! give NaN, as above. Each function that iterates also has a `*_checked` form
 //! that returns [`SpecialError`] when an iteration reaches its cap; the plain
@@ -339,6 +342,7 @@
 //! | [`parabolic_cylinder`] | `U`, `V`, `D_ν` and derivatives | 176, 54 | 1.8e-13 |
 //! | [`parabolic_cylinder`] | `W` and its derivative | 48 | 4.6e-11 |
 //! | [`struve`] | `H_ν(x)`, `L_ν(x)` of real order | 162, 150 | 3.7e-13 (6.6e-14 for \|ν\| ≤ 50) |
+//! | [`struve`] | the same for `100 < \|ν\| ≤ 10000` | 50, 50 | 1.4e-11 |
 //! | [`jahnke_emden`] | `Λ_ν(x)` and its derivative | 124 | 1.4e-13 |
 //! | [`mathieu`] | `a_m(q)`, `b_m(q)` (error / max(\|a\|, m², \|q\|)) | 936 | 6.7e-16 |
 //! | [`mathieu`] | `ce_m`, `se_m` (error / max(\|value\|, 1)) and derivatives | 936 | 9.5e-15, 2.4e-14 |
@@ -346,8 +350,13 @@
 //! The [`mathieu`] functions take `x` in radians; SciPy's `mathieu_cem` and
 //! `mathieu_sem` take degrees.
 //!
+//! SciPy's `struve(v, x)` is [`struve::struve_h`] and its `modstruve(v, x)` is
+//! [`struve::struve_l`], also exported as [`modstruve`].
+//!
 //! `tests/few_special_functions.rs` checks one mpmath value per family through
-//! these re-exports.
+//! these re-exports, and `tests/struve.rs` checks xsref's `struve_h` and
+//! `struve_l` tables (1,149 rows, `f64` only) to `1e-12` relative; measured
+//! maxima 7.6e-13 and 1.8e-13.
 //!
 //! # Validation
 //!
@@ -421,6 +430,7 @@ mod legendre_derivatives;
 mod poisson;
 mod powm1;
 mod real;
+mod spherical_bessel;
 mod struve_integrals;
 mod student_t;
 mod wrightomega;
@@ -464,6 +474,10 @@ pub use lmbda::{lmbda, LmbdaError};
 pub use poisson::{pdtr, pdtrc, pdtri};
 pub use powm1::powm1;
 pub use real::{Real, Strategy};
+pub use spherical_bessel::{
+    spherical_in, spherical_in_derivative, spherical_jn, spherical_jn_derivative, spherical_kn,
+    spherical_kn_derivative, spherical_yn, spherical_yn_derivative,
+};
 pub use struve_integrals::{it2struve0, itmodstruve0, itstruve0};
 pub use student_t::{stdtr, stdtridf, stdtrit};
 pub use wrightomega::wrightomega;
@@ -472,6 +486,19 @@ pub use few_special_functions::{
     bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
     mathieu, parabolic_cylinder, struve, voigt, whittaker, SpecialError,
 };
+
+/// The modified Struve function `L_v(x)` of real order (`scipy.special.modstruve`,
+/// DLMF 11.2.2): [`struve::struve_l`] under SciPy's name, `f64` only.
+///
+/// ```
+/// use tsci_specials::modstruve;
+/// // L_{1/2}(x) = sqrt(2/(πx)) (cosh x − 1), DLMF 11.4.7.
+/// let x = 2.0_f64;
+/// let want = (2.0 / (core::f64::consts::PI * x)).sqrt() * (x.cosh() - 1.0);
+/// assert!((modstruve(0.5, x) - want).abs() <= 1e-14 * want);
+/// ```
+#[doc(inline)]
+pub use few_special_functions::struve::struve_l as modstruve;
 
 /// Γ(x), the gamma function (DLMF 5.2.1).
 ///
