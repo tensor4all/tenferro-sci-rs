@@ -1,0 +1,114 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = ["mpmath==1.3.0"]
+# ///
+"""Optimal model values of trust-region subproblems whose row sums overflow.
+
+Run from the repository root:
+
+    uv run scripts/gen_trust_exact_row_sum_reference.py
+    uv run scripts/gen_trust_exact_row_sum_reference.py --check
+
+Each problem is `min g.p + p.H.p/2` subject to `|p| <= radius`, with finite
+binary64 entries of which an absolute row sum of H is above f64::MAX. None of
+them is positive definite, so the minimizer lies on the boundary and solves
+`(H + lambda I) p = -g`. It is computed with mpmath from the eigenvalues of H
+(More & Sorensen, 1983): lambda by bisection on `|p(lambda)| = radius`, at 60
+and at 120 digits, which must agree. SciPy is not used: it overflows here.
+
+The output is crates/tsci-optimize/tests/data/trust_exact/row_sum_overflow.csv.
+"""
+
+import platform
+import sys
+from pathlib import Path
+
+from mpmath import eigsy, matrix, mp, mpf, sqrt
+
+OUTPUT = Path("crates/tsci-optimize/tests/data/trust_exact/row_sum_overflow.csv")
+
+# (name, n, radius, H in column-major order, g); H is symmetric.
+PROBLEMS = [
+    (
+        "negative_definite_n3",
+        3,
+        "6.35617878384563e-05",
+        "-8.948694727348892e+307 -9.0521250915657e+307 -9.836492657592429e+307 -9.0521250915657e+307 -3.47404073782313e+307 -8.930402430490772e+307 -9.836492657592429e+307 -8.930402430490772e+307 -8.085947574177561e+307",
+        "-4.574109514038343e+301 3.0744599812682048e+301 4.613009606653202e+301",
+    ),
+    (
+        "negative_definite_n4",
+        4,
+        "0.0002323967510409358",
+        "-5.924710344397223e+307 3.594662093700488e+307 9.0924459217949e+307 3.197416767136844e+307 3.594662093700488e+307 -9.355148865151013e+307 1.7051114766803164e+307 -6.330936978398103e+307 9.0924459217949e+307 1.7051114766803164e+307 -8.861506392509735e+307 -1.1298729623446914e+308 3.197416767136844e+307 -6.330936978398103e+307 -1.1298729623446914e+308 -8.078079267501087e+307",
+        "2.473191947260815e+296 -5.069386248850606e+295 -1.7539693346744314e+296 -4.403631032666201e+294",
+    ),
+    (
+        "indefinite_n5",
+        5,
+        "0.0007033215190897016",
+        "6.621564873768461e+307 -3.9173295457896744e+307 -4.0370625659065176e+307 -2.8915666694653465e+307 -1.6839987066552864e+307 -3.9173295457896744e+307 2.442605667059331e+307 -4.975337679796331e+307 -2.1850067915303657e+307 -1.7870595244603398e+307 -4.0370625659065176e+307 -4.975337679796331e+307 4.628294271507242e+307 -2.662474697678996e+307 -2.2947761774737216e+307 -2.8915666694653465e+307 -2.1850067915303657e+307 -2.662474697678996e+307 4.2071567208185135e+307 4.4091611077922424e+307 -1.6839987066552864e+307 -1.7870595244603398e+307 -2.2947761774737216e+307 4.4091611077922424e+307 5.569747109195218e+307",
+        "-5.160548564571537e+295 -1.0895116596685456e+296 -1.8000182495091457e+296 4.295524681289189e+295 1.1191821274766715e+296",
+    ),
+]
+
+
+def optimum(n, radius, h, g, digits):
+    with mp.workdps(digits):
+        # float() first: the problem is the one of the rounded binary64 numbers.
+        r = mpf(float(radius))
+        entries = [mpf(float(t)) for t in h.split()]
+        hess = matrix([[entries[i + j * n] for j in range(n)] for i in range(n)])
+        grad = matrix([mpf(float(t)) for t in g.split()])
+        assert max(sum(abs(hess[i, j]) for j in range(n)) for i in range(n)) > sys.float_info.max
+        values, vectors = eigsy(hess)
+        smallest = min(values)
+        assert smallest < 0, "expected an H that is not positive definite"
+        c = vectors.T * grad
+
+        def norm(lam):
+            return sqrt(sum((c[i] / (values[i] + lam)) ** 2 for i in range(n)))
+
+        lower = -smallest + max(abs(e) for e in values) * mpf(10) ** -(digits - 15)
+        assert norm(lower) > r, "hard case: not handled"
+        upper = lower + sqrt(sum(x * x for x in c)) / r
+        for _ in range(4 * digits):
+            middle = (lower + upper) / 2
+            if norm(middle) > r:
+                lower = middle
+            else:
+                upper = middle
+        p = -(vectors * matrix([c[i] / (values[i] + upper) for i in range(n)]))
+        assert abs(sqrt(sum(x * x for x in p)) / r - 1) < mpf(10) ** -30
+        return (grad.T * p)[0] + (p.T * hess * p)[0] / 2
+
+
+def rows():
+    out = []
+    for name, n, radius, h, g in PROBLEMS:
+        low, high = optimum(n, radius, h, g, 60), optimum(n, radius, h, g, 120)
+        with mp.workdps(120):
+            assert abs(low / high - 1) < mpf(10) ** -30, name
+        out.append(f"{name},{n},{radius},{float(high)!r},{h},{g}")
+    return out
+
+
+def main():
+    data = rows()
+    if "--check" in sys.argv[1:]:
+        committed = [line for line in OUTPUT.read_text().splitlines() if not line.startswith("#")][1:]
+        if committed != data:
+            sys.exit(f"FAIL: {OUTPUT} differs from the generated rows")
+        print(f"OK: {len(data)} rows match")
+        return
+    header = [
+        f"# Generated by scripts/gen_trust_exact_row_sum_reference.py on {__import__('datetime').date.today()};",
+        f"# mpmath 1.3.0 at 60 and 120 digits, Python {platform.python_version()}.",
+        "name,n,radius,optimal_model_value,h,g",
+    ]
+    OUTPUT.write_text("\n".join(header + data) + "\n")
+    print(f"wrote {len(data)} rows")
+
+
+if __name__ == "__main__":
+    main()
