@@ -446,6 +446,18 @@ jobs:
       - name: Check the oracle against mpmath's Airy zeros and Kelvin functions
         run: uv run scripts/gen_airy_kelvin_zeros_reference.py --self-test
 
+  tsci-specials-erf-fresnel-zeros-reference:
+    name: erf and Fresnel zeros reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mpmath references and separate SciPy parity
+        run: uv run scripts/gen_erf_fresnel_zeros_reference.py --check
+      - name: Check the indices by the argument principle
+        run: uv run scripts/gen_erf_fresnel_zeros_reference.py --self-test
+
   gauss-roots-reference:
     name: Gauss quadrature references (SciPy 1.16.3)
     if: inputs.tenferro == 'release'
