@@ -2778,3 +2778,13 @@ CPython 3.12. None is reported upstream.
 - **Subnormal `lmbda y` in `inv_boxcox`:** the product keeps few bits or
   rounds to 0, so `inv_boxcox(0.3, 5e-324)` is `1` instead of `e^0.3`. Here:
   `exp(y)` for `abs(lmbda y)` below the normal range.
+
+## SciPy 1.16.3: `y0_zeros` returns `Y_0'` with the wrong sign (#99)
+
+- **Affects:** SciPy 1.16.3 `scipy.special.y0_zeros` (`scipy/special/_basic.py`, specfun `cyzo`).
+- **Observed:** the documentation says that the second array is `Y_0'(z0) = -Y_1(z0)`, but it is
+  `Y_1(z0)`: `y0_zeros(1)` gives -0.8794208 at `z0 = 0.8935770`.
+- **Evidence:** mpmath 1.3.0 gives `Y_0'(z0) = 0.8794208024971948`. `Y_0` rises from `-∞` through its
+  first zero, so the derivative there is positive. `y1_zeros` and `y1p_zeros` have the right sign.
+- **Upstream:** not reported.
+- **Here:** `y0_zeros` returns `Y_0'(z0)` (`tests/bessel_zeros.rs`, against mpmath).
