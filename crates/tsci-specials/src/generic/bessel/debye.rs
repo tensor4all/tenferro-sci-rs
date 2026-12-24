@@ -287,14 +287,14 @@ pub(in crate::generic) fn debye_j_amplitude<T: Real>(p: T, nu: T) -> Option<T> {
 // ---------------------------------------------------------------------------
 
 /// The centre of the expansion of `η` for `z = x/n`, if any.
-fn eta_centre(n: u64, z: f64) -> Option<&'static EtaCentre> {
+fn eta_centre(n: f64, z: f64) -> Option<&'static EtaCentre> {
     let z0 = ETA_CENTRES[0].z[0];
     if (z - z0).abs() <= ETA_SPLIT {
         return Some(&ETA_CENTRES[0]);
     }
     let j = (z * 32.0).round();
     // `z_c n` is exact for `n < 2^46`; beyond, `K_n(x)` is in range only next to `z0`.
-    if n < 1 << 46 && (10.0..=40.0).contains(&j) {
+    if n < 2.0_f64.powi(46) && (10.0..=40.0).contains(&j) {
         return Some(&ETA_CENTRES[j as usize - 9]);
     }
     None
@@ -302,13 +302,38 @@ fn eta_centre(n: u64, z: f64) -> Option<&'static EtaCentre> {
 
 /// `K_n(x)` for `n >= KN_DEBYE` and a finite `x > 0`, by Debye's expansion (module docs).
 pub(super) fn kn_debye<T: Real>(n: u64, x: T) -> T {
+    let (v, q) = ik_debye(n, false, Modified::K, x);
+    ldexp(v, q)
+}
+
+/// The modified Bessel function evaluated by [`ik_debye`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::generic) enum Modified {
+    I,
+    K,
+}
+
+/// `I_ν(x)` or `K_ν(x)` as `(v, q)` with the value `v 2^q`, for the order `ν = n` or
+/// `ν = n + 1/2` (`half`), `n >= KN_DEBYE`, and a finite `x > 0`, by Debye's expansions
+/// (module docs; DLMF 10.41.3 for `I`: the reciprocal exponential and the sum without
+/// alternating signs). `v` is 0 or `+inf` only where the value times any factor in
+/// `[1e-19, 1]` is outside the `f64` range.
+pub(in crate::generic) fn ik_debye<T: Real>(n: u64, half: bool, kind: Modified, x: T) -> (T, i32) {
     let (xh, xl) = words(x);
-    let nn = order::<T>(n);
-    let nf = n as f64;
+    let h = if half { 0.5 } else { 0.0 };
+    let nn = order::<T>(n) + k(h);
+    let nf = n as f64 + h;
+    // Exact: `n2 < 2048`.
     let (n1, n2) = split_order(n);
+    let n2 = n2 + h;
+    // The exponent is `sign n η`.
+    let (sign, small, large) = match kind {
+        Modified::I => (1.0, T::zero(), T::infinity()),
+        Modified::K => (-1.0, T::infinity(), T::zero()),
+    };
     // `taylor`: Some((centre, δ words, n ρ)) with n η = n η(z_c) + e_1 δ + n ρ, δ = x - z_c n;
     // `n_eta` holds n η (an estimate on the Taylor path).
-    let (n_eta, taylor) = if let Some(cen) = eta_centre(n, xh / nf) {
+    let (n_eta, taylor) = if let Some(cen) = eta_centre(nf, xh / nf) {
         // δ exactly, to about 2^-200 n.
         let mut e = Expansion::new();
         e.add(xh);
@@ -341,12 +366,14 @@ pub(super) fn kn_debye<T: Real>(n: u64, x: T) -> T {
         let z = div(x, nn);
         if z.approx_f64() > 1e150 {
             // `x > 1e150 n`: `K_n(x) < exp(-x) = 0`.
-            return T::zero();
+            // (`I_n(x)` overflows.)
+            return (large, 0);
         }
         if z.approx_f64() < 1e-150 {
             // `x < 1e-150 n < 1` (`n < 2^63`): `K_n(x) > K_1000(1)`, about 1e2563, overflows.
+            // (`I_n(x)` underflows.)
             // Here `z z0` would underflow and `asinh(a / (z z0))` give NaN.
-            return T::infinity();
+            return (small, 0);
         }
         let zc = &ETA_CENTRES[0];
         let z0 = T::from_dd(zc.z[0], zc.z[1]);
@@ -357,40 +384,42 @@ pub(super) fn kn_debye<T: Real>(n: u64, x: T) -> T {
         (nn * (a + div(a, z * z0).asinh()), None)
     };
     let est = n_eta.approx_f64();
-    // K_n(x) = sqrt(π/(2R)) S exp(-n η) with sqrt(π/(2R)) in [2^-33, 0.06] and S within 1e-3 of 1.
+    // K_n(x) = sqrt(π/(2R)) S exp(-n η) with sqrt(π/(2R)) in [2^-33, 0.06] and S within 1e-3 of 1;
+    // I_n(x) = sqrt(1/(2πR)) S' exp(n η). With a further factor down to 1e-19, the logarithm of
+    // the product is within 70 of `sign n η`.
     if est.is_nan() {
-        return T::nan();
+        return (T::nan(), 0);
     }
-    if est > 746.0 {
-        return T::zero();
+    if est > 820.0 {
+        return (large, 0);
     }
-    if est < -735.0 {
-        return T::infinity();
+    if est < -820.0 {
+        return (small, 0);
     }
-    // exp(-n η) = 2^q exp(r).
-    let q = (-est * core::f64::consts::LOG2_E).round();
+    // exp(sign n η) = 2^q exp(r).
+    let q = (sign * est * core::f64::consts::LOG2_E).round();
     let r = match taylor {
         Some((cen, dw, n_rho)) => {
             let mut s = Expansion::new();
             for ei in cen.eta {
                 if ei != 0.0 {
-                    s.add_prod(-ei, n1);
-                    s.add_prod(-ei, n2);
+                    s.add_prod(sign * ei, n1);
+                    s.add_prod(sign * ei, n2);
                 }
             }
             for (i, &ei) in cen.e1.iter().enumerate() {
                 for &dj in &dw[..3 - i] {
-                    s.add_prod(-ei, dj);
+                    s.add_prod(sign * ei, dj);
                 }
             }
             for p in LN2_PIECES {
                 s.add_prod(-q, p);
             }
             let w = s.words();
-            T::from_dd(w[0], w[1]) - n_rho
+            T::from_dd(w[0], w[1]) + n_rho * k(sign)
         }
         None => {
-            let mut r = -n_eta;
+            let mut r = n_eta * k(sign);
             for p in LN2_PIECES {
                 r = r - k::<T>(q) * k::<T>(p);
             }
@@ -408,9 +437,12 @@ pub(super) fn kn_debye<T: Real>(n: u64, x: T) -> T {
     }
     let p = nn * v;
     let terms = DebyeTerms::new(p * p, v, last);
-    let s = T::one() + terms.sum([1.0, -1.0, 1.0, -1.0]);
-    let pref = (T::FRAC_PI_2() * v).sqrt();
-    ldexp(pref * s * r.exp(), q as i32)
+    // I: 1/sqrt(2πR) = sqrt(1/(2R) 1/π); K: sqrt(π/(2R)).
+    let (s, pref) = match kind {
+        Modified::I => (terms.sum([1.0; 4]), T::FRAC_1_PI() * k(0.5) * v),
+        Modified::K => (terms.sum([1.0, -1.0, 1.0, -1.0]), T::FRAC_PI_2() * v),
+    };
+    (pref.sqrt() * (T::one() + s) * r.exp(), q as i32)
 }
 
 // ---------------------------------------------------------------------------

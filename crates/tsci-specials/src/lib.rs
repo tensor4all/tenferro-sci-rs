@@ -237,6 +237,8 @@
 //! | `jn_zeros(n, nt)`, `jnp_zeros(n, nt)`, `yn_zeros(n, nt)`, `ynp_zeros(n, nt)`, `jnyn_zeros(n, nt)` | [`jn_zeros`], [`jnp_zeros`], [`yn_zeros`], [`ynp_zeros`], [`jnyn_zeros`] | `f64` only; `2 ε` relative (`ε = 2^-52`), checked against mpmath for `abs(n) <= 16383`, the largest order; SciPy parity `1e-12` relative |
 //! | `y0_zeros(nt)`, `y1_zeros(nt)`, `y1p_zeros(nt)` | [`y0_zeros`], [`y1_zeros`], [`y1p_zeros`] | `f64` only, real zeros only (no `complex=True`); zeros as above, function values `16 ε` relative; SciPy's `y0_zeros` returns `Y_0'` with the wrong sign (`docs/upstream-issues.md`) |
 //! | `jnjnp_zeros(nt)` | [`jnjnp_zeros`] | `f64` only; accuracy as for `jn_zeros`; no limit of 1200 zeros |
+//! | `spherical_jn(n, x)`, `spherical_yn(n, x)` (real `x`, `derivative`) | [`spherical_jn`], [`spherical_jn_derivative`], [`spherical_yn`], [`spherical_yn_derivative`] | `(8 + min(n, 16384)) ε M`, `ε = 2^-52` (`f64`) or `2^-104` (`Df64`), `M` the size of the value for `x <= n + 1/2` and `sqrt(j_n^2 + y_n^2)` beyond (absolute next to the zeros); work independent of `n` from 16,384; SciPy parity 1e-12 |
+//! | `spherical_in(n, x)`, `spherical_kn(n, x)` (real `x`, `derivative`) | [`spherical_in`], [`spherical_in_derivative`], [`spherical_kn`], [`spherical_kn_derivative`] | `(8 + n) ε` relative up to `n = 1000`, `8 ε` beyond, `ε` as above; work independent of `n` from 1000; SciPy parity 1e-12 |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
 //!
@@ -417,6 +419,7 @@ mod legendre_derivatives;
 mod poisson;
 mod powm1;
 mod real;
+mod spherical_bessel;
 mod struve_integrals;
 mod student_t;
 mod wrightomega;
@@ -459,6 +462,10 @@ pub use lmbda::{lmbda, LmbdaError};
 pub use poisson::{pdtr, pdtrc, pdtri};
 pub use powm1::powm1;
 pub use real::{Real, Strategy};
+pub use spherical_bessel::{
+    spherical_in, spherical_in_derivative, spherical_jn, spherical_jn_derivative, spherical_kn,
+    spherical_kn_derivative, spherical_yn, spherical_yn_derivative,
+};
 pub use struve_integrals::{it2struve0, itmodstruve0, itstruve0};
 pub use student_t::{stdtr, stdtridf, stdtrit};
 pub use wrightomega::wrightomega;

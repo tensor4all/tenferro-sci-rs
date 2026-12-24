@@ -417,6 +417,10 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mpmath values and SciPy all/single parity
         run: uv run scripts/gen_legendre_spherical_reference.py --check
+      - name: Check the spherical Bessel references and SciPy parity
+        run: uv run scripts/gen_spherical_bessel_reference.py --check
+      - name: Check the spherical Bessel oracle against mpmath's Bessel functions
+        run: uv run scripts/gen_spherical_bessel_reference.py --self-test
 
   tsci-specials-bessel-zeros-reference:
     name: Bessel zeros reference data (SciPy 1.16.3)
