@@ -16,6 +16,7 @@ struct Row {
     scipy: f64,
     note: &'static str,
     rtol64: f64,
+    #[cfg_attr(not(feature = "xprec"), allow(dead_code))]
     rtoldd: f64,
     atol: f64,
 }
@@ -73,24 +74,31 @@ fn error<T: Real>(got: T, reference: (f64, f64), rtol: f64, atol: f64) -> f64 {
 
 /// Checks every row chosen by `select`, prints the worst multiple of the bound
 /// per function, and fails with every row beyond its bound.
-fn check(
-    what: &str,
-    select: impl Fn(&Row) -> bool,
-    run: impl Fn(&Row) -> (f64, f64),
-) {
+fn check(what: &str, select: impl Fn(&Row) -> bool, run: impl Fn(&Row) -> (f64, f64)) {
+    // Per function: rows, worst error/bound, and the worst relative error of
+    // the results with a normal low word (`abs >= 1e-290`), with arguments.
     let mut worst: Vec<(&str, usize, f64, f64, String)> = Vec::new();
     let mut failures = Vec::new();
     for row in rows().iter().filter(|r| select(r)) {
         let (ratio, relative) = run(row);
-        let at = format!("({:e} + {:e}, {:e} + {:e})", row.x.0, row.x.1, row.lmbda.0, row.lmbda.1);
-        match worst.iter_mut().find(|w| w.0 == row.function) {
-            Some(w) => {
-                w.1 += 1;
-                if ratio.is_finite() && ratio > w.2 {
-                    (w.2, w.3, w.4) = (ratio, relative, at.clone());
-                }
+        let at = format!(
+            "({:e} + {:e}, {:e} + {:e})",
+            row.x.0, row.x.1, row.lmbda.0, row.lmbda.1
+        );
+        let i = match worst.iter().position(|w| w.0 == row.function) {
+            Some(i) => i,
+            None => {
+                worst.push((row.function, 0, 0.0, 0.0, String::new()));
+                worst.len() - 1
             }
-            None => worst.push((row.function, 1, ratio, relative, at.clone())),
+        };
+        let w = &mut worst[i];
+        w.1 += 1;
+        if ratio.is_finite() {
+            w.2 = w.2.max(ratio);
+        }
+        if row.reference.0.abs() >= 1e-290 && relative.is_finite() && relative > w.3 {
+            (w.3, w.4) = (relative, at.clone());
         }
         // NaN must fail too.
         if ratio.is_nan() || ratio > 1.0 {
@@ -100,7 +108,7 @@ fn check(
             ));
         }
     }
-    println!("{what}: function, rows, worst error/bound, relative error there, at");
+    println!("{what}: function, rows, worst error/bound, worst normal relative error, at");
     for (name, n, ratio, relative, at) in &worst {
         println!("  {name:13} {n:5} {ratio:9.3} {relative:9.2e} {at}");
     }
@@ -118,7 +126,9 @@ fn plain(row: &Row) -> bool {
 }
 
 fn relative<T: Real>(got: T, reference: (f64, f64)) -> f64 {
-    let difference = (got - T::from_dd(reference.0, reference.1)).approx_f64().abs();
+    let difference = (got - T::from_dd(reference.0, reference.1))
+        .approx_f64()
+        .abs();
     difference / reference.0.abs()
 }
 
