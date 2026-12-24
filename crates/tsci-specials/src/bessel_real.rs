@@ -70,6 +70,84 @@ pub fn jve<T: Real>(v: T, x: T) -> T {
     jv(v, x)
 }
 
+/// Real-order cylindrical Bessel function of the second kind, `Y_v(x)`
+/// (`scipy.special.yv(v, x)` for real arguments).
+///
+/// **Domain and special values** (SciPy 1.16.3): NaN for a NaN input and for
+/// `x < 0`; NaN at `x = +inf` and for an infinite `v` at `x > 0`. At `x = ±0`
+/// the limit from the right: `-inf` for `v >= 0`, `(-1)^n * -inf` for `v = -n`,
+/// an infinity of the sign of `-cos(pi v)` for other negative `v`, and
+/// `(-1)^n * 0` for `v = -n - 1/2` (**SciPy gives an infinity there**). Where
+/// `Y_v(x)` leaves the `f64` range the result is the signed infinity.
+///
+/// **`f64`** follows xsf's public wrapper (`92888e60`): AMOS through
+/// [`complex::yv`](crate::complex::yv), and Cephes' `yv` where AMOS returns
+/// NaN (`x` or `v` above about `1e9`). Negative orders use DLMF 10.4.7.
+/// Where AMOS overflows (`abs(Y)` above about `1e304`, or `x` below about
+/// `2.2e-305`) the recurrence of the `Df64` path is used in `f64`
+/// (**deviation from SciPy**, which returns `-inf` for finite values there).
+///
+/// **`Df64`** (feature `xprec`) computes in its own arithmetic, from both
+/// input words: Temme's series for `x <= 2`, Taylor steps of Bessel's equation
+/// up to `x = 64`, Hankel's expansion beyond, upward recurrence in the order,
+/// Debye and Airy-type expansions for `abs(v) >= 16384`, and DLMF 10.4.7 for
+/// negative orders. No `f64` fallback.
+///
+/// # Accuracy
+///
+/// The error is bounded by `C eps K M`, absolute, where `M` is the modulus
+/// `sqrt(J^2 + Y^2)` of the order `abs(v)` for `x > abs(v)` and `abs(Y)`
+/// otherwise, weighted by `abs(cos pi v)` and `abs(sin pi v)` for the two terms
+/// of a negative order: relative to the result away from zeros and from the
+/// cancellation of the reflection. `f64`: `C = 64`, `eps = 2^-52`,
+/// `K = 1 + abs(v) + x + abs(ln M)` (the conditioning of the binary64 phase).
+/// `Df64`: `C = 128`, `eps = 2^-106`, `K = 1 + min(abs(v), 16384) + abs(ln M)`.
+/// See `tests/bessel_yv.rs` and `scripts/gen_yv_reference.py`.
+///
+/// **Work:** about `abs(v)` recurrence steps in the `Df64` path (below
+/// `abs(v) = 16384`), a fixed expansion above; the Cephes fallback of `f64`
+/// with an integer order uses [`yn`](crate::yn).
+///
+/// ```
+/// let y = tsci_specials::yv(0.5_f64, 1.0);
+/// assert!((y - -0.4310988680183761).abs() < 1e-14);
+/// assert!(tsci_specials::yv(0.5_f64, -1.0).is_nan());
+/// assert_eq!(tsci_specials::yv(2.0_f64, 0.0), f64::NEG_INFINITY);
+/// ```
+pub fn yv<T: Real>(v: T, x: T) -> T {
+    match T::STRATEGY {
+        crate::Strategy::F64Kernels => {
+            crate::real::k(crate::xsf::yv::cyl_bessel_y(v.approx_f64(), x.approx_f64()))
+        }
+        _ => crate::generic::bessel_jv::second_kind::yv(v, x),
+    }
+}
+
+/// Exponentially scaled Bessel function of the second kind,
+/// `Y_v(x) exp(-abs(Im x))` (`scipy.special.yve(v, x)` for real arguments).
+///
+/// The scale is one for real `x`, so the values, domain and accuracy are those
+/// of [`yv`], with SciPy's differences: `yve(v, ±0)` is NaN, and the `f64`
+/// path (AMOS, without the Cephes fallback) is NaN where AMOS loses all
+/// significance (`x` or `v` above about `1e9`). An overflow is `-inf` for the
+/// sign of `Y` (SciPy 1.16.3 returns the opposite infinity; xsf has since fixed
+/// it). `Df64` returns [`yv`]'s value for `x > 0`.
+///
+/// ```
+/// assert_eq!(tsci_specials::yve(0.5_f64, 1.0), tsci_specials::yv(0.5_f64, 1.0));
+/// assert!(tsci_specials::yve(0.5_f64, 0.0).is_nan());
+/// ```
+pub fn yve<T: Real>(v: T, x: T) -> T {
+    match T::STRATEGY {
+        crate::Strategy::F64Kernels => crate::real::k(crate::xsf::yv::cyl_bessel_ye(
+            v.approx_f64(),
+            x.approx_f64(),
+        )),
+        _ if x == T::zero() => T::nan(),
+        _ => yv(v, x),
+    }
+}
+
 /// Largest derivative order: SciPy's `2.0 ** n` overflows above it.
 const MAX_DERIVATIVE: u32 = 1023;
 

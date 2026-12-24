@@ -5,6 +5,7 @@ use super::elementary::{cospi, sinpi};
 use super::{add, div, div_tiny, ldexp, ln, mul, sqrt};
 use crate::real::{c, k, Real};
 mod binary64;
+pub(crate) mod second_kind;
 // INVARIANT: independently generated two-word coefficients retain their digits.
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod tables;

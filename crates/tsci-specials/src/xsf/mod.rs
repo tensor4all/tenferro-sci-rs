@@ -98,6 +98,7 @@ pub(crate) mod trigamma;
 pub(crate) mod two_word;
 pub(crate) mod unity;
 pub(crate) mod yn;
+pub(crate) mod yv;
 pub(crate) mod zeta;
 pub(crate) mod zetac;
 
