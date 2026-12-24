@@ -536,6 +536,18 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         "ive" => (include_str!("../tests/data/xsref/ive.csv"), 2),
         "kv" => (include_str!("../tests/data/xsref/kv.csv"), 2),
         "kve" => (include_str!("../tests/data/xsref/kve.csv"), 2),
+        "it1j0y0_j" => (include_str!("../tests/data/xsref/it1j0y0_j.csv"), 1),
+        "it1j0y0_y" => (include_str!("../tests/data/xsref/it1j0y0_y.csv"), 1),
+        "it2j0y0_j" => (include_str!("../tests/data/xsref/it2j0y0_j.csv"), 1),
+        "it2j0y0_y" => (include_str!("../tests/data/xsref/it2j0y0_y.csv"), 1),
+        "it1i0k0_i" => (include_str!("../tests/data/xsref/it1i0k0_i.csv"), 1),
+        "it1i0k0_k" => (include_str!("../tests/data/xsref/it1i0k0_k.csv"), 1),
+        "it2i0k0_i" => (include_str!("../tests/data/xsref/it2i0k0_i.csv"), 1),
+        "it2i0k0_k" => (include_str!("../tests/data/xsref/it2i0k0_k.csv"), 1),
+        "itairy_apt" => (include_str!("../tests/data/xsref/itairy_apt.csv"), 1),
+        "itairy_bpt" => (include_str!("../tests/data/xsref/itairy_bpt.csv"), 1),
+        "itairy_ant" => (include_str!("../tests/data/xsref/itairy_ant.csv"), 1),
+        "itairy_bnt" => (include_str!("../tests/data/xsref/itairy_bnt.csv"), 1),
         _ => panic!("no xsref table for {name}"),
     };
     text.lines()

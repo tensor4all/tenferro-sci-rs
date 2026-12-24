@@ -203,23 +203,19 @@ jobs:
           set -o pipefail
           cargo metadata --locked --format-version 1 --no-deps | python3 scripts/check_package_metadata.py
 
-      # `tsci-interpolate` depends on `tsci-optimize`, which is not on crates.io. cargo resolves such a dependency
-      # from the packages of the same `cargo package` call, but only if their manifests allow publishing. The
-      # committed `publish = false` stays the guard against publishing; only this checkout drops it (hence
-      # `--allow-dirty` below), and nothing here uploads.
-      - name: Allow packaging of inter-dependent cores in this checkout
-        run: sed -i '/^publish = false$/d' crates/*/Cargo.toml
-
-      - name: cargo package workspace without verification
-        run: cargo package --locked --allow-dirty --workspace --no-verify
-
-      # One call, so that tsci-interpolate resolves tsci-optimize and tenferro-ext-tropical resolves
-      # tenferro-einsum from the packages of the same call.
-      - name: Verify the core and migrated extension packages
-        run: >-
-          cargo package --locked --allow-dirty
-          -p tsci-specials -p tsci-optimize -p tsci-interpolate -p tsci-integrate
-          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
+      # Package together so Cargo can resolve inter-dependent crates from the same invocation.
+      - name: Verify all publishable workspace packages
+        shell: bash
+        env:
+          CARGO_BUILD_JOBS: 4
+        run: |
+          packages=$(cargo metadata --locked --format-version 1 --no-deps |
+            jq -er '.packages[] | select(.publish != []) | .name')
+          args=()
+          while IFS= read -r package; do
+            args+=(-p "$package")
+          done <<< "$packages"
+          cargo package --locked "${args[@]}"
 
       - name: List packaged files and record archive sizes
         shell: bash
@@ -229,7 +225,7 @@ jobs:
           for package in tsci-specials tsci-optimize tsci-interpolate tsci-integrate; do
             echo "## $package packaged files"
             files="target/package/${package}-files.txt"
-            cargo package --locked --allow-dirty -p "$package" --list | tee "$files"
+            cargo package --locked -p "$package" --list | tee "$files"
             case "$package" in
               tsci-specials)
                 if grep -q '^tests/' "$files"; then
@@ -407,6 +403,10 @@ jobs:
         run: uv run scripts/gen_struve_integrals_reference.py --check
       - name: Check the Struve integral oracle against quadrature and the asymptotic expansions
         run: uv run scripts/gen_struve_integrals_reference.py --self-test
+      - name: Check the Bessel and Airy integral references, SciPy parity and quadrature table
+        run: uv run scripts/gen_bessel_integrals_reference.py --check
+      - name: Check the Bessel and Airy integral oracle against independent formulas
+        run: uv run scripts/gen_bessel_integrals_reference.py --self-test
 
   tsci-specials-legendre-reference:
     name: tsci-specials Legendre and spherical reference data (SciPy 1.16.3)
@@ -445,6 +445,18 @@ jobs:
         run: uv run scripts/gen_airy_kelvin_zeros_reference.py --check
       - name: Check the oracle against mpmath's Airy zeros and Kelvin functions
         run: uv run scripts/gen_airy_kelvin_zeros_reference.py --self-test
+
+  tsci-specials-erf-fresnel-zeros-reference:
+    name: erf and Fresnel zeros reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mpmath references and separate SciPy parity
+        run: uv run scripts/gen_erf_fresnel_zeros_reference.py --check
+      - name: Check the indices by the argument principle
+        run: uv run scripts/gen_erf_fresnel_zeros_reference.py --self-test
 
   gauss-roots-reference:
     name: Gauss quadrature references (SciPy 1.16.3)

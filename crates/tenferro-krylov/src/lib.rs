@@ -6,9 +6,13 @@
 //! operation is the caller's tenferro engine, [`Context`] (`dyn Engine`). A
 //! linear map is a plain closure over the tensors,
 //! `FnMut(&mut Context, &TensorVec<S>, &mut TensorVec<S>) -> Result<(), Error>`,
-//! which krylov accepts as a [`krylov::LinearMap`]. This is the forward path
+//! which krylov accepts as a [`krylov::LinearMap`]. Solves are the forward path
 //! only: there is no autodiff rule, and a solve is not recorded as a traced
 //! operation (tenferro-sci-rs#3).
+//!
+//! [`KrylovOperator::record`] records an operator `A(θ)·x`, written with
+//! tenferro traced operations, once for all sizes. It is the first part of
+//! differentiable solves; no solver takes a recorded operator yet.
 //!
 //! The scalar type `S` is `f64` or `Complex64` ([`KrylovScalar`]). Tested on
 //! the CPU engine.
@@ -79,6 +83,7 @@
 
 mod basis;
 mod error;
+mod operator;
 mod scalar;
 mod vector;
 
@@ -103,7 +108,8 @@ pub use basis::TensorBasis;
 /// # let _ = cx;
 /// ```
 pub type Context = dyn tenferro_tensor::Engine;
-pub use error::Error;
+pub use error::{Error, OperatorValue};
+pub use operator::KrylovOperator;
 pub use scalar::KrylovScalar;
 pub use vector::TensorVec;
 

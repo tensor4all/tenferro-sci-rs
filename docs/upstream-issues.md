@@ -2940,3 +2940,61 @@ CPython 3.12. None is reported upstream.
 - **Here:** `f64` returns `inf` (Cephes `iv` is left for the `Df64` algorithm at
   these arguments). The rows are kept; they are named exceptions of the `f64`
   comparison with this table, which check for `+inf`.
+
+## SciPy 1.16.3: `erf_zeros`, `fresnel_zeros` and the single Fresnel zeros return NaN for large counts (#99)
+
+- **Sources:** SciPy v1.16.3 `scipy.special.erf_zeros`, `fresnelc_zeros`, `fresnels_zeros`
+  (`fresnel_zeros` calls the last two), which are xsf's `specfun::cerzo` (`specfun/specfun.h`)
+  and `fcszo` (`fresnel.h`) at SciPy's pin `33768a09623689efdf7bcaf0afa167341dda0758`.
+  Observed on Linux x86_64 with the published wheel. Not reported upstream.
+- **`erf_zeros(nt)`:** NaN from the 77th zero on (`erf_zeros(100)` has 24 NaN entries). The zeros
+  before are within `1e-14` relative of mpmath.
+- **`fresnelc_zeros(nt)`, `fresnels_zeros(nt)`:** NaN from the 332nd zero on (`nt = 400`: 69 NaN
+  entries). No error or warning is raised in either case.
+- **Cause:** not traced. Both routines deflate the earlier zeros by products of differences,
+  which grow with the index and also make the work cubic in `nt`.
+- **Here:** `src/erf_zeros.rs` computes each zero on its own from the branch of a logarithmic
+  equation; `tests/erf_zeros.rs` checks up to `n = 100000` against mpmath.
+
+## SciPy 1.16.3: `itj0y0`, `it2i0k0`, `itairy` are wrong at moderate `x`, and several integrals fail at the ends
+
+- **Affects:** SciPy 1.16.3 `scipy.special.itj0y0`, `it2i0k0`, `itairy` (and, with fewer digits
+  lost, `iti0k0`, `it2j0y0`). The kernels are Zhang and Jin's `specfun` routines through xsf.
+- **Evidence** (values from `scripts/gen_bessel_integrals_reference.py`, mpmath 1.3.0):
+  - `itj0y0(30.0)` is `(-6545878365.2, -8967886612.3)`; the integrals are
+    `(0.8842490888254749, 0.08822971194803665)`. Already wrong at 20.5.
+  - `it2i0k0(15.0)[1]` is `9.0055e-8`, value `5.9836e-9`; `it2i0k0(40.0)` is
+    `(387240528589932.56, 8.098e-19)`, values `(387326525512364.4, 2.0242e-20)`.
+  - `itairy(9.25)[0]`, `∫Ai`, is `-2.2924`; the value is `0.33333333296339557`. At 8 it is
+    `0.2379` for `0.33333331724`. Below `abs(x) = 9.25` about 8 digits are right even at 1
+    (`itairy(1)[0]` is `0.2363173285`, value `0.2363173419`).
+  - At the ends: `it2j0y0(0)[1]` is `-1e300` and `it2i0k0(0)[1]` is `1e300` for `∓∞`;
+    `iti0k0(5e-324)[1]` is NaN (value `3.7e-321`); most integrals are NaN at `±inf`, and
+    `itairy(1e300)` returns NaN for three of the four.
+- **Upstream:** xsf `d3b3d44` has regression tests with the right values of `it1j0y0` up to 50,
+  of `it2i0k0` to `1e-6` and of `itairy` at infinity (xsf#448). The rest: not reported.
+- **Here:** independent algorithms, `16 ε` for every `x` (`src/generic/bessel_integrals.rs`), the
+  limits at infinity, and `∓∞` at 0. Odd integrals keep the sign of a zero argument (SciPy returns
+  `+0` from `itj0y0(-0.0)` and `iti0k0(-0.0)`). `tests/bessel_integrals.rs` compares with SciPy
+  only where SciPy is right, to its accuracy.
+
+## scipy/xsref: tables of `it2j0y0` and `it2i0k0` with inaccurate values
+
+- **Affects:** xsref `c5fde949`, `scipy_special_tests/it2j0y0` and `it2i0k0`.
+- **Evidence:** the second output of `it2j0y0` is `-18115.550314067244` at 10, where
+  `∫_10^∞ Y_0(t)/t dt` is `-0.02298793356465965`; its tolerance, 1.0, accepts any small value.
+  The `it2i0k0` rows are all marked `fallback`, with tolerance 0: at 10 they hold
+  `(340.81536680407874, 1.562928193088453e-06)` where the values are
+  `(340.81536680408095, 1.5629281430764054e-06)`.
+- **Upstream:** not reported.
+- **Here:** `tests/bessel_integrals.rs` lists the three rows that are off by more than their
+  tolerance and checks them against mpmath only.
+
+## mpmath 1.3.0: `float()` of a subnormal `mpf` rounds twice
+
+- **Affects:** mpmath 1.3.0 `float(mpf)` below `2^-1022`.
+- **Evidence:** `float(mp.mpf(2)**-1074 * (mp.mpf('2.5') + mp.mpf(2)**-60))` is
+  `2 * 2^-1074`; the nearest `f64` is `3 * 2^-1074`.
+- **Upstream:** not reported.
+- **Here:** `scripts/gen_bessel_integrals_reference.py` rounds subnormal references from the
+  integer number of `2^-1074`.
