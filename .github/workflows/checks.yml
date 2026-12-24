@@ -393,6 +393,10 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mathematical references and separate SciPy parity
         run: uv run scripts/gen_extra_specials_reference.py --check
+      - name: Check the Bessel and Airy integral references, SciPy parity and quadrature table
+        run: uv run scripts/gen_bessel_integrals_reference.py --check
+      - name: Check the Bessel and Airy integral oracle against independent formulas
+        run: uv run scripts/gen_bessel_integrals_reference.py --self-test
 
   tsci-specials-legendre-reference:
     name: tsci-specials Legendre and spherical reference data (SciPy 1.16.3)
