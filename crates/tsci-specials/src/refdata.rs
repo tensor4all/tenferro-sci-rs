@@ -511,6 +511,10 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         "k1e" => (include_str!("../tests/data/xsref/k1e.csv"), 1),
         "ber" => (include_str!("../tests/data/xsref/ber.csv"), 1),
         "besselpoly" => (include_str!("../tests/data/xsref/besselpoly.csv"), 3),
+        // Integrals of the Struve functions (#13).
+        "itstruve0" => (include_str!("../tests/data/xsref/itstruve0.csv"), 1),
+        "it2struve0" => (include_str!("../tests/data/xsref/it2struve0.csv"), 1),
+        "itmodstruve0" => (include_str!("../tests/data/xsref/itmodstruve0.csv"), 1),
         "struve_h" => (include_str!("../tests/data/xsref/struve_h.csv"), 2),
         "struve_l" => (include_str!("../tests/data/xsref/struve_l.csv"), 2),
         "bei" => (include_str!("../tests/data/xsref/bei.csv"), 1),

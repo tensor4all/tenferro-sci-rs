@@ -25,6 +25,18 @@
 //! as published in `test_minpack.py` to check the hybrid method's rank-deficient
 //! recovery and Broyden updates.
 //!
+//! Several hybrid stop tests can hold after the same trial step. As in MINPACK,
+//! convergence (code 1) is tested first; otherwise the highest code wins
+//! (5 over 4 over 3 over 2). A run that reaches `max_nfev` can therefore report
+//! a slow-progress status. The callback limit holds either way.
+//!
+//! When the Jacobian at `x0` is singular, rounding in its QR factors decides
+//! the first step. The path, the root reached and `nfev` can then differ from
+//! SciPy's, and change with a one-ulp change of `x0` in either library. When
+//! the residual at a root does not round to exactly zero, the method can also
+//! report [`Status::SlowIterationProgress`] there; check `fun` as well as
+//! `success`.
+//!
 //! MINPACK's notice is in `LICENSE-NOTICE-minpack`, alongside SciPy's
 //! `LICENSE-BSD-3-Clause-scipy` text.
 //!
@@ -136,6 +148,7 @@ pub enum Status {
     /// The hybrid iterates converged (`hybr` code 1).
     Converged,
     /// The maximum number of residual evaluations was reached (`hybr` code 2).
+    /// Codes 3 to 5 take precedence when they hold at the same evaluation.
     MaxEvaluations,
     /// `xtol` is too small for further progress (`hybr` code 3).
     XtolTooSmall,
