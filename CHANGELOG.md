@@ -28,15 +28,23 @@ All workspace crates are released at 0.18.0. Changes since 0.17.0:
 - `tsci-interpolate`: the `cubic`, `quintic`, `pchip`, `cubic_legacy` and `quintic_legacy` methods of `RegularGridInterpolator` and `interpn`, and `RegularGridInterpolator::evaluate_derivative` (#267).
 - `tsci-interpolate`: `make_lsq_spline` accepts `LsqMethod::Qr`. It allows repeated abscissae and reports a rank-deficient fit as an error. Requires colmat 0.37 (#266).
 - `tsci-specials`: Bessel derivatives `jvp` for real arguments and `complex::{jvp, yvp, ivp, kvp, h1vp, h2vp}` (#270).
+- `tsci-specials`: `lmbda`, the Jahnke-Emden Lambda functions and their derivatives, in `f64` and `Df64` (#272).
 - `tenferro-fft`: Hermitian transforms `hfft` and `ihfft`, `fftshift` and `ifftshift`, and the frequency grids `fftfreq` and `rfftfreq` (#245).
 - `tenferro-nn`: `GeluTanh` lowers to standard ops, so `tenferro-xla` can lower a traced `gelu_tanh` (#246).
 
 ### Changed
 
 - `tenferro-einsum`: requires omeco 0.2.7 and forbids slicing output labels in the slicer itself. Sliced plans may slice different labels than before (#247).
+- `tenferro-fft`: the CPU FFTW provider plans for both FFTW alignment classes when it first caches a contiguous complex-to-complex transform, so that first use takes about twice the planning time it did (#274).
+
+### Fixed
+
+- `tsci-specials`: the complex error-function family at inputs with an infinite or NaN component returns SciPy 1.16.3's values for `f64` and `Df64`. Some `f64` inputs with a component near `f64::MAX` return a value instead of `(NaN, NaN)` (#269).
+- `tsci-specials`: `Df64` complex `expm1` no longer returns an infinite component for `800 < Re(z) <= 1500` where the true component is finite (#269).
 
 ### Performance
 
 - `tenferro-fft`: contiguous CPU complex FFTs run directly on the destination buffer (#248).
 - `tenferro-fft`: CPU in-place complex FFTs can process two adjacent strided lines in one RustFFT call (#250).
 - `tenferro-fft`: with the FFTW provider, contiguous CPU complex-to-complex transforms are batched with `fftw_plan_many_dft` (#251).
+- `tenferro-fft`: with a multi-threaded FFTW provider, scaled contiguous transforms that run threaded plans batch lanes in the same chunk size as unscaled ones (#274).
