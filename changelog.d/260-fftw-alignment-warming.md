@@ -1,0 +1,1 @@
+- The CPU FFTW provider now plans for both FFTW alignment classes when it first caches a contiguous complex-to-complex transform, so a warmed executor plans and allocates nothing on a buffer of the other class. That first use takes about twice the planning time it did, mostly visible with `FftwPlanning::Measure`; the number of cache entries is unchanged.
