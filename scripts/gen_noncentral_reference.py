@@ -337,7 +337,9 @@ def ncfdtr_closed(dfn, dfd, nc, f):
         dens = mp.exp(b * mp.log(b * v) - b * v - mp.loggamma(b))
         return dens * chndtr_closed(dfn * f * v, dfn, nc)[2]
 
-    points = sorted({mp.log(centre) + k * sd for k in (-24, -8, -3, 0, 3, 8, 24)} | {0})
+    points = {mp.log(centre) + k * sd for k in (-24, -8, -3, 0, 3, 8, 24)} | {0}
+    points |= {mp.log(centre) + k / mp.sqrt(nc) for k in (-80, -24, -8, -2, 2, 8, 24, 80)}
+    points = sorted(points)
     return part(0), part(1), quad(density, points, mp.mpf("1e-8"))
 
 

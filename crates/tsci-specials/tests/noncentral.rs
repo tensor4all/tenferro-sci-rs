@@ -1,6 +1,8 @@
 //! Non-central distributions (#98): mathematical accuracy at every reference input of
 //! `scripts/gen_noncentral_reference.py` (mpmath, two precisions) and of Boost's tables, SciPy
 //! 1.16.3 parity separately, and SciPy's own tests of these three names.
+// The reference literals are kept as SciPy writes them, with more digits than `f64` holds.
+#![allow(clippy::excessive_precision)]
 use tsci_specials::{chdtr, chndtr, fdtr, ncfdtr, nctdtr, ndtr, stdtr};
 
 const EPS: f64 = f64::EPSILON;
@@ -37,9 +39,9 @@ fn rows() -> Vec<Row<'static>> {
             }
         })
         .collect();
-    for (name, n) in [("chndtr", 150), ("ncfdtr", 110), ("nctdtr", 120)] {
+    for (name, n) in [("chndtr", 156), ("ncfdtr", 109), ("nctdtr", 120)] {
         let found = rows.iter().filter(|r| r.name == name).count();
-        assert!(found >= n, "{name}: {found} rows");
+        assert_eq!(found, n, "{name}");
     }
     rows
 }
@@ -198,7 +200,7 @@ fn nc_zero_is_the_central_function() {
 #[test]
 fn special_values() {
     let (inf, nan) = (f64::INFINITY, f64::NAN);
-    for (got, want) in [
+    for (i, got, want) in [
         (chndtr(nan, 1.0, 2.0), nan),
         (chndtr(5.0, nan, 2.0), nan),
         (chndtr(5.0, 1.0, nan), nan),
@@ -255,10 +257,14 @@ fn special_values() {
         (nctdtr(5.0, 1.0, -f64::MAX), 0.0),
         (nctdtr(5.0, f64::MAX, 1.0), 0.0),
         (nctdtr(f64::MAX, 1.0, 1.0), 0.5),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (g, w))| (i, g, w))
+    {
         assert!(
             got == want || (got.is_nan() && want.is_nan()) || (got - want).abs() < 1e-15,
-            "{got:e} != {want:e}"
+            "case {i}: {got:e} != {want:e}"
         );
     }
 }
@@ -283,7 +289,10 @@ fn extreme_inputs_terminate_in_range() {
             for c in [1e-300, 1.0, 1e4, 1e30] {
                 for d in [1e-300, 1.0, 1e4, 1e300] {
                     let p = ncfdtr(a, b, c, d);
-                    assert!(p.is_nan() || (0.0..=1.0).contains(&p), "{a} {b} {c} {d}: {p}");
+                    assert!(
+                        p.is_nan() || (0.0..=1.0).contains(&p),
+                        "{a} {b} {c} {d}: {p}"
+                    );
                 }
             }
         }
@@ -341,17 +350,50 @@ fn scipy_test_cdflib_ncfdtr() {
 /// (`rtol` 1e-13 or looser), including the point SciPy marks as a Boost defect.
 #[test]
 fn scipy_test_cdflib_nctdtr() {
+    // Every row of the gh19896 table, taken from the file.
     #[rustfmt::skip]
-    let gh19896: [[f64; 4]; 28] = [
-        [98.0, -3.8, 0.0015, 0.9999279987514815],
-        [98.0, -3.8, 0.15, 0.9999528361700505],
-        [98.0, -3.8, 1.5, 0.9999999121331002],
+    let gh19896: [[f64; 4]; 64] = [
+        [0.98, -3.8, 0.0015, 0.9999279987514815],
+        [0.98, -3.8, 0.15, 0.9999528361700505],
+        [0.98, -3.8, 1.5, 0.9999908823016942],
+        [0.98, -3.8, 15.0, 0.9999990264591945],
+        [0.98, 0.38, 0.0015, 0.35241533122693],
+        [0.98, 0.38, 0.15, 0.39749697267146983],
+        [0.98, 0.38, 1.5, 0.716862963488558],
+        [0.98, 0.38, 15.0, 0.9656246449257494],
+        [0.98, 3.8, 0.0015, 7.26973354942293e-5],
+        [0.98, 3.8, 0.15, 0.00012416481147589105],
+        [0.98, 3.8, 1.5, 0.035388035775454095],
+        [0.98, 3.8, 15.0, 0.7954826975430583],
+        [0.98, 38.0, 0.0015, 3.02106943e-316],
+        [0.98, 38.0, 0.15, 6.069970616996603e-309],
+        [0.98, 38.0, 1.5, 2.591995360483094e-97],
+        [0.98, 38.0, 15.0, 0.011927265886910935],
+        [9.8, -3.8, 0.0015, 0.9999280776192786],
+        [9.8, -3.8, 0.15, 0.9999599410685442],
+        [9.8, -3.8, 1.5, 0.9999997432394788],
+        [9.8, -3.8, 15.0, 0.9999999999999984],
+        [9.8, 0.38, 0.0015, 0.3525155979107491],
+        [9.8, 0.38, 0.15, 0.40763120140379194],
+        [9.8, 0.38, 1.5, 0.8476794017024651],
+        [9.8, 0.38, 15.0, 0.9999999297116268],
+        [9.8, 3.8, 0.0015, 7.277620328149153e-5],
+        [9.8, 3.8, 0.15, 0.00013024802220900652],
+        [9.8, 3.8, 1.5, 0.013477432800072933],
+        [9.8, 3.8, 15.0, 0.999850151230648],
+        [9.8, 38.0, 0.0015, 3.05066095e-316],
+        [9.8, 38.0, 0.15, 1.79065514676e-313],
+        [9.8, 38.0, 1.5, 2.0935940165900746e-249],
+        [9.8, 38.0, 15.0, 2.252076291604796e-9],
+        [98.0, -3.8, 0.0015, 0.9999280875149109],
+        [98.0, -3.8, 0.15, 0.9999608250170452],
+        [98.0, -3.8, 1.5, 0.9999999304757682],
         [98.0, -3.8, 15.0, 1.0],
-        [98.0, 0.38, 0.0015, 0.3525647451027366],
-        [98.0, 0.38, 0.15, 0.4090315324657382],
-        [98.0, 0.38, 1.5, 0.8646128076001616],
+        [98.0, 0.38, 0.0015, 0.35252817848596313],
+        [98.0, 0.38, 0.15, 0.40890253001794846],
+        [98.0, 0.38, 1.5, 0.8664672830006552],
         [98.0, 0.38, 15.0, 1.0],
-        [98.0, 3.8, 0.0015, 7.278609891281275e-05],
+        [98.0, 3.8, 0.0015, 7.278609891281275e-5],
         [98.0, 3.8, 0.15, 0.0001310318674827004],
         [98.0, 3.8, 1.5, 0.010990879189991727],
         [98.0, 3.8, 15.0, 0.9999999999999989],
@@ -367,24 +409,31 @@ fn scipy_test_cdflib_nctdtr() {
         [980.0, 0.38, 0.15, 0.4090315324657382],
         [980.0, 0.38, 1.5, 0.8684247068517293],
         [980.0, 0.38, 15.0, 1.0],
-        [980.0, 3.8, 0.0015, 7.278710289828983e-05],
+        [980.0, 3.8, 0.0015, 7.278710289828983e-5],
         [980.0, 3.8, 0.15, 0.00013111131667906573],
         [980.0, 3.8, 1.5, 0.010750678886113882],
         [980.0, 3.8, 15.0, 1.0],
-    ];
-    #[rustfmt::skip]
-    let others: [[f64; 4]; 8] = [
         [980.0, 38.0, 0.0015, 3.0547506e-316],
         [980.0, 38.0, 0.15, 8.6191646313e-314],
         [980.0, 38.0, 1.5, 1.1824454111413493e-291],
         [980.0, 38.0, 15.0, 5.407535300713606e-105],
+    ];
+    #[rustfmt::skip]
+    let others: [[f64; 4]; 4] = [
         [3000.0, 3.0, 0.1, 0.0018657780826323328],
         [1000.0, 10.0, 1.0, 1.1493552133826623e-19],
-        [1e-5, -6.0, 2.0, 0.9999999990135003],
+        [1.0e-5, -6.0, 2.0, 0.9999999990135003],
         [10.0, 20.0, 0.15, 6.426530505957303e-88],
     ];
     for [df, nc, t, expected] in gh19896.into_iter().chain(others) {
         let got = nctdtr(df, nc, t);
+        // The row SciPy marks as an expected failure is not held to SciPy's tolerance but to
+        // this crate's documented bound, `2e-13 + 64 ε |ln p|` without the condition term.
+        if (df, nc, t) == (980.0, 38.0, 1.5) {
+            let limit = expected * (2e-13 + 64.0 * EPS * expected.ln().abs());
+            assert!((got - expected).abs() <= limit, "{got:e} != {expected:e}");
+            continue;
+        }
         // SciPy allows atol = 1e-303, which would accept zero for its subnormal rows.
         assert!(
             (got - expected).abs() <= 1e-13 * expected + 1e-314,
@@ -392,4 +441,68 @@ fn scipy_test_cdflib_nctdtr() {
         );
     }
     close(nctdtr(3.0, 5.0, -2.0), 1.5645373999149622e-09, 5e-9);
+}
+
+/// Reference rows where SciPy 1.16.3 differs, besides the two classes of `chndtr` in
+/// `matches_scipy`. In every one mpmath agrees with this crate; see `docs/upstream-issues.md`.
+const SCIPY_DIFFERS: [(&str, &[f64]); 22] = [
+    // CDFLIB's chndtr series stops early near one.
+    ("chndtr", &[11000.0, 3.0, 10000.0]),
+    ("chndtr", &[1008016.0, 1.0, 1000000.0]),
+    ("chndtr", &[1008016.0, 3.0, 1000000.0]),
+    // Boost ncfdtr: inaccurate at a tiny dfd, zero for a subnormal value.
+    ("ncfdtr", &[5.0, 1e-10, 3.0, 2.0]),
+    ("ncfdtr", &[8.0, 3.0, 5.0, 1e-80]),
+    // Boost ncfdtr: NaN.
+    ("ncfdtr", &[1.0, 50.0, 1400.0, 0.001]),
+    ("ncfdtr", &[1.0, 1.0, 1.0, 1e-320]),
+    ("ncfdtr", &[0.001, 2.0, 1.0, 1e-320]),
+    ("ncfdtr", &[1.0, 7.0, 1e16, 2e16]),
+    ("ncfdtr", &[1.0, 1.0, 1e24, 2.9999999999999997e23]),
+    ("ncfdtr", &[3.0, 7.0, 1e16, 6666666666666669.0]),
+    ("ncfdtr", &[3.0, 1.0, 1e24, 1e23]),
+    // Boost nctdtr: NaN.
+    ("nctdtr", &[980.0, 38.0, 1.5]),
+    ("nctdtr", &[3.0, 40.0, -1.0]),
+    // Boost nctdtr: wrong digits, up to a factor of 1e121 in a tail.
+    ("nctdtr", &[98.0, 38.0, 0.0015]),
+    ("nctdtr", &[2.0, 37.0, -0.5]),
+    ("nctdtr", &[1000.0, 10000.0, 10100.0]),
+    ("nctdtr", &[1000000.0, 5.0, -3.0]),
+    ("nctdtr", &[1e10, 5.0, -3.0]),
+    ("nctdtr", &[1e16, 5.0, -3.0]),
+    ("nctdtr", &[1e16, -3.0, -10.0]),
+    ("nctdtr", &[1.23937, 5.90616, -2.60987]),
+];
+
+/// SciPy 1.16.3 parity, separate from the accuracy checks: agreement to `1e-8` of the smaller
+/// tail (plus `1e-12` above 1/2) except for the named rows.
+#[test]
+fn matches_scipy() {
+    let mut unexplained = Vec::new();
+    let mut listed = 0;
+    for r in rows() {
+        let got = eval(r.name, &r.args);
+        let q = got.min(r.upper);
+        let near_one = if got > 0.5 { 1e-12 } else { 0.0 };
+        let agrees = (got - r.scipy).abs() <= 1e-8 * q + near_one + 1e-320;
+        if SCIPY_DIFFERS
+            .iter()
+            .any(|&(n, a)| n == r.name && a == r.args)
+        {
+            assert!(!agrees, "{}{:?} agrees: stale exception", r.name, r.args);
+            listed += 1;
+        } else if !agrees {
+            // CDFLIB caps nc at 1e9, and its series returns 0 below its absolute tolerance.
+            let cdflib = r.name == "chndtr" && (r.args[2] > 1e9 || r.scipy == 0.0);
+            if !cdflib {
+                unexplained.push(format!(
+                    "{}{:?}: {got:e}, SciPy {:e}",
+                    r.name, r.args, r.scipy
+                ));
+            }
+        }
+    }
+    assert_eq!(listed, SCIPY_DIFFERS.len(), "a named row is missing");
+    assert!(unexplained.is_empty(), "{}", unexplained.join("\n"));
 }
