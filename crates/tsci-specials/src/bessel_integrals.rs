@@ -104,8 +104,9 @@ pub fn it2i0k0<T: Real>(x: T) -> (T, T) {
 /// zero, relative to `max(|value|, min(1, |x|^(-3/4)/sqrt(π)))` from `|x| = 1/4` on.
 ///
 /// The oscillating integrals reduce the phase `(2/3)|x|^(3/2)` in multiprecision where two
-/// `f64` words do not hold it (always for `Df64`, above `|x| = 15.5`), so they are accurate for
-/// every finite `x`; such a call costs microseconds.
+/// `f64` words do not hold it (for `Df64` everywhere past the series, `|x| > 1.5`; for `f64`
+/// above about `|x| = 1e4`), so they are accurate for every finite `x`; such a call is much
+/// more expensive than one below those limits.
 ///
 /// # Examples
 ///
