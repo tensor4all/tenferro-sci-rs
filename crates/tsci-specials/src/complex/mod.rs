@@ -48,7 +48,9 @@
 //!
 //! Complex Bessel, Hankel and Airy functions (`scipy.special.jv`, `yv`, `iv`,
 //! `kv`, `hankel1`, `hankel2`, their exponentially scaled `…e` variants, and
-//! `airy`, `airye`) of a real order `v` and a complex argument `z`.
+//! `airy`, `airye`) of a real order `v` and a complex argument `z`, and the
+//! derivatives with respect to `z` (`jvp`, `yvp`, `ivp`, `kvp`, `h1vp`,
+//! `h2vp`), which are finite sums of the unscaled functions.
 //!
 //! **`f64`** runs the port of xsf's `cpu/bessel.h` and `cpu/airy.h` complex
 //! wrappers (`crate::xsf::bessel_complex`) over the AMOS port
@@ -86,7 +88,8 @@ use crate::xsf::complex_misc as xsf_misc;
 use crate::xsf::faddeeva as xsf_fad;
 
 pub use self::bessel::{
-    airy, airye, hankel1, hankel1e, hankel2, hankel2e, iv, ive, jv, jve, kv, kve, yv, yve,
+    airy, airye, h1vp, h2vp, hankel1, hankel1e, hankel2, hankel2e, iv, ive, ivp, jv, jve, jvp, kv,
+    kve, kvp, yv, yve, yvp,
 };
 use self::helpers::{from_c64, to_c64};
 

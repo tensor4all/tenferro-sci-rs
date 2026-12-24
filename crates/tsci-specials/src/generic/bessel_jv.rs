@@ -72,6 +72,35 @@ fn y_initial<T: Real>(mu: T, l: T) -> T {
     k::<T>(2.) * d * (l * sinhc(w) * e + w.cosh() * o)
         - (T::FRAC_PI_2() * mu).tan() * exp(w) * (e + mu * o)
 }
+/// `J_{v+shift}(x)` for an integer `shift`, a term of the derivative sum.
+///
+/// Next to a negative integer `J` is very sensitive to the order, and `v +
+/// shift` can round: `1e-17 - 1` is `-1`, and `J_{-1}` differs from
+/// `J_{-1+1e-17}` in the first digit at `x = 1e-8`. In that case (a negative
+/// order, `v` within `1/256` of an integer, an inexact sum) the reflection
+/// DLMF 10.4.7 is evaluated with `cos πv` and `sin πv` of the unrounded `v`;
+/// the positive-order `J` and `Y` in it are insensitive to the rounding.
+/// Everywhere else this is `jv(v + shift, x)`.
+pub(crate) fn jv_shifted<T: Real>(v: T, shift: i32, x: T) -> T {
+    let m = k::<T>(f64::from(shift));
+    let order = v + m;
+    let near_integer = v != v.floor() && (v - v.round()).abs() < k(1. / 256.);
+    if !near_integer || order >= T::zero() || order - m == v || !x.is_finite() {
+        return jv(order, x);
+    }
+    if x < T::zero() {
+        return T::nan();
+    }
+    let parity = if shift % 2 == 0 { T::one() } else { -T::one() };
+    let cos = parity * cospi(v);
+    let sin = -parity * sinpi(v);
+    if x == T::zero() {
+        return T::infinity().copysign(sin);
+    }
+    let a = -order;
+    let (_, sin_y) = positive(a, x, true, sin);
+    add(cos * jv(a, x), -sin_y)
+}
 fn small_j<T: Real>(v: T, x: T) -> T {
     if v == T::one() && x < k(1e-100) {
         return x / k(2.);
