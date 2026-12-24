@@ -372,6 +372,18 @@ jobs:
       - name: Check mpmath derivatives, tolerances and separate SciPy parity
         run: uv run scripts/gen_bessel_derivative_reference.py --check
 
+  tsci-specials-yv-reference:
+    name: tsci-specials yv/yve references (Arb, mpmath, SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the xsref tables
+        run: uv run scripts/gen_yv_reference.py --check --part xsref
+      - name: Check the further cases
+        run: uv run scripts/gen_yv_reference.py --check --part cases
+
   tsci-specials-lmbda-reference:
     name: tsci-specials lmbda references (SciPy 1.16.3)
     if: inputs.tenferro == 'release'

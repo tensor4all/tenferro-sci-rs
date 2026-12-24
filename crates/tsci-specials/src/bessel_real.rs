@@ -7,6 +7,9 @@
 //! `kvp`, `ivp`, `h1vp`, `h2vp`) of SciPy v1.16.3, commit
 //! b9105ccc2237f57acb1060202cd77f6dd264fb34 (BSD-3-Clause-scipy).
 use crate::bessel_ik_range::{outside_port_range, Kind};
+use crate::bessel_y_range::{outside_y_range, AMOS_HALF_PRECISION};
+use crate::generic::bessel_jv::{second_kind, yv_binary64};
+use crate::xsf::bessel_complex as amos;
 use crate::Real;
 /// Real-order cylindrical Bessel function of the first kind, `J_v(x)`.
 ///
@@ -69,6 +72,120 @@ pub fn jv<T: Real>(v: T, x: T) -> T {
 /// ```
 pub fn jve<T: Real>(v: T, x: T) -> T {
     jv(v, x)
+}
+
+/// `yv` and `yve` (`scaled`) for `f64`: the real wrappers of xsf `cpu/bessel.h`
+/// (the real part of AMOS) inside the range of AMOS, the crate's own algorithm
+/// in `f64` outside (`bessel_y_range`).
+fn yv_f64(v: f64, x: f64, scaled: bool) -> f64 {
+    if v.is_nan() || x.is_nan() || x < 0.0 {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        // AMOS rejects `z = 0`, and SciPy's `yve` keeps that NaN.
+        return if scaled {
+            f64::NAN
+        } else {
+            second_kind::at_zero(v)
+        };
+    }
+    if !v.is_finite() || !x.is_finite() {
+        return f64::NAN;
+    }
+    if outside_y_range(v, x) {
+        // `jv_large` has the orders from 16384 on.
+        if x > AMOS_HALF_PRECISION && v.abs() < 16384.0 {
+            return yv_binary64(v, x);
+        }
+        return second_kind::positive_argument(v, x);
+    }
+    let z = num_complex::Complex::new(x, 0.0);
+    if scaled {
+        amos::cyl_bessel_ye(v, z).re
+    } else {
+        amos::cyl_bessel_y(v, z).re
+    }
+}
+
+/// Real-order cylindrical Bessel function of the second kind, `Y_v(x)`
+/// (`scipy.special.yv(v, x)` for real arguments).
+///
+/// **Domain and special values** (SciPy 1.16.3): NaN for a NaN input and for
+/// `x < 0`; NaN at `x = +inf` and for an infinite `v` at `x > 0`. At `x = ±0`
+/// the limit from the right: `-inf` for `v >= 0`, `(-1)^n * -inf` for `v = -n`,
+/// an infinity of the sign of `-cos(pi v)` for other negative `v`, and
+/// `(-1)^n * 0` for `v = -n - 1/2` (**SciPy gives an infinity there**). Where
+/// `Y_v(x)` leaves the `f64` range the result is the signed infinity.
+///
+/// **`f64`** follows xsf's public wrapper (`92888e60`) inside the range of AMOS:
+/// the real part of [`complex::yv`](crate::complex::yv), with DLMF 10.4.7 for
+/// negative orders. Outside it the crate's own algorithm is used (**deviation
+/// from SciPy**, whose values there are infinities, zeros or NaN for finite
+/// results, or carry few correct digits). For `x > 32767` with
+/// `abs(v) < 16384` that is Hankel's expansion (DLMF 10.17.3) and the upward
+/// recurrence in two binary64 words, rounded once, as `jv` does there; else
+/// the algorithm of the `Df64` path, below, evaluated in `f64`.
+/// Outside means `x < 1000 MIN_POSITIVE`, `x > 32767`, `abs(v) > 32767`, or,
+/// below the turning point, `a ln((a + r)/x) - r > 690` (`abs(Y)` near `1e300`;
+/// `> 650` for `v < 0`, where `J` enters the reflection) with `a = abs(v)` and
+/// `r = sqrt(a^2 - x^2)`; see `src/bessel_y_range.rs`.
+///
+/// **`Df64`** (feature `xprec`) computes in its own arithmetic, from both
+/// input words: Temme's series for `x <= 2`, Taylor steps of Bessel's equation
+/// up to `x = 64`, Hankel's expansion beyond, upward recurrence in the order,
+/// Debye and Airy-type expansions for `abs(v) >= 16384`, and DLMF 10.4.7 for
+/// negative orders. No `f64` fallback.
+///
+/// # Accuracy
+///
+/// The error is bounded by `C eps K M`, absolute, where `M` is the modulus
+/// `sqrt(J^2 + Y^2)` of the order `abs(v)` for `x > abs(v)` and `abs(Y)`
+/// otherwise, weighted by `abs(cos pi v)` and `abs(sin pi v)` for the two terms
+/// of a negative order: relative to the result away from zeros and from the
+/// cancellation of the reflection. `f64`: `C = 64`, `eps = 2^-52`,
+/// `K = 1 + abs(v) + x + abs(ln M)` (the conditioning of the binary64 phase).
+/// `Df64`: `C = 128`, `eps = 2^-106`, `K = 1 + min(abs(v), 16384) + abs(ln M)`.
+/// See `tests/bessel_yv.rs` and `scripts/gen_yv_reference.py`.
+///
+/// **Work:** about `abs(v)` recurrence steps (below `abs(v) = 16384`), a fixed
+/// expansion above, in the `Df64` path and in `f64` outside the range of AMOS.
+///
+/// ```
+/// let y = tsci_specials::yv(0.5_f64, 1.0);
+/// assert!((y - -0.4310988680183761).abs() < 1e-14);
+/// assert!(tsci_specials::yv(0.5_f64, -1.0).is_nan());
+/// assert_eq!(tsci_specials::yv(2.0_f64, 0.0), f64::NEG_INFINITY);
+/// ```
+pub fn yv<T: Real>(v: T, x: T) -> T {
+    match T::STRATEGY {
+        crate::Strategy::F64Kernels => {
+            crate::real::k(yv_f64(v.approx_f64(), x.approx_f64(), false))
+        }
+        _ => crate::generic::bessel_jv::second_kind::yv(v, x),
+    }
+}
+
+/// Exponentially scaled Bessel function of the second kind,
+/// `Y_v(x) exp(-abs(Im x))` (`scipy.special.yve(v, x)` for real arguments).
+///
+/// The scale is one for real `x`, so the domain and accuracy bound are those of
+/// [`yv`] (inside the range of AMOS the `f64` values may differ from [`yv`]'s in
+/// the last bits, as AMOS computes the scaled function separately), except that
+/// `yve(v, ±0)` is NaN, as in SciPy. An overflow is `-inf` for the sign of `Y`
+/// (SciPy 1.16.3 returns the opposite infinity; xsf has since fixed it).
+/// `Df64` returns [`yv`]'s value for `x > 0`.
+///
+/// ```
+/// let y = tsci_specials::yve(0.5_f64, 1.0);
+/// assert!((y - -0.4310988680183761).abs() < 1e-14);
+/// assert!(tsci_specials::yve(0.5_f64, 0.0).is_nan());
+/// ```
+pub fn yve<T: Real>(v: T, x: T) -> T {
+    match T::STRATEGY {
+        crate::Strategy::F64Kernels => crate::real::k(yv_f64(v.approx_f64(), x.approx_f64(), true)),
+        _ if x == T::zero() => T::nan(),
+        _ => yv(v, x),
+    }
 }
 
 /// Real-order modified Bessel function of the first kind, `I_v(x)`,
