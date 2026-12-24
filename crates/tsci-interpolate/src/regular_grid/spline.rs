@@ -26,7 +26,11 @@ pub(super) enum SplineModel<T: Scalar> {
         coefficients: Vec<T>,
     },
     /// Axis-by-axis interpolation. `first` is the fit along the last axis, the only one that does not depend on the query.
-    Recursive { axes: Vec<Vec<f64>>, first: Fit<T> },
+    Recursive {
+        method: GridInterpolationMethod,
+        axes: Vec<Vec<f64>>,
+        first: Fit<T>,
+    },
 }
 
 /// A one-dimensional interpolant of `[sample, batch]` data.
@@ -132,6 +136,7 @@ pub(super) fn fit<T: Scalar>(
             let last = ascending.len() - 1;
             let first = Fit::new(method, last, &ascending[last], &reversed)?;
             Ok(SplineModel::Recursive {
+                method,
                 axes: ascending,
                 first,
             })
@@ -194,15 +199,12 @@ impl<T: Scalar> SplineModel<T> {
                 evaluate_tensor(*degree, knots, coefficients, point, orders, output);
                 Ok(())
             }
-            Self::Recursive { axes, first } => {
+            Self::Recursive {
+                method,
+                axes,
+                first,
+            } => {
                 let last = axes.len() - 1;
-                let method = match first {
-                    Fit::Pchip(_) => GridInterpolationMethod::Pchip,
-                    Fit::Spline(spline) if spline.degree() == 5 => {
-                        GridInterpolationMethod::QuinticLegacy
-                    }
-                    Fit::Spline(_) => GridInterpolationMethod::CubicLegacy,
-                };
                 let mut folded = first.eval(point[last]);
                 for axis in (0..last).rev() {
                     if folded.iter().any(|value| !value.is_finite()) {
@@ -211,7 +213,7 @@ impl<T: Scalar> SplineModel<T> {
                             axis: axis + 1,
                         });
                     }
-                    folded = Fit::new(method, axis, &axes[axis], &folded)?.eval(point[axis]);
+                    folded = Fit::new(*method, axis, &axes[axis], &folded)?.eval(point[axis]);
                 }
                 output.copy_from_slice(&folded);
                 Ok(())
