@@ -1234,6 +1234,63 @@ FUNCS += [
 ]
 
 
+def _struve_ref(sign):
+    """H_v (sign = -1) or L_v (sign = 1) by direct summation of the power series, DLMF 11.2.1-2.
+
+    The terms relative to the first one are summed in fixed point with a running bound of the
+    rounding error; the number of bits grows until the bound is small enough next to the sum."""
+
+    def ref(v, x):
+        if x < 0:
+            if v != mp.floor(v):
+                return None  # complex
+            return (-1) ** (int(v) + 1) * ref(v, -x)
+        # Where v + 3/2 is a non-positive integer, the terms before `first` vanish.
+        first = int(-v - 0.5) if v <= -1.5 and v + 1.5 == mp.floor(v + 1.5) else 0
+        if x == 0:
+            # The limit for x -> 0+.
+            if v == -1:
+                return 2 / mp.pi
+            return mp.mpf(0) if v > -1 or first else mp.inf * mp.sign(mp.gamma(v + 1.5))
+        # term[k + 1] / term[k] = sign (x/2)^2 / ((k + v + 3/2) (k + 3/2)) = num / ((a + k c) (2k + 3))
+        shift = Fraction(float(v)) + Fraction(3, 2)
+        square = sign * Fraction(float(x)) ** 2 / 2
+        num, c = square.numerator * shift.denominator, square.denominator * shift.denominator
+        a = square.denominator * shift.numerator
+        bits = mp.mp.prec + 64 + (int(3 * x) if sign < 0 else 0)
+        while True:
+            k = first
+            term = total = 1 << bits
+            error = total_error = 0
+            while True:
+                den = (a + k * c) * (2 * k + 3)
+                term = term * num // den
+                error = error * abs(num) // abs(den) + 2
+                total += term
+                total_error += error
+                k += 1
+                # From here on the terms fall by more than a factor of 2 each.
+                if a + k * c > 0 and (a + k * c) * (2 * k + 3) > 2 * abs(num) and abs(term) <= error:
+                    break
+            total_error += 2 * abs(term) + 4 * error
+            if abs(total) >> (mp.mp.prec - 32) > total_error:
+                break
+            bits *= 2
+        scale = sign**first * (x / 2) ** (2 * first + v + 1)
+        return mp.ldexp(mp.mpf(total), -bits) * scale * mp.rgamma(shift_mpf(shift) + first) * mp.rgamma(first + mp.mpf(3) / 2)
+
+    def shift_mpf(shift):
+        return mp.mpf(shift.numerator) / shift.denominator
+
+    return ref
+
+
+FUNCS += [
+    ("struve_h", "struve_h", "d_d-d", _struve_ref(-1), 0),
+    ("struve_l", "struve_l", "d_d-d", _struve_ref(1), 0),
+]
+
+
 def write_full_hyperu(xsref: Path, path: Path):
     """All rows of the hyperu table: `a,b,x,desired,tol_gcc-linux-x86_64`, for the ignored
     `hyperu_f64_matches_the_full_xsref_table` test (not committed: 250,814 rows)."""
