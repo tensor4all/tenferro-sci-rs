@@ -32,6 +32,12 @@ crates/tsci-optimize/tests/data/trust_exact/:
 
 * runs.csv -- one row per problem run: SciPy status, final x/fun/jac,
               nit, nfev, njev, nhev
+* scipy_cases.csv -- the same columns for the starts and tol of SciPy's
+              test_trustregion.py
+* subproblem_problems.csv -- the (H, g) pairs of
+              test_trustregion_exact.py::test_for_random_entries (seed 1)
+* subproblem_solves.csv -- IterativeSubproblem's answer for each radius and
+              stop criterion of that test
 
 Floats are written with repr(float(x)) (shortest round-trip), vectors
 ``;``-separated. No cell contains a comma or a quote.
@@ -42,15 +48,20 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
+import inspect
 import io
 import math
 import platform
+import re
+import textwrap
 import sys
 from pathlib import Path
 
 import numpy as np
 import scipy
 import scipy.optimize as so
+from scipy.linalg import qr
+from scipy.optimize import _trustregion_exact as te
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates" / "tsci-optimize" / "tests" / "data" / "trust_exact"
@@ -206,6 +217,220 @@ def run_case(fun, grad, hess, x0, ident, options):
     return res
 
 
+# The starts and tolerance of SciPy's scipy/optimize/tests/test_trustregion.py:
+# easy_guess (2, 2), hard_guess (-1.2, 1), the optimum (1, 1), and tol=1e-8.
+# (hard_guess without tol is the "rosenbrock" run of runs.csv.)
+SCIPY_CASES = (
+    ("rosenbrock_easy", [2.0, 2.0], None),
+    ("rosenbrock_easy_tol", [2.0, 2.0], 1e-8),
+    ("rosenbrock_hard_tol", [-1.2, 1.0], 1e-8),
+    ("rosenbrock_optimum_tol", [1.0, 1.0], 1e-8),
+)
+
+
+def scipy_case_rows() -> list[dict[str, str]]:
+    """Run trust-exact as SciPy's test does: its defaults, and ``tol`` for gtol."""
+    fun, grad, hess = rosenbrock()[:3]
+    rows = []
+    for name, x0, tol in SCIPY_CASES:
+        res = so.minimize(fun, np.array(x0), jac=grad, hess=hess,
+                          method="trust-exact", tol=tol)
+        rows.append({
+            "id": name,
+            "problem": "rosenbrock",
+            "options": "default" if tol is None else f"gtol={tol}",
+            "x0": vec(x0),
+            "x": vec(res.x),
+            "fun": fl(res.fun),
+            "jac": vec(res.jac),
+            "success": str(bool(res.success)).lower(),
+            "status": str(int(res.status)),
+            "nit": str(int(res.nit)),
+            "nfev": str(int(res.nfev)),
+            "njev": str(int(res.njev)),
+            "nhev": str(int(res.nhev)),
+        })
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# SciPy's test_trustregion_exact.py::test_for_random_entries.
+# ---------------------------------------------------------------------------
+# random_entry and the case lists below are copied from
+# scipy/optimize/tests/test_trustregion_exact.py at SCIPY_COMMIT.
+# Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy Developers. BSD-3-Clause,
+# see crates/tsci-optimize/LICENSE-BSD-3-Clause-scipy.
+
+
+def random_entry(n, min_eig, max_eig, case):
+    rand = np.random.uniform(-1, 1, (n, n))
+    Q, _, _ = qr(rand, pivoting="True")
+    eigvalues = np.random.uniform(min_eig, max_eig, n)
+    eigvalues = np.sort(eigvalues)[::-1]
+    Qaux = np.multiply(eigvalues, Q)
+    A = np.dot(Qaux, Q.T)
+    if case == "hard":
+        g = np.zeros(n)
+        g[:-1] = np.random.uniform(-1, 1, n - 1)
+        g = np.dot(Q, g)
+    elif case == "jac_equal_zero":
+        g = np.zeros(n)
+    else:
+        g = np.random.uniform(-1, 1, n)
+    return A, g
+
+
+CASES = ("easy", "hard", "jac_equal_zero")
+EIG_LIMITS = ((-20, -15), (-10, -5), (-10, 0), (-5, 5), (-10, 10), (0, 10),
+              (5, 10), (15, 20))
+RADII = (0.1, 0.3, 0.6, 0.8, 1, 1.2, 3.3, 5.5, 10)
+STOP_CRITERIA = ((0.1, 2), (0.5, 1.1), (0.9, 1.01))
+
+
+def random_problems() -> list[tuple[str, np.ndarray, np.ndarray]]:
+    np.random.seed(1)
+    out = []
+    for case in CASES:
+        for i, (min_eig, max_eig) in enumerate(EIG_LIMITS):
+            H, g = random_entry(5, min_eig, max_eig, case)
+            out.append((f"{case}_{i}", H, g))
+    return out
+
+
+def patched_solve(fix_factor: bool):
+    """A copy of IterativeSubproblem.solve that counts how often it keeps the
+    old factor U after a successful refactorization at lambda_new; with
+    ``fix_factor`` the new factor is assigned to U, as tsci-optimize does."""
+    source = textwrap.dedent(inspect.getsource(te.IterativeSubproblem.solve))
+    stale = "c, info = self.cholesky(H,"
+    flag = re.compile(r"^( *)already_factorized = True$", re.MULTILINE)
+    if source.count(stale) != 1 or len(flag.findall(source)) != 1:
+        raise RuntimeError("IterativeSubproblem.solve is not the expected source")
+    source = flag.sub(r"\1already_factorized = True\n\1self.stale += 1", source)
+    if fix_factor:
+        source = source.replace(stale, "U, info = self.cholesky(H,")
+    namespace = dict(vars(te))
+    exec(source, namespace)
+    return namespace["solve"]
+
+
+def subproblem_solves(problems_) -> list[dict[str, str]]:
+    counted, fixed = patched_solve(False), patched_solve(True)
+
+    def make(H, g, k_easy, k_hard):
+        sub = te.IterativeSubproblem(0, lambda x: 0, lambda x: g, lambda x: H,
+                                     k_easy=k_easy, k_hard=k_hard)
+        sub.stale = 0
+        return sub
+
+    rows = []
+    for name, H, g in problems_:
+        for radius in RADII:
+            stops = [("none", "none", 1e-10, 1e-10)]
+            stops += [(k_opt, k_trf, min(k_trf - 1, 1 - np.sqrt(k_opt)),
+                       1 - k_opt) for k_opt, k_trf in STOP_CRITERIA]
+            for k_opt, k_trf, k_easy, k_hard in stops:
+                sub = make(H, g, k_easy, k_hard)
+                p, hits = sub.solve(radius)
+                probe = make(H, g, k_easy, k_hard)
+                p_probe, _ = counted(probe, radius)
+                if not np.array_equal(p, p_probe):
+                    raise RuntimeError("the counting copy changed the result")
+                p_fixed, hits_fixed = fixed(make(H, g, k_easy, k_hard), radius)
+                rows.append({
+                    "problem": name,
+                    "radius": fl(radius),
+                    "k_opt": "none" if k_opt == "none" else fl(k_opt),
+                    "k_trf": "none" if k_trf == "none" else fl(k_trf),
+                    "k_easy": fl(k_easy),
+                    "k_hard": fl(k_hard),
+                    "p": vec(p),
+                    "hits_boundary": str(bool(hits)).lower(),
+                    "stale_factor": str(probe.stale > 0).lower(),
+                    "p_fixed": vec(p_fixed),
+                    "hits_boundary_fixed": str(bool(hits_fixed)).lower(),
+                })
+    return rows
+
+
+PROBLEM_HEADERS = ["id", "h", "g"]
+SOLVE_HEADERS = ["problem", "radius", "k_opt", "k_trf", "k_easy", "k_hard", "p",
+                 "hits_boundary", "stale_factor", "p_fixed",
+                 "hits_boundary_fixed"]
+
+
+def data_rows(text: str) -> list[dict[str, str]]:
+    return list(csv.DictReader(
+        ln for ln in text.splitlines() if not ln.startswith("#")))
+
+
+def check_subproblems(committed: dict[str, str]) -> bool:
+    """The random (H, g) depend on QR and matrix products, so they are compared
+    within 1e-12; SciPy is then run again on the *committed* (H, g), so that a
+    platform difference in the inputs does not reach the outputs."""
+    old_problems = data_rows(committed["subproblem_problems.csv"])
+    new_problems = random_problems()
+    ok = [r["id"] for r in old_problems] == [n for n, _, _ in new_problems]
+    if not ok:
+        print("FAIL subproblem_problems.csv: ids differ")
+        return False
+    inputs, largest = [], 0.0
+    for row, (name, H, g) in zip(old_problems, new_problems):
+        for col, value in (("h", H), ("g", g)):
+            largest = max(largest, scaled_numeric_difference(row[col], vec(value)))
+        inputs.append((name, np.array(row["h"].split(";"), float).reshape(5, 5),
+                       np.array(row["g"].split(";"), float)))
+    print(f"subproblem_problems.csv: {len(inputs)} rows, largest scaled diff "
+          f"{largest:.3e} (bound 1e-12)")
+    ok = largest <= 1e-12
+
+    old = data_rows(committed["subproblem_solves.csv"])
+    new = subproblem_solves(inputs)
+    if len(old) != len(new):
+        print(f"FAIL subproblem_solves.csv: {len(old)} rows committed, "
+              f"{len(new)} regenerated")
+        return False
+    largest = 0.0
+    for ro, rn in zip(old, new):
+        where = f"subproblem_solves.csv[{ro['problem']}, {ro['radius']}, {ro['k_opt']}]"
+        for col in SOLVE_HEADERS:
+            if col in ("p", "p_fixed", "k_easy", "k_hard"):
+                diff = scaled_numeric_difference(ro[col], rn[col])
+                largest = max(largest, diff)
+                if diff > SCIPY_REPRO_RTOL:
+                    print(f"FAIL {where}.{col}: scaled diff {diff:.3e}")
+                    ok = False
+            elif ro[col] != rn[col]:
+                print(f"FAIL {where}.{col}: {ro[col]!r} != {rn[col]!r}")
+                ok = False
+    print(f"subproblem_solves.csv: {len(old)} rows, largest scaled diff "
+          f"{largest:.3e} (bound {SCIPY_REPRO_RTOL:.0e})")
+    return ok
+
+
+def render_subproblems() -> dict[str, str]:
+    header = (
+        f"# generated by scripts/gen_trust_exact_reference.py on "
+        f"{datetime.date.today().isoformat()}\n"
+        f"# scipy {scipy.__version__} ({SCIPY_COMMIT[:7]}), numpy {np.__version__}, "
+        f"python {platform.python_version()}\n"
+        f"# inputs of SciPy's test_for_random_entries (seed 1); h is row-major 5x5\n"
+    )
+    inputs = random_problems()
+    out = {}
+    for name, headers, rows in (
+        ("subproblem_problems.csv", PROBLEM_HEADERS,
+         [{"id": n, "h": vec(H), "g": vec(g)} for n, H, g in inputs]),
+        ("subproblem_solves.csv", SOLVE_HEADERS, subproblem_solves(inputs)),
+    ):
+        buf = io.StringIO(newline="")
+        writer = csv.DictWriter(buf, fieldnames=headers, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+        out[name] = header + buf.getvalue()
+    return out
+
+
 def generate() -> dict[str, str]:
     default_options = {
         "gtol": 1e-4,
@@ -256,7 +481,13 @@ def generate() -> dict[str, str]:
     writer.writeheader()
     writer.writerows(runs_rows)
 
-    return {"runs.csv": header + buf.getvalue()}
+    cases = io.StringIO(newline="")
+    writer = csv.DictWriter(cases, fieldnames=runs_headers, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(scipy_case_rows())
+
+    return {"runs.csv": header + buf.getvalue(),
+            "scipy_cases.csv": header + cases.getvalue()}
 
 
 EXACT_COLUMNS = ("id", "problem", "options", "x0", "success", "status", "nit",
@@ -335,10 +566,19 @@ def main() -> int:
                 continue
             if not check_file(name, path.read_text(), content):
                 ok = False
+        names = ("subproblem_problems.csv", "subproblem_solves.csv")
+        missing = [name for name in names if not (DATA / name).exists()]
+        if missing:
+            print(f"MISSING: {missing}")
+            ok = False
+        elif not check_subproblems(
+                {name: (DATA / name).read_text() for name in names}):
+            ok = False
         if ok:
             print("OK: all files match")
         return 0 if ok else 1
 
+    files.update(render_subproblems())
     DATA.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
         (DATA / name).write_text(content)
