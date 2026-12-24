@@ -428,7 +428,6 @@ pub use gauss_roots::{
 };
 pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
 mod lmbda;
-pub use lmbda::{lmbda, LmbdaError};
 pub use kolmogorov::{
     kolmogc, kolmogci, kolmogi, kolmogorov, kolmogp, smirnov, smirnovc, smirnovci, smirnovi,
     smirnovp,
@@ -437,6 +436,7 @@ pub use legendre_derivatives::{
     assoc_laguerre, assoc_legendre_p_all, legendre_p_all, sph_harm_y, sph_harm_y_all,
     sph_legendre_p_all, LegendreAllError,
 };
+pub use lmbda::{lmbda, LmbdaError};
 pub use poisson::{pdtr, pdtrc, pdtri};
 pub use powm1::powm1;
 pub use real::{Real, Strategy};
