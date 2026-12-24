@@ -299,10 +299,10 @@ quantities that belong to the null direction are pure rounding:
 
 | | SciPy 1.16.3 | Rust |
 | --- | ---: | ---: |
-| `R[4,4]` | `5.23e-17` | `-2.44e-17` |
-| `(Qᵀf)[4]` | `2.22e-16` | `-2.22e-16` |
+| `R[3,3]` | `5.23e-17` | `-2.44e-17` |
+| `(Qᵀf)[3]` | `2.22e-16` | `-2.22e-16` |
 | null component of the Newton step (their quotient) | `4.25` | `9.10` |
-| first trial `x[2]`, `x[4]` | `6.247`, `-4.247` | `11.096`, `-9.096` |
+| first trial `x[1]`, `x[3]` | `6.247`, `-4.247` | `11.096`, `-9.096` |
 
 The dogleg code follows MINPACK, including the replacement of an exactly zero
 diagonal entry of `R` by `eps` times the largest entry of its column. Neither
@@ -328,7 +328,7 @@ Rust 19 to 25. So 21 against 25 is one draw from overlapping distributions.
 
 Single rows can still differ. From `[0.5, 0.5]` in the product system (rows
 `094`, `095`) SciPy needs 6 and 4 calls and Rust 19 and 15: MINPACK's QR happens
-to leave `R[2,2]` and `(Qᵀf)[2]` exactly zero, so its replacement rule gives a
+to leave `R[1,1]` and `(Qᵀf)[1]` exactly zero, so its replacement rule gives a
 zero null step, while colmat leaves `-7.9e-17`. Under the jitter above SciPy
 takes 9 to 18 and 6 to 15 calls there.
 
