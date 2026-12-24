@@ -27,6 +27,7 @@ fn compare(got: &[Vec<f64>; 8], rows: &[Vec<f64>], tolerance: f64) {
     for r in rows {
         for (i, column) in got.iter().enumerate() {
             let (x, want) = (column[r[0] as usize - 1], r[1 + i]);
+            assert!(x.is_finite(), "column {i}, zero {}: {x}", r[0]);
             let e = ((x - want) / want).abs() / f64::EPSILON;
             if e > worst[i].0 {
                 worst[i] = (e, r[0]);
@@ -38,6 +39,15 @@ fn compare(got: &[Vec<f64>; 8], rows: &[Vec<f64>], tolerance: f64) {
         worst.iter().all(|w| w.0 * f64::EPSILON <= tolerance),
         "{worst:?}"
     );
+}
+
+#[test]
+#[should_panic(expected = "column 3, zero 1: NaN")]
+fn compare_rejects_nan() {
+    let mut got = airy(1);
+    got[3][0] = f64::NAN;
+    let rows = rows(include_str!("data/airy_zeros.csv"));
+    compare(&got, &rows[..1], 4.0 * f64::EPSILON);
 }
 
 /// The documented bound: `4 ε`.
