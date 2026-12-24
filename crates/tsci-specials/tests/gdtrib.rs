@@ -208,8 +208,22 @@ fn parity(r: &Row) -> Option<bool> {
     Some(refdata::same(got, scipy) || (got - scipy).abs() <= relative * scipy.abs() + 4.0 * TINY)
 }
 
+/// The inputs where SciPy 1.16.3 is wrong (`docs/upstream-issues.md`).
+fn known_scipy_differences() -> Vec<[u64; 3]> {
+    data_lines(include_str!("data/gdtrib_scipy_differences.csv"))
+        .map(|line| {
+            let mut f = line.split(',').map(|v| v.parse::<f64>());
+            std::array::from_fn(|_| f.next().unwrap().unwrap().to_bits())
+        })
+        .collect()
+}
+
+/// Outside the listed inputs every row agrees with SciPy; every listed input
+/// occurs and differs, so the list can hold no unneeded exemption.
 #[test]
 fn f64_matches_scipy() {
+    let known = known_scipy_differences();
+    assert_eq!(known.len(), 61);
     let mut compared = 0;
     let mut differing = Vec::new();
     for r in main_rows()
@@ -220,22 +234,29 @@ fn f64_matches_scipy() {
         if let Some(agrees) = parity(r) {
             compared += 1;
             if !agrees {
-                differing.push(format!(
-                    "a, p, x = {:?}: {:e}, SciPy {:?}",
-                    r.args.map(|v| v.0),
-                    eval::<f64>(r),
-                    r.scipy
-                ));
+                differing.push(r.args.map(|v| v.0));
             }
         }
     }
     println!("{compared} rows compared with SciPy");
     assert!(compared > 1000, "{compared}");
+    let bits = |args: &[f64; 3]| args.map(f64::to_bits);
+    let unlisted: Vec<_> = differing
+        .iter()
+        .filter(|a| !known.contains(&bits(a)))
+        .collect();
     assert!(
-        differing.is_empty(),
-        "{} of {compared} rows differ from SciPy:\n{}",
-        differing.len(),
-        differing.join("\n")
+        unlisted.is_empty(),
+        "[a, p, x] that differ from SciPy: {unlisted:?}"
+    );
+    let unneeded: Vec<_> = known
+        .iter()
+        .filter(|k| !differing.iter().any(|a| bits(a) == **k))
+        .map(|k| k.map(f64::from_bits))
+        .collect();
+    assert!(
+        unneeded.is_empty(),
+        "listed [a, p, x] that agree with SciPy: {unneeded:?}"
     );
 }
 

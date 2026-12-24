@@ -2857,3 +2857,5 @@ CPython 3.12. None is reported upstream.
 - **Here:** the `f64` path works from `ln a + ln x` below `a x = 2^-800`,
   solves a subnormal `p` with scaled probabilities, and uses this crate's
   `gammainc`, which matches mpmath on all these rows.
+  `tests/data/gdtrib_scipy_differences.csv` lists the 61 table rows that differ
+  from SciPy for the last three reasons (parity only).
