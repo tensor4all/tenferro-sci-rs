@@ -213,7 +213,7 @@
 //! | `jvp(v, x, n)` | [`jvp`] | Real inputs, f64 and Df64; the bounds of [`jv`] for the `n + 1` terms of DLMF 10.6.7, absolute where they cancel (see [`jvp`]); `n <= 1023` |
 //! | `jvp`, `yvp`, `ivp`, `kvp`, `h1vp`, `h2vp` (complex `z`) | [`complex::jvp`], [`complex::yvp`], [`complex::ivp`], [`complex::kvp`], [`complex::h1vp`], [`complex::h2vp`] | `f64` sum of the AMOS values (DLMF 10.6.7, 10.29.5), bound in [`complex::jvp`]; `Df64`: documented `f64` fallback; `n <= 1023` |
 //! | `yvp`, `ivp`, `kvp` (real `x`) | not provided yet (#99): `ivp` and `kvp` wait for the real-order `iv`, `kv` (#13) | - |
-//! | `yv(v,x)`, `yve(v,x)` (`cyl_bessel_y`, `cyl_bessel_ye`) | [`yv`], [`yve`] | Real inputs, against Arb/mpmath with `M` the envelope of [`yv`]: `f64` `64 2^-52 (1 + abs(v) + x + abs(ln M)) M` (AMOS as xsf, Cephes beyond about `1e9`, the recurrence where AMOS overflows); `Df64` `128 2^-106 (1 + min(abs(v), 16384) + abs(ln M)) M`, in its own arithmetic; SciPy's domain and special values, with the deviations listed in [`yv`] and [`yve`] |
+//! | `yv(v,x)`, `yve(v,x)` (`cyl_bessel_y`, `cyl_bessel_ye`) | [`yv`], [`yve`] | Real inputs, against Arb/mpmath with `M` the envelope of [`yv`]: `f64` `64 2^-52 (1 + abs(v) + x + abs(ln M)) M` (AMOS as xsf inside its range, the crate's own algorithm in `f64` outside); `Df64` `128 2^-106 (1 + min(abs(v), 16384) + abs(ln M)) M`, in its own arithmetic; SciPy's domain and special values, with the deviations listed in [`yv`] and [`yve`] |
 //! | `jv(v, z)`, `jve(v, z)` (complex) | [`complex::jv`], [`complex::jve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `yv(v, z)`, `yve(v, z)` (complex) | [`complex::yv`], [`complex::yve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `iv(v, z)`, `ive(v, z)` (complex) | [`complex::iv`], [`complex::ive`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
@@ -421,6 +421,7 @@ pub use bessel_real::{besselpoly, jv, jve, jvp, yv, yve};
 
 mod bessel_integrals;
 mod bessel_ratio;
+mod bessel_y_range;
 mod bessel_zeros;
 mod chi_square;
 pub mod complex;

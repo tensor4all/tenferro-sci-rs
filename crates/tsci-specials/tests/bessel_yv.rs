@@ -110,26 +110,27 @@ fn same_infinity(got: f64, want: f64) -> bool {
 }
 
 /// The `f64` mathematical assertion.
-fn accepts_f64(row: &Row, scaled: bool, got: f64) -> bool {
-    let (v, x, want) = (row.v.0, row.x.0, row.want.0);
+fn accepts_f64(row: &Row, got: f64) -> bool {
+    let (x, want) = (row.x.0, row.want.0);
     if want.is_nan() {
         return got.is_nan();
-    }
-    if scaled && (v.abs() > 1e9 || x > 1e9) && got.is_nan() {
-        return true;
     }
     if x == 0. {
         return got.to_bits() == want.to_bits();
     }
-    let floor = 4. * SUB + if v < 0. { 1e-300 } else { 0. };
-    let large = want.abs() > 1e300 && same_infinity(got, want);
-    if 64. * EPS * (1. + v.abs() + x) >= 0.5 {
-        return got.is_nan() || large || got.abs() <= 4. * row.envelope + floor;
-    }
     if want.is_infinite() {
         return got == want;
     }
-    large || (got.is_finite() && ((got - want) - row.want.1).abs() <= row.f64_bound(64.) + floor)
+    let bound = row.f64_bound(64.) + 4. * SUB;
+    if !got.is_finite() {
+        // Only an overflow that the bound itself allows.
+        return same_infinity(got, want) && want.abs() + row.f64_bound(64.) >= f64::MAX;
+    }
+    if 64. * EPS * (1. + row.v.0.abs() + x) >= 0.5 {
+        // No digit of the phase is promised; the size still is.
+        return got.abs() <= 4. * row.envelope + 4. * SUB;
+    }
+    ((got - want) - row.want.1).abs() <= bound
 }
 
 fn evaluate(row: &Row, scaled: bool) -> f64 {
@@ -165,11 +166,11 @@ fn f64_matches_the_references() {
     for (row, scaled) in case_rows().into_iter().filter(|(r, _)| f64_input(r)) {
         count += 1;
         let got = evaluate(&row, scaled);
-        if !accepts_f64(&row, scaled, got) {
+        if !accepts_f64(&row, got) {
             failures.push(format!("scaled={scaled} {row:?}: got {got:e}"));
         }
         let ratio = ((got - row.want.0) - row.want.1).abs() / row.f64_bound(64.);
-        if ratio.is_finite() && ratio > worst.0 && accepts_f64(&row, scaled, got) {
+        if ratio.is_finite() && ratio > worst.0 && accepts_f64(&row, got) {
             worst = (ratio, format!("v={:e} x={:e}", row.v.0, row.x.0));
         }
     }
@@ -197,7 +198,7 @@ fn f64_matches_xsref() {
         // Where xsref's own value is not the mathematical one, the reference
         // decides (xsref's `desired` then only records SciPy).
         let by_table = error <= adjust_tolerance(tol);
-        let by_reference = accepts_f64(&row, scaled, got);
+        let by_reference = accepts_f64(&row, got);
         let okay = if fallback || tol.is_infinite() {
             by_table && by_reference
         } else {
@@ -222,7 +223,7 @@ fn f64_matches_the_references_at_the_xsref_points() {
     for (row, scaled, ..) in xsref_rows() {
         count += 1;
         let got = evaluate(&row, scaled);
-        if !accepts_f64(&row, scaled, got) {
+        if !accepts_f64(&row, got) {
             failures.push(format!("scaled={scaled} {row:?}: got {got:e}"));
         }
     }
@@ -230,29 +231,210 @@ fn f64_matches_the_references_at_the_xsref_points() {
     report("f64 references at xsref points", count, &failures);
 }
 
+const SCIPY_DIFFERENCES: &str = include_str!("data/yv/scipy_differences.csv");
+
+/// `(scaled, v, x)` as bits, for the inputs where SciPy 1.16.3 is wrong.
+fn scipy_differences() -> Vec<(bool, u64, u64)> {
+    SCIPY_DIFFERENCES
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| {
+            let f: Vec<_> = l.split(',').collect();
+            assert!(matches!(f[0], "yv" | "yve") && f.len() == 4, "{l}");
+            (f[0] == "yve", parse(f[1]).to_bits(), parse(f[2]).to_bits())
+        })
+        .collect()
+}
+
+/// Parity with SciPy 1.16.3, except at the listed inputs: each of those must
+/// occur, differ, with SciPy outside the mathematical bound and this crate
+/// inside it, so the list holds no unneeded exemption.
 #[test]
 fn f64_matches_scipy() {
+    let listed = scipy_differences();
+    let mut seen = vec![false; listed.len()];
     let (mut failures, mut count) = (Vec::new(), 0);
     let xsref = xsref_rows().into_iter().map(|r| (r.0, r.1));
     for (row, scaled) in case_rows().into_iter().chain(xsref) {
         let Some(scipy) = row.scipy else { continue };
         count += 1;
         let got = evaluate(&row, scaled);
-        let okay = if scipy.is_nan() {
-            got.is_nan()
-        } else if scipy.is_infinite() {
+        let close = if scipy.is_nan() || got.is_nan() {
+            scipy.is_nan() && got.is_nan()
+        } else if scipy.is_infinite() || got.is_infinite() {
             got == scipy
         } else {
             (got - scipy).abs() <= row.f64_bound(16.) + 4. * SUB
         };
+        let key = (scaled, row.v.0.to_bits(), row.x.0.to_bits());
+        let okay = match listed.iter().position(|d| *d == key) {
+            Some(i) => {
+                seen[i] = true;
+                !close && !accepts_f64(&row, scipy) && accepts_f64(&row, got)
+            }
+            None => close,
+        };
         if !okay {
             failures.push(format!(
-                "scaled={scaled} v={:?} x={:?}: got {got:e}, SciPy {scipy:e}, reference {:e}",
-                row.v.0, row.x.0, row.want.0
+                "scaled={scaled} v={:?} x={:?}: got {got:e}, SciPy {scipy:e}, reference {:e}, \
+                 listed {}, SciPy passes {}, ours passes {}",
+                row.v.0,
+                row.x.0,
+                row.want.0,
+                listed.contains(&key),
+                accepts_f64(&row, scipy),
+                accepts_f64(&row, got)
             ));
         }
     }
+    println!("{} listed SciPy differences", listed.len());
     report("SciPy parity", count, &failures);
+    assert!(seen.iter().all(|&s| s), "a listed input does not occur");
+}
+
+/// The `f64` bound only promises the size where `x` carries no digit of the
+/// phase in binary64. The crate's own algorithm reduces the phase of the exact
+/// argument, so at the largest arguments it is held to the bound without the
+/// `x` term: `64 eps (1 + abs(ln M)) M`.
+#[test]
+fn f64_is_accurate_at_the_largest_arguments() {
+    let (mut failures, mut count) = (Vec::new(), 0);
+    for (row, scaled) in case_rows() {
+        let (v, x, want) = (row.v.0, row.x.0, row.want.0);
+        if !f64_input(&row) || x < 1e300 || v.abs() > 2000. || !want.is_finite() {
+            continue;
+        }
+        count += 1;
+        let got = evaluate(&row, scaled);
+        let bound = 64. * EPS * (1. + row.envelope.ln().abs()) * row.envelope;
+        if !((got - want).abs() <= bound) {
+            failures.push(format!("v={v:e} x={x:e}: got {got:e}, reference {want:e}"));
+        }
+    }
+    assert!(count >= 154, "{count}");
+    report("f64 largest arguments", count, &failures);
+}
+
+/// `src/bessel_y_range.rs`, the exponent below the turning point.
+fn growth(v: f64, x: f64) -> f64 {
+    let a = v.abs();
+    if a <= x {
+        return 0.;
+    }
+    let r = ((a - x) * (a + x)).sqrt();
+    a * ((a + r).ln() - x.ln()) - r
+}
+
+/// The two sides of every switch of the range, as adjacent doubles, agree
+/// within their bounds.
+#[test]
+fn f64_neighbours_across_the_range_switches() {
+    let tiny = 1000. * f64::MIN_POSITIVE;
+    // ((v, x), (v, x)): the last point of AMOS and the first outside.
+    let mut pairs = Vec::new();
+    for v in [0., 0.3, -0.3, 0.5, -0.5, 0.9, -0.9] {
+        pairs.push(((v, tiny), (v, tiny.next_down())));
+    }
+    for v in [0., 0.3, -2.5, 40., 1000.5, -1000.5, 20000.25, 32000.5] {
+        pairs.push(((v, 32767.), (v, 32767_f64.next_up())));
+    }
+    for x in [31000., 32767., 32768., 1e5, 1e8] {
+        for sign in [1., -1.] {
+            let last = sign * 32767.;
+            let first = sign * 32767_f64.next_up();
+            pairs.push(((last, x), (first, x)));
+        }
+    }
+    for v in [
+        1.5, 2.5, -2.5, 10.25, -10.25, 30., 100.5, -171.5, 400., -400.5, -700.5, 1000.5, -1000.5,
+        5000.5, -5000.5, 20000.25, 32000., -32000.5,
+    ] {
+        let limit = if v < 0. { 650. } else { 690. };
+        // `growth` decreases with x: bisect to adjacent doubles.
+        let (mut lo, mut hi) = (tiny, f64::abs(v));
+        while lo.next_up() < hi {
+            let mid = lo + (hi - lo) / 2.;
+            if growth(v, mid) > limit {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        pairs.push(((v, hi), (v, lo)));
+    }
+    let mut failures = Vec::new();
+    for &(inside, outside) in &pairs {
+        for scaled in [false, true] {
+            let f = |(v, x): (f64, f64)| if scaled { yve(v, x) } else { yv(v, x) };
+            let (p, q) = (f(inside), f(outside));
+            let (v, x) = inside;
+            let mut m = p.abs();
+            if x >= v.abs() {
+                m = m.max((2. / (std::f64::consts::PI * x)).sqrt());
+            }
+            // Both values carry the `f64` bound.
+            let bound = 2. * 64. * EPS * (1. + v.abs() + x + m.ln().abs()) * m;
+            if !((p - q).abs() <= bound) || !p.is_finite() {
+                failures.push(format!("{inside:?}: {p:e}; {outside:?}: {q:e}"));
+            }
+        }
+    }
+    report("range neighbours", 2 * pairs.len(), &failures);
+}
+
+/// Nothing is NaN for a finite order and a finite `x > 0`, on either side of the
+/// range (AMOS returns a number everywhere inside it).
+#[test]
+fn f64_is_never_nan_for_positive_finite_arguments() {
+    let orders = [
+        0.,
+        1e-300,
+        0.3,
+        0.5,
+        1.,
+        2.5,
+        10.25,
+        49.5,
+        86.,
+        100.,
+        171.5,
+        700.5,
+        1000.,
+        5000.5,
+        16383.5,
+        16384.5,
+        32766.5,
+        32767.,
+        32767.5,
+        1e5,
+        1e6,
+        1e9,
+        1e16,
+        1e100,
+        1e300,
+        9e307,
+        1.2e308,
+        1.27e308,
+        1.28e308,
+        1.5e308,
+        f64::MAX,
+    ];
+    let mut xs = vec![5e-324, 1e-310, 2.2e-305, 2.3e-305, 1., 2., 64., f64::MAX];
+    xs.extend((-60..=60).map(|e| 10_f64.powi(5 * e)));
+    xs.extend([30000., 32000., 32767., 32768., 34000., 1.07e9, 1.08e9]);
+    xs.extend([9e307, 1.2e308, 1.27e308, 1.28e308, 1.5e308]);
+    let (mut failures, mut count) = (Vec::new(), 0);
+    for a in orders {
+        for v in [a, -a] {
+            for &x in &xs {
+                count += 1;
+                if yv(v, x).is_nan() || yve(v, x).is_nan() {
+                    failures.push(format!("v={v:e} x={x:e}"));
+                }
+            }
+        }
+    }
+    report("no NaN", count, &failures);
 }
 
 #[cfg(feature = "xprec")]
@@ -462,7 +644,7 @@ fn comparator_negative_control() {
         scipy: None,
     };
     let plain = row(0.5, 1., -0.43109886801837616, 0.8);
-    assert!(accepts_f64(&plain, false, plain.want.0));
+    assert!(accepts_f64(&plain, plain.want.0));
     for wrong in [
         0.,
         -plain.want.0,
@@ -470,14 +652,19 @@ fn comparator_negative_control() {
         f64::NEG_INFINITY,
         plain.want.0 + 2. * plain.f64_bound(64.),
     ] {
-        assert!(!accepts_f64(&plain, false, wrong), "{wrong:e}");
+        assert!(!accepts_f64(&plain, wrong), "{wrong:e}");
     }
     let tiny = row(1., 1e-300, -6.366197723675813e299, 6.366197723675813e299);
-    assert!(!accepts_f64(&tiny, false, f64::NEG_INFINITY));
+    assert!(!accepts_f64(&tiny, f64::NEG_INFINITY));
     let huge = row(1., 1e-307, -6.366197723675813e306, 6.366197723675813e306);
-    assert!(accepts_f64(&huge, false, f64::NEG_INFINITY));
-    assert!(!accepts_f64(&huge, false, f64::INFINITY));
+    assert!(!accepts_f64(&huge, f64::NEG_INFINITY));
+    let past = row(2., 8.6e-155, -f64::MAX, f64::MAX);
+    assert!(accepts_f64(&past, f64::NEG_INFINITY));
+    assert!(!accepts_f64(&past, f64::INFINITY));
+    let lost = row(86., 2e15, 5.142851446965517e-9, 1.8e-8);
+    assert!(accepts_f64(&lost, lost.want.0));
+    assert!(!accepts_f64(&lost, f64::NAN) && !accepts_f64(&lost, 1e-7));
     let pole = row(-0.5, 0., 0., 0.);
-    assert!(!accepts_f64(&pole, false, -0.));
-    assert!(!accepts_f64(&pole, false, f64::NEG_INFINITY));
+    assert!(!accepts_f64(&pole, -0.));
+    assert!(!accepts_f64(&pole, f64::NEG_INFINITY));
 }

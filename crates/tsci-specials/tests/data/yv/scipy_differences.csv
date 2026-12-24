@@ -1,0 +1,1257 @@
+# function,v,x,reason: inputs where SciPy 1.16.3 is wrong (parity only); each passes the
+# mathematical check against Arb/mpmath. See docs/upstream-issues.md
+yv,0.0,5e-324,SciPy returns -inf for a finite value
+yve,0.0,5e-324,SciPy returns inf for a finite value
+yv,0.0,1e-310,SciPy returns -inf for a finite value
+yve,0.0,1e-310,SciPy returns inf for a finite value
+yv,0.0,2.2e-305,SciPy returns -inf for a finite value
+yve,0.0,2.2e-305,SciPy returns inf for a finite value
+yv,0.1,5e-324,SciPy returns -inf for a finite value
+yve,0.1,5e-324,SciPy returns inf for a finite value
+yv,0.1,1e-310,SciPy returns -inf for a finite value
+yve,0.1,1e-310,SciPy returns inf for a finite value
+yv,0.1,2.2e-305,SciPy returns -inf for a finite value
+yve,0.1,2.2e-305,SciPy returns inf for a finite value
+yv,-0.1,5e-324,SciPy returns -inf for a finite value
+yve,-0.1,5e-324,SciPy returns inf for a finite value
+yv,-0.1,1e-310,SciPy returns -inf for a finite value
+yve,-0.1,1e-310,SciPy returns inf for a finite value
+yv,-0.1,2.2e-305,SciPy returns -inf for a finite value
+yve,-0.1,2.2e-305,SciPy returns inf for a finite value
+yv,0.25,5e-324,SciPy returns -inf for a finite value
+yve,0.25,5e-324,SciPy returns inf for a finite value
+yv,0.25,1e-310,SciPy returns -inf for a finite value
+yve,0.25,1e-310,SciPy returns inf for a finite value
+yv,0.25,2.2e-305,SciPy returns -inf for a finite value
+yve,0.25,2.2e-305,SciPy returns inf for a finite value
+yv,-0.25,5e-324,SciPy returns -inf for a finite value
+yve,-0.25,5e-324,SciPy returns inf for a finite value
+yv,-0.25,1e-310,SciPy returns -inf for a finite value
+yve,-0.25,1e-310,SciPy returns inf for a finite value
+yv,-0.25,2.2e-305,SciPy returns -inf for a finite value
+yve,-0.25,2.2e-305,SciPy returns inf for a finite value
+yv,0.5,5e-324,SciPy returns -inf for a finite value
+yve,0.5,5e-324,SciPy returns inf for a finite value
+yv,0.5,1e-310,SciPy returns -inf for a finite value
+yve,0.5,1e-310,SciPy returns inf for a finite value
+yv,0.5,2.2e-305,SciPy returns -inf for a finite value
+yve,0.5,2.2e-305,SciPy returns inf for a finite value
+yv,-0.5,5e-324,SciPy returns -inf for a finite value
+yve,-0.5,5e-324,SciPy returns NaN
+yv,-0.5,1e-310,SciPy returns a finite value outside the f64 bound
+yve,-0.5,1e-310,SciPy returns NaN
+yv,-0.5,2.2e-305,SciPy returns a finite value outside the f64 bound
+yve,-0.5,2.2e-305,SciPy returns NaN
+yve,1.0,5e-324,SciPy returns an infinity of the opposite sign
+yve,1.0,1e-310,SciPy returns an infinity of the opposite sign
+yv,1.0,2.2e-305,SciPy returns -inf for a finite value
+yve,1.0,2.2e-305,SciPy returns inf for a finite value
+yve,-1.0,5e-324,SciPy returns an infinity of the opposite sign
+yve,-1.0,1e-310,SciPy returns an infinity of the opposite sign
+yv,-1.0,2.2e-305,SciPy returns inf for a finite value
+yve,-1.0,2.2e-305,SciPy returns -inf for a finite value
+yve,1.5,5e-324,SciPy returns an infinity of the opposite sign
+yve,1.5,1e-310,SciPy returns an infinity of the opposite sign
+yve,1.5,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,1.5,1e-300,SciPy returns an infinity of the opposite sign
+yv,-1.5,5e-324,SciPy returns inf for a finite value
+yve,-1.5,5e-324,SciPy returns NaN
+yv,-1.5,1e-310,SciPy returns inf for a finite value
+yve,-1.5,1e-310,SciPy returns NaN
+yv,-1.5,2.2e-305,SciPy returns inf for a finite value
+yve,-1.5,2.2e-305,SciPy returns NaN
+yv,-1.5,1e-300,SciPy returns inf for a finite value
+yve,-1.5,1e-300,SciPy returns NaN
+yve,2.0,5e-324,SciPy returns an infinity of the opposite sign
+yve,2.0,1e-310,SciPy returns an infinity of the opposite sign
+yve,2.0,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,2.0,1e-300,SciPy returns an infinity of the opposite sign
+yve,-2.0,5e-324,SciPy returns an infinity of the opposite sign
+yve,-2.0,1e-310,SciPy returns an infinity of the opposite sign
+yve,-2.0,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,-2.0,1e-300,SciPy returns an infinity of the opposite sign
+yve,2.25,5e-324,SciPy returns an infinity of the opposite sign
+yve,2.25,1e-310,SciPy returns an infinity of the opposite sign
+yve,2.25,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,2.25,1e-300,SciPy returns an infinity of the opposite sign
+yve,-2.25,5e-324,SciPy returns an infinity of the opposite sign
+yve,-2.25,1e-310,SciPy returns an infinity of the opposite sign
+yve,-2.25,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,-2.25,1e-300,SciPy returns an infinity of the opposite sign
+yve,2.5,5e-324,SciPy returns an infinity of the opposite sign
+yve,2.5,1e-310,SciPy returns an infinity of the opposite sign
+yve,2.5,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,2.5,1e-300,SciPy returns an infinity of the opposite sign
+yv,-2.5,5e-324,SciPy returns -inf for a finite value
+yve,-2.5,5e-324,SciPy returns NaN
+yv,-2.5,1e-310,SciPy returns -inf for a finite value
+yve,-2.5,1e-310,SciPy returns NaN
+yv,-2.5,2.2e-305,SciPy returns -inf for a finite value
+yve,-2.5,2.2e-305,SciPy returns NaN
+yv,-2.5,1e-300,SciPy returns -inf for a finite value
+yve,-2.5,1e-300,SciPy returns NaN
+yve,5.0,5e-324,SciPy returns an infinity of the opposite sign
+yve,5.0,1e-310,SciPy returns an infinity of the opposite sign
+yve,5.0,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,5.0,1e-300,SciPy returns an infinity of the opposite sign
+yve,5.0,1e-100,SciPy returns an infinity of the opposite sign
+yve,-5.0,5e-324,SciPy returns an infinity of the opposite sign
+yve,-5.0,1e-310,SciPy returns an infinity of the opposite sign
+yve,-5.0,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,-5.0,1e-300,SciPy returns an infinity of the opposite sign
+yve,-5.0,1e-100,SciPy returns an infinity of the opposite sign
+yve,10.25,5e-324,SciPy returns an infinity of the opposite sign
+yve,10.25,1e-310,SciPy returns an infinity of the opposite sign
+yve,10.25,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,10.25,1e-300,SciPy returns an infinity of the opposite sign
+yve,10.25,1e-100,SciPy returns an infinity of the opposite sign
+yve,-10.25,5e-324,SciPy returns an infinity of the opposite sign
+yve,-10.25,1e-310,SciPy returns an infinity of the opposite sign
+yve,-10.25,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,-10.25,1e-300,SciPy returns an infinity of the opposite sign
+yve,-10.25,1e-100,SciPy returns an infinity of the opposite sign
+yve,30.5,5e-324,SciPy returns an infinity of the opposite sign
+yve,30.5,1e-310,SciPy returns an infinity of the opposite sign
+yve,30.5,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,30.5,1e-300,SciPy returns an infinity of the opposite sign
+yve,30.5,1e-100,SciPy returns an infinity of the opposite sign
+yv,-30.5,5e-324,SciPy returns -inf for a finite value
+yve,-30.5,5e-324,SciPy returns NaN
+yv,-30.5,1e-310,SciPy returns -inf for a finite value
+yve,-30.5,1e-310,SciPy returns NaN
+yv,-30.5,2.2e-305,SciPy returns -inf for a finite value
+yve,-30.5,2.2e-305,SciPy returns NaN
+yv,-30.5,1e-300,SciPy returns -inf for a finite value
+yve,-30.5,1e-300,SciPy returns NaN
+yv,-30.5,1e-100,SciPy returns -inf for a finite value
+yve,-30.5,1e-100,SciPy returns NaN
+yve,64.5,5e-324,SciPy returns an infinity of the opposite sign
+yve,64.5,1e-310,SciPy returns an infinity of the opposite sign
+yve,64.5,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,64.5,1e-300,SciPy returns an infinity of the opposite sign
+yve,64.5,1e-100,SciPy returns an infinity of the opposite sign
+yve,64.5,1e-8,SciPy returns an infinity of the opposite sign
+yv,-64.5,5e-324,SciPy returns -inf for a finite value
+yve,-64.5,5e-324,SciPy returns NaN
+yv,-64.5,1e-310,SciPy returns -inf for a finite value
+yve,-64.5,1e-310,SciPy returns NaN
+yv,-64.5,2.2e-305,SciPy returns -inf for a finite value
+yve,-64.5,2.2e-305,SciPy returns NaN
+yv,-64.5,1e-300,SciPy returns -inf for a finite value
+yve,-64.5,1e-300,SciPy returns NaN
+yv,-64.5,1e-100,SciPy returns -inf for a finite value
+yve,-64.5,1e-100,SciPy returns NaN
+yv,-64.5,1e-8,SciPy returns -inf for a finite value
+yve,-64.5,1e-8,SciPy returns NaN
+yve,100.0,5e-324,SciPy returns an infinity of the opposite sign
+yve,100.0,1e-310,SciPy returns an infinity of the opposite sign
+yve,100.0,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,100.0,1e-300,SciPy returns an infinity of the opposite sign
+yve,100.0,1e-100,SciPy returns an infinity of the opposite sign
+yve,100.0,1e-8,SciPy returns an infinity of the opposite sign
+yve,-100.0,5e-324,SciPy returns an infinity of the opposite sign
+yve,-100.0,1e-310,SciPy returns an infinity of the opposite sign
+yve,-100.0,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,-100.0,1e-300,SciPy returns an infinity of the opposite sign
+yve,-100.0,1e-100,SciPy returns an infinity of the opposite sign
+yve,-100.0,1e-8,SciPy returns an infinity of the opposite sign
+yve,100.25,5e-324,SciPy returns an infinity of the opposite sign
+yve,100.25,1e-310,SciPy returns an infinity of the opposite sign
+yve,100.25,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,100.25,1e-300,SciPy returns an infinity of the opposite sign
+yve,100.25,1e-100,SciPy returns an infinity of the opposite sign
+yve,100.25,1e-8,SciPy returns an infinity of the opposite sign
+yve,-100.25,5e-324,SciPy returns an infinity of the opposite sign
+yve,-100.25,1e-310,SciPy returns an infinity of the opposite sign
+yve,-100.25,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,-100.25,1e-300,SciPy returns an infinity of the opposite sign
+yve,-100.25,1e-100,SciPy returns an infinity of the opposite sign
+yve,-100.25,1e-8,SciPy returns an infinity of the opposite sign
+yve,171.5,5e-324,SciPy returns an infinity of the opposite sign
+yve,171.5,1e-310,SciPy returns an infinity of the opposite sign
+yve,171.5,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,171.5,1e-300,SciPy returns an infinity of the opposite sign
+yve,171.5,1e-100,SciPy returns an infinity of the opposite sign
+yve,171.5,1e-8,SciPy returns an infinity of the opposite sign
+yve,171.5,0.1,SciPy returns an infinity of the opposite sign
+yve,171.5,0.5,SciPy returns an infinity of the opposite sign
+yve,171.5,1.0,SciPy returns an infinity of the opposite sign
+yv,171.5,2.0,SciPy returns -inf for a finite value
+yve,171.5,2.0,SciPy returns inf for a finite value
+yv,-171.5,5e-324,SciPy returns -inf for a finite value
+yve,-171.5,5e-324,SciPy returns NaN
+yv,-171.5,1e-310,SciPy returns -inf for a finite value
+yve,-171.5,1e-310,SciPy returns NaN
+yv,-171.5,2.2e-305,SciPy returns -inf for a finite value
+yve,-171.5,2.2e-305,SciPy returns NaN
+yv,-171.5,1e-300,SciPy returns -inf for a finite value
+yve,-171.5,1e-300,SciPy returns NaN
+yv,-171.5,1e-100,SciPy returns -inf for a finite value
+yve,-171.5,1e-100,SciPy returns NaN
+yv,-171.5,1e-8,SciPy returns -inf for a finite value
+yve,-171.5,1e-8,SciPy returns NaN
+yv,-171.5,0.1,SciPy returns inf for a finite value
+yve,-171.5,0.1,SciPy returns NaN
+yv,-171.5,0.5,SciPy returns inf for a finite value
+yve,-171.5,0.5,SciPy returns NaN
+yv,-171.5,1.0,SciPy returns inf for a finite value
+yve,-171.5,1.0,SciPy returns NaN
+yv,-171.5,2.0,SciPy returns a finite value outside the f64 bound
+yve,-171.5,2.0,SciPy returns NaN
+yve,500.5,5e-324,SciPy returns an infinity of the opposite sign
+yve,500.5,1e-310,SciPy returns an infinity of the opposite sign
+yve,500.5,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,500.5,1e-300,SciPy returns an infinity of the opposite sign
+yve,500.5,1e-100,SciPy returns an infinity of the opposite sign
+yve,500.5,1e-8,SciPy returns an infinity of the opposite sign
+yve,500.5,0.1,SciPy returns an infinity of the opposite sign
+yve,500.5,0.5,SciPy returns an infinity of the opposite sign
+yve,500.5,1.0,SciPy returns an infinity of the opposite sign
+yve,500.5,2.0,SciPy returns an infinity of the opposite sign
+yve,500.5,8.0,SciPy returns an infinity of the opposite sign
+yve,500.5,40.0,SciPy returns an infinity of the opposite sign
+yve,500.5,64.0,SciPy returns an infinity of the opposite sign
+yv,-500.5,5e-324,SciPy returns inf for a finite value
+yve,-500.5,5e-324,SciPy returns NaN
+yv,-500.5,1e-310,SciPy returns inf for a finite value
+yve,-500.5,1e-310,SciPy returns NaN
+yv,-500.5,2.2e-305,SciPy returns inf for a finite value
+yve,-500.5,2.2e-305,SciPy returns NaN
+yv,-500.5,1e-300,SciPy returns inf for a finite value
+yve,-500.5,1e-300,SciPy returns NaN
+yv,-500.5,1e-100,SciPy returns inf for a finite value
+yve,-500.5,1e-100,SciPy returns NaN
+yv,-500.5,1e-8,SciPy returns inf for a finite value
+yve,-500.5,1e-8,SciPy returns NaN
+yv,-500.5,0.1,SciPy returns inf for a finite value
+yve,-500.5,0.1,SciPy returns NaN
+yv,-500.5,0.5,SciPy returns inf for a finite value
+yve,-500.5,0.5,SciPy returns NaN
+yv,-500.5,1.0,SciPy returns inf for a finite value
+yve,-500.5,1.0,SciPy returns NaN
+yv,-500.5,2.0,SciPy returns inf for a finite value
+yve,-500.5,2.0,SciPy returns NaN
+yv,-500.5,8.0,SciPy returns inf for a finite value
+yve,-500.5,8.0,SciPy returns NaN
+yv,-500.5,40.0,SciPy returns inf for a finite value
+yve,-500.5,40.0,SciPy returns NaN
+yv,-500.5,64.0,SciPy returns inf for a finite value
+yve,-500.5,64.0,SciPy returns NaN
+yve,1000.25,5e-324,SciPy returns an infinity of the opposite sign
+yve,1000.25,1e-310,SciPy returns an infinity of the opposite sign
+yve,1000.25,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,1000.25,1e-300,SciPy returns an infinity of the opposite sign
+yve,1000.25,1e-100,SciPy returns an infinity of the opposite sign
+yve,1000.25,1e-8,SciPy returns an infinity of the opposite sign
+yve,1000.25,0.1,SciPy returns an infinity of the opposite sign
+yve,1000.25,0.5,SciPy returns an infinity of the opposite sign
+yve,1000.25,1.0,SciPy returns an infinity of the opposite sign
+yve,1000.25,2.0,SciPy returns an infinity of the opposite sign
+yve,1000.25,8.0,SciPy returns an infinity of the opposite sign
+yve,1000.25,40.0,SciPy returns an infinity of the opposite sign
+yve,1000.25,64.0,SciPy returns an infinity of the opposite sign
+yve,1000.25,100.0,SciPy returns an infinity of the opposite sign
+yve,-1000.25,5e-324,SciPy returns an infinity of the opposite sign
+yve,-1000.25,1e-310,SciPy returns an infinity of the opposite sign
+yve,-1000.25,2.2e-305,SciPy returns an infinity of the opposite sign
+yve,-1000.25,1e-300,SciPy returns an infinity of the opposite sign
+yve,-1000.25,1e-100,SciPy returns an infinity of the opposite sign
+yve,-1000.25,1e-8,SciPy returns an infinity of the opposite sign
+yve,-1000.25,0.1,SciPy returns an infinity of the opposite sign
+yve,-1000.25,0.5,SciPy returns an infinity of the opposite sign
+yve,-1000.25,1.0,SciPy returns an infinity of the opposite sign
+yve,-1000.25,2.0,SciPy returns an infinity of the opposite sign
+yve,-1000.25,8.0,SciPy returns an infinity of the opposite sign
+yve,-1000.25,40.0,SciPy returns an infinity of the opposite sign
+yve,-1000.25,64.0,SciPy returns an infinity of the opposite sign
+yve,-1000.25,100.0,SciPy returns an infinity of the opposite sign
+yv,0.0,2.2250738585072011e-305,SciPy returns -inf for a finite value
+yve,0.0,2.2250738585072011e-305,SciPy returns inf for a finite value
+yv,0.3,2.2250738585072011e-305,SciPy returns -inf for a finite value
+yve,0.3,2.2250738585072011e-305,SciPy returns inf for a finite value
+yv,-0.3,2.2250738585072011e-305,SciPy returns -inf for a finite value
+yve,-0.3,2.2250738585072011e-305,SciPy returns inf for a finite value
+yv,0.5,2.2250738585072011e-305,SciPy returns -inf for a finite value
+yve,0.5,2.2250738585072011e-305,SciPy returns inf for a finite value
+yv,-0.5,2.2250738585072011e-305,SciPy returns a finite value outside the f64 bound
+yve,-0.5,2.2250738585072011e-305,SciPy returns NaN
+yv,0.9,2.2250738585072011e-305,SciPy returns -inf for a finite value
+yve,0.9,2.2250738585072011e-305,SciPy returns inf for a finite value
+yv,-0.9,2.2250738585072011e-305,SciPy returns inf for a finite value
+yve,-0.9,2.2250738585072011e-305,SciPy returns -inf for a finite value
+yve,10.25,2.2250738585072011e-305,SciPy returns an infinity of the opposite sign
+yve,10.25,2.2250738585072014e-305,SciPy returns an infinity of the opposite sign
+yve,10.25,2.2250738585072016e-305,SciPy returns an infinity of the opposite sign
+yve,0.0,1e300,SciPy returns NaN
+yve,0.5,1e300,SciPy returns NaN
+yve,-0.5,1e300,SciPy returns NaN
+yve,1.0,1e300,SciPy returns NaN
+yve,-1.0,1e300,SciPy returns NaN
+yve,2.5,1e300,SciPy returns NaN
+yve,-2.5,1e300,SciPy returns NaN
+yve,10.25,1e300,SciPy returns NaN
+yve,-10.25,1e300,SciPy returns NaN
+yve,1000.5,1e300,SciPy returns NaN
+yve,-1000.5,1e300,SciPy returns NaN
+yve,0.0,9e307,SciPy returns NaN
+yve,0.5,9e307,SciPy returns NaN
+yve,-0.5,9e307,SciPy returns NaN
+yve,1.0,9e307,SciPy returns NaN
+yve,-1.0,9e307,SciPy returns NaN
+yve,2.5,9e307,SciPy returns NaN
+yve,-2.5,9e307,SciPy returns NaN
+yve,10.25,9e307,SciPy returns NaN
+yve,-10.25,9e307,SciPy returns NaN
+yve,1000.5,9e307,SciPy returns NaN
+yve,-1000.5,9e307,SciPy returns NaN
+yve,0.0,1.2e308,SciPy returns NaN
+yve,0.5,1.2e308,SciPy returns NaN
+yve,-0.5,1.2e308,SciPy returns NaN
+yve,1.0,1.2e308,SciPy returns NaN
+yve,-1.0,1.2e308,SciPy returns NaN
+yve,2.5,1.2e308,SciPy returns NaN
+yve,-2.5,1.2e308,SciPy returns NaN
+yve,10.25,1.2e308,SciPy returns NaN
+yve,-10.25,1.2e308,SciPy returns NaN
+yve,1000.5,1.2e308,SciPy returns NaN
+yve,-1000.5,1.2e308,SciPy returns NaN
+yve,0.0,1.27e308,SciPy returns NaN
+yve,0.5,1.27e308,SciPy returns NaN
+yve,-0.5,1.27e308,SciPy returns NaN
+yve,1.0,1.27e308,SciPy returns NaN
+yve,-1.0,1.27e308,SciPy returns NaN
+yve,2.5,1.27e308,SciPy returns NaN
+yve,-2.5,1.27e308,SciPy returns NaN
+yve,10.25,1.27e308,SciPy returns NaN
+yve,-10.25,1.27e308,SciPy returns NaN
+yve,1000.5,1.27e308,SciPy returns NaN
+yve,-1000.5,1.27e308,SciPy returns NaN
+yve,0.0,1.28e308,SciPy returns NaN
+yve,0.5,1.28e308,SciPy returns NaN
+yve,-0.5,1.28e308,SciPy returns NaN
+yve,1.0,1.28e308,SciPy returns NaN
+yve,-1.0,1.28e308,SciPy returns NaN
+yve,2.5,1.28e308,SciPy returns NaN
+yve,-2.5,1.28e308,SciPy returns NaN
+yve,10.25,1.28e308,SciPy returns NaN
+yve,-10.25,1.28e308,SciPy returns NaN
+yve,1000.5,1.28e308,SciPy returns NaN
+yve,-1000.5,1.28e308,SciPy returns NaN
+yve,0.0,1.5e308,SciPy returns NaN
+yve,0.5,1.5e308,SciPy returns NaN
+yve,-0.5,1.5e308,SciPy returns NaN
+yve,1.0,1.5e308,SciPy returns NaN
+yve,-1.0,1.5e308,SciPy returns NaN
+yve,2.5,1.5e308,SciPy returns NaN
+yve,-2.5,1.5e308,SciPy returns NaN
+yve,10.25,1.5e308,SciPy returns NaN
+yve,-10.25,1.5e308,SciPy returns NaN
+yve,1000.5,1.5e308,SciPy returns NaN
+yve,-1000.5,1.5e308,SciPy returns NaN
+yve,0.0,1.7976931348623157e308,SciPy returns NaN
+yve,0.5,1.7976931348623157e308,SciPy returns NaN
+yve,-0.5,1.7976931348623157e308,SciPy returns NaN
+yve,1.0,1.7976931348623157e308,SciPy returns NaN
+yve,-1.0,1.7976931348623157e308,SciPy returns NaN
+yve,2.5,1.7976931348623157e308,SciPy returns NaN
+yve,-2.5,1.7976931348623157e308,SciPy returns NaN
+yve,10.25,1.7976931348623157e308,SciPy returns NaN
+yve,-10.25,1.7976931348623157e308,SciPy returns NaN
+yve,1000.5,1.7976931348623157e308,SciPy returns NaN
+yve,-1000.5,1.7976931348623157e308,SciPy returns NaN
+yv,1e300,0.5,SciPy returns NaN
+yve,1e300,0.5,SciPy returns NaN
+yv,-1e300,0.5,SciPy returns NaN
+yve,-1e300,0.5,SciPy returns NaN
+yv,1e300,10000.0,SciPy returns NaN
+yve,1e300,10000.0,SciPy returns NaN
+yv,-1e300,10000.0,SciPy returns NaN
+yve,-1e300,10000.0,SciPy returns NaN
+yv,1e300,1e154,SciPy returns NaN
+yve,1e300,1e154,SciPy returns NaN
+yv,-1e300,1e154,SciPy returns NaN
+yve,-1e300,1e154,SciPy returns NaN
+yv,1e300,1e300,SciPy returns NaN
+yve,1e300,1e300,SciPy returns NaN
+yv,-1e300,1e300,SciPy returns NaN
+yve,-1e300,1e300,SciPy returns NaN
+yv,1e300,9e307,SciPy returns NaN
+yve,1e300,9e307,SciPy returns NaN
+yv,-1e300,9e307,SciPy returns NaN
+yve,-1e300,9e307,SciPy returns NaN
+yv,1e300,1.2e308,SciPy returns NaN
+yve,1e300,1.2e308,SciPy returns NaN
+yv,-1e300,1.2e308,SciPy returns NaN
+yve,-1e300,1.2e308,SciPy returns NaN
+yv,1e300,1.27e308,SciPy returns NaN
+yve,1e300,1.27e308,SciPy returns NaN
+yv,-1e300,1.27e308,SciPy returns NaN
+yve,-1e300,1.27e308,SciPy returns NaN
+yv,1e300,1.28e308,SciPy returns NaN
+yve,1e300,1.28e308,SciPy returns NaN
+yv,-1e300,1.28e308,SciPy returns NaN
+yve,-1e300,1.28e308,SciPy returns NaN
+yv,1e300,1.5e308,SciPy returns NaN
+yve,1e300,1.5e308,SciPy returns NaN
+yv,-1e300,1.5e308,SciPy returns NaN
+yve,-1e300,1.5e308,SciPy returns NaN
+yv,1e300,1.7976931348623157e308,SciPy returns NaN
+yve,1e300,1.7976931348623157e308,SciPy returns NaN
+yv,-1e300,1.7976931348623157e308,SciPy returns NaN
+yve,-1e300,1.7976931348623157e308,SciPy returns NaN
+yv,9e307,0.5,SciPy returns NaN
+yve,9e307,0.5,SciPy returns NaN
+yv,-9e307,0.5,SciPy returns NaN
+yve,-9e307,0.5,SciPy returns NaN
+yv,9e307,10000.0,SciPy returns NaN
+yve,9e307,10000.0,SciPy returns NaN
+yv,-9e307,10000.0,SciPy returns NaN
+yve,-9e307,10000.0,SciPy returns NaN
+yv,9e307,1e154,SciPy returns NaN
+yve,9e307,1e154,SciPy returns NaN
+yv,-9e307,1e154,SciPy returns NaN
+yve,-9e307,1e154,SciPy returns NaN
+yv,9e307,1e300,SciPy returns NaN
+yve,9e307,1e300,SciPy returns NaN
+yv,-9e307,1e300,SciPy returns NaN
+yve,-9e307,1e300,SciPy returns NaN
+yv,9e307,9e307,SciPy returns NaN
+yve,9e307,9e307,SciPy returns NaN
+yv,-9e307,9e307,SciPy returns NaN
+yve,-9e307,9e307,SciPy returns NaN
+yv,9e307,1.2e308,SciPy returns NaN
+yve,9e307,1.2e308,SciPy returns NaN
+yv,-9e307,1.2e308,SciPy returns NaN
+yve,-9e307,1.2e308,SciPy returns NaN
+yv,9e307,1.27e308,SciPy returns NaN
+yve,9e307,1.27e308,SciPy returns NaN
+yv,-9e307,1.27e308,SciPy returns NaN
+yve,-9e307,1.27e308,SciPy returns NaN
+yv,9e307,1.28e308,SciPy returns NaN
+yve,9e307,1.28e308,SciPy returns NaN
+yv,-9e307,1.28e308,SciPy returns NaN
+yve,-9e307,1.28e308,SciPy returns NaN
+yv,9e307,1.5e308,SciPy returns NaN
+yve,9e307,1.5e308,SciPy returns NaN
+yv,-9e307,1.5e308,SciPy returns NaN
+yve,-9e307,1.5e308,SciPy returns NaN
+yv,9e307,1.7976931348623157e308,SciPy returns NaN
+yve,9e307,1.7976931348623157e308,SciPy returns NaN
+yv,-9e307,1.7976931348623157e308,SciPy returns NaN
+yve,-9e307,1.7976931348623157e308,SciPy returns NaN
+yv,1.2e308,0.5,SciPy returns NaN
+yve,1.2e308,0.5,SciPy returns NaN
+yv,-1.2e308,0.5,SciPy returns NaN
+yve,-1.2e308,0.5,SciPy returns NaN
+yv,1.2e308,10000.0,SciPy returns NaN
+yve,1.2e308,10000.0,SciPy returns NaN
+yv,-1.2e308,10000.0,SciPy returns NaN
+yve,-1.2e308,10000.0,SciPy returns NaN
+yv,1.2e308,1e154,SciPy returns NaN
+yve,1.2e308,1e154,SciPy returns NaN
+yv,-1.2e308,1e154,SciPy returns NaN
+yve,-1.2e308,1e154,SciPy returns NaN
+yv,1.2e308,1e300,SciPy returns NaN
+yve,1.2e308,1e300,SciPy returns NaN
+yv,-1.2e308,1e300,SciPy returns NaN
+yve,-1.2e308,1e300,SciPy returns NaN
+yv,1.2e308,9e307,SciPy returns NaN
+yve,1.2e308,9e307,SciPy returns NaN
+yv,-1.2e308,9e307,SciPy returns NaN
+yve,-1.2e308,9e307,SciPy returns NaN
+yv,1.2e308,1.2e308,SciPy returns NaN
+yve,1.2e308,1.2e308,SciPy returns NaN
+yv,-1.2e308,1.2e308,SciPy returns NaN
+yve,-1.2e308,1.2e308,SciPy returns NaN
+yv,1.2e308,1.27e308,SciPy returns NaN
+yve,1.2e308,1.27e308,SciPy returns NaN
+yv,-1.2e308,1.27e308,SciPy returns NaN
+yve,-1.2e308,1.27e308,SciPy returns NaN
+yv,1.2e308,1.28e308,SciPy returns NaN
+yve,1.2e308,1.28e308,SciPy returns NaN
+yv,-1.2e308,1.28e308,SciPy returns NaN
+yve,-1.2e308,1.28e308,SciPy returns NaN
+yv,1.2e308,1.5e308,SciPy returns NaN
+yve,1.2e308,1.5e308,SciPy returns NaN
+yv,-1.2e308,1.5e308,SciPy returns NaN
+yve,-1.2e308,1.5e308,SciPy returns NaN
+yv,1.2e308,1.7976931348623157e308,SciPy returns NaN
+yve,1.2e308,1.7976931348623157e308,SciPy returns NaN
+yv,-1.2e308,1.7976931348623157e308,SciPy returns NaN
+yve,-1.2e308,1.7976931348623157e308,SciPy returns NaN
+yv,1.27e308,0.5,SciPy returns NaN
+yve,1.27e308,0.5,SciPy returns NaN
+yv,-1.27e308,0.5,SciPy returns NaN
+yve,-1.27e308,0.5,SciPy returns NaN
+yv,1.27e308,10000.0,SciPy returns NaN
+yve,1.27e308,10000.0,SciPy returns NaN
+yv,-1.27e308,10000.0,SciPy returns NaN
+yve,-1.27e308,10000.0,SciPy returns NaN
+yv,1.27e308,1e154,SciPy returns NaN
+yve,1.27e308,1e154,SciPy returns NaN
+yv,-1.27e308,1e154,SciPy returns NaN
+yve,-1.27e308,1e154,SciPy returns NaN
+yv,1.27e308,1e300,SciPy returns NaN
+yve,1.27e308,1e300,SciPy returns NaN
+yv,-1.27e308,1e300,SciPy returns NaN
+yve,-1.27e308,1e300,SciPy returns NaN
+yv,1.27e308,9e307,SciPy returns NaN
+yve,1.27e308,9e307,SciPy returns NaN
+yv,-1.27e308,9e307,SciPy returns NaN
+yve,-1.27e308,9e307,SciPy returns NaN
+yv,1.27e308,1.2e308,SciPy returns NaN
+yve,1.27e308,1.2e308,SciPy returns NaN
+yv,-1.27e308,1.2e308,SciPy returns NaN
+yve,-1.27e308,1.2e308,SciPy returns NaN
+yv,1.27e308,1.27e308,SciPy returns NaN
+yve,1.27e308,1.27e308,SciPy returns NaN
+yv,-1.27e308,1.27e308,SciPy returns NaN
+yve,-1.27e308,1.27e308,SciPy returns NaN
+yv,1.27e308,1.28e308,SciPy returns NaN
+yve,1.27e308,1.28e308,SciPy returns NaN
+yv,-1.27e308,1.28e308,SciPy returns NaN
+yve,-1.27e308,1.28e308,SciPy returns NaN
+yv,1.27e308,1.5e308,SciPy returns NaN
+yve,1.27e308,1.5e308,SciPy returns NaN
+yv,-1.27e308,1.5e308,SciPy returns NaN
+yve,-1.27e308,1.5e308,SciPy returns NaN
+yv,1.27e308,1.7976931348623157e308,SciPy returns NaN
+yve,1.27e308,1.7976931348623157e308,SciPy returns NaN
+yv,-1.27e308,1.7976931348623157e308,SciPy returns NaN
+yve,-1.27e308,1.7976931348623157e308,SciPy returns NaN
+yv,1.28e308,0.5,SciPy returns NaN
+yve,1.28e308,0.5,SciPy returns NaN
+yv,-1.28e308,0.5,SciPy returns NaN
+yve,-1.28e308,0.5,SciPy returns NaN
+yv,1.28e308,10000.0,SciPy returns NaN
+yve,1.28e308,10000.0,SciPy returns NaN
+yv,-1.28e308,10000.0,SciPy returns NaN
+yve,-1.28e308,10000.0,SciPy returns NaN
+yv,1.28e308,1e154,SciPy returns NaN
+yve,1.28e308,1e154,SciPy returns NaN
+yv,-1.28e308,1e154,SciPy returns NaN
+yve,-1.28e308,1e154,SciPy returns NaN
+yv,1.28e308,1e300,SciPy returns NaN
+yve,1.28e308,1e300,SciPy returns NaN
+yv,-1.28e308,1e300,SciPy returns NaN
+yve,-1.28e308,1e300,SciPy returns NaN
+yv,1.28e308,9e307,SciPy returns NaN
+yve,1.28e308,9e307,SciPy returns NaN
+yv,-1.28e308,9e307,SciPy returns NaN
+yve,-1.28e308,9e307,SciPy returns NaN
+yv,1.28e308,1.2e308,SciPy returns NaN
+yve,1.28e308,1.2e308,SciPy returns NaN
+yv,-1.28e308,1.2e308,SciPy returns NaN
+yve,-1.28e308,1.2e308,SciPy returns NaN
+yv,1.28e308,1.27e308,SciPy returns NaN
+yve,1.28e308,1.27e308,SciPy returns NaN
+yv,-1.28e308,1.27e308,SciPy returns NaN
+yve,-1.28e308,1.27e308,SciPy returns NaN
+yv,1.28e308,1.28e308,SciPy returns NaN
+yve,1.28e308,1.28e308,SciPy returns NaN
+yv,-1.28e308,1.28e308,SciPy returns NaN
+yve,-1.28e308,1.28e308,SciPy returns NaN
+yv,1.28e308,1.5e308,SciPy returns NaN
+yve,1.28e308,1.5e308,SciPy returns NaN
+yv,-1.28e308,1.5e308,SciPy returns NaN
+yve,-1.28e308,1.5e308,SciPy returns NaN
+yv,1.28e308,1.7976931348623157e308,SciPy returns NaN
+yve,1.28e308,1.7976931348623157e308,SciPy returns NaN
+yv,-1.28e308,1.7976931348623157e308,SciPy returns NaN
+yve,-1.28e308,1.7976931348623157e308,SciPy returns NaN
+yv,1.5e308,0.5,SciPy returns NaN
+yve,1.5e308,0.5,SciPy returns NaN
+yv,-1.5e308,0.5,SciPy returns NaN
+yve,-1.5e308,0.5,SciPy returns NaN
+yv,1.5e308,10000.0,SciPy returns NaN
+yve,1.5e308,10000.0,SciPy returns NaN
+yv,-1.5e308,10000.0,SciPy returns NaN
+yve,-1.5e308,10000.0,SciPy returns NaN
+yv,1.5e308,1e154,SciPy returns NaN
+yve,1.5e308,1e154,SciPy returns NaN
+yv,-1.5e308,1e154,SciPy returns NaN
+yve,-1.5e308,1e154,SciPy returns NaN
+yv,1.5e308,1e300,SciPy returns NaN
+yve,1.5e308,1e300,SciPy returns NaN
+yv,-1.5e308,1e300,SciPy returns NaN
+yve,-1.5e308,1e300,SciPy returns NaN
+yv,1.5e308,9e307,SciPy returns NaN
+yve,1.5e308,9e307,SciPy returns NaN
+yv,-1.5e308,9e307,SciPy returns NaN
+yve,-1.5e308,9e307,SciPy returns NaN
+yv,1.5e308,1.2e308,SciPy returns NaN
+yve,1.5e308,1.2e308,SciPy returns NaN
+yv,-1.5e308,1.2e308,SciPy returns NaN
+yve,-1.5e308,1.2e308,SciPy returns NaN
+yv,1.5e308,1.27e308,SciPy returns NaN
+yve,1.5e308,1.27e308,SciPy returns NaN
+yv,-1.5e308,1.27e308,SciPy returns NaN
+yve,-1.5e308,1.27e308,SciPy returns NaN
+yv,1.5e308,1.28e308,SciPy returns NaN
+yve,1.5e308,1.28e308,SciPy returns NaN
+yv,-1.5e308,1.28e308,SciPy returns NaN
+yve,-1.5e308,1.28e308,SciPy returns NaN
+yv,1.5e308,1.5e308,SciPy returns NaN
+yve,1.5e308,1.5e308,SciPy returns NaN
+yv,-1.5e308,1.5e308,SciPy returns NaN
+yve,-1.5e308,1.5e308,SciPy returns NaN
+yv,1.5e308,1.7976931348623157e308,SciPy returns NaN
+yve,1.5e308,1.7976931348623157e308,SciPy returns NaN
+yv,-1.5e308,1.7976931348623157e308,SciPy returns NaN
+yve,-1.5e308,1.7976931348623157e308,SciPy returns NaN
+yv,1.7976931348623157e308,0.5,SciPy returns NaN
+yve,1.7976931348623157e308,0.5,SciPy returns NaN
+yv,-1.7976931348623157e308,0.5,SciPy returns NaN
+yve,-1.7976931348623157e308,0.5,SciPy returns NaN
+yv,1.7976931348623157e308,10000.0,SciPy returns NaN
+yve,1.7976931348623157e308,10000.0,SciPy returns NaN
+yv,-1.7976931348623157e308,10000.0,SciPy returns NaN
+yve,-1.7976931348623157e308,10000.0,SciPy returns NaN
+yv,1.7976931348623157e308,1e154,SciPy returns NaN
+yve,1.7976931348623157e308,1e154,SciPy returns NaN
+yv,-1.7976931348623157e308,1e154,SciPy returns NaN
+yve,-1.7976931348623157e308,1e154,SciPy returns NaN
+yv,1.7976931348623157e308,1e300,SciPy returns NaN
+yve,1.7976931348623157e308,1e300,SciPy returns NaN
+yv,-1.7976931348623157e308,1e300,SciPy returns NaN
+yve,-1.7976931348623157e308,1e300,SciPy returns NaN
+yv,1.7976931348623157e308,9e307,SciPy returns NaN
+yve,1.7976931348623157e308,9e307,SciPy returns NaN
+yv,-1.7976931348623157e308,9e307,SciPy returns NaN
+yve,-1.7976931348623157e308,9e307,SciPy returns NaN
+yv,1.7976931348623157e308,1.2e308,SciPy returns NaN
+yve,1.7976931348623157e308,1.2e308,SciPy returns NaN
+yv,-1.7976931348623157e308,1.2e308,SciPy returns NaN
+yve,-1.7976931348623157e308,1.2e308,SciPy returns NaN
+yv,1.7976931348623157e308,1.27e308,SciPy returns NaN
+yve,1.7976931348623157e308,1.27e308,SciPy returns NaN
+yv,-1.7976931348623157e308,1.27e308,SciPy returns NaN
+yve,-1.7976931348623157e308,1.27e308,SciPy returns NaN
+yv,1.7976931348623157e308,1.28e308,SciPy returns NaN
+yve,1.7976931348623157e308,1.28e308,SciPy returns NaN
+yv,-1.7976931348623157e308,1.28e308,SciPy returns NaN
+yve,-1.7976931348623157e308,1.28e308,SciPy returns NaN
+yv,1.7976931348623157e308,1.5e308,SciPy returns NaN
+yve,1.7976931348623157e308,1.5e308,SciPy returns NaN
+yv,-1.7976931348623157e308,1.5e308,SciPy returns NaN
+yve,-1.7976931348623157e308,1.5e308,SciPy returns NaN
+yv,1.7976931348623157e308,1.7976931348623157e308,SciPy returns NaN
+yve,1.7976931348623157e308,1.7976931348623157e308,SciPy returns NaN
+yv,-1.7976931348623157e308,1.7976931348623157e308,SciPy returns NaN
+yve,-1.7976931348623157e308,1.7976931348623157e308,SciPy returns NaN
+yv,100.5,1000000000.0,SciPy returns zero for a nonzero value
+yve,100.5,1000000000.0,SciPy returns zero for a nonzero value
+yv,100.5,1070000000.0,SciPy returns zero for a nonzero value
+yve,100.5,1070000000.0,SciPy returns zero for a nonzero value
+yv,100.5,1080000000.0,SciPy returns zero for a nonzero value
+yve,100.5,1080000000.0,SciPy returns zero for a nonzero value
+yv,100.5,3000000000.0,SciPy returns zero for a nonzero value
+yve,100.5,3000000000.0,SciPy returns zero for a nonzero value
+yv,100.5,10000000000.0,SciPy returns zero for a nonzero value
+yve,100.5,10000000000.0,SciPy returns zero for a nonzero value
+yve,0.3,1e300,SciPy returns NaN
+yve,-0.3,1e300,SciPy returns NaN
+yve,2.0,1e300,SciPy returns NaN
+yve,100.5,1e300,SciPy returns NaN
+yv,150000.5,1100000000.0,SciPy returns zero for a nonzero value
+yve,150000.5,1100000000.0,SciPy returns zero for a nonzero value
+yv,150000.5,1200000000.0,SciPy returns zero for a nonzero value
+yve,150000.5,1200000000.0,SciPy returns zero for a nonzero value
+yv,-150000.5,1100000000.0,SciPy returns zero for a nonzero value
+yve,-150000.5,1100000000.0,SciPy returns zero for a nonzero value
+yve,2147483648.5,10000.0,SciPy returns an infinity of the opposite sign
+yve,2147483648.0,10000.0,SciPy returns an infinity of the opposite sign
+yv,-2147483648.5,10000.0,SciPy returns -inf for a finite value
+yve,-2147483648.5,10000.0,SciPy returns NaN
+yve,16383.5,819.2,SciPy returns an infinity of the opposite sign
+yv,-16383.5,819.2,SciPy returns NaN
+yve,-16383.5,819.2,SciPy returns NaN
+yve,16383.5,8192.0,SciPy returns an infinity of the opposite sign
+yv,-16383.5,8192.0,SciPy returns NaN
+yve,-16383.5,8192.0,SciPy returns NaN
+yve,16384.5,819.2,SciPy returns an infinity of the opposite sign
+yv,-16384.5,819.2,SciPy returns NaN
+yve,-16384.5,819.2,SciPy returns NaN
+yve,16384.5,8192.0,SciPy returns an infinity of the opposite sign
+yv,-16384.5,8192.0,SciPy returns NaN
+yve,-16384.5,8192.0,SciPy returns NaN
+yve,1000000.5,500000.0,SciPy returns an infinity of the opposite sign
+yv,1.0,3.599999999999994e-309,SciPy returns -inf for a finite value
+yve,1.0,3.599999999999994e-309,SciPy returns inf for a finite value
+yv,1.0,3.6e-309,SciPy returns -inf for a finite value
+yve,1.0,3.6e-309,SciPy returns inf for a finite value
+yv,1.0,3.600000000000004e-309,SciPy returns -inf for a finite value
+yve,1.0,3.600000000000004e-309,SciPy returns inf for a finite value
+yve,1.0,3.499999999999994e-309,SciPy returns an infinity of the opposite sign
+yve,1.0,3.5e-309,SciPy returns an infinity of the opposite sign
+yve,1.0,3.500000000000004e-309,SciPy returns an infinity of the opposite sign
+yv,1.0,9.999999999999997e-308,SciPy returns -inf for a finite value
+yve,1.0,9.999999999999997e-308,SciPy returns inf for a finite value
+yv,1.0,1e-307,SciPy returns -inf for a finite value
+yve,1.0,1e-307,SciPy returns inf for a finite value
+yv,1.0,1.0000000000000001e-307,SciPy returns -inf for a finite value
+yve,1.0,1.0000000000000001e-307,SciPy returns inf for a finite value
+yv,2.0,5.999999999999999e-154,SciPy returns -inf for a finite value
+yve,2.0,5.999999999999999e-154,SciPy returns inf for a finite value
+yv,2.0,6e-154,SciPy returns -inf for a finite value
+yve,2.0,6e-154,SciPy returns inf for a finite value
+yv,2.0,6.000000000000002e-154,SciPy returns -inf for a finite value
+yve,2.0,6.000000000000002e-154,SciPy returns inf for a finite value
+yv,2.0,8.699999999999999e-155,SciPy returns -inf for a finite value
+yve,2.0,8.699999999999999e-155,SciPy returns inf for a finite value
+yv,2.0,8.7e-155,SciPy returns -inf for a finite value
+yve,2.0,8.7e-155,SciPy returns inf for a finite value
+yv,2.0,8.700000000000002e-155,SciPy returns -inf for a finite value
+yve,2.0,8.700000000000002e-155,SciPy returns inf for a finite value
+yve,10.25,4.299999999999999e-30,SciPy returns an infinity of the opposite sign
+yve,10.25,4.3e-30,SciPy returns an infinity of the opposite sign
+yve,10.25,4.3000000000000004e-30,SciPy returns an infinity of the opposite sign
+yv,10.25,1.1999999999999998e-29,SciPy returns -inf for a finite value
+yve,10.25,1.1999999999999998e-29,SciPy returns inf for a finite value
+yv,10.25,1.2e-29,SciPy returns -inf for a finite value
+yve,10.25,1.2e-29,SciPy returns inf for a finite value
+yv,10.25,1.2000000000000001e-29,SciPy returns -inf for a finite value
+yve,10.25,1.2000000000000001e-29,SciPy returns inf for a finite value
+yve,-10.25,4.299999999999999e-30,SciPy returns an infinity of the opposite sign
+yve,-10.25,4.3e-30,SciPy returns an infinity of the opposite sign
+yve,-10.25,4.3000000000000004e-30,SciPy returns an infinity of the opposite sign
+yve,171.5,0.9999999999999999,SciPy returns an infinity of the opposite sign
+yve,171.5,1.0000000000000002,SciPy returns an infinity of the opposite sign
+yv,150.0,0.9999999999999999,SciPy returns -inf for a finite value
+yve,150.0,0.9999999999999999,SciPy returns inf for a finite value
+yv,150.0,1.0,SciPy returns -inf for a finite value
+yve,150.0,1.0,SciPy returns inf for a finite value
+yv,150.0,1.0000000000000002,SciPy returns -inf for a finite value
+yve,150.0,1.0000000000000002,SciPy returns inf for a finite value
+yv,-150.5,0.9999999999999999,SciPy returns a finite value outside the f64 bound
+yve,-150.5,0.9999999999999999,SciPy returns NaN
+yv,-150.5,1.0,SciPy returns a finite value outside the f64 bound
+yve,-150.5,1.0,SciPy returns NaN
+yv,-150.5,1.0000000000000002,SciPy returns a finite value outside the f64 bound
+yve,-150.5,1.0000000000000002,SciPy returns NaN
+yv,0.5,9.995e-321,SciPy returns -inf for a finite value
+yve,0.5,9.995e-321,SciPy returns inf for a finite value
+yv,0.5,1e-320,SciPy returns -inf for a finite value
+yve,0.5,1e-320,SciPy returns inf for a finite value
+yv,0.5,1.0005e-320,SciPy returns -inf for a finite value
+yve,0.5,1.0005e-320,SciPy returns inf for a finite value
+yv,-0.5,9.9999999999995e-311,SciPy returns a finite value outside the f64 bound
+yve,-0.5,9.9999999999995e-311,SciPy returns NaN
+yv,-0.5,1.00000000000005e-310,SciPy returns a finite value outside the f64 bound
+yve,-0.5,1.00000000000005e-310,SciPy returns NaN
+yv,-1.5,9.999999999999998e-206,SciPy returns a finite value outside the f64 bound
+yve,-1.5,9.999999999999998e-206,SciPy returns NaN
+yv,-1.5,1e-205,SciPy returns a finite value outside the f64 bound
+yve,-1.5,1e-205,SciPy returns NaN
+yv,-1.5,1.0000000000000002e-205,SciPy returns a finite value outside the f64 bound
+yve,-1.5,1.0000000000000002e-205,SciPy returns NaN
+yv,-0.75,5e-324,SciPy returns inf for a finite value
+yve,-0.75,5e-324,SciPy returns -inf for a finite value
+yv,-0.75,1e-323,SciPy returns inf for a finite value
+yve,-0.75,1e-323,SciPy returns -inf for a finite value
+yve,0.999,5e-324,SciPy returns an infinity of the opposite sign
+yve,0.999,1e-323,SciPy returns an infinity of the opposite sign
+yve,-103.89414284174268,0.01215429227888457,SciPy returns an infinity of the opposite sign
+yve,196.6313866232082,3.0765831770036187,SciPy returns an infinity of the opposite sign
+yve,-182.9869897855444,0.034774694232878725,SciPy returns an infinity of the opposite sign
+yve,153.765433344972,0.03564236369063854,SciPy returns an infinity of the opposite sign
+yve,-119.69827404816571,0.0011518618044124734,SciPy returns an infinity of the opposite sign
+yve,128.84444814763083,0.04002056956335577,SciPy returns an infinity of the opposite sign
+yve,-163.10988829353727,0.11440057548174155,SciPy returns an infinity of the opposite sign
+yve,130.2788058207592,0.03105455025587259,SciPy returns an infinity of the opposite sign
+yve,-199.462424712024,0.028943886965027626,SciPy returns an infinity of the opposite sign
+yve,-195.75458207086012,0.23144405240421528,SciPy returns an infinity of the opposite sign
+yve,-125.57792694029919,0.0010229730476243848,SciPy returns an infinity of the opposite sign
+yve,-164.0469447995068,0.004587715754152653,SciPy returns an infinity of the opposite sign
+yve,197.3889145989661,0.006764442446848209,SciPy returns an infinity of the opposite sign
+yve,-177.3854718439865,0.06446878152358917,SciPy returns an infinity of the opposite sign
+yve,104.91316535429934,0.0510178656341019,SciPy returns an infinity of the opposite sign
+yv,-200.5,1.0,SciPy returns -inf for a finite value
+yve,-200.5,1.0,SciPy returns NaN
+yve,500.0,1.0,SciPy returns an infinity of the opposite sign
+yve,301.0,1.0,SciPy returns an infinity of the opposite sign
+yve,301.0,10.0,SciPy returns an infinity of the opposite sign
+yv,-0.5,0.0,SciPy returns -inf for a finite value
+yv,-0.5,-0.0,SciPy returns -inf for a finite value
+yv,-1.5,0.0,SciPy returns inf for a finite value
+yv,-1.5,-0.0,SciPy returns inf for a finite value
+yv,-2.5,0.0,SciPy returns -inf for a finite value
+yv,-2.5,-0.0,SciPy returns -inf for a finite value
+yv,7.498942093324558e62,4216.965034285822,SciPy returns NaN
+yv,1.333521432163324e38,3.8888888888888893,SciPy returns NaN
+yv,-3.162277660168379e50,5.2250558491838786e-27,SciPy returns NaN
+yv,-5.6234132519034905e25,8.333333333333334,SciPy returns NaN
+yv,-1.333521432163324e38,9.444444444444445,SciPy returns NaN
+yv,-1.333521432163324e38,2.7777777777777777,SciPy returns NaN
+yv,5.6234132519034905e25,2.03491194526928e-8,SciPy returns NaN
+yv,-1.333521432163324e38,1778279.410038923,SciPy returns NaN
+yv,3.162277660168379e50,3.8888888888888893,SciPy returns NaN
+yv,-1e100,3.3333333333333335,SciPy returns NaN
+yv,-4.216965034285823e87,2.2222222222222223,SciPy returns NaN
+yv,-1.7782794100389227e75,0.5555555555555556,SciPy returns NaN
+yv,-1.333521432163324e38,6.666666666666667,SciPy returns NaN
+yv,4.216965034285823e87,4.444444444444445,SciPy returns NaN
+yv,-7.498942093324558e62,10.0,SciPy returns NaN
+yv,-1e100,9.444444444444445,SciPy returns NaN
+yv,5.6234132519034905e25,3.3333333333333335,SciPy returns NaN
+yv,1e100,1.1111111111111112,SciPy returns NaN
+yv,4.216965034285823e87,1.1111111111111112,SciPy returns NaN
+yv,1.7782794100389227e75,5.555555555555555,SciPy returns NaN
+yv,5.6234132519034905e25,0.00010632528562203395,SciPy returns NaN
+yv,7.498942093324558e62,1e-30,SciPy returns NaN
+yv,4.216965034285823e87,74.98942093324558,SciPy returns NaN
+yv,1.7782794100389227e75,7.222222222222222,SciPy returns NaN
+yv,-7.498942093324558e62,5.555555555555555,SciPy returns NaN
+yv,-1e100,3.8888888888888893,SciPy returns NaN
+yv,-7.498942093324558e62,2.2222222222222223,SciPy returns NaN
+yv,-1.333521432163324e38,7.453559924999296e-16,SciPy returns NaN
+yv,4.216965034285823e87,1.6666666666666667,SciPy returns NaN
+yv,-1.7782794100389227e75,1.6666666666666667,SciPy returns NaN
+yv,-5.6234132519034905e25,5.555555555555555,SciPy returns NaN
+yv,-7.498942093324558e62,2.03491194526928e-8,SciPy returns NaN
+yv,1e100,0.5555555555555556,SciPy returns NaN
+yv,1.333521432163324e38,10.0,SciPy returns NaN
+yv,5.6234132519034905e25,6.666666666666667,SciPy returns NaN
+yv,4.216965034285823e87,8.333333333333334,SciPy returns NaN
+yv,5.6234132519034905e25,5.2250558491838786e-27,SciPy returns NaN
+yv,-4.216965034285823e87,10.0,SciPy returns NaN
+yv,-1.7782794100389227e75,100000000.0,SciPy returns NaN
+yv,1e100,8.88888888888889,SciPy returns NaN
+yv,-1e100,8.88888888888889,SciPy returns NaN
+yv,1e100,3.8888888888888893,SciPy returns NaN
+yv,-7.498942093324558e62,3.894526688336012e-12,SciPy returns NaN
+yv,1e100,100000000.0,SciPy returns NaN
+yv,-7.498942093324558e62,1.1111111111111112,SciPy returns NaN
+yv,4.216965034285823e87,8.88888888888889,SciPy returns NaN
+yv,-1e100,1778279.410038923,SciPy returns NaN
+yv,-1.333521432163324e38,3.894526688336012e-12,SciPy returns NaN
+yv,-5.6234132519034905e25,5.0,SciPy returns NaN
+yv,-1.7782794100389227e75,5.0,SciPy returns NaN
+yv,1.7782794100389227e75,1.1111111111111112,SciPy returns NaN
+yv,4.216965034285823e87,1e-30,SciPy returns NaN
+yv,-7.498942093324558e62,5.0,SciPy returns NaN
+yv,-1e100,2.7777777777777777,SciPy returns NaN
+yv,-1.7782794100389227e75,1.1111111111111112,SciPy returns NaN
+yv,5.6234132519034905e25,9.444444444444445,SciPy returns NaN
+yv,-5.6234132519034905e25,13335214.32163324,SciPy returns NaN
+yv,4.216965034285823e87,7.222222222222222,SciPy returns NaN
+yv,-1.333521432163324e38,5.555555555555555,SciPy returns NaN
+yv,1e100,562.341325190349,SciPy returns NaN
+yv,-5.6234132519034905e25,0.00010632528562203395,SciPy returns NaN
+yv,-3.162277660168379e50,237137.37056616554,SciPy returns NaN
+yv,4.216965034285823e87,3.894526688336012e-12,SciPy returns NaN
+yv,3.162277660168379e50,5.0,SciPy returns NaN
+yv,7.498942093324558e62,74.98942093324558,SciPy returns NaN
+yv,5.6234132519034905e25,1.6666666666666667,SciPy returns NaN
+yv,-5.6234132519034905e25,0.5555555555555556,SciPy returns NaN
+yv,5.6234132519034905e25,100000000.0,SciPy returns NaN
+yv,1.7782794100389227e75,1778279.410038923,SciPy returns NaN
+yv,1.333521432163324e38,2.03491194526928e-8,SciPy returns NaN
+yv,-1.7782794100389227e75,74.98942093324558,SciPy returns NaN
+yv,-5.6234132519034905e25,6.666666666666667,SciPy returns NaN
+yv,7.498942093324558e62,31622.776601683792,SciPy returns NaN
+yv,-1.333521432163324e38,2.7301208627090664e-23,SciPy returns NaN
+yv,1e100,4.444444444444445,SciPy returns NaN
+yv,-1.333521432163324e38,1.4265033982676943e-19,SciPy returns NaN
+yv,-1.7782794100389227e75,7.453559924999296e-16,SciPy returns NaN
+yv,7.498942093324558e62,7.453559924999296e-16,SciPy returns NaN
+yv,5.6234132519034905e25,2.2222222222222223,SciPy returns NaN
+yv,-4.216965034285823e87,4.444444444444445,SciPy returns NaN
+yv,7.498942093324558e62,7.777777777777779,SciPy returns NaN
+yv,-1e100,13335214.32163324,SciPy returns NaN
+yv,1.333521432163324e38,7.453559924999296e-16,SciPy returns NaN
+yv,1.7782794100389227e75,6.111111111111112,SciPy returns NaN
+yv,4.216965034285823e87,3.8888888888888893,SciPy returns NaN
+yv,4.216965034285823e87,2.03491194526928e-8,SciPy returns NaN
+yv,-4.216965034285823e87,5.555555555555555,SciPy returns NaN
+yv,-1.7782794100389227e75,2.2222222222222223,SciPy returns NaN
+yv,1.333521432163324e38,13335214.32163324,SciPy returns NaN
+yv,-1.333521432163324e38,10.0,SciPy returns NaN
+yv,3.162277660168379e50,100000000.0,SciPy returns NaN
+yv,-1e100,3.894526688336012e-12,SciPy returns NaN
+yv,-1.333521432163324e38,2.03491194526928e-8,SciPy returns NaN
+yv,1e100,7.777777777777779,SciPy returns NaN
+yv,-5.6234132519034905e25,5.2250558491838786e-27,SciPy returns NaN
+yv,-1.333521432163324e38,100000000.0,SciPy returns NaN
+yv,1e100,1.6666666666666667,SciPy returns NaN
+yv,5.6234132519034905e25,1.4265033982676943e-19,SciPy returns NaN
+yv,1.333521432163324e38,74.98942093324558,SciPy returns NaN
+yv,-1.7782794100389227e75,8.88888888888889,SciPy returns NaN
+yv,3.162277660168379e50,8.333333333333334,SciPy returns NaN
+yv,4.216965034285823e87,2.2222222222222223,SciPy returns NaN
+yv,-4.216965034285823e87,1.6666666666666667,SciPy returns NaN
+yv,-5.6234132519034905e25,8.88888888888889,SciPy returns NaN
+yv,1.7782794100389227e75,2.2222222222222223,SciPy returns NaN
+yv,-7.498942093324558e62,3.3333333333333335,SciPy returns NaN
+yv,7.498942093324558e62,3.3333333333333335,SciPy returns NaN
+yv,7.498942093324558e62,7.222222222222222,SciPy returns NaN
+yv,4.216965034285823e87,0.00010632528562203395,SciPy returns NaN
+yv,1.333521432163324e38,5.555555555555555,SciPy returns NaN
+yv,3.162277660168379e50,4.444444444444445,SciPy returns NaN
+yv,7.498942093324558e62,6.666666666666667,SciPy returns NaN
+yv,-3.162277660168379e50,6.666666666666667,SciPy returns NaN
+yv,-3.162277660168379e50,1.1111111111111112,SciPy returns NaN
+yv,7.498942093324558e62,10.0,SciPy returns NaN
+yv,4.216965034285823e87,10.0,SciPy returns NaN
+yv,-1.333521432163324e38,1.6666666666666667,SciPy returns NaN
+yv,-4.216965034285823e87,1778279.410038923,SciPy returns NaN
+yv,-7.498942093324558e62,8.333333333333334,SciPy returns NaN
+yv,-4.216965034285823e87,8.333333333333334,SciPy returns NaN
+yv,-7.498942093324558e62,4.444444444444445,SciPy returns NaN
+yv,1e100,7.222222222222222,SciPy returns NaN
+yv,-1e100,5.0,SciPy returns NaN
+yv,-1.7782794100389227e75,3.894526688336012e-12,SciPy returns NaN
+yv,5.6234132519034905e25,5.0,SciPy returns NaN
+yv,-1.333521432163324e38,1e-30,SciPy returns NaN
+yv,-5.6234132519034905e25,100000000.0,SciPy returns NaN
+yv,1e100,5.2250558491838786e-27,SciPy returns NaN
+yv,-1.7782794100389227e75,4216.965034285822,SciPy returns NaN
+yv,5.6234132519034905e25,2.7777777777777777,SciPy returns NaN
+yv,-4.216965034285823e87,31622.776601683792,SciPy returns NaN
+yv,1.333521432163324e38,1e-30,SciPy returns NaN
+yv,-1e100,6.666666666666667,SciPy returns NaN
+yv,-1.7782794100389227e75,1.4265033982676943e-19,SciPy returns NaN
+yv,-7.498942093324558e62,74.98942093324558,SciPy returns NaN
+yv,-5.6234132519034905e25,31622.776601683792,SciPy returns NaN
+yv,1.333521432163324e38,3.894526688336012e-12,SciPy returns NaN
+yv,-4.216965034285823e87,3.8888888888888893,SciPy returns NaN
+yv,3.162277660168379e50,1.1111111111111112,SciPy returns NaN
+yv,-3.162277660168379e50,1.4265033982676943e-19,SciPy returns NaN
+yv,1.333521432163324e38,1.4265033982676943e-19,SciPy returns NaN
+yv,1.7782794100389227e75,3.3333333333333335,SciPy returns NaN
+yv,1.7782794100389227e75,100000000.0,SciPy returns NaN
+yv,-1e100,237137.37056616554,SciPy returns NaN
+yv,-1.7782794100389227e75,7.222222222222222,SciPy returns NaN
+yv,1.7782794100389227e75,4216.965034285822,SciPy returns NaN
+yv,1.7782794100389227e75,8.333333333333334,SciPy returns NaN
+yv,-4.216965034285823e87,3.3333333333333335,SciPy returns NaN
+yv,1e100,13335214.32163324,SciPy returns NaN
+yv,-4.216965034285823e87,237137.37056616554,SciPy returns NaN
+yv,1.7782794100389227e75,0.5555555555555556,SciPy returns NaN
+yv,-1e100,0.00010632528562203395,SciPy returns NaN
+yv,-7.498942093324558e62,6.111111111111112,SciPy returns NaN
+yv,-3.162277660168379e50,7.453559924999296e-16,SciPy returns NaN
+yv,1e100,8.333333333333334,SciPy returns NaN
+yv,-1.7782794100389227e75,31622.776601683792,SciPy returns NaN
+yv,4.216965034285823e87,13335214.32163324,SciPy returns NaN
+yv,5.6234132519034905e25,4216.965034285822,SciPy returns NaN
+yv,1.333521432163324e38,4.444444444444445,SciPy returns NaN
+yv,-7.498942093324558e62,2.7301208627090664e-23,SciPy returns NaN
+yv,-7.498942093324558e62,3.8888888888888893,SciPy returns NaN
+yv,-1.333521432163324e38,1.1111111111111112,SciPy returns NaN
+yv,-1e100,4216.965034285822,SciPy returns NaN
+yv,-3.162277660168379e50,3.3333333333333335,SciPy returns NaN
+yv,3.162277660168379e50,7.222222222222222,SciPy returns NaN
+yv,-3.162277660168379e50,31622.776601683792,SciPy returns NaN
+yv,4.216965034285823e87,31622.776601683792,SciPy returns NaN
+yv,7.498942093324558e62,2.7301208627090664e-23,SciPy returns NaN
+yv,3.162277660168379e50,6.666666666666667,SciPy returns NaN
+yv,1e100,6.111111111111112,SciPy returns NaN
+yv,-1e100,10.0,SciPy returns NaN
+yv,-7.498942093324558e62,4216.965034285822,SciPy returns NaN
+yv,3.162277660168379e50,9.444444444444445,SciPy returns NaN
+yv,7.498942093324558e62,237137.37056616554,SciPy returns NaN
+yv,7.498942093324558e62,13335214.32163324,SciPy returns NaN
+yv,4.216965034285823e87,2.7777777777777777,SciPy returns NaN
+yv,-3.162277660168379e50,1.6666666666666667,SciPy returns NaN
+yv,-1e100,1.1111111111111112,SciPy returns NaN
+yv,3.162277660168379e50,2.03491194526928e-8,SciPy returns NaN
+yv,1.7782794100389227e75,8.88888888888889,SciPy returns NaN
+yv,-5.6234132519034905e25,2.7301208627090664e-23,SciPy returns NaN
+yv,1.333521432163324e38,100000000.0,SciPy returns NaN
+yv,-5.6234132519034905e25,562.341325190349,SciPy returns NaN
+yv,7.498942093324558e62,5.0,SciPy returns NaN
+yv,-7.498942093324558e62,237137.37056616554,SciPy returns NaN
+yv,-5.6234132519034905e25,1.1111111111111112,SciPy returns NaN
+yv,4.216965034285823e87,6.666666666666667,SciPy returns NaN
+yv,3.162277660168379e50,31622.776601683792,SciPy returns NaN
+yv,1.333521432163324e38,9.444444444444445,SciPy returns NaN
+yv,5.6234132519034905e25,10.0,SciPy returns NaN
+yv,3.162277660168379e50,1.6666666666666667,SciPy returns NaN
+yv,7.498942093324558e62,3.894526688336012e-12,SciPy returns NaN
+yv,-1e100,31622.776601683792,SciPy returns NaN
+yv,-3.162277660168379e50,2.7777777777777777,SciPy returns NaN
+yv,1.7782794100389227e75,7.453559924999296e-16,SciPy returns NaN
+yv,1.333521432163324e38,31622.776601683792,SciPy returns NaN
+yv,7.498942093324558e62,8.88888888888889,SciPy returns NaN
+yv,7.498942093324558e62,1778279.410038923,SciPy returns NaN
+yv,5.6234132519034905e25,1e-30,SciPy returns NaN
+yv,5.6234132519034905e25,2.7301208627090664e-23,SciPy returns NaN
+yv,1.7782794100389227e75,31622.776601683792,SciPy returns NaN
+yv,1e100,1.4265033982676943e-19,SciPy returns NaN
+yv,-1e100,8.333333333333334,SciPy returns NaN
+yv,1.333521432163324e38,7.222222222222222,SciPy returns NaN
+yv,-7.498942093324558e62,1.6666666666666667,SciPy returns NaN
+yv,5.6234132519034905e25,1.1111111111111112,SciPy returns NaN
+yv,1.333521432163324e38,237137.37056616554,SciPy returns NaN
+yv,-1e100,0.5555555555555556,SciPy returns NaN
+yv,5.6234132519034905e25,4.444444444444445,SciPy returns NaN
+yv,-7.498942093324558e62,31622.776601683792,SciPy returns NaN
+yv,3.162277660168379e50,5.2250558491838786e-27,SciPy returns NaN
+yv,7.498942093324558e62,8.333333333333334,SciPy returns NaN
+yv,-1e100,1.6666666666666667,SciPy returns NaN
+yv,1.7782794100389227e75,4.444444444444445,SciPy returns NaN
+yv,-1.7782794100389227e75,7.777777777777779,SciPy returns NaN
+yv,1.7782794100389227e75,6.666666666666667,SciPy returns NaN
+yv,4.216965034285823e87,0.5555555555555556,SciPy returns NaN
+yv,-1e100,1.4265033982676943e-19,SciPy returns NaN
+yv,4.216965034285823e87,1.4265033982676943e-19,SciPy returns NaN
+yv,-4.216965034285823e87,562.341325190349,SciPy returns NaN
+yv,1e100,1e-30,SciPy returns NaN
+yv,1.7782794100389227e75,5.2250558491838786e-27,SciPy returns NaN
+yv,-1.7782794100389227e75,3.3333333333333335,SciPy returns NaN
+yv,-7.498942093324558e62,7.222222222222222,SciPy returns NaN
+yv,1.7782794100389227e75,1.6666666666666667,SciPy returns NaN
+yv,-1e100,2.7301208627090664e-23,SciPy returns NaN
+yv,1.333521432163324e38,2.7777777777777777,SciPy returns NaN
+yv,3.162277660168379e50,2.7301208627090664e-23,SciPy returns NaN
+yv,-7.498942093324558e62,0.5555555555555556,SciPy returns NaN
+yv,5.6234132519034905e25,0.5555555555555556,SciPy returns NaN
+yv,-3.162277660168379e50,0.5555555555555556,SciPy returns NaN
+yv,-1e100,74.98942093324558,SciPy returns NaN
+yv,1e100,4216.965034285822,SciPy returns NaN
+yv,-1e100,7.222222222222222,SciPy returns NaN
+yv,-1.333521432163324e38,4.444444444444445,SciPy returns NaN
+yv,-1.7782794100389227e75,9.444444444444445,SciPy returns NaN
+yv,4.216965034285823e87,9.444444444444445,SciPy returns NaN
+yv,3.162277660168379e50,562.341325190349,SciPy returns NaN
+yv,1.333521432163324e38,5.2250558491838786e-27,SciPy returns NaN
+yv,7.498942093324558e62,0.00010632528562203395,SciPy returns NaN
+yv,-4.216965034285823e87,6.111111111111112,SciPy returns NaN
+yv,7.498942093324558e62,5.2250558491838786e-27,SciPy returns NaN
+yv,4.216965034285823e87,7.453559924999296e-16,SciPy returns NaN
+yv,-5.6234132519034905e25,3.8888888888888893,SciPy returns NaN
+yv,10.0,1e-30,SciPy returns -inf for a finite value
+yv,7.498942093324558e62,4.444444444444445,SciPy returns NaN
+yv,-3.162277660168379e50,2.2222222222222223,SciPy returns NaN
+yv,4.216965034285823e87,5.2250558491838786e-27,SciPy returns NaN
+yv,-1.333521432163324e38,5.0,SciPy returns NaN
+yv,-3.162277660168379e50,2.7301208627090664e-23,SciPy returns NaN
+yv,-1.333521432163324e38,4216.965034285822,SciPy returns NaN
+yv,5.6234132519034905e25,3.894526688336012e-12,SciPy returns NaN
+yv,-1.7782794100389227e75,1778279.410038923,SciPy returns NaN
+yv,-5.6234132519034905e25,237137.37056616554,SciPy returns NaN
+yv,-1.333521432163324e38,2.2222222222222223,SciPy returns NaN
+yv,-4.216965034285823e87,8.88888888888889,SciPy returns NaN
+yv,1.7782794100389227e75,10.0,SciPy returns NaN
+yv,1.7782794100389227e75,3.8888888888888893,SciPy returns NaN
+yv,-3.162277660168379e50,8.88888888888889,SciPy returns NaN
+yv,3.162277660168379e50,3.894526688336012e-12,SciPy returns NaN
+yv,1e100,9.444444444444445,SciPy returns NaN
+yv,-5.6234132519034905e25,2.2222222222222223,SciPy returns NaN
+yv,-1.333521432163324e38,237137.37056616554,SciPy returns NaN
+yv,3.162277660168379e50,6.111111111111112,SciPy returns NaN
+yv,-4.216965034285823e87,9.444444444444445,SciPy returns NaN
+yv,3.162277660168379e50,8.88888888888889,SciPy returns NaN
+yv,1.333521432163324e38,4216.965034285822,SciPy returns NaN
+yv,-1e100,2.03491194526928e-8,SciPy returns NaN
+yv,-1.7782794100389227e75,2.7777777777777777,SciPy returns NaN
+yv,1.7782794100389227e75,74.98942093324558,SciPy returns NaN
+yv,-1e100,5.555555555555555,SciPy returns NaN
+yv,-1.333521432163324e38,74.98942093324558,SciPy returns NaN
+yv,-3.162277660168379e50,8.333333333333334,SciPy returns NaN
+yv,4.216965034285823e87,2.7301208627090664e-23,SciPy returns NaN
+yv,7.498942093324558e62,9.444444444444445,SciPy returns NaN
+yv,1.333521432163324e38,0.00010632528562203395,SciPy returns NaN
+yv,7.498942093324558e62,1.6666666666666667,SciPy returns NaN
+yv,4.216965034285823e87,3.3333333333333335,SciPy returns NaN
+yv,-1e100,4.444444444444445,SciPy returns NaN
+yv,-1.333521432163324e38,7.222222222222222,SciPy returns NaN
+yv,7.498942093324558e62,3.8888888888888893,SciPy returns NaN
+yv,3.162277660168379e50,7.777777777777779,SciPy returns NaN
+yv,-4.216965034285823e87,5.2250558491838786e-27,SciPy returns NaN
+yv,1e100,5.0,SciPy returns NaN
+yv,-7.498942093324558e62,13335214.32163324,SciPy returns NaN
+yv,1.7782794100389227e75,2.03491194526928e-8,SciPy returns NaN
+yv,7.498942093324558e62,6.111111111111112,SciPy returns NaN
+yv,1.333521432163324e38,0.5555555555555556,SciPy returns NaN
+yv,7.498942093324558e62,1.1111111111111112,SciPy returns NaN
+yv,7.498942093324558e62,0.5555555555555556,SciPy returns NaN
+yv,-1.333521432163324e38,0.5555555555555556,SciPy returns NaN
+yv,1e100,2.2222222222222223,SciPy returns NaN
+yv,-4.216965034285823e87,100000000.0,SciPy returns NaN
+yv,-1.7782794100389227e75,1e-30,SciPy returns NaN
+yv,1.333521432163324e38,8.333333333333334,SciPy returns NaN
+yv,-4.216965034285823e87,2.7301208627090664e-23,SciPy returns NaN
+yv,-1.7782794100389227e75,8.333333333333334,SciPy returns NaN
+yv,4.216965034285823e87,100000000.0,SciPy returns NaN
+yv,1.7782794100389227e75,3.894526688336012e-12,SciPy returns NaN
+yv,-1e100,100000000.0,SciPy returns NaN
+yv,1e100,2.7301208627090664e-23,SciPy returns NaN
+yv,4.216965034285823e87,562.341325190349,SciPy returns NaN
+yv,4.216965034285823e87,7.777777777777779,SciPy returns NaN
+yv,-1e100,6.111111111111112,SciPy returns NaN
+yv,5.6234132519034905e25,3.8888888888888893,SciPy returns NaN
+yv,-1e100,1e-30,SciPy returns NaN
+yv,-1.7782794100389227e75,237137.37056616554,SciPy returns NaN
+yv,5.6234132519034905e25,7.453559924999296e-16,SciPy returns NaN
+yv,3.162277660168379e50,1.4265033982676943e-19,SciPy returns NaN
+yv,-7.498942093324558e62,1e-30,SciPy returns NaN
+yv,1e100,2.7777777777777777,SciPy returns NaN
+yv,-1.7782794100389227e75,13335214.32163324,SciPy returns NaN
+yv,1e100,10.0,SciPy returns NaN
+yv,5.6234132519034905e25,1778279.410038923,SciPy returns NaN
+yv,5.6234132519034905e25,7.222222222222222,SciPy returns NaN
+yv,3.162277660168379e50,1e-30,SciPy returns NaN
+yv,1.7782794100389227e75,5.0,SciPy returns NaN
+yv,3.162277660168379e50,10.0,SciPy returns NaN
+yv,-1e100,5.2250558491838786e-27,SciPy returns NaN
+yv,1.7782794100389227e75,1.4265033982676943e-19,SciPy returns NaN
+yv,1e100,0.00010632528562203395,SciPy returns NaN
+yv,-3.162277660168379e50,3.8888888888888893,SciPy returns NaN
+yv,-1e100,562.341325190349,SciPy returns NaN
+yv,-3.162277660168379e50,10.0,SciPy returns NaN
+yv,1.333521432163324e38,1778279.410038923,SciPy returns NaN
+yv,-3.162277660168379e50,100000000.0,SciPy returns NaN
+yv,5.6234132519034905e25,237137.37056616554,SciPy returns NaN
+yv,1e100,5.555555555555555,SciPy returns NaN
+yv,-5.6234132519034905e25,2.03491194526928e-8,SciPy returns NaN
+yv,-1.333521432163324e38,7.777777777777779,SciPy returns NaN
+yv,3.162277660168379e50,4216.965034285822,SciPy returns NaN
+yv,-7.498942093324558e62,562.341325190349,SciPy returns NaN
+yv,1e100,3.3333333333333335,SciPy returns NaN
+yv,-3.162277660168379e50,4216.965034285822,SciPy returns NaN
+yv,-4.216965034285823e87,3.894526688336012e-12,SciPy returns NaN
+yv,-1.7782794100389227e75,3.8888888888888893,SciPy returns NaN
+yv,1e100,237137.37056616554,SciPy returns NaN
+yv,4.216965034285823e87,4216.965034285822,SciPy returns NaN
+yv,-1.333521432163324e38,3.3333333333333335,SciPy returns NaN
+yv,1.333521432163324e38,6.111111111111112,SciPy returns NaN
+yv,-1.333521432163324e38,6.111111111111112,SciPy returns NaN
+yv,-1.7782794100389227e75,562.341325190349,SciPy returns NaN
+yv,-4.216965034285823e87,0.5555555555555556,SciPy returns NaN
+yv,-1.7782794100389227e75,5.555555555555555,SciPy returns NaN
+yv,-3.162277660168379e50,4.444444444444445,SciPy returns NaN
+yv,-5.6234132519034905e25,1778279.410038923,SciPy returns NaN
+yv,-5.6234132519034905e25,1.4265033982676943e-19,SciPy returns NaN
+yv,1.333521432163324e38,5.0,SciPy returns NaN
+yv,-3.162277660168379e50,2.03491194526928e-8,SciPy returns NaN
+yv,3.162277660168379e50,2.7777777777777777,SciPy returns NaN
+yv,-1.333521432163324e38,8.333333333333334,SciPy returns NaN
+yv,-1.7782794100389227e75,0.00010632528562203395,SciPy returns NaN
+yv,-7.498942093324558e62,100000000.0,SciPy returns NaN
+yv,-5.6234132519034905e25,1e-30,SciPy returns NaN
+yv,1e100,74.98942093324558,SciPy returns NaN
+yv,3.162277660168379e50,2.2222222222222223,SciPy returns NaN
+yv,-7.498942093324558e62,6.666666666666667,SciPy returns NaN
+yv,-3.162277660168379e50,0.00010632528562203395,SciPy returns NaN
+yv,7.498942093324558e62,100000000.0,SciPy returns NaN
+yv,-3.162277660168379e50,5.555555555555555,SciPy returns NaN
+yv,4.216965034285823e87,237137.37056616554,SciPy returns NaN
+yv,1.7782794100389227e75,7.777777777777779,SciPy returns NaN
+yv,-3.162277660168379e50,13335214.32163324,SciPy returns NaN
+yv,1.7782794100389227e75,13335214.32163324,SciPy returns NaN
+yv,-5.6234132519034905e25,4216.965034285822,SciPy returns NaN
+yv,-1.7782794100389227e75,6.111111111111112,SciPy returns NaN
+yv,1.7782794100389227e75,0.00010632528562203395,SciPy returns NaN
+yv,1e100,7.453559924999296e-16,SciPy returns NaN
+yv,-10.0,1e-30,SciPy returns -inf for a finite value
+yv,-4.216965034285823e87,1.4265033982676943e-19,SciPy returns NaN
+yv,4.216965034285823e87,6.111111111111112,SciPy returns NaN
+yv,-7.498942093324558e62,1778279.410038923,SciPy returns NaN
+yv,3.162277660168379e50,7.453559924999296e-16,SciPy returns NaN
+yv,1.333521432163324e38,2.2222222222222223,SciPy returns NaN
+yv,1.7782794100389227e75,562.341325190349,SciPy returns NaN
+yv,-4.216965034285823e87,7.777777777777779,SciPy returns NaN
+yv,-4.216965034285823e87,2.7777777777777777,SciPy returns NaN
+yv,4.216965034285823e87,5.0,SciPy returns NaN
+yv,-5.6234132519034905e25,9.444444444444445,SciPy returns NaN
+yv,-7.498942093324558e62,8.88888888888889,SciPy returns NaN
+yv,-7.498942093324558e62,1.4265033982676943e-19,SciPy returns NaN
+yv,3.162277660168379e50,0.00010632528562203395,SciPy returns NaN
+yv,-1.7782794100389227e75,10.0,SciPy returns NaN
+yv,7.498942093324558e62,2.2222222222222223,SciPy returns NaN
+yv,5.6234132519034905e25,8.333333333333334,SciPy returns NaN
+yv,-5.6234132519034905e25,3.894526688336012e-12,SciPy returns NaN
+yv,-5.6234132519034905e25,7.222222222222222,SciPy returns NaN
+yv,-5.6234132519034905e25,2.7777777777777777,SciPy returns NaN
+yv,-7.498942093324558e62,2.7777777777777777,SciPy returns NaN
+yv,-1.333521432163324e38,13335214.32163324,SciPy returns NaN
+yv,-4.216965034285823e87,7.222222222222222,SciPy returns NaN
+yv,-4.216965034285823e87,5.0,SciPy returns NaN
+yv,5.6234132519034905e25,8.88888888888889,SciPy returns NaN
+yv,-1.7782794100389227e75,2.03491194526928e-8,SciPy returns NaN
+yv,1.7782794100389227e75,237137.37056616554,SciPy returns NaN
+yv,-3.162277660168379e50,7.777777777777779,SciPy returns NaN
+yv,-7.498942093324558e62,7.453559924999296e-16,SciPy returns NaN
+yv,-7.498942093324558e62,9.444444444444445,SciPy returns NaN
+yv,-1e100,7.453559924999296e-16,SciPy returns NaN
+yv,7.498942093324558e62,2.03491194526928e-8,SciPy returns NaN
+yv,1.333521432163324e38,1.1111111111111112,SciPy returns NaN
+yv,-4.216965034285823e87,6.666666666666667,SciPy returns NaN
+yv,-5.6234132519034905e25,7.777777777777779,SciPy returns NaN
+yv,5.6234132519034905e25,6.111111111111112,SciPy returns NaN
+yv,1.333521432163324e38,2.7301208627090664e-23,SciPy returns NaN
+yv,1.333521432163324e38,3.3333333333333335,SciPy returns NaN
+yv,1e100,2.03491194526928e-8,SciPy returns NaN
+yv,-1e100,7.777777777777779,SciPy returns NaN
+yv,1.333521432163324e38,1.6666666666666667,SciPy returns NaN
+yv,-1.7782794100389227e75,5.2250558491838786e-27,SciPy returns NaN
+yv,-4.216965034285823e87,7.453559924999296e-16,SciPy returns NaN
+yv,-1.7782794100389227e75,2.7301208627090664e-23,SciPy returns NaN
+yv,-5.6234132519034905e25,10.0,SciPy returns NaN
+yv,5.6234132519034905e25,31622.776601683792,SciPy returns NaN
+yv,-3.162277660168379e50,9.444444444444445,SciPy returns NaN
+yv,-7.498942093324558e62,5.2250558491838786e-27,SciPy returns NaN
+yv,-1.333521432163324e38,0.00010632528562203395,SciPy returns NaN
+yv,5.6234132519034905e25,7.777777777777779,SciPy returns NaN
+yv,-4.216965034285823e87,0.00010632528562203395,SciPy returns NaN
+yv,5.6234132519034905e25,562.341325190349,SciPy returns NaN
+yv,-1.333521432163324e38,5.2250558491838786e-27,SciPy returns NaN
+yv,5.6234132519034905e25,13335214.32163324,SciPy returns NaN
+yv,7.498942093324558e62,562.341325190349,SciPy returns NaN
+yv,3.162277660168379e50,3.3333333333333335,SciPy returns NaN
+yv,-3.162277660168379e50,6.111111111111112,SciPy returns NaN
+yv,-3.162277660168379e50,3.894526688336012e-12,SciPy returns NaN
+yv,-4.216965034285823e87,1.1111111111111112,SciPy returns NaN
+yv,1.7782794100389227e75,9.444444444444445,SciPy returns NaN
+yv,3.162277660168379e50,0.5555555555555556,SciPy returns NaN
+yv,-1e100,2.2222222222222223,SciPy returns NaN
+yv,-1.333521432163324e38,31622.776601683792,SciPy returns NaN
+yv,4.216965034285823e87,5.555555555555555,SciPy returns NaN
+yv,-1.333521432163324e38,8.88888888888889,SciPy returns NaN
+yv,-3.162277660168379e50,7.222222222222222,SciPy returns NaN
+yv,3.162277660168379e50,5.555555555555555,SciPy returns NaN
+yv,-1.333521432163324e38,3.8888888888888893,SciPy returns NaN
+yv,3.162277660168379e50,1778279.410038923,SciPy returns NaN
+yv,1.333521432163324e38,7.777777777777779,SciPy returns NaN
+yv,1e100,3.894526688336012e-12,SciPy returns NaN
+yv,5.6234132519034905e25,74.98942093324558,SciPy returns NaN
+yv,3.162277660168379e50,237137.37056616554,SciPy returns NaN
+yv,-3.162277660168379e50,1e-30,SciPy returns NaN
+yv,7.498942093324558e62,5.555555555555555,SciPy returns NaN
+yv,7.498942093324558e62,2.7777777777777777,SciPy returns NaN
+yv,7.498942093324558e62,1.4265033982676943e-19,SciPy returns NaN
+yv,-5.6234132519034905e25,1.6666666666666667,SciPy returns NaN
+yv,-4.216965034285823e87,13335214.32163324,SciPy returns NaN
+yv,1e100,31622.776601683792,SciPy returns NaN
+yv,-1.7782794100389227e75,4.444444444444445,SciPy returns NaN
+yv,-4.216965034285823e87,1e-30,SciPy returns NaN
+yv,-5.6234132519034905e25,74.98942093324558,SciPy returns NaN
+yv,-5.6234132519034905e25,4.444444444444445,SciPy returns NaN
+yv,1.333521432163324e38,8.88888888888889,SciPy returns NaN
+yv,1.7782794100389227e75,1e-30,SciPy returns NaN
+yv,-3.162277660168379e50,1778279.410038923,SciPy returns NaN
+yv,-3.162277660168379e50,74.98942093324558,SciPy returns NaN
+yv,1.7782794100389227e75,2.7777777777777777,SciPy returns NaN
+yv,-5.6234132519034905e25,7.453559924999296e-16,SciPy returns NaN
+yv,4.216965034285823e87,1778279.410038923,SciPy returns NaN
+yv,-7.498942093324558e62,0.00010632528562203395,SciPy returns NaN
+yv,-5.6234132519034905e25,3.3333333333333335,SciPy returns NaN
+yv,-7.498942093324558e62,7.777777777777779,SciPy returns NaN
+yv,1.7782794100389227e75,2.7301208627090664e-23,SciPy returns NaN
+yv,1.333521432163324e38,562.341325190349,SciPy returns NaN
+yv,-1.333521432163324e38,562.341325190349,SciPy returns NaN
+yv,-3.162277660168379e50,5.0,SciPy returns NaN
+yv,1e100,6.666666666666667,SciPy returns NaN
+yv,-1.7782794100389227e75,6.666666666666667,SciPy returns NaN
+yv,-4.216965034285823e87,74.98942093324558,SciPy returns NaN
+yv,-4.216965034285823e87,4216.965034285822,SciPy returns NaN
+yv,3.162277660168379e50,13335214.32163324,SciPy returns NaN
+yv,1e100,1778279.410038923,SciPy returns NaN
+yv,5.6234132519034905e25,5.555555555555555,SciPy returns NaN
+yv,-4.216965034285823e87,2.03491194526928e-8,SciPy returns NaN
+yv,1.333521432163324e38,6.666666666666667,SciPy returns NaN
+yv,3.162277660168379e50,74.98942093324558,SciPy returns NaN
+yv,-5.6234132519034905e25,6.111111111111112,SciPy returns NaN
+yv,-3.162277660168379e50,562.341325190349,SciPy returns NaN
