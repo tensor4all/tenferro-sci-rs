@@ -133,6 +133,10 @@
 //! | `tandg(x)` | [`tandg`] | 1e-30 |
 //! | `cotdg(x)` | [`cotdg`] | 1e-30 |
 //! | `radian(d, m, s)` | [`radian`] | 1e-30 |
+//! | `boxcox(x, lmbda)` | [`boxcox`] | relative, `ε` = `f64` epsilon or `2^-106`, `z = lmbda ln x`: `f64` `ε (4 + 3 max(z, 0))`; `Df64` `4e-30 + 16 ε max(z, 0)`; both plus `2e-323` absolute |
+//! | `boxcox1p(x, lmbda)` | [`boxcox1p`] | as `boxcox`, `z = lmbda ln(1 + x)` |
+//! | `inv_boxcox(y, lmbda)` | [`inv_boxcox`] | relative, `w = ln(1 + lmbda y)/lmbda`: `f64` `ε (4 + 5 abs(w))`; `Df64` `4e-30 + 16 ε abs(w)` |
+//! | `inv_boxcox1p(y, lmbda)` | [`inv_boxcox1p`] | as `inv_boxcox` with `max(w, 0)` for `abs(w)` |
 //! | `exp2(x)` | [`exp2`] | 1e-30 |
 //! | `exp10(x)` | [`exp10`] | 1e-30 |
 //! | `cbrt(x)` | [`cbrt`] | 1e-30 |
@@ -203,7 +207,11 @@
 //! | `lqn(n, x)` | [`lqn`] | 2e-29 for `Q_n`; the derivative loses a factor `1/abs(1 - x^2)`; at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `lqmn(m, n, x)` | [`lqmn`] | 2e-29, with a factor `1/abs(1 - x^2)^m` (`m + 1` for the derivative); at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `jve(v,x)` (`cyl_bessel_je`) | [`jve`] | Real-input scale is one; shares [`jv`] domain, accuracy and zero signs |
+//! | `lmbda(v, x)` | [`lmbda`] | Both arrays; f64 and Df64; even in `x`, so negative `x` is accepted; bound in [`lmbda`] |
 //! | `jv(v,x)` (`cyl_bessel_j`) | [`jv`] | Real inputs, f64 and Df64; condition-aware reference-grid bound and zero conventions in [`jv`] |
+//! | `jvp(v, x, n)` | [`jvp`] | Real inputs, f64 and Df64; the bounds of [`jv`] for the `n + 1` terms of DLMF 10.6.7, absolute where they cancel (see [`jvp`]); `n <= 1023` |
+//! | `jvp`, `yvp`, `ivp`, `kvp`, `h1vp`, `h2vp` (complex `z`) | [`complex::jvp`], [`complex::yvp`], [`complex::ivp`], [`complex::kvp`], [`complex::h1vp`], [`complex::h2vp`] | `f64` sum of the AMOS values (DLMF 10.6.7, 10.29.5), bound in [`complex::jvp`]; `Df64`: documented `f64` fallback; `n <= 1023` |
+//! | `yvp`, `ivp`, `kvp` (real `x`) | not provided yet: they wait for the real-order `yv`, `iv`, `kv` (#13) | - |
 //! | `jv(v, z)`, `jve(v, z)` (complex) | [`complex::jv`], [`complex::jve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `yv(v, z)`, `yve(v, z)` (complex) | [`complex::yv`], [`complex::yve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `iv(v, z)`, `ive(v, z)` (complex) | [`complex::iv`], [`complex::ive`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
@@ -386,7 +394,7 @@
 #![warn(missing_docs)]
 
 mod bessel_real;
-pub use bessel_real::{besselpoly, jv, jve};
+pub use bessel_real::{besselpoly, jv, jve, jvp};
 
 mod bessel_ratio;
 mod chi_square;
@@ -426,6 +434,7 @@ pub use gauss_roots::{
     roots_sh_chebyt, roots_sh_chebyu, roots_sh_jacobi, roots_sh_legendre,
 };
 pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
+mod lmbda;
 pub use kolmogorov::{
     kolmogc, kolmogci, kolmogi, kolmogorov, kolmogp, smirnov, smirnovc, smirnovci, smirnovi,
     smirnovp,
@@ -434,6 +443,7 @@ pub use legendre_derivatives::{
     assoc_laguerre, assoc_legendre_p_all, legendre_p_all, sph_harm_y, sph_harm_y_all,
     sph_legendre_p_all, LegendreAllError,
 };
+pub use lmbda::{lmbda, LmbdaError};
 pub use poisson::{pdtr, pdtrc, pdtri};
 pub use powm1::powm1;
 pub use real::{Real, Strategy};
@@ -1776,6 +1786,112 @@ pub fn exp10<T: Real>(x: T) -> T {
     match T::STRATEGY {
         Strategy::F64Kernels => k64(10.0_f64.powf(x.approx_f64())),
         Strategy::Adaptive => generic::elementary::exp10(x),
+    }
+}
+
+/// The Box-Cox transform `(x^lmbda - 1)/lmbda`, `ln x` for `lmbda = 0`
+/// (`scipy.special.boxcox`).
+///
+/// NaN for `x < 0` and for NaN arguments. At `x = 0` (either sign) the result
+/// is `-1/lmbda` for `lmbda > 0` and `-∞` otherwise. Infinite `lmbda` gives
+/// SciPy's values (NaN for `x >= 1` with `+∞`, and for `x < 1` with `-∞`).
+/// For `f64` and `abs(lmbda) < 1e-19` the result is `ln x`, except at `x = 0`
+/// and `x = +∞`, where SciPy returns an infinity also where `-1/lmbda` is the
+/// value. The accuracy of both types is in the
+/// [crate documentation](crate#scipy-mapping).
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::boxcox;
+///
+/// assert!((boxcox(3.0_f64, 2.0) - 4.0).abs() < 1e-14);
+/// assert_eq!(boxcox(1.0_f64, 0.0), 0.0);
+/// assert_eq!(boxcox(0.0_f64, 2.0), -0.5);
+/// assert_eq!(boxcox(0.0_f64, -2.0), f64::NEG_INFINITY);
+/// assert!(boxcox(-1.0_f64, 2.0).is_nan());
+/// ```
+pub fn boxcox<T: Real>(x: T, lmbda: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::boxcox::boxcox(x.approx_f64(), lmbda.approx_f64())),
+        Strategy::Adaptive => generic::boxcox::boxcox(x, lmbda),
+    }
+}
+
+/// The Box-Cox transform of `1 + x`, `((1 + x)^lmbda - 1)/lmbda`, `ln(1 + x)`
+/// for `lmbda = 0` (`scipy.special.boxcox1p`), accurate for small `x`.
+///
+/// NaN for `x < -1`; at `x = -1` as [`boxcox`] at 0. `boxcox1p(-0, lmbda)`
+/// is `-0`. Accuracy and other special values as for [`boxcox`].
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::boxcox1p;
+///
+/// assert_eq!(boxcox1p(1e-300_f64, 2.0), 1e-300);
+/// assert_eq!(boxcox1p(-1.0_f64, 4.0), -0.25);
+/// assert!(boxcox1p(-2.0_f64, 1.0).is_nan());
+/// ```
+pub fn boxcox1p<T: Real>(x: T, lmbda: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::boxcox::boxcox1p(x.approx_f64(), lmbda.approx_f64())),
+        Strategy::Adaptive => generic::boxcox::boxcox1p(x, lmbda),
+    }
+}
+
+/// The inverse of [`boxcox`], `(1 + lmbda y)^(1/lmbda)`, `e^y` for
+/// `lmbda = 0` (`scipy.special.inv_boxcox`).
+///
+/// NaN where `1 + lmbda y < 0` (outside the range of the transform) and for
+/// NaN arguments. At `1 + lmbda y = 0` the result is 0 for `lmbda > 0` and
+/// `+∞` for `lmbda < 0`; the same is returned where `1 + lmbda y < 0` but the
+/// product `lmbda y` rounds to -1 in the scalar type (`y = -1/lmbda`
+/// rounded). Where `1 + lmbda y > 0` although the product rounds to -1, the
+/// (small or large) value is returned; SciPy returns the edge value there.
+/// Infinite arguments give SciPy's values.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::inv_boxcox;
+///
+/// assert!((inv_boxcox(4.0_f64, 2.0) - 3.0).abs() < 1e-15);
+/// assert_eq!(inv_boxcox(-0.5_f64, 2.0), 0.0);
+/// assert!(inv_boxcox(-1.0_f64, 2.0).is_nan());
+/// // -1/3 rounded to f64 lies inside the range: 1 + 3 y = 2^-54.
+/// let x = inv_boxcox(-1.0_f64 / 3.0, 3.0);
+/// assert!((x - 3.815e-6).abs() < 1e-9);
+/// ```
+pub fn inv_boxcox<T: Real>(y: T, lmbda: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::boxcox::inv_boxcox(y.approx_f64(), lmbda.approx_f64())),
+        Strategy::Adaptive => generic::boxcox::inv_boxcox(y, lmbda),
+    }
+}
+
+/// The inverse of [`boxcox1p`], `(1 + lmbda y)^(1/lmbda) - 1`, `e^y - 1` for
+/// `lmbda = 0` (`scipy.special.inv_boxcox1p`), accurate for small results.
+///
+/// The domain and the edge of the range are those of [`inv_boxcox`], with the
+/// values -1 and `+∞` there. `inv_boxcox1p(-0, lmbda)` is `-0`.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::inv_boxcox1p;
+///
+/// assert_eq!(inv_boxcox1p(1e-300_f64, 2.0), 1e-300);
+/// assert_eq!(inv_boxcox1p(-0.5_f64, 2.0), -1.0);
+/// assert!(inv_boxcox1p(-1.0_f64, 2.0).is_nan());
+/// ```
+pub fn inv_boxcox1p<T: Real>(y: T, lmbda: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::boxcox::inv_boxcox1p(
+            y.approx_f64(),
+            lmbda.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::boxcox::inv_boxcox1p(y, lmbda),
     }
 }
 

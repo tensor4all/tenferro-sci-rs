@@ -284,6 +284,16 @@ jobs:
       - name: Require that every suite ran tests
         run: python3 scripts/assert_tests_ran.py test.log crates/tsci-specials/tests
 
+  complex-erf-nonfinite-reference:
+    name: complex erf non-finite reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the recorded SciPy results and the limit rules
+        run: uv run scripts/gen_complex_erf_nonfinite_reference.py --check
+
   incomplete-beta-reference:
     name: incomplete beta reference data (SciPy 1.16.3)
     if: inputs.tenferro == 'release'
@@ -343,6 +353,36 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check the mathematical fixtures and SciPy parity
         run: uv run scripts/gen_specials_convenience_reference.py --check
+
+  tsci-specials-bessel-derivative-reference:
+    name: tsci-specials Bessel-derivative reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mpmath derivatives, tolerances and separate SciPy parity
+        run: uv run scripts/gen_bessel_derivative_reference.py --check
+
+  tsci-specials-lmbda-reference:
+    name: tsci-specials lmbda references (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mathematical fixtures and SciPy values
+        run: uv run scripts/gen_lmbda_reference.py --check
+
+  tsci-specials-boxcox-reference:
+    name: tsci-specials Box-Cox reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical references and SciPy parity
+        run: uv run scripts/gen_boxcox_reference.py --check
 
   extra-specials-reference:
     name: polygamma and extra-special reference data (SciPy 1.16.3)

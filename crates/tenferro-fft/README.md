@@ -59,8 +59,12 @@ first plan of an installation can trigger: other code must call
 `fftw_init_threads`, or create a plan, before it plans concurrently with
 tenferro.
 
-Plans use FFTW's unaligned mode so cached plans can execute on Rust lane
-buffers of different alignments, which can limit FFTW's use of SIMD.
+Contiguous complex-to-complex transforms cache two FFTW plans per shape: one
+for buffers with FFTW's SIMD alignment class 0 and one in FFTW's unaligned mode
+for all others. Both are made when the entry is first used, so a later buffer of
+the other class plans nothing, at the price of planning twice then (noticeable
+with `FftwPlanning::Measure`). Other plans use the unaligned mode, which can
+limit FFTW's use of SIMD.
 FFTW threads and tenferro lane parallelism never nest. A transform whose lanes
 can occupy every engine thread runs them in parallel with single-threaded FFTW
 plans; otherwise it runs as one job with FFTW's threads. FFTW starts its

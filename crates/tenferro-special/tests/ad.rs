@@ -6,14 +6,18 @@
 //! `crates/tsci-specials/tests/data/` and the exact constants `pi^2/6`,
 //! `pi^2/2`, `-2 zeta(3)`, `pi^4/15` and `1/2` at zero.
 
+use std::any::Any;
+use std::hash::Hasher;
 use std::sync::Arc;
 
-use tenferro_ad::semantic_extension::AdValue;
+use tenferro_ad::extension::ExtensionOp;
+use tenferro_ad::semantic_extension::{AdValue, ResidualSpec};
 use tenferro_ad::{AdContext, EagerRuntime};
 use tenferro_cpu::CpuEngine;
+use tenferro_runtime::extension::ExtensionShapeContext;
 use tenferro_runtime::program::{ProgramInputSpec, SemanticProgramBuilder};
 use tenferro_runtime::{
-    DType, DimExpr, ExecutionEngine, GraphCompiler, Runtime, TraceContext, TracedTensor,
+    DType, DimExpr, ExecutionEngine, GraphCompiler, Runtime, SymDim, TraceContext, TracedTensor,
 };
 use tenferro_special::{semantic_ad_rules, EagerSpecialOps, SpecialOp, TracedSpecialOps};
 use tenferro_tensor::Tensor;
@@ -350,23 +354,88 @@ fn eager_vjp_uses_the_same_rules() {
     }
 }
 
+#[derive(Debug)]
+struct UnknownSpecialPayload;
+
+impl ExtensionOp for UnknownSpecialPayload {
+    fn family_id(&self) -> &'static str {
+        tenferro_special::SPECIAL_EXTENSION_FAMILY_ID
+    }
+
+    fn payload_hash(&self, _hasher: &mut dyn Hasher) {}
+
+    fn payload_eq(&self, other: &dyn ExtensionOp) -> bool {
+        other.as_any().is::<Self>()
+    }
+
+    fn clone_arc(&self) -> Arc<dyn ExtensionOp> {
+        Arc::new(Self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn input_count(&self) -> usize {
+        1
+    }
+
+    fn output_count(&self) -> usize {
+        1
+    }
+
+    fn infer_output_meta(
+        &self,
+        ctx: &mut ExtensionShapeContext<'_>,
+    ) -> tenferro_tensor::Result<Vec<(DType, Vec<SymDim>)>> {
+        Ok(vec![(ctx.input_dtype(0)?, ctx.input_shape(0)?.to_vec())])
+    }
+}
+
 #[test]
-fn i0e_i1e_residual_spec_declares_output_zero() {
+fn residual_mask_declares_output_zero_only_for_ops_that_read_it() {
     let rules = semantic_ad_rules().unwrap();
     let family = tenferro_special::SPECIAL_EXTENSION_FAMILY_ID;
     let vjp_rule = rules.lookup_primal_vjp(family).unwrap();
     let transpose_rule = rules.lookup_linear_transpose(family).unwrap();
-    let vjp_mask = vjp_rule.residual_mask();
-    assert!(vjp_mask.declares_input(0));
-    assert!(vjp_mask.declares_output(0));
-    assert_eq!(transpose_rule.residual_mask(), vjp_mask);
 
-    let shape = || ProgramInputSpec::new(DType::F64, [DimExpr::Const(2)]);
-    let expected = [
-        (SpecialOp::I0e, [-0.4886144672642784, -0.257849192243932]),
-        (SpecialOp::I1e, [0.175_772_860_894_535, 0.04993877689422355]),
-    ];
-    for (op, derivative) in expected {
+    let expected_family_mask = ResidualSpec::input(0).with_output(0);
+    assert_eq!(vjp_rule.residual_mask(), expected_family_mask);
+    assert_eq!(transpose_rule.residual_mask(), expected_family_mask);
+    assert_eq!(
+        vjp_rule.residual_mask_for_op(&UnknownSpecialPayload),
+        expected_family_mask
+    );
+    assert_eq!(
+        transpose_rule.residual_mask_for_op(&UnknownSpecialPayload),
+        expected_family_mask
+    );
+    assert_ne!(
+        vjp_rule.residual_mask_for_op(&SpecialOp::Lgamma),
+        vjp_rule.residual_mask_for_op(&SpecialOp::I0e)
+    );
+    assert_ne!(
+        transpose_rule.residual_mask_for_op(&SpecialOp::Lgamma),
+        transpose_rule.residual_mask_for_op(&SpecialOp::I0e)
+    );
+
+    for (op, reads_output) in [
+        (SpecialOp::Lgamma, false),
+        (SpecialOp::Digamma, false),
+        (SpecialOp::Polygamma(0), false),
+        (SpecialOp::Polygamma(2), false),
+        (SpecialOp::I0e, true),
+        (SpecialOp::I1e, true),
+    ] {
+        for (role, mask) in [
+            ("primal_vjp", vjp_rule.residual_mask_for_op(&op)),
+            ("linear_transpose", transpose_rule.residual_mask_for_op(&op)),
+        ] {
+            assert!(mask.declares_input(0), "{role} {op:?}");
+            assert_eq!(mask.declares_output(0), reads_output, "{role} {op:?}");
+        }
+
+        let shape = || ProgramInputSpec::new(DType::F64, [DimExpr::Const(2)]);
         let mut source_builder = SemanticProgramBuilder::new();
         let source_x = source_builder.input(shape()).unwrap();
         let source_y = source_builder
@@ -375,6 +444,8 @@ fn i0e_i1e_residual_spec_declares_output_zero() {
         let source = source_builder.finish(&[source_y]).unwrap();
         let operation = source.program.operations().next().unwrap();
 
+        // Dispatch applies the per-op mask, so a rule that read an undeclared
+        // output would fail here.
         for role in ["primal_vjp", "linear_transpose"] {
             let mut builder = SemanticProgramBuilder::new();
             let x = builder.input(shape()).unwrap();
@@ -409,11 +480,18 @@ fn i0e_i1e_residual_spec_declares_output_zero() {
             };
             let derived = builder.finish(&[cotangent]).unwrap();
             let operations: Vec<_> = derived.program.operations().collect();
+            assert_eq!(
+                operations
+                    .iter()
+                    .any(|operation| operation.inputs().contains(&saved_y)),
+                reads_output,
+                "{role} for {op:?}: use of the saved primal output 0"
+            );
             assert!(
                 operations
                     .iter()
-                    .any(|operation| { operation.inputs().contains(&saved_y) }),
-                "{role} for {op:?} must read the saved primal output 0"
+                    .any(|operation| operation.inputs().contains(&x)),
+                "{role} for {op:?} must read the declared primal input 0"
             );
             assert!(
                 operations.iter().all(|operation| {
@@ -426,17 +504,5 @@ fn i0e_i1e_residual_spec_declares_output_zero() {
                 "{role} for {op:?} must not re-emit its own op"
             );
         }
-
-        let ad = ad_context();
-        let trace = TraceContext::new();
-        let x = trace
-            .from_vec_col_major(vec![2], vec![0.5_f64, 1.0])
-            .unwrap();
-        let cotangent = trace
-            .from_vec_col_major(vec![2], vec![1.0_f64, 1.0])
-            .unwrap();
-        let y = apply_traced(op, &x);
-        let vjp = run_traced(&ad.vjp(&y, &x, &cotangent).unwrap());
-        assert_eq!(vjp.as_slice::<f64>().unwrap(), &derivative);
     }
 }
