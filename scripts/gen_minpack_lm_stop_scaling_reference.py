@@ -60,11 +60,6 @@ def rooted_jac(x):
     return np.array([[3.0 * x[0] * x[0] + 1.0, SMALL * d], [SMALL, SMALL * d]])
 
 
-def rootless(x):
-    h = hinge_square(x[1])
-    return np.array([x[0] * x[0] * x[0] + x[0] - 1.0 + SMALL * h, SMALL * (h - 0.25) + SMALL * x[0]])
-
-
 # The third variable is unused, so its column is zero from the start.
 def unused(x):
     return np.array([np.arctan(4.69 * x[0]) + 1.4 * x[1], np.arctan(4.69 * x[1]) - 1.4 * x[0] * x[0] + 0.3, 0.5])
@@ -78,28 +73,36 @@ def unused_jac(x):
     ])
 
 
-def square_plus_hundredth(x):
-    return np.array([x[0] * x[0] + 0.01])
+# One variable and a constant second residual. The first trial is rejected with
+# an actual reduction of exactly zero and a predicted one of 1/offset^2; the
+# cosine between the residual and the column is 1/offset.
+def offset_1e9(x):
+    return np.array([x[0] - 1.0, 1e9])
 
 
-def square_plus_hundredth_jac(x):
-    return np.array([[2.0 * x[0]]])
+def offset_1e18(x):
+    return np.array([x[0] - 1.0, 1e18])
 
 
-def three_points(x):
-    return np.array([x[0] - 1.0, x[0] + 1.0, x[0] - 0.5])
+def offset_jac(x):
+    return np.array([[1.0], [0.0]])
 
 
-def three_points_jac(x):
-    return np.array([[1.0], [1.0], [1.0]])
+# With factor 1e-17 the first radius is below the spacing of doubles at x0.
+def short_step(x):
+    return np.array([x[0] - 1.000001])
+
+
+def short_step_jac(x):
+    return np.array([[1.0]])
 
 
 SYSTEMS = {
     "rooted": (rooted, rooted_jac),
-    "rootless": (rootless, rooted_jac),
     "unused": (unused, unused_jac),
-    "square_plus_hundredth": (square_plus_hundredth, square_plus_hundredth_jac),
-    "three_points": (three_points, three_points_jac),
+    "offset_1e9": (offset_1e9, offset_jac),
+    "offset_1e18": (offset_1e18, offset_jac),
+    "short_step": (short_step, short_step_jac),
 }
 
 # id, group, system, api, mode, factor, zero tolerances, maxfev, x0
@@ -109,18 +112,18 @@ CASES = [
     ("scale_least_squares", "scale", "rooted", "least_squares", "jac", 100.0, False, None, [0.14, 0.58]),
     ("radius_leastsq", "radius", "unused", "leastsq", "jac", 3.0, False, None, [1.1, 0.16, 0.0]),
     ("radius_root", "radius", "unused", "root", "jac", 3.0, False, None, [1.1, 0.16, 0.0]),
-    ("stop_6_leastsq_free", "stop", "square_plus_hundredth", "leastsq", "jac", 1.0, True, None, [0.3]),
-    ("stop_6_leastsq_cap", "stop", "square_plus_hundredth", "leastsq", "jac", 1.0, True, 18, [0.3]),
-    ("stop_6_root_free", "stop", "square_plus_hundredth", "root", "jac", 1.0, True, None, [0.3]),
-    ("stop_6_root_cap", "stop", "square_plus_hundredth", "root", "jac", 1.0, True, 18, [0.3]),
-    ("stop_7_leastsq_free", "stop", "rootless", "leastsq", "jac", 1.0, True, None, [2.12, -1.8]),
-    ("stop_7_leastsq_cap", "stop", "rootless", "leastsq", "jac", 1.0, True, 9, [2.12, -1.8]),
-    ("stop_7_root_free", "stop", "rootless", "root", "jac", 1.0, True, None, [2.12, -1.8]),
-    ("stop_7_root_cap", "stop", "rootless", "root", "jac", 1.0, True, 9, [2.12, -1.8]),
-    ("stop_8_leastsq_free", "stop", "three_points", "leastsq", "jac", 1.0, True, None, [-0.7]),
-    ("stop_8_leastsq_cap", "stop", "three_points", "leastsq", "jac", 1.0, True, 4, [-0.7]),
-    ("stop_8_root_free", "stop", "three_points", "root", "jac", 1.0, True, None, [-0.7]),
-    ("stop_8_root_cap", "stop", "three_points", "root", "jac", 1.0, True, 4, [-0.7]),
+    ("stop_6_leastsq_free", "stop", "offset_1e9", "leastsq", "jac", 100.0, True, None, [2.0]),
+    ("stop_6_leastsq_cap", "stop", "offset_1e9", "leastsq", "jac", 100.0, True, 2, [2.0]),
+    ("stop_6_root_free", "stop", "offset_1e9", "root", "jac", 100.0, True, None, [2.0]),
+    ("stop_6_root_cap", "stop", "offset_1e9", "root", "jac", 100.0, True, 2, [2.0]),
+    ("stop_7_leastsq_free", "stop", "short_step", "leastsq", "jac", 1e-17, True, None, [1.0]),
+    ("stop_7_leastsq_cap", "stop", "short_step", "leastsq", "jac", 1e-17, True, 2, [1.0]),
+    ("stop_7_root_free", "stop", "short_step", "root", "jac", 1e-17, True, None, [1.0]),
+    ("stop_7_root_cap", "stop", "short_step", "root", "jac", 1e-17, True, 2, [1.0]),
+    ("stop_8_leastsq_free", "stop", "offset_1e18", "leastsq", "jac", 100.0, True, None, [2.0]),
+    ("stop_8_leastsq_cap", "stop", "offset_1e18", "leastsq", "jac", 100.0, True, 2, [2.0]),
+    ("stop_8_root_free", "stop", "offset_1e18", "root", "jac", 100.0, True, None, [2.0]),
+    ("stop_8_root_cap", "stop", "offset_1e18", "root", "jac", 100.0, True, 2, [2.0]),
 ]
 
 
