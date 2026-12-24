@@ -128,10 +128,13 @@ pub(super) const MIN_PARALLEL_ELEMENTS: usize = 32 * 1024;
 // batches and packing adjacent strided lines in place.
 const IN_PLACE_BLOCK_ELEMENTS: usize = 2048;
 
-// L2-friendly working set (in complex elements) for unscaled contiguous FFTW
-// `plan_many` batches. Bounds private planning buffers (<= 256 KiB for c64)
-// and keeps cached `howmany` counts small while still capturing direct batched
-// SIMD codelets.
+// L2-friendly working set (in complex elements) for contiguous FFTW
+// `plan_many` batches that are unscaled or threaded. Bounds private planning
+// buffers (<= 256 KiB for c64) and keeps cached `howmany` counts small while
+// still capturing direct batched SIMD codelets. A threaded plan pays for
+// dispatching FFTW's threads on every execution, which outweighs scaling a chunk
+// that has left L1. Scaled single-threaded batches keep the L1 bound: a larger
+// one measured no faster (#260).
 #[cfg(feature = "fftw")]
 const FFTW_BATCH_BLOCK_ELEMENTS: usize = 16 * 1024;
 #[cfg(feature = "fftw")]
@@ -144,11 +147,12 @@ fn fftw_batch_lanes(
     jobs: usize,
     per_job: usize,
     unit_scale: bool,
+    threaded: bool,
 ) -> usize {
     if per_job <= 1 {
         return 1;
     }
-    let block_elements = if unit_scale {
+    let block_elements = if unit_scale || threaded {
         FFTW_BATCH_BLOCK_ELEMENTS
     } else {
         IN_PLACE_BLOCK_ELEMENTS
@@ -368,8 +372,9 @@ where
         let fftw_contiguous = plans
             .fftw()
             .map(|(provider, cache)| {
+                let unit_scale = scale == T::one();
                 let batch_lanes =
-                    fftw_batch_lanes(fft_len, lanes, jobs, per_job, scale == T::one());
+                    fftw_batch_lanes(fft_len, lanes, jobs, per_job, unit_scale, fftw_threads);
                 fftw_region(fftw_threads, exec.reborrow(), || {
                     FftwContiguousPlans::plan(
                         provider,
