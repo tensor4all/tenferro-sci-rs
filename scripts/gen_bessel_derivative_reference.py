@@ -4,7 +4,10 @@
 # ///
 """Bessel-derivative references for #99: jvp, yvp, ivp, kvp, h1vp, h2vp.
 
-uv run scripts/gen_bessel_derivative_reference.py [--check]
+uv run scripts/gen_bessel_derivative_reference.py [--check] [--part first|real] [--jobs N]
+
+The rows are independent and are computed by `N` processes (default: up to 4);
+the files do not depend on `N`.
 
 Ground truth is mpmath. Each row evaluates the finite sum of DLMF 10.6.7 /
 10.29.5 at two precisions, 50 and 90 digits plus 0.9 (|Re z| + |Im z|) digits
@@ -70,6 +73,8 @@ import argparse
 import datetime
 import functools
 import math
+import multiprocessing
+import os
 from pathlib import Path
 import platform
 import sys
@@ -234,10 +239,18 @@ def dd(x):
     return f(hi), f(lo)
 
 
-def rows():
-    check_cut_convention()
-    out = []
-    for v, x, n in real_cases():
+def pool_map(function, tasks, jobs):
+    """`[function(t) for t in tasks]`, in `jobs` processes."""
+    if jobs <= 1:
+        return [function(t) for t in tasks]
+    with multiprocessing.get_context("fork").Pool(jobs) as pool:
+        return pool.map(function, tasks, chunksize=4)
+
+
+def first_row(task):
+    name, v, zz, n = task
+    if name == "real":
+        x = zz
         with mp.workdps(90):
             z = mp.mpf(x)
         ref, terms, ws = reference("jvp", v, z, n)
@@ -246,19 +259,22 @@ def rows():
         s = float(sc.jvp(v, x, n))
         ok = math.isfinite(s) and abs(mp.mpf(s) - ref) <= b
         hi, lo = dd(ref)
-        out.append(["real", f(v), f(x), "0.0", str(n), hi, lo, f(b), f(bdd), f(s), "0.0", str(int(ok))])
-    for name in MP:
-        print(f"{name} ...", file=sys.stderr, flush=True)
-        for v, zz, n in complex_cases():
-            with mp.workdps(90):
-                z = mp.mpc(zz[0], zz[1])
-            ref, terms, ws = reference(name, v, z, n)
-            b = bound(name, v, z, n, terms, ws, EPS, False)
-            s = complex(SCIPY[name](v, complex(*zz), n))
-            ok = np.isfinite(s) and abs(mp.mpc(s.real, s.imag) - ref) <= b
-            out.append([name, f(v), f(zz[0]), f(zz[1]), str(n), f(ref.real), f(ref.imag),
-                        f(b), "0.0", f(s.real), f(s.imag), str(int(ok))])
-    return out
+        return ["real", f(v), f(x), "0.0", str(n), hi, lo, f(b), f(bdd), f(s), "0.0", str(int(ok))]
+    with mp.workdps(90):
+        z = mp.mpc(zz[0], zz[1])
+    ref, terms, ws = reference(name, v, z, n)
+    b = bound(name, v, z, n, terms, ws, EPS, False)
+    s = complex(SCIPY[name](v, complex(*zz), n))
+    ok = np.isfinite(s) and abs(mp.mpc(s.real, s.imag) - ref) <= b
+    return [name, f(v), f(zz[0]), f(zz[1]), str(n), f(ref.real), f(ref.imag),
+            f(b), "0.0", f(s.real), f(s.imag), str(int(ok))]
+
+
+def rows(jobs):
+    check_cut_convention()
+    tasks = [("real", v, x, n) for v, x, n in real_cases()]
+    tasks += [(name, v, zz, n) for name in MP for v, zz, n in complex_cases()]
+    return pool_map(first_row, tasks, jobs)
 
 
 # ---------------------------------------------------------------------------
@@ -438,7 +454,39 @@ def real_derivative_cases():
     return cases
 
 
-def real_row(case):
+def near_cases():
+    """Orders next to integers (`ivp`, `kvp`) and half-integers (`yvp`), where
+    a shifted order formed with two roundings loses a term."""
+    # Sampled points at which such a sum was wrong.
+    out = [
+        ("ivp", -1.0000000000000004, 7.14999405350693e-05, 3),
+        ("ivp", -0.9999999999999989, 7.304663948335187e-06, 2),
+        ("ivp", -5.000000000000008, 0.015322253019691109, 5),
+        ("ivp", -4.000000000000745, 1.8096715604726195, 12),
+        ("yvp", -3.4999999999999862, 0.00034448484462069824, 2),
+        ("yvp", -1.4999999999998925, 7.720478895470247e-05, 7),
+    ]
+
+    def orders(offset):
+        for m in range(-6, 4):
+            base = m + offset
+            # One unit of `base` (of 1 at zero).
+            unit = math.ulp(base or 1.0)
+            for d in [unit, 4 * unit, 1e-14, 1e-10]:
+                yield base + d
+                yield base - d
+
+    combos = [(x, n) for x in [1e-5, 1e-3, 0.1, 1.0] for n in [2, 3, 5, 7]]
+    # Three of the 16 combinations of (x, n) for each order (one for `kvp`).
+    for name, offset in [("ivp", 0.0), ("yvp", 0.5)]:
+        for j, v in enumerate(orders(offset)):
+            out += [(name, v, *combos[(3 * j + t * 5) % 16]) for t in range(3)]
+    out += [("kvp", v, *combos[(5 * j) % 16]) for j, v in enumerate(orders(0.0)) if j % 4 == 0]
+    return [(name, v, 0.0, x, 0.0, n) for name, v, x, n in out]
+
+
+def real_row(task):
+    case, on_axis = task
     name, v_hi, v_lo, x_hi, x_lo, n = case
     with mp.workprec(PREC):
         v = mp.mpf(v_hi) + mp.mpf(v_lo)
@@ -460,7 +508,7 @@ def real_row(case):
         else:
             ok = str(int(value == hi))
         s = f(value)
-        if 0.1 <= x_hi <= 100 and abs(v_hi) <= 30 and n <= 6:
+        if on_axis and 0.1 <= x_hi <= 100 and abs(v_hi) <= 30 and n <= 6:
             with mp.workprec(PREC):
                 terms = [y_term(o, x)[0] if name == "yvp" else ik_term(name[0] + "v", o, x)[0]
                          for o in [v - n + 2 * i for i in range(n + 1)]]
@@ -470,14 +518,14 @@ def real_row(case):
     return [name, f(v_hi), f(v_lo), f(x_hi), f(x_lo), str(n), f(hi), f(lo), f(b), f(bdd), cb, s, ok], confirmed
 
 
-def real_rows():
-    cases = real_derivative_cases()
-    out, confirmed = [], 0
-    for case in cases:
-        row, done = real_row(case)
-        out.append(row)
-        confirmed += done
-    print(f"{len(out)} real rows, {confirmed} confirmed by differentiation", file=sys.stderr)
+def real_rows(jobs):
+    # The complex functions round the shifted order as SciPy does: they are not
+    # compared next to integers and half-integers.
+    tasks = [(case, True) for case in real_derivative_cases()]
+    tasks += [(case, False) for case in near_cases()]
+    done = pool_map(real_row, tasks, jobs)
+    out = [row for row, _ in done]
+    print(f"{len(out)} real rows, {sum(c for _, c in done)} confirmed by differentiation", file=sys.stderr)
     return out
 
 
@@ -520,9 +568,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--part", choices=["first", "real"], help="one of the two files (default: both)")
+    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
     args = parser.parse_args()
     if args.part != "first":
-        real = real_rows()
+        real = real_rows(args.jobs)
         if args.check:
             check_real(real)
         else:
@@ -536,7 +585,7 @@ def main():
                   f"{sum(r[12] == '0' and r[11] != '' for r in real)}")
     if args.part == "real":
         return
-    data = rows()
+    data = rows(args.jobs)
     if args.check:
         committed = OUT.read_text().splitlines()
         fresh = body(data).splitlines()
