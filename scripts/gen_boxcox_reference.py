@@ -321,40 +321,75 @@ def cases():
         yield "inv_boxcox1p", y, lm
 
 
-def render(date):
-    seen, rows = set(), []
+def unique_cases():
+    seen = {}
     for function, x, lm in cases():
-        item = row(function, x, lm)
-        key = (function,) + tuple(repr(item[k]) for k in ("x_hi", "x_lo", "l_hi", "l_lo"))
-        if key not in seen:
-            seen.add(key)
-            rows.append(item)
-    preamble = reference_data.header(
-        GENERATOR, scipy=scipy.__version__, numpy=np.__version__,
-        mpmath=mp.__version__, python=platform.python_version(), date=date,
-    )
-    return reference_data.write_csv(None, COLUMNS, rows, preamble=preamble), rows
+        x = x if isinstance(x, tuple) else (x, 0.0)
+        lm = lm if isinstance(lm, tuple) else (lm, 0.0)
+        seen.setdefault((function, *map(repr, (*x, *lm))), (function, x, lm))
+    return list(seen.values())
+
+
+def close(a, b, rtol):
+    """The same value, or two finite ones within `rtol` and the subnormal floor."""
+    if same_value(a, b):
+        return True
+    return math.isfinite(a) and math.isfinite(b) and abs(a - b) <= rtol * abs(b) + ATOL
+
+
+def check():
+    """Recompute every committed row from its own arguments.
+
+    The mathematical values, tolerances and notes must be reproduced exactly.
+    Some arguments and all SciPy values come from the C library or NumPy, whose
+    last digits differ between hosts, so those are compared to rounding.
+    """
+    text = DESTINATION.read_text()
+    versions = f"# scipy {scipy.__version__}, numpy {np.__version__}, mpmath {mp.__version__}, "
+    if not text.splitlines()[1].startswith(versions):
+        raise SystemExit(f"{DESTINATION}: recorded versions are not {versions!r}")
+    columns, rows = reference_data.parse_csv(text)
+    wanted = unique_cases()
+    bad = []
+    if tuple(columns) != COLUMNS or len(rows) != len(wanted):
+        raise SystemExit(f"{DESTINATION} is stale: {len(rows)} rows, expected {len(wanted)}")
+    for old, (function, x, lm) in zip(rows, wanted):
+        words = [float(old[name]) for name in ("x_hi", "x_lo", "l_hi", "l_lo")]
+        if old["function"] != function or not all(
+            close(a, b, 8 * EPS) for a, b in zip(words, (*x, *lm))
+        ):
+            bad.append((old, "arguments", (function, x, lm)))
+            continue
+        new = row(function, tuple(words[:2]), tuple(words[2:]))
+        for name in COLUMNS:
+            text_new = new[name] if isinstance(new[name], str) else repr(float(new[name]))
+            if name == "scipy":
+                # The exponential amplifies rounding by about |ln(value)|.
+                value = abs(new[name])
+                size = abs(math.log(value)) if 0 < value < INF else 0.0
+                rtol = max(new["rtol64"], EPS * (4 + 5 * size))
+                same = close(float(old[name]), new[name], rtol)
+            else:
+                same = old[name] == text_new
+            if not same:
+                bad.append((old, name, text_new))
+    if bad:
+        raise SystemExit(f"{DESTINATION} is stale: {len(bad)} cells differ, first {bad[:3]}")
+    print(f"{DESTINATION}: {len(rows)} rows up to date")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
-    args = parser.parse_args()
-    if args.check:
-        committed = DESTINATION.read_text()
-        date = committed.split("\n", 1)[0].rsplit(" ", 1)[1]
-        text, rows = render(date)
-        if text != committed:
-            old, new = committed.splitlines(), text.splitlines()
-            bad = [(a, b) for a, b in zip(old, new) if a != b]
-            raise SystemExit(
-                f"{DESTINATION} is stale: {len(old)} -> {len(new)} lines, "
-                f"{len(bad)} differ, first {bad[:3]}"
-            )
-        print(f"{DESTINATION}: {len(rows)} rows up to date")
+    if parser.parse_args().check:
+        check()
         return
-    text, rows = render(None)
-    DESTINATION.write_text(text)
+    rows = [row(*case) for case in unique_cases()]
+    preamble = reference_data.header(
+        GENERATOR, scipy=scipy.__version__, numpy=np.__version__,
+        mpmath=mp.__version__, python=platform.python_version(),
+    )
+    reference_data.write_csv(DESTINATION, COLUMNS, rows, preamble=preamble)
     notes = {}
     for item in rows:
         notes[item["note"]] = notes.get(item["note"], 0) + 1
