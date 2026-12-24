@@ -3001,3 +3001,35 @@ CPython 3.12. None is reported upstream.
 - **Upstream:** not reported.
 - **Here:** `scripts/gen_bessel_integrals_reference.py` rounds subnormal references from the
   integer number of `2^-1074`.
+
+## SciPy 1.16.3 / scipy/xsf: real-argument `yv` and `yve` (#13)
+
+- **Sources:** SciPy 1.16.3 (xsf `33768a09623689efdf7bcaf0afa167341dda0758`)
+  and scipy/xsf `92888e60c07b78ee6c6709b1d50a4f6079abf43d`, `cyl_bessel_y`
+  and `cyl_bessel_ye`. References: Arb and mpmath
+  (`scripts/gen_yv_reference.py`, `tests/data/yv/`). **Not reported.**
+- **Parity list:** every input where SciPy fails the mathematical check is in
+  `crates/tsci-specials/tests/data/yv/scipy_differences.csv`, with what SciPy
+  returns.
+- **Finite values returned as infinity:** AMOS overflows above about `1e304`
+  and for every `x` below about `2.2e-305`: `yv(0, 1e-307)` is `-inf`, the
+  value is `-450.096...`; `yv(171.5, 2)` is `-inf`, the value is `-3.036e307`.
+- **Reflection of that infinity:** `yv(-0.5, 1e-310)` is `-4.886e138`, the
+  value is `7.979e-156`; `yv(-171.5, 2)` is `-8.19e293`, the value `-6.11e-311`.
+- **`yv(-n - 1/2, 0)`** is an infinity, from the rounding of `cos(pi v)`; the
+  limit is `(-1)^n 0`.
+- **`yve` overflow has the wrong sign** in SciPy 1.16.3: `yve(10.25, 1e-100)`
+  is `+inf`, the value is negative and xsf `92888e60` returns `-inf`.
+- **Zero or NaN for finite values:** `yv(100.5, 1e9)` is `-0.0`, the value is
+  `-2.1141e-5`; `yv` and `yve` are NaN or zero at many large or tiny
+  arguments.
+- **AMOS flushes `J` early for a negative order:** the scaled reflection gives
+  `yve(-700.5, 203.25...) = 0` where the value is about `4e-292`.
+- **Here:** `f64` follows AMOS inside its range and evaluates the crate's own
+  algorithm outside it (`src/bessel_y_range.rs`).
+- **Kept from upstream:** `yv` and `yve` are NaN at `x = +inf` (the limit is
+  0) and `yve(v, 0)` is NaN.
+- **xsref `cyl_bessel_y`:** 84 rows hold NaN where the value is `-inf`, and 10
+  rows (large orders at `x = 36367.9...`) differ from the reference by up to a
+  relative `4e-11`. The test names these rows and compares them with the
+  reference.

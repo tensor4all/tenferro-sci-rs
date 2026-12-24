@@ -5,6 +5,7 @@ use super::elementary::{cospi, sinpi};
 use super::{add, div, div_tiny, ldexp, ln, mul, sqrt};
 use crate::real::{c, k, Real};
 mod binary64;
+pub(crate) mod second_kind;
 // INVARIANT: independently generated two-word coefficients retain their digits.
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod tables;
@@ -395,6 +396,12 @@ fn positive<T: Real>(v: T, x: T, need_y: bool, weight: T) -> (T, T) {
     };
     (j, out)
 }
+
+/// [`binary64::yv`], the two-word `Y_v(x)` in `f64` for large arguments.
+pub(crate) fn yv_binary64(v: f64, x: f64) -> f64 {
+    binary64::yv(v, x)
+}
+
 pub(crate) fn jv<T: Real>(v: T, x: T) -> T {
     if v.is_nan() || x.is_nan() || x.is_infinite() {
         return T::nan();

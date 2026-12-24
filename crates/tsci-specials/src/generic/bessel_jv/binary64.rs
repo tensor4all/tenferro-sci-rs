@@ -1,5 +1,6 @@
 //! Two-word evaluation of real-order J for binary64 at `abs(x) > 2` and
-//! `abs(v) < 16384`. Independently evaluates DLMF 10.2.2 (series), 10.4.7
+//! `abs(v) < 16384`, and of real-order Y at `x > 32767` for the same orders
+//! (the range where `yv` leaves AMOS). Independently evaluates DLMF 10.2.2 (series), 10.4.7
 //! (reflection), 10.6.1 (order recurrences) and 10.17.3 (Hankel expansion).
 //! Values are carried as unevaluated sums `hi + lo` of two binary64 words
 //! (about 106 bits) with the error-free transforms of `crate::xsf::two_word`,
@@ -356,51 +357,8 @@ fn combine(a: Scaled, ca: W, b: Scaled, cb: W) -> Scaled {
 /// common exponent `e`; the weighted Y values are only formed if `need_y`.
 fn base(mu: f64, x: f64, need_y: bool) -> ([W; 4], i32) {
     if x >= 32. {
-        let sm = if need_y {
-            sincos_turns(W(mu / 2., 0.)).0
-        } else {
-            ZERO
-        };
-        // DLMF 10.17.3 with the phase in turns: x/(2π) - ν/4 - 1/8.
-        let ex = exponent(x) & !1;
-        let xm = pow2(x, -ex);
-        let amp = FRAC_2_PI.divf(xm).sqrt();
-        let (fh, fl) = turns_f64(x);
-        let t0 = W(fh, fl).sub(W(mu / 4., 0.)).sub(W(0.125, 0.));
-        let mut out = [ZERO; 4];
-        for (j, nu) in [W(mu, 0.), W(mu, 0.).add(ONE)].into_iter().enumerate() {
-            let t = t0.sub(W(0.25 * j as f64, 0.));
-            let four = nu.mul(nu).mulf(4.);
-            let mut a = ONE;
-            let mut p = ONE;
-            let mut q = ZERO;
-            for k in 1..200 {
-                let odd = f64::from(2 * k - 1);
-                let next = a
-                    .mul(four.sub(W(odd * odd, 0.)))
-                    .divf(8. * f64::from(k))
-                    .divf(x);
-                if next.abs() > a.abs() {
-                    break;
-                }
-                a = next;
-                match k % 4 {
-                    0 => p = p.add(a),
-                    1 => q = q.add(a),
-                    2 => p = p.sub(a),
-                    _ => q = q.sub(a),
-                }
-                if a.abs() < 2f64.powi(-110) {
-                    break;
-                }
-            }
-            let (sn, cs) = sincos_turns(t);
-            out[j] = amp.mul(p.mul(cs).sub(q.mul(sn)));
-            if need_y {
-                out[2 + j] = amp.mul(p.mul(sn).add(q.mul(cs))).mul(sm);
-            }
-        }
-        return (out, -ex / 2);
+        let weight = need_y.then(|| sincos_turns(W(mu / 2., 0.)).0);
+        return hankel_start(mu, x, weight);
     }
     let half = W(x / 2., 0.);
     let (xx, xl) = two_prod(x, x);
@@ -439,6 +397,52 @@ fn base(mu: f64, x: f64, need_y: bool) -> ([W; 4], i32) {
         (out[2], out[3]) = weighted_y(mu, x, l, z, jm, jm1);
     }
     (out, 0)
+}
+
+/// The starting values of [`base`] from the Hankel expansion, for `x >= 32`,
+/// with `Y` times `y_weight` in the place of `sin(μπ) Y`; the last two stay
+/// zero without a weight.
+fn hankel_start(mu: f64, x: f64, y_weight: Option<W>) -> ([W; 4], i32) {
+    // DLMF 10.17.3 with the phase in turns: x/(2π) - ν/4 - 1/8.
+    let ex = exponent(x) & !1;
+    let xm = pow2(x, -ex);
+    let amp = FRAC_2_PI.divf(xm).sqrt();
+    let (fh, fl) = turns_f64(x);
+    let t0 = W(fh, fl).sub(W(mu / 4., 0.)).sub(W(0.125, 0.));
+    let mut out = [ZERO; 4];
+    for (j, nu) in [W(mu, 0.), W(mu, 0.).add(ONE)].into_iter().enumerate() {
+        let t = t0.sub(W(0.25 * j as f64, 0.));
+        let four = nu.mul(nu).mulf(4.);
+        let mut a = ONE;
+        let mut p = ONE;
+        let mut q = ZERO;
+        for k in 1..200 {
+            let odd = f64::from(2 * k - 1);
+            let next = a
+                .mul(four.sub(W(odd * odd, 0.)))
+                .divf(8. * f64::from(k))
+                .divf(x);
+            if next.abs() > a.abs() {
+                break;
+            }
+            a = next;
+            match k % 4 {
+                0 => p = p.add(a),
+                1 => q = q.add(a),
+                2 => p = p.sub(a),
+                _ => q = q.sub(a),
+            }
+            if a.abs() < 2f64.powi(-110) {
+                break;
+            }
+        }
+        let (sn, cs) = sincos_turns(t);
+        out[j] = amp.mul(p.mul(cs).sub(q.mul(sn)));
+        if let Some(weight) = y_weight {
+            out[2 + j] = amp.mul(p.mul(sn).add(q.mul(cs))).mul(weight);
+        }
+    }
+    (out, -ex / 2)
 }
 
 /// `2(μ+r)/x` as two words.
@@ -591,6 +595,29 @@ pub(super) fn jv(v: f64, x: f64) -> f64 {
         j
     };
     if x < 0. && n % 2 == 1 {
+        out.m = out.m.neg();
+    }
+    round(out)
+}
+
+/// `Y_v(x)` for `abs(v) < 16384` and finite `x > 32767`, where `yv` and `yve`
+/// in `f64` leave AMOS. There `x > 2 abs(v)`, so both solutions are stable
+/// under the upward recurrence from the Hankel starting values. A negative
+/// order is `sin(πa) J_a + cos(πa) Y_a` with `a = -v` (DLMF 10.4.7), formed in
+/// two words from the same starting values and rounded once.
+pub(super) fn yv(v: f64, x: f64) -> f64 {
+    let n = v.abs().round() as usize;
+    let mu = v.abs() - n as f64;
+    let (b, e0) = hankel_start(mu, x, Some(ONE));
+    let y = upward(mu, x, n, b[2], b[3], e0);
+    if v >= 0. {
+        return round(y);
+    }
+    let j = upward(mu, x, n, b[0], b[1], e0);
+    let (sm, cm) = sincos_turns(W(mu / 2., 0.));
+    let mut out = combine(j, sm, y, cm.neg());
+    // sin(πa) and cos(πa) are (-1)^n times those of μπ.
+    if n % 2 == 1 {
         out.m = out.m.neg();
     }
     round(out)
