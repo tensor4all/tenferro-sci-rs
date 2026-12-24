@@ -243,6 +243,8 @@
 //! | `jnjnp_zeros(nt)` | [`jnjnp_zeros`] | `f64` only; accuracy as for `jn_zeros`; no limit of 1200 zeros |
 //! | `spherical_jn(n, x)`, `spherical_yn(n, x)` (real `x`, `derivative`) | [`spherical_jn`], [`spherical_jn_derivative`], [`spherical_yn`], [`spherical_yn_derivative`] | `(8 + min(n, 16384)) ε M`, `ε = 2^-52` (`f64`) or `2^-104` (`Df64`), `M` the size of the value for `x <= n + 1/2` and `sqrt(j_n^2 + y_n^2)` beyond (absolute next to the zeros); work independent of `n` from 16,384; SciPy parity 1e-12 |
 //! | `spherical_in(n, x)`, `spherical_kn(n, x)` (real `x`, `derivative`) | [`spherical_in`], [`spherical_in_derivative`], [`spherical_kn`], [`spherical_kn_derivative`] | `(8 + n) ε` relative up to `n = 1000`, `8 ε` beyond, `ε` as above; work independent of `n` from 1000; SciPy parity 1e-12 |
+//! | `ai_zeros(nt)`, `bi_zeros(nt)` | [`ai_zeros`], [`bi_zeros`] | `f64` only; zeros and function values `4 ε` relative (`ε = 2^-52`), checked against mpmath through the 20000th; SciPy parity `1e-10` relative |
+//! | `ber_zeros(nt)`, `bei_zeros`, `ker_zeros`, `kei_zeros`, `berp_zeros`, `beip_zeros`, `kerp_zeros`, `keip_zeros`, `kelvin_zeros` | [`ber_zeros`], [`bei_zeros`], [`ker_zeros`], [`kei_zeros`], [`berp_zeros`], [`beip_zeros`], [`kerp_zeros`], [`keip_zeros`], [`kelvin_zeros`] | `f64` only; `8 ε` relative, checked against mpmath through the 5000th; SciPy parity `1e-10` relative |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
 //!
@@ -261,8 +263,8 @@
 //! The work and the limits of each function are in its documentation; the limits of the `f64`
 //! kernels (xsf's, with its overflow and cancellation) are in `docs/upstream-issues.md`. The
 //! scalar Legendre entrypoints remain value-only; the `_all` entrypoints return derivatives through
-//! second order. Not provided: complex-argument Legendre overloads, the older `sph_harm` spelling,
-//! or the Kelvin zeros (`ber_zeros`, ...). SciPy's `kelvin` (the four complex Kelvin values at
+//! second order. Not provided: complex-argument Legendre overloads or the older `sph_harm` spelling.
+//! SciPy's `kelvin` (the four complex Kelvin values at
 //! once) is [`complex::kelvin`].
 //! The Kelvin functions cost a fixed number of terms in
 //! `f64` (at most 60 per series, 18 asymptotic terms); in `Df64` at most 20 series terms, 75
@@ -412,6 +414,7 @@
 
 mod airy_real;
 pub use airy_real::{airy, airye};
+mod airy_zeros;
 mod bessel_real;
 pub use bessel_real::{besselpoly, jv, jve, jvp};
 
@@ -425,6 +428,7 @@ mod distributions;
 mod extra_specials;
 mod gauss_roots;
 mod generic;
+mod kelvin_zeros;
 mod kolmogorov;
 mod legendre_derivatives;
 mod poisson;
@@ -438,6 +442,7 @@ mod wrightomega;
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod xsf;
 
+pub use airy_zeros::{ai_zeros, bi_zeros};
 pub use bessel_integrals::{it2i0k0, it2j0y0, itairy, iti0k0, itj0y0};
 pub use bessel_ratio::{iv_ratio, iv_ratio_c};
 pub use bessel_zeros::{
@@ -462,6 +467,10 @@ pub use gauss_roots::{
 };
 pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
 mod lmbda;
+pub use kelvin_zeros::{
+    bei_zeros, beip_zeros, ber_zeros, berp_zeros, kei_zeros, keip_zeros, kelvin_zeros, ker_zeros,
+    kerp_zeros,
+};
 pub use kolmogorov::{
     kolmogc, kolmogci, kolmogi, kolmogorov, kolmogp, smirnov, smirnovc, smirnovci, smirnovi,
     smirnovp,
