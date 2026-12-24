@@ -8,7 +8,11 @@
 //! b9105ccc2237f57acb1060202cd77f6dd264fb34 (BSD-3-Clause-scipy).
 use crate::bessel_ik_range::{outside_port_range, Kind};
 use crate::bessel_y_range::{outside_y_range, AMOS_HALF_PRECISION};
+use crate::generic::bessel_ik::{
+    i_shifted_sc, k_shifted_sc, needs_unrounded as i_needs_unrounded, reflected_sine,
+};
 use crate::generic::bessel_jv::{second_kind, yv_binary64};
+use crate::generic::hyp2f1::Sc;
 use crate::xsf::bessel_complex as amos;
 use crate::Real;
 /// Real-order cylindrical Bessel function of the first kind, `J_v(x)`.
@@ -428,6 +432,281 @@ pub fn jvp<T: Real>(v: T, x: T, n: u32) -> T {
     }
     let term = |_, shift| crate::generic::bessel_jv::jv_shifted(v, shift, x);
     diff_formula(v, n, true, term, |term, w| term * w).unwrap_or_else(T::nan)
+}
+
+/// [`diff_formula`] of real terms, with the IEEE rules for infinite terms also
+/// in double-double arithmetic (where `inf * w` alone is NaN).
+fn term_sum<T: Real>(v: T, n: u32, alternate: bool, l: impl Fn(T, i32) -> T) -> Option<T> {
+    diff_formula(
+        v,
+        n,
+        alternate,
+        |order, shift| Term(l(order, shift)),
+        |term, w| Term(crate::generic::mul(term.0, w)),
+    )
+    .map(|sum| sum.0)
+}
+
+/// A term whose `+` is that of [`term_sum`].
+struct Term<T>(T);
+
+impl<T: Real> core::ops::Add for Term<T> {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Term(crate::generic::add(self.0, other.0))
+    }
+}
+
+/// [`diff_formula`] with the terms as scaled numbers, for a sum whose terms
+/// leave the range of the type although the derivative may not.
+fn scaled_sum<T: Real>(v: T, n: u32, alternate: bool, l: impl Fn(i32) -> Sc<T>) -> Sc<T> {
+    diff_formula(
+        v,
+        n,
+        alternate,
+        |_, shift| ScTerm(l(shift)),
+        |term, w| ScTerm(term.0.mul(Sc::new(w))),
+    )
+    .map_or_else(|| Sc::new(T::nan()), |sum| sum.0)
+}
+
+/// [`Sc`] with `+`, as `diff_formula` wants it.
+struct ScTerm<T>(Sc<T>);
+
+impl<T: Real> core::ops::Add for ScTerm<T> {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        ScTerm(self.0.add(other.0))
+    }
+}
+
+/// The `n`-th derivative `d^n Y_v(x) / dx^n` of [`yv`] with respect to the
+/// argument, `scipy.special.yvp(v, x, n)` for real `x`.
+///
+/// `n = 0` is `yv(v, x)`. The value is the finite sum (DLMF 10.6.7)
+/// `2^-n Σ_i (-1)^i C(n, i) Y_{v-n+2i}(x)` of the values of [`yv`], in `f64` or,
+/// for `Df64`, in its own arithmetic. `n > 1023` gives NaN (SciPy raises
+/// `OverflowError`). The work is that of `n + 1` calls of [`yv`], twice that
+/// where a term overflows.
+///
+/// Where a term leaves the range of the type, the sum is formed again from
+/// scaled terms, so the result is the signed infinity, or the finite value,
+/// of the derivative (SciPy returns infinity or NaN there). For
+/// `abs(v - n + 2i) >= 16384` the terms are not scaled beyond their weight
+/// `C(n, i)/2^n`: where a weighted term still overflows, the result is an
+/// infinity of the sign of the term of the largest order.
+///
+/// **Deviation from SciPy:** where the shifted order `v - n + 2i` is negative,
+/// rounds, `x` is below its size and `v` is within `1/256` of a half-integer,
+/// the term is evaluated for the unrounded order: `v = 0.5 + 2^-53` minus 3
+/// rounds to `-2.5`, and `Y_{-2.5} = J_{2.5}` misses the term
+/// `cos πv Y_{2.5}`, which dominates at small `x`.
+///
+/// # Accuracy
+///
+/// The error is bounded by the sum of the bounds of [`yv`] for the terms, each
+/// times `C(n, i)/2^n`, plus `(n + 3) eps` times the sum of the absolute values
+/// of the weighted terms, `eps = 2^-52` (`f64`) or `2^-106` (`Df64`). It is
+/// **absolute**: relative accuracy is lost next to a zero of the derivative and
+/// where the terms cancel (next to the turning point `x ≈ abs(v)` of a large
+/// order). See `tests/bessel_derivatives.rs`.
+///
+/// # Special values
+///
+/// NaN for a NaN input, `x < 0`, `x = +inf`, and an infinite `v` with `x > 0`.
+/// At `x = ±0`, for `n >= 1`, the sum of the limits of [`yv`]: `yvp(0, 0, 1)`
+/// is `+inf`; where infinities of opposite signs meet the result is NaN, as for
+/// [`jvp`], although the limit is an infinity (`yvp(0, 0, 2)`, `yvp(1, 0, 1)`). For
+/// `v = -k - 1/2` with all terms of negative order the result is a zero with the
+/// sign of the limit.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::{yv, yvp};
+///
+/// // Y_0' = -Y_1
+/// assert!((yvp(0.0_f64, 2.0, 1) + yv(1.0_f64, 2.0)).abs() < 1e-15);
+/// assert_eq!(yvp(0.0_f64, 0.0, 1), f64::INFINITY);
+/// ```
+pub fn yvp<T: Real>(v: T, x: T, n: u32) -> T {
+    if n == 0 {
+        return yv(v, x);
+    }
+    let term = |order, shift| second_kind::y_shifted(v, shift, x).unwrap_or_else(|| yv(order, x));
+    let Some(sum) = term_sum(v, n, true, term) else {
+        return T::nan();
+    };
+    if x == T::zero() && sum == T::zero() {
+        // Signed zeros only: the sign is that of the term of the largest order,
+        // which vanishes most slowly.
+        let order = v + crate::real::k(f64::from(n));
+        let last = term(order, n as i32);
+        return if n.is_multiple_of(2) { last } else { -last };
+    }
+    if sum.is_finite() || !v.is_finite() || !x.is_finite() || x <= T::zero() {
+        return sum;
+    }
+    // The weights go into the terms, which keeps the huge orders in range.
+    let mut weight = Sc::new(T::one());
+    weight.e -= i64::from(n);
+    let mut total = Sc::zero();
+    let mut dominant = (T::zero(), T::zero());
+    for i in 0..=n {
+        if i > 0 {
+            let int = |k: u32| crate::real::k::<T>(f64::from(k));
+            weight = weight.scale(int(n - i + 1) / int(i));
+        }
+        let shift = 2 * i as i32 - n as i32;
+        let signed = if i % 2 == 0 {
+            weight.value()
+        } else {
+            -weight.value()
+        };
+        let term = second_kind::y_shifted_sc(v, shift, x, signed);
+        let size = (v + crate::real::k(f64::from(shift))).abs();
+        if size >= dominant.0 {
+            dominant = (size, term.m);
+        }
+        total = total.add(term);
+    }
+    let value = total.value();
+    if value.is_nan() {
+        T::infinity().copysign(dominant.1)
+    } else {
+        value
+    }
+}
+
+/// The `n`-th derivative `d^n I_v(x) / dx^n` of [`iv`] with respect to the
+/// argument, `scipy.special.ivp(v, x, n)` for real `x`.
+///
+/// `n = 0` is `iv(v, x)`. The value is the finite sum (DLMF 10.29.5)
+/// `2^-n Σ_i C(n, i) I_{v-n+2i}(x)` of the values of [`iv`], in `f64` or, for
+/// `Df64`, in its own arithmetic. `x < 0` needs an integer `v`, else NaN.
+/// `n > 1023` gives NaN (SciPy raises `OverflowError`). The work is that of
+/// `n + 1` calls of [`iv`], twice that where a term overflows.
+///
+/// Where a term leaves the range of the type, the sum is formed again from
+/// scaled terms, so a finite derivative is returned also where `I_v` itself
+/// overflows, and an overflow has the sign of the derivative.
+///
+/// **Deviation from SciPy:** where the shifted order `v - n + 2i` is negative,
+/// rounds, and `v` is within `1/256` of an integer (`v = 1e-17`, for example),
+/// the term is evaluated for the unrounded order. SciPy rounds it and is wrong
+/// there: `5e-9` instead of `6e-9` for `ivp(1e-17, 1e-8, 1)`.
+///
+/// # Accuracy
+///
+/// The error is bounded by the sum of the bounds of [`iv`] for the terms, each
+/// times `C(n, i)/2^n`, plus `(n + 3) eps` times the sum of the absolute values
+/// of the weighted terms, `eps = 2^-52` (`f64`) or `2^-104` (`Df64`). For
+/// `v >= n` all terms are positive and the error is relative; with terms of a
+/// negative non-integer order it is absolute. See `tests/bessel_derivatives.rs`.
+///
+/// # Special values
+///
+/// NaN for NaN or infinite `x` and NaN `v`; 0 for an infinite `v`. At `x = ±0`,
+/// for `n >= 1`, a term of negative non-integer order `-a` is the infinity of
+/// the sign of `sin πa`, the sign of `I_{-a}` next to 0 (**[`iv`], as SciPy,
+/// has `+inf` there; SciPy's `ivp(0.5, 0, 2)` is `+inf`, the limit is `-inf`**).
+/// All such terms of one sum have the same sign.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::{i1, ivp};
+///
+/// // I_0' = I_1
+/// assert!((ivp(0.0_f64, 2.0, 1) - i1(2.0_f64)).abs() < 1e-15);
+/// assert_eq!(ivp(0.5_f64, 0.0, 2), f64::NEG_INFINITY);
+/// ```
+pub fn ivp<T: Real>(v: T, x: T, n: u32) -> T {
+    if n == 0 {
+        return iv(v, x);
+    }
+    if n > MAX_DERIVATIVE {
+        return T::nan();
+    }
+    // Every term is `iv(±inf, x)`; a double-double `inf - n` and `floor(inf)`
+    // are NaN.
+    if v.is_infinite() {
+        return iv(v, x);
+    }
+    // Every term of a non-integer order is complex for x < 0, also one whose
+    // order rounds to an integer.
+    if x < T::zero() && v != v.floor() {
+        return T::nan();
+    }
+    let term = |order: T, shift| {
+        if x == T::zero() && order < T::zero() && v != v.floor() {
+            T::infinity().copysign(reflected_sine(v, shift))
+        } else if i_needs_unrounded(v, shift) && x.is_finite() {
+            i_shifted_sc(v, shift, x).value()
+        } else {
+            iv(order, x)
+        }
+    };
+    let Some(sum) = term_sum(v, n, false, term) else {
+        return T::nan();
+    };
+    if sum.is_finite() || !v.is_finite() || !x.is_finite() || x == T::zero() {
+        return sum;
+    }
+    scaled_sum(v, n, false, |shift| i_shifted_sc(v, shift, x)).value()
+}
+
+/// The `n`-th derivative `d^n K_v(x) / dx^n` of [`kv`] with respect to the
+/// argument, `scipy.special.kvp(v, x, n)` for real `x`.
+///
+/// `n = 0` is `kv(v, x)`. The value is the finite sum (DLMF 10.29.5)
+/// `(-1)^n 2^-n Σ_i C(n, i) K_{v-n+2i}(x)` of the values of [`kv`], in `f64`
+/// or, for `Df64`, in its own arithmetic. `n > 1023` gives NaN (SciPy raises
+/// `OverflowError`). The work is that of `n + 1` calls of [`kv`], twice that
+/// where a term overflows.
+///
+/// Where a term leaves the range of the type, the sum is formed again from
+/// scaled terms, so a finite derivative is returned also where the largest
+/// term overflows.
+///
+/// # Accuracy
+///
+/// The error is bounded by the sum of the bounds of [`kv`] for the terms, each
+/// times `C(n, i)/2^n`, plus `(n + 3) eps` times the sum of the weighted terms,
+/// `eps = 2^-52` (`f64`) or `2^-104` (`Df64`). All terms are positive, so the
+/// error is relative. See `tests/bessel_derivatives.rs`.
+///
+/// # Special values
+///
+/// NaN for `x < 0`, NaN `x`, and a NaN or infinite `v` at `x > 0`. For
+/// `n >= 1`, `(-1)^n inf` at `x = ±0` (also for a NaN `v`, as [`kv`] and
+/// SciPy), and `(-1)^n 0` at `x = +inf`.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::{k1, kvp};
+///
+/// // K_0' = -K_1
+/// assert!((kvp(0.0_f64, 2.0, 1) + k1(2.0_f64)).abs() < 1e-15);
+/// assert_eq!(kvp(0.0_f64, 0.0, 1), f64::NEG_INFINITY);
+/// ```
+pub fn kvp<T: Real>(v: T, x: T, n: u32) -> T {
+    if n == 0 {
+        return kv(v, x);
+    }
+    let term = |order, _| kv(order, x);
+    let Some(mut sum) = term_sum(v, n, false, term) else {
+        return T::nan();
+    };
+    if !sum.is_finite() && v.is_finite() && x.is_finite() && x > T::zero() {
+        sum = scaled_sum(v, n, false, |shift| k_shifted_sc(v, shift, x)).value();
+    }
+    if n.is_multiple_of(2) {
+        sum
+    } else {
+        -sum
+    }
 }
 
 /// The integral `∫_0^1 t^λ J_ν(2 a t) dt` (SciPy's `besselpoly(a, lmb, nu)`).
