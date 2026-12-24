@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["mpmath==1.3.0", "gmpy2==2.2.2", "numpy==2.3.5", "scipy==1.16.3"]
+# dependencies = ["mpmath==1.3.0", "gmpy2==2.2.2", "numpy==2.3.5", "scipy==1.16.3", "python-flint==0.9.0"]
 # ///
 """Bessel-derivative references for #99: jvp, yvp, ivp, kvp, h1vp, h2vp.
 
@@ -40,6 +40,30 @@ function takes in SciPy (checked here: the upper side, as for +0).
 
 SciPy 1.16.3 supplies parity only: `scipy_ok` records whether SciPy itself is
 within `bound` of mpmath.
+
+Real-argument `yvp`, `ivp`, `kvp` (`bessel_derivatives_real.csv`)
+-----------------------------------------------------------------
+Orders and arguments are two words each (the low words are for `Df64`). The
+terms `L_i`, of the exact orders `v - n + 2i`, come from the oracles of the
+references of `yv` (`gen_yv_reference.py`: Arb, certified) and of `iv`, `kv`
+(`bessel_ik_oracle.py`: Arb at two precisions, Debye's expansions for large
+orders). The sum is confirmed by numerical differentiation of the mpmath
+function on the rows with a non-integer order, `abs(v) <= 30`,
+`0.1 <= x <= 30`, `n <= 3`. The bounds are the documented bounds of the terms,
+weighted:
+
+    bound = sum_i w_i (b_i + floor) + (n + 3) eps sum_i w_i |L_i|
+
+* `ivp`, `kvp`: `b_i = 256 eps (|L_i| + |x dL_i/dx| + |v_i dL_i/dv|)`,
+  `floor = 4 * 2^-1074`, `eps` = `2^-52` (`bound`) or `2^-104` (`bound_dd`).
+* `yvp`: `b_i = C eps K_i M_i` with the envelope `M_i` of `gen_yv_reference.py`;
+  `C = 64`, `eps = 2^-52`, `K_i = 1 + |v_i| + x + |ln M_i|`,
+  `floor = 4 * 2^-1074` (`bound`); `C = 128`, `eps = 2^-106`,
+  `K_i = 1 + min(|v_i|, 16384) + |ln M_i|`, `floor = 8 * 2^-1074` (`bound_dd`).
+
+A reference beyond the range of binary64 is an infinity. `complex_bound` is the
+bound of the complex function on the real axis (the formula for complex
+arguments above), `nan` where the two are not compared.
 """
 
 import argparse
@@ -52,6 +76,7 @@ import sys
 
 import gmpy2
 import mpmath as mp
+import flint
 import numpy as np
 import scipy
 from scipy import special as sc
@@ -236,6 +261,256 @@ def rows():
     return out
 
 
+# ---------------------------------------------------------------------------
+# Real-argument yvp, ivp, kvp (a file of their own).
+# ---------------------------------------------------------------------------
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bessel_ik_oracle  # noqa: E402
+import gen_yv_reference  # noqa: E402
+
+# Its import sets the working precision; the rows above keep mpmath's default.
+mp.mp.prec = 53
+# The two oracles call a value an infinity far beyond binary64. A term of a
+# derivative sum can be far larger than the type and cancel, so move that out.
+gen_yv_reference.overflows = lambda a, x: a > x and (
+    a * mp.acosh(a / x) - mp.sqrt((a - x) * (a + x)) > 1000000
+)
+bessel_ik_oracle.OUT_OF_RANGE = 1000000
+
+OUT_REAL = DATA / "bessel_derivatives_real.csv"
+EPS_IK_DD = mp.mpf(2) ** -104
+# Bits for the sum of the terms; the orders and arguments are exact in it.
+PREC = 2300
+SCIPY_REAL = {"yvp": sc.yvp, "ivp": sc.ivp, "kvp": sc.kvp}
+
+
+def up(x, steps=1):
+    for _ in range(abs(steps)):
+        x = math.nextafter(x, math.inf if steps > 0 else -math.inf)
+    return x
+
+
+@functools.lru_cache(maxsize=None)
+def y_term(v, x):
+    with mp.workprec(gen_yv_reference.PREC):
+        value, m = gen_yv_reference.oracle(v, x)
+    assert not isinstance(value, str)
+    return value, m
+
+
+@functools.lru_cache(maxsize=None)
+def ik_term(kind, v, x):
+    value = bessel_ik_oracle.value(v, x, kind)
+    return value, bessel_ik_oracle.conditioning(v, x, kind, value)
+
+
+def real_reference(name, v, x, n):
+    """(value, bound, bound_dd, magnitude of the terms) at exact mpf v, x."""
+    with mp.workprec(PREC):
+        os_ = [v - n + 2 * i for i in range(n + 1)]
+    with mp.workprec(PREC):
+        ws = weights(name, n)  # exact also for large n
+    values, parts, parts_dd = [], [], []
+    for o in os_:
+        if name == "yvp":
+            value, m = y_term(o, x)
+            with mp.workprec(100):
+                ln = abs(mp.log(m)) if m and mp.isfinite(m) else 0
+                a = abs(o)
+                parts.append(64 * EPS * (1 + a + x + ln) * m + 4 * TINY)
+                parts_dd.append(128 * EPS_DD * (1 + min(a, 16384) + ln) * m + 8 * TINY)
+        else:
+            value, scale = ik_term(name[0] + "v", o, x)
+            with mp.workprec(100):
+                parts.append(256 * EPS * scale + 4 * TINY)
+                parts_dd.append(256 * EPS_IK_DD * scale + 4 * TINY)
+        values.append(value)
+    with mp.workprec(PREC):
+        total = mp.fsum(w * t for w, t in zip(ws, values))
+    if mp.isnan(total):
+        raise RuntimeError(("terms overflow the oracle", name, v, x, n))
+    with mp.workprec(100):
+        size = mp.fsum(abs(w * t) for w, t in zip(ws, values))
+        b = mp.fsum(abs(w) * p for w, p in zip(ws, parts)) + (n + 3) * EPS * size
+        bdd_eps = EPS_DD if name == "yvp" else EPS_IK_DD
+        bdd = mp.fsum(abs(w) * p for w, p in zip(ws, parts_dd)) + (n + 3) * bdd_eps * size
+    return total, b, bdd, size
+
+
+def confirm(name, v, x, n, total, size):
+    """The finite sum against numerical differentiation of the mpmath function."""
+    if not (n and n <= 3 and v != mp.floor(v) and abs(v) <= 30 and 0.1 <= x <= 30):
+        return False
+    with mp.workdps(60):
+        if name == "kvp":
+            d = mp.diff(lambda t: mp.besselk(abs(v), t), x, n)
+        else:
+            f = MP[name]
+            d = mp.diff(lambda t: f(v, t), x, n)
+        d = mp.re(d)
+        assert abs(d - total) <= size * mp.mpf(10) ** -20, (name, v, x, n, d, total)
+    return True
+
+
+def words(f):
+    if mp.isinf(f) or abs(f) >= mp.mpf(2) ** 1024 - mp.mpf(2) ** 970:
+        return (math.inf if f > 0 else -math.inf), 0.0
+    hi = float(f)
+    if hi == 0.0:
+        return (-0.0 if f < 0 else 0.0), 0.0
+    with mp.workprec(PREC):
+        lo = float(f - mp.mpf(hi))
+    total = hi + lo  # normalize: float() need not round to nearest
+    return total, (hi - total) + lo
+
+
+def overflow_x(name, v, n, target):
+    """The x at which the leading small-x term of abs(d^n) is `target` (v > 0)."""
+    log = math.lgamma(v + n) + v * math.log(2.0) - math.log(math.pi)
+    if name == "kvp":
+        log = math.lgamma(v + n) + (v - 1) * math.log(2.0)
+    return float("%.6e" % math.exp((log - target * math.log(10.0)) / (v + n)))
+
+
+def real_derivative_cases():
+    """(function, v_hi, v_lo, x_hi, x_lo, n)."""
+    orders = [0.0, 1.0, 5.0, -1.0, -3.0, 0.5, 2.5, -0.5, -2.5, 1e-17, -1e-17,
+              up(1.0), up(-2.0), 10.25, -10.25, 100.5]
+    arguments = [1e-300, 1e-8, 0.1, 1.0, 10.0, 100.0]
+    grid = [(v, x, n) for v in orders for x in arguments for n in [0, 1, 2, 3, 6, 10]]
+    # Large x, large and negative large orders, the turning point.
+    grid += [(v, x, n) for v in [0.0, 2.5, -10.25] for x in [700.0, 1e4] for n in [1, 3, 10]]
+    grid += [(v, x, n) for v in [1000.5, -100.5] for x in [10.0, 1000.0] for n in [1, 2, 6]]
+    grid += [(v, x, n) for v in [30.0, 100.0, 1000.0] for x in [v, v * 1.01] for n in [1, 2, 6, 10]]
+    # High derivative orders.
+    grid += [(0.0, 1.0, 20), (0.5, 10.0, 20), (-2.5, 0.1, 20), (0.0, 30.0, 50), (10.25, 100.0, 50),
+             (0.0, 100.0, 200), (0.0, 500.0, 1023)]
+    out = [(name, v, x, n) for name in SCIPY_REAL for v, x, n in grid]
+
+    # Where the terms cancel: next to zeros of Y_0' = -Y_1, of Y_1' and of I_-1.5.
+    for x in [2.197141326031017, 5.429681040794135]:
+        out += [("yvp", 0.0, x, 1), ("yvp", 0.0, up(x, 3), 1)]
+    out += [("yvp", 1.0, 3.683022856585178, 1), ("yvp", 0.0, 2.197141326031017, 2)]
+    out += [("ivp", -1.5, x, n) for x in [1.1996786402577337, 1.5, 2.0] for n in [1, 2, 3]]
+    # Next to a half-integer: the order of a shifted term rounds (yvp).
+    for v in [up(0.5), up(-0.5, -1), 0.5 + 2.0**-20, up(2.5)]:
+        out += [("yvp", v, x, n) for x in [1e-12, 1e-8, 1e-3, 0.5] for n in [1, 3, 6]]
+    # Next to an integer: the order of a shifted term rounds (ivp, yvp, kvp).
+    for v in [1e-17, -1e-17, 3e-18, up(1.0), up(-1.0), up(2.0, -1)]:
+        out += [(name, v, x, n) for name in SCIPY_REAL for x in [1e-12, 3e-8, 1e-3] for n in [1, 3]]
+    out += [("ivp", 1e-300, 1e-310, 1), ("ivp", 1e-17, 1e-310, 1)]
+    # A term leaves binary64 and the derivative does not (5e307), or both do.
+    for name in SCIPY_REAL:
+        for v in [0.5, 5.0, 10.25, 200.5]:
+            for n in [1, 3, 10]:
+                for target in [305.0, 307.7, 310.0]:
+                    out += [(name, v, overflow_x(name, v, n, target), n)]
+        # Negative orders of the same sizes.
+        for v in [-5.0, -10.25, -200.5]:
+            for n in [1, 3]:
+                out += [(name, v, overflow_x(name, -v, n, 307.7), n)]
+    # Terms of opposite infinite signs.
+    out += [(name, v, 1e-200, n) for name in SCIPY_REAL for v in [0.0, 1.0, -1.0, 0.3] for n in [2, 3, 6]]
+    out += [(name, 0.0, 3e-309, n) for name in SCIPY_REAL for n in [1, 2]]
+    # ivp at large x: around the overflow of I.
+    for v in [0.0, 2.5, -2.5, 30.0]:
+        out += [("ivp", v, x, n) for x in [713.0, 713.9, 714.1, 714.7, 716.0] for n in [1, 3, 10]]
+    out += [("ivp", 0.0, 1e300, 1), ("ivp", -0.5, 800.0, 2)]
+    # kvp next to the underflow of K.
+    out += [("kvp", v, x, n) for v in [0.0, 30.0] for x in [700.0, 740.0, 760.0] for n in [1, 2, 10]]
+    # Negative x (ivp of integer order).
+    out += [("ivp", v, x, n) for v in [0.0, 1.0, -3.0, 5.0] for x in [-1.5, -30.0] for n in [0, 1, 2, 3, 6]]
+    out += [("ivp", v, x, n) for v in [0.0, 1.0] for x in [-714.1, -716.0] for n in [1, 3]]
+    cases = [(name, v, 0.0, x, 0.0, n) for name, v, x, n in dict.fromkeys(out)]
+    # Non-zero low words (Df64).
+    for name in SCIPY_REAL:
+        for n in [1, 3]:
+            cases += [
+                (name, 0.5, 2.0**-60, 1e-8, 0.0, n),
+                (name, -0.5, -2.0**-70, 1e-8, 0.0, n),
+                (name, 1.0, 1e-20, 1e-8, 0.0, n),
+                (name, -1.0, 1e-24, 3e-8, 1e-24, n),
+                (name, 2.5, 2.0**-58, 3.0, 2.0**-55, n),
+                (name, 1e-40, 0.0, 1e-8, 0.0, n),
+                (name, 10.25, 2.0**-55, 30.0, 2.0**-50, n),
+            ]
+    return cases
+
+
+def real_row(case):
+    name, v_hi, v_lo, x_hi, x_lo, n = case
+    with mp.workprec(PREC):
+        v = mp.mpf(v_hi) + mp.mpf(v_lo)
+        x = mp.mpf(x_hi) + mp.mpf(x_lo)
+    total, b, bdd, size = real_reference(name, v, x, n)
+    confirmed = confirm(name, v, x, n, total, size)
+    hi, lo = words(total)
+    if math.isfinite(hi):
+        assert math.isfinite(float(b)), (case, b)
+    s, ok, cb = "", "0", "nan"
+    # No parity next to the subnormals, where one unit is near the bound and the
+    # hosts' libm differ.
+    if v_lo == 0.0 and x_lo == 0.0 and not 0 < abs(total) < mp.mpf(2) ** -1022:
+        with np.errstate(all="ignore"):
+            value = float(SCIPY_REAL[name](v_hi, x_hi, n))
+        if math.isfinite(hi):
+            with mp.workprec(PREC):
+                ok = str(int(math.isfinite(value) and abs(mp.mpf(value) - total) <= b))
+        else:
+            ok = str(int(value == hi))
+        s = f(value)
+        if 0.1 <= x_hi <= 100 and abs(v_hi) <= 30 and n <= 6:
+            with mp.workprec(PREC):
+                terms = [y_term(o, x)[0] if name == "yvp" else ik_term(name[0] + "v", o, x)[0]
+                         for o in [v - n + 2 * i for i in range(n + 1)]]
+            with mp.workprec(PREC):
+                ws = weights(name, n)
+            cb = f(bound(name, v_hi, mp.mpc(x_hi, 0), n, terms, ws, EPS, False))
+    return [name, f(v_hi), f(v_lo), f(x_hi), f(x_lo), str(n), f(hi), f(lo), f(b), f(bdd), cb, s, ok], confirmed
+
+
+def real_rows():
+    cases = real_derivative_cases()
+    out, confirmed = [], 0
+    for case in cases:
+        row, done = real_row(case)
+        out.append(row)
+        confirmed += done
+    print(f"{len(out)} real rows, {confirmed} confirmed by differentiation", file=sys.stderr)
+    return out
+
+
+def real_body(data):
+    head = "# columns: function,v_hi,v_lo,x_hi,x_lo,n,ref_hi,ref_lo,bound,bound_dd,complex_bound,scipy,scipy_ok\n"
+    return head + "".join(",".join(r) + "\n" for r in data)
+
+
+def check_real(data):
+    committed = [line for line in OUT_REAL.read_text().splitlines()
+                 if not line.startswith("# generated") and not line.startswith("# mpmath")]
+    fresh = real_body(data).splitlines()
+    if len(committed) != len(fresh):
+        raise SystemExit(f"row count differs: {len(committed)} committed, {len(fresh)} fresh")
+    for a, b in zip(committed, fresh):
+        if a.startswith("#"):
+            assert a == b, (a, b)
+            continue
+        p, q = a.split(","), b.split(",")
+        # Inputs, references and bounds are exact; SciPy's values may differ
+        # between hosts by rounding, within the row's bound (or, where SciPy
+        # is wrong anyway, a relative 1e-9).
+        if p[:11] != q[:11] or p[12] != q[12]:
+            raise SystemExit(f"reference differs:\n{a}\n{b}")
+        if p[11] != q[11]:
+            x, y = float(p[11]), float(q[11])
+            same = (math.isnan(x) and math.isnan(y)) or x == y or abs(x - y) <= float(p[8])
+            same = same or (p[12] == "0" and abs(x - y) <= 1e-9 * max(abs(x), abs(y)))
+            if not same:
+                raise SystemExit(f"SciPy value differs:\n{a}\n{b}")
+    print(f"{OUT_REAL.name}: {len(data)} rows match")
+
+
 def body(data):
     head = "# columns: function,v,x_re,x_im,n,ref_re(hi),ref_im(real: lo),bound,bound_dd,scipy_re,scipy_im,scipy_ok\n"
     return head + "".join(",".join(r) + "\n" for r in data)
@@ -244,7 +519,23 @@ def body(data):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--part", choices=["first", "real"], help="one of the two files (default: both)")
     args = parser.parse_args()
+    if args.part != "first":
+        real = real_rows()
+        if args.check:
+            check_real(real)
+        else:
+            stamp = (
+                f"# generated by scripts/gen_bessel_derivative_reference.py on {datetime.date.today().isoformat()}\n"
+                f"# mpmath {mp.__version__}, python-flint {flint.__version__}, scipy {scipy.__version__}, "
+                f"numpy {np.__version__}, python {platform.python_version()}\n"
+            )
+            OUT_REAL.write_text(stamp + real_body(real))
+            print(f"wrote {len(real)} rows; SciPy outside the bound on "
+                  f"{sum(r[12] == '0' and r[11] != '' for r in real)}")
+    if args.part == "real":
+        return
     data = rows()
     if args.check:
         committed = OUT.read_text().splitlines()
