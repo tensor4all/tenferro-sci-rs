@@ -28,7 +28,7 @@
 //! result does, and the factors `e^(∓x)` of the scaled functions are combined with the
 //! exponents analytically.
 
-use super::bessel::debye_j_amplitude;
+use super::bessel::{debye_j_amplitude, minus_ln2_multiple};
 use super::bessel_jv::{gamma_parts, sinc, sinhc};
 use super::elementary::{log1p, sinpi};
 use super::hyp2f1::{exp_sc, Sc};
@@ -67,21 +67,16 @@ fn hypot_dd<T: Real>(a: T, b: T) -> T {
     mul(big, sqrt(T::one() + r * r))
 }
 
-/// [`exp_sc`], in `f64` with `ln 2` in two parts: the reduction `l - n ln 2` with a
-/// one-word `ln 2` loses a relative `eps * abs(l)`, five digits of `K` at `x = 700`.
+/// [`exp_sc`], in `f64` with the reduction of `unscale_exp`: with a one-word `ln 2`,
+/// `l - n ln 2` loses a relative `eps * abs(l)`, five digits of `K` at `x = 700`.
 fn exp_scaled<T: Real>(l: T) -> Sc<T> {
     let x = l.approx_f64();
     if !matches!(T::STRATEGY, crate::Strategy::F64Kernels) || x.is_nan() || x.abs() > 1e12 {
         return exp_sc(l);
     }
-    // `ln 2 = hi + lo` (fdlibm); `n * hi` is exact for `abs(n) < 2^20`.
-    let (hi, lo) = (
-        f64::from_bits(0x3fe6_2e42_fee0_0000),
-        f64::from_bits(0x3dea_39ef_3579_3c76),
-    );
     let n = (x / core::f64::consts::LN_2).round();
     Sc {
-        m: k(((x - n * hi) - n * lo).exp()),
+        m: minus_ln2_multiple(l, n).exp(),
         e: n as i64,
     }
 }
