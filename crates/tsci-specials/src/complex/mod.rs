@@ -88,7 +88,7 @@ use crate::xsf::faddeeva as xsf_fad;
 pub use self::bessel::{
     airy, airye, hankel1, hankel1e, hankel2, hankel2e, iv, ive, jv, jve, kv, kve, yv, yve,
 };
-use self::helpers::{from_c64, to_c64};
+use self::helpers::{cis_finite, from_c64, to_c64};
 
 /// Complex gamma function `Γ(z)` (DLMF 5.2.1).
 ///
@@ -241,6 +241,9 @@ pub fn digamma<T: Real>(z: Complex<T>) -> Complex<T> {
 /// `exp(-z^2)` is active and `2e-29` in the asymptotic regime (subnormal
 /// results lose the low word).
 ///
+/// For an infinite or NaN component, both types return the special values of
+/// SciPy (the `xsf` port), signs of zero included.
+///
 /// # Examples
 ///
 /// ```
@@ -255,8 +258,9 @@ pub fn digamma<T: Real>(z: Complex<T>) -> Complex<T> {
 /// ```
 pub fn erf<T: Real>(z: Complex<T>) -> Complex<T> {
     match T::STRATEGY {
-        Strategy::F64Kernels => from_c64(xsf_fad::erf_complex(to_c64(z))),
-        Strategy::Adaptive => erf_generic::erf(z),
+        Strategy::Adaptive if cis_finite(z) => erf_generic::erf(z),
+        // Non-finite input: the xsf special values (those of SciPy) for every `T`.
+        _ => from_c64(xsf_fad::erf_complex(to_c64(z))),
     }
 }
 
@@ -271,6 +275,9 @@ pub fn erf<T: Real>(z: Complex<T>) -> Complex<T> {
 /// to `2e-29 + 8 ε |z|^2` (`ε = 2^-106`) relative where `exp(-z^2)` is active
 /// and `2e-29` in the asymptotic regime (subnormal results lose the low word).
 ///
+/// For an infinite or NaN component, both types return the special values of
+/// SciPy (the `xsf` port), signs of zero included.
+///
 /// # Examples
 ///
 /// ```
@@ -284,8 +291,9 @@ pub fn erf<T: Real>(z: Complex<T>) -> Complex<T> {
 /// ```
 pub fn erfc<T: Real>(z: Complex<T>) -> Complex<T> {
     match T::STRATEGY {
-        Strategy::F64Kernels => from_c64(xsf_fad::erfc_complex(to_c64(z))),
-        Strategy::Adaptive => erf_generic::erfc(z),
+        Strategy::Adaptive if cis_finite(z) => erf_generic::erfc(z),
+        // Non-finite input: the xsf special values (those of SciPy) for every `T`.
+        _ => from_c64(xsf_fad::erfc_complex(to_c64(z))),
     }
 }
 
@@ -300,6 +308,9 @@ pub fn erfc<T: Real>(z: Complex<T>) -> Complex<T> {
 /// for `Re(z) < 0` where `exp(z^2)` is active (condition-limited near zeros of
 /// `erfc`).
 ///
+/// For an infinite or NaN component, both types return the special values of
+/// SciPy (the `xsf` port), signs of zero included.
+///
 /// # Examples
 ///
 /// ```
@@ -313,8 +324,9 @@ pub fn erfc<T: Real>(z: Complex<T>) -> Complex<T> {
 /// ```
 pub fn erfcx<T: Real>(z: Complex<T>) -> Complex<T> {
     match T::STRATEGY {
-        Strategy::F64Kernels => from_c64(xsf_fad::erfcx_complex(to_c64(z))),
-        Strategy::Adaptive => erf_generic::erfcx(z),
+        Strategy::Adaptive if cis_finite(z) => erf_generic::erfcx(z),
+        // Non-finite input: the xsf special values (those of SciPy) for every `T`.
+        _ => from_c64(xsf_fad::erfcx_complex(to_c64(z))),
     }
 }
 
@@ -328,6 +340,9 @@ pub fn erfcx<T: Real>(z: Complex<T>) -> Complex<T> {
 /// precision-adaptive `erf` to `2e-29 + 8 ε |z|^2` (`ε = 2^-106`) relative
 /// where `exp(z^2)` is active and `2e-29` in the asymptotic regime (subnormal
 /// results lose the low word).
+///
+/// For an infinite or NaN component, both types return the special values of
+/// SciPy (the `xsf` port), signs of zero included.
 ///
 /// # Examples
 ///
@@ -343,8 +358,9 @@ pub fn erfcx<T: Real>(z: Complex<T>) -> Complex<T> {
 /// ```
 pub fn erfi<T: Real>(z: Complex<T>) -> Complex<T> {
     match T::STRATEGY {
-        Strategy::F64Kernels => from_c64(xsf_fad::erfi_complex(to_c64(z))),
-        Strategy::Adaptive => erf_generic::erfi(z),
+        Strategy::Adaptive if cis_finite(z) => erf_generic::erfi(z),
+        // Non-finite input: the xsf special values (those of SciPy) for every `T`.
+        _ => from_c64(xsf_fad::erfi_complex(to_c64(z))),
     }
 }
 
@@ -361,6 +377,9 @@ pub fn erfi<T: Real>(z: Complex<T>) -> Complex<T> {
 /// `2e-29 + 8 ε |z|^2` (`ε = 2^-106`) relative where `exp(-z^2)` is active and
 /// `2e-29` in the asymptotic regime.
 ///
+/// For an infinite or NaN component, both types return the special values of
+/// SciPy (the `xsf` port), signs of zero included.
+///
 /// # Examples
 ///
 /// ```
@@ -374,8 +393,9 @@ pub fn erfi<T: Real>(z: Complex<T>) -> Complex<T> {
 /// ```
 pub fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
     match T::STRATEGY {
-        Strategy::F64Kernels => from_c64(xsf_fad::dawsn_complex(to_c64(z))),
-        Strategy::Adaptive => erf_generic::dawsn(z),
+        Strategy::Adaptive if cis_finite(z) => erf_generic::dawsn(z),
+        // Non-finite input: the xsf special values (those of SciPy) for every `T`.
+        _ => from_c64(xsf_fad::dawsn_complex(to_c64(z))),
     }
 }
 
@@ -393,6 +413,9 @@ pub fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
 /// `Im(z) >= 0` and `2e-29 + 8 ε |z|^2` (`ε = 2^-106`) for `Im(z) < 0` where
 /// `exp(-z^2)` is active (condition-limited near zeros of `w`).
 ///
+/// For an infinite or NaN component, both types return the special values of
+/// SciPy (the `xsf` port), signs of zero included.
+///
 /// # Examples
 ///
 /// ```
@@ -407,8 +430,9 @@ pub fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
 /// ```
 pub fn wofz<T: Real>(z: Complex<T>) -> Complex<T> {
     match T::STRATEGY {
-        Strategy::F64Kernels => from_c64(xsf_fad::wofz_complex(to_c64(z))),
-        Strategy::Adaptive => erf_generic::wofz(z),
+        Strategy::Adaptive if cis_finite(z) => erf_generic::wofz(z),
+        // Non-finite input: the xsf special values (those of SciPy) for every `T`.
+        _ => from_c64(xsf_fad::wofz_complex(to_c64(z))),
     }
 }
 
