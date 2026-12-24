@@ -2869,6 +2869,21 @@ CPython 3.12. None is reported upstream.
 - **Here:** `struve::struve_h`, `struve::struve_l` and `modstruve` return the limit 0
   (`few_special_functions` 0.2.3; checked in `tests/struve.rs`).
 
+## SciPy 1.16.3: `erf_zeros`, `fresnel_zeros` and the single Fresnel zeros return NaN for large counts (#99)
+
+- **Sources:** SciPy v1.16.3 `scipy.special.erf_zeros`, `fresnelc_zeros`, `fresnels_zeros`
+  (`fresnel_zeros` calls the last two), which are xsf's `specfun::cerzo` (`specfun/specfun.h`)
+  and `fcszo` (`fresnel.h`) at SciPy's pin `33768a09623689efdf7bcaf0afa167341dda0758`.
+  Observed on Linux x86_64 with the published wheel. Not reported upstream.
+- **`erf_zeros(nt)`:** NaN from the 77th zero on (`erf_zeros(100)` has 24 NaN entries). The zeros
+  before are within `1e-14` relative of mpmath.
+- **`fresnelc_zeros(nt)`, `fresnels_zeros(nt)`:** NaN from the 332nd zero on (`nt = 400`: 69 NaN
+  entries). No error or warning is raised in either case.
+- **Cause:** not traced. Both routines deflate the earlier zeros by products of differences,
+  which grow with the index and also make the work cubic in `nt`.
+- **Here:** `src/erf_zeros.rs` computes each zero on its own from the branch of a logarithmic
+  equation; `tests/erf_zeros.rs` checks up to `n = 100000` against mpmath.
+
 ## SciPy 1.16.3: `itj0y0`, `it2i0k0`, `itairy` are wrong at moderate `x`, and several integrals fail at the ends
 
 - **Affects:** SciPy 1.16.3 `scipy.special.itj0y0`, `it2i0k0`, `itairy` (and, with fewer digits
