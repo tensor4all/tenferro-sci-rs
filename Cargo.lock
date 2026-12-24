@@ -198,27 +198,6 @@ dependencies = [
 
 [[package]]
 name = "colmat"
-version = "0.36.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ac219f3025e58c5242235905a33584b763120a2f32d2f179b0977b2a90fc15c"
-dependencies = [
- "bytemuck",
- "colmat-traits 0.26.0",
- "dyn-stack",
- "equator 0.6.0",
- "generativity",
- "libm",
- "nano-gemm",
- "num-complex",
- "num-traits",
- "pulp",
- "reborrow",
- "t4a-gemm 0.20.1",
- "t4a-private-gemm-x86",
-]
-
-[[package]]
-name = "colmat"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab37946e336534e5a399dd6936f01ed59bd82b0ec8e63a0c91bb0d6b4aaf4a8d"
@@ -2278,7 +2257,7 @@ dependencies = [
 name = "tsci-integrate"
 version = "0.17.0"
 dependencies = [
- "colmat 0.36.0",
+ "colmat 0.37.0",
  "num-complex",
  "thiserror 2.0.21",
 ]
@@ -2287,7 +2266,7 @@ dependencies = [
 name = "tsci-interpolate"
 version = "0.17.0"
 dependencies = [
- "colmat 0.36.0",
+ "colmat 0.37.0",
  "num-complex",
  "thiserror 2.0.21",
  "tsci-optimize",
@@ -2298,7 +2277,7 @@ dependencies = [
 name = "tsci-optimize"
 version = "0.17.0"
 dependencies = [
- "colmat 0.36.0",
+ "colmat 0.37.0",
  "num-complex",
  "thiserror 2.0.21",
 ]
@@ -2308,7 +2287,7 @@ name = "tsci-specials"
 version = "0.17.0"
 dependencies = [
  "astro-float-num",
- "colmat 0.36.0",
+ "colmat 0.37.0",
  "few_special_functions",
  "num-complex",
  "num-traits",
