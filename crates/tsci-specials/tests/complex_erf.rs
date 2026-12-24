@@ -614,7 +614,8 @@ const DIFFERS_DF64: [NonfiniteKey; 22] = [
 /// with an infinite or NaN component, against the recorded SciPy 1.16.3 value.
 /// The file also records the mathematical limits and whether SciPy agrees
 /// (`scripts/gen_complex_erf_nonfinite_reference.py`). `Df64` is compared
-/// through its high word. Rows listed in `differs` are skipped.
+/// through its high word. Rows listed in `differs` must still differ, so that
+/// a fixed row cannot stay on the list.
 fn check_nonfinite_inputs<T: Real>(differs: &[&[NonfiniteKey]]) {
     let text = include_str!("data/complex_erf_nonfinite.csv");
     let num = |s: &str| s.parse::<f64>().unwrap();
@@ -627,19 +628,24 @@ fn check_nonfinite_inputs<T: Real>(differs: &[&[NonfiniteKey]]) {
     {
         let f: Vec<&str> = line.split(',').collect();
         rows += 1;
-        if differs
+        let listed = differs
             .iter()
             .copied()
             .flatten()
-            .any(|&k| k == (f[0], f[1], f[2]))
-        {
-            skipped += 1;
-            continue;
-        }
+            .any(|&k| k == (f[0], f[1], f[2]));
         let z = Complex::new(T::from_dd(num(f[1]), 0.0), T::from_dd(num(f[2]), 0.0));
         let got = eval_complex(f[0], z);
         let (re, im) = (got.re.approx_f64(), got.im.approx_f64());
-        if !(same_class(re, num(f[3])) && same_class(im, num(f[4]))) {
+        let matches = same_class(re, num(f[3])) && same_class(im, num(f[4]));
+        if listed {
+            skipped += 1;
+            if matches {
+                failures.push(format!(
+                    "{}({}, {}) now matches SciPy: remove it from the list",
+                    f[0], f[1], f[2]
+                ));
+            }
+        } else if !matches {
             failures.push(format!(
                 "{}({}, {}) = ({re:?}, {im:?}), SciPy ({}, {})",
                 f[0], f[1], f[2], f[3], f[4]
