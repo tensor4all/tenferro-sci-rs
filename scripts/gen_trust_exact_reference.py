@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12,<3.13"
-# dependencies = ["scipy==1.16.3", "numpy==2.3.5"]
+# dependencies = ["scipy==1.16.3", "numpy==2.3.5", "threadpoolctl==3.6.0"]
 # ///
 """Generate and check SciPy 1.16.3 trust-exact reference runs.
 
@@ -51,17 +51,25 @@ import datetime
 import inspect
 import io
 import math
+import os
 import platform
 import re
 import textwrap
 import sys
 from pathlib import Path
 
+# In the hard case two steps are minimizers, and the sign SciPy picks follows
+# the rounding of the BLAS kernel, so the kernel is fixed. This overrides an
+# inherited value and must precede the NumPy and SciPy imports.
+BLAS_KERNEL = "Haswell"
+os.environ["OPENBLAS_CORETYPE"] = BLAS_KERNEL
+
 import numpy as np
 import scipy
 import scipy.optimize as so
 from scipy.linalg import qr
 from scipy.optimize import _trustregion_exact as te
+from threadpoolctl import threadpool_info
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates" / "tsci-optimize" / "tests" / "data" / "trust_exact"
@@ -364,69 +372,6 @@ def data_rows(text: str) -> list[dict[str, str]]:
         ln for ln in text.splitlines() if not ln.startswith("#")))
 
 
-def mirror_vector(row, H, g):
-    """The eigenvector v in which a recorded step may be reflected, or None.
-
-    In the hard case the smallest eigenvalue of H is negative and g is orthogonal
-    to its eigenvector v, so a boundary step and its reflection in v are both
-    minimizers, and rounding picks one: SciPy's choice depends on the BLAS
-    kernel. Only for an accurate solve of a ``hard_*`` problem, with a simple
-    negative smallest eigenvalue and |g.v| at rounding level."""
-    if not (row["problem"].startswith("hard_") and row["k_opt"] == "none"):
-        return None
-    w, Q = np.linalg.eigh(H)
-    v = Q[:, 0]
-    simple = w[1] - w[0] > 1e-8 * max(1.0, abs(w[0]))
-    if w[0] < 0 and simple and abs(g @ v) <= 1e-12:
-        return v
-    return None
-
-
-def reflected(p: str, v) -> str:
-    p = np.array(p.split(";"), float)
-    return vec(p - 2.0 * (p @ v) * v)
-
-
-def compare_step(old, new, column, H, g) -> tuple[float, bool]:
-    """(scaled difference, whether the reflection was used) of one step column."""
-    diff = scaled_numeric_difference(old[column], new[column])
-    hits = "hits_boundary" if column == "p" else "hits_boundary_fixed"
-    v = mirror_vector(old, H, g)
-    if (diff > SCIPY_REPRO_RTOL and v is not None
-            and old[hits] == "true" and new[hits] == "true"):
-        mirrored = scaled_numeric_difference(reflected(old[column], v), new[column])
-        if mirrored <= SCIPY_REPRO_RTOL:
-            return mirrored, True
-    return diff, False
-
-
-def self_test_reflection(rows, inputs) -> bool:
-    """Negative controls of compare_step, on the committed rows."""
-    def row(problem):
-        return next(r for r in rows if r["problem"] == problem
-                    and r["radius"] == "3.3" and r["k_opt"] == "none")
-
-    def accepted(problem, k, **changes):
-        H, g = inputs[problem]
-        old = {**row(problem), **changes}
-        v = np.linalg.eigh(H)[1][:, k]
-        new = {**old, "p": reflected(old["p"], v)}
-        if scaled_numeric_difference(old["p"], new["p"]) <= SCIPY_REPRO_RTOL:
-            raise RuntimeError("self-test: the reflection does not move the step")
-        diff, _ = compare_step(old, new, "p", H, g)
-        return diff <= SCIPY_REPRO_RTOL
-
-    ok = (accepted("hard_3", 0)                         # the hard case
-          and not accepted("hard_3", 1)                 # another eigenvector
-          and not accepted("hard_3", 0, k_opt="0.9")    # not an accurate solve
-          and not accepted("easy_3", 0)                 # an easy problem
-          and mirror_vector({**row("easy_3"), "problem": "hard_3"},
-                            *inputs["easy_3"]) is None)  # g.v is not zero
-    if not ok:
-        print("FAIL self-test of the reflection rule")
-    return ok
-
-
 def check_subproblems(committed: dict[str, str]) -> bool:
     """The random (H, g) depend on QR and matrix products, so they are compared
     within 1e-12; SciPy is then run again on the *committed* (H, g), so that a
@@ -453,20 +398,12 @@ def check_subproblems(committed: dict[str, str]) -> bool:
         print(f"FAIL subproblem_solves.csv: {len(old)} rows committed, "
               f"{len(new)} regenerated")
         return False
-    by_name = {name: (H, g) for name, H, g in inputs}
-    ok = self_test_reflection(old, by_name) and ok
-    largest, mirrored_rows = 0.0, []
+    largest = 0.0
     for ro, rn in zip(old, new):
         where = f"subproblem_solves.csv[{ro['problem']}, {ro['radius']}, {ro['k_opt']}]"
         for col in SOLVE_HEADERS:
             if col in ("p", "p_fixed", "k_easy", "k_hard"):
-                if col in ("p", "p_fixed"):
-                    diff, mirrored = compare_step(ro, rn, col,
-                                                  *by_name[ro["problem"]])
-                    if mirrored:
-                        mirrored_rows.append(f"{ro['problem']} r={ro['radius']} {col}")
-                else:
-                    diff = scaled_numeric_difference(ro[col], rn[col])
+                diff = scaled_numeric_difference(ro[col], rn[col])
                 largest = max(largest, diff)
                 if diff > SCIPY_REPRO_RTOL:
                     print(f"FAIL {where}.{col}: scaled diff {diff:.3e}")
@@ -476,8 +413,6 @@ def check_subproblems(committed: dict[str, str]) -> bool:
                 ok = False
     print(f"subproblem_solves.csv: {len(old)} rows, largest scaled diff "
           f"{largest:.3e} (bound {SCIPY_REPRO_RTOL:.0e})")
-    print(f"subproblem_solves.csv: steps equal to the other hard-case minimizer: "
-          f"{mirrored_rows or 'none'}")
     return ok
 
 
@@ -622,6 +557,15 @@ def check_file(name: str, committed: str, regenerated: str) -> bool:
     return ok
 
 
+def scipy_blas_kernel() -> str:
+    """The active kernel of the OpenBLAS that SciPy itself loads (NumPy has its
+    own copy), or "not found"."""
+    found = {lib.get("architecture") for lib in threadpool_info()
+             if lib.get("internal_api") == "openblas"
+             and "scipy" in Path(lib["filepath"]).parent.name}
+    return ", ".join(sorted(map(str, found))) or "not found"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true",
@@ -631,6 +575,8 @@ def main() -> int:
     files = generate()
     if args.check:
         ok = True
+        kernel = scipy_blas_kernel()
+        print(f"SciPy's OpenBLAS kernel: {kernel}")
         for name, content in files.items():
             path = DATA / name
             if not path.exists():
@@ -646,6 +592,11 @@ def main() -> int:
             ok = False
         elif not check_subproblems(
                 {name: (DATA / name).read_text() for name in names}):
+            ok = False
+        if kernel != BLAS_KERNEL:
+            print(f"FAIL: SciPy's OpenBLAS kernel is {kernel}, not {BLAS_KERNEL} "
+                  f"(a CPU without AVX2, or not x86_64?). This is the likely "
+                  f"reason for any difference above; the data needs {BLAS_KERNEL}.")
             ok = False
         if ok:
             print("OK: all files match")

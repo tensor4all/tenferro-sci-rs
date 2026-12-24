@@ -101,21 +101,23 @@ kinds of rows differ, and the test names them:
   `stale_factor` is true and the port matches `p_fixed`.
 - **The other hard-case minimizer.** A hard-case row has two minimizers: `g` is orthogonal to
   the eigenvector `v` of the smallest eigenvalue, which is negative, so a boundary step and its
-  reflection in `v` have the same length and model value. Rounding picks the sign, and SciPy's
-  depends on the BLAS kernel. Seen so far: `hard_3`, radius 3.3, the port against the committed
-  SciPy step (`g·v = 9e-17`; mpmath at 40 and 80 digits gives `-23.10088188061092` and
-  `-23.10088188061093`, `p·v = -3.0780272` and `+3.0780272`); and `hard_3`, radius 5.5, SciPy
-  with `OPENBLAS_CORETYPE=Prescott` against the committed SciPy step. The test and `--check`
-  accept the reflected step only for the accurate solve of a `hard_*` problem, with both steps on
-  the boundary, a simple negative smallest eigenvalue, `|g·v| < 1e-12`, and the reflected step
-  within the same tolerance (`1.5e-6`, `--check` `1e-8`). Both print the rows concerned; their
-  number depends on the host. The test also requires the two model values to agree within
-  `8 eps`. Both have negative controls.
-- **Open limit of `--check`.** SciPy's two steps are mirror images only up to the accuracy of its
-  estimated eigenvector. With `OPENBLAS_CORETYPE=Prescott` (`hard_3`, radius 5.5) and `Nehalem`
-  (radius 3.3) the reflected committed step differs from the new one by `1.3e-8`, above the
-  `1e-8` bound, so `--check` fails there. It passes with `Haswell`, `Sandybridge` and the default
-  kernel of the generating host.
+  reflection in `v` have the same length and model value. Rounding picks the sign. Seen here:
+  `hard_3`, radius 3.3, the port against the committed SciPy step (`g·v = 9e-17`; mpmath at 40 and
+  80 digits gives `-23.10088188061092` and `-23.10088188061093`, `p·v = -3.0780272` and
+  `+3.0780272`). The test accepts the reflected step only for the accurate solve of a `hard_*`
+  problem, with both steps on the boundary, a simple negative smallest eigenvalue,
+  `|g·v| < 1e-12`, and the reflected step within the same `1.5e-6`. It prints the rows concerned
+  (their number depends on the host), requires the two model values to agree within `8 eps`, and
+  has negative controls.
+
+## The BLAS kernel
+
+SciPy's sign in the hard case follows the rounding of its BLAS kernel, so
+`gen_trust_exact_reference.py` sets `OPENBLAS_CORETYPE=Haswell`, overriding the environment. With
+`Nehalem` (`hard_3`, radius 3.3) and `Prescott` (`hard_3`, radius 5.5) SciPy returns the other
+minimizer of the accurate solve. `--check` prints the kernel that SciPy's OpenBLAS loaded and fails
+if it is not Haswell (a CPU without AVX2, or not x86_64). The data was generated and checked on one
+host only.
 
 `--check` compares the drawn `(H, g)` within `1e-12` and then runs SciPy on the committed
-`(H, g)`, with `p` within `1e-8` (or the other minimizer, as above) and the flags exactly.
+`(H, g)`, with `p` within `1e-8` and the flags exactly.
