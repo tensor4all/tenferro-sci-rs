@@ -1,0 +1,62 @@
+# a,p,x,reason: SciPy 1.16.3 disagreements of gdtrib (parity only); each row passes the mathematical check against mpmath. See docs/upstream-issues.md
+1e-300,5e-324,1e-06,subnormal p
+1e-300,5e-324,0.5,subnormal p
+1e-300,5e-324,1.0,subnormal p
+1e-300,5e-324,10.0,subnormal p
+1e-300,5e-324,1000.0,subnormal p
+1e-10,5e-324,1e-06,subnormal p
+1e-10,5e-324,0.5,subnormal p
+1e-10,5e-324,1.0,subnormal p
+1e-10,5e-324,10.0,subnormal p
+1e-10,5e-324,1000.0,subnormal p
+0.5,5e-324,1e-300,subnormal p
+0.5,5e-324,1e-06,subnormal p
+0.5,5e-324,0.5,subnormal p
+0.5,5e-324,1.0,subnormal p
+0.5,5e-324,10.0,subnormal p
+0.5,5e-324,1000.0,subnormal p
+1.0,5e-324,1e-300,subnormal p
+1.0,5e-324,1e-06,subnormal p
+1.0,5e-324,0.5,subnormal p
+1.0,5e-324,1.0,subnormal p
+1.0,5e-324,10.0,subnormal p
+1.0,5e-324,1000.0,subnormal p
+1.0,5e-324,10000.0,subnormal p
+1.0,5e-324,1000000.0,subnormal p
+1.0,5e-324,100000000.0,subnormal p
+1.0,5e-324,10000000000.0,subnormal p
+1.0,5e-324,1000000000000.0,subnormal p
+1.0,1e-300,1.7e+308,x next to overflow
+1.0,1e-10,1000000.0,far lower tail at a large shape
+1.0,1e-10,100000000.0,far lower tail at a large shape
+1.0,1e-10,10000000000.0,far lower tail at a large shape
+1.0,1e-10,1000000000000.0,far lower tail at a large shape
+1.0,0.5,1.7e+308,x next to overflow
+1.0,0.9999999999999999,1.7e+308,x next to overflow
+3.0,5e-324,1e-300,subnormal p
+3.0,5e-324,1e-06,subnormal p
+3.0,5e-324,0.5,subnormal p
+3.0,5e-324,1.0,subnormal p
+3.0,5e-324,10.0,subnormal p
+3.0,5e-324,333.3333333333333,subnormal p
+3.0,5e-324,1000.0,subnormal p
+3.0,5e-324,3333.3333333333335,subnormal p
+3.0,5e-324,333333.3333333333,subnormal p
+3.0,5e-324,33333333.333333332,subnormal p
+3.0,5e-324,3333333333.3333335,subnormal p
+3.0,5e-324,333333333333.3333,subnormal p
+3.0,1e-10,333333.3333333333,far lower tail at a large shape
+3.0,1e-10,33333333.333333332,far lower tail at a large shape
+3.0,1e-10,3333333333.3333335,far lower tail at a large shape
+3.0,1e-10,333333333333.3333,far lower tail at a large shape
+1000000.0,5e-324,1e-300,subnormal p
+1000000.0,5e-324,1e-06,subnormal p
+1000000.0,5e-324,0.5,subnormal p
+1000000.0,5e-324,1.0,subnormal p
+1000000.0,5e-324,10.0,subnormal p
+1000000.0,5e-324,1000.0,subnormal p
+1000000.0,1e-300,1000.0,far lower tail at a large shape
+1000000.0,1e-10,1.0,far lower tail at a large shape
+1000000.0,1e-10,10.0,far lower tail at a large shape
+1000000.0,1e-10,1000.0,far lower tail at a large shape
+1e+300,5e-324,1e-300,subnormal p

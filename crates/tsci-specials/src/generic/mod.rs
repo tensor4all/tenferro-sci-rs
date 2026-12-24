@@ -16,6 +16,7 @@ pub(crate) mod bessel_jv;
 pub(crate) mod besselpoly;
 pub(crate) mod beta;
 pub(crate) mod binom;
+pub(crate) mod boxcox;
 pub(crate) mod carlson;
 pub(crate) mod digamma;
 pub(crate) mod digammainv;
@@ -39,6 +40,7 @@ pub(crate) mod poch;
 pub(crate) mod reduce;
 pub(crate) mod spence;
 pub(crate) mod stirling2;
+pub(crate) mod struve_integrals;
 #[rustfmt::skip]
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 pub(crate) mod tables;
@@ -187,6 +189,7 @@ pub(crate) fn power_series<T: Real>(coef: &[(f64, f64)], z: T, init: T) -> T {
     sum
 }
 
+pub(crate) mod gdtrib;
 pub(crate) mod incomplete_gamma;
 #[rustfmt::skip]
 pub(crate) mod incomplete_gamma_coefficients;

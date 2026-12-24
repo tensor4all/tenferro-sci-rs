@@ -284,6 +284,16 @@ jobs:
       - name: Require that every suite ran tests
         run: python3 scripts/assert_tests_ran.py test.log crates/tsci-specials/tests
 
+  complex-erf-nonfinite-reference:
+    name: complex erf non-finite reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the recorded SciPy results and the limit rules
+        run: uv run scripts/gen_complex_erf_nonfinite_reference.py --check
+
   incomplete-beta-reference:
     name: incomplete beta reference data (SciPy 1.16.3)
     if: inputs.tenferro == 'release'
@@ -344,6 +354,46 @@ jobs:
       - name: Check the mathematical fixtures and SciPy parity
         run: uv run scripts/gen_specials_convenience_reference.py --check
 
+  tsci-specials-bessel-derivative-reference:
+    name: tsci-specials Bessel-derivative reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mpmath derivatives, tolerances and separate SciPy parity
+        run: uv run scripts/gen_bessel_derivative_reference.py --check
+
+  tsci-specials-lmbda-reference:
+    name: tsci-specials lmbda references (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mathematical fixtures and SciPy values
+        run: uv run scripts/gen_lmbda_reference.py --check
+
+  tsci-specials-boxcox-reference:
+    name: tsci-specials Box-Cox reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical references and SciPy parity
+        run: uv run scripts/gen_boxcox_reference.py --check
+
+  tsci-specials-airy-reference:
+    name: tsci-specials real Airy reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical references and SciPy parity
+        run: uv run scripts/gen_airy_reference.py --check
+
   extra-specials-reference:
     name: polygamma and extra-special reference data (SciPy 1.16.3)
     if: inputs.tenferro == 'release'
@@ -353,6 +403,10 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mathematical references and separate SciPy parity
         run: uv run scripts/gen_extra_specials_reference.py --check
+      - name: Check the Struve integral references and SciPy parity
+        run: uv run scripts/gen_struve_integrals_reference.py --check
+      - name: Check the Struve integral oracle against quadrature and the asymptotic expansions
+        run: uv run scripts/gen_struve_integrals_reference.py --self-test
 
   tsci-specials-legendre-reference:
     name: tsci-specials Legendre and spherical reference data (SciPy 1.16.3)
@@ -545,6 +599,13 @@ jobs:
       - name: Compare the regenerated MINPACK root data with the committed CSVs
         run: uv run scripts/gen_minpack_root_reference.py --check
 
+      # Status at rank-deficient starts: success flag, residual and root distance by tolerance; no paths or counts.
+      - name: Compare the regenerated MINPACK rank-deficient characterization with the committed CSV
+        run: uv run scripts/gen_minpack_rank_deficient_reference.py --check
+
+      - name: Compare the regenerated MINPACK hybrid scaling and stop-code data with the committed CSV
+        run: uv run scripts/gen_minpack_hybrid_stop_scaling_reference.py --check
+
       # The trf/dogbox table: status, nfev and njev exact; floats compared at the generator's
       # SCIPY_REPRO_RTOL = 1e-7, SCIPY_REPRO_ATOL = 1e-12 plus recorded RUNS_EXCEPTIONS; Rust tests state their own tolerances.
       - name: Compare the regenerated trf/dogbox least-squares data with the committed CSVs
@@ -729,6 +790,20 @@ jobs:
         run: uv run scripts/gen_distribution_reference.py --self-test
       - name: Regenerate distribution mathematical and parity data
         run: uv run scripts/gen_distribution_reference.py --check
+
+  gdtrib-reference:
+    name: gdtrib reference data (${{ matrix.table }})
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        table: [gdtrib.csv, gdtrib_special_values.csv, gdtrib_xsref.csv]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Recompute the mathematical and parity data
+        run: uv run scripts/gen_gdtrib_reference.py --check --only ${{ matrix.table }}
 
   bessel-ratio-reference:
     name: Real-order Bessel ratio reference data

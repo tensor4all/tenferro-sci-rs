@@ -1013,9 +1013,8 @@ fn factor_hybrid_jacobian(jac: &[f64], n: usize, residual: &[f64]) -> HybridFact
 /// Givens-rotation families consumed by `r1mpyq`. The lower-triangular matrix
 /// is represented in-place as the upper triangle of R, matching MINPACK's
 /// packed transpose without allocating a second matrix.
-fn minpack_r1updt(r: &mut Mat<f64>, u: &[f64], v: &mut [f64]) -> Vec<f64> {
+fn minpack_r1updt(r: &mut Mat<f64>, u: &[f64], v: &mut [f64], w: &mut [f64]) {
     let n = r.nrows();
-    let mut w = vec![0.0; n];
     let last = n - 1;
     w[last] = r[(last, last)];
 
@@ -1085,7 +1084,6 @@ fn minpack_r1updt(r: &mut Mat<f64>, u: &[f64], v: &mut [f64]) -> Vec<f64> {
     }
 
     r[(last, last)] = w[last];
-    w
 }
 
 fn minpack_rotation(encoded: f64) -> JacobiRotation<f64> {
@@ -1145,13 +1143,14 @@ fn update_hybrid_factor(
     r1_u: &[f64],
     r1_v: &mut [f64],
     accepted_qtf: Option<&[f64]>,
+    rotations: &mut [f64],
 ) {
-    let rotations = minpack_r1updt(&mut factor.r, r1_u, r1_v);
+    minpack_r1updt(&mut factor.r, r1_u, r1_v, rotations);
     if let Some(qtf) = accepted_qtf {
         factor.qtf.copy_from_slice(qtf);
     }
-    minpack_r1mpyq_matrix(&mut factor.q, r1_v, &rotations);
-    minpack_r1mpyq_vector(&mut factor.qtf, r1_v, &rotations);
+    minpack_r1mpyq_matrix(&mut factor.q, r1_v, rotations);
+    minpack_r1mpyq_vector(&mut factor.qtf, r1_v, rotations);
 }
 
 fn matref_vecmul(a: MatRef<'_, f64>, x: &[f64]) -> Vec<f64> {
@@ -1232,6 +1231,33 @@ fn dogleg(factor: &HybridFactor, diag: &[f64], delta: f64) -> Vec<f64> {
     gn
 }
 
+/// The `hybrd`/`hybrj` stop tests after a trial step; several can hold at once.
+struct HybridStopTests {
+    converged: bool,
+    max_evaluations: bool,
+    xtol_too_small: bool,
+    slow_jacobian: bool,
+    slow_iteration: bool,
+}
+
+fn hybrid_stop_info(tests: &HybridStopTests) -> Option<HybridInfo> {
+    // MINPACK returns on convergence (1) before the other tests. It then assigns
+    // `info` in increasing order, so the highest code that holds wins.
+    if tests.converged {
+        Some(HybridInfo::Converged)
+    } else if tests.slow_iteration {
+        Some(HybridInfo::SlowIterationProgress)
+    } else if tests.slow_jacobian {
+        Some(HybridInfo::SlowJacobianProgress)
+    } else if tests.xtol_too_small {
+        Some(HybridInfo::XtolTooSmall)
+    } else if tests.max_evaluations {
+        Some(HybridInfo::MaxEvaluations)
+    } else {
+        None
+    }
+}
+
 /// MINPACK's `hybrd`/`hybrj` Powell hybrid driver, with colmat QR refreshes and
 /// Broyden rank-one Jacobian updates between refreshes.
 pub(crate) fn hybrid<F>(
@@ -1306,6 +1332,14 @@ where
         });
     }
 
+    // Step and rank-one update buffers, reused by every iteration.
+    let mut candidate = vec![0.0; n];
+    let mut predicted = vec![0.0; n];
+    let mut projected_new = vec![0.0; n];
+    let mut r1_u = vec![0.0; n];
+    let mut r1_v = vec![0.0; n];
+    let mut rotations = vec![0.0; n];
+
     loop {
         let jac = if let Some(jac_fn) = jac_fun.as_deref_mut() {
             njev += 1;
@@ -1359,9 +1393,11 @@ where
                 delta = options.factor;
             }
         }
+        // A zero column counts as one only when `diag` is initialised above;
+        // the later updates use the plain norm, as MINPACK does.
         if options.diag.is_none() {
             for (d, &colnorm) in diag.iter_mut().zip(&factor.column_norms) {
-                *d = d.max(if colnorm == 0.0 { 1.0 } else { colnorm });
+                *d = d.max(colnorm);
             }
         }
 
@@ -1380,12 +1416,13 @@ where
                     function_evaluations,
                 });
             }
-            let direction = dogleg(&factor, diag, delta);
-            let p: Vec<_> = direction.iter().map(|v| -v).collect();
+            let mut p = dogleg(&factor, diag, delta);
+            for v in &mut p {
+                *v = -*v;
+            }
             let pnorm = scaled_norm(&p, diag);
-            let mut candidate = x.clone();
             for j in 0..n {
-                candidate[j] += p[j];
+                candidate[j] = x[j] + p[j];
             }
             if iter == 1 {
                 delta = delta.min(pnorm);
@@ -1399,8 +1436,17 @@ where
             } else {
                 -1.0
             };
-            let rp = matref_vecmul(factor.r.as_ref(), &p);
-            let predicted: Vec<_> = factor.qtf.iter().zip(rp).map(|(f, jp)| f + jp).collect();
+            matmul(
+                MatMut::from_column_major_slice_mut(&mut predicted, n, 1),
+                Accum::Replace,
+                factor.r.as_ref(),
+                MatRef::from_column_major_slice(&p, n, 1),
+                1.0,
+                Par::Seq,
+            );
+            for (jp, f) in predicted.iter_mut().zip(&factor.qtf) {
+                *jp += f;
+            }
             let predicted_norm = norm2(&predicted);
             let prered = if predicted_norm < fnorm {
                 1.0 - (predicted_norm / fnorm).powi(2)
@@ -1426,8 +1472,8 @@ where
 
             let accepted = ratio >= 1e-4;
             if accepted {
-                x = candidate;
-                residual = new_residual.clone();
+                x.copy_from_slice(&candidate);
+                residual.copy_from_slice(&new_residual);
                 fnorm = new_norm;
                 xnorm = scaled_norm(&x, diag);
                 iter += 1;
@@ -1444,19 +1490,13 @@ where
                 nslow2 = 0;
             }
 
-            let info = if delta <= options.xtol * xnorm || fnorm == 0.0 {
-                Some(HybridInfo::Converged)
-            } else if nfev >= max_nfev {
-                Some(HybridInfo::MaxEvaluations)
-            } else if 0.1 * (0.1 * delta).max(pnorm) <= EPS * xnorm {
-                Some(HybridInfo::XtolTooSmall)
-            } else if nslow2 == 5 {
-                Some(HybridInfo::SlowJacobianProgress)
-            } else if nslow1 == 10 {
-                Some(HybridInfo::SlowIterationProgress)
-            } else {
-                None
-            };
+            let info = hybrid_stop_info(&HybridStopTests {
+                converged: delta <= options.xtol * xnorm || fnorm == 0.0,
+                max_evaluations: nfev >= max_nfev,
+                xtol_too_small: 0.1 * (0.1 * delta).max(pnorm) <= EPS * xnorm,
+                slow_jacobian: nslow2 == 5,
+                slow_iteration: nslow1 == 10,
+            });
             if let Some(info) = info {
                 return Ok(HybridReport {
                     x,
@@ -1482,7 +1522,6 @@ where
             // same r1updt/r1mpyq rotation order is significant for singular
             // Jacobians, where a different valid QR factor can select a
             // different trust-region step.
-            let mut projected_new = vec![0.0; n];
             matmul(
                 MatMut::from_column_major_slice_mut(&mut projected_new, n, 1),
                 Accum::Replace,
@@ -1491,14 +1530,12 @@ where
                 1.0,
                 Par::Seq,
             );
-            let r1_u: Vec<_> = (0..n)
-                .map(|j| diag[j] * ((diag[j] * p[j]) / pnorm))
-                .collect();
-            let mut r1_v: Vec<_> = (0..n)
-                .map(|j| (projected_new[j] - predicted[j]) / pnorm)
-                .collect();
+            for j in 0..n {
+                r1_u[j] = diag[j] * ((diag[j] * p[j]) / pnorm);
+                r1_v[j] = (projected_new[j] - predicted[j]) / pnorm;
+            }
             let accepted_qtf = accepted.then_some(projected_new.as_slice());
-            update_hybrid_factor(&mut factor, &r1_u, &mut r1_v, accepted_qtf);
+            update_hybrid_factor(&mut factor, &r1_u, &mut r1_v, accepted_qtf, &mut rotations);
             jeval = false;
         }
     }
@@ -1535,7 +1572,7 @@ mod tests {
             1.0,
             Par::Seq,
         );
-        update_hybrid_factor(&mut factor, &v, &mut projected_u, None);
+        update_hybrid_factor(&mut factor, &v, &mut projected_u, None, &mut vec![0.0; n]);
 
         let mut reconstructed = vec![0.0; n * n];
         matmul(
@@ -1618,6 +1655,38 @@ mod tests {
         let expected_legacy = (legacy_probe * legacy_probe - f0[0]) / legacy_h;
         assert_eq!(legacy_jac[0], expected_legacy);
         assert_eq!(legacy_calls, 1);
+    }
+
+    #[test]
+    fn hybrid_stop_info_uses_minpack_sequential_priority() {
+        use HybridInfo::*;
+        let order = [
+            MaxEvaluations,
+            XtolTooSmall,
+            SlowJacobianProgress,
+            SlowIterationProgress,
+        ];
+        // Every combination of the five tests: convergence returns at once, and
+        // otherwise the last MINPACK assignment (code 5 over 4 over 3 over 2) wins.
+        for mask in 0..32u32 {
+            let holds = |bit: u32| mask & (1 << bit) != 0;
+            let tests = HybridStopTests {
+                converged: holds(0),
+                max_evaluations: holds(1),
+                xtol_too_small: holds(2),
+                slow_jacobian: holds(3),
+                slow_iteration: holds(4),
+            };
+            let expected = if holds(0) {
+                Some(Converged)
+            } else {
+                (1..5)
+                    .rev()
+                    .find(|&bit| holds(bit))
+                    .map(|bit| order[bit as usize - 1])
+            };
+            assert_eq!(hybrid_stop_info(&tests), expected, "mask {mask:05b}");
+        }
     }
 
     #[test]

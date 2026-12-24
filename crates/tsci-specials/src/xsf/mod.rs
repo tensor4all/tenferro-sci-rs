@@ -15,9 +15,12 @@
 //! `92888e60c07b78ee6c6709b1d50a4f6079abf43d` (`LICENSE-NOTICE-amos`,
 //! `LICENSE-BSD-3-Clause-xsf`).
 //!
+//! `airy.rs` ports the real Airy wrappers and `cephes/airy.h` at commit
+//! `92888e60c07b78ee6c6709b1d50a4f6079abf43d`.
+//!
 //! `dd_real.rs` is the part of the qd double-double package (Yozo Hida, Lawrence
 //! Berkeley National Laboratory) that xsf's `cephes/dd_real.h` carries and
-//! `kolmogorov.rs` uses (BSD-3-Clause-LBNL, `LICENSE-BSD-3-Clause-LBNL-qd`).
+//! `kolmogorov.rs` and `airy.rs` use (BSD-3-Clause-LBNL, `LICENSE-BSD-3-Clause-LBNL-qd`).
 //!
 //! `faddeeva.rs` is Steven G. Johnson's Faddeeva package as xsf carries it
 //! (MIT, `LICENSE-MIT-faddeeva`), and `owens_t.rs` Benjamin Sobotta's Owen's T
@@ -26,17 +29,24 @@
 //! The Carlson code (`include/xsf/ellint_carlson/`) has no license header or
 //! file of its own in xsf; it is part of xsf and covered by xsf's license.
 //!
+//! `cdflib.rs` is `gdtrib` from `include/xsf/cdflib.h` and its two root-finding
+//! helpers from `include/xsf/tools.h`, at commit
+//! `92888e60c07b78ee6c6709b1d50a4f6079abf43d` (`LICENSE-BSD-3-Clause-xsf`).
+//!
 //! Deviation from upstream: xsf reports domain and overflow errors through the
 //! process-global `sf_error`; this port returns the same values (NaN, ±inf)
 //! without a global flag.
 
 pub(crate) mod agm;
+pub(crate) mod airy;
 pub(crate) mod amos;
 pub(crate) mod bessel_complex;
 pub(crate) mod besselpoly;
 pub(crate) mod beta;
 pub(crate) mod binom;
+pub(crate) mod boxcox;
 pub(crate) mod carlson;
+pub(crate) mod cdflib;
 pub(crate) mod complex_expint;
 pub(crate) mod complex_gamma;
 pub(crate) mod complex_hypergeom;

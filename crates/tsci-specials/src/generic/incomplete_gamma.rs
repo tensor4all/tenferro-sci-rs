@@ -225,8 +225,9 @@ pub(crate) fn ratio<T: Real>(a: T, x: T, upper: bool) -> T {
     }
 }
 
-/// Evaluate a small inverse tail before its low word underflows.
-fn inverse_tail<T: Real>(a: T, x: T, upper: bool, shift: T) -> T {
+/// Evaluate a small inverse tail before its low word underflows:
+/// `e^shift` times `P(a, x)` or `Q(a, x)`.
+pub(crate) fn inverse_tail<T: Real>(a: T, x: T, upper: bool, shift: T) -> T {
     if shift == T::zero() {
         return ratio(a, x, upper);
     }

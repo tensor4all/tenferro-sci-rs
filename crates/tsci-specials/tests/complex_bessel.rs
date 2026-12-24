@@ -19,6 +19,8 @@
 //!   needed (`docs/upstream-issues.md`).
 //! * `df64_uses_the_f64_path` (`xprec` feature): the documented `f64`
 //!   fallback.
+//! * `xsf_*`: complex cases of xsf's `test_airy.cpp`, `test_bessel.cpp` and
+//!   `test_cyl_bessel_k.cpp`.
 
 #[path = "../src/refdata.rs"]
 mod refdata;
@@ -1089,4 +1091,203 @@ fn df64_uses_the_f64_path() {
     let (a, b, c, d) = complex::airye(zd);
     let (a0, b0, c0, d0) = complex::airye(z);
     assert_eq!((a, b, c, d), (lift(a0), lift(b0), lift(c0), lift(d0)));
+}
+
+// Complex regression cases of xsf's `tests/xsf_tests/` at
+// scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d (BSD-3-Clause, see
+// `LICENSE-BSD-3-Clause-xsf`). Inputs, expected values and tolerances are
+// upstream's. `Df64` takes the documented `f64` fallback, and its result is
+// rounded to `f64` for the comparison. `sf_error` assertions are not ported
+// (the crate has no error flags).
+
+/// `Complex<T>` from `f64` parts.
+fn lift<T: Real>(re: f64, im: f64) -> Complex<T> {
+    Complex::new(T::from_dd(re, 0.0), T::from_dd(im, 0.0))
+}
+
+fn round<T: Real>(z: Complex<T>) -> C {
+    Complex::new(z.re.approx_f64(), z.im.approx_f64())
+}
+
+#[track_caller]
+fn rel_le<T: Real>(label: &str, got: Complex<T>, re: f64, im: f64, rtol: f64) {
+    let got = round(got);
+    let e = extended_relative_error_complex(got, Complex::new(re, im));
+    assert!(
+        e <= rtol,
+        "{label}: got={got}, desired=({re:e}, {im:e}), err={e:e}, rtol={rtol:e}"
+    );
+}
+
+/// `test_airy.cpp`, "airy overflow".
+fn xsf_airy_overflow<T: Real>() {
+    let (ai, aip, _, _) = complex::airy(lift::<T>(-0.0, 129.94937845989423));
+    assert!(ai.re.is_nan(), "Ai = {ai:?}");
+    assert!(aip.re.is_nan(), "Ai' = {aip:?}");
+}
+
+/// `test_bessel.cpp`, "ive for negative non-integer v and large Im(z)" (gh-517).
+fn xsf_ive_large_imaginary<T: Real>() {
+    for (v, y, re, im) in [
+        (-7.25, 1e9, 1.7732342063040383e-06, 4.2809660701231e-06),
+        (-0.5, 1e9, 1.494894726886609e-05, -1.494894726886609e-05),
+        (-7.25, 1e8, 3.052711541179276e-05, 7.369897604727882e-05),
+    ] {
+        let got = complex::ive(T::from_dd(v, 0.0), lift(0.0, y));
+        rel_le(&format!("ive({v}, {y:e}i)"), got, re, im, 1e-12);
+    }
+}
+
+/// `test_bessel.cpp`, "amos for large |z|" (gh-502), the `hankel1` check; the
+/// other checks of the case have real arguments and results.
+fn xsf_hankel1_large_z<T: Real>() {
+    let h1 = complex::hankel1(T::from_dd(86.0, 0.0), lift(1e9, 0.0));
+    rel_le(
+        "hankel1(86, 1e9)",
+        h1,
+        -2.468749115424341e-05,
+        5.210331359590961e-06,
+        1e-6,
+    );
+}
+
+/// `test_bessel.cpp`, "amos uniform expansions for |z| just below 0.5 / tol"
+/// (gh-502), the complex-argument checks.
+// Upstream keeps these digits.
+#[allow(clippy::excessive_precision)]
+fn xsf_amos_uniform_expansions_near_range_limit<T: Real>() {
+    let v86 = T::from_dd(86.0, 0.0);
+    assert!(complex::hankel1(v86, lift(2e15, 0.0)).re.is_nan());
+    assert!(complex::kve(v86, lift(0.0, 2e15)).re.is_nan());
+    assert!(complex::jv(T::from_dd(1e8, 0.0), lift(2e15, 0.0))
+        .re
+        .is_nan());
+    // Only the airy argument of the analytic continuation in unk2 is past the
+    // cutoff (up to rounding).
+    let kve = complex::kve(v86, lift(-400.0, 1501199875790300.75));
+    assert!(kve != lift(0.0, 0.0), "kve = {kve:?}");
+}
+
+/// `test_bessel.cpp`, "orders above 2**30" (gh-503), the complex-argument checks.
+fn xsf_orders_above_2_30<T: Real>() {
+    let (v, j, y) = (1e15 + 1.0, 4.473073183964722e-06, -7.747590020600784e-06);
+    let order = T::from_dd(v, 0.0);
+    let z = lift::<T>(-v, 0.0);
+    rel_le("jv(v, -v)", complex::jv(order, z), -j, 0.0, 1e-13);
+    rel_le("hankel1(v, -v)", complex::hankel1(order, z), j, -y, 1e-13);
+}
+
+/// `test_bessel.cpp`, "cyl_hankel_1e, cyl_hankel_2e and cyl_bessel_ke near the
+/// axes" (gh-516).
+fn xsf_scaled_near_the_axes<T: Real>() {
+    let h1e = complex::hankel1e(T::from_dd(0.0, 0.0), lift(1e15, -1.0));
+    rel_le(
+        "hankel1e(0, 1e15 - i)",
+        h1e,
+        1.784124116152772e-08,
+        -1.7841241161527706e-08,
+        1e-13,
+    );
+    let h2e = complex::hankel2e(T::from_dd(0.25, 0.0), lift(-1e15, 0.0));
+    rel_le(
+        "hankel2e(0.25, -1e15)",
+        h2e,
+        -1.2192465936490278e-08,
+        -1.3228340439591988e-08,
+        1e-13,
+    );
+    let kve = complex::kve(T::from_dd(0.0, 0.0), lift(-1.0, 1e9));
+    rel_le(
+        "kve(0, -1 + 1e9i)",
+        kve,
+        2.8024956071480284e-05,
+        -2.8024956092499003e-05,
+        1e-13,
+    );
+}
+
+/// `test_cyl_bessel_k.cpp`, "cyl_bessel_k gh-46".
+fn xsf_kv_gh46<T: Real>() {
+    for (z, re, im, rtol) in [
+        (
+            (680.0, -1000.0),
+            1.901684871999608e-298,
+            1.713412341479591e-297,
+            1e-13,
+        ),
+        (
+            (680.0, -680.0),
+            -4.553730032944803e-298,
+            1.878727010109855e-297,
+            1e-13,
+        ),
+        (
+            (25.0, 100.0),
+            1.699267100365868e-12,
+            -2.234890030902166e-13,
+            5e-16,
+        ),
+    ] {
+        let got = complex::kv(T::from_dd(0.0, 0.0), lift(z.0, z.1));
+        rel_le(&format!("kv(0, {z:?})"), got, re, im, rtol);
+    }
+}
+
+/// `test_cyl_bessel_k.cpp`, "cyl_bessel_k and cyl_bessel_ke huge order"
+/// (gh-499), the complex-argument check.
+fn xsf_kv_huge_order<T: Real>() {
+    for (v, x) in [(1073741824.0, 1.0), (-1e12, 1.0), (1e300, 1e200)] {
+        let got = round(complex::kv(T::from_dd(v, 0.0), lift(x, 0.0)));
+        assert!(
+            got == Complex::new(f64::INFINITY, 0.0),
+            "kv({v:e}, {x:e}) = {got}"
+        );
+    }
+}
+
+/// `test_cyl_bessel_k.cpp`, "cyl_bessel_k near the underflow threshold", the
+/// complex-argument checks.
+fn xsf_kv_near_underflow<T: Real>() {
+    for (v, z, re, im) in [
+        (0.0, (699.0, 0.0), 1.2702841880327418e-305, 0.0),
+        (50.0, (700.0, 0.0), 2.7793358770120587e-305, 0.0),
+        (
+            0.5,
+            (702.0, -50.0),
+            6.138086236570686e-307,
+            -1.4367386773346883e-307,
+        ),
+        (
+            0.0,
+            (700.0, 1e5),
+            -2.86945346472656e-307,
+            2.6525609459688144e-307,
+        ),
+    ] {
+        let got = complex::kv(T::from_dd(v, 0.0), lift(z.0, z.1));
+        rel_le(&format!("kv({v}, {z:?})"), got, re, im, 5e-14);
+    }
+}
+
+macro_rules! xsf_complex_cases {
+    ($($test:ident => $case:ident),* $(,)?) => {$(
+        #[test]
+        fn $test() {
+            $case::<f64>();
+            #[cfg(feature = "xprec")]
+            $case::<Df64>();
+        }
+    )*};
+}
+
+xsf_complex_cases! {
+    xsf_airy_overflow_test => xsf_airy_overflow,
+    xsf_ive_large_imaginary_test => xsf_ive_large_imaginary,
+    xsf_hankel1_large_z_test => xsf_hankel1_large_z,
+    xsf_amos_uniform_expansions_near_range_limit_test => xsf_amos_uniform_expansions_near_range_limit,
+    xsf_orders_above_2_30_test => xsf_orders_above_2_30,
+    xsf_scaled_near_the_axes_test => xsf_scaled_near_the_axes,
+    xsf_kv_gh46_test => xsf_kv_gh46,
+    xsf_kv_huge_order_test => xsf_kv_huge_order,
+    xsf_kv_near_underflow_test => xsf_kv_near_underflow,
 }

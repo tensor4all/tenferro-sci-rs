@@ -29,14 +29,20 @@ periodic extrapolation) and provides `derivative`, `antiderivative`, `integrate`
 `DesignMatrix`. `make_interp_spline` builds the interpolating spline of any degree for real or complex batched
 ordinates, with not-a-knot, user knots, clamped, natural or prescribed derivative conditions at either end, or periodic
 conditions; its banded collocation systems are solved by `colmat`'s banded LU. `make_lsq_spline` fits a weighted
-least-squares spline on given knots by the banded normal equations (`colmat`'s banded Cholesky; SciPy's default `qr`
-method waits for a banded QR in `colmat`), and `make_smoothing_spline` the penalized cubic smoothing spline, with the
+least-squares spline on given knots, by the banded normal equations (`colmat`'s banded Cholesky) or by SciPy's `qr`
+method (`colmat`'s banded QR), which keeps about twice as many digits on an ill-conditioned fit and accepts repeated
+abscissae; the default is the normal equations, unlike SciPy's. `make_smoothing_spline` builds the penalized cubic
+smoothing spline, with the
 generalized cross-validation choice of the penalty from `tsci-optimize`'s bounded minimizer. Coefficients are stored
 `[coefficient, batch...]` and values `[x, batch...]`, row-major.
 
 Rectilinear-grid interpolation uses `RegularGridInterpolator` and `interpn`
-with `linear`, `nearest`, and degree-one `slinear` methods. AAA uses `colmat`
-for its linear algebra. Grid interpolation blends sparse grid corners directly.
+with `linear`, `nearest`, degree-one `slinear`, the tensor-product `cubic` and
+`quintic` splines, and the axis-by-axis `pchip`, `cubic_legacy` and
+`quintic_legacy` methods; `evaluate_derivative` gives partial derivatives of
+`slinear`, `cubic` and `quintic`. AAA uses `colmat` for its linear algebra.
+Linear interpolation blends sparse grid corners directly; spline coefficients
+come from `colmat`'s banded LU, one axis at a time.
 
 See the [SciPy mapping table](https://docs.rs/tsci-interpolate/latest/tsci_interpolate/#scipy-mapping)
 for the function mapping and documented accuracy bounds. The piecewise fixtures
@@ -51,12 +57,17 @@ slice of coordinate slices, one point per slice, and returns a flat
 point-major result whose trailing shape is available from
 `RegularGridInterpolator::component_shape`.
 
-Reference tests replay 13 SciPy 1.16.3 cases on 1-D through 4-D grids. Linear
+Reference tests replay 13 SciPy 1.16.3 cases of the linear, nearest and slinear
+methods on 1-D through 4-D grids. Linear
 and slinear outputs are checked against SciPy and independent mpmath references
 within `2e-13` relative to `max(1, |reference|)`; nearest outputs match exactly
 on the recorded grid and midpoint cases. NaN classification is checked
-separately. These bounds describe the recorded cases, not a uniform guarantee
-for every input.
+separately. A further 83 cases cover the spline methods and derivatives, with a
+bound per output derived from the problem (see
+`tests/data/regular_grid/README.md`). SciPy's `cubic` and `quintic` use an
+iterative solver and are only approximate; here the collocation system is solved
+exactly, so results differ from SciPy's defaults by SciPy's solver error. These
+bounds describe the recorded cases, not a uniform guarantee for every input.
 
 ## AAA accuracy
 
