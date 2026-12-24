@@ -67,6 +67,12 @@
 //! - trust-exact: a damping factor that is not finite, as when `‖g‖/Δ`
 //!   overflows for a tiny trust radius, ends the run with
 //!   [`Termination::LinalgError`].
+//! - trust-exact: where an absolute row sum of a finite Hessian overflows,
+//!   SciPy treats every gradient as zero and takes no step. [`TrustExactState`]
+//!   solves the subproblem for `H` and `g` divided by the same power of four,
+//!   which has the same minimizer. The model value `f + gᵀp + ½pᵀHp` is still
+//!   formed in `f64`: where `pᵀHp` or the sum overflows, the run ends with
+//!   [`Termination::NonFiniteValue`].
 //! - trust-exact: a run that stops at `x0` before the first iteration requests
 //!   no Hessian (`nhev = 0`); SciPy has already evaluated one (`nhev = 1`).
 //!
