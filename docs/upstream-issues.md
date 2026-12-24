@@ -2815,3 +2815,23 @@ CPython 3.12. None is reported upstream.
   `π/2`). The tolerances, 0.56 to 4.6, accept xsf's values, so the table checks nothing.
 - **Upstream:** not reported.
 - **Here:** `tests/struve_integrals.rs` compares `π/2 - it2struve0(x)` with the table, to 4 ulp.
+
+## SciPy 1.16.3 / scipy/xsf: real `airy` and `airye` at large arguments (#13)
+
+- **Sources:** SciPy v1.16.3 with xsf `33768a09623689efdf7bcaf0afa167341dda0758`
+  (`include/xsf/airy.h`, `amos.h`); xsf
+  `92888e60c07b78ee6c6709b1d50a4f6079abf43d`. References: mpmath 1.3.0
+  (`scripts/gen_airy_reference.py`). Not reported.
+- **Phase below `-10` (SciPy only):** SciPy's `airy` calls AMOS there.
+  `airy(-1e5)` gives `Ai = -0.013152978696459166`; the value is
+  `-0.013152978737498166`. From `abs(x) = 2^20` it returns NaN for every
+  output. Already changed upstream (xsf `92888e60` keeps Cephes down to
+  `-2^34`). Here: the newer xsf.
+- **Range at positive `x` (both):** AMOS treats `zeta` above about `700.9` as
+  out of range although the values are representable. `airy(104)` gives
+  `Ai = Ai' = 0` and `Bi = Bi' = NaN`; mpmath gives a subnormal `Ai` and a
+  finite `Bi` near `1e306`. Larger `x` gives NaN for `Bi`, `Bi'` where the value
+  is `+inf`, and from the range gate (`2^20` in SciPy 1.16.3, `2^34` in the
+  newer xsf) every output is NaN, also from `airye`, whose values are of order
+  `x^(±1/4)`. Here: `f64` evaluates DLMF 9.7.5 to 9.7.8 above `x = 103`
+  (`airy`) and above the gate (`airye`).

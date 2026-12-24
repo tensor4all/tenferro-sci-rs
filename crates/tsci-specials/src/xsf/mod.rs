@@ -15,9 +15,12 @@
 //! `92888e60c07b78ee6c6709b1d50a4f6079abf43d` (`LICENSE-NOTICE-amos`,
 //! `LICENSE-BSD-3-Clause-xsf`).
 //!
+//! `airy.rs` ports the real Airy wrappers and `cephes/airy.h` at commit
+//! `92888e60c07b78ee6c6709b1d50a4f6079abf43d`.
+//!
 //! `dd_real.rs` is the part of the qd double-double package (Yozo Hida, Lawrence
 //! Berkeley National Laboratory) that xsf's `cephes/dd_real.h` carries and
-//! `kolmogorov.rs` uses (BSD-3-Clause-LBNL, `LICENSE-BSD-3-Clause-LBNL-qd`).
+//! `kolmogorov.rs` and `airy.rs` use (BSD-3-Clause-LBNL, `LICENSE-BSD-3-Clause-LBNL-qd`).
 //!
 //! `faddeeva.rs` is Steven G. Johnson's Faddeeva package as xsf carries it
 //! (MIT, `LICENSE-MIT-faddeeva`), and `owens_t.rs` Benjamin Sobotta's Owen's T
@@ -31,6 +34,7 @@
 //! without a global flag.
 
 pub(crate) mod agm;
+pub(crate) mod airy;
 pub(crate) mod amos;
 pub(crate) mod bessel_complex;
 pub(crate) mod besselpoly;

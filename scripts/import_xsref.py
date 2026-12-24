@@ -1784,6 +1784,104 @@ def import_amos_tables(xsref: Path, commit: str, only: list[str] | None = None):
         print(name, len(inp))
 
 
+# The real airy table holds 211,311 rows (airye: 6, all committed); of airy,
+# commit every fallback row, every row with a non-finite argument and every
+# AIRY_STRIDE-th row.
+AIRY_STRIDE = 100
+AIRY_OUTS = ["ai", "aip", "bi", "bip"]
+
+
+def read_real_airy(xsref: Path, name: str):
+    d = xsref / "src" / "xsref" / "tables" / "scipy_special_tests" / name
+    sig = "d-d_d_d_d"
+    inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+    out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+    tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+    return sig, inp, out, tols
+
+
+def real_airy_cells(x, o, tols, i) -> list[str]:
+    cells = [fmt(x)] + [fmt(o[f"out{k}"]) for k in range(4)] + [str(int(o["fallback"]))]
+    return cells + [fmt(t[i][f"err{k}"]) for t in tols for k in range(4)]
+
+
+def import_real_airy_tables(xsref: Path, commit: str, only: list[str] | None = None):
+    """The real `airy` and `airye` tables (d-d_d_d_d): four outputs per argument."""
+    for name in ("airy", "airye"):
+        if only and name not in only:
+            continue
+        sig, inp, out, tols = read_real_airy(xsref, name)
+        keep = [
+            i
+            for i, r in enumerate(inp)
+            if len(inp) <= 1000
+            or out[i]["fallback"]
+            or not math.isfinite(r["in0"])
+            or i % AIRY_STRIDE == 0
+        ]
+        note = (
+            f" (all {len(inp)} rows)"
+            if len(keep) == len(inp)
+            else f" (subset of the {len(inp):,} rows: every row with fallback set or a non-finite argument and every"
+            f" {AIRY_STRIDE}th row (0-based index % {AIRY_STRIDE} == 0); {len(keep)} rows)"
+        )
+        lines = [
+            f"# imported from scipy/xsref {commit} tables/scipy_special_tests/{name}/*_{sig}.parquet{note}\n",
+            f"# by scripts/import_xsref.py on {datetime.date.today().isoformat()}; xsref is BSD-3-Clause.\n",
+            f"# dd_*: mpmath {mp.__version__} at two agreeing precisions at the same argument (empty: non-finite argument, or eAi of a negative one).\n",
+            "# columns: x,"
+            + ",".join(AIRY_OUTS)
+            + ",fallback,"
+            + ",".join(f"tol_{p}_{k}" for p in PLATFORMS for k in AIRY_OUTS)
+            + ","
+            + ",".join(f"dd_{k}_hi,dd_{k}_lo" for k in AIRY_OUTS)
+            + "\n",
+        ]
+        for n, i in enumerate(keep):
+            x = inp[i]["in0"]
+            if n % 500 == 0:
+                print(name, n, "/", len(keep), flush=True)
+            cells = real_airy_cells(x, out[i], tols, i)
+            for k in range(4):
+                if not math.isfinite(x) or (name == "airye" and x < 0 and k < 2):
+                    cells += ["", ""]
+                    continue
+                cells += [fmt(c) for c in dd(real_airy_reference(x, k, name == "airye"))]
+            lines.append(",".join(cells) + "\n")
+        (OUT / f"{name}.csv").write_text("".join(lines))
+        print(name, len(keep))
+
+
+def write_full_airy(xsref: Path, out_dir: Path):
+    """Every row of the real airy tables, without mpmath columns, for a local
+    run of `f64_matches_xsref` with `XSREF_AIRY_FULL_DIR`; not committed."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("airy", "airye"):
+        _, inp, out, tols = read_real_airy(xsref, name)
+        with (out_dir / f"{name}.csv").open("w") as f:
+            for i, r in enumerate(inp):
+                f.write(",".join(real_airy_cells(r["in0"], out[i], tols, i) + [""] * 8) + "\n")
+        print(name, len(inp))
+
+
+def real_airy_reference(x: float, k: int, scaled: bool):
+    """Component `k` of (Ai, Ai', Bi, Bi'), scaled as `airye` for `x >= 0`."""
+    extra = max(0, math.frexp(x)[1]) * 3 // 2
+    values = []
+    for prec in (300 + extra, 700 + extra):
+        with mp.workprec(prec):
+            z = mp.mpf(x)
+            v = (mp.airyai if k < 2 else mp.airybi)(z, k % 2)
+            if scaled and x >= 0:
+                zeta = 2 * z * mp.sqrt(z) / 3
+                v *= mp.exp(zeta if k < 2 else -zeta)
+            values.append(v)
+    with mp.workprec(700 + extra):
+        a, b = values
+        assert abs(a - b) <= abs(b) * mp.mpf(2) ** -140, (x, k, scaled)
+    return values[1]
+
+
 def main(xsref: Path, only: list[str] | None = None):
     commit = subprocess.run(
         ["git", "-C", str(xsref), "rev-parse", "HEAD"],
@@ -1799,6 +1897,7 @@ def main(xsref: Path, only: list[str] | None = None):
     import_complex_tables(xsref, commit, only)
     import_complex_multi_tables(xsref, commit, only)
     import_amos_tables(xsref, commit, only)
+    import_real_airy_tables(xsref, commit, only)
     for name, xname, sig, ref, col in FUNCS:
         if only and name not in only:
             continue
@@ -1873,6 +1972,9 @@ def main(xsref: Path, only: list[str] | None = None):
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
+    if sys.argv[1] == "--full-airy":
+        write_full_airy(Path(sys.argv[2]), Path(sys.argv[3]))
+        raise SystemExit(0)
     if sys.argv[1] == "--full-hyperu":
         write_full_hyperu(Path(sys.argv[3]), Path(sys.argv[2]))
         raise SystemExit(0)
