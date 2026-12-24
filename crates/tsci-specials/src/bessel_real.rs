@@ -1,6 +1,11 @@
 //! Real-input wrappers following xsf cpu/bessel.h at
 //! 31177fd9a458539cf05c04d215341245d0245e53 (BSD-3-Clause-xsf).
 //! The real numerical engine is an independent DLMF implementation.
+//!
+//! The derivative sum `diff_formula` (used here and by `complex::bessel`)
+//! follows `scipy/special/_basic.py` (`_bessel_diff_formula`, `jvp`, `yvp`,
+//! `kvp`, `ivp`, `h1vp`, `h2vp`) of SciPy v1.16.3, commit
+//! b9105ccc2237f57acb1060202cd77f6dd264fb34 (BSD-3-Clause-scipy).
 use crate::Real;
 /// Real-order cylindrical Bessel function of the first kind, `J_v(x)`.
 ///
@@ -63,6 +68,102 @@ pub fn jv<T: Real>(v: T, x: T) -> T {
 /// ```
 pub fn jve<T: Real>(v: T, x: T) -> T {
     jv(v, x)
+}
+
+/// Largest derivative order: SciPy's `2.0 ** n` overflows above it.
+const MAX_DERIVATIVE: u32 = 1023;
+
+/// `2^-n Σ_{i=0}^{n} s^i C(n, i) L(v - n + 2i)` with `s = -1` if `alternate`
+/// and `1` otherwise (DLMF 10.6.7 and 10.29.5), or `None` for
+/// `n > MAX_DERIVATIVE`. `n = 0` is `L(v)`.
+///
+/// `l` receives the order of the term, rounded as SciPy rounds it, and the
+/// integer shift `2i - n`.
+///
+/// SciPy sums with the weights `C(n, i)` and divides by `2^n` at the end; the
+/// weights here carry the factor `2^-n`, so that only the terms can overflow.
+pub(crate) fn diff_formula<T: Real, V>(
+    v: T,
+    n: u32,
+    alternate: bool,
+    l: impl Fn(T, i32) -> V,
+    scale: impl Fn(V, T) -> V,
+) -> Option<V>
+where
+    V: core::ops::Add<Output = V>,
+{
+    if n == 0 {
+        return Some(l(v, 0));
+    }
+    if n > MAX_DERIVATIVE {
+        return None;
+    }
+    let int = |i: u32| crate::real::k::<T>(f64::from(i));
+    let first = v - int(n);
+    // 2^-n, exact (subnormal for n = 1023).
+    let mut weight: T = crate::real::k(0.5_f64.powi(n as i32));
+    let shift = |i: u32| 2 * i as i32 - n as i32;
+    let mut sum = scale(l(first, shift(0)), weight);
+    for i in 1..=n {
+        weight = weight * int(n - i + 1) / int(i);
+        if alternate {
+            weight = -weight;
+        }
+        sum = sum + scale(l(first + int(2 * i), shift(i)), weight);
+    }
+    Some(sum)
+}
+
+/// The `n`-th derivative `d^n J_v(x) / dx^n` of [`jv`] with respect to the
+/// argument, `scipy.special.jvp(v, x, n)` for real `x`.
+///
+/// `n = 0` is `jv(v, x)`. The value is the finite sum (DLMF 10.6.7)
+/// `2^-n Σ_i (-1)^i C(n, i) J_{v-n+2i}(x)` of `n + 1` calls of [`jv`], whose
+/// domain, types (`f64`, and `Df64` in its own arithmetic) and cost apply to
+/// every term: NaN for NaN or infinite input and for negative `x` with a
+/// non-integer `v`. `n > 1023` gives NaN (SciPy raises `OverflowError`).
+///
+/// **Deviation from SciPy:** where the shifted order `v - n + 2i` is negative,
+/// rounds, and `v` is within `1/256` of an integer (`v = 1e-17`, for example),
+/// the term is evaluated for the unrounded order. SciPy rounds it and is wrong
+/// there: `-5e-9` instead of `-4e-9` for `jvp(1e-17, 1e-8, 1)`.
+///
+/// # Accuracy
+///
+/// The error is bounded by the sum of the bounds of [`jv`] for the terms,
+/// each times `C(n, i)/2^n`, plus `(n + 3) eps` times the sum of the absolute
+/// values of the weighted terms. It is therefore **absolute**, relative to the
+/// size of the terms and not of the result: relative accuracy is lost
+///
+/// * next to a zero of the derivative, as for any function near its zeros;
+/// * next to the turning point `x ≈ abs(v)` of a large order, where the terms
+///   cancel. The ratio of the sum of the absolute terms to the result at
+///   `x = v` is about 5e2 for `v = 100, n = 2`, 6e4 for `v = 1000, n = 6` and
+///   2e7 for `v = 1000, n = 10` (the number of digits lost).
+///
+/// Away from those regions, for orders up to 200 and `n <= 10`, the ratio
+/// stayed below 100. See `tests/bessel_derivatives.rs`.
+///
+/// At `x = 0` terms of negative non-integer order are infinite; where two of
+/// them have opposite signs the result is NaN, as in SciPy (`jvp(0.5, 0, 3)`).
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::{j1, jvp};
+///
+/// // J_0' = -J_1
+/// assert!((jvp(0.0_f64, 2.0, 1) + j1(2.0_f64)).abs() < 1e-15);
+/// assert_eq!(jvp(1.0_f64, 0.0, 1), 0.5);
+/// ```
+pub fn jvp<T: Real>(v: T, x: T, n: u32) -> T {
+    // Every term of a non-integer order is complex for x < 0, also one whose
+    // order rounds to an integer.
+    if n > 0 && x < T::zero() && v != v.floor() {
+        return T::nan();
+    }
+    let term = |_, shift| crate::generic::bessel_jv::jv_shifted(v, shift, x);
+    diff_formula(v, n, true, term, |term, w| term * w).unwrap_or_else(T::nan)
 }
 
 /// The integral `∫_0^1 t^λ J_ν(2 a t) dt` (SciPy's `besselpoly(a, lmb, nu)`).

@@ -544,3 +544,56 @@ fn comparator_rejects_bad_results() {
         .is_infinite());
     }
 }
+
+/// Sections of `test_digamma.cpp`, "digamma non-finite complex inputs"
+/// (`double` instance; scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d,
+/// BSD-3-Clause). The `float` instance has no counterpart here.
+// Upstream keeps these digits.
+#[allow(clippy::approx_constant)]
+fn xsf_digamma_non_finite<T: Real>() {
+    let eval = |re: f64, im: f64| {
+        let r = complex::digamma(Complex::new(T::from_dd(re, 0.0), T::from_dd(im, 0.0)));
+        (r.re.approx_f64(), r.im.approx_f64())
+    };
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+    // "+inf real -> +inf + 0j"
+    for im in [0.0, 1.0, -1.0, 1e30] {
+        assert_eq!(eval(inf, im), (inf, 0.0), "digamma(inf, {im})");
+    }
+    // "-inf real -> NaN", "imag inf -> NaN", "any NaN component -> NaN"
+    for (re, im) in [
+        (-inf, 0.0),
+        (-inf, 1.0),
+        (-inf, -1e30),
+        (0.0, inf),
+        (0.0, -inf),
+        (1.0, inf),
+        (-1.0, -inf),
+        (inf, inf),
+        (-inf, inf),
+        (inf, -inf),
+        (nan, 0.0),
+        (0.0, nan),
+        (nan, nan),
+        (nan, 1.0),
+        (1.0, nan),
+        (nan, inf),
+        (inf, nan),
+        (-inf, nan),
+    ] {
+        let (r, i) = eval(re, im);
+        assert!(r.is_nan() && i.is_nan(), "digamma({re}, {im}) = ({r}, {i})");
+    }
+    // "finite inputs still work"
+    assert!((eval(1.0, 0.0).0 - -0.5772156649015329).abs() <= 1e-6);
+    assert!((eval(2.0, 0.0).0 - 0.4227843350984671).abs() <= 1e-6);
+    let (r, i) = eval(1.0, 1.0);
+    assert!(r.is_finite() && i.is_finite());
+}
+
+#[test]
+fn xsf_digamma_non_finite_inputs() {
+    xsf_digamma_non_finite::<f64>();
+    #[cfg(feature = "xprec")]
+    xsf_digamma_non_finite::<Df64>();
+}
