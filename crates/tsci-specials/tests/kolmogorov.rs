@@ -502,33 +502,12 @@ mod df64 {
             let kappa = if slope == 0.0 && w == 1.0 {
                 0.0
             } else {
-                // Where `smirnovc` is formed as `1 - smirnov` (see below), the
-                // forward error that is inverted includes the `smirnov` bound.
-                let (n, t) = (r.n as f64, r.n as f64 * w);
-                let amplified = !r.name.starts_with("kolm") && t > 200.0 && 2.0 * t * t / n < 0.7;
-                let sf = if amplified {
-                    relative(smirnov(r.n, r.want).hi())
-                } else {
-                    0.0
-                };
-                (relative(q) + sf) / (64.0 * U) / (w.abs() * slope)
+                relative(q) / (64.0 * U) / (w.abs() * slope)
             };
             assert!(kappa.is_finite(), "{}({}, {:e})", r.name, r.n, r.x.hi());
             return 64.0 * U * w.abs() * (1.0 + kappa) + floor;
         }
-        let mut b = relative(w) + floor;
-        // Where the complement cannot be summed (n d > 200) and 2 n d^2 < 0.7,
-        // `smirnovc` is formed as 1 - smirnov and the density's sum cancels.
-        let (n, t) = (r.n as f64, r.n as f64 * r.x.hi());
-        if t > 200.0 && 2.0 * t * t / n < 0.7 {
-            if r.name == "smirnovc" {
-                b += relative(1.0 - w);
-            }
-            if r.name == "smirnovp" {
-                b = relative(w) * (n / (4.0 * t * t)).max(1.0) + floor;
-            }
-        }
-        b
+        relative(w) + floor
     }
 
     /// The error as a fraction of the bound; infinite for a wrong class.
@@ -649,6 +628,10 @@ mod df64 {
             dd(1.0, -1e-20),
         ];
         ps.extend((1..20).map(|i| dd(f64::from(i) / 20.0, 1e-19)));
+        // Small `smirnovc` = small `p` for `smirnovci`, next to 1 for `smirnovi`.
+        for p in [1e-12, 1e-3] {
+            ps.extend([dd(p, 0.0), Df64::from(1.0) - dd(p, 0.0)]);
+        }
         let one = Df64::from(1.0);
         let mut worst = 0.0f64;
         let mut close = |name: &str, n: i64, x: Df64, side: Df64, slope: Df64, p: Df64| {
@@ -671,7 +654,17 @@ mod df64 {
             close("kolmogi", 0, x, kolmogorov(x), kolmogp(x), p);
             let x = kolmogci(p);
             close("kolmogci", 0, x, kolmogc(x), kolmogp(x), p);
-            for n in [2i64, 3, 50, 1000, 100_000] {
+            // The last three have the region n d > 200, 2 n d^2 < 0.7.
+            for n in [
+                2i64,
+                3,
+                50,
+                1000,
+                100_000,
+                1_000_000,
+                10i64.pow(12),
+                i64::MAX,
+            ] {
                 let x = smirnovi(n, p);
                 if x != one {
                     close("smirnovi", n, x, smirnov(n, x), smirnovp(n, x), p);
@@ -695,7 +688,7 @@ mod df64 {
                 continue;
             }
             assert!(ratio(r.want, &r) <= 1.0);
-            if r.name == "smirnovi" || r.name == "smirnovci" || r.n > 100_000 {
+            if r.name == "smirnovi" || r.name == "smirnovci" {
                 continue;
             }
             let wrong = r.want * dd(1.0, 1e-24);

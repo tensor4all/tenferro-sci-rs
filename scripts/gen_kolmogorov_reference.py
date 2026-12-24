@@ -4,7 +4,10 @@
 # ///
 """Kolmogorov/Smirnov mathematical references and separate SciPy 1.16.3 parity.
 
-uv run scripts/gen_kolmogorov_reference.py [--check | --self-test]
+uv run scripts/gen_kolmogorov_reference.py [--check] [--jobs N] | --self-test
+
+`--jobs N` evaluates independent rows in N processes (default 1). The output
+does not depend on N.
 
 Every reference is evaluated at two precisions (at least 256 and 640 bits) and
 the two must agree to 2^-150 relative. The oracles are independent of the
@@ -23,19 +26,29 @@ Rust port (and of xsf's algorithm):
   supplies the starting point.
 SciPy supplies seeds and parity, never mathematical truth.
 
-`kolmogorov_df64.csv` holds double-double inputs (hi, lo). For n > 2*10^4 the
-Smirnov sum is taken by the Euler-Maclaurin formula (Bernoulli numbers,
-`mp.diffs`, tanh-sinh quadrature of the term as a function of a real index),
-which `--self-test` compares with the term-by-term sum.
+`kolmogorov_df64.csv` holds double-double inputs (hi, lo). For n > 2*10^4 there
+are two methods, both independent of the Rust port:
+- n d <= 1000: Abel's complement of the Birnbaum-Tingey sum, an exact finite
+  alternating sum of floor(n d)+1 terms, with enough extra bits for its
+  cancellation,
+      P(D_n^+ < d) = sum_{m < n d} (-1)^m d C(n, m) (d - m/n)^m
+                     (1 + d - m/n)^(n-m-1);
+- otherwise the sum of positive terms by the Euler-Maclaurin formula (Bernoulli
+  numbers, `mp.diffs`, tanh-sinh quadrature of the term as a function of a real
+  index).
+`--self-test` compares both with the term-by-term sum and with each other, the
+latter up to n = 2^63-1.
 """
 
 import argparse
 import csv
 import datetime
 import math
+import multiprocessing
 from pathlib import Path
 import platform
 import random
+import time
 
 import mpmath as mp
 import scipy
@@ -204,6 +217,32 @@ EM_ABOVE = 20000
 EM_ENABLED = [False]  # switched on for the double-double rows only
 EM_BLOCK = 500
 EM_ORDER = 10
+ABEL_MAX = 1000  # largest n d for which Abel's alternating sum is used
+
+
+def smirnov_abel(n, d):
+    """(sf, cdf, d sf/dd) from Abel's complement, for 1 < n d < n."""
+    n = int(n)
+    # The terms reach e^(2 n d) times the sum.
+    with mp.extraprec(3 * int(n * d) + 128):
+        nm = mp.mpf(n)
+        t = nm * d
+        cdf = pdf = mp.mpf(0)
+        c = mp.mpf(1)  # C(n, m) / n^m
+        m = 0
+        while m < t and m < n:
+            u = t - m
+            term = (-1) ** m * t / nm * c * u**m * mp.exp((n - m - 1) * mp.log1p(u / nm))
+            cdf += term
+            pdf += term * nm * (1 / t + (m / u if m else 0) + (n - m - 1) / (nm + u))
+            c = c * (n - m) / (m + 1) / nm
+            m += 1
+        sf = 1 - cdf
+    return +sf, +cdf, -pdf
+
+
+def smirnov_large(n, d):
+    return smirnov_abel(n, d) if n * d <= ABEL_MAX else smirnov_em(n, d)
 
 
 def smirnov_em(n, d, direct=4000):
@@ -350,8 +389,11 @@ def oracle(name, n, x):
         return {"smirnov": mp.mpf(1), "smirnovc": mp.mpf(0)}[name]
     if x == 1:
         return {"smirnov": mp.mpf(0), "smirnovc": mp.mpf(1)}[name]
-    if n > EM_ABOVE and x * n > 1 and EM_ENABLED[0]:
-        sf, cdf, dsf = cached_em(n, x)
+    # Above EM_ABOVE the term-by-term sum needs up to n terms. Abel's sum
+    # replaces it for small n d; the Euler-Maclaurin sum only for the
+    # double-double rows.
+    if n > EM_ABOVE and x * n > 1 and (EM_ENABLED[0] or x * n <= ABEL_MAX):
+        sf, cdf, dsf = cached_large(n, x)
     else:
         sf, cdf, dsf = smirnov3(n, x)
     return {"smirnov": sf, "smirnovc": cdf, "smirnovp": dsf}[name]
@@ -360,10 +402,10 @@ def oracle(name, n, x):
 EM_CACHE = {}
 
 
-def cached_em(n, x):
+def cached_large(n, x):
     key = (mp.mp.prec, n, x)
     if key not in EM_CACHE:
-        EM_CACHE[key] = smirnov_em(n, x)
+        EM_CACHE[key] = smirnov_large(n, x)
     return EM_CACHE[key]
 
 
@@ -531,6 +573,12 @@ def df64_cases():
         forward_two(10**9, [pair(mp.mpf(z) / mp.sqrt(10**9)) for z in ("0.004", "0.3", "1.5")])
         forward_two(10**12, [pair(mp.mpf(z) / mp.sqrt(10**12)) for z in ("0.3", "2")])
 
+        # Where n d > 200 and 2 n d^2 < 0.7 (n > 114285): both boundaries,
+        # from both sides, up to the largest n.
+        for n in CORNER_N:
+            forward_two(n, low_neighbors(mp.mpf(200) / n))
+            forward_two(n, low_neighbors(mp.sqrt(mp.mpf("0.35") / n)))
+
         inverse_p = [(0.5, -(2.0**-60)), (0.5, 0.0), (0.5, 2.0**-60), (1.0, -1e-25), (1e-300, 0.0), (1e-30, 0.0)]
         for n in (2, 3, 57):
             points = inverse_p + [random_pair(rng, 0.0, 1.0) for _ in range(3)]
@@ -542,40 +590,113 @@ def df64_cases():
     return result
 
 
-def df64_large_inverses():
-    """(name, n, p, d): d from one Newton step at the rounded probability."""
+CORNER_N = (114286, 10**6, 10**9, 10**12, 10**15, 2**63 - 1)
+
+
+def large_inverse_points():
+    """(n, d) at which the inverses of large n are checked."""
+    with mp.workprec(400):
+        points = [
+            (n, float(mp.mpf(z) / mp.sqrt(n)))
+            for n, z in ((10000, "1.3"), (10**6, "0.05"), (10**6, "1.1"), (10**9, "0.9"), (10**9, "0.05"))
+        ]
+        # Just above n d = 200 and just below 2 n d^2 = 0.7.
+        for n in CORNER_N:
+            points.append((n, float(mp.mpf("200.0001") / n)))
+            points.append((n, float(mp.sqrt(mp.mpf("0.3499999") / n))))
+    return points
+
+
+def large_inverse(n, d):
+    """The rows (name, n, p, d') with p = f(d) rounded to a pair and d' from
+    one Newton step at the rounded probability."""
+    values = []
+    for bits in (256, 640):
+        with mp.workprec(bits):
+            values.append(smirnov_large(n, mp.mpf(d)))
     rows = []
-    for n, z in ((10000, "1.3"), (10**6, "0.05"), (10**6, "1.1"), (10**9, "0.9"), (10**9, "0.05")):
-        for name in ("smirnovi", "smirnovci"):
-            values = []
-            for bits in (256, 640):
-                with mp.workprec(bits):
-                    d0 = mp.mpf(float(mp.mpf(z) / mp.sqrt(n)))
-                    sf, cdf, dsf = cached_em(n, d0)
-                    values.append((sf if name == "smirnovi" else cdf, dsf if name == "smirnovi" else -dsf, d0))
-            q, slope, d0 = values[1]
-            assert abs(values[0][0] - q) <= q * mp.mpf(2) ** -150, (name, n, z)
-            with mp.workprec(640):
-                p = pair(q)
-                d = d0 + (mp.fadd(*p, exact=True) - q) / slope
-            rows.append((name, n, p, pair(d)))
+    for name, side, sign in (("smirnovi", 0, 1), ("smirnovci", 1, -1)):
+        q, slope = values[1][side], sign * values[1][2]
+        assert abs(values[0][side] - q) <= q * mp.mpf(2) ** -150, (name, n, d)
+        with mp.workprec(640):
+            p = pair(q)
+            root = mp.mpf(d) + (mp.fadd(*p, exact=True) - q) / slope
+        rows.append((name, n, p, pair(root)))
     return rows
 
 
-def generate_df64(header):
-    rows = [header, "# function,n,x_hi,x_lo,reference_hi,reference_lo\n"]
-    EM_ENABLED[0] = True
+def evaluate(job):
+    """One independent piece of work: all the functions at one point, or the
+    two inverses of one large-n point."""
+    kind, names, n, x, em = job
+    EM_ENABLED[0] = em
+    mp.mp.prec = 256
+    if kind == "large-inverse":
+        return large_inverse(n, x)
+    return [stable(name, n, x) for name in names]
+
+
+def indexed_evaluate(task):
+    i, job = task
+    start = time.monotonic()
+    value = evaluate(job)
+    seconds = time.monotonic() - start
+    if seconds > 30:
+        print(f"slow: {seconds:.0f}s {job[0]} {job[1]} n={job[2]} x={float(job[3]):g}", flush=True)
+    return i, value
+
+
+def evaluate_all(points, large, workers):
+    """`points` is a list of (name, n, x, em); returns the value of each and
+    the rows of each large-n inverse point."""
+    groups = {}
+    for name, n, x, em in points:
+        # The three forward functions at one point share the Smirnov sum.
+        family = name if name in ("smirnovi", "smirnovci") else "forward-smirnov" if name in TWO else name
+        key = (family, n, x._mpf_, em)
+        groups.setdefault(key, ([], n, x, em))[0].append(name)
+    jobs = [("value", tuple(dict.fromkeys(names)), n, x, em) for names, n, x, em in groups.values()]
+    jobs += [("large-inverse", (), n, d, True) for n, d in large]
+    # Expensive jobs first, so that no worker is left alone with one at the end.
+    order = sorted(range(len(jobs)), key=lambda i: -cost(jobs[i]))
+    results = [None] * len(jobs)
+    if workers > 1:
+        with multiprocessing.Pool(workers) as pool:
+            done = pool.imap_unordered(indexed_evaluate, [(i, jobs[i]) for i in order], chunksize=1)
+            for count, (i, value) in enumerate(done):
+                results[i] = value
+                if count % 500 == 0:
+                    print("jobs", count, "/", len(jobs), flush=True)
+    else:
+        for count, i in enumerate(order):
+            results[i] = indexed_evaluate((i, jobs[i]))[1]
+            if count % 500 == 0:
+                print("jobs", count, "/", len(jobs), flush=True)
+    values = {}
+    for (kind, names, n, x, em), result in zip(jobs, results):
+        if kind == "value":
+            for name, value in zip(names, result):
+                values[name, n, x._mpf_, em] = value
+    return values, results[len(jobs) - len(large) :]
+
+
+def cost(job):
+    """A rough relative cost, for scheduling only."""
+    kind, names, n, x, em = job
+    inverse = kind == "value" and names[0] in ("smirnovi", "smirnovci")
+    if n == "" or n <= EM_ABOVE:
+        return 10 if inverse else 1
+    if inverse or n * float(x) > ABEL_MAX:
+        return 1000
+    return 100
+
+
+def df64_points():
+    points = []
     for name, args in df64_cases().items():
-        print("df64", name, len(args), flush=True)
         for n, (hi, lo) in args:
-            value = stable(name, n, mp.fadd(hi, lo, exact=True))
-            h, l = pair(value)
-            rows.append(f"{name},{n},{hi!r},{lo!r},{h!r},{l!r}\n")
-    print("df64 large-n inverses", flush=True)
-    for name, n, (hi, lo), (h, l) in df64_large_inverses():
-        rows.append(f"{name},{n},{hi!r},{lo!r},{h!r},{l!r}\n")
-    EM_ENABLED[0] = False
-    return "".join(rows)
+            points.append((name, n, mp.fadd(hi, lo, exact=True), hi, lo))
+    return points
 
 
 def scipy_value(name, n, x):
@@ -583,36 +704,51 @@ def scipy_value(name, n, x):
     return float(f(x) if name in ONE else f(n, x))
 
 
-def generate():
+def table_cases():
+    """The binary64 tables and the special values, as (file, name, n, x)."""
+    tables = [(f"kolmogorov_{name}.csv", name, n, x) for name, args in cases().items() for n, x in args]
+    xs = [-math.inf, -1.0, -0.0, 0.0, math.ulp(0.0), 0.5, 1.0, 2.0, math.inf, math.nan]
+    special = [(name, "", x) for name in ONE for x in xs]
+    special += [(name, n, x) for name in TWO for n in (-1, 0, 1, 2, 7) for x in xs]
+    return tables, special
+
+
+def generate(workers):
     header = (
         f"# scripts/gen_kolmogorov_reference.py; generated {datetime.date.today()}\n"
         f"# mpmath {mp.__version__}, scipy {scipy.__version__}, python {platform.python_version()}; two precisions >=256/640 bits\n"
     )
+    tables, special = table_cases()
+    wide = df64_points()
+    large = large_inverse_points()
+    points = [(name, n, mp.mpf(x), False) for _, name, n, x in tables]
+    points += [(name, n, mp.mpf(x), False) for name, n, x in special]
+    points += [(name, n, x, True) for name, n, x, _, _ in wide]
+    values, inverses = evaluate_all(points, large, workers)
+
+    def value_of(name, n, x, em=False):
+        return values[name, n, (x if isinstance(x, mp.mpf) else mp.mpf(x))._mpf_, em]
+
     outputs = {}
-    for name, args in cases().items():
-        rows = [header, "# n,x,reference_hi,reference_lo,kink,scipy\n"]
-        for i, (n, x) in enumerate(args):
-            if i % 100 == 0:
-                print(name, i, "/", len(args), flush=True)
-            is_kink = name == "smirnovp" and n != "" and kink(n, x)
-            value = stable(name, n, x)
-            h, l = dd(value)
-            rows.append(f"{n},{x!r},{h!r},{l!r},{int(is_kink)},{scipy_value(name, n, x)!r}\n")
-        outputs[f"kolmogorov_{name}.csv"] = "".join(rows)
+    for file, name, n, x in tables:
+        rows = outputs.setdefault(file, [header, "# n,x,reference_hi,reference_lo,kink,scipy\n"])
+        is_kink = name == "smirnovp" and n != "" and kink(n, x)
+        h, l = dd(value_of(name, n, x))
+        rows.append(f"{n},{x!r},{h!r},{l!r},{int(is_kink)},{scipy_value(name, n, x)!r}\n")
     rows = [header, "# function,n,x,reference_hi,reference_lo,scipy\n"]
-    xs = [-math.inf, -1.0, -0.0, 0.0, math.ulp(0.0), 0.5, 1.0, 2.0, math.inf, math.nan]
-    for name in ONE:
-        for x in xs:
-            h, l = dd(stable(name, "", x))
-            rows.append(f"{name},,{x!r},{h!r},{l!r},{scipy_value(name, '', x)!r}\n")
-    for name in TWO:
-        for n in (-1, 0, 1, 2, 7):
-            for x in xs:
-                h, l = dd(stable(name, n, x))
-                rows.append(f"{name},{n},{x!r},{h!r},{l!r},{scipy_value(name, n, x)!r}\n")
-    outputs["kolmogorov_special_values.csv"] = "".join(rows)
-    outputs["kolmogorov_df64.csv"] = generate_df64(header)
-    return outputs
+    for name, n, x in special:
+        h, l = dd(value_of(name, n, x))
+        rows.append(f"{name},{n},{x!r},{h!r},{l!r},{scipy_value(name, n, x)!r}\n")
+    outputs["kolmogorov_special_values.csv"] = rows
+    rows = [header, "# function,n,x_hi,x_lo,reference_hi,reference_lo\n"]
+    for name, n, x, hi, lo in wide:
+        h, l = pair(value_of(name, n, x, True))
+        rows.append(f"{name},{n},{hi!r},{lo!r},{h!r},{l!r}\n")
+    for pairs in inverses:
+        for name, n, (hi, lo), (h, l) in pairs:
+            rows.append(f"{name},{n},{hi!r},{lo!r},{h!r},{l!r}\n")
+    outputs["kolmogorov_df64.csv"] = rows
+    return {file: "".join(rows) for file, rows in outputs.items()}
 
 
 def check(path, text):
@@ -687,17 +823,31 @@ def self_test():
                 got, want = smirnov_em(n, d, direct=100), smirnov3(n, d)
                 for g, w in ((got[0], want[0]), (got[2], want[2])):
                     assert abs(g - w) <= abs(w) * mp.mpf(2) ** -150, (bits, n, d, g / w - 1)
-    print("Theta series, Smirnov closed forms, derivatives, the truncated and Euler-Maclaurin sums pass at 256/640 bits.")
+    # Abel's alternating sum against the term-by-term sum, and against the
+    # Euler-Maclaurin sum where no term-by-term sum is possible.
+    for bits in (256, 640):
+        with mp.workprec(bits):
+            for n, t in ((200, "7.5"), (8000, "201")):
+                d = mp.mpf(t) / n
+                for g, w in zip(smirnov_abel(n, d), smirnov3(n, d)):
+                    assert abs(g - w) <= abs(w) * mp.mpf(2) ** -(bits - 80), (bits, n, t, g / w - 1)
+    with mp.workprec(256):
+        for n, t in ((10**6, 201), (10**6, 591), (10**12, 201), (2**63 - 1, 201)):
+            d = mp.mpf(float(mp.mpf(t) / n))
+            for g, w in zip(smirnov_em(n, d), smirnov_abel(n, d)):
+                assert abs(g - w) <= abs(w) * mp.mpf(2) ** -150, (n, t, g / w - 1)
+    print("Theta series, Smirnov closed forms, derivatives, the truncated, Abel and Euler-Maclaurin sums pass at 256/640 bits.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--jobs", type=int, default=1, help="worker processes")
     args = parser.parse_args()
     if args.self_test:
         self_test()
     else:
-        for name, text in generate().items():
+        for name, text in generate(args.jobs).items():
             path = DATA / name
             check(path, text) if args.check else path.write_text(text)
