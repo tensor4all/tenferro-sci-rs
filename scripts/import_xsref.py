@@ -44,6 +44,7 @@ from pathlib import Path
 import mpmath as mp
 from incomplete_gamma_reference import gamma_ratio, gamma_inverse, record_cases
 import besselpoly_reference
+import gen_struve_integrals_reference as struve_reference
 import pyarrow.parquet as pq
 
 BASE_PREC = 256
@@ -1226,6 +1227,11 @@ def ref_besselpoly(a, lam, nu):
 
 
 FUNCS += [("besselpoly", "besselpoly", "d_d_d-d", ref_besselpoly, 0)]
+
+FUNCS += [
+    (name, name, "d-d", lambda x, name=name: struve_reference.reference(name, x), 0)
+    for name in struve_reference.FUNCTIONS
+]
 
 
 def write_full_hyperu(xsref: Path, path: Path):
