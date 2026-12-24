@@ -50,13 +50,14 @@ xprec = "0.2.3"
 # `upstream-main.yml` (`checks.yml`) rewrites these crates.io pins to tenferro-rs `main`
 # while leaving workspace `path = "crates/..."` crates untouched.
 # 0.16.0 exposes the public extension APIs required for out-of-tree FFT, einsum and tropical
-# extensions (tensor4all/tenferro-rs#3199).
-tenferro-ad = { version = "0.16.0", default-features = false }
-tenferro-cpu = { version = "0.16.0", default-features = false }
-tenferro-gpu = { version = "0.16.0", default-features = false }
-tenferro-runtime = { version = "0.16.0", default-features = false }
-tenferro-tensor = { version = "0.16.0", default-features = false }
-tenferro-xla = { version = "0.16.0", default-features = false }
+# extensions (tensor4all/tenferro-rs#3199). 0.17.0 adds the per-op reverse-rule hook
+# `residual_mask_for_op` used by `tenferro-special` (tensor4all/tenferro-rs#3281).
+tenferro-ad = { version = "0.17.0", default-features = false }
+tenferro-cpu = { version = "0.17.0", default-features = false }
+tenferro-gpu = { version = "0.17.0", default-features = false }
+tenferro-runtime = { version = "0.17.0", default-features = false }
+tenferro-tensor = { version = "0.17.0", default-features = false }
+tenferro-xla = { version = "0.17.0", default-features = false }
 
 # No default profile carries debug info (tensor4all-agent-rules, rules/rust/performance.md,
 # "Build Profiles And Target Hygiene"); `debug-assertions` and `overflow-checks` stay on.
