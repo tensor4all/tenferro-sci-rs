@@ -165,8 +165,20 @@ fn gershgorin_bounds(h: &[f64], n: usize) -> (f64, f64) {
         for j in 0..n {
             row_sum += h[i + j * n].abs();
         }
-        let lower = diag + diag_abs - row_sum;
-        let upper = diag - diag_abs + row_sum;
+        // SciPy's order of operations, except where `diag ± |diag|` overflows
+        // (`|diag| > MAX/2`) although the row sum does not: there `|diag|`
+        // leaves the row sum first.
+        let huge = diag_abs > f64::MAX / 2.0 && row_sum.is_finite();
+        let lower = if huge && diag > 0.0 {
+            diag - (row_sum - diag_abs)
+        } else {
+            diag + diag_abs - row_sum
+        };
+        let upper = if huge && diag < 0.0 {
+            diag + (row_sum - diag_abs)
+        } else {
+            diag - diag_abs + row_sum
+        };
         if lower < lb {
             lb = lower;
         }
@@ -674,6 +686,8 @@ impl Cholesky {
     /// Factorizes `H + λI`; `Err` holds the 0-based index of the first
     /// non-positive pivot (LAPACK's `info - 1`).
     fn factor(&mut self, h: &[f64], lambda: f64) -> Result<(), usize> {
+        #[cfg(test)]
+        scipy_cases::record_factor(lambda);
         let n = self.l.nrows();
         self.l.copy_from(MatRef::from_column_major_slice(h, n, n));
         for i in 0..n {
@@ -787,6 +801,7 @@ fn solve_exact(
     chol: &mut Cholesky,
 ) -> Result<ExactStep, Termination> {
     let ctx = &mut ();
+    let (k_easy, k_hard) = stop_criteria();
     let n = g.len();
     let mut neg_g = g.to_vec();
     neg_g.scale(ctx, -1.0);
@@ -840,7 +855,7 @@ fn solve_exact(
                     let relative_error = (step_len * step_len * s_min * s_min)
                         / (quadratic_term + lambda * radius * radius);
                     lambda_ub = lambda;
-                    if relative_error > K_HARD {
+                    if relative_error > k_hard {
                         lambda_lb = lambda_lb.max(lambda - s_min * s_min);
                         factored = chol.factor(&hd.h, lambda_new);
                         if factored.is_ok() {
@@ -852,7 +867,7 @@ fn solve_exact(
                     }
                     // Hard case; also taken when the bounds have collapsed onto
                     // this λ, so that no better one can be represented.
-                    if relative_error <= K_HARD || lambda >= lambda_ub {
+                    if relative_error <= k_hard || lambda >= lambda_ub {
                         p.axpy(ctx, step_len, &z_min);
                         return Ok(ExactStep {
                             p,
@@ -861,7 +876,7 @@ fn solve_exact(
                         });
                     }
                 } else {
-                    if (p_norm - radius).abs() / radius <= K_EASY {
+                    if (p_norm - radius).abs() / radius <= k_easy {
                         return Ok(ExactStep {
                             p,
                             hits_boundary: true,
@@ -882,7 +897,7 @@ fn solve_exact(
                     });
                 }
                 let (s_min, mut z_min) = estimate_smallest_singular_value(&chol.lower(), n);
-                if radius * radius * s_min * s_min <= K_HARD * lambda * radius * radius {
+                if radius * radius * s_min * s_min <= k_hard * lambda * radius * radius {
                     z_min.scale(ctx, radius);
                     return Ok(ExactStep {
                         p: z_min,
@@ -1146,6 +1161,21 @@ mod tests {
         assert!(solved > 500, "{solved}");
     }
 
+    #[test]
+    fn a_diagonal_above_half_of_max_gives_finite_gershgorin_bounds() {
+        // d > MAX/2, so d + |d| overflows; o and d ± o are exact.
+        let (d, o) = (2f64.powi(1023), 2f64.powi(1020));
+        assert_eq!(gershgorin_bounds(&[d], 1), (d, d));
+        assert_eq!(gershgorin_bounds(&[-d], 1), (-d, -d));
+        assert_eq!(gershgorin_bounds(&[d, o, o, d], 2), (d - o, d + o));
+        assert_eq!(gershgorin_bounds(&[-d, o, o, -d], 2), (-d - o, -d + o));
+        // With an upper bound of -inf the lower bound on λ was +inf: LinalgError.
+        let g = [1.0];
+        let hd = HessianData::new(&[-d], 1);
+        let step = solve_exact(&hd, &g, 1.0, 1.0, 0.0, &mut Cholesky::new(1)).unwrap();
+        assert!(step.hits_boundary && step.p[0].abs() == 1.0, "{step:?}");
+    }
+
     /// One example of each way in which λ stops moving in SciPy's loop.
     #[test]
     fn stalled_damping_factor_still_gives_a_step() {
@@ -1170,3 +1200,15 @@ mod tests {
         assert!(step.p.norm(&mut ()) <= 1e3 * (1.0 + 1e-12), "{step:?}");
     }
 }
+
+/// `(k_easy, k_hard)`, SciPy's stop criteria of the subproblem. Only a test can replace them.
+fn stop_criteria() -> (f64, f64) {
+    #[cfg(test)]
+    if let Some(criteria) = scipy_cases::STOP_CRITERIA.with(std::cell::Cell::get) {
+        return criteria;
+    }
+    (K_EASY, K_HARD)
+}
+
+#[cfg(test)]
+mod scipy_cases;

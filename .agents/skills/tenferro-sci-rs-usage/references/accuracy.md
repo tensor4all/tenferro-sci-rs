@@ -22,7 +22,16 @@ accuracy from parity with SciPy 1.16.3; passing one does not imply the other.
   derivatives, integrals, and roots, with analytic checks for simple roots.
   Rectilinear-grid fixtures cover 1-D through 4-D, compare linear and slinear
   against SciPy and two-precision mpmath references, and check nearest midpoint
-  behavior and boundary cases. The mapping table and the README state the
+  behavior and boundary cases. `cubic` and `quintic` are solved exactly, one
+  axis at a time, so they differ from SciPy's default by the error of its
+  iterative solver. They are checked against mpmath within a componentwise
+  backward-error bound `B` and against SciPy with `solver=spsolve` within
+  `2 B`; `cubic_legacy` and `quintic_legacy` are within `B` of mpmath and
+  `2 B` of SciPy. `pchip` takes real values only and is within
+  `16 eps G max|y|` of mpmath, `G` being the growth of the Hermite pieces at
+  the query, and within twice that of SciPy. `B` is defined in the mapping
+  table (`crates/tsci-interpolate/src/lib.rs`); the cases are in
+  `tests/regular_grid_spline.rs`. The mapping table and the README state the
   tolerance and flat row-major output contract.
 - **`tsci-integrate`:** sample integration fixtures replay 78 SciPy 1.16.3
   cases (`1e-14` absolute + `1e-13` relative) and compare exact polynomial and
