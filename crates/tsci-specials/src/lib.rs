@@ -242,6 +242,8 @@
 //! | `spherical_in(n, x)`, `spherical_kn(n, x)` (real `x`, `derivative`) | [`spherical_in`], [`spherical_in_derivative`], [`spherical_kn`], [`spherical_kn_derivative`] | `(8 + n) ε` relative up to `n = 1000`, `8 ε` beyond, `ε` as above; work independent of `n` from 1000; SciPy parity 1e-12 |
 //! | `ai_zeros(nt)`, `bi_zeros(nt)` | [`ai_zeros`], [`bi_zeros`] | `f64` only; zeros and function values `4 ε` relative (`ε = 2^-52`), checked against mpmath through the 20000th; SciPy parity `1e-10` relative |
 //! | `ber_zeros(nt)`, `bei_zeros`, `ker_zeros`, `kei_zeros`, `berp_zeros`, `beip_zeros`, `kerp_zeros`, `keip_zeros`, `kelvin_zeros` | [`ber_zeros`], [`bei_zeros`], [`ker_zeros`], [`kei_zeros`], [`berp_zeros`], [`beip_zeros`], [`kerp_zeros`], [`keip_zeros`], [`kelvin_zeros`] | `f64` only; `8 ε` relative, checked against mpmath through the 5000th; SciPy parity `1e-10` relative |
+//! | `erf_zeros(nt)` | [`erf_zeros`] | `f64` only, no `Df64` version; `1e-13 / (2 abs(z)) + 4 ε abs(z)` (`ε = 2^-52`) in modulus, checked against mpmath up to `n = 100000`; SciPy parity `1e-8` relative |
+//! | `fresnel_zeros(nt)`, `fresnelc_zeros(nt)`, `fresnels_zeros(nt)` | [`fresnel_zeros`], [`fresnelc_zeros`], [`fresnels_zeros`] | `f64` only, no `Df64` version; each component `2e-13 / (π abs(z))` plus `4 ε` of itself, checked against mpmath up to `n = 100000`; SciPy parity `1e-8` relative |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
 //!
@@ -421,6 +423,7 @@ mod chi_square;
 pub mod complex;
 mod convenience;
 mod distributions;
+mod erf_zeros;
 mod extra_specials;
 mod gauss_roots;
 mod generic;
@@ -454,6 +457,7 @@ pub use convenience::{
 pub use distributions::{
     bdtr, bdtrc, bdtri, fdtr, fdtrc, fdtri, gdtr, gdtrc, gdtrib, nbdtr, nbdtrc, nbdtri,
 };
+pub use erf_zeros::{erf_zeros, fresnel_zeros, fresnelc_zeros, fresnels_zeros, ErfZerosError};
 pub use extra_specials::{bernoulli, euler, multigammaln, polygamma, SpecialFunctionError};
 pub use gauss_roots::{
     roots_chebyc, roots_chebys, roots_chebyt, roots_chebyu, roots_gegenbauer, roots_genlaguerre,
