@@ -782,18 +782,8 @@ fn log2_scaled<T: Real>(v: T, e: i64, x: T) -> f64 {
     v.approx_f64().log2() + e as f64 - x.approx_f64() * core::f64::consts::LOG2_E
 }
 
-/// `v 2^e exp(-x)` for a positive `v`: `x = q ln 2 + r` with `abs(r) <= ln 2 / 2`
-/// (`LN2_PIECES`), so the result is `(v exp(-r)) 2^(e - q)`.
-pub(super) fn unscale_exp<T: Real>(v: T, e: i64, x: T) -> T {
-    let est = log2_scaled(v, e, x);
-    if est < -1080.0 {
-        return T::zero();
-    }
-    if est > 1026.0 {
-        return T::infinity();
-    }
-    // Here q < e + 1100 + log2(v) < 2^53.
-    let q = (x.approx_f64() * core::f64::consts::LOG2_E).round();
+/// `x - q ln 2` (`LN2_PIECES`) for an integer `q` below `2^53`.
+pub(super) fn minus_ln2_multiple<T: Real>(x: T, q: f64) -> T {
     let mut r = x;
     match T::STRATEGY {
         crate::Strategy::Adaptive => {
@@ -808,6 +798,22 @@ pub(super) fn unscale_exp<T: Real>(v: T, e: i64, x: T) -> T {
             }
         }
     }
+    r
+}
+
+/// `v 2^e exp(-x)` for a positive `v`: `x = q ln 2 + r` with `abs(r) <= ln 2 / 2`
+/// (`LN2_PIECES`), so the result is `(v exp(-r)) 2^(e - q)`.
+pub(super) fn unscale_exp<T: Real>(v: T, e: i64, x: T) -> T {
+    let est = log2_scaled(v, e, x);
+    if est < -1080.0 {
+        return T::zero();
+    }
+    if est > 1026.0 {
+        return T::infinity();
+    }
+    // Here q < e + 1100 + log2(v) < 2^53.
+    let q = (x.approx_f64() * core::f64::consts::LOG2_E).round();
+    let r = minus_ln2_multiple(x, q);
     let shift = e - q as i64;
     let p = mul(v, (-r).exp());
     if p.is_infinite() {
