@@ -14,6 +14,39 @@ use tsci_specials::modstruve;
 use tsci_specials::struve::struve_h;
 use tsci_specials::Real;
 
+/// The relative error of `got`. NaN and the infinities must match by class and
+/// sign: xsf's metric alone takes `f64::MAX` for `inf`.
+fn error_of(got: f64, want: f64) -> f64 {
+    if got.is_finite() && want.is_finite() {
+        extended_relative_error(got, want)
+    } else if got == want || (got.is_nan() && want.is_nan()) {
+        0.0
+    } else {
+        f64::INFINITY
+    }
+}
+
+#[test]
+fn comparison_rejects_wrong_classes() {
+    // xsf's metric passes these two.
+    assert!(extended_relative_error(f64::MAX, f64::INFINITY) <= 1e-14);
+    assert!(extended_relative_error(f64::INFINITY, f64::MAX) <= 1e-14);
+    for (got, want) in [
+        (f64::MAX, f64::INFINITY),
+        (f64::INFINITY, f64::MAX),
+        (-f64::MAX, f64::NEG_INFINITY),
+        (f64::NEG_INFINITY, f64::INFINITY),
+        (f64::NAN, 1.0),
+        (1.0, f64::NAN),
+        (f64::INFINITY, f64::NAN),
+    ] {
+        assert!(error_of(got, want) > 1e-12, "{got:e}, {want:e}");
+    }
+    assert_eq!(error_of(f64::INFINITY, f64::INFINITY), 0.0);
+    assert_eq!(error_of(f64::NAN, f64::NAN), 0.0);
+    assert!(error_of(1.0 + 1e-11, 1.0) > 1e-12);
+}
+
 #[test]
 fn xsref_tables() {
     type Function = fn(f64, f64) -> f64;
@@ -28,7 +61,7 @@ fn xsref_tables() {
             let got = f(v, x);
             // xsref's value, and the one computed by the import script (none where the function is complex).
             for want in [Some(r.desired), r.dd.map(|d| d.0)].into_iter().flatten() {
-                let error = extended_relative_error(got, want);
+                let error = error_of(got, want);
                 assert!(
                     error <= 1e-12,
                     "{name}({v:e}, {x:e}) = {got:e}, want {want:e}: {error:e}"
@@ -37,7 +70,7 @@ fn xsref_tables() {
                     worst = (error, v, x);
                 }
             }
-            if extended_relative_error(got, r.desired) > adjust_tolerance(r.tol) {
+            if error_of(got, r.desired) > adjust_tolerance(r.tol) {
                 over += 1;
             }
         }
@@ -63,7 +96,7 @@ fn modstruve_agrees_with_scipy() {
         (f64::NAN, 1.0, f64::NAN),
     ] {
         let got = modstruve(v, x);
-        let error = extended_relative_error(got, want);
+        let error = error_of(got, want);
         assert!(
             error <= 1e-14,
             "modstruve({v}, {x}) = {got:e}, SciPy {want:e}: {error:e}"

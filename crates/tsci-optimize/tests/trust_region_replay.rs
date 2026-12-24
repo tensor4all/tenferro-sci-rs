@@ -297,6 +297,7 @@ fn problems() -> Vec<Problem> {
 // Reference data parsing
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 struct ReferenceRun {
     id: String,
     problem: String,
@@ -314,12 +315,12 @@ fn parse_vec(s: &str) -> Vec<f64> {
     s.split(';').map(|v| v.parse().unwrap()).collect()
 }
 
-fn load_runs() -> Vec<ReferenceRun> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/trust_region_ncg/runs.csv"
+fn load_runs(file: &str) -> Vec<ReferenceRun> {
+    let path = format!(
+        "{}/tests/data/trust_region_ncg/{file}",
+        env!("CARGO_MANIFEST_DIR")
     );
-    let content = std::fs::read_to_string(path).expect("runs.csv");
+    let content = std::fs::read_to_string(path).expect(file);
     let mut runs = Vec::new();
     for line in content.lines() {
         if line.starts_with('#') || line.starts_with("id,") || line.is_empty() {
@@ -454,9 +455,82 @@ fn expected_termination(status: i32) -> Termination {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// Compares a finished run with SciPy's record of it.
+fn compare(run: &ReferenceRun, state: &TrustRegionState<Vec<f64>>, errors: &mut Vec<String>) {
+    // Final iterate: tolerance-based (Rust and numpy sum in different
+    // orders; last-bit differences are expected). The bound is a few
+    // ulps at the magnitude of the iterate.
+    for (i, (&got, &want)) in state.x().iter().zip(run.x.iter()).enumerate() {
+        let tol = 8.0 * f64::EPSILON * want.abs().max(1.0);
+        if (got - want).abs() > tol {
+            errors.push(format!(
+                "{}: x[{i}] = {:.17e}, SciPy {:.17e} (tol {:.3e})",
+                run.id, got, want, tol
+            ));
+        }
+    }
+    // Final function value: same tolerance rationale.
+    let f_tol = 8.0 * f64::EPSILON * run.fun.abs().max(1.0);
+    if (state.f() - run.fun).abs() > f_tol {
+        errors.push(format!(
+            "{}: f = {:.17e}, SciPy {:.17e} (tol {:.3e})",
+            run.id,
+            state.f(),
+            run.fun,
+            f_tol
+        ));
+    }
+    // Counters: exact, except nhev which is off by SciPy's +1 ScalarFunction quirk.
+    if state.iterations() != run.nit {
+        errors.push(format!(
+            "{}: nit = {}, SciPy {}",
+            run.id,
+            state.iterations(),
+            run.nit
+        ));
+    }
+    if state.evaluations() != run.nfev {
+        errors.push(format!(
+            "{}: nfev = {}, SciPy {}",
+            run.id,
+            state.evaluations(),
+            run.nfev
+        ));
+    }
+    if state.gradient_requests() != run.njev {
+        errors.push(format!(
+            "{}: njev = {}, SciPy {}",
+            run.id,
+            state.gradient_requests(),
+            run.njev
+        ));
+    }
+    // SciPy's nhev = actual hessp calls + 1 (ScalarFunction init with hess=None
+    // triggers one FD Hessian evaluation during _prepare_scalar_function setup).
+    if state.hess_vec_requests() + 1 != run.nhev {
+        errors.push(format!(
+            "{}: nhev = {} (SciPy {} = ours + 1 expected)",
+            run.id,
+            state.hess_vec_requests(),
+            run.nhev
+        ));
+    }
+    // Termination status.
+    let expected = expected_termination(run.status);
+    if state.termination() != Some(expected) {
+        errors.push(format!(
+            "{}: termination = {:?}, SciPy status {} ({:?})",
+            run.id,
+            state.termination(),
+            run.status,
+            expected
+        ));
+    }
+}
+
 #[test]
 fn trust_region_ncg_replay_hessp_runs() {
-    let runs = load_runs();
+    let runs = load_runs("runs.csv");
     let probs = problems();
     let mut errors: Vec<String> = Vec::new();
 
@@ -467,75 +541,7 @@ fn trust_region_ncg_replay_hessp_runs() {
             .unwrap_or_else(|| panic!("{}: unknown problem", run.id));
         let state = replay(prob);
 
-        // Final iterate: tolerance-based (Rust and numpy sum in different
-        // orders; last-bit differences are expected). The bound is a few
-        // ulps at the magnitude of the iterate.
-        for (i, (&got, &want)) in state.x().iter().zip(run.x.iter()).enumerate() {
-            let tol = 8.0 * f64::EPSILON * want.abs().max(1.0);
-            if (got - want).abs() > tol {
-                errors.push(format!(
-                    "{}: x[{i}] = {:.17e}, SciPy {:.17e} (tol {:.3e})",
-                    run.id, got, want, tol
-                ));
-            }
-        }
-        // Final function value: same tolerance rationale.
-        let f_tol = 8.0 * f64::EPSILON * run.fun.abs().max(1.0);
-        if (state.f() - run.fun).abs() > f_tol {
-            errors.push(format!(
-                "{}: f = {:.17e}, SciPy {:.17e} (tol {:.3e})",
-                run.id,
-                state.f(),
-                run.fun,
-                f_tol
-            ));
-        }
-        // Counters: exact, except nhev which is off by SciPy's +1 ScalarFunction quirk.
-        if state.iterations() != run.nit {
-            errors.push(format!(
-                "{}: nit = {}, SciPy {}",
-                run.id,
-                state.iterations(),
-                run.nit
-            ));
-        }
-        if state.evaluations() != run.nfev {
-            errors.push(format!(
-                "{}: nfev = {}, SciPy {}",
-                run.id,
-                state.evaluations(),
-                run.nfev
-            ));
-        }
-        if state.gradient_requests() != run.njev {
-            errors.push(format!(
-                "{}: njev = {}, SciPy {}",
-                run.id,
-                state.gradient_requests(),
-                run.njev
-            ));
-        }
-        // SciPy's nhev = actual hessp calls + 1 (ScalarFunction init with hess=None
-        // triggers one FD Hessian evaluation during _prepare_scalar_function setup).
-        if state.hess_vec_requests() + 1 != run.nhev {
-            errors.push(format!(
-                "{}: nhev = {} (SciPy {} = ours + 1 expected)",
-                run.id,
-                state.hess_vec_requests(),
-                run.nhev
-            ));
-        }
-        // Termination status.
-        let expected = expected_termination(run.status);
-        if state.termination() != Some(expected) {
-            errors.push(format!(
-                "{}: termination = {:?}, SciPy status {} ({:?})",
-                run.id,
-                state.termination(),
-                run.status,
-                expected
-            ));
-        }
+        compare(run, &state, &mut errors);
     }
 
     assert!(errors.is_empty(), "{}", errors.join("\n"));
@@ -546,7 +552,7 @@ fn trust_region_ncg_hessp_and_hess_paths_agree() {
     // SciPy's acceptance criterion: hessp and hess give the same optimization
     // path. The reference data records both variants; x, fun, nit, nfev, njev
     // must be identical (only nhev differs by counting convention).
-    let runs = load_runs();
+    let runs = load_runs("runs.csv");
     let mut errors: Vec<String> = Vec::new();
 
     for hessp_run in runs.iter().filter(|r| r.variant == "hessp") {
@@ -672,4 +678,67 @@ fn trust_region_ncg_follows_scipys_recorded_path() {
             assert_same_products(prob.name, &ours.products, &scipy);
         }
     }
+}
+
+/// SciPy's `test_trustregion.py` runs of trust-ncg (`test_trust_ncg_hessp`,
+/// `test_trust_ncg_start_in_optimum`, `test_solver_concordance`): the easy start, `tol=1e-8`
+/// from both starts and a start at the optimum, with the tolerances of the other replayed runs.
+#[test]
+fn trust_region_ncg_replay_scipy_test_cases() {
+    let runs = load_runs("scipy_cases.csv");
+    assert_eq!(runs.len(), 8);
+    let mut errors: Vec<String> = Vec::new();
+    for run in &runs {
+        let (case, kind) = match run.variant.as_str() {
+            "hessp" => (run.id.strip_suffix("_hessp"), HessKind::Product),
+            "hess" => (run.id.strip_suffix("_hess"), HessKind::Dense),
+            other => panic!("unknown variant {other}"),
+        };
+        let (x0, gtol): (&[f64], f64) = match case.expect("id ends in the variant") {
+            "rosenbrock_easy" => (&[2.0, 2.0], 1e-4),
+            "rosenbrock_easy_tol" => (&[2.0, 2.0], 1e-8),
+            "rosenbrock_hard_tol" => (&[-1.2, 1.0], 1e-8),
+            "rosenbrock_optimum_tol" => (&[1.0, 1.0], 1e-8),
+            other => panic!("unknown case {other}"),
+        };
+        let cfg = TrustRegionConfig::new(gtol, 1.0, 1000.0, 0.15, 400).expect("valid config");
+        let mut state = TrustRegionState::new(&cfg, &mut (), x0.to_vec());
+        loop {
+            match state.ask() {
+                Step::Evaluate { x } => {
+                    let (f, g) = (rosenbrock_fun(x), rosenbrock_grad(x));
+                    state.tell(&cfg, &mut (), f, &g);
+                }
+                Step::HessVec { x, p } => {
+                    let hp = match kind {
+                        HessKind::Product => rosenbrock_hessp(x, p),
+                        HessKind::Dense => dense_matvec(&rosenbrock_hess(x), p),
+                    };
+                    state.tell_hessp(&cfg, &mut (), &hp);
+                }
+                Step::Converged(_) => break,
+            }
+        }
+        // The port asks for products in both cases, so its count is checked against SciPy's
+        // `hessp=` run; SciPy's `hess=` run counts dense Hessians instead.
+        let sibling = format!("{}_hessp", case.unwrap());
+        let nhev = runs.iter().find(|r| r.id == sibling).expect("sibling").nhev;
+        compare(
+            &ReferenceRun {
+                nhev,
+                ..run.clone()
+            },
+            &state,
+            &mut errors,
+        );
+        // SciPy's `assert_allclose(x_opt, x)` of its `tol=1e-8` runs (`rtol = 1e-7`).
+        if gtol == 1e-8 && state.x().iter().any(|x| (x - 1.0).abs() > 1e-7) {
+            errors.push(format!(
+                "{}: x = {:?} is not the optimum",
+                run.id,
+                state.x()
+            ));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }

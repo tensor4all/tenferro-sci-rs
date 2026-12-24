@@ -163,12 +163,12 @@ fn parse_vec(s: &str) -> Vec<f64> {
     s.split(';').map(|v| v.parse().unwrap()).collect()
 }
 
-fn load_runs() -> Vec<ReferenceRun> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/trust_exact/runs.csv"
+fn load_runs(file: &str) -> Vec<ReferenceRun> {
+    let path = format!(
+        "{}/tests/data/trust_exact/{file}",
+        env!("CARGO_MANIFEST_DIR")
     );
-    let content = std::fs::read_to_string(path).expect("runs.csv");
+    let content = std::fs::read_to_string(path).expect(file);
     let mut runs = Vec::new();
     for line in content.lines() {
         if line.starts_with('#') || line.starts_with("id,") || line.is_empty() {
@@ -226,9 +226,74 @@ fn expected_termination(status: i32) -> Termination {
     }
 }
 
+/// Compares a finished run with SciPy's record of it.
+fn compare(run: &ReferenceRun, state: &TrustExactState<Vec<f64>>, errors: &mut Vec<String>) {
+    for (i, (&got, &want)) in state.x().iter().zip(run.x.iter()).enumerate() {
+        let tol = 8.0 * f64::EPSILON * want.abs().max(1.0);
+        if (got - want).abs() > tol {
+            errors.push(format!(
+                "{}: x[{i}] = {:.17e}, SciPy {:.17e} (tol {:.3e})",
+                run.id, got, want, tol
+            ));
+        }
+    }
+    let f_tol = 8.0 * f64::EPSILON * run.fun.abs().max(1.0);
+    if (state.f() - run.fun).abs() > f_tol {
+        errors.push(format!(
+            "{}: f = {:.17e}, SciPy {:.17e} (tol {:.3e})",
+            run.id,
+            state.f(),
+            run.fun,
+            f_tol
+        ));
+    }
+    if state.iterations() != run.nit {
+        errors.push(format!(
+            "{}: nit = {}, SciPy {}",
+            run.id,
+            state.iterations(),
+            run.nit
+        ));
+    }
+    if state.evaluations() != run.nfev {
+        errors.push(format!(
+            "{}: nfev = {}, SciPy {}",
+            run.id,
+            state.evaluations(),
+            run.nfev
+        ));
+    }
+    if state.gradient_requests() != run.njev {
+        errors.push(format!(
+            "{}: njev = {}, SciPy {}",
+            run.id,
+            state.gradient_requests(),
+            run.njev
+        ));
+    }
+    if state.hessian_requests() != run.nhev {
+        errors.push(format!(
+            "{}: nhev = {}, SciPy {}",
+            run.id,
+            state.hessian_requests(),
+            run.nhev
+        ));
+    }
+    let expected = expected_termination(run.status);
+    if state.termination() != Some(expected) {
+        errors.push(format!(
+            "{}: termination = {:?}, SciPy status {} ({:?})",
+            run.id,
+            state.termination(),
+            run.status,
+            expected
+        ));
+    }
+}
+
 #[test]
 fn trust_exact_replay_all_runs() {
-    let runs = load_runs();
+    let runs = load_runs("runs.csv");
     let probs = problems();
     let mut errors: Vec<String> = Vec::new();
 
@@ -239,67 +304,7 @@ fn trust_exact_replay_all_runs() {
             .unwrap_or_else(|| panic!("{}: unknown problem", run.id));
         let state = replay(prob);
 
-        for (i, (&got, &want)) in state.x().iter().zip(run.x.iter()).enumerate() {
-            let tol = 8.0 * f64::EPSILON * want.abs().max(1.0);
-            if (got - want).abs() > tol {
-                errors.push(format!(
-                    "{}: x[{i}] = {:.17e}, SciPy {:.17e} (tol {:.3e})",
-                    run.id, got, want, tol
-                ));
-            }
-        }
-        let f_tol = 8.0 * f64::EPSILON * run.fun.abs().max(1.0);
-        if (state.f() - run.fun).abs() > f_tol {
-            errors.push(format!(
-                "{}: f = {:.17e}, SciPy {:.17e} (tol {:.3e})",
-                run.id,
-                state.f(),
-                run.fun,
-                f_tol
-            ));
-        }
-        if state.iterations() != run.nit {
-            errors.push(format!(
-                "{}: nit = {}, SciPy {}",
-                run.id,
-                state.iterations(),
-                run.nit
-            ));
-        }
-        if state.evaluations() != run.nfev {
-            errors.push(format!(
-                "{}: nfev = {}, SciPy {}",
-                run.id,
-                state.evaluations(),
-                run.nfev
-            ));
-        }
-        if state.gradient_requests() != run.njev {
-            errors.push(format!(
-                "{}: njev = {}, SciPy {}",
-                run.id,
-                state.gradient_requests(),
-                run.njev
-            ));
-        }
-        if state.hessian_requests() != run.nhev {
-            errors.push(format!(
-                "{}: nhev = {}, SciPy {}",
-                run.id,
-                state.hessian_requests(),
-                run.nhev
-            ));
-        }
-        let expected = expected_termination(run.status);
-        if state.termination() != Some(expected) {
-            errors.push(format!(
-                "{}: termination = {:?}, SciPy status {} ({:?})",
-                run.id,
-                state.termination(),
-                run.status,
-                expected
-            ));
-        }
+        compare(run, &state, &mut errors);
     }
 
     assert!(errors.is_empty(), "{}", errors.join("\n"));
@@ -345,4 +350,52 @@ fn trust_exact_hard_case() {
         "hard_case: solution should have moved along the minimum eigenvector direction, got x[0]={}",
         state.x()[0]
     );
+}
+
+/// The starts and tolerance of SciPy's `test_trustregion.py` for one row of `scipy_cases.csv`.
+fn scipy_case(id: &str) -> Problem {
+    let (x0, gtol): (&'static [f64], f64) = match id {
+        "rosenbrock_easy" => (&[2.0, 2.0], 1e-4),
+        "rosenbrock_easy_tol" => (&[2.0, 2.0], 1e-8),
+        "rosenbrock_hard_tol" => (&[-1.2, 1.0], 1e-8),
+        "rosenbrock_optimum_tol" => (&[1.0, 1.0], 1e-8),
+        _ => panic!("unknown case {id}"),
+    };
+    Problem {
+        name: "rosenbrock",
+        n: 2,
+        x0,
+        fun: rosenbrock_fun,
+        grad: rosenbrock_grad,
+        hess: rosenbrock_hess,
+        gtol,
+        initial_trust_radius: 1.0,
+    }
+}
+
+/// SciPy's `test_trustregion.py` runs of trust-exact: the easy start, `tol=1e-8` from both starts
+/// and a start at the optimum, with the tolerances of the other replayed runs. At the optimum
+/// SciPy reports `nhev = 1` for a Hessian that no step uses; the port requests none.
+#[test]
+fn trust_exact_replay_scipy_test_cases() {
+    let mut runs = load_runs("scipy_cases.csv");
+    assert_eq!(runs.len(), 4);
+    let mut errors: Vec<String> = Vec::new();
+    for run in &mut runs {
+        let state = replay(&scipy_case(&run.id));
+        if run.nit == 0 {
+            assert_eq!((run.id.as_str(), run.nhev), ("rosenbrock_optimum_tol", 1));
+            run.nhev = 0;
+        }
+        compare(run, &state, &mut errors);
+        // SciPy's `assert_allclose(x_opt, x)` of its `tol=1e-8` runs (`rtol = 1e-7`).
+        if run.id.ends_with("_tol") && state.x().iter().any(|x| (x - 1.0).abs() > 1e-7) {
+            errors.push(format!(
+                "{}: x = {:?} is not the optimum",
+                run.id,
+                state.x()
+            ));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }

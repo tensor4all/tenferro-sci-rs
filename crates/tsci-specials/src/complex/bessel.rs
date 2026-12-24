@@ -309,10 +309,23 @@ fn derivative(
 /// lost next to a zero of the derivative and next to the turning point
 /// `z ≈ abs(v)` (for `I_v`, `z ≈ ±i abs(v)`) of a large order (see
 /// [`crate::jvp`] for figures). On the
-/// test grid (`tests/bessel_derivatives.rs`) every error is within
-/// `Σ_i C(n, i) 2^-n 128 ε (1 + abs(v_i) + abs(z) + abs(ln abs(J_{v_i}))) M_i`,
-/// `ε = 2^-52`, with `v_i` the order of the term and `M_i` its magnitude
-/// (raised to the oscillation envelope where the term has zeros).
+/// test grid (`tests/bessel_derivatives.rs`) every error, in norm, is within
+///
+/// `Σ_i w_i (128 ε C_i E_i + 4 * 2^-1074) + (n + 3) ε Σ_i w_i abs(J_{v_i})`,
+///
+/// with `ε = 2^-52`, `w_i = C(n, i) 2^-n`, `v_i = v - n + 2i` the order of the
+/// term and `C_i = 1 + abs(v_i) + abs(z) + abs(ln abs(J_{v_i}))`. The first sum
+/// is the propagated error of the terms, the second the rounding of the
+/// weighted sum. `E_i` is `abs(J_{v_i})`; for a negative non-integer `v_i` it
+/// is at least the sum of the absolute reflection terms (DLMF 10.4.7), and
+/// where `abs(z) >= abs(v_i)` at least `exp(abs(Im z)) / sqrt(abs(z))`.
+///
+/// The other derivatives of this module are checked against the same
+/// expression with their own function in place of `J`. `E_i` of `Y` follows
+/// that of `J`, with the reflection terms of `Y`. `E_i` of `I` has the
+/// reflection terms of `I` (DLMF 10.27.2) and the envelope
+/// `exp(abs(Re z)) / sqrt(abs(z))`. For `K`, `H^(1)` and `H^(2)`, `E_i` is the
+/// absolute value of the term.
 ///
 /// NaN input, `abs(z)` or `abs(v)` beyond the AMOS range and infinite `z` give
 /// NaN, as for [`jv`]. A term that overflowed to an infinity propagates, and

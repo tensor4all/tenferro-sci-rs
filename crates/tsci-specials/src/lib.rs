@@ -136,7 +136,7 @@
 //! | `radian(d, m, s)` | [`radian`] | 1e-30 |
 //! | `boxcox(x, lmbda)` | [`boxcox`] | relative, `ε` = `f64` epsilon or `2^-106`, `z = lmbda ln x`: `f64` `ε (4 + 3 max(z, 0))`; `Df64` `4e-30 + 16 ε max(z, 0)`; both plus `2e-323` absolute |
 //! | `boxcox1p(x, lmbda)` | [`boxcox1p`] | as `boxcox`, `z = lmbda ln(1 + x)` |
-//! | `inv_boxcox(y, lmbda)` | [`inv_boxcox`] | relative, `w = ln(1 + lmbda y)/lmbda`: `f64` `ε (4 + 5 abs(w))`; `Df64` `4e-30 + 16 ε abs(w)` |
+//! | `inv_boxcox(y, lmbda)` | [`inv_boxcox`] | relative, `w = ln(1 + lmbda y)/lmbda`: `f64` `ε (4 + 5 abs(w))`; `Df64` `4e-30 + 16 ε abs(w)`; both plus `2e-323` absolute |
 //! | `inv_boxcox1p(y, lmbda)` | [`inv_boxcox1p`] | as `inv_boxcox` with `max(w, 0)` for `abs(w)` |
 //! | `exp2(x)` | [`exp2`] | 1e-30 |
 //! | `exp10(x)` | [`exp10`] | 1e-30 |
@@ -174,13 +174,13 @@
 //! | `stdtr(df, t)` | [`stdtr`] | `f64` only, `1e-12 + 64 ε abs(ln p)` relative to the smaller tail `p` (`ε = 2^-52`), plus 4 minimum-subnormal units; no `Df64` version |
 //! | `stdtrit(df, p)` | [`stdtrit`] | `f64` only, `1e-12 (1 + κ)` relative, `κ` the quantile's condition number; `±∞` at `p = 0, 1` (SciPy: NaN); no `Df64` version |
 //! | `stdtridf(p, t)` | [`stdtridf`] | `f64` only, backward error `1e-12` of the smaller tail and forward `1e-12 (1 + κ)`; NaN where no `df` solves it (SciPy: CDFLIB's search bounds); no `Df64` version |
-//! | `kolmogorov(x)`, `_kolmogc(x)` | [`kolmogorov`], [`kolmogc`] | `f64` only, `2 ε (4 + abs(ln p)) p` (`ε = 2^-52`); `kolmogc` is 0 for `x <= π/√5968` (true value below 1e-317); no `Df64` version |
-//! | `_kolmogp(x)` | [`kolmogp`] | `f64` only, as `kolmogorov` for the value; `-0` while `exp(-π²/(8x²))` underflows (`x < 0.04069`, true value below 1e-317); no `Df64` version |
-//! | `kolmogi(p)`, `_kolmogci(p)` | [`kolmogi`], [`kolmogci`] | `f64` only, `8 ε` relative; no `Df64` version |
-//! | `smirnov(n, d)` | [`smirnov`] | `f64` only, `2 ε (4 + abs(ln p)) p` for `n <= 10^6`; above, xsf's approximation `exp(-(6nd+1)²/(18n))` (not to `f64` precision); `n` is an `i64` (SciPy: NaN above `2^31 - 1`); no `Df64` version |
-//! | `_smirnovc(n, d)` | [`smirnovc`] | `f64` only, as `smirnov`, plus an absolute `32 ε` where `n d > 1` (formed as `1 - smirnov` there); no `Df64` version |
-//! | `_smirnovp(n, d)` | [`smirnovp`] | `f64` only, as `smirnov`, plus an absolute `4 n ε smirnov(n, d)` where `n d > 1`; at `d = 1/n`, where it jumps by 1, the mean of the one-sided limits; no `Df64` version |
-//! | `smirnovi(n, p)`, `_smirnovci(n, p)` | [`smirnovi`], [`smirnovci`] | `f64` only, `8 ε` relative; no `Df64` version |
+//! | `kolmogorov(x)`, `_kolmogc(x)` | [`kolmogorov`], [`kolmogc`] | `f64`: `2 ε (4 + abs(ln p)) p` (`ε = 2^-52`); `kolmogc` is 0 for `x <= π/√5968` (true value below 1e-317). `Df64`: `64 u (4 + abs(ln p)) p` (`u = 2^-106`), plus 4 minimum-subnormal units |
+//! | `_kolmogp(x)` | [`kolmogp`] | `f64`: as `kolmogorov` for the value; `-0` while `exp(-π²/(8x²))` underflows (`x < 0.04069`, true value below 1e-317). `Df64`: as `kolmogorov` |
+//! | `kolmogi(p)`, `_kolmogci(p)` | [`kolmogi`], [`kolmogci`] | `f64`: `8 ε` relative. `Df64`: `64 u (1 + κ)` relative, `κ = (4 + abs(ln q)) q / abs(x f'(x))` with `q = min(p, 1 - p)` and `f'` the density |
+//! | `smirnov(n, d)` | [`smirnov`] | `f64`: `2 ε (4 + abs(ln p)) p` for `n <= 10^6`; above, xsf's approximation `exp(-(6nd+1)²/(18n))` (not to `f64` precision). `Df64`: `64 u (4 + abs(ln p)) p` for every `n`, plus 4 minimum-subnormal units. `n` is an `i64` (SciPy: NaN above `2^31 - 1`) |
+//! | `_smirnovc(n, d)` | [`smirnovc`] | `f64`: as `smirnov`, plus an absolute `32 ε` where `n d > 1` (formed as `1 - smirnov` there). `Df64`: as `smirnov` |
+//! | `_smirnovp(n, d)` | [`smirnovp`] | `f64`: as `smirnov`, plus an absolute `4 n ε smirnov(n, d)` where `n d > 1`. `Df64`: as `smirnov`. At `d = 1/n`, where it jumps by 1, the mean of the one-sided limits |
+//! | `smirnovi(n, p)`, `_smirnovci(n, p)` | [`smirnovi`], [`smirnovci`] | `f64`: `8 ε` relative. `Df64`: `64 u (1 + κ)` relative, as for `kolmogi` |
 //! | `eval_jacobi(n, α, β, x)`, integer `n` | [`eval_jacobi_int`] | 1e-28 away from zeros, in general `(n + 1) ε` times the largest term of the recurrence over the result (`α + β` not a negative integer below `-1`; NaN there) |
 //! | `eval_sh_jacobi(n, p, q, x)`, integer `n` | [`eval_sh_jacobi_int`] | 1e-28 |
 //! | `eval_gegenbauer(n, α, x)`, integer `n` | [`eval_gegenbauer_int`] | 1e-28 |
@@ -215,7 +215,8 @@
 //! | `jv(v,x)` (`cyl_bessel_j`) | [`jv`] | Real inputs, f64 and Df64; condition-aware reference-grid bound and zero conventions in [`jv`] |
 //! | `jvp(v, x, n)` | [`jvp`] | Real inputs, f64 and Df64; the bounds of [`jv`] for the `n + 1` terms of DLMF 10.6.7, absolute where they cancel (see [`jvp`]); `n <= 1023` |
 //! | `jvp`, `yvp`, `ivp`, `kvp`, `h1vp`, `h2vp` (complex `z`) | [`complex::jvp`], [`complex::yvp`], [`complex::ivp`], [`complex::kvp`], [`complex::h1vp`], [`complex::h2vp`] | `f64` sum of the AMOS values (DLMF 10.6.7, 10.29.5), bound in [`complex::jvp`]; `Df64`: documented `f64` fallback; `n <= 1023` |
-//! | `yvp`, `ivp`, `kvp` (real `x`) | not provided yet (#99); `yvp` also waits for the real-order `yv` (#13) | - |
+//! | `yvp`, `ivp`, `kvp` (real `x`) | not provided yet (#99) | - |
+//! | `yv(v,x)`, `yve(v,x)` (`cyl_bessel_y`, `cyl_bessel_ye`) | [`yv`], [`yve`] | Real inputs, against Arb/mpmath with `M` the envelope of [`yv`]: `f64` `64 2^-52 (1 + abs(v) + x + abs(ln M)) M` (AMOS as xsf inside its range, the crate's own algorithm in `f64` outside); `Df64` `128 2^-106 (1 + min(abs(v), 16384) + abs(ln M)) M`, in its own arithmetic; SciPy's domain and special values, with the deviations listed in [`yv`] and [`yve`] |
 //! | `jv(v, z)`, `jve(v, z)` (complex) | [`complex::jv`], [`complex::jve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `yv(v, z)`, `yve(v, z)` (complex) | [`complex::yv`], [`complex::yve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `iv(v, z)`, `ive(v, z)` (complex) | [`complex::iv`], [`complex::ive`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
@@ -422,10 +423,11 @@ pub use airy_real::{airy, airye};
 mod airy_zeros;
 mod bessel_ik_range;
 mod bessel_real;
-pub use bessel_real::{besselpoly, iv, ive, jv, jve, jvp, kv, kve};
+pub use bessel_real::{besselpoly, iv, ive, jv, jve, jvp, kv, kve, yv, yve};
 
 mod bessel_integrals;
 mod bessel_ratio;
+mod bessel_y_range;
 mod bessel_zeros;
 mod chi_square;
 pub mod complex;

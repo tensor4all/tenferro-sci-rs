@@ -76,3 +76,14 @@ ulps). Rust and numpy sum in different orders (e.g. numpy's `x @ A @ x` evaluate
 `(x @ A) @ x` while the Rust port expands the quadratic form), so last-bit differences are
 expected. Counters (`nit`, `nfev`, `njev`) and termination status are compared exactly.
 `nhev` is compared with the documented +1 offset.
+
+## SciPy's `test_trustregion.py` cases
+
+`scipy_cases.csv` (same columns as `runs.csv`) records Rosenbrock from SciPy's `easy_guess`
+`(2, 2)` with the default tolerance and with `tol=1e-8`, from `hard_guess` `(-1.2, 1)` with
+`tol=1e-8`, and from the optimum `(1, 1)` with `tol=1e-8`. The calls pass `tol` as SciPy's tests
+do. It was generated on Linux x86_64 (2026-12-24); the other files keep their earlier rows. The
+runs with `tol=1e-8` also meet SciPy's `assert_allclose(x_opt, x)` (`rtol = 1e-7`).
+
+Each case has a `hessp` and a `hess` row; the replay forms the product from the dense Hessian
+for the latter and expects the `hessp` row's product count, as for `runs.csv`.

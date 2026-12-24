@@ -31,6 +31,8 @@ crates/tsci-optimize/tests/data/dogleg/:
 
 * runs.csv -- one row per problem run: SciPy status, final x/fun/jac,
               nit, nfev, njev, nhev
+* scipy_cases.csv -- the same columns for the starts and tol of SciPy's
+              test_trustregion.py
 
 Floats are written with repr(float(x)) (shortest round-trip), vectors
 ``;``-separated. No cell contains a comma or a quote.
@@ -226,6 +228,42 @@ def run_case(fun, grad, hess, x0, ident, options):
     return res
 
 
+# The starts and tolerance of SciPy's scipy/optimize/tests/test_trustregion.py:
+# easy_guess (2, 2), hard_guess (-1.2, 1), the optimum (1, 1), and tol=1e-8.
+# (hard_guess without tol is the "rosenbrock" run of runs.csv.)
+SCIPY_CASES = (
+    ("rosenbrock_easy", [2.0, 2.0], None),
+    ("rosenbrock_easy_tol", [2.0, 2.0], 1e-8),
+    ("rosenbrock_hard_tol", [-1.2, 1.0], 1e-8),
+    ("rosenbrock_optimum_tol", [1.0, 1.0], 1e-8),
+)
+
+
+def scipy_case_rows() -> list[dict[str, str]]:
+    """Run dogleg as SciPy's test does: its defaults, and ``tol`` for gtol."""
+    fun, grad, hess = rosenbrock()[:3]
+    rows = []
+    for name, x0, tol in SCIPY_CASES:
+        res = so.minimize(fun, np.array(x0), jac=grad, hess=hess,
+                          method="dogleg", tol=tol)
+        rows.append({
+            "id": name,
+            "problem": "rosenbrock",
+            "options": "default" if tol is None else f"gtol={tol}",
+            "x0": vec(x0),
+            "x": vec(res.x),
+            "fun": fl(res.fun),
+            "jac": vec(res.jac),
+            "success": str(bool(res.success)).lower(),
+            "status": str(int(res.status)),
+            "nit": str(int(res.nit)),
+            "nfev": str(int(res.nfev)),
+            "njev": str(int(res.njev)),
+            "nhev": str(int(res.nhev)),
+        })
+    return rows
+
+
 def generate() -> dict[str, str]:
     """Run all problems and return {filename: content}."""
     default_options = {
@@ -277,7 +315,13 @@ def generate() -> dict[str, str]:
     writer.writeheader()
     writer.writerows(runs_rows)
 
-    return {"runs.csv": header + buf.getvalue()}
+    cases = io.StringIO(newline="")
+    writer = csv.DictWriter(cases, fieldnames=runs_headers, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(scipy_case_rows())
+
+    return {"runs.csv": header + buf.getvalue(),
+            "scipy_cases.csv": header + cases.getvalue()}
 
 
 EXACT_COLUMNS = ("id", "problem", "options", "x0", "success", "status", "nit",
