@@ -2731,7 +2731,8 @@ CPython 3.12. None is reported upstream.
   - `lmbda(0, 1e4)` and `lmbda(0, 1e6)` are NaN; the values are
     `J_0(x)` = -0.0071 and 0.00033.
   - Where `J_u(x)` underflows the entries are 0: `lmbda(500.5, 67)` entries
-    499 and 500 are 0.106, `lmbda(1000.25, 20)` entry 1000 is 0.905.
+    499 and 500 are 0 (they are 0.106), and so is entry 1000 of
+    `lmbda(1000.25, 20)` (it is 0.905).
   - For `0 < abs(x) < 1e-100` or `x = 0` and integer `v`: `Lambda_1'` is 0.5
     (it is `-x/4`), and at `x = 1e-300` `Lambda_1` and `Lambda_2` are 0 (they
     are 1).
