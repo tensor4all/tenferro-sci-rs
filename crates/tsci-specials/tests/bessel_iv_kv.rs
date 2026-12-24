@@ -10,7 +10,8 @@
 //! conditioning in both arguments (the constant of the hypergeometric `Df64` bound).
 //! An infinite `f` must be returned as such; where `f` rounds to zero, a value of
 //! at most `4 * 2^-1074` with its sign. The xsref rows in `f64` use xsf's own
-//! criterion instead, with two named exceptions ([`XSREF_IV_EXCEPTIONS`]).
+//! criterion instead, with named exceptions ([`XSREF_IV_EXCEPTIONS`],
+//! [`XSREF_IV_NAN_V`]).
 
 #[path = "../src/refdata.rs"]
 mod refdata;
@@ -43,6 +44,20 @@ const XSREF_IV_EXCEPTIONS: [(f64, f64, f64, f64); 2] = [
         4.075577e3,
     ),
 ];
+
+/// The rows of xsref's `cyl_bessel_i` that hold NaN where `I_v(x)` overflows: every
+/// `v` here with every `x` here. The value is `+inf`. Approved by the maintainer as
+/// exceptions to the xsref comparison only.
+const XSREF_IV_NAN_V: [f64; 4] = [1e100, -1e100, 3.162277660168379e50, -3.162277660168379e50];
+const XSREF_IV_NAN_X: [f64; 2] = [8.98846567431105e307, -8.98846567431105e307];
+const XSREF_IV_NAMED: usize =
+    XSREF_IV_EXCEPTIONS.len() + XSREF_IV_NAN_V.len() * XSREF_IV_NAN_X.len();
+
+/// Parity exceptions `(kind, v, x)`: the range switch (`src/bessel_ik_range.rs`)
+/// evaluates them with the crate's own algorithm, and SciPy's AMOS value is off by a
+/// relative 5e-14 and 1.2e-13: inside the mathematical bound, outside the parity
+/// bound. Approved by the maintainer.
+const PARITY_EXCEPTIONS: [(usize, f64, f64); 2] = [(3, 1000.0, 1e6), (3, -1000.5, 1e6)];
 
 fn eval<T: Real>(kind: usize, v: T, x: T) -> T {
     [iv::<T>, ive::<T>, kv::<T>, kve::<T>][kind](v, x)
@@ -245,6 +260,7 @@ fn f64_scipy_parity() {
     let known = known_scipy_differences();
     let mut seen = vec![0usize; known.len()];
     let mut tally = Tally::new("f64 parity");
+    let mut named = [0usize; PARITY_EXCEPTIONS.len()];
     for r in &rows() {
         for k in 0..4 {
             let Some(s) = r.scipy[k] else { continue };
@@ -270,7 +286,17 @@ fn f64_scipy_parity() {
                     seen[i] += 1;
                     !close && !check(s, reference).0 && check(got, reference).0
                 }
-                None => close,
+                None => match PARITY_EXCEPTIONS
+                    .iter()
+                    .position(|e| *e == (k, r.v.0, r.x.0))
+                {
+                    // Needed only while the two differ; SciPy meets the bound here.
+                    Some(i) => {
+                        named[i] += 1;
+                        !close && check(s, reference).0 && check(got, reference).0
+                    }
+                    None => close,
+                },
             };
             tally.add(okay, 0.0, || {
                 let listed = if listed.is_some() { "listed, " } else { "" };
@@ -291,7 +317,13 @@ fn f64_scipy_parity() {
         unused.is_empty(),
         "listed inputs that do not occur: {unused:?}"
     );
-    println!("{} listed SciPy differences", known.len());
+    // Every exception occurs (a row with a non-zero low word repeats no `(v, x)` here).
+    assert_eq!(named, [1; PARITY_EXCEPTIONS.len()]);
+    println!(
+        "{} listed SciPy differences, {} named exceptions",
+        known.len(),
+        named.len()
+    );
     tally.finish();
 }
 
@@ -497,31 +529,40 @@ fn comparator_rejects_wrong_values() {
     assert!(!check(Df64::from_dd(1.25, 1.25e-28), r).0);
 }
 
-/// The check of an xsref row whose reference is SciPy's: the named exception of this
-/// comparison, if `(v, x)` is one.
-fn exception(v: f64, x: f64, got: f64) -> Option<(bool, f64)> {
-    XSREF_IV_EXCEPTIONS
+/// The named exception of the xsref `iv` comparison at `(v, x)`, if there is one:
+/// its number below [`XSREF_IV_NAMED`] and whether `got` is right. Panics once the
+/// table no longer holds what made the exception necessary.
+fn exception(v: f64, x: f64, desired: f64, got: f64) -> Option<(usize, bool, f64)> {
+    let finite = XSREF_IV_EXCEPTIONS
         .iter()
-        .find(|e| e.0 == v && e.1 == x)
-        .map(|&(_, _, hi, cond)| check(got, Reference { hi, lo: 0.0, cond }))
+        .position(|e| e.0 == v && e.1 == x);
+    if let Some(i) = finite {
+        let (_, _, hi, cond) = XSREF_IV_EXCEPTIONS[i];
+        assert!(desired.is_infinite(), "v={v:?} x={x:?}: table {desired:e}");
+        let (okay, ratio) = check(got, Reference { hi, lo: 0.0, cond });
+        return Some((i, okay, ratio));
+    }
+    let i = XSREF_IV_NAN_V.iter().position(|a| *a == v)?;
+    let j = XSREF_IV_NAN_X.iter().position(|b| *b == x)?;
+    assert!(desired.is_nan(), "v={v:?} x={x:?}: table {desired:e}");
+    let number = XSREF_IV_EXCEPTIONS.len() + i * XSREF_IV_NAN_X.len() + j;
+    Some((number, got == f64::INFINITY, 0.0))
 }
 
 fn xsref_f64(name: &str, k: usize) {
     let mut tally = Tally::new(format!("f64 xsref {name}"));
-    let mut exceptions = 0;
+    let mut seen = [0usize; XSREF_IV_NAMED];
     for r in xsref_rows(name) {
         let got = eval::<f64>(k, r.args[0], r.args[1]);
         let error = extended_relative_error(got, r.desired);
         let tol = adjust_tolerance(r.tol);
         let named = (name == "iv")
-            .then(|| exception(r.args[0], r.args[1], got))
+            .then(|| exception(r.args[0], r.args[1], r.desired, got))
             .flatten();
         let (okay, ratio) = match named {
-            Some(result) => {
-                exceptions += 1;
-                // Needed only while the table holds an infinity.
-                assert!(r.desired.is_infinite(), "line {}: {}", r.line, r.desired);
-                result
+            Some((i, okay, ratio)) => {
+                seen[i] += 1;
+                (okay, ratio)
             }
             None => (error <= tol, error / tol),
         };
@@ -532,12 +573,7 @@ fn xsref_f64(name: &str, k: usize) {
             )
         });
     }
-    let expected = if name == "iv" {
-        XSREF_IV_EXCEPTIONS.len()
-    } else {
-        0
-    };
-    assert_eq!(exceptions, expected);
+    assert_eq!(seen, [usize::from(name == "iv"); XSREF_IV_NAMED]);
     tally.finish();
 }
 
@@ -592,7 +628,7 @@ fn df64_on_xsref_points() {
 /// XSREF_CYL_BESSEL_I_FULL_CSV=PATH cargo test --profile ci -p tsci-specials --test bessel_iv_kv -- --ignored --nocapture
 /// ```
 ///
-/// `f64` must meet xsf's criterion, except at [`XSREF_IV_EXCEPTIONS`]; every
+/// `f64` must meet xsf's criterion, except at the [`XSREF_IV_NAMED`] rows; every
 /// failing row is printed.
 #[test]
 #[ignore = "needs the full table: XSREF_CYL_BESSEL_I_FULL_CSV (see the doc comment)"]
@@ -600,7 +636,7 @@ fn iv_matches_the_full_xsref_table() {
     let path = std::env::var("XSREF_CYL_BESSEL_I_FULL_CSV").expect("XSREF_CYL_BESSEL_I_FULL_CSV");
     let text = std::fs::read_to_string(path).expect("read the full table");
     let (mut rows, mut failures, mut unbounded) = (0usize, 0usize, 0usize);
-    let mut exceptions = 0;
+    let mut seen = [0usize; XSREF_IV_NAMED];
     let mut worst = 0.0_f64;
     for line in text.lines().filter(|l| !l.starts_with('#')) {
         let f: Vec<&str> = line.split(',').collect();
@@ -610,9 +646,9 @@ fn iv_matches_the_full_xsref_table() {
         let error = extended_relative_error(got, desired);
         rows += 1;
         unbounded += usize::from(tol.is_infinite());
-        if let Some((okay, _)) = exception(v, x, got) {
-            exceptions += 1;
-            assert!(desired.is_infinite() && okay, "v={v:?} x={x:?}: {got:e}");
+        if let Some((i, okay, _)) = exception(v, x, desired, got) {
+            seen[i] += 1;
+            assert!(okay, "v={v:?} x={x:?}: {got:e}");
         } else if error <= tol {
             if tol.is_finite() {
                 worst = worst.max(error / tol);
@@ -625,13 +661,14 @@ fn iv_matches_the_full_xsref_table() {
             );
         }
     }
+    let exceptions: usize = seen.iter().sum();
     println!(
         "full cyl_bessel_i: {rows} rows, {} pass, {failures} fail, {exceptions} named exceptions, {unbounded} with an infinite tolerance, worst passing error/tolerance {worst:.3e}",
         rows - failures - exceptions
     );
     assert_eq!(rows, 1_005_506);
     assert_eq!(failures, 0);
-    assert_eq!(exceptions, XSREF_IV_EXCEPTIONS.len());
+    assert_eq!(seen, [1; XSREF_IV_NAMED]);
 }
 
 /// Python's `repr` of a float (`inf`, `-inf`, `nan` included).

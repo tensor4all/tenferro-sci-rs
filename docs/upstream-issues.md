@@ -2903,6 +2903,9 @@ CPython 3.12. None is reported upstream.
   inputs of the reference rows are listed in
   `tests/data/bessel_iv_kv_scipy_differences.csv`. The subnormal `x` case of
   `iv` is computed without halving `x`.
+  At `kve(1000, 1e6)` and `kve(-1000.5, 1e6)` SciPy is only about `5e-14` and
+  `1.2e-13` off, inside the mathematical bound; the parity test names these two
+  as exceptions.
 
 ## SciPy 1.16.3 / scipy/xsf: `ive` of a negative non-integer order loses the `K` term (#13)
 
@@ -2933,4 +2936,5 @@ CPython 3.12. None is reported upstream.
   `x = ±8.98846567431105e307`. The table holds NaN; the value is `inf`.
 - **Upstream:** not reported.
 - **Here:** `f64` returns `inf` (Cephes `iv` is left for the `Df64` algorithm at
-  these arguments), so the `f64` comparison with this table fails on these rows.
+  these arguments). The rows are kept; they are named exceptions of the `f64`
+  comparison with this table, which check for `+inf`.
