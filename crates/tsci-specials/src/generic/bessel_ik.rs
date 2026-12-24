@@ -242,7 +242,7 @@ fn large_x_sum<T: Real>(nu: T, x: T) -> Option<T> {
         let odd = k::<T>((2 * j - 1) as f64);
         term = -term * (mu - odd * odd) / k::<T>((8 * j) as f64) * inv;
         let size = term.abs().approx_f64();
-        if !(size <= 2.0) || (size > prev && j as f64 > nu.approx_f64()) {
+        if size.is_nan() || size > 2.0 || (size > prev && j as f64 > nu.approx_f64()) {
             return None;
         }
         sum = sum + term;
@@ -301,16 +301,16 @@ fn i_series<T: Real>(nu: T, x: T) -> Sc<T> {
 
 /// `I_ν(x)` (or `e^(-x) I_ν(x)`) for finite `ν >= 0` and finite `x > 0`.
 fn i_positive<T: Real>(nu: T, x: T, scaled: bool) -> Sc<T> {
-    if nu > k(LARGE_ORDER) {
-        if let Some(v) = uniform(nu, x, false, scaled) {
-            return v;
-        }
+    if nu > k(LARGE_ORDER)
+        && let Some(v) = uniform(nu, x, false, scaled)
+    {
+        return v;
     }
-    if x.approx_f64() >= ASYMPTOTIC {
-        if let Some(sum) = large_x_sum(nu, x) {
-            let v = div(sum, mul(sqrt(T::PI() + T::PI()), sqrt(x)));
-            return if scaled { sc(v) } else { exp_sc(x).scale(v) };
-        }
+    if x.approx_f64() >= ASYMPTOTIC
+        && let Some(sum) = large_x_sum(nu, x)
+    {
+        let v = div(sum, mul(sqrt(T::PI() + T::PI()), sqrt(x)));
+        return if scaled { sc(v) } else { exp_sc(x).scale(v) };
     }
     // The series is the fallback for `x` below about `ν^2/4`.
     let v = i_series(nu, x);
