@@ -838,10 +838,10 @@ fn largest_arguments<T: Real>(label: &str) {
     }
     // Next to the root `x/v = 0.6627...` of `η` the size of the result is not determined by
     // rounded arguments, but it is a number.
-    for k in 0..4 {
+    for (k, name) in KINDS.iter().enumerate() {
         let got = eval::<T>(k, t(1.5e308), t(9.941151290237724e307)).approx_f64();
         tally.add(!got.is_nan() && got >= 0.0, 0.0, || {
-            format!("{} next to the root of the exponent: {got:e}", KINDS[k])
+            format!("{name} next to the root of the exponent: {got:e}")
         });
     }
     tally.finish();
