@@ -128,10 +128,13 @@ pub(super) const MIN_PARALLEL_ELEMENTS: usize = 32 * 1024;
 // batches and packing adjacent strided lines in place.
 const IN_PLACE_BLOCK_ELEMENTS: usize = 2048;
 
-// L2-friendly working set (in complex elements) for unscaled contiguous FFTW
-// `plan_many` batches. Bounds private planning buffers (<= 256 KiB for c64)
-// and keeps cached `howmany` counts small while still capturing direct batched
-// SIMD codelets.
+// L2-friendly working set (in complex elements) for contiguous FFTW
+// `plan_many` batches that are unscaled or threaded. Bounds private planning
+// buffers (<= 256 KiB for c64) and keeps cached `howmany` counts small while
+// still capturing direct batched SIMD codelets. A threaded plan pays for
+// dispatching FFTW's threads on every execution, which outweighs scaling a chunk
+// that has left L1. Scaled single-threaded batches keep the L1 bound: a larger
+// one measured no faster (#260).
 #[cfg(feature = "fftw")]
 const FFTW_BATCH_BLOCK_ELEMENTS: usize = 16 * 1024;
 #[cfg(feature = "fftw")]
@@ -144,11 +147,12 @@ fn fftw_batch_lanes(
     jobs: usize,
     per_job: usize,
     unit_scale: bool,
+    threaded: bool,
 ) -> usize {
     if per_job <= 1 {
         return 1;
     }
-    let block_elements = if unit_scale {
+    let block_elements = if unit_scale || threaded {
         FFTW_BATCH_BLOCK_ELEMENTS
     } else {
         IN_PLACE_BLOCK_ELEMENTS
@@ -169,208 +173,56 @@ fn fftw_batch_lanes(
     }
 }
 
+/// The batched and per-lane FFTW plans of one contiguous transform. Each entry
+/// is alignment-aware and serves buffers of either FFTW alignment class, so
+/// which plans exist depends on the lane counts only, never on an address.
 #[cfg(feature = "fftw")]
 struct FftwContiguousPlans<T> {
     batch_lanes: usize,
-    batch_aligned: Option<std::sync::Arc<crate::fftw::LanePlan<T>>>,
-    batch_unaligned: Option<std::sync::Arc<crate::fftw::LanePlan<T>>>,
-    lane_aligned: Option<std::sync::Arc<crate::fftw::LanePlan<T>>>,
-    lane_unaligned: Option<std::sync::Arc<crate::fftw::LanePlan<T>>>,
-}
-
-#[cfg(feature = "fftw")]
-#[derive(Clone, Copy)]
-struct FftwAlignmentDemand {
-    batch_lanes: usize,
-    batch_aligned: bool,
-    batch_unaligned: bool,
-    lane_aligned: bool,
-    lane_unaligned: bool,
-}
-
-#[cfg(feature = "fftw")]
-impl FftwAlignmentDemand {
-    /// Inspect the exact job, chunk, and remainder start pointers for `output`
-    /// before any write or parallel fork so planning creates only the aligned
-    /// and/or unaligned FFTW plans that execution will actually invoke.
-    fn scan<T: CachedFftPlanScalar>(
-        provider: &crate::Fftw,
-        base_ptr: *const Complex<T>,
-        lanes: usize,
-        fft_len: usize,
-        jobs: usize,
-        per_job: usize,
-        unit_scale: bool,
-    ) -> Self {
-        let batch_lanes = fftw_batch_lanes(fft_len, lanes, jobs, per_job, unit_scale);
-        let mut batch_aligned = false;
-        let mut batch_unaligned = false;
-        let mut lane_aligned = false;
-        let mut lane_unaligned = false;
-
-        let active_jobs = lanes.div_ceil(per_job);
-        let chunk_elems = batch_lanes * fft_len;
-        let elem_bytes = std::mem::size_of::<Complex<T>>();
-        let lane_stride_bytes = fft_len * elem_bytes;
-        let chunk_stride_bytes = chunk_elems * elem_bytes;
-
-        for job in 0..active_jobs {
-            let start_lane = job * per_job;
-            let job_lanes = (start_lane + per_job).min(lanes) - start_lane;
-            let full_chunks = if batch_lanes > 1 {
-                job_lanes / batch_lanes
-            } else {
-                0
-            };
-            let rem_lanes = job_lanes - full_chunks * batch_lanes;
-
-            if full_chunks > 0 {
-                // SAFETY: `start_lane * fft_len < lanes * fft_len`, within the caller buffer.
-                let first = unsafe { base_ptr.add(start_lane * fft_len) };
-                if provider.is_aligned::<T>(first) {
-                    batch_aligned = true;
-                } else {
-                    batch_unaligned = true;
-                }
-                // Any FFTW SIMD alignment modulus (16/32/64 bytes) divides 64, so
-                // when `chunk_stride_bytes % 64 == 0` every chunk in this job shares
-                // the alignment class of `first`. Otherwise inspect subsequent starts.
-                if full_chunks > 1 && !chunk_stride_bytes.is_multiple_of(64) {
-                    for chunk_idx in 1..full_chunks {
-                        // SAFETY: within `lanes * fft_len` elements of `base_ptr`.
-                        let ptr = unsafe { first.add(chunk_idx * chunk_elems) };
-                        if provider.is_aligned::<T>(ptr) {
-                            batch_aligned = true;
-                        } else {
-                            batch_unaligned = true;
-                        }
-                        if batch_aligned && batch_unaligned {
-                            break;
-                        }
-                    }
-                }
-            }
-            if rem_lanes > 0 {
-                let rem_start = start_lane + full_chunks * batch_lanes;
-                // SAFETY: `rem_start * fft_len < lanes * fft_len`, within the caller buffer.
-                let first = unsafe { base_ptr.add(rem_start * fft_len) };
-                if provider.is_aligned::<T>(first) {
-                    lane_aligned = true;
-                } else {
-                    lane_unaligned = true;
-                }
-                if rem_lanes > 1 && !lane_stride_bytes.is_multiple_of(64) {
-                    for rem_idx in 1..rem_lanes {
-                        // SAFETY: within `lanes * fft_len` elements of `base_ptr`.
-                        let ptr = unsafe { first.add(rem_idx * fft_len) };
-                        if provider.is_aligned::<T>(ptr) {
-                            lane_aligned = true;
-                        } else {
-                            lane_unaligned = true;
-                        }
-                        if lane_aligned && lane_unaligned {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        Self {
-            batch_lanes,
-            batch_aligned,
-            batch_unaligned,
-            lane_aligned,
-            lane_unaligned,
-        }
-    }
+    batch: Option<std::sync::Arc<crate::fftw::LanePlan<T>>>,
+    lane: Option<std::sync::Arc<crate::fftw::LanePlan<T>>>,
 }
 
 #[cfg(feature = "fftw")]
 impl<T: CachedFftPlanScalar> FftwContiguousPlans<T> {
+    #[allow(clippy::too_many_arguments)]
     fn plan(
         provider: &crate::Fftw,
         cache: &mut tenferro_runtime::ExtensionCacheStore,
-        demand: FftwAlignmentDemand,
+        batch_lanes: usize,
+        lanes: usize,
+        per_job: usize,
         fft_len: usize,
         operation: FftOperation,
         threaded: bool,
     ) -> tenferro_tensor::Result<Self> {
-        let batch_aligned = demand
-            .batch_aligned
-            .then(|| {
-                provider.plan_many::<T>(
-                    cache,
-                    fft_len,
-                    demand.batch_lanes,
-                    fft_len,
-                    operation,
-                    threaded,
-                    true,
-                )
-            })
-            .transpose()?;
-        let batch_unaligned = demand
-            .batch_unaligned
-            .then(|| {
-                provider.plan_many::<T>(
-                    cache,
-                    fft_len,
-                    demand.batch_lanes,
-                    fft_len,
-                    operation,
-                    threaded,
-                    false,
-                )
-            })
-            .transpose()?;
-        let lane_aligned = demand
-            .lane_aligned
-            .then(|| provider.plan_many::<T>(cache, fft_len, 1, fft_len, operation, threaded, true))
-            .transpose()?;
-        let lane_unaligned = demand
-            .lane_unaligned
-            .then(|| {
-                provider.plan_many::<T>(cache, fft_len, 1, fft_len, operation, threaded, false)
-            })
-            .transpose()?;
-
+        // Jobs hold `per_job` lanes each, except a possibly shorter last one.
+        let job_lanes = [per_job.min(lanes), lanes % per_job];
+        let batched = batch_lanes > 1 && job_lanes.iter().any(|&n| n >= batch_lanes);
+        let remainder = job_lanes
+            .iter()
+            .any(|&n| (batch_lanes <= 1 && n > 0) || n % batch_lanes != 0);
+        let mut plan_many = |howmany: usize| {
+            provider.plan_many::<T>(cache, fft_len, howmany, fft_len, operation, threaded, true)
+        };
         Ok(Self {
-            batch_lanes: demand.batch_lanes,
-            batch_aligned,
-            batch_unaligned,
-            lane_aligned,
-            lane_unaligned,
+            batch_lanes,
+            batch: batched.then(|| plan_many(batch_lanes)).transpose()?,
+            lane: remainder.then(|| plan_many(1)).transpose()?,
         })
     }
 
     fn exec_batch(&self, chunk: &mut [Complex<T>]) {
-        match (&self.batch_aligned, &self.batch_unaligned) {
-            (Some(aligned), Some(unaligned)) => {
-                if aligned.is_aligned(chunk.as_ptr()) {
-                    aligned.complex_many(chunk);
-                } else {
-                    unaligned.complex_many(chunk);
-                }
-            }
-            (Some(aligned), None) => aligned.complex_many(chunk),
-            (None, Some(unaligned)) => unaligned.complex_many(chunk),
-            (None, None) => unreachable!("pre-scan planned every executed batch chunk"),
+        match &self.batch {
+            Some(plan) => plan.complex_many(chunk),
+            None => unreachable!("planned every executed batch chunk"),
         }
     }
 
     fn exec_lane(&self, lane: &mut [Complex<T>]) {
-        match (&self.lane_aligned, &self.lane_unaligned) {
-            (Some(aligned), Some(unaligned)) => {
-                if aligned.is_aligned(lane.as_ptr()) {
-                    aligned.complex(lane);
-                } else {
-                    unaligned.complex(lane);
-                }
-            }
-            (Some(aligned), None) => aligned.complex(lane),
-            (None, Some(unaligned)) => unaligned.complex(lane),
-            (None, None) => unreachable!("pre-scan planned every executed remainder lane"),
+        match &self.lane {
+            Some(plan) => plan.complex(lane),
+            None => unreachable!("planned every executed remainder lane"),
         }
     }
 }
@@ -520,20 +372,16 @@ where
         let fftw_contiguous = plans
             .fftw()
             .map(|(provider, cache)| {
-                let demand = FftwAlignmentDemand::scan(
-                    provider,
-                    output.as_ptr().cast::<Complex<T>>(),
-                    lanes,
-                    fft_len,
-                    jobs,
-                    per_job,
-                    scale == T::one(),
-                );
+                let unit_scale = scale == T::one();
+                let batch_lanes =
+                    fftw_batch_lanes(fft_len, lanes, jobs, per_job, unit_scale, fftw_threads);
                 fftw_region(fftw_threads, exec.reborrow(), || {
                     FftwContiguousPlans::plan(
                         provider,
                         cache,
-                        demand,
+                        batch_lanes,
+                        lanes,
+                        per_job,
                         fft_len,
                         fftw_operation,
                         fftw_threads,
