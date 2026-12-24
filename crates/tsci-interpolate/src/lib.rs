@@ -72,7 +72,7 @@
 //! | `BSpline.design_matrix(x, t, k, extrapolate)` | [`DesignMatrix::new`], [`DesignMatrix::to_csr`], [`DesignMatrix::to_dense`] | The CSR arrays equal SciPy's on 107 recorded rows; the packed form is the primary representation |
 //! | `BSpline.basis_element(t, extrapolate)` | [`BSpline::basis_element`] | Knots and coefficients bitwise equal on 18 recorded rows |
 //! | `make_interp_spline(x, y, k, t, bc_type, axis, check_finite)` | [`make_interp_spline`], [`InterpBc`], [`SplineEnd`] | Not-a-knot, user knots, clamped, natural, prescribed derivatives and periodic, degrees 0 to 5, real or complex batched `y`: coefficients within `16 eps cond_1(A) \|c\|_1`, values within the same times the absolute basis sum, knots bitwise equal, on 167 recorded runs (worst measured: 0.028 of the bound) |
-//! | `make_lsq_spline(x, y, t, k, w, axis, check_finite, method)` | [`make_lsq_spline`], [`LsqMethod`] | `method="norm-eq"` only (SciPy's default `"qr"` waits for a banded QR in colmat): coefficients and values within `16 eps (cond_1(N) \|c\|_1 + \|N^-1\|_1 \|A^T W^2 \|y\| \|_1)` of the banded normal equations `N = A^T W^2 A`, degrees 0 to 5, weighted, real or complex batched `y`, `cond_1(N)` up to `5e12`, on 42 recorded fits (worst measured: 0.018 of the bound); the 17 recorded error cases give the same error kind |
+//! | `make_lsq_spline(x, y, t, k, w, axis, check_finite, method)` | [`make_lsq_spline`], [`LsqMethod`] | `method="norm-eq"` (the default here) and `method="qr"` (SciPy's default). `norm-eq`: coefficients and values within `16 eps (cond_1(N) \|c\|_1 + \|N^-1\|_1 \|A^T W^2 \|y\| \|_1)` of the banded normal equations `N = A^T W^2 A`, degrees 0 to 5, weighted, real or complex batched `y`, `cond_1(N)` up to `5e12`, on 42 recorded fits (worst measured: 0.018 of the bound); the 17 recorded error cases give the same error kind. `qr`: coefficients within `16 eps (cond_2(A) \|c\|_2 + (\|b\|_2 + cond_2(A) \|r\|_2) / sigma_min(A))` of 80-digit mpmath solutions (`A = W B` with `B` the collocation matrix, `b = W y`, `r = b - A c`), and within twice that of SciPy (values: times the basis sum), degrees 0 to 5, weighted, repeated `x`, real or complex batched `y`, `cond_2(A)` up to `8.3e9`, on 66 recorded fits (worst measured: 0.064 of the bound); the 23 recorded error cases include 8 rank-deficient problems that are errors here |
 //! | `make_smoothing_spline(x, y, w, lam, axis)` | [`make_smoothing_spline`], [`smoothing_spline_gcv_lambda`] | Fixed `lam`: coefficients within `64 (n eps + s)`, relative to the largest one, of high-precision solutions on 118 recorded cases, with `s` the recorded change under an input change of one unit in the last place (largest relative error `2.2e-12`), for any size of `lam`; agreement with SciPy within the rounding error of SciPy's system, `16 eps cond_1(M) \|c\|_1` times the norm of the map to the B-spline basis, `M = X + lam W^-1 E`. GCV `lam`: 15 fits against the minimizer of the exact criterion, and 11 recorded SciPy fits (5 of them batched) within Brent's tolerance plus the width where SciPy's own criterion varies by less than its rounding noise. Real `y` only; 10 recorded error cases give the same error kind, and 3 fits on which SciPy's GCV search fails succeed |
 //!
 //!
@@ -130,12 +130,13 @@
 //! - SciPy's `c` may carry extra trailing rows (FITPACK padding); [`BSpline::new`] keeps only the first `n`. `BSpline.tck`,
 //!   `.extrapolate` as a bare bool or `"periodic"` string, `.axis`, `.insert_knot`, `.from_power_basis` and
 //!   `.integrate_antiderivative` are not provided.
-//! - [`make_lsq_spline`] has `method="norm-eq"` only ([`LsqMethod::NormalEquations`]); SciPy's default `"qr"` needs a
-//!   banded QR (`qr_reduce`, `fpback`) that colmat does not provide, and neither a Givens loop nor a dense QR is substituted.
-//!   The enum is non-exhaustive so `Qr` can be added later. The normal equations are assembled one knot interval at a time
-//!   with colmat products (SciPy adds one point at a time) and factored by colmat's banded Cholesky, so coefficients
-//!   agree to the rounding bound above and not bitwise. Every point must lie in `t[k] ..= t[n]` for every `k`: SciPy tests
-//!   `x[-1] > t[-k]` (and nothing for `k = 0`) and then corrupts the heap; fewer than `2 k + 2` knots are an error.
+//! - [`make_lsq_spline`] takes the method as an argument, and [`LsqMethod::default`] is the normal equations, where SciPy's
+//!   default is `"qr"`. The normal equations are assembled one knot interval at a time with colmat products (SciPy adds one
+//!   point at a time) and factored by colmat's banded Cholesky; `qr` uses colmat's banded QR (adapted from SciPy's
+//!   `qr_reduce` and `fpback`). Coefficients agree to the rounding bounds above and not bitwise. A rank-deficient `qr`
+//!   problem is [`BSplineError::RankDeficient`], where SciPy returns NaN, infinities or arbitrary coefficients without an
+//!   error. Every point must lie in `t[k] ..= t[n]` for every `k`: SciPy tests `x[-1] > t[-k]` (and nothing for `k = 0`),
+//!   and its `norm-eq` code then corrupts the heap; fewer than `2 k + 2` knots are an error.
 //! - [`make_smoothing_spline`] takes real ordinates (SciPy discards an imaginary part with a `ComplexWarning`) and a scalar
 //!   `lam` (SciPy also accepts one per batch entry; the GCV choice is per batch entry here too and available as
 //!   [`smoothing_spline_gcv_lambda`]). The fit and the GCV criterion do not use SciPy's pentadiagonal system, which loses
