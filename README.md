@@ -21,6 +21,15 @@ Coding agents choosing or calling a core should load the bundled
 The figure is maintained with the design document in tensor4all-meta
 (`docs/design/figures/make_sci_figures.py`).
 
+## Version compatibility
+
+| `tenferro-sci-rs` | Compatible `tenferro` |
+| --- | --- |
+| 0.17 | 0.16 |
+| 0.18 | 0.17 |
+
+0.18.0 is in preparation for release (use 0.17 until it is published).
+
 ## Planned crates
 
 | Crate | SciPy counterpart | Contents | Core |
