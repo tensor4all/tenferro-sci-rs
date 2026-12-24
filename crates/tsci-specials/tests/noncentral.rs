@@ -1,0 +1,395 @@
+//! Non-central distributions (#98): mathematical accuracy at every reference input of
+//! `scripts/gen_noncentral_reference.py` (mpmath, two precisions) and of Boost's tables, SciPy
+//! 1.16.3 parity separately, and SciPy's own tests of these three names.
+use tsci_specials::{chdtr, chndtr, fdtr, ncfdtr, nctdtr, ndtr, stdtr};
+
+const EPS: f64 = f64::EPSILON;
+const SUBNORMAL: f64 = 64.0 * 5e-324;
+
+struct Row<'a> {
+    name: &'a str,
+    args: Vec<f64>,
+    lower: f64,
+    upper: f64,
+    kappa: f64,
+    scipy: f64,
+}
+
+fn rows() -> Vec<Row<'static>> {
+    let rows: Vec<Row> = include_str!("data/noncentral.csv")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|line| {
+            let c: Vec<&str> = line.split(',').collect();
+            assert_eq!(c.len(), 10, "{line}");
+            let num = |s: &str| s.parse::<f64>().unwrap_or_else(|_| panic!("{s} in {line}"));
+            Row {
+                name: c[0],
+                args: c[1..5]
+                    .iter()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| num(s))
+                    .collect(),
+                lower: num(c[5]),
+                upper: num(c[6]),
+                kappa: num(c[7]),
+                scipy: num(c[8]),
+            }
+        })
+        .collect();
+    for (name, n) in [("chndtr", 150), ("ncfdtr", 110), ("nctdtr", 120)] {
+        let found = rows.iter().filter(|r| r.name == name).count();
+        assert!(found >= n, "{name}: {found} rows");
+    }
+    rows
+}
+
+fn eval(name: &str, a: &[f64]) -> f64 {
+    match name {
+        "chndtr" => chndtr(a[0], a[1], a[2]),
+        "ncfdtr" => ncfdtr(a[0], a[1], a[2], a[3]),
+        _ => nctdtr(a[0], a[1], a[2]),
+    }
+}
+
+/// The documented bound, absolute: see the doc comment of each function.
+fn bound(name: &str, lower: f64, upper: f64, kappa: f64) -> f64 {
+    let q = lower.min(upper);
+    let ln_q = q.max(f64::from_bits(1)).ln().abs();
+    let (base, per_log) = match name {
+        "chndtr" => (5e-13, 64.0),
+        "ncfdtr" => (8e-13, 128.0),
+        _ => (2e-13, 64.0),
+    };
+    let near_one = if lower > 0.5 { 2.0 * EPS } else { 0.0 };
+    q * (base + EPS * (per_log * ln_q + 8.0 * kappa)) + near_one + SUBNORMAL
+}
+
+/// The error as a fraction of the bound; infinite for a NaN or a value outside `[0, 1]`.
+fn fraction(got: f64, lower: f64, limit: f64) -> f64 {
+    if !(0.0..=1.0).contains(&got) {
+        return f64::INFINITY;
+    }
+    (got - lower).abs() / limit
+}
+
+#[test]
+fn matches_mpmath() {
+    let mut failures = Vec::new();
+    for name in ["chndtr", "ncfdtr", "nctdtr"] {
+        let mut worst = (0.0, Vec::new(), 0.0, 0.0);
+        for r in rows().iter().filter(|r| r.name == name) {
+            let got = eval(name, &r.args);
+            let limit = bound(name, r.lower, r.upper, r.kappa);
+            let f = fraction(got, r.lower, limit);
+            if f > 1.0 {
+                failures.push(format!(
+                    "{name}{:?} = {got:e}, expected {:e} (upper {:e}, kappa {:e}): {f:.3e} of bound",
+                    r.args, r.lower, r.upper, r.kappa
+                ));
+            }
+            if f >= worst.0 {
+                worst = (f, r.args.clone(), got, r.lower);
+            }
+        }
+        println!(
+            "{name}: worst {:.3} of bound at {:?}: {:e} for {:e}",
+            worst.0, worst.1, worst.2, worst.3
+        );
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The negative control: the comparison rejects a perturbed, a zero and a NaN result.
+#[test]
+fn comparison_rejects_wrong_values() {
+    let (lower, upper) = (0.25, 0.75);
+    let limit = bound("chndtr", lower, upper, 10.0);
+    assert!(fraction(lower, lower, limit) == 0.0);
+    assert!(fraction(lower * (1.0 + 1e-11), lower, limit) > 1.0);
+    assert!(fraction(f64::NAN, lower, limit) > 1.0);
+    let limit = bound("nctdtr", 1e-200, 1.0, 100.0);
+    assert!(fraction(0.0, 1e-200, limit) > 1.0);
+    assert!(fraction(1e-200 * (1.0 + 1e-10), 1e-200, limit) > 1.0);
+}
+
+/// Boost's 40-digit tables, which SciPy's `test_data.py` uses for `chndtr` (at `rtol` 3e-5 and
+/// 5e-4). They carry no condition number, so the bound here is the documented one without it.
+#[test]
+fn chndtr_matches_boost_tables() {
+    let mut failures = Vec::new();
+    let (mut count, mut worst) = (0, (0.0, [0.0; 3]));
+    for line in include_str!("data/noncentral_boost.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+    {
+        let v: Vec<f64> = line.split(' ').map(|s| s.parse().unwrap()).collect();
+        let (df, nc, x, lower, upper) = (v[0], v[1], v[2], v[3], v[4]);
+        let got = chndtr(x, df, nc);
+        let f = fraction(got, lower, bound("chndtr", lower, upper, 0.0));
+        if f > 1.0 {
+            failures.push(format!(
+                "chndtr({x:?}, {df:?}, {nc:?}) = {got:e}, Boost {lower:e}: {f:.3e} of bound"
+            ));
+        }
+        if f >= worst.0 {
+            worst = (f, [x, df, nc]);
+        }
+        count += 1;
+    }
+    println!(
+        "chndtr/Boost: {count} rows, worst {:.3} at {:?}",
+        worst.0, worst.1
+    );
+    assert_eq!(count, 3416);
+    assert!(
+        failures.is_empty(),
+        "{} rows; first: {}",
+        failures.len(),
+        failures[..failures.len().min(20)].join("\n")
+    );
+}
+
+fn close(got: f64, want: f64, rtol: f64) {
+    assert!(
+        got == want || (got - want).abs() <= rtol * want.abs(),
+        "{got:e} != {want:e}"
+    );
+}
+
+/// The independent code paths agree where the distributions are related: `ncfdtr` with one
+/// numerator degree of freedom is a two-sided `nctdtr`, and `chndtr` with one degree of
+/// freedom is two normal probabilities.
+#[test]
+fn related_distributions_agree() {
+    for (df, nc, t) in [
+        (3.0, 4.0, 2.5),
+        (20.0, 1.0, 1.0),
+        (0.5, 30.0, 8.0),
+        (100.0, 900.0, 31.0),
+    ] {
+        let delta = f64::sqrt(nc);
+        let two_sided = nctdtr(df, delta, t) - nctdtr(df, delta, -t);
+        close(ncfdtr(1.0, df, nc, t * t), two_sided, 1e-12);
+    }
+    for (x, nc) in [(4.0, 1.0), (100.0, 81.0), (2.5e5, 2.5e5)] {
+        let (s, m) = (f64::sqrt(x), f64::sqrt(nc));
+        close(chndtr(x, 1.0, nc), ndtr(s - m) - ndtr(-s - m), 1e-12);
+    }
+}
+
+#[test]
+fn nc_zero_is_the_central_function() {
+    for (x, df) in [(0.5, 3.0), (10.0, 0.1), (1e10, 1e10)] {
+        assert_eq!(chndtr(x, df, 0.0), chdtr(df, x));
+        // Continuity in nc.
+        close(chndtr(x, df, 1e-300), chdtr(df, x), 1e-12);
+    }
+    for (a, b, f) in [(2.0, 3.0, 1.5), (0.3, 40.0, 1e-5), (100.0, 1.0, 7.0)] {
+        assert_eq!(ncfdtr(a, b, 0.0, f), fdtr(a, b, f));
+        close(ncfdtr(a, b, 1e-300, f), fdtr(a, b, f), 1e-12);
+    }
+    for (df, t) in [(1.0, 1.0), (3.5, -4.0), (1e6, 2.0)] {
+        assert_eq!(nctdtr(df, 0.0, t), stdtr(df, t));
+        close(nctdtr(df, 1e-300, t), stdtr(df, t), 1e-12);
+    }
+}
+
+#[test]
+fn special_values() {
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+    for (got, want) in [
+        (chndtr(nan, 1.0, 2.0), nan),
+        (chndtr(5.0, nan, 2.0), nan),
+        (chndtr(5.0, 1.0, nan), nan),
+        (chndtr(-1.0, 1.0, 1.0), nan),
+        (chndtr(1.0, -1.0, 1.0), nan),
+        (chndtr(1.0, 1.0, -1.0), nan),
+        (chndtr(0.0, 1.0, 0.0), 0.0),
+        (chndtr(0.0, 0.0, 1.0), 0.0),
+        (chndtr(0.0, 1.0, inf), 0.0),
+        (chndtr(inf, 1.0, 1.0), 1.0),
+        (chndtr(inf, 0.0, 1.0), 1.0),
+        (chndtr(1.0, inf, 1.0), 0.0),
+        (chndtr(1.0, 1.0, inf), 0.0),
+        (chndtr(1.0, 0.0, inf), 0.0),
+        (chndtr(inf, inf, 0.0), nan),
+        (chndtr(inf, 1.0, inf), nan),
+        (chndtr(inf, inf, inf), nan),
+        (chndtr(1.0, 0.0, 0.0), 1.0),
+        (chndtr(1e300, 1e300, 1.0), 0.5),
+        (chndtr(f64::MAX, 1.0, f64::MAX), 0.5),
+        (chndtr(1.0, 1.0, f64::MAX), 0.0),
+        (chndtr(f64::MAX, 1.0, 1e30), 1.0),
+        (chndtr(f64::MAX, f64::MAX, 1.0), 0.5),
+        (ncfdtr(nan, 1.0, 1.0, 1.0), nan),
+        (ncfdtr(1.0, nan, 1.0, 1.0), nan),
+        (ncfdtr(1.0, 1.0, nan, 1.0), nan),
+        (ncfdtr(1.0, 1.0, 1.0, nan), nan),
+        (ncfdtr(0.0, 1.0, 1.0, 1.0), nan),
+        (ncfdtr(1.0, 0.0, 1.0, 1.0), nan),
+        (ncfdtr(1.0, 1.0, -1.0, 1.0), nan),
+        (ncfdtr(1.0, 1.0, 1.0, -1.0), nan),
+        (ncfdtr(inf, 1.0, 1.0, 1.0), nan),
+        (ncfdtr(1.0, inf, 1.0, 1.0), nan),
+        (ncfdtr(1.0, 1.0, inf, 1.0), nan),
+        (ncfdtr(1.0, 1.0, 1.0, inf), 1.0),
+        (ncfdtr(1.0, 1.0, 1.0, 0.0), 0.0),
+        (ncfdtr(2.0, 3.0, 1e30, 1.0), 0.0),
+        (nctdtr(nan, 1.0, 1.0), nan),
+        (nctdtr(2.0, nan, 1.0), nan),
+        (nctdtr(2.0, 1.0, nan), nan),
+        (nctdtr(0.0, 0.0, 1.0), nan),
+        (nctdtr(-1.0, 0.0, 1.0), nan),
+        (nctdtr(2.0, inf, 10.0), nan),
+        (nctdtr(2.0, -inf, 10.0), nan),
+        (nctdtr(2.0, 1.0, inf), 1.0),
+        (nctdtr(2.0, 1.0, -inf), 0.0),
+        (nctdtr(2.0, inf, inf), 1.0),
+        (nctdtr(inf, 1.0, -1.0), ndtr(-2.0)),
+        (nctdtr(1.0, 0.0, 0.0), 0.5),
+        (nctdtr(9.0, 65536.0, 45.0), 0.0),
+        (nctdtr(3.0, -40.0, 1.0), 1.0),
+        (nctdtr(5.0, 1e10, -1.0), 0.0),
+        (nctdtr(5.0, 1.0, f64::MAX), 1.0),
+        (nctdtr(5.0, 1.0, -f64::MAX), 0.0),
+        (nctdtr(5.0, f64::MAX, 1.0), 0.0),
+        (nctdtr(f64::MAX, 1.0, 1.0), 0.5),
+    ] {
+        assert!(
+            got == want || (got.is_nan() && want.is_nan()) || (got - want).abs() < 1e-15,
+            "{got:e} != {want:e}"
+        );
+    }
+}
+
+/// Extreme inputs finish (the work is bounded) and return a probability or NaN.
+#[test]
+fn extreme_inputs_terminate_in_range() {
+    let values = [5e-324, 1e-300, 1e-5, 1.0, 37.0, 1e4, 1e16, 1e100, f64::MAX];
+    for a in values {
+        for b in values {
+            for c in values {
+                for p in [chndtr(a, b, c), nctdtr(a, b, c), nctdtr(a, -b, c)] {
+                    assert!(p.is_nan() || (0.0..=1.0).contains(&p), "{a} {b} {c}: {p}");
+                }
+                assert!(!chndtr(a, b, c).is_nan(), "chndtr({a}, {b}, {c})");
+                assert!(!nctdtr(a, b, c).is_nan(), "nctdtr({a}, {b}, {c})");
+            }
+        }
+    }
+    for a in [1e-300, 1.0, 1e16, 1e300] {
+        for b in [1e-300, 1.0, 1e16, 1e300] {
+            for c in [1e-300, 1.0, 1e4, 1e30] {
+                for d in [1e-300, 1.0, 1e4, 1e300] {
+                    let p = ncfdtr(a, b, c, d);
+                    assert!(p.is_nan() || (0.0..=1.0).contains(&p), "{a} {b} {c} {d}: {p}");
+                }
+            }
+        }
+    }
+}
+
+/// `test_basic.py::test_chndtr` at b9105ccc (Wolfram Alpha values, `rtol` 1e-12).
+#[test]
+fn scipy_test_basic_chndtr() {
+    #[rustfmt::skip]
+    let values: [[f64; 4]; 13] = [
+        [25.00, 20.0, 400.0, 4.1210655112396197139e-57],
+        [25.00, 8.00, 250.0, 2.3988026526832425878e-29],
+        [0.001, 8.00, 40.0, 5.3761806201366039084e-24],
+        [0.010, 8.00, 40.0, 5.45396231055999457039e-20],
+        [20.00, 2.00, 107.0, 1.39390743555819597802e-9],
+        [22.50, 2.00, 107.0, 7.11803307138105870671e-9],
+        [25.00, 2.00, 107.0, 3.11041244829864897313e-8],
+        [3.000, 2.00, 1.0, 0.62064365321954362734],
+        [350.0, 300.0, 10.0, 0.93880128006276407710],
+        [100.0, 13.5, 10.0, 0.99999999650104210949],
+        [700.0, 20.0, 400.0, 0.99999999925680650105],
+        [150.0, 13.5, 10.0, 0.99999999999999983046],
+        [160.0, 13.5, 10.0, 0.99999999999999999518],
+    ];
+    for [x, df, nc, expected] in values {
+        close(chndtr(x, df, nc), expected, 1e-12);
+    }
+}
+
+/// `test_cdflib.py::test_ncfdtr_ncfdtri` (the `ncfdtr` half, `rtol` 1e-13).
+#[test]
+fn scipy_test_cdflib_ncfdtr() {
+    #[rustfmt::skip]
+    let values: [[f64; 5]; 12] = [
+        [100.0, 100.0, 0.01, 0.1, 4.4344737598690424e-26],
+        [100.0, 0.01, 0.1, 0.01, 0.002848616633080384],
+        [10.0, 0.01, 1.0, 0.1, 0.012339557729057956],
+        [100.0, 100.0, 0.01, 0.01, 1.8926477420964936e-72],
+        [1.0, 100.0, 100.0, 0.1, 1.7925940526821304e-22],
+        [1.0, 0.01, 100.0, 10.0, 0.012334711965024968],
+        [1.0, 0.01, 10.0, 0.01, 0.00021944525290299],
+        [10.0, 1.0, 0.1, 100.0, 0.9219345555070705],
+        [0.1, 0.1, 1.0, 1.0, 0.3136335813423239],
+        [100.0, 100.0, 0.1, 10.0, 1.0],
+        [1.0, 0.1, 100.0, 10.0, 0.02926064279680897],
+        [2.0, 3.0, 1.5, 0.0, 0.0],
+    ];
+    for [dfn, dfd, nc, f, expected] in values {
+        close(ncfdtr(dfn, dfd, nc, f), expected, 1e-13);
+    }
+}
+
+/// `test_cdflib.py`, `test_gh19896`, `test_nctdtr_gh8344` and `test_nctdtr_accuracy`
+/// (`rtol` 1e-13 or looser), including the point SciPy marks as a Boost defect.
+#[test]
+fn scipy_test_cdflib_nctdtr() {
+    #[rustfmt::skip]
+    let gh19896: [[f64; 4]; 28] = [
+        [98.0, -3.8, 0.0015, 0.9999279987514815],
+        [98.0, -3.8, 0.15, 0.9999528361700505],
+        [98.0, -3.8, 1.5, 0.9999999121331002],
+        [98.0, -3.8, 15.0, 1.0],
+        [98.0, 0.38, 0.0015, 0.3525647451027366],
+        [98.0, 0.38, 0.15, 0.4090315324657382],
+        [98.0, 0.38, 1.5, 0.8646128076001616],
+        [98.0, 0.38, 15.0, 1.0],
+        [98.0, 3.8, 0.0015, 7.278609891281275e-05],
+        [98.0, 3.8, 0.15, 0.0001310318674827004],
+        [98.0, 3.8, 1.5, 0.010990879189991727],
+        [98.0, 3.8, 15.0, 0.9999999999999989],
+        [98.0, 38.0, 0.0015, 3.05437385e-316],
+        [98.0, 38.0, 0.15, 9.1668336166e-314],
+        [98.0, 38.0, 1.5, 1.8085884236563926e-288],
+        [98.0, 38.0, 15.0, 2.7740532792035907e-50],
+        [980.0, -3.8, 0.0015, 0.9999280885188965],
+        [980.0, -3.8, 0.15, 0.9999609144559273],
+        [980.0, -3.8, 1.5, 0.9999999410050979],
+        [980.0, -3.8, 15.0, 1.0],
+        [980.0, 0.38, 0.0015, 0.3525294548792812],
+        [980.0, 0.38, 0.15, 0.4090315324657382],
+        [980.0, 0.38, 1.5, 0.8684247068517293],
+        [980.0, 0.38, 15.0, 1.0],
+        [980.0, 3.8, 0.0015, 7.278710289828983e-05],
+        [980.0, 3.8, 0.15, 0.00013111131667906573],
+        [980.0, 3.8, 1.5, 0.010750678886113882],
+        [980.0, 3.8, 15.0, 1.0],
+    ];
+    #[rustfmt::skip]
+    let others: [[f64; 4]; 8] = [
+        [980.0, 38.0, 0.0015, 3.0547506e-316],
+        [980.0, 38.0, 0.15, 8.6191646313e-314],
+        [980.0, 38.0, 1.5, 1.1824454111413493e-291],
+        [980.0, 38.0, 15.0, 5.407535300713606e-105],
+        [3000.0, 3.0, 0.1, 0.0018657780826323328],
+        [1000.0, 10.0, 1.0, 1.1493552133826623e-19],
+        [1e-5, -6.0, 2.0, 0.9999999990135003],
+        [10.0, 20.0, 0.15, 6.426530505957303e-88],
+    ];
+    for [df, nc, t, expected] in gh19896.into_iter().chain(others) {
+        let got = nctdtr(df, nc, t);
+        // SciPy allows atol = 1e-303, which would accept zero for its subnormal rows.
+        assert!(
+            (got - expected).abs() <= 1e-13 * expected + 1e-314,
+            "{df} {nc} {t}: {got:e} != {expected:e}"
+        );
+    }
+    close(nctdtr(3.0, 5.0, -2.0), 1.5645373999149622e-09, 5e-9);
+}
