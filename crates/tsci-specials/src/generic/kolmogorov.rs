@@ -10,6 +10,10 @@
 //! * Smirnov, `smirnovc` the smaller side and `n d <= `[`UPPER_MAX`]: the
 //!   complement of the Birnbaum-Tingey sum (Abel's identity), which
 //!   alternates; it is summed in `astro-float-num` with enough extra bits.
+//! * Smirnov, `smirnovc` the smaller side and `n d > `[`UPPER_MAX`] (so
+//!   `n > 114285`): an integral over the steepest-descent path, by the
+//!   trapezoidal rule (see [`contour_sum`]). `1 - smirnov` would lose up to
+//!   47 bits here.
 //! * Otherwise the Birnbaum-Tingey sum of positive terms, each written as a
 //!   binomial probability in C. Loader's saddle-point form ("Fast and accurate
 //!   computation of binomial probabilities", 2000). Long sums are replaced by
@@ -33,6 +37,24 @@ const UPPER_MAX: f64 = 200.0;
 const CDF_SIDE: f64 = 0.7;
 /// Above this `2 n d^2`, `smirnov` is below the smallest double-double.
 const SF_ZERO: f64 = 800.0;
+/// Spacing of the trapezoidal rule of [`contour_sum`] in `v`.
+const STEP: f64 = 0.75;
+/// Its nodes: the integrand is below `e^(-v^2/8)`, `4e-38` at the last one.
+const NODES: u32 = 35;
+/// `1 - w cot w = sum_{k>=1} c_k w^(2k)`, `c_k = 2 zeta(2k) / pi^(2k)`
+/// (DLMF 4.19.6), as numerator and denominator. `w < 0.04` here, so the next
+/// term is below `1e-37` of the first.
+const COT: [(f64, f64); 9] = [
+    (1.0, 3.0),
+    (1.0, 45.0),
+    (2.0, 945.0),
+    (1.0, 4725.0),
+    (2.0, 93555.0),
+    (1382.0, 638512875.0),
+    (4.0, 18243225.0),
+    (3617.0, 162820783125.0),
+    (87734.0, 38979295480125.0),
+];
 /// Longest sum taken term by term.
 const DIRECT_MAX: i64 = 3000;
 /// Terms taken one by one at each end of a longer sum.
@@ -633,6 +655,59 @@ fn upper_sum<T: Real>(n: i64, d: T, t: T) -> Option<(T, T)> {
     Some((to_scalar(&value, &mut cc), to_scalar(&slope, &mut cc)))
 }
 
+/// `smirnovc` and its derivative for `n d > `[`UPPER_MAX`] and
+/// `2 n d^2 < `[`CDF_SIDE`], where both sums lose digits or are too long.
+///
+/// Lagrange inversion writes `smirnovc` as a contour integral of the tree
+/// function `T(x) = z`, `z e^-z = x`. For `x > 1/e` the two branches `z`,
+/// `conj z` with `z = w cot w + i w` dominate; the other branches of Lambert's
+/// W contribute below `e^(-2 n d)` (`1e-180` here). On that path, with
+/// `v = 2 w sqrt(n)`, `t = n d`, `y = 2 w` and `c = w cot w`,
+///
+/// ```text
+/// smirnovc = sqrt(2/pi) e^stirlerr(n) int_0^inf e^-E
+///            [sin^2(t y/2) + (1 - c)/y sin(t y)] dv,
+/// E = n (ln(w / sin w) + 1 - c) = v^2/8 + ...
+/// ```
+///
+/// The integrand is entire near the real axis and decays like a Gaussian, so
+/// the trapezoidal rule converges like `e^(-2 (2 pi/STEP - sqrt(n) d)^2)`
+/// (below `1e-50` here), and nothing cancels.
+fn contour_sum<T: Real>(n: i64, t: T) -> (T, T) {
+    let n = int::<T>(n);
+    let root = n.sqrt();
+    let z = t / root;
+    let h = k::<T>(STEP);
+    // `c_k` and `c_k (1 + 1/(2k))`, the coefficients of `(1 - c)/w^2` and of
+    // `E / (n w^2)` in powers of `w^2`.
+    let mut series = [(T::zero(), T::zero()); COT.len()];
+    for (i, (&(num, den), out)) in COT.iter().zip(series.iter_mut()).enumerate() {
+        let ck = k::<T>(num) / k(den);
+        let order = 2.0 * (i + 1) as f64;
+        *out = (ck, ck * k(order + 1.0) / k(order));
+    }
+    let (mut cdf, mut pdf) = (T::zero(), T::zero());
+    // The smallest terms first.
+    for j in (1..=NODES).rev() {
+        let v = h * k(f64::from(j));
+        let w = v / (k::<T>(2.0) * root);
+        let w2 = w * w;
+        let (mut s, mut e) = (T::zero(), T::zero());
+        for &(a, b) in series.iter().rev() {
+            s = s * w2 + a;
+            e = e * w2 + b;
+        }
+        // n w^2 = v^2/4.
+        let decay = exp(-(e * v * v * k(0.25)));
+        let (sin, cos) = (v * z * k(0.5)).sin_cos();
+        let ws = w * s;
+        cdf = cdf + decay * sin * (sin + ws * cos);
+        pdf = pdf + decay * w * (k::<T>(2.0) * sin * cos + ws * (cos - sin) * (cos + sin));
+    }
+    let scale = c::<T>(SQRT_2PI) / T::PI() * exp(stirling_tail(n)) * h;
+    (scale * cdf, scale * n * pdf)
+}
+
 /// The distribution for `n >= 1` and `0 <= d <= 1`.
 fn smirnov_probs<T: Real>(n: i64, d: T) -> Probs<T> {
     if n < 1 || !(d >= T::zero() && d <= T::one()) {
@@ -673,7 +748,11 @@ fn smirnov_probs<T: Real>(n: i64, d: T) -> Probs<T> {
     if square > SF_ZERO {
         return Probs::exact(0.0, 1.0, 0.0);
     }
-    if square < CDF_SIDE && t <= k(UPPER_MAX) {
+    if square < CDF_SIDE {
+        if t > k(UPPER_MAX) {
+            let (cdf, pdf) = contour_sum(n, t);
+            return with_logs(T::one() - cdf, cdf, pdf);
+        }
         return match upper_sum(n, d, t) {
             Some((cdf, pdf)) => with_logs(T::one() - cdf, cdf, pdf),
             None => Probs::nan(),
