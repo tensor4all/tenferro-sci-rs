@@ -36,6 +36,7 @@ pub(crate) mod bessel_complex;
 pub(crate) mod besselpoly;
 pub(crate) mod beta;
 pub(crate) mod binom;
+pub(crate) mod boxcox;
 pub(crate) mod carlson;
 pub(crate) mod complex_expint;
 pub(crate) mod complex_gamma;

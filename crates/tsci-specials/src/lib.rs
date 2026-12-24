@@ -133,6 +133,10 @@
 //! | `tandg(x)` | [`tandg`] | 1e-30 |
 //! | `cotdg(x)` | [`cotdg`] | 1e-30 |
 //! | `radian(d, m, s)` | [`radian`] | 1e-30 |
+//! | `boxcox(x, lmbda)` | [`boxcox`] | relative, `ε` = `f64` epsilon or `2^-106`, `z = lmbda ln x`: `f64` `ε (4 + 3 max(z, 0))`; `Df64` `4e-30 + 16 ε max(z, 0)`; both plus `2e-323` absolute |
+//! | `boxcox1p(x, lmbda)` | [`boxcox1p`] | as `boxcox`, `z = lmbda ln(1 + x)` |
+//! | `inv_boxcox(y, lmbda)` | [`inv_boxcox`] | relative, `w = ln(1 + lmbda y)/lmbda`: `f64` `ε (4 + 5 abs(w))`; `Df64` `4e-30 + 16 ε abs(w)` |
+//! | `inv_boxcox1p(y, lmbda)` | [`inv_boxcox1p`] | as `inv_boxcox` with `max(w, 0)` for `abs(w)` |
 //! | `exp2(x)` | [`exp2`] | 1e-30 |
 //! | `exp10(x)` | [`exp10`] | 1e-30 |
 //! | `cbrt(x)` | [`cbrt`] | 1e-30 |
@@ -1778,6 +1782,112 @@ pub fn exp10<T: Real>(x: T) -> T {
     match T::STRATEGY {
         Strategy::F64Kernels => k64(10.0_f64.powf(x.approx_f64())),
         Strategy::Adaptive => generic::elementary::exp10(x),
+    }
+}
+
+/// The Box-Cox transform `(x^lmbda - 1)/lmbda`, `ln x` for `lmbda = 0`
+/// (`scipy.special.boxcox`).
+///
+/// NaN for `x < 0` and for NaN arguments. At `x = 0` (either sign) the result
+/// is `-1/lmbda` for `lmbda > 0` and `-∞` otherwise. Infinite `lmbda` gives
+/// SciPy's values (NaN for `x >= 1` with `+∞`, and for `x < 1` with `-∞`).
+/// For `f64` and `abs(lmbda) < 1e-19` the result is `ln x`, except at `x = 0`
+/// and `x = +∞`, where SciPy returns an infinity also where `-1/lmbda` is the
+/// value. The accuracy of both types is in the
+/// [crate documentation](crate#scipy-mapping).
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::boxcox;
+///
+/// assert!((boxcox(3.0_f64, 2.0) - 4.0).abs() < 1e-14);
+/// assert_eq!(boxcox(1.0_f64, 0.0), 0.0);
+/// assert_eq!(boxcox(0.0_f64, 2.0), -0.5);
+/// assert_eq!(boxcox(0.0_f64, -2.0), f64::NEG_INFINITY);
+/// assert!(boxcox(-1.0_f64, 2.0).is_nan());
+/// ```
+pub fn boxcox<T: Real>(x: T, lmbda: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::boxcox::boxcox(x.approx_f64(), lmbda.approx_f64())),
+        Strategy::Adaptive => generic::boxcox::boxcox(x, lmbda),
+    }
+}
+
+/// The Box-Cox transform of `1 + x`, `((1 + x)^lmbda - 1)/lmbda`, `ln(1 + x)`
+/// for `lmbda = 0` (`scipy.special.boxcox1p`), accurate for small `x`.
+///
+/// NaN for `x < -1`; at `x = -1` as [`boxcox`] at 0. `boxcox1p(-0, lmbda)`
+/// is `-0`. Accuracy and other special values as for [`boxcox`].
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::boxcox1p;
+///
+/// assert_eq!(boxcox1p(1e-300_f64, 2.0), 1e-300);
+/// assert_eq!(boxcox1p(-1.0_f64, 4.0), -0.25);
+/// assert!(boxcox1p(-2.0_f64, 1.0).is_nan());
+/// ```
+pub fn boxcox1p<T: Real>(x: T, lmbda: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::boxcox::boxcox1p(x.approx_f64(), lmbda.approx_f64())),
+        Strategy::Adaptive => generic::boxcox::boxcox1p(x, lmbda),
+    }
+}
+
+/// The inverse of [`boxcox`], `(1 + lmbda y)^(1/lmbda)`, `e^y` for
+/// `lmbda = 0` (`scipy.special.inv_boxcox`).
+///
+/// NaN where `1 + lmbda y < 0` (outside the range of the transform) and for
+/// NaN arguments. At `1 + lmbda y = 0` the result is 0 for `lmbda > 0` and
+/// `+∞` for `lmbda < 0`; the same is returned where `1 + lmbda y < 0` but the
+/// product `lmbda y` rounds to -1 in the scalar type (`y = -1/lmbda`
+/// rounded). Where `1 + lmbda y > 0` although the product rounds to -1, the
+/// (small or large) value is returned; SciPy returns the edge value there.
+/// Infinite arguments give SciPy's values.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::inv_boxcox;
+///
+/// assert!((inv_boxcox(4.0_f64, 2.0) - 3.0).abs() < 1e-15);
+/// assert_eq!(inv_boxcox(-0.5_f64, 2.0), 0.0);
+/// assert!(inv_boxcox(-1.0_f64, 2.0).is_nan());
+/// // -1/3 rounded to f64 lies inside the range: 1 + 3 y = 2^-54.
+/// let x = inv_boxcox(-1.0_f64 / 3.0, 3.0);
+/// assert!((x - 3.815e-6).abs() < 1e-9);
+/// ```
+pub fn inv_boxcox<T: Real>(y: T, lmbda: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::boxcox::inv_boxcox(y.approx_f64(), lmbda.approx_f64())),
+        Strategy::Adaptive => generic::boxcox::inv_boxcox(y, lmbda),
+    }
+}
+
+/// The inverse of [`boxcox1p`], `(1 + lmbda y)^(1/lmbda) - 1`, `e^y - 1` for
+/// `lmbda = 0` (`scipy.special.inv_boxcox1p`), accurate for small results.
+///
+/// The domain and the edge of the range are those of [`inv_boxcox`], with the
+/// values -1 and `+∞` there. `inv_boxcox1p(-0, lmbda)` is `-0`.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::inv_boxcox1p;
+///
+/// assert_eq!(inv_boxcox1p(1e-300_f64, 2.0), 1e-300);
+/// assert_eq!(inv_boxcox1p(-0.5_f64, 2.0), -1.0);
+/// assert!(inv_boxcox1p(-1.0_f64, 2.0).is_nan());
+/// ```
+pub fn inv_boxcox1p<T: Real>(y: T, lmbda: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::boxcox::inv_boxcox1p(
+            y.approx_f64(),
+            lmbda.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::boxcox::inv_boxcox1p(y, lmbda),
     }
 }
 
