@@ -17,18 +17,20 @@ All workspace crates are released at 0.18.0. Changes since 0.17.0:
 - `tsci-optimize`: the `Vector` trait has two new required methods, `norm_l1` and `dim`. Implementations outside the crate have to add them (#226).
 - `tsci-optimize`: `least_squares::Options` has new fields `method`, `bounds`, `loss` and `f_scale`, and `x_scale` changes from `Option<Vec<f64>>` to `XScale` (write `XScale::Fixed(v)` for `Some(v)`) (#240).
 - `tsci-optimize`: `curve_fit::Options::method` is now `solver.method`, and `curve_fit::Method` is the `least_squares::Method` enum with the new `TrustRegionReflective` and `Dogbox` variants (#240).
+- `tsci-optimize`: `least_squares::Error` has six new variants, `BoundsDimension`, `BoundsNotStrict`, `InitialOutOfBounds`, `FiniteDifference`, `SvdDidNotConverge` and `NumericalFailure`, which breaks exhaustive matches on it. `curve_fit` returns them wrapped in `curve_fit::Error::Solver` (#240).
 - `tsci-interpolate`: `GridInterpolationMethod` and `GridInterpolationError` have new variants, which breaks exhaustive matches on them (#267).
 
 ### Added
 
 - `tsci-optimize`: Newton-CG (`newton_cg`, SciPy's `minimize(method="Newton-CG")` and `fmin_ncg`) (#226).
-- `tsci-optimize`: `least_squares` methods `trf` and `dogbox` with bounds, robust losses and `x_scale`, and bounded `curve_fit` (#240).
+- `tsci-optimize`: `least_squares` methods `trf` and `dogbox` with bounds, robust losses and `x_scale`, and bounded `curve_fit` (#240). Bounds and the method are set on `curve_fit::Options::solver`; with no explicit method, `curve_fit` uses `lm` without finite bounds and `trf` with them. Unlike `lm`, `trf` and `dogbox` accept fewer observations than parameters and estimate `pcov` with a pseudoinverse, so a rank-deficient Jacobian does not by itself make `pcov` infinite.
 - `tsci-optimize`: Powell (`powell`, `fmin_powell`) and truncated Newton (`tnc`, `fmin_tnc`). The crate's license expression now includes `MIT` for the ported TNC code (#241).
 - `tsci-integrate`: `quad_vec` adaptive quadrature for vector-valued integrands, as the ask/tell state `QuadVecState` (#243).
 - `tsci-interpolate`: the `cubic`, `quintic`, `pchip`, `cubic_legacy` and `quintic_legacy` methods of `RegularGridInterpolator` and `interpn`, and `RegularGridInterpolator::evaluate_derivative` (#267).
 - `tsci-interpolate`: `make_lsq_spline` accepts `LsqMethod::Qr`. It allows repeated abscissae and reports a rank-deficient fit as an error. Requires colmat 0.37 (#266).
 - `tsci-specials`: Bessel derivatives `jvp` for real arguments and `complex::{jvp, yvp, ivp, kvp, h1vp, h2vp}` (#270).
 - `tsci-specials`: `lmbda`, the Jahnke-Emden Lambda functions and their derivatives, in `f64` and `Df64` (#272).
+- `tsci-specials`: Box-Cox transforms `boxcox` and `boxcox1p` and their inverses `inv_boxcox` and `inv_boxcox1p`, in `f64` and `Df64`. Where xsf loses accuracy, the `f64` versions deviate from SciPy 1.16.3 (#271).
 - `tenferro-fft`: Hermitian transforms `hfft` and `ihfft`, `fftshift` and `ifftshift`, and the frequency grids `fftfreq` and `rfftfreq` (#245).
 - `tenferro-nn`: `GeluTanh` lowers to standard ops, so `tenferro-xla` can lower a traced `gelu_tanh` (#246).
 
