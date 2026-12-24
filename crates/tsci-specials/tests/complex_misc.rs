@@ -779,14 +779,11 @@ fn rel_le_complex(label: &str, got: Complex<f64>, desired: Complex<f64>, rtol: f
 
 /// `test_expm1.cpp`, "expm1 complex where exp(Re(z)) overflows": infinities and
 /// zeros exactly, with their signs.
-///
-/// `Df64` skips `(1420, -5e-324)`: it returns `(inf, -inf)` where upstream (and
-/// mpmath) give a finite imaginary part, `-2.4657495327684952e293`.
 // Upstream keeps these digits.
 #[allow(clippy::approx_constant)]
 #[test]
 fn xsf_expm1_where_exp_overflows() {
-    fn run<T: Real>(skip: Option<(f64, f64)>) {
+    fn run<T: Real>() {
         let inf = f64::INFINITY;
         for (zr, zi, re, im) in [
             (709.9, 1e-300, inf, 202140205.6119564),
@@ -796,9 +793,6 @@ fn xsf_expm1_where_exp_overflows() {
             (710.0, 0.0, inf, 0.0),
             (710.0, -0.0, inf, -0.0),
         ] {
-            if skip == Some((zr, zi)) {
-                continue;
-            }
             let out = round(complex::expm1(c::<T>(zr, zi)));
             for (o, d) in [(out.re, re), (out.im, im)] {
                 if d.is_infinite() || d == 0.0 {
@@ -812,9 +806,7 @@ fn xsf_expm1_where_exp_overflows() {
             }
         }
     }
-    run::<f64>(None);
-    #[cfg(feature = "xprec")]
-    run::<Df64>(Some((1420.0, -5e-324)));
+    for_both!(run);
 }
 
 /// `test_fresnel.cpp`, "modified_fresnel_plus/minus K large x" (gh-453).
