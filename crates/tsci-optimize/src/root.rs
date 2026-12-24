@@ -25,6 +25,13 @@
 //! as published in `test_minpack.py` to check the hybrid method's rank-deficient
 //! recovery and Broyden updates.
 //!
+//! When the Jacobian at `x0` is singular, rounding in its QR factors decides
+//! the first step. The path, the root reached and `nfev` can then differ from
+//! SciPy's, and change with a one-ulp change of `x0` in either library. When
+//! the residual at a root does not round to exactly zero, the method can also
+//! report [`Status::SlowIterationProgress`] there; check `fun` as well as
+//! `success`.
+//!
 //! MINPACK's notice is in `LICENSE-NOTICE-minpack`, alongside SciPy's
 //! `LICENSE-BSD-3-Clause-scipy` text.
 //!

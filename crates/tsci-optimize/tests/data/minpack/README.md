@@ -197,9 +197,10 @@ outcomes and nothing else, by row id:
 - `fsolve_pressure_fd`, `root_hybr_pressure_fd`: callback `nfev` 16 or 25.
 
 Both the colmat 0.34.0 and the 0.36.0 outcomes are accepted. The workspace
-pins 0.36.0, but colmat dispatches SIMD kernels at run time and its 0.35.0
+pinned 0.36.0 then, but colmat dispatches SIMD kernels at run time and its 0.35.0
 notes say some results change their last bits only on some CPUs, so a CI
-runner host could land on either side. This was checked on one host only. No
+runner host could land on either side. This was checked on one host only. With
+the current pin, colmat 0.37.0, the pressure-network count is still 25 (#149). No
 solution, residual, cost or optimality tolerance was changed.
 
 ## Legacy finite-difference stop code (#148)
@@ -274,3 +275,76 @@ codes agree in 23 of the 80 runs. Two independent draws with these
 frequencies would agree in about 24. The tests therefore accept info 1, 2 or 3
 for these two rows. The solution, residual and evaluation-count checks are
 unchanged.
+
+## Rank-deficient starts (#149)
+
+`rank_deficient.csv` comes from `scripts/gen_minpack_rank_deficient_reference.py`
+(SciPy 1.16.3, NumPy 2.3.5, Python 3.12). It records `root(method="hybr")` from
+82 starts in four systems (the pressure network with its true Jacobian, a circle
+and a line, a product and a sum, and the three elementary symmetric functions),
+each with a finite-difference and an analytic Jacobian: 164 runs. The starts are
+rank deficient, within `1e-1` down to `1e-14` of rank deficient, or of full rank.
+`tests/minpack_rank_deficient.rs` runs the same rows. Both require a residual
+2-norm of at most `1e-8`, a max-norm distance to a root of at most `1e-6` and,
+except on the six rows below, convergence. Rust also checks the callback counts
+and at most `50 (n + 1)` residual calls. Paths, roots and counts are not
+compared with SciPy.
+
+### First divergence from `[2, 0, 2, 0]`
+
+Compared with SciPy's C MINPACK, compiled with prints (not committed), and
+colmat 0.37.0. The finite-difference Jacobians agree and have rank three. In the
+QR factors the leading entries differ by units in the last place, and the two
+quantities that belong to the null direction are pure rounding:
+
+| | SciPy 1.16.3 | Rust |
+| --- | ---: | ---: |
+| `R[4,4]` | `5.23e-17` | `-2.44e-17` |
+| `(Qᵀf)[4]` | `2.22e-16` | `-2.22e-16` |
+| null component of the Newton step (their quotient) | `4.25` | `9.10` |
+| first trial `x[2]`, `x[4]` | `6.247`, `-4.247` | `11.096`, `-9.096` |
+
+The dogleg code follows MINPACK, including the replacement of an exactly zero
+diagonal entry of `R` by `eps` times the largest entry of its column. Neither
+pivot here is exactly zero, so neither side replaces it.
+
+### Why no safeguard
+
+Over the 164 committed rows, SciPy converged in all and Rust in 163 (row `053`
+stops with status 5 at the root); total residual calls were 3009 and 3067. A
+one-off run (not committed) repeated every row 40 times with each nonzero
+coordinate of `x0` changed by a random factor `1 + k 2^-52`, `|k| <= 8`:
+
+| 6560 runs | SciPy 1.16.3 | Rust |
+| --- | ---: | ---: |
+| status 1 | 6553 | 6549 |
+| status 5, at a root | 7 | 11 |
+| not at a root | 0 | 0 |
+| mean residual calls | 18.56 | 18.55 |
+| 95th percentile / maximum | 38 / 43 | 38 / 46 |
+
+On `[2, 0, 2, 0]` itself, SciPy took 13 to 25 calls (25 in 21 of 40 runs) and
+Rust 19 to 25. So 21 against 25 is one draw from overlapping distributions.
+
+Single rows can still differ. From `[0.5, 0.5]` in the product system (rows
+`094`, `095`) SciPy needs 6 and 4 calls and Rust 19 and 15: MINPACK's QR happens
+to leave `R[2,2]` and `(Qᵀf)[2]` exactly zero, so its replacement rule gives a
+zero null step, while colmat leaves `-7.9e-17`. Under the jitter above SciPy
+takes 9 to 18 and 6 to 15 calls there.
+
+### Status 5 at a root
+
+Rows `003`, `046`, `047`, `053`, `054` and `055` (pressure network) can end with
+status 5 although residual and root meet the tolerances, in SciPy, in Rust or in
+both, as the last bits change. The residual is then not exactly zero and the
+trust region does not reach `xtol` before ten slow iterations. The tests accept
+status 5 on these rows only.
+
+### Limit of the tolerances
+
+The solver's stop test bounds the step relative to `x` (`xtol = 1.49e-8`), not
+the residual. In the jitter run, two Rust runs from starts next to
+`[4, 0, 0, 0]` (the family of rows `010`, `011`) reported status 1 with residual
+`1.6e-8` and `2.9e-8` and distance about `1e-8`, above the `1e-8` residual bound
+here. The committed rows are within it on the host that ran them; another CPU
+could produce such a value.
