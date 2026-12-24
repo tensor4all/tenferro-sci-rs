@@ -418,10 +418,20 @@ the hybrid rows above.
   the radius. MINPACK then shrinks the radius to the step; before the fix only
   the first trial did, and the runs took 10 calls against 8. With a full-rank
   first Jacobian a random search found no such retry.
-- `stop`: all tolerances zero, without a limit and with `maxfev` at the
+- `stop`: all tolerances zero, without a limit and with `maxfev = 2`, the
   evaluation where status 6, 7 or 8 fires. Before the fix the capped runs
-  reported 5. Which of 6, 7 and 8 fires depends on rounding; these rows are the
-  ones SciPy and this crate agree on without a limit.
+  reported 5. Each system is chosen so that the first rejected step decides,
+  far from every threshold (`eps = 2.2e-16`):
+
+  | status | system, start, factor | deciding quantity | the others |
+  | --- | --- | --- | --- |
+  | 6 | `x0 - 1`, `1e9`; 2; 100 | actual reduction 0, predicted `1e-18`, ratio 0 | `delta = 0.5`, cosine `1e-9` |
+  | 7 | `x0 - 1.000001`; 1; `1e-17` | `delta = 5e-18`, `xnorm = 1` | predicted reduction `2e-11`, cosine 1 |
+  | 8 | `x0 - 1`, `1e18`; 2; 100 | cosine `1e-18` | 8 overrides 6 and 7 |
+
+  The values are those of SciPy 1.16.3's `__minpack.c`, compiled with a print
+  before the convergence tests, and of this crate with a temporary print (neither
+  committed). A one-ulp change of `x0` in either direction changes neither.
 
 `least_squares` rejects tolerances below machine epsilon, so status 6 to 8
 cannot occur there: whenever their tests hold, `ftol`, `xtol` or `gtol` has

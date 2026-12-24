@@ -27,18 +27,18 @@ fn residual(system: &str, x: &[f64]) -> Vec<f64> {
             x[0] * x[0] * x[0] + x[0] - 1.0 + SMALL * hinge_square(x[1]),
             SMALL * (hinge_square(x[1]) - 0.75 + x[0]),
         ],
-        "rootless" => vec![
-            x[0] * x[0] * x[0] + x[0] - 1.0 + SMALL * hinge_square(x[1]),
-            SMALL * (hinge_square(x[1]) - 0.25) + SMALL * x[0],
-        ],
         // The third variable is unused, so its column is zero from the start.
         "unused" => vec![
             (4.69 * x[0]).atan() + 1.4 * x[1],
             (4.69 * x[1]).atan() - 1.4 * x[0] * x[0] + 0.3,
             0.5,
         ],
-        "square_plus_hundredth" => vec![x[0] * x[0] + 0.01],
-        "three_points" => vec![x[0] - 1.0, x[0] + 1.0, x[0] - 0.5],
+        // A rejected first trial with zero actual reduction; the cosine between
+        // the residual and the column is one over the constant.
+        "offset_1e9" => vec![x[0] - 1.0, 1e9],
+        "offset_1e18" => vec![x[0] - 1.0, 1e18],
+        // With factor 1e-17 the first radius is below the spacing of doubles at x0.
+        "short_step" => vec![x[0] - 1.000001],
         _ => panic!("unknown system {system}"),
     }
 }
@@ -50,7 +50,6 @@ fn jacobian(system: &str, x: &[f64]) -> Vec<f64> {
             let d = if x[1] > 0.0 { 2.0 * x[1] } else { 0.0 };
             vec![3.0 * x[0] * x[0] + 1.0, SMALL, SMALL * d, SMALL * d]
         }
-        "rootless" => jacobian("rooted", x),
         "unused" => vec![
             4.69 / (1.0 + 4.69 * 4.69 * x[0] * x[0]),
             -2.0 * 1.4 * x[0],
@@ -62,8 +61,8 @@ fn jacobian(system: &str, x: &[f64]) -> Vec<f64> {
             0.0,
             0.0,
         ],
-        "square_plus_hundredth" => vec![2.0 * x[0]],
-        "three_points" => vec![1.0, 1.0, 1.0],
+        "offset_1e9" | "offset_1e18" => vec![1.0, 0.0],
+        "short_step" => vec![1.0],
         _ => panic!("unknown system {system}"),
     }
 }
