@@ -8,9 +8,9 @@
 //! `abs(got - f) <= 256 eps cond abs(f) + 4 * 2^-1074`, `eps = 2^-52` (`f64`) or
 //! `2^-104` (`Df64`), `cond = (abs(f) + abs(x df/dx) + abs(v df/dv)) / abs(f)`, the
 //! conditioning in both arguments (the constant of the hypergeometric `Df64` bound).
-//! A zero or infinite `f` must be returned as such. The xsref rows in `f64` use
-//! xsf's own criterion instead. The only exception: the `f64` `ive`, `kv`, `kve`
-//! may be NaN above `2^51`, where AMOS reports a total loss of significance.
+//! An infinite `f` must be returned as such; where `f` rounds to zero, a value of
+//! at most `4 * 2^-1074` with its sign. The xsref rows in `f64` use xsf's own
+//! criterion instead, with two named exceptions ([`XSREF_IV_EXCEPTIONS`]).
 
 #[path = "../src/refdata.rs"]
 mod refdata;
@@ -24,7 +24,25 @@ const KINDS: [&str; 4] = ["iv", "ive", "kv", "kve"];
 const DATA: &str = include_str!("data/bessel_iv_kv.csv");
 const SPECIAL: &str = include_str!("data/bessel_iv_kv_special.csv");
 const C: f64 = 256.0;
-const AMOS_LIMIT: f64 = (1u64 << 51) as f64;
+
+/// The two rows of xsref's `cyl_bessel_i` that hold SciPy's infinity where the
+/// value is finite (`docs/upstream-issues.md`): `(v, x, value, condition)`. The
+/// value is from the series DLMF 10.25.2 and Debye's expansions 10.41.3-4 at 120
+/// digits; the condition number is the one of the bound above. Approved by the maintainer as exceptions to the xsref comparison only.
+const XSREF_IV_EXCEPTIONS: [(f64, f64, f64, f64); 2] = [
+    (
+        2081.0,
+        -1810.0189399960286,
+        -8.59694064874734e306,
+        4.805507e3,
+    ),
+    (
+        -1770.2462270665908,
+        1611.000032729132,
+        2.391964268782783e307,
+        4.075577e3,
+    ),
+];
 
 fn eval<T: Real>(kind: usize, v: T, x: T) -> T {
     [iv::<T>, ive::<T>, kv::<T>, kve::<T>][kind](v, x)
@@ -89,15 +107,16 @@ fn check<T: Real>(got: T, r: Reference) -> (bool, f64) {
         return (false, f64::INFINITY);
     }
     if r.hi == 0.0 {
-        return (got.approx_f64().abs() <= tiny, 0.0);
+        let value = got.approx_f64();
+        let sign = value == 0.0 || value.is_sign_negative() == r.hi.is_sign_negative();
+        return (value.abs() <= tiny && sign, 0.0);
     }
     let want = T::from_dd(r.hi, r.lo);
     let error = (got - want).abs().approx_f64();
     let bound = C * eps::<T>() * r.cond * r.hi.abs() + tiny;
-    // Signs, not a product: the product of two tiny values underflows to zero.
-    let value = got.approx_f64();
-    let sign = r.hi.abs() <= 2.0 * tiny || (value != 0.0 && (value > 0.0) == (r.hi > 0.0));
-    (error <= bound && sign, error / bound)
+    // A value well above the subnormals must not come out as zero.
+    let lost = r.hi.abs() > 2.0 * tiny && got.approx_f64() == 0.0;
+    (error <= bound && !lost, error / bound)
 }
 
 struct Tally {
@@ -157,22 +176,12 @@ fn mathematics<T: Real>(label: &str, wide: bool) {
         .iter()
         .map(|k| Tally::new(format!("{label} {k}")))
         .collect();
-    let mut amos = 0;
     for r in &rows {
         if !wide && (r.v.1 != 0.0 || r.x.1 != 0.0) {
             continue;
         }
         for (k, tally) in tallies.iter_mut().enumerate() {
             let got = eval::<T>(k, T::from_dd(r.v.0, r.v.1), T::from_dd(r.x.0, r.x.1));
-            if !wide
-                && k > 0
-                && got.is_nan()
-                && !r.reference[k].hi.is_nan()
-                && (r.x.0.abs() > AMOS_LIMIT || r.v.0.abs() > AMOS_LIMIT)
-            {
-                amos += 1;
-                continue;
-            }
             let (okay, ratio) = check(got, r.reference[k]);
             tally.add(okay, ratio, || {
                 format!(
@@ -182,7 +191,6 @@ fn mathematics<T: Real>(label: &str, wide: bool) {
             });
         }
     }
-    println!("{label}: {amos} values NaN beyond the AMOS limit");
     let mut failed = false;
     let mut messages = String::new();
     for t in tallies {
@@ -213,12 +221,30 @@ fn df64_mathematics() {
     mathematics::<Df64>("Df64", true);
 }
 
-/// Parity with SciPy 1.16.3: within `64 eps cond abs(f)` of SciPy's value, or SciPy
-/// fails the mathematical assertion and this crate passes it.
+/// The inputs where SciPy 1.16.3 is wrong (`function, v, x`), from
+/// `tests/data/bessel_iv_kv_scipy_differences.csv`.
+fn known_scipy_differences() -> Vec<(usize, u64, u64)> {
+    include_str!("data/bessel_iv_kv_scipy_differences.csv")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| {
+            let f: Vec<&str> = l.split(',').collect();
+            let kind = KINDS.iter().position(|k| *k == f[0]).expect(l);
+            let n = |j: usize| f[j].parse::<f64>().unwrap().to_bits();
+            (kind, n(1), n(2))
+        })
+        .collect()
+}
+
+/// Parity with SciPy 1.16.3: within `64 eps cond abs(f)` of SciPy's value, except at
+/// the listed inputs. Every listed input must occur and differ, with SciPy outside the
+/// mathematical bound and this crate inside it, so the list holds no unneeded
+/// exemption.
 #[test]
 fn f64_scipy_parity() {
+    let known = known_scipy_differences();
+    let mut seen = vec![0usize; known.len()];
     let mut tally = Tally::new("f64 parity");
-    let mut scipy_worse = [0usize; 4];
     for r in &rows() {
         for k in 0..4 {
             let Some(s) = r.scipy[k] else { continue };
@@ -236,17 +262,36 @@ fn f64_scipy_parity() {
                 };
                 (got - s).abs() <= 64.0 * f64::EPSILON * size + 4.0 * f64::from_bits(1)
             };
-            let better = !close && !check(s, reference).0 && check(got, reference).0;
-            scipy_worse[k] += usize::from(better);
-            tally.add(close || better, 0.0, || {
+            let listed = known
+                .iter()
+                .position(|d| *d == (k, r.v.0.to_bits(), r.x.0.to_bits()));
+            let okay = match listed {
+                Some(i) => {
+                    seen[i] += 1;
+                    !close && !check(s, reference).0 && check(got, reference).0
+                }
+                None => close,
+            };
+            tally.add(okay, 0.0, || {
+                let listed = if listed.is_some() { "listed, " } else { "" };
                 format!(
-                    "line {}: {}({:e}, {:e}) = {got:e}, SciPy {s:e}, reference {:e}",
+                    "line {}: {listed}{}({:e}, {:e}) = {got:e}, SciPy {s:e}, reference {:e}",
                     r.line, KINDS[k], r.v.0, r.x.0, reference.hi
                 )
             });
         }
     }
-    println!("rows where SciPy fails the bound and this crate passes (iv, ive, kv, kve): {scipy_worse:?}");
+    let unused: Vec<_> = known
+        .iter()
+        .zip(&seen)
+        .filter(|(_, n)| **n == 0)
+        .map(|((k, v, x), _)| (KINDS[*k], f64::from_bits(*v), f64::from_bits(*x)))
+        .collect();
+    assert!(
+        unused.is_empty(),
+        "listed inputs that do not occur: {unused:?}"
+    );
+    println!("{} listed SciPy differences", known.len());
     tally.finish();
 }
 
@@ -338,10 +383,6 @@ fn integer_orders<T: Real>(label: &str) {
             continue;
         }
         let x = T::from_dd(r.x.0, 0.0);
-        // AMOS is NaN there (checked in `f64_mathematics`).
-        if r.x.0.abs() > AMOS_LIMIT {
-            continue;
-        }
         let other: [Option<T>; 4] = if n == 0.0 {
             [Some(i0(x)), Some(i0e(x)), Some(k0(x)), Some(k0e(x))]
         } else {
@@ -456,19 +497,47 @@ fn comparator_rejects_wrong_values() {
     assert!(!check(Df64::from_dd(1.25, 1.25e-28), r).0);
 }
 
+/// The check of an xsref row whose reference is SciPy's: the named exception of this
+/// comparison, if `(v, x)` is one.
+fn exception(v: f64, x: f64, got: f64) -> Option<(bool, f64)> {
+    XSREF_IV_EXCEPTIONS
+        .iter()
+        .find(|e| e.0 == v && e.1 == x)
+        .map(|&(_, _, hi, cond)| check(got, Reference { hi, lo: 0.0, cond }))
+}
+
 fn xsref_f64(name: &str, k: usize) {
     let mut tally = Tally::new(format!("f64 xsref {name}"));
+    let mut exceptions = 0;
     for r in xsref_rows(name) {
         let got = eval::<f64>(k, r.args[0], r.args[1]);
         let error = extended_relative_error(got, r.desired);
         let tol = adjust_tolerance(r.tol);
-        tally.add(error <= tol, error / tol, || {
+        let named = (name == "iv")
+            .then(|| exception(r.args[0], r.args[1], got))
+            .flatten();
+        let (okay, ratio) = match named {
+            Some(result) => {
+                exceptions += 1;
+                // Needed only while the table holds an infinity.
+                assert!(r.desired.is_infinite(), "line {}: {}", r.line, r.desired);
+                result
+            }
+            None => (error <= tol, error / tol),
+        };
+        tally.add(okay, ratio, || {
             format!(
                 "line {}: {:?}: {got:e}, desired {:e}, error {error:e}, tolerance {tol:e}, mpmath {:?}",
                 r.line, r.args, r.desired, r.dd
             )
         });
     }
+    let expected = if name == "iv" {
+        XSREF_IV_EXCEPTIONS.len()
+    } else {
+        0
+    };
+    assert_eq!(exceptions, expected);
     tally.finish();
 }
 
@@ -523,13 +592,15 @@ fn df64_on_xsref_points() {
 /// XSREF_CYL_BESSEL_I_FULL_CSV=PATH cargo test --profile ci -p tsci-specials --test bessel_iv_kv -- --ignored --nocapture
 /// ```
 ///
-/// `f64` must meet xsf's criterion; every failing row is printed.
+/// `f64` must meet xsf's criterion, except at [`XSREF_IV_EXCEPTIONS`]; every
+/// failing row is printed.
 #[test]
 #[ignore = "needs the full table: XSREF_CYL_BESSEL_I_FULL_CSV (see the doc comment)"]
 fn iv_matches_the_full_xsref_table() {
     let path = std::env::var("XSREF_CYL_BESSEL_I_FULL_CSV").expect("XSREF_CYL_BESSEL_I_FULL_CSV");
     let text = std::fs::read_to_string(path).expect("read the full table");
     let (mut rows, mut failures, mut unbounded) = (0usize, 0usize, 0usize);
+    let mut exceptions = 0;
     let mut worst = 0.0_f64;
     for line in text.lines().filter(|l| !l.starts_with('#')) {
         let f: Vec<&str> = line.split(',').collect();
@@ -539,7 +610,10 @@ fn iv_matches_the_full_xsref_table() {
         let error = extended_relative_error(got, desired);
         rows += 1;
         unbounded += usize::from(tol.is_infinite());
-        if error <= tol {
+        if let Some((okay, _)) = exception(v, x, got) {
+            exceptions += 1;
+            assert!(desired.is_infinite() && okay, "v={v:?} x={x:?}: {got:e}");
+        } else if error <= tol {
             if tol.is_finite() {
                 worst = worst.max(error / tol);
             }
@@ -552,11 +626,12 @@ fn iv_matches_the_full_xsref_table() {
         }
     }
     println!(
-        "full cyl_bessel_i: {rows} rows, {} pass, {failures} fail, {unbounded} with an infinite tolerance, worst passing error/tolerance {worst:.3e}",
-        rows - failures
+        "full cyl_bessel_i: {rows} rows, {} pass, {failures} fail, {exceptions} named exceptions, {unbounded} with an infinite tolerance, worst passing error/tolerance {worst:.3e}",
+        rows - failures - exceptions
     );
     assert_eq!(rows, 1_005_506);
     assert_eq!(failures, 0);
+    assert_eq!(exceptions, XSREF_IV_EXCEPTIONS.len());
 }
 
 /// Python's `repr` of a float (`inf`, `-inf`, `nan` included).

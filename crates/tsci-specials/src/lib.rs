@@ -208,9 +208,9 @@
 //! | `lqn(n, x)` | [`lqn`] | 2e-29 for `Q_n`; the derivative loses a factor `1/abs(1 - x^2)`; at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `lqmn(m, n, x)` | [`lqmn`] | 2e-29, with a factor `1/abs(1 - x^2)^m` (`m + 1` for the derivative); at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `jve(v,x)` (`cyl_bessel_je`) | [`jve`] | Real-input scale is one; shares [`jv`] domain, accuracy and zero signs |
-//! | `iv(v, x)` (`cyl_bessel_i`) | [`iv`] | `f64`: port of xsf's Cephes `iv`; `Df64`: own arithmetic. `256 eps cond abs(f)`, `cond = (abs(f) + abs(x df/dx) + abs(v df/dv))/abs(f)`, `eps` = `2^-52` (`f64`) or `2^-104` (`Df64`) (`tests/bessel_iv_kv.rs`); `f64` misses it at the range limits listed in [`iv`] |
-//! | `ive(v, x)` (`cyl_bessel_ie`) | [`ive`] | `f64`: AMOS (NaN beyond its range, `2^51`); `Df64`: own arithmetic. Bound and `f64` range limits of [`iv`] |
-//! | `kv(v, x)`, `kve(v, x)` (`cyl_bessel_k`, `cyl_bessel_ke`) | [`kv`], [`kve`] | `f64`: AMOS; `Df64`: own arithmetic. Bound and `f64` range limits of [`iv`] |
+//! | `iv(v, x)` (`cyl_bessel_i`) | [`iv`] | `f64`: port of xsf's Cephes `iv`; beyond the range of the ports of these four functions the `Df64` algorithm in `f64`, where SciPy is `inf`, 0, NaN or inaccurate (see [`iv`]); `Df64`: own arithmetic. `256 eps cond abs(f)`, `cond = (abs(f) + abs(x df/dx) + abs(v df/dv))/abs(f)`, `eps` = `2^-52` (`f64`) or `2^-104` (`Df64`) (`tests/bessel_iv_kv.rs`) |
+//! | `ive(v, x)` (`cyl_bessel_ie`) | [`ive`] | `f64`: AMOS within its range, else as [`iv`]; keeps the `K` term SciPy loses at a negative non-integer `v` and `x > 354`. Bound of [`iv`] |
+//! | `kv(v, x)`, `kve(v, x)` (`cyl_bessel_k`, `cyl_bessel_ke`) | [`kv`], [`kve`] | `f64`: AMOS within its range, else as [`iv`]; `Df64`: own arithmetic. Bound of [`iv`] |
 //! | `lmbda(v, x)` | [`lmbda`] | Both arrays; f64 and Df64; even in `x`, so negative `x` is accepted; bound in [`lmbda`] |
 //! | `jv(v,x)` (`cyl_bessel_j`) | [`jv`] | Real inputs, f64 and Df64; condition-aware reference-grid bound and zero conventions in [`jv`] |
 //! | `jvp(v, x, n)` | [`jvp`] | Real inputs, f64 and Df64; the bounds of [`jv`] for the `n + 1` terms of DLMF 10.6.7, absolute where they cancel (see [`jvp`]); `n <= 1023` |
@@ -415,6 +415,7 @@
 mod airy_real;
 pub use airy_real::{airy, airye};
 mod airy_zeros;
+mod bessel_ik_range;
 mod bessel_real;
 pub use bessel_real::{besselpoly, iv, ive, jv, jve, jvp, kv, kve};
 

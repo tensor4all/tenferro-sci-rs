@@ -2895,8 +2895,14 @@ CPython 3.12. None is reported upstream.
   (SciPy 1.16.3 gives NaN).
 - **Cephes `iv`.** `iv(100, 1e300)` is NaN (`inf`). For subnormal `x`,
   `iv(1e-300, 5e-324)` is NaN in SciPy (1; `0.5 * x` underflows).
-- **Here:** as upstream, except that the subnormal `x` case of `iv` is computed
-  without halving `x`.
+- **Here:** where the arguments are beyond the range of the port
+  (`src/bessel_ik_range.rs`: `abs(x) < 1000 * f64::MIN_POSITIVE`,
+  `max(abs(v), abs(x)) > 32767` or a leading exponent beyond `±690` for `ive`,
+  `kv`, `kve`; `abs(v) > 50` with `abs(x) > 1e150` for `iv`), `f64` evaluates
+  the crate's `Df64` algorithm, which gives the values above. The differing
+  inputs of the reference rows are listed in
+  `tests/data/bessel_iv_kv_scipy_differences.csv`. The subnormal `x` case of
+  `iv` is computed without halving `x`.
 
 ## SciPy 1.16.3 / scipy/xsf: `ive` of a negative non-integer order loses the `K` term (#13)
 
@@ -2918,4 +2924,13 @@ CPython 3.12. None is reported upstream.
   expansions 10.41.3-4 (with 10.27.2) agree to 30 digits at 60 and 120 digits;
   for the first row mpmath's `besseli` and Arb give the same.
 - **Upstream:** not reported.
-- **Here:** the port returns the finite values; the rows are kept as they are.
+- **Here:** the port returns the finite values. The rows are kept; the xsref
+  comparison names them as its two exceptions and checks the finite values.
+
+## scipy/xsref: eight `cyl_bessel_i` rows hold SciPy's NaN where `I_v` overflows (#13)
+
+- **Rows** (xsref `c5fde949`): `v` = `±1e100` or `±3.162277660168379e50` with
+  `x = ±8.98846567431105e307`. The table holds NaN; the value is `inf`.
+- **Upstream:** not reported.
+- **Here:** `f64` returns `inf` (Cephes `iv` is left for the `Df64` algorithm at
+  these arguments), so the `f64` comparison with this table fails on these rows.

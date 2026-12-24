@@ -49,6 +49,61 @@ def up(x, n=1):
     return x
 
 
+def outside_port_range(kind, v, x):
+    """The range tests of `src/bessel_ik_range.rs` for `ive`, `kv`, `kve` (`x > 0`)."""
+    a = abs(v)
+    if x < 1000 * sys.float_info.min or a > 32767 or x > 32767:
+        return True
+    r = math.hypot(a, x)
+    exponent = r + a * (math.log(x) - math.log(a + r)) if a else x
+    size = {"ive": exponent - x, "kv": -exponent, "kve": x - exponent}[kind]
+    return abs(size) > 690
+
+
+def boundaries():
+    """Points on both sides of every boundary of `src/bessel_ik_range.rs` and of the
+    two deviations from xsf, located from the conditions themselves."""
+    tiny, sub = 1000 * sys.float_info.min, 2 * sys.float_info.min
+    rows = []
+    for v in (0.0, 0.3, -0.3, 1.0, 1.5, -1.5, 10.25, -10.25, 101.5, -101.5):
+        rows += [(v, math.nextafter(tiny, 0.0)), (v, tiny), (v, 1.5 * tiny)]
+    for v in (32766.5, 32767.5, -32766.5, -32767.5):
+        rows += [(v, x) for x in (1.0, 2e4, 32000.0, 1e8)]
+    for v in (0.0, 2.5, -2.5, 40.0, 1000.5):
+        rows += [(v, 32766.0), (v, 32768.0)]
+    # Where the exponent test changes, by bisection; rounded so that the last digits
+    # of the host's `log` do not move the points.
+    orders = (0.0, 0.5, 3.7, -3.7, 30.0, 100.5, 171.5, -171.5, 400.0, 700.0, -700.5,
+              2000.0, -2000.5, 20000.0)
+    for kind in ("ive", "kv", "kve"):
+        for v in orders:
+            previous = None
+            for e in range(-4000, 91):
+                x = 10.0 ** (e / 20)
+                state = outside_port_range(kind, v, x)
+                if previous is not None and state != previous[1]:
+                    lo, hi = previous[0], x
+                    for _ in range(60):
+                        mid = 0.5 * (lo + hi)
+                        if outside_port_range(kind, v, mid) == previous[1]:
+                            lo = mid
+                        else:
+                            hi = mid
+                    at = float("%.8e" % hi)
+                    rows += [(v, at * (1 - 1e-6)), (v, at * (1 + 1e-6))]
+                previous = (x, state)
+    # Cephes `iv`.
+    for v in (50.0, 50.5, 100.0, 1000.5):
+        rows += [(v, x) for x in (9e149, 1.1e150)]
+    # The `K` term of `ive` (deviation from xsf above `x = 354`).
+    for v in (-0.5, -300.5, -600.5, -620.5, -1000.5):
+        rows += [(v, x) for x in (353.999, 354.001, 400.0)]
+    # `iv` of a subnormal `x` (deviation from xsf).
+    for v in (0.5, -0.5, 1e-300, 1.5):
+        rows += [(v, math.nextafter(sub, 0.0)), (v, sub)]
+    return rows
+
+
 def arguments():
     """`(v_hi, v_lo, x_hi, x_lo)`, deterministic."""
     orders = [
@@ -108,6 +163,7 @@ def arguments():
             (0.5, lo, 1.0, 0.0),
             (-2.0, 2.0 * lo, 3.0, 0.0),
         ]
+    out += [(v, 0.0, x, 0.0) for v, x in boundaries()]
     return list(dict.fromkeys(out))
 
 

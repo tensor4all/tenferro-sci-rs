@@ -67,6 +67,25 @@ fn hypot_dd<T: Real>(a: T, b: T) -> T {
     mul(big, sqrt(T::one() + r * r))
 }
 
+/// [`exp_sc`], in `f64` with `ln 2` in two parts: the reduction `l - n ln 2` with a
+/// one-word `ln 2` loses a relative `eps * abs(l)`, five digits of `K` at `x = 700`.
+fn exp_scaled<T: Real>(l: T) -> Sc<T> {
+    let x = l.approx_f64();
+    if !matches!(T::STRATEGY, crate::Strategy::F64Kernels) || x.is_nan() || x.abs() > 1e12 {
+        return exp_sc(l);
+    }
+    // `ln 2 = hi + lo` (fdlibm); `n * hi` is exact for `abs(n) < 2^20`.
+    let (hi, lo) = (
+        f64::from_bits(0x3fe6_2e42_fee0_0000),
+        f64::from_bits(0x3dea_39ef_3579_3c76),
+    );
+    let n = (x / core::f64::consts::LN_2).round();
+    Sc {
+        m: k(((x - n * hi) - n * lo).exp()),
+        e: n as i64,
+    }
+}
+
 /// The uniform expansions 10.41.3-4 of `I_ν(x)` (`second = false`) or `K_ν(x)`, the scaled
 /// functions `e^(-x) I`, `e^x K` for `scaled`; `None` where the expansion does not reach `ε`.
 fn uniform<T: Real>(nu: T, x: T, second: bool, scaled: bool) -> Option<Sc<T>> {
@@ -98,10 +117,10 @@ fn uniform<T: Real>(nu: T, x: T, second: bool, scaled: bool) -> Option<Sc<T>> {
     Some(if second {
         // (two square roots: `π/(2r)` of a huge `r` would lose its low word)
         let factor = div(sqrt(T::FRAC_PI_2()), sqrt(r));
-        exp_sc(-exponent).scale(mul(factor, amplitude))
+        exp_scaled(-exponent).scale(mul(factor, amplitude))
     } else {
         let factor = div(T::one(), mul(sqrt(T::PI() + T::PI()), sqrt(r)));
-        exp_sc(exponent).scale(mul(factor, amplitude))
+        exp_scaled(exponent).scale(mul(factor, amplitude))
     })
 }
 
@@ -226,7 +245,7 @@ fn k_positive<T: Real>(nu: T, x: T, scaled: bool) -> Sc<T> {
     if scaled {
         value
     } else {
-        value.mul(exp_sc(-x))
+        value.mul(exp_scaled(-x))
     }
 }
 
@@ -266,7 +285,7 @@ fn i_series<T: Real>(nu: T, x: T) -> Sc<T> {
     // `(x/2)^ν / Γ(ν + 1) = (x/2)^μ / Γ(1 + μ) Π_(r=1)^n x/(2 (μ + r))`
     let (even, odd) = gamma_parts(mu);
     let l = ln(x) - T::LN_2();
-    let mut pref = exp_sc(mu * l).scale(even + mu * odd);
+    let mut pref = exp_scaled(mu * l).scale(even + mu * odd);
     let half_x = Sc::new(x).scale(k(0.5));
     // `x / 2` of a subnormal `x` is inexact: halve the exponent instead.
     let half_x = if x.approx_f64() < f64::MIN_POSITIVE * 2.0 {
@@ -310,12 +329,16 @@ fn i_positive<T: Real>(nu: T, x: T, scaled: bool) -> Sc<T> {
         && let Some(sum) = large_x_sum(nu, x)
     {
         let v = div(sum, mul(sqrt(T::PI() + T::PI()), sqrt(x)));
-        return if scaled { sc(v) } else { exp_sc(x).scale(v) };
+        return if scaled {
+            sc(v)
+        } else {
+            exp_scaled(x).scale(v)
+        };
     }
     // The series is the fallback for `x` below about `ν^2/4`.
     let v = i_series(nu, x);
     if scaled {
-        v.mul(exp_sc(-x))
+        v.mul(exp_scaled(-x))
     } else {
         v
     }
@@ -332,7 +355,7 @@ fn i_any_order<T: Real>(v: T, x: T, scaled: bool) -> Sc<T> {
     let mut kv = k_positive(nu, x, scaled);
     if scaled {
         // `e^(-x) K = (e^x K) e^(-2x)`
-        kv = kv.mul(exp_sc(-(x + x)));
+        kv = kv.mul(exp_scaled(-(x + x)));
     }
     i.add(kv.scale(mul(T::FRAC_2_PI(), s)))
 }
