@@ -65,7 +65,7 @@ both the FFT extension and its provider:
 
 ```toml
 [dependencies]
-tenferro-fft = { version = "0.17", features = ["cuda"] }
+tenferro-fft = { version = "0.18", features = ["cuda"] }
 tenferro-gpu = { version = "0.17", default-features = false, features = ["cuda"] }
 ```
 
