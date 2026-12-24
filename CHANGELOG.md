@@ -4,7 +4,7 @@ User-visible changes per release. Per-change notes, including those of earlier r
 
 ## 0.18.0
 
-All workspace crates are released at 0.18.0. Changes since 0.17.0:
+All library crates of this workspace are released at 0.18.0 (`tenferro-gpu-smoke` is test-only and not published). Changes since 0.17.0:
 
 ### tenferro 0.17
 
@@ -54,4 +54,5 @@ All workspace crates are released at 0.18.0. Changes since 0.17.0:
 
 ### Documentation
 
+- The README states which `tenferro` minor version each `tenferro-sci-rs` minor version works with, and the repository rules record how the two are versioned from 0.19 on (#276).
 - `tsci-optimize`: the `root` module documents how the MINPACK hybrid method behaves when the Jacobian at `x0` is singular: the path, the root reached and `nfev` can differ from SciPy's, and it can report `Status::SlowIterationProgress` at a root, so check `fun` as well as `success`. The solver is unchanged (#273).
