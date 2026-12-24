@@ -1509,8 +1509,8 @@
 0.5,0.0,-inf,0.0,nan,0.0,nan,nan,nan,special
 0.5,0.0,nan,0.0,nan,0.0,nan,nan,nan,special
 0.5,0.0,1.0,0.0,-0.4310988680183761,2.285290249678842e-17,0.7978845608028654,-0.4310988680183761,-0.43109886801837616,special
--0.5,0.0,0.0,0.0,-0.0,0.0,0.0,-inf,nan,special
--0.5,0.0,-0.0,0.0,-0.0,0.0,0.0,-inf,nan,special
+-0.5,0.0,0.0,0.0,0.0,0.0,0.0,-inf,nan,special
+-0.5,0.0,-0.0,0.0,0.0,0.0,0.0,-inf,nan,special
 -0.5,0.0,-1.0,0.0,nan,0.0,nan,nan,nan,special
 -0.5,0.0,inf,0.0,nan,0.0,nan,nan,nan,special
 -0.5,0.0,-inf,0.0,nan,0.0,nan,nan,nan,special
@@ -1551,8 +1551,8 @@
 -2.0,0.0,-inf,0.0,nan,0.0,nan,nan,nan,special
 -2.0,0.0,nan,0.0,nan,0.0,nan,nan,nan,special
 -2.0,0.0,1.0,0.0,-1.6506826068162543,-5.2466365825002746e-17,1.6506826068162543,-1.6506826068162548,-1.6506826068162548,special
--2.5,0.0,0.0,0.0,-0.0,0.0,0.0,-inf,nan,special
--2.5,0.0,-0.0,0.0,-0.0,0.0,0.0,-inf,nan,special
+-2.5,0.0,0.0,0.0,0.0,0.0,0.0,-inf,nan,special
+-2.5,0.0,-0.0,0.0,0.0,0.0,0.0,-inf,nan,special
 -2.5,0.0,-1.0,0.0,nan,0.0,nan,nan,nan,special
 -2.5,0.0,inf,0.0,nan,0.0,nan,nan,nan,special
 -2.5,0.0,-inf,0.0,nan,0.0,nan,nan,nan,special

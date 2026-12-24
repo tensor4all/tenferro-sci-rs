@@ -234,8 +234,7 @@ def oracle(v, x):
             return -mp.inf, mp.inf
         c = mp.cospi(-v)
         if c == 0:
-            zero = math.copysign(0.0, float(mp.sinpi(-v)))
-            return mp.mpf(0) if zero > 0 else "-0", mp.mpf(0)
+            return (mp.mpf(0) if mp.sinpi(-v) > 0 else "-0"), mp.mpf(0)
         return (-mp.inf if c > 0 else mp.inf), mp.inf
     if mp.isinf(v):
         return mp.nan, mp.nan
