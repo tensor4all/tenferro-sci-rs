@@ -37,6 +37,7 @@ All library crates of this workspace are released at 0.18.0 (`tenferro-gpu-smoke
 
 ### Changed
 
+- `tenferro-einsum` and `tenferro-fft` moved from `tensor4all/tenferro-rs` into this repository in 0.18.0.
 - `tenferro-einsum`: requires omeco 0.2.7 and forbids slicing output labels in the slicer itself. Sliced plans may slice different labels than before (#247).
 - `tenferro-fft`: the CPU FFTW provider plans for both FFTW alignment classes when it first caches a contiguous complex-to-complex transform, so that first use takes about twice the planning time it did (#274).
 
