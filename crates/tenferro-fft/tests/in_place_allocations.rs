@@ -182,6 +182,7 @@ fn multi_axis_in_place_allocates_no_grid_sized_buffer() {
     #[cfg(feature = "fftw")]
     if let Some(provider) = load_fftw() {
         check_fftw_r2r_and_dht_allocations(&provider);
+        check_fftw_other_alignment_class(&provider);
         allocating.extend(length_one_allocations("FFTW", &|engine| {
             provider.install(engine)
         }));
@@ -324,6 +325,92 @@ fn length_one_allocations(provider: &str, install: &dyn Fn(&mut CpuEngine)) -> V
     check_width!(f64);
     check_width!(f32);
     allocating
+}
+
+/// A contiguous C2C entry warmed on a buffer of one FFTW alignment class
+/// serves a buffer of the other: the first call there plans and allocates
+/// nothing (#260). The two buffers start 8 bytes apart, so their addresses
+/// differ modulo every FFTW SIMD alignment (16, 32 or 64 bytes) and at most one
+/// has class 0; which one does not depend on where the allocator put them.
+#[cfg(feature = "fftw")]
+fn check_fftw_other_alignment_class(provider: &tenferro_fft::Fftw) {
+    use num_complex::Complex32;
+
+    // 300 lanes of length 64 take a batched plan and a per-lane remainder plan.
+    let shape = [64usize, 300];
+    let count: usize = shape.iter().product();
+    let options = FftOptions::default().axis(0);
+    let mut engine = CpuEngine::serial();
+    provider.install(&mut engine);
+
+    macro_rules! check {
+        ($complex:ty, $real:ty, $tolerance:expr) => {{
+            let values: Vec<$complex> = (0..count)
+                .map(|i| <$complex>::new((i % 17) as $real, (i % 5) as $real))
+                .collect();
+            let input = Tensor::from_vec_col_major(shape, values.clone()).unwrap();
+            let expected = FftExecutor::default()
+                .fft_with(&input, &options, &mut CpuEngine::serial())
+                .unwrap();
+            let expected = expected.as_slice::<$complex>().unwrap();
+            // Reals of backing storage, so a view can start 8 bytes in.
+            let step = 8 / std::mem::size_of::<$real>();
+            for (warm, other) in [(0, step), (step, 0)] {
+                let mut storage: Vec<$real> = vec![0.0; 2 * count + step];
+                let mut executor = FftExecutor::default();
+                let mut run = |start: usize, executor: &mut FftExecutor, measured: bool| {
+                    let reals = &mut storage[start..start + 2 * count];
+                    // SAFETY: `Complex<T>` is two `T`s with the alignment of
+                    // `T`, and `reals` holds exactly `count` such pairs.
+                    let slice: &mut [$complex] =
+                        unsafe { std::slice::from_raw_parts_mut(reals.as_mut_ptr().cast(), count) };
+                    slice.copy_from_slice(&values);
+                    let address = slice.as_ptr() as usize;
+                    let call = || {
+                        let view =
+                            TypedTensorViewMut::from_slice(shape, [1, 64], 0, slice).unwrap();
+                        let data = TypedTensorWrite::from_view(view).into_tensor_write();
+                        executor.fft_in_place(data, &options, &mut engine).unwrap();
+                    };
+                    let allocations = if measured {
+                        measure(call).0
+                    } else {
+                        let mut call = call;
+                        call();
+                        0
+                    };
+                    // SAFETY: as above; the view borrowing the slice is gone.
+                    let output: &[$complex] =
+                        unsafe { std::slice::from_raw_parts(reals.as_ptr().cast(), count) };
+                    for (a, e) in output.iter().zip(expected) {
+                        assert!(
+                            (a - e).norm() <= $tolerance * (1.0 + e.norm()),
+                            "{a} != {e}"
+                        );
+                    }
+                    (address, allocations)
+                };
+                let (warmed, _) = run(warm, &mut executor, false);
+                let before = executor.cache_stats();
+                let (first, allocations) = run(other, &mut executor, true);
+                let after = executor.cache_stats();
+                assert_ne!(warmed % 16, first % 16, "the buffers share a class");
+                let label = format!(
+                    "{} warmed at byte {}",
+                    stringify!($complex),
+                    warm * 8 / step
+                );
+                assert_eq!(
+                    (after.entries, after.misses),
+                    (before.entries, before.misses),
+                    "{label}: the other class planned"
+                );
+                assert_eq!(allocations, 0, "{label}: the other class allocated");
+            }
+        }};
+    }
+    check!(Complex64, f64, 1e-12);
+    check!(Complex32, f32, 1e-5);
 }
 
 fn check_r2r_and_dht_allocations(engines: &mut [CpuEngine]) {

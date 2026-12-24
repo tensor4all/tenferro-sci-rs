@@ -2498,6 +2498,18 @@ CPython 3.12. None is reported upstream.
 - **Cause:** `_deBoor_D` (`__fitpack.cc`) loops `j` from `k - nu + 1`, a non-positive number for `nu > k`, and passes
   `j * sizeof(double)` to `memcpy`; `py_evaluate_spline` only rejects `nu < 0`.
 - **Here:** every `nu > k` evaluates to zero (the value is the zero polynomial's); the reference rows stop at `nu = k + 1`.
+- The same holds for `RegularGridInterpolator(..., method="cubic")(xi, nu=(5, 0))` (`NdBSpline`, `evaluate_ndbspline`):
+  `nu = (4, 0)` returns zeros, `(5, 0)` aborts with the same message and `(6, 0)` segfaults.
+
+### `RegularGridInterpolator` `pchip` and `*_legacy` raise for a NaN or infinite query in two or more dimensions
+
+- **Evidence:** with a 7 x 7 grid and `method="pchip"` (or `"cubic_legacy"`, `"quintic_legacy"`), `bounds_error=False`,
+  `fill_value=None`: `interp([[1.0, nan]])` raises ``ValueError: `y` must contain only finite values.`` (legacy: `Array must
+  not contain infs or nans.`), although `__call__` means to return NaN (`# f(nan) = nan, if any`). `[[nan, 1.0]]`
+  returns NaN, as does 1-D. A finite `fill_value` does not help: one such point makes the whole batch raise.
+- **Cause:** `_evaluate_spline` interpolates the last axis first and passes its NaN result as data to the next fit.
+- **Upstream:** not reported.
+- **Here:** NaN, or `fill_value` for an out-of-bounds point.
 
 ### `make_interp_spline` accepts a last abscissa past the base interval and then writes out of bounds
 
@@ -2526,10 +2538,27 @@ CPython 3.12. None is reported upstream.
   points and the process aborts after the call returns (`corrupted size vs. prev_size`).
 - **Cause:** as for `make_interp_spline` above, the test uses `t[-k]` instead of `t[len(t) - k - 1]`;
   `_find_interval(..., extrapolate=0)` returns `-1` for such a point and `norm_eq_lsq` (`__fitpack.cc`) indexes the band
-  and the right-hand side with `left - k + r`, a negative row. The `qr` method has the same test and its own compiled
-  loop (`data_matrix`).
+  and the right-hand side with `left - k + r`, a negative row. The `qr` method has the same test, but its compiled
+  loop (`data_matrix`) checks the interval and raises `RuntimeError: find_interval: out of bounds` instead.
 - **Here:** every point must lie in `t[k] ..= t[n]` for every `k`, otherwise `BSplineError::OutOfBounds`. The two cases
   are rows of `lsq.csv` that record only the Rust error (SciPy is not run on them).
+
+### `make_lsq_spline(method="qr")` does not report a rank-deficient problem
+
+- **Evidence:** `method="qr"` is SciPy's default. With fewer distinct abscissae than basis functions, or a basis
+  function without data, it returns without error or warning. `make_lsq_spline([.5, .5, .5], [1, 2, 3], [0, 0, 1, 1], 1)`
+  gives `c = [-2.2e16, 2.2e16]`; `x = repeat(linspace(0, 1, 5), 4)`, `y = arange(20)`, `t = [0]*4 + [.2, .4, .6, .8] + [1]*4`,
+  `k = 3` gives coefficients up to `1.4e17`; `x = [.1, .2, .3, .4, 2.5]`, `t = [0, 0, 1, 2, 3, 3]`, `k = 1` gives
+  `[nan, nan, -inf, inf]`; all weights zero gives all NaN. With no point in the first knot interval
+  (`x = linspace(2, 3, 12)`, `y = arange(12)`, `t = [0]*4 + [1, 2] + [3]*4`) the coefficients are finite and look
+  reasonable although the first two columns of the matrix are zero. Only fewer points than coefficients raises
+  (`ValueError: nc = 10 > m = 6`).
+- **Cause:** `fpback` (`__fitpack.cc`) divides by the diagonal of `R` without a test, and nothing checks the
+  Schoenberg-Whitney conditions. A diagonal that is zero in exact arithmetic is often a rounding-level number. In the
+  last case `qr_reduce` is called with `startrow = 1`, which takes row 0 to start in column 0 whatever its offset is.
+- **Here:** the Schoenberg-Whitney condition is tested on the data, and a violation is
+  `BSplineError::RankDeficient`; so are an exactly zero diagonal and a non-finite coefficient. The rows `err_*` of
+  `lsq_qr.csv` with that error record what SciPy did (`no error raised` or its exception).
 
 ### `make_smoothing_spline` discards the imaginary part of complex `y`
 
@@ -2666,3 +2695,167 @@ CPython 3.12. None is reported upstream.
   `tests/complex_misc.rs` checks the four xsref rows with `x < 0` against mpmath
   instead of xsref's value (`known_xsf_disagreement`) and every other row against
   both.
+
+## SciPy: real `jvp` rounds the shifted order next to a negative integer
+
+- **Affects:** SciPy 1.16.3 `scipy.special.jvp` (`_bessel_diff_formula`), and the
+  same sum in `yvp`, `ivp`, `kvp`, `h1vp`, `h2vp`.
+- **Cause:** the orders `v - n + 2i` are formed in binary64. For `v = 1e-17`,
+  `v - 1` is `-1`, but `J_v` is very sensitive to the order next to a negative
+  integer.
+- **Evidence** (mpmath 1.3.0): `jvp(1e-17, 1e-8, 1)` is `-3.9999999999999994e-9`,
+  SciPy gives `-5e-9`; `jvp(1e-17, 1e-8, 3)` is `2e7`, SciPy gives `3.75e-9`.
+- **Upstream:** not reported.
+- **Here:** the real `jvp` takes the reflection factors of such a term from the
+  unrounded `v`. The complex derivatives round as SciPy does (documented on
+  `complex::jvp`). `tests/bessel_derivatives.rs` checks these rows against
+  mpmath; `scipy_ok = 0` keeps them out of the parity check.
+
+## SciPy: `jvp(100, 0.1, 1)` is off by `2.3e-6` relative
+
+- **Affects:** SciPy 1.16.3 `scipy.special.jvp` with real argument.
+- **Evidence** (mpmath 1.3.0): `jvp(100, 0.1, 1)` is `8.452512350706647e-286`,
+  SciPy gives `8.45251444291437e-286`. The terms are `scipy.special.jv` values.
+- **Upstream:** not reported.
+- **Here:** the terms are `tsci_specials::jv`; the row is checked against mpmath
+  and excluded from the parity check.
+
+## SciPy 1.16.3: `lmbda` crashes or returns wrong values
+
+- **Affects:** `scipy.special.lmbda` 1.16.3 (x86_64 Linux wheel, Python 3.12).
+- **Cause:** not analysed beyond the observed values; the routines are
+  specfun's `lamv` (non-integer `v`) and `lamn` (integer `v`).
+- **Evidence** (mpmath values from `scripts/gen_lmbda_reference.py`):
+  - A non-integer `v` segfaults the interpreter: `lmbda(2.5, nan)`,
+    `lmbda(2.5, inf)`, `lmbda(2.5, -inf)` and `lmbda(3.5, 1e15)`.
+  - `lmbda(0, 1e4)` and `lmbda(0, 1e6)` are NaN; the values are
+    `J_0(x)` = -0.0071 and 0.00033.
+  - Where `J_u(x)` underflows the entries are 0: `lmbda(500.5, 67)` entries
+    499 and 500 are 0 (they are 0.106), and so is entry 1000 of
+    `lmbda(1000.25, 20)` (it is 0.905).
+  - For `0 < abs(x) < 1e-100` or `x = 0` and integer `v`: `Lambda_1'` is 0.5
+    (it is `-x/4`), and at `x = 1e-300` `Lambda_1` and `Lambda_2` are 0 (they
+    are 1).
+  - For a non-integer `v` and `x < 0` the derivative is that of `abs(x)`
+    (`lmbda(2.5, -1)` = `lmbda(2.5, 1)`), although `Lambda` is even.
+  - `lmbda(v, ±inf)` with integer `v` gives NaN entries.
+- **Upstream:** not reported.
+- **Here:** `tsci_specials::lmbda` returns the mathematical values and limits;
+  `tests/lmbda.rs` lists the finite parity rows it disagrees with.
+
+## few_special_functions 0.2.2: `jahnke_emden::lambda` is NaN at large order
+
+- **Affects:** `tsci_specials::jahnke_emden::lambda` and `lambda_derivative`
+  (re-exports).
+- **Example:** `lambda(500.5, 67.18258702967607)` is NaN; the value is 0.1049.
+- **Cause:** outside its series region it multiplies `J_nu(x)`, which
+  underflows, by `exp(ln Gamma(nu+1) + nu ln(2/x))`, which overflows.
+- **Upstream:** not reported.
+- **Here:** the re-export is unchanged; [`lmbda`](../crates/tsci-specials/src/lmbda.rs)
+  does not use it.
+
+## SciPy 1.16.3 / scipy/xsf: accuracy of the Box-Cox inverses and tiny `lmbda` (#20)
+
+- **Sources:** SciPy v1.16.3 `scipy/special/_boxcox.pxd`; xsf
+  `include/xsf/boxcox.h` at `92888e60c07b78ee6c6709b1d50a4f6079abf43d`.
+  References: mpmath 1.3.0 (`scripts/gen_boxcox_reference.py`, which names
+  each row's divergence). Not reported upstream.
+- **`inv_boxcox1p` returns `y` instead of `e^y - 1`** where
+  `0 < abs(lmbda y) < 1e-154` (SciPy 1.16.3 only; xsf has `expm1`). Example:
+  `inv_boxcox1p(-10, 5e-324)` is `-10`, outside the range of the function; the
+  value is `-0.99995460007023752`. Here: xsf's `expm1`.
+- **Tiny `lmbda` at an infinite logarithm:** for `0 < abs(lmbda) < 1e-19` both
+  return `ln x`, so `boxcox(0, 1e-20)` and `boxcox1p(-1, 1e-20)` are `-inf`
+  and `boxcox(inf, -1e-20)` is `inf`, where the value is `-1/lmbda`. Here: the
+  shortcut is not taken where the value is `-1/lmbda`.
+- **`lmbda y` next to -1:** both inverses evaluate `log1p` of the rounded
+  product. `inv_boxcox(-1/3, 3)`, with `-1/3` rounded to `f64`, is `0`; the
+  value is `(2^-54)^(1/3) = 3.8146972656249999e-6`. Where the exact
+  `1 + lmbda y` is slightly negative and the product rounds to -1, they return
+  the edge value (`0` or `inf`) instead of NaN. Here: for `-2 <= lmbda y < -1/2`
+  and `1 + lmbda y > 0`, `ln(fma(lmbda, y, 1))`; otherwise as upstream, so the
+  edge value is kept where the product rounds to -1 outside the domain.
+- **Subnormal `lmbda y` in `inv_boxcox`:** the product keeps few bits or
+  rounds to 0, so `inv_boxcox(0.3, 5e-324)` is `1` instead of `e^0.3`. Here:
+  `exp(y)` for `abs(lmbda y)` below the normal range.
+
+## SciPy 1.16.3: `y0_zeros` returns `Y_0'` with the wrong sign (#99)
+
+- **Affects:** SciPy 1.16.3 `scipy.special.y0_zeros` (`scipy/special/_basic.py`, specfun `cyzo`).
+- **Observed:** the documentation says that the second array is `Y_0'(z0) = -Y_1(z0)`, but it is
+  `Y_1(z0)`: `y0_zeros(1)` gives -0.8794208 at `z0 = 0.8935770`.
+- **Evidence:** mpmath 1.3.0 gives `Y_0'(z0) = 0.8794208024971948`. `Y_0` rises from `-∞` through its
+  first zero, so the derivative there is positive. `y1_zeros` and `y1p_zeros` have the right sign.
+- **Upstream:** not reported.
+- **Here:** `y0_zeros` returns `Y_0'(z0)` (`tests/bessel_zeros.rs`, against mpmath).
+
+## SciPy 1.16.3 and scipy/xsf: `itstruve0`, `it2struve0`, `itmodstruve0` lose accuracy at moderate and large `x`
+
+- **Affects:** SciPy 1.16.3 `scipy.special.itstruve0`, `it2struve0`, `itmodstruve0`; `it2struve0`
+  also in xsf `31177fd9` (`include/xsf/cpu/struve.h`, `detail::itth0`).
+- **Evidence** (relative errors of SciPy 1.16.3 against `scripts/gen_struve_integrals_reference.py`,
+  mpmath 1.3.0):
+  - `itstruve0`: 3.3e-8 at 25, 5.8e-6 at 30, and wrong above 30: `itstruve0(31)` is 5.5327 instead
+    of 2.9462, `itstruve0(700)` is -7.918 instead of 4.986.
+  - `it2struve0`: 4.0e-8 at 24, 1.2e-7 at 29.5, 5.8e-10 at 700.
+  - `itmodstruve0`: 1.8e-8 at 20.5, 6.0e-10 at 31, 1.9e-14 at 77. It is `inf` at 711.5, where the
+    value is 1.4987e307.
+- **Cause:** for `it2struve0`, polynomials with 5 to 7 significant digits above `x = 24.5` and an
+  alternating series that cancels by about `exp(x)` below. The latter also limits `itstruve0` below 30.
+- **Upstream:** xsf `31177fd9` has regression tests for the corrected `itstruve0` above 30
+  (`test_itstruve0.cpp`) and for `itmodstruve0` (scipy/xsf#400). `it2struve0`: not reported.
+- **Here:** independent algorithms, `16 ε` for every `x` (`src/generic/struve_integrals.rs`).
+  `tests/struve_integrals.rs` compares with SciPy only where SciPy is right, to its accuracy.
+
+## scipy/xsref: the `it2struve0` table holds another integral
+
+- **Affects:** xsref `c5fde949`, `scipy_special_tests/it2struve0`.
+- **Evidence:** the table has 0.6135989761565441 at `x = 1`, which is `∫_0^1 H_0(t)/t dt`.
+  SciPy defines `it2struve0(x) = ∫_x^∞ H_0(t)/t dt`, 0.9571973506383524 at 1 (the two add to
+  `π/2`). The tolerances, 0.56 to 4.6, accept xsf's values, so the table checks nothing.
+- **Upstream:** not reported.
+- **Here:** `tests/struve_integrals.rs` compares `π/2 - it2struve0(x)` with the table, to 4 ulp.
+
+## SciPy 1.16.3 / scipy/xsf: real `airy` and `airye` at large arguments (#13)
+
+- **Sources:** SciPy v1.16.3 with xsf `33768a09623689efdf7bcaf0afa167341dda0758`
+  (`include/xsf/airy.h`, `amos.h`); xsf
+  `92888e60c07b78ee6c6709b1d50a4f6079abf43d`. References: mpmath 1.3.0
+  (`scripts/gen_airy_reference.py`). Not reported.
+- **Phase below `-10` (SciPy only):** SciPy's `airy` calls AMOS there.
+  `airy(-1e5)` gives `Ai = -0.013152978696459166`; the value is
+  `-0.013152978737498166`. From `abs(x) = 2^20` it returns NaN for every
+  output. Already changed upstream (xsf `92888e60` keeps Cephes down to
+  `-2^34`). Here: the newer xsf.
+- **Range at positive `x` (both):** AMOS treats `zeta` above about `700.9` as
+  out of range although the values are representable. `airy(104)` gives
+  `Ai = Ai' = 0` and `Bi = Bi' = NaN`; mpmath gives a subnormal `Ai` and a
+  finite `Bi` near `1e306`. Larger `x` gives NaN for `Bi`, `Bi'` where the value
+  is `+inf`, and from the range gate (`2^20` in SciPy 1.16.3, `2^34` in the
+  newer xsf) every output is NaN, also from `airye`, whose values are of order
+  `x^(±1/4)`. Here: `f64` evaluates DLMF 9.7.5 to 9.7.8 above `x = 103`
+  (`airy`) and above the gate (`airye`).
+
+## SciPy 1.16.3 / scipy/xsf: `gdtrib` returns wrong shapes outside the ordinary range (#14)
+
+- **Sources:** SciPy v1.16.3 `gdtrib`, which is xsf `include/xsf/cdflib.h`
+  (`gdtrib` is the same in SciPy's pin `33768a09623689efdf7bcaf0afa167341dda0758`
+  and in `92888e60c07b78ee6c6709b1d50a4f6079abf43d`). References: mpmath 1.3.0
+  (`scripts/gen_gdtrib_reference.py`, tables `tests/data/gdtrib*.csv`). Not
+  reported upstream.
+- **Underflowing `a x`:** `gdtrib(1e-200, 0.5, 1e-200)` is `0`; the shape is
+  about `7.5e-4` (`ln(1/2) / ln(1e-400)`). `gdtrib(1e-300, p, 1e-300)` likewise.
+- **Subnormal `p`:** `gdtrib(1, 5e-324, 1)` is `171.42989342714588`; the value
+  is `177.14668035587417` (3 %; up to 5 % on the tables' rows).
+- **Far lower tail at a large shape:** `gdtrib(1, 1e-10, 1e6)` is
+  `1006368.4148838023`; the value is `1006368.4149331182` (4.9e-11 relative,
+  and 7e-7 at `x = 1e12`). cephes stops its lower series after 2000 terms,
+  which is consistent with this; the cause was not traced.
+- **`x` next to overflow:** `gdtrib(1, 0.5, 1.7e308)` is
+  `2.5329366756533707e305`; the value is `1.7e308` to `f64` precision. Cause
+  not traced.
+- **Here:** the `f64` path works from `ln a + ln x` below `a x = 2^-800`,
+  solves a subnormal `p` with scaled probabilities, and uses this crate's
+  `gammainc`, which matches mpmath on all these rows.
+  `tests/data/gdtrib_scipy_differences.csv` lists the 61 table rows that differ
+  from SciPy for the last three reasons (parity only).

@@ -25,7 +25,7 @@ einsum extension ops. The generated
 error, and omission contract of each entry.
 
 When working from a local `tenferro-sci-rs` checkout, use a local path for
-`tenferro-einsum` alongside the released `0.16.0` core crates from crates.io.
+`tenferro-einsum` alongside the released `0.17.0` core crates from crates.io.
 For a scratch crate created directly inside the `tenferro-sci-rs` checkout,
 include an empty `[workspace]` table so Cargo does not try to enroll it in the
 parent workspace:
@@ -38,13 +38,13 @@ Then add the dependencies:
 
 ```toml
 [dependencies]
-tenferro-runtime = "0.16.0"
-tenferro-tensor = "0.16.0"
-tenferro-cpu = "0.16.0"
+tenferro-runtime = "0.17.0"
+tenferro-tensor = "0.17.0"
+tenferro-cpu = "0.17.0"
 tenferro-einsum = { path = "../crates/tenferro-einsum", features = ["autodiff"] }
 
 # Only needed for EagerTensor/autodiff examples.
-tenferro-ad = "0.16.0"
+tenferro-ad = "0.17.0"
 num-complex = "0.4"
 ```
 

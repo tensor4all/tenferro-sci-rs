@@ -66,6 +66,11 @@ mod ik_tables;
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod large_order;
 
+/// `(Bi(t), Bi'(t))` in two words at the node `t = -30 + j/4`, `j <= 240`.
+pub(super) fn airy_bi_node(j: usize) -> ((f64, f64), (f64, f64)) {
+    large_order::AIRY_BI[j]
+}
+
 use super::reduce::reduce_2pi;
 use super::tables::EULER_GAMMA;
 use super::{add, div, div_tiny, ln, mul, sqrt};

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use tenferro_ad::extension::ExtensionOp;
 use tenferro_ad::semantic_extension::{
     AdValue, ResidualSpec, SemanticAdError, SemanticAdRuleRole, SemanticExtensionRegistryError,
     SemanticExtensionRuleSet, SemanticLinearTransposeRequest, SemanticLinearTransposeRule,
@@ -17,8 +18,9 @@ use crate::{SpecialOp, SPECIAL_EXTENSION_FAMILY_ID};
 /// Return the semantic-program AD rule set for [`SpecialOp`].
 ///
 /// The one rule registers definitional linearization, its linear transpose and
-/// the direct primal VJP for the whole family. Every rule reads the primal
-/// input `x`; the scaled Bessel rules also read the saved primal output 0.
+/// the direct primal VJP for the whole family. Every reverse rule reads the
+/// primal input `x`; only those of [`SpecialOp::I0e`] and [`SpecialOp::I1e`]
+/// also read the saved primal output 0, so only they declare it as a residual.
 ///
 /// # Errors
 ///
@@ -44,8 +46,30 @@ pub fn semantic_ad_rules() -> Result<SemanticExtensionRuleSet, SemanticExtension
 #[derive(Debug)]
 struct SpecialAdRule;
 
-fn payload(op: &dyn tenferro_ad::extension::ExtensionOp) -> Option<SpecialOp> {
+fn payload(op: &dyn ExtensionOp) -> Option<SpecialOp> {
     op.as_any().downcast_ref::<SpecialOp>().copied()
+}
+
+/// Whether the derivative of `op` reads the saved primal output 0.
+fn reads_output(op: SpecialOp) -> bool {
+    match op {
+        SpecialOp::I0e | SpecialOp::I1e => true,
+        SpecialOp::Lgamma | SpecialOp::Digamma | SpecialOp::Polygamma(_) => false,
+    }
+}
+
+/// The conservative mask covering every op of the family.
+fn family_mask() -> ResidualSpec {
+    ResidualSpec::input(0).with_output(0)
+}
+
+/// The residuals of one op, falling back to [`family_mask`] for a payload
+/// that is not a [`SpecialOp`].
+fn op_mask(op: &dyn ExtensionOp) -> ResidualSpec {
+    match payload(op) {
+        Some(op) if !reads_output(op) => ResidualSpec::input(0),
+        _ => family_mask(),
+    }
 }
 
 impl SemanticLinearizeRule for SpecialAdRule {
@@ -64,7 +88,8 @@ impl SemanticLinearizeRule for SpecialAdRule {
             AdValue::Value(tangent) => {
                 let x = request.primal_inputs()[0];
                 let output = request.primal_outputs()[0];
-                let gradient = gradient(builder, op, x, output, SemanticAdRuleRole::Linearize)?;
+                let gradient =
+                    gradient(builder, op, x, Some(output), SemanticAdRuleRole::Linearize)?;
                 AdValue::Value(builder.add_op(CoreSemanticOp::Mul, &[tangent, gradient])?[0])
             }
         };
@@ -78,7 +103,11 @@ impl SemanticLinearTransposeRule for SpecialAdRule {
     }
 
     fn residual_mask(&self) -> ResidualSpec {
-        ResidualSpec::input(0).with_output(0)
+        family_mask()
+    }
+
+    fn residual_mask_for_op(&self, op: &dyn ExtensionOp) -> ResidualSpec {
+        op_mask(op)
     }
 
     fn linear_transpose(
@@ -92,7 +121,9 @@ impl SemanticLinearTransposeRule for SpecialAdRule {
                 builder,
                 op,
                 request.primal_input_value(0)?,
-                request.primal_output_value(0)?,
+                reads_output(op)
+                    .then(|| request.primal_output_value(0))
+                    .transpose()?,
                 request.cotangent_outputs()[0],
                 SemanticAdRuleRole::LinearTranspose,
             )?
@@ -109,7 +140,11 @@ impl SemanticPrimalVjpRule for SpecialAdRule {
     }
 
     fn residual_mask(&self) -> ResidualSpec {
-        ResidualSpec::input(0).with_output(0)
+        family_mask()
+    }
+
+    fn residual_mask_for_op(&self, op: &dyn ExtensionOp) -> ResidualSpec {
+        op_mask(op)
     }
 
     fn primal_vjp(
@@ -123,7 +158,9 @@ impl SemanticPrimalVjpRule for SpecialAdRule {
                 builder,
                 op,
                 request.primal_input_value(0)?,
-                request.primal_output_value(0)?,
+                reads_output(op)
+                    .then(|| request.primal_output_value(0))
+                    .transpose()?,
                 request.cotangent_outputs()[0],
                 SemanticAdRuleRole::PrimalVjp,
             )?
@@ -138,7 +175,7 @@ fn vjp(
     builder: &mut SemanticProgramBuilder,
     op: SpecialOp,
     x: ProgramValue,
-    output: ProgramValue,
+    output: Option<ProgramValue>,
     cotangent: AdValue,
     role: SemanticAdRuleRole,
 ) -> Result<AdValue, SemanticAdError> {
@@ -153,11 +190,13 @@ fn vjp(
 
 /// The analytic derivative of `op` at `x`, built from extension and core
 /// semantic operations.
+///
+/// `output` must be present for the ops selected by [`reads_output`].
 fn gradient(
     builder: &mut SemanticProgramBuilder,
     op: SpecialOp,
     x: ProgramValue,
-    output: ProgramValue,
+    output: Option<ProgramValue>,
     role: SemanticAdRuleRole,
 ) -> Result<ProgramValue, SemanticAdError> {
     match op {
@@ -173,6 +212,7 @@ fn gradient(
         }
         SpecialOp::I0e => {
             // i0e'(x) = i1e(x) - sign(x) i0e(x); `output` is the saved i0e(x).
+            let output = saved(output)?;
             let i1e = extension(builder, SpecialOp::I1e, x)?;
             let sign = builder.add_op(CoreSemanticOp::Sign, &[x])?[0];
             let product = builder.add_op(CoreSemanticOp::Mul, &[sign, output])?[0];
@@ -184,6 +224,7 @@ fn gradient(
             // rounds to zero (including subnormal x), so use the even Taylor
             // expansion 1/2 - |x| + 15/16 x^2 below 1e-8 (truncation error
             // O(x^3)).
+            let output = saved(output)?;
             let i0e = extension(builder, SpecialOp::I0e, x)?;
             let sign = builder.add_op(CoreSemanticOp::Sign, &[x])?[0];
             let quotient = builder.add_op(CoreSemanticOp::Div, &[output, x])?[0];
@@ -204,6 +245,10 @@ fn gradient(
             Ok(builder.add_op(CoreSemanticOp::Select, &[is_small, small, formula])?[0])
         }
     }
+}
+
+fn saved(output: Option<ProgramValue>) -> Result<ProgramValue, SemanticAdError> {
+    output.ok_or_else(|| unsupported("the saved primal output 0 is missing"))
 }
 
 fn extension(

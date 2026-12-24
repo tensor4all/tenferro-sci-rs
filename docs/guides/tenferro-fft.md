@@ -21,7 +21,7 @@ work with the lower-level extension machinery directly.
 ## Setup
 
 When working from a local `tenferro-sci-rs` checkout, use a local path for
-`tenferro-fft` alongside the released `0.16.0` core crates from crates.io. For
+`tenferro-fft` alongside the released `0.17.0` core crates from crates.io. For
 a scratch crate created directly inside the `tenferro-sci-rs` checkout, include
 an empty `[workspace]` table:
 
@@ -34,10 +34,10 @@ Then add the dependencies:
 ```toml
 [dependencies]
 num-complex = "0.4"
-tenferro-runtime = "0.16.0"
-tenferro-tensor = "0.16.0"
-tenferro-cpu = "0.16.0"
-tenferro-ad = "0.16.0"
+tenferro-runtime = "0.17.0"
+tenferro-tensor = "0.17.0"
+tenferro-cpu = "0.17.0"
+tenferro-ad = "0.17.0"
 tenferro-fft = { path = "../crates/tenferro-fft", features = ["autodiff"] }
 ```
 
@@ -65,8 +65,8 @@ both the FFT extension and its provider:
 
 ```toml
 [dependencies]
-tenferro-fft = { version = "0.16", features = ["cuda"] }
-tenferro-gpu = { version = "0.16", default-features = false, features = ["cuda"] }
+tenferro-fft = { version = "0.17", features = ["cuda"] }
+tenferro-gpu = { version = "0.17", default-features = false, features = ["cuda"] }
 ```
 
 The CUDA provider needs a compatible NVIDIA toolkit and driver. Set
