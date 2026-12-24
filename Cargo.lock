@@ -2017,7 +2017,10 @@ dependencies = [
  "krylov",
  "num-complex",
  "num-traits",
+ "tenferro-ad",
  "tenferro-cpu",
+ "tenferro-einsum",
+ "tenferro-runtime",
  "tenferro-tensor",
  "thiserror 2.0.21",
 ]

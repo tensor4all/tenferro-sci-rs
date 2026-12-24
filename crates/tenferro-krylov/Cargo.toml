@@ -13,8 +13,11 @@ categories = ["mathematics", "science"]
 krylov.workspace = true
 num-complex.workspace = true
 num-traits.workspace = true
+tenferro-runtime.workspace = true
 tenferro-tensor.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+tenferro-ad = { workspace = true, default-features = true }
 tenferro-cpu = { workspace = true, default-features = true }
+tenferro-einsum = { workspace = true, features = ["autodiff"] }
