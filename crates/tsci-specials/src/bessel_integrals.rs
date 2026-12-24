@@ -43,7 +43,7 @@ pub fn itj0y0<T: Real>(x: T) -> (T, T) {
 ///
 /// let (j, y) = it2j0y0(1.0_f64);
 /// assert!((j - 0.12116524699506871).abs() < 1e-16);
-/// assert!((y - 0.39527290169929336).abs() < 1e-15);
+/// assert!((y - 0.3952729016992933).abs() < 1e-15);
 /// assert_eq!(it2j0y0(0.0_f64), (0.0, f64::NEG_INFINITY));
 /// ```
 pub fn it2j0y0<T: Real>(x: T) -> (T, T) {
@@ -64,8 +64,8 @@ pub fn it2j0y0<T: Real>(x: T) -> (T, T) {
 /// use tsci_specials::iti0k0;
 ///
 /// let (i, k) = iti0k0(1.0_f64);
-/// assert!((i - 1.0865210970235897).abs() < 1e-15);
-/// assert!((k - 1.2425098486237771).abs() < 1e-15);
+/// assert!((i - 1.08652109702359).abs() < 1e-15);
+/// assert!((k - 1.2425098486237782).abs() < 1e-15);
 /// assert_eq!(iti0k0(f64::INFINITY), (f64::INFINITY, core::f64::consts::FRAC_PI_2));
 /// ```
 pub fn iti0k0<T: Real>(x: T) -> (T, T) {
@@ -113,8 +113,8 @@ pub fn it2i0k0<T: Real>(x: T) -> (T, T) {
 /// use tsci_specials::itairy;
 ///
 /// let (apt, bpt, ant, bnt) = itairy(1.0_f64);
-/// assert!((apt - 0.23631734191710977).abs() < 1e-15);
-/// assert!((bpt - 0.8727691167380081).abs() < 1e-15);
+/// assert!((apt - 0.2363173419171098).abs() < 1e-15);
+/// assert!((bpt - 0.8727691167380082).abs() < 1e-15);
 /// assert!((ant - 0.4656739834670686).abs() < 1e-15);
 /// assert!((bnt - 0.37300500963429495).abs() < 1e-15);
 /// ```

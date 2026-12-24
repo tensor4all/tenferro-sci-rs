@@ -1231,6 +1231,33 @@ fn dogleg(factor: &HybridFactor, diag: &[f64], delta: f64) -> Vec<f64> {
     gn
 }
 
+/// The `hybrd`/`hybrj` stop tests after a trial step; several can hold at once.
+struct HybridStopTests {
+    converged: bool,
+    max_evaluations: bool,
+    xtol_too_small: bool,
+    slow_jacobian: bool,
+    slow_iteration: bool,
+}
+
+fn hybrid_stop_info(tests: &HybridStopTests) -> Option<HybridInfo> {
+    // MINPACK returns on convergence (1) before the other tests. It then assigns
+    // `info` in increasing order, so the highest code that holds wins.
+    if tests.converged {
+        Some(HybridInfo::Converged)
+    } else if tests.slow_iteration {
+        Some(HybridInfo::SlowIterationProgress)
+    } else if tests.slow_jacobian {
+        Some(HybridInfo::SlowJacobianProgress)
+    } else if tests.xtol_too_small {
+        Some(HybridInfo::XtolTooSmall)
+    } else if tests.max_evaluations {
+        Some(HybridInfo::MaxEvaluations)
+    } else {
+        None
+    }
+}
+
 /// MINPACK's `hybrd`/`hybrj` Powell hybrid driver, with colmat QR refreshes and
 /// Broyden rank-one Jacobian updates between refreshes.
 pub(crate) fn hybrid<F>(
@@ -1366,9 +1393,11 @@ where
                 delta = options.factor;
             }
         }
+        // A zero column counts as one only when `diag` is initialised above;
+        // the later updates use the plain norm, as MINPACK does.
         if options.diag.is_none() {
             for (d, &colnorm) in diag.iter_mut().zip(&factor.column_norms) {
-                *d = d.max(if colnorm == 0.0 { 1.0 } else { colnorm });
+                *d = d.max(colnorm);
             }
         }
 
@@ -1461,19 +1490,13 @@ where
                 nslow2 = 0;
             }
 
-            let info = if delta <= options.xtol * xnorm || fnorm == 0.0 {
-                Some(HybridInfo::Converged)
-            } else if nfev >= max_nfev {
-                Some(HybridInfo::MaxEvaluations)
-            } else if 0.1 * (0.1 * delta).max(pnorm) <= EPS * xnorm {
-                Some(HybridInfo::XtolTooSmall)
-            } else if nslow2 == 5 {
-                Some(HybridInfo::SlowJacobianProgress)
-            } else if nslow1 == 10 {
-                Some(HybridInfo::SlowIterationProgress)
-            } else {
-                None
-            };
+            let info = hybrid_stop_info(&HybridStopTests {
+                converged: delta <= options.xtol * xnorm || fnorm == 0.0,
+                max_evaluations: nfev >= max_nfev,
+                xtol_too_small: 0.1 * (0.1 * delta).max(pnorm) <= EPS * xnorm,
+                slow_jacobian: nslow2 == 5,
+                slow_iteration: nslow1 == 10,
+            });
             if let Some(info) = info {
                 return Ok(HybridReport {
                     x,
@@ -1632,6 +1655,38 @@ mod tests {
         let expected_legacy = (legacy_probe * legacy_probe - f0[0]) / legacy_h;
         assert_eq!(legacy_jac[0], expected_legacy);
         assert_eq!(legacy_calls, 1);
+    }
+
+    #[test]
+    fn hybrid_stop_info_uses_minpack_sequential_priority() {
+        use HybridInfo::*;
+        let order = [
+            MaxEvaluations,
+            XtolTooSmall,
+            SlowJacobianProgress,
+            SlowIterationProgress,
+        ];
+        // Every combination of the five tests: convergence returns at once, and
+        // otherwise the last MINPACK assignment (code 5 over 4 over 3 over 2) wins.
+        for mask in 0..32u32 {
+            let holds = |bit: u32| mask & (1 << bit) != 0;
+            let tests = HybridStopTests {
+                converged: holds(0),
+                max_evaluations: holds(1),
+                xtol_too_small: holds(2),
+                slow_jacobian: holds(3),
+                slow_iteration: holds(4),
+            };
+            let expected = if holds(0) {
+                Some(Converged)
+            } else {
+                (1..5)
+                    .rev()
+                    .find(|&bit| holds(bit))
+                    .map(|bit| order[bit as usize - 1])
+            };
+            assert_eq!(hybrid_stop_info(&tests), expected, "mask {mask:05b}");
+        }
     }
 
     #[test]

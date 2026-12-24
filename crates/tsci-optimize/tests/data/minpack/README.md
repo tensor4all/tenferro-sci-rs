@@ -299,10 +299,10 @@ quantities that belong to the null direction are pure rounding:
 
 | | SciPy 1.16.3 | Rust |
 | --- | ---: | ---: |
-| `R[4,4]` | `5.23e-17` | `-2.44e-17` |
-| `(Qᵀf)[4]` | `2.22e-16` | `-2.22e-16` |
+| `R[3,3]` | `5.23e-17` | `-2.44e-17` |
+| `(Qᵀf)[3]` | `2.22e-16` | `-2.22e-16` |
 | null component of the Newton step (their quotient) | `4.25` | `9.10` |
-| first trial `x[2]`, `x[4]` | `6.247`, `-4.247` | `11.096`, `-9.096` |
+| first trial `x[1]`, `x[3]` | `6.247`, `-4.247` | `11.096`, `-9.096` |
 
 The dogleg code follows MINPACK, including the replacement of an exactly zero
 diagonal entry of `R` by `eps` times the largest entry of its column. Neither
@@ -328,7 +328,7 @@ Rust 19 to 25. So 21 against 25 is one draw from overlapping distributions.
 
 Single rows can still differ. From `[0.5, 0.5]` in the product system (rows
 `094`, `095`) SciPy needs 6 and 4 calls and Rust 19 and 15: MINPACK's QR happens
-to leave `R[2,2]` and `(Qᵀf)[2]` exactly zero, so its replacement rule gives a
+to leave `R[1,1]` and `(Qᵀf)[1]` exactly zero, so its replacement rule gives a
 zero null step, while colmat leaves `-7.9e-17`. Under the jitter above SciPy
 takes 9 to 18 and 6 to 15 calls there.
 
@@ -366,3 +366,33 @@ Next to `[4, 0, 0, 0]` with the zeros kept exact (rows `010`, `011`), the rates 
 differ: 25 of 2000 Rust runs and no SciPy run were above `1e-8`. With
 MINPACK's order of floating-point operations and the control flow unchanged, Rust
 gives SciPy's results there, so the difference is rounding.
+
+## Scaling update and stop-code priority (#279)
+
+`hybrid_stop_scaling.csv` comes from
+`scripts/gen_minpack_hybrid_stop_scaling_reference.py` (SciPy 1.16.3, NumPy
+2.3.5, Python 3.12). `tests/minpack_hybrid_stop_scaling.rs` runs the rows. With
+`h = x1^2` for `x1 > 0`, else `0`:
+
+- `path`: `x0^3 + x0 - 1 + 1e-3 h = 0`, `1e-3 (h - 0.75 + x0) = 0`. The system
+  has a root. For `x1 <= 0` the second column is zero, and elsewhere its norm is
+  below one. A scale raised to 1 there changes the trust region by orders of
+  magnitude: before the fix these starts ended with status 5 instead of 1.
+- `no_root`: the same with `1e-3 (h - 0.25) + 1e-3 x0` as second equation, which
+  has no root. Before the fix these two starts reported convergence. Only status
+  and success are compared.
+- `stop`: one unknown without a real root, with `max_nfev` set to the evaluation
+  at which status 4 or 5 fires, so that code 2 holds as well.
+
+### Point tolerance
+
+The `path` and `stop` rows compare the status, the call count and every
+evaluation point, each component within `1e-6 max(1, |SciPy value|)`. The bound
+was fixed before the corrected code ran. Where `x1 > 0` the Jacobian with scaled
+columns is well conditioned (condition number about 3), so rounding in the QR
+factors and solves moves a point by a few units in the last place. A
+finite-difference Jacobian amplifies this by about `eps / h`, `1e-8` relative,
+and its small coupling entry `2e-3 x1` can carry an error near `1e-5` that
+enters the step multiplied by `1e-3`. Both are well below `1e-6`, and the
+differences of the uncorrected code are above `0.4`. It is an estimate, not a
+theorem.
