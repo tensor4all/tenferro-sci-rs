@@ -403,6 +403,10 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mathematical references and separate SciPy parity
         run: uv run scripts/gen_extra_specials_reference.py --check
+      - name: Check the Struve integral references and SciPy parity
+        run: uv run scripts/gen_struve_integrals_reference.py --check
+      - name: Check the Struve integral oracle against quadrature and the asymptotic expansions
+        run: uv run scripts/gen_struve_integrals_reference.py --self-test
 
   tsci-specials-legendre-reference:
     name: tsci-specials Legendre and spherical reference data (SciPy 1.16.3)
@@ -413,6 +417,18 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mpmath values and SciPy all/single parity
         run: uv run scripts/gen_legendre_spherical_reference.py --check
+
+  tsci-specials-bessel-zeros-reference:
+    name: Bessel zeros reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mpmath references and separate SciPy parity
+        run: uv run scripts/gen_bessel_zeros_reference.py --check
+      - name: Check the oracle against mpmath's besseljzero and besselyzero
+        run: uv run scripts/gen_bessel_zeros_reference.py --self-test
 
   gauss-roots-reference:
     name: Gauss quadrature references (SciPy 1.16.3)
