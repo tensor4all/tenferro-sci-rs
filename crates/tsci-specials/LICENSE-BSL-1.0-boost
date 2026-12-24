@@ -9,6 +9,11 @@ and to src/xsf/incomplete_gamma_inverse.rs, ported from
 xsf include/xsf/cephes/igami.h:
 (C) Copyright John Maddock 2006.
 
+and to the parts of src/xsf/scipy_iv.rs taken from Boost's
+boost/math/special_functions/detail/bessel_ik.hpp (temme_ik_series, CF1_ik,
+CF2_ik, ikv_temme), ported from xsf include/xsf/cephes/scipy_iv.h:
+Copyright (c) 2006 Xiaogang Zhang
+
 and to the rational approximation on [1, 2] in src/xsf/psi.rs (the constants
 PSI_Y, PSI_ROOT1 to PSI_ROOT3, PSI_P and PSI_Q and the function
 digamma_imp_1_2), ported from xsf include/xsf/cephes/psi.h, which took it from

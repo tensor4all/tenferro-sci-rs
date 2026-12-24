@@ -2893,3 +2893,133 @@ CPython 3.12. None is reported upstream.
   `nctdtr(3, 40, -1)` is NaN; the value is below the smallest subnormal.
 - **Here:** independent implementations; see the module documentation of
   `noncentral.rs`.
+
+## SciPy 1.16.3 / scipy/xsf: `iv(v, 0)` has the wrong sign of infinity for some negative `v` (#13)
+
+- **Affects:** `tsci_specials::{iv}` at `x = 0`.
+- **Example:** `scipy.special.iv(-1.5, 0.0)` is `+inf`. `I_v(x)` behaves as
+  `(x/2)^v / Gamma(v + 1)` and `Gamma(-0.5) < 0`, so the limit is `-inf`
+  (mpmath 1.3.0: `besseli(-1.5, mpf("1e-30"))` is about `-7.98e44`).
+- **Cause:** Cephes `iv` returns `+inf` for every negative non-integer order at
+  zero.
+- **Upstream:** not reported.
+- **Here:** `iv` follows SciPy (`+inf`), in `f64` and `Df64`.
+
+## SciPy 1.16.3 / scipy/xsf: real-argument `iv`, `ive`, `kv`, `kve` at the range limits (#13)
+
+- **Affects:** `tsci_specials::{iv, ive, kv, kve}` in `f64` (`Df64` is not
+  affected). References: mpmath 1.3.0 and Arb
+  (`scripts/gen_bessel_ik_real_reference.py`). Not reported upstream.
+- **AMOS range limits.** `kv(0, 1e-310)` is `inf` (713.917...), `kv(171.5, 2.0)`
+  is `inf` (4.71e307), `ive(171.5, 2.0)` is 0 (8.37e-312), `ive(-50.5, 1e-10)`
+  is NaN (`+inf`). AMOS declares overflow or underflow below the limits of
+  `f64`, and refuses arguments under `1000 * f64::MIN_POSITIVE`.
+- **`kv` shortcut.** xsf returns 0 for `x > 710 (1 + abs(v))`:
+  `kv(0, 713)` is 1.0459e-311 (the complex `kv` of xsf returns it).
+- **AMOS precision.** `kve(1e6, 1e12)` in xsf is off by a relative 5e-11
+  (SciPy 1.16.3 gives NaN).
+- **Largest arguments.** All four are NaN at `(1.5e308, 1.5e308)` (`inf`, 0, 0,
+  `inf`), and `iv(0.5, 8e307)` is NaN (`inf`).
+- **Cephes `iv`.** `iv(100, 1e300)` is NaN (`inf`). For subnormal `x`,
+  `iv(1e-300, 5e-324)` is NaN in SciPy (1; `0.5 * x` underflows).
+- **Here:** where the arguments are beyond the range of the port
+  (`src/bessel_ik_range.rs`: `abs(x) < 1000 * f64::MIN_POSITIVE`,
+  `max(abs(v), abs(x)) > 32767` or a leading exponent beyond `±690` for `ive`,
+  `kv`, `kve`; `abs(x) > 1e150` for `iv`), `f64` evaluates
+  the crate's `Df64` algorithm, which gives the values above. The differing
+  inputs of the reference rows are listed in
+  `tests/data/bessel_iv_kv_scipy_differences.csv`. The subnormal `x` case of
+  `iv` is computed without halving `x`.
+  At `kve(1000, 1e6)` and `kve(-1000.5, 1e6)` SciPy is only about `5e-14` and
+  `1.2e-13` off, inside the mathematical bound; the parity test names these two
+  as exceptions.
+
+## SciPy 1.16.3 / scipy/xsf: `ive` of a negative non-integer order loses the `K` term (#13)
+
+- **Example:** `scipy.special.ive(-1000.5, 662.7434193)` is `9.439e-291`; the
+  value is `7.2112e-290` (mpmath / Arb, DLMF 10.27.2).
+- **Cause:** xsf's `cyl_bessel_ie` multiplies `e^x K` by `exp(-2x)`, which is 0
+  for `x > 373` although the product is representable.
+- **Upstream:** not reported.
+- **Here:** `ive` applies `exp(-x)` twice for a real argument (`complex::ive` is
+  unchanged).
+
+## scipy/xsref: two `cyl_bessel_i` rows hold SciPy's `inf` near overflow (#13)
+
+- **Rows** (`fallback` set, xsref `c5fde949`): `(v, x) = (2081,
+  -1810.0189399960286)` holds `-inf`, the value is `-8.59694064874734e306`;
+  `(-1770.2462270665908, 1611.000032729132)` holds `inf`, the value is
+  `2.39196426878278e307`.
+- **Evidence:** the power series DLMF 10.25.2 at the signed order and Debye's
+  expansions 10.41.3-4 (with 10.27.2) agree to 30 digits at 60 and 120 digits;
+  for the first row mpmath's `besseli` and Arb give the same.
+- **Upstream:** not reported.
+- **Here:** the port returns the finite values. The rows are kept; the xsref
+  comparison names them as its two exceptions and checks the finite values.
+
+## scipy/xsref: eight `cyl_bessel_i` rows hold SciPy's NaN where `I_v` overflows (#13)
+
+- **Rows** (xsref `c5fde949`): `v` = `±1e100` or `±3.162277660168379e50` with
+  `x = ±8.98846567431105e307`. The table holds NaN; the value is `inf`.
+- **Upstream:** not reported.
+- **Here:** `f64` returns `inf` (Cephes `iv` is left for the `Df64` algorithm at
+  these arguments). The rows are kept; they are named exceptions of the `f64`
+  comparison with this table, which check for `+inf`.
+
+## SciPy 1.16.3: `erf_zeros`, `fresnel_zeros` and the single Fresnel zeros return NaN for large counts (#99)
+
+- **Sources:** SciPy v1.16.3 `scipy.special.erf_zeros`, `fresnelc_zeros`, `fresnels_zeros`
+  (`fresnel_zeros` calls the last two), which are xsf's `specfun::cerzo` (`specfun/specfun.h`)
+  and `fcszo` (`fresnel.h`) at SciPy's pin `33768a09623689efdf7bcaf0afa167341dda0758`.
+  Observed on Linux x86_64 with the published wheel. Not reported upstream.
+- **`erf_zeros(nt)`:** NaN from the 77th zero on (`erf_zeros(100)` has 24 NaN entries). The zeros
+  before are within `1e-14` relative of mpmath.
+- **`fresnelc_zeros(nt)`, `fresnels_zeros(nt)`:** NaN from the 332nd zero on (`nt = 400`: 69 NaN
+  entries). No error or warning is raised in either case.
+- **Cause:** not traced. Both routines deflate the earlier zeros by products of differences,
+  which grow with the index and also make the work cubic in `nt`.
+- **Here:** `src/erf_zeros.rs` computes each zero on its own from the branch of a logarithmic
+  equation; `tests/erf_zeros.rs` checks up to `n = 100000` against mpmath.
+
+## SciPy 1.16.3: `itj0y0`, `it2i0k0`, `itairy` are wrong at moderate `x`, and several integrals fail at the ends
+
+- **Affects:** SciPy 1.16.3 `scipy.special.itj0y0`, `it2i0k0`, `itairy` (and, with fewer digits
+  lost, `iti0k0`, `it2j0y0`). The kernels are Zhang and Jin's `specfun` routines through xsf.
+- **Evidence** (values from `scripts/gen_bessel_integrals_reference.py`, mpmath 1.3.0):
+  - `itj0y0(30.0)` is `(-6545878365.2, -8967886612.3)`; the integrals are
+    `(0.8842490888254749, 0.08822971194803665)`. Already wrong at 20.5.
+  - `it2i0k0(15.0)[1]` is `9.0055e-8`, value `5.9836e-9`; `it2i0k0(40.0)` is
+    `(387240528589932.56, 8.098e-19)`, values `(387326525512364.4, 2.0242e-20)`.
+  - `itairy(9.25)[0]`, `∫Ai`, is `-2.2924`; the value is `0.33333333296339557`. At 8 it is
+    `0.2379` for `0.33333331724`. Below `abs(x) = 9.25` about 8 digits are right even at 1
+    (`itairy(1)[0]` is `0.2363173285`, value `0.2363173419`).
+  - At the ends: `it2j0y0(0)[1]` is `-1e300` and `it2i0k0(0)[1]` is `1e300` for `∓∞`;
+    `iti0k0(5e-324)[1]` is NaN (value `3.7e-321`); most integrals are NaN at `±inf`, and
+    `itairy(1e300)` returns NaN for three of the four.
+- **Upstream:** xsf `d3b3d44` has regression tests with the right values of `it1j0y0` up to 50,
+  of `it2i0k0` to `1e-6` and of `itairy` at infinity (xsf#448). The rest: not reported.
+- **Here:** independent algorithms, `16 ε` for every `x` (`src/generic/bessel_integrals.rs`), the
+  limits at infinity, and `∓∞` at 0. Odd integrals keep the sign of a zero argument (SciPy returns
+  `+0` from `itj0y0(-0.0)` and `iti0k0(-0.0)`). `tests/bessel_integrals.rs` compares with SciPy
+  only where SciPy is right, to its accuracy.
+
+## scipy/xsref: tables of `it2j0y0` and `it2i0k0` with inaccurate values
+
+- **Affects:** xsref `c5fde949`, `scipy_special_tests/it2j0y0` and `it2i0k0`.
+- **Evidence:** the second output of `it2j0y0` is `-18115.550314067244` at 10, where
+  `∫_10^∞ Y_0(t)/t dt` is `-0.02298793356465965`; its tolerance, 1.0, accepts any small value.
+  The `it2i0k0` rows are all marked `fallback`, with tolerance 0: at 10 they hold
+  `(340.81536680407874, 1.562928193088453e-06)` where the values are
+  `(340.81536680408095, 1.5629281430764054e-06)`.
+- **Upstream:** not reported.
+- **Here:** `tests/bessel_integrals.rs` lists the three rows that are off by more than their
+  tolerance and checks them against mpmath only.
+
+## mpmath 1.3.0: `float()` of a subnormal `mpf` rounds twice
+
+- **Affects:** mpmath 1.3.0 `float(mpf)` below `2^-1022`.
+- **Evidence:** `float(mp.mpf(2)**-1074 * (mp.mpf('2.5') + mp.mpf(2)**-60))` is
+  `2 * 2^-1074`; the nearest `f64` is `3 * 2^-1074`.
+- **Upstream:** not reported.
+- **Here:** `scripts/gen_bessel_integrals_reference.py` rounds subnormal references from the
+  integer number of `2^-1074`.
