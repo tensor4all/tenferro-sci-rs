@@ -2539,7 +2539,7 @@ CPython 3.12. None is reported upstream.
   `k = 3` gives coefficients up to `1.4e17`; `x = [.1, .2, .3, .4, 2.5]`, `t = [0, 0, 1, 2, 3, 3]`, `k = 1` gives
   `[nan, nan, -inf, inf]`; all weights zero gives all NaN. With no point in the first knot interval
   (`x = linspace(2, 3, 12)`, `y = arange(12)`, `t = [0]*4 + [1, 2] + [3]*4`) the coefficients are finite and look
-  reasonable although the first three columns of the matrix are zero. Only fewer points than coefficients raises
+  reasonable although the first two columns of the matrix are zero. Only fewer points than coefficients raises
   (`ValueError: nc = 10 > m = 6`).
 - **Cause:** `fpback` (`__fitpack.cc`) divides by the diagonal of `R` without a test, and nothing checks the
   Schoenberg-Whitney conditions. A diagonal that is zero in exact arithmetic is often a rounding-level number. In the
