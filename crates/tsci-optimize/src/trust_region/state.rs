@@ -229,6 +229,9 @@ impl<V: Vector> TrustRegionState<V> {
     /// Passes `f` and the gradient at the point last asked by
     /// [`Step::Evaluate`]; the next [`ask`](Self::ask) says what is next.
     ///
+    /// A gradient whose length is not that of `x0` stops the run with
+    /// [`Termination::NonFiniteValue`].
+    ///
     /// # Examples
     ///
     /// ```
@@ -244,9 +247,7 @@ impl<V: Vector> TrustRegionState<V> {
         if self.outer.terminated.is_some() {
             return;
         }
-        let ok = grad.dim() == self.outer.x.dim();
-        debug_assert!(ok, "tell: grad must have the length of x0");
-        if !ok {
+        if grad.dim() != self.outer.x.dim() {
             self.outer.stop(Termination::NonFiniteValue);
             return;
         }
@@ -266,6 +267,9 @@ impl<V: Vector> TrustRegionState<V> {
     /// Passes the Hessian-vector product `H(x) · p` for the [`Step::HessVec`]
     /// last asked; the next [`ask`](Self::ask) says what is next.
     ///
+    /// A product whose length is not that of `x0` stops the run with
+    /// [`Termination::NonFiniteValue`].
+    ///
     /// # Examples
     ///
     /// ```
@@ -283,9 +287,7 @@ impl<V: Vector> TrustRegionState<V> {
         if self.outer.terminated.is_some() {
             return;
         }
-        let ok = hp.dim() == self.outer.x.dim();
-        debug_assert!(ok, "tell_hessp: hp must have the length of x0");
-        if !ok {
+        if hp.dim() != self.outer.x.dim() {
             self.outer.stop(Termination::NonFiniteValue);
             return;
         }

@@ -182,27 +182,8 @@ fn at_first_product(cfg: &TrustRegionConfig) -> TrustRegionState<Vec<f64>> {
     state
 }
 
-// A length mismatch is a caller bug: `debug_assert` reports it in debug builds, and release builds
-// stop the run instead of computing with a truncated vector.
-#[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "tell: grad must have the length of x0")]
-fn wrong_gradient_length_panics_in_debug_builds() {
-    let cfg = TrustRegionConfig::scipy_default(1);
-    TrustRegionState::new(&cfg, &mut (), vec![2.0]).tell(&cfg, &mut (), 2.0, &vec![2.0, 0.0]);
-}
-
-#[cfg(debug_assertions)]
-#[test]
-#[should_panic(expected = "tell_hessp: hp must have the length of x0")]
-fn wrong_product_length_panics_in_debug_builds() {
-    let cfg = TrustRegionConfig::scipy_default(1);
-    at_first_product(&cfg).tell_hessp(&cfg, &mut (), &vec![1.0, 0.0]);
-}
-
-#[cfg(not(debug_assertions))]
-#[test]
-fn wrong_lengths_stop_the_run_in_release_builds() {
+fn wrong_lengths_stop_the_run() {
     let cfg = TrustRegionConfig::scipy_default(1);
     let mut state = TrustRegionState::new(&cfg, &mut (), vec![2.0]);
     state.tell(&cfg, &mut (), 2.0, &vec![2.0, 0.0]);
