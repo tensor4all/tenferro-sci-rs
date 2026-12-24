@@ -124,3 +124,43 @@ pub(crate) fn lower_gelu_tanh(
     let output = emit.binary(StdTensorOp::Mul, &gated, &half);
     Ok(ExtensionStandardLowering::Lowered(vec![output]))
 }
+
+/// Lower `silu(x) = x / (1 + exp(-x))` to primitive standard ops.
+///
+/// Returns [`ExtensionStandardLowering::Unsupported`] for a symbolic input
+/// shape; an arity mismatch or a dtype other than `F32`/`F64` is an error.
+pub(crate) fn lower_silu(
+    builder: &mut GraphBuilder<StdTensorOp>,
+    inputs: &[Value],
+    input_dtypes: &[DType],
+    input_shapes: &[&[SymDim]],
+) -> ExtensionLoweringResult {
+    let ([x], &[dtype], &[shape]) = (inputs, input_dtypes, input_shapes) else {
+        return Err(ExtensionLoweringError::new(format!(
+            "silu extension expects 1 input, got values={}, dtypes={}, shapes={}",
+            inputs.len(),
+            input_dtypes.len(),
+            input_shapes.len()
+        )));
+    };
+    if !matches!(dtype, DType::F32 | DType::F64) {
+        return Err(ExtensionLoweringError::new(format!(
+            "silu is defined for F32 and F64, got {dtype:?}"
+        )));
+    }
+    let Some(shape) = concrete_shape(shape) else {
+        return Ok(ExtensionStandardLowering::Unsupported);
+    };
+
+    let mut emit = Emit {
+        builder,
+        dtype,
+        shape,
+    };
+    let neg_x = emit.op(StdTensorOp::Neg, vec![x.clone()]);
+    let exp_neg = emit.op(StdTensorOp::Exp, vec![neg_x]);
+    let one = emit.splat(1.0);
+    let denom = emit.binary(StdTensorOp::Add, &one, &exp_neg);
+    let output = emit.binary(StdTensorOp::Div, x, &denom);
+    Ok(ExtensionStandardLowering::Lowered(vec![output]))
+}
