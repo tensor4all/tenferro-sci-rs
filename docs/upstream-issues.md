@@ -3076,4 +3076,5 @@ CPython 3.12. None is reported upstream.
   every gradient counts as zero.
 - **Upstream:** not reported.
 - **Here:** `trust-exact` then solves the subproblem for `H` and `g` divided by
-  the same power of four, which has the same minimizer.
+  `2^128`, which has the same minimizer and leaves headroom for the squares
+  that a failed Cholesky factorization sums.

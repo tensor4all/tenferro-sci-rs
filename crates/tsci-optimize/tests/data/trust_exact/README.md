@@ -74,7 +74,10 @@ does (`stalled_damping_factor_still_gives_a_step` in `trust_exact.rs`).
 
 Where an absolute row sum of a finite Hessian overflows, SciPy's `hess_inf`, and with it the threshold below which the
 gradient counts as zero, is infinite, so it takes no step. The port solves the subproblem for `H` and `g` divided by the
-same power of four (the `row_sum_overflow_*` tests; `docs/upstream-issues.md`).
+`2^128` (the `row_sum_overflow_*` tests; `docs/upstream-issues.md`).
+
+`row_sum_overflow.csv` holds the optimal model values of three such subproblems with negative curvature, computed by mpmath
+1.3.0 (`uv run scripts/gen_trust_exact_row_sum_reference.py`, `--check`). `h` is column-major and `H` is symmetric.
 
 ## Convention note
 

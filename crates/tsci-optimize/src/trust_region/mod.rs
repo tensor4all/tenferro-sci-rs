@@ -69,8 +69,8 @@
 //!   [`Termination::LinalgError`].
 //! - trust-exact: where an absolute row sum of a finite Hessian overflows,
 //!   SciPy treats every gradient as zero and takes no step. [`TrustExactState`]
-//!   solves the subproblem for `H` and `g` divided by the same power of four,
-//!   which has the same minimizer. The model value `f + gᵀp + ½pᵀHp` is still
+//!   solves the subproblem for `H` and `g` divided by 2¹²⁸, which has the
+//!   same minimizer. The model value `f + gᵀp + ½pᵀHp` is still
 //!   formed in `f64`: where `pᵀHp` or the sum overflows, the run ends with
 //!   [`Termination::NonFiniteValue`].
 //! - trust-exact: a run that stops at `x0` before the first iteration requests

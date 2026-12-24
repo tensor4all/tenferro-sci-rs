@@ -46,6 +46,10 @@ const K_EASY: f64 = 0.1;
 const K_HARD: f64 = 0.2;
 const EPS: f64 = f64::EPSILON;
 
+/// 2¹²⁸, what a Hessian with an overflowing row sum is divided by, with `g`
+/// (see [`HessianData::new`]).
+const ROW_SUM_SCALE: f64 = f64::from_bits((1023 + 128) << 52);
+
 /// Limit on the damping updates of one subproblem solve. A normal solve takes
 /// a handful; reaching the limit means that rounding keeps λ from converging.
 const MAX_DAMPING_UPDATES: usize = 1000;
@@ -103,7 +107,7 @@ enum Phase {
 /// absolute row sum of a finite `H` overflows; see [`new`](Self::new).
 #[derive(Clone, Debug)]
 struct HessianData {
-    /// The number, a power of four, that `H` was divided by.
+    /// What `H` was divided by: 1 or [`ROW_SUM_SCALE`].
     scale: f64,
     /// Column-major n×n `H / scale`.
     h: Vec<f64>,
@@ -122,28 +126,36 @@ struct HessianData {
 }
 
 impl HessianData {
-    /// The data of `H`, or of `H / scale` where `‖H‖∞` overflows although every
+    /// The data of `H`, or of `H / 2¹²⁸` where `‖H‖∞` overflows although every
     /// entry is finite. An infinite `‖H‖∞` would make every gradient negligible.
     ///
-    /// The subproblem for `H / scale` and `g / scale` has the same minimizer,
-    /// with the damping factor divided by `scale`. A power of four divides
-    /// exactly, also under the square roots of the Cholesky factorization, so
-    /// only entries that become subnormal are rounded, far below the rounding
-    /// level of entries near `f64::MAX`. [`solve_exact`] divides `g`, and
-    /// [`product`](Self::product) restores the scale of `H·p`.
+    /// The subproblem for `H / s` and `g / s` has the same minimizer, with the
+    /// damping factor divided by `s`. `s` is a power of four, which divides
+    /// exactly, also under the square roots of the Cholesky factorization.
+    ///
+    /// Headroom: the row sums need only `s ≥ 4n`, but a failed factorization
+    /// sums squares `l_kj²`, about `a²/d` for an entry `a` and an earlier pivot
+    /// `d`, in [`singular_leading_submatrix`]. A pivot at rounding level,
+    /// `d ≈ 2⁻⁵³ a`, gives `2⁵³ a`, and two such pivots in a row `2¹⁰⁶ a`.
+    /// With `a ≤ MAX / s`, `s = 2¹²⁸` admits both.
+    ///
+    /// Cost: what becomes subnormal is rounded, which takes a value below
+    /// `2⁻⁸⁹⁴` in `H` or `g`. The largest entry of `H` is at least `MAX / n`,
+    /// so that is more than `2¹⁸⁰⁰/n` times smaller, far below the rounding
+    /// level of the factorization and of the threshold for a negligible
+    /// gradient. Only a block of `H` decoupled from the large entries could
+    /// tell, one with entries below `2⁻⁸⁹⁴` next to rows that sum above
+    /// `f64::MAX`. [`solve_exact`] divides `g`, and [`product`](Self::product)
+    /// restores the scale of `H·p`.
     fn new(h: &[f64], n: usize) -> Self {
         let data = Self::of(h.to_vec(), n);
         if data.hess_inf != f64::INFINITY || !h.iter().all(|v| v.is_finite()) {
             return data;
         }
-        // At least 4 · 2^⌈log₂ n⌉, so that a row sum, and with it `diag + λ`,
-        // stays below MAX/2.
-        let exponent = (n.next_power_of_two().trailing_zeros() + 2).next_multiple_of(2);
-        let scale = 2f64.powi(exponent as i32);
         let mut scaled = data.h;
-        scaled.scale(&mut (), scale.recip());
+        scaled.scale(&mut (), ROW_SUM_SCALE.recip());
         Self {
-            scale,
+            scale: ROW_SUM_SCALE,
             ..Self::of(scaled, n)
         }
     }
@@ -1299,7 +1311,8 @@ mod tests {
     fn row_sum_overflow_gives_the_step_of_the_divided_problem() {
         // Dividing H and g by one number leaves the subproblem's minimizer unchanged, and by a
         // power of four also every rounding of the iteration (Cholesky takes square roots). The
-        // row sums of the divided problems are finite.
+        // row sums of the divided problems are finite. These problems need no headroom beyond
+        // that, so they can be divided by as little as 4.
         for case in row_sum_overflow_cases() {
             let step = solve_divided(&case, 1.0, 0.0);
             let (name, radius, hits_boundary) = (case.0, case.4, case.5);
@@ -1313,12 +1326,46 @@ mod tests {
             } else {
                 assert!(p_norm > 0.0 && p_norm < radius, "{name}: {step:?}");
             }
-            for divisor in [4.0, 64.0] {
+            for divisor in [4.0, 64.0, 2f64.powi(200)] {
                 let divided = solve_divided(&case, divisor, 0.0);
                 assert_eq!(bits(&step.p), bits(&divided.p), "{name} / {divisor}");
                 assert_eq!(step.hits_boundary, divided.hits_boundary, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn row_sum_overflow_with_negative_curvature_reaches_the_reference_value() {
+        // Failed factorizations with a pivot at rounding level: the sum of squares in
+        // `singular_leading_submatrix` needs headroom above the row sums. Reference values from
+        // `scripts/gen_trust_exact_row_sum_reference.py` (mpmath).
+        let csv = include_str!("../../tests/data/trust_exact/row_sum_overflow.csv");
+        let numbers =
+            |field: &str| -> Vec<f64> { field.split(' ').map(|t| t.parse().unwrap()).collect() };
+        let mut problems = 0;
+        for line in csv.lines().filter(|line| !line.starts_with('#')).skip(1) {
+            let field: Vec<&str> = line.split(',').collect();
+            let (name, n) = (field[0], field[1].parse::<usize>().unwrap());
+            let (radius, optimum) = (numbers(field[2])[0], numbers(field[3])[0]);
+            let (h, g) = (numbers(field[4]), numbers(field[5]));
+            let hd = HessianData::new(&h, n);
+            let g_norm = g.norm(&mut ());
+            let p = solve_exact(&hd, &g, g_norm, radius, 0.0, &mut Cholesky::new(n))
+                .unwrap_or_else(|reason| panic!("{name}: {reason:?}"))
+                .p;
+            assert!(p.norm(&mut ()) <= (1.0 + K_EASY) * radius, "{name}: {p:?}");
+            // The model value in units of 2⁶⁰⁰, so that nothing overflows.
+            let unit = 2f64.powi(-600);
+            let small = |v: &[f64]| -> Vec<f64> { v.iter().map(|x| x * unit).collect() };
+            let value = model(&small(&h), &small(&g), &p);
+            assert!(
+                value <= (1.0 - K_HARD) * (optimum * unit),
+                "{name}: {value:e} against {:e}",
+                optimum * unit
+            );
+            problems += 1;
+        }
+        assert_eq!(problems, 3);
     }
 
     #[test]
