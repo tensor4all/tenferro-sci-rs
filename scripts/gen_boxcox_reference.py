@@ -73,6 +73,8 @@ def math_value(function, x, lm):
     x = mp.mpf(x[0]) + mp.mpf(x[1])
     lm = mp.mpf(lm[0]) + mp.mpf(lm[1])
     if function in FORWARD:
+        if x == mp.inf:  # the limit as x grows
+            return (-1 / lm if lm < 0 else mp.inf), mp.mpf(0)
         edge = x if function == "boxcox" else x + 1
         if edge < 0:
             return mp.nan, mp.mpf(0)
@@ -112,7 +114,12 @@ def split(value):
         return hi, 0.0
     lo = float(value - hi)
     # Below this the low word of an exactly representable value is mpmath noise.
-    return hi, (lo if abs(lo) > abs(hi) * 2.0**-150 else 0.0)
+    if not abs(lo) > abs(hi) * 2.0**-150:
+        return hi, 0.0
+    if hi + lo != hi:  # lo rounded up to the tie with an odd hi
+        lo = math.nextafter(lo, 0.0)
+    # A subnormal hi leaves no room for a low word.
+    return hi, (lo if hi + lo == hi else 0.0)
 
 
 def reference(function, x, lm):
@@ -172,7 +179,8 @@ def row(function, x, lm):
     with np.errstate(all="ignore"):
         scipy_value = float(SCIPY[function](x[0], lm[0]))
     note = "ok"
-    if not (math.isfinite(x[0]) and math.isfinite(lm[0])):
+    limit = function in FORWARD and x[0] == INF and math.isfinite(lm[0])
+    if not (limit or math.isfinite(x[0]) and math.isfinite(lm[0])):
         # No mathematical value is defined here: SciPy's convention.
         ref, cond = (scipy_value, 0.0), 0.0
     else:
@@ -206,7 +214,7 @@ def row(function, x, lm):
 
 
 def cases():
-    lambdas = [0.0, -0.0, TINY, 1e-300, 1e-20, -1e-20, 9.9e-20, 1e-19, 1e-10, 1e-8, -1e-8,
+    lambdas = [0.0, -0.0, TINY, -TINY, -1e-320, 1e-300, 1e-20, -1e-20, 9.9e-20, 1e-19, 1e-10, 1e-8, -1e-8,
                0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 10.0, -10.0, 300.0, -300.0, 1e4, 1e300, -1e300]
     x_plain = [-1.0, -0.0, 0.0, TINY, 1e-300, 1e-10, 0.5, 0.9999999, 1 - 2**-53, 1.0,
                1 + 2**-52, 1.0000001, 2.0, 10.0, 1e10, 1e300, sys.float_info.max]
