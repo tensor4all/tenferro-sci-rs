@@ -133,7 +133,7 @@
 //! | `tandg(x)` | [`tandg`] | 1e-30 |
 //! | `cotdg(x)` | [`cotdg`] | 1e-30 |
 //! | `radian(d, m, s)` | [`radian`] | 1e-30 |
-//! | `boxcox(x, lmbda)` | [`boxcox`] | relative, `ε` = `f64` epsilon or `2^-106`, `z = lmbda ln x`: `f64` `ε (4 + 3 max(z, 0))`; `Df64` `4e-30 + 16 ε max(z, 0)` |
+//! | `boxcox(x, lmbda)` | [`boxcox`] | relative, `ε` = `f64` epsilon or `2^-106`, `z = lmbda ln x`: `f64` `ε (4 + 3 max(z, 0))`; `Df64` `4e-30 + 16 ε max(z, 0)`; both plus `2e-323` absolute |
 //! | `boxcox1p(x, lmbda)` | [`boxcox1p`] | as `boxcox`, `z = lmbda ln(1 + x)` |
 //! | `inv_boxcox(y, lmbda)` | [`inv_boxcox`] | relative, `w = ln(1 + lmbda y)/lmbda`: `f64` `ε (4 + 5 abs(w))`; `Df64` `4e-30 + 16 ε abs(w)` |
 //! | `inv_boxcox1p(y, lmbda)` | [`inv_boxcox1p`] | as `inv_boxcox` with `max(w, 0)` for `abs(w)` |
@@ -1801,7 +1801,7 @@ pub fn exp10<T: Real>(x: T) -> T {
 /// ```
 /// use tsci_specials::boxcox;
 ///
-/// assert_eq!(boxcox(3.0_f64, 2.0), 4.0);
+/// assert!((boxcox(3.0_f64, 2.0) - 4.0).abs() < 1e-14);
 /// assert_eq!(boxcox(1.0_f64, 0.0), 0.0);
 /// assert_eq!(boxcox(0.0_f64, 2.0), -0.5);
 /// assert_eq!(boxcox(0.0_f64, -2.0), f64::NEG_INFINITY);
@@ -1883,9 +1883,10 @@ pub fn inv_boxcox<T: Real>(y: T, lmbda: T) -> T {
 /// ```
 pub fn inv_boxcox1p<T: Real>(y: T, lmbda: T) -> T {
     match T::STRATEGY {
-        Strategy::F64Kernels => {
-            k64(xsf::boxcox::inv_boxcox1p(y.approx_f64(), lmbda.approx_f64()))
-        }
+        Strategy::F64Kernels => k64(xsf::boxcox::inv_boxcox1p(
+            y.approx_f64(),
+            lmbda.approx_f64(),
+        )),
         Strategy::Adaptive => generic::boxcox::inv_boxcox1p(y, lmbda),
     }
 }

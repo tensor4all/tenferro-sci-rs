@@ -14,7 +14,8 @@
 //!   `lmbda y = -1` the sum `1 + lmbda y` is formed exactly from the partial
 //!   products of the four words and rounded once.
 //!
-//! Non-finite arguments take SciPy's values from the `f64` port, and so does
+//! NaN, infinite `lmbda` and infinite `y` take SciPy's values from the `f64`
+//! port, and so does
 //! `lmbda y` that rounds to -1 although `1 + lmbda y < 0`.
 
 use super::elementary::{expm1, exprel, log1p};
@@ -81,7 +82,8 @@ fn from_log<T: Real>(l: T, lmbda: T) -> T {
 
 pub(crate) fn boxcox<T: Real>(x: T, lmbda: T) -> T {
     let (xf, lf) = (x.approx_f64(), lmbda.approx_f64());
-    if !xf.is_finite() || !lf.is_finite() {
+    // An infinite x goes on: -1/lmbda needs both words.
+    if xf.is_nan() || !lf.is_finite() {
         return T::from_dd(kernels::boxcox(xf, lf), 0.0);
     }
     from_log(ln_near_one(x), lmbda)
@@ -89,7 +91,8 @@ pub(crate) fn boxcox<T: Real>(x: T, lmbda: T) -> T {
 
 pub(crate) fn boxcox1p<T: Real>(x: T, lmbda: T) -> T {
     let (xf, lf) = (x.approx_f64(), lmbda.approx_f64());
-    if !xf.is_finite() || !lf.is_finite() {
+    // An infinite x goes on: -1/lmbda needs both words.
+    if xf.is_nan() || !lf.is_finite() {
         return T::from_dd(kernels::boxcox1p(xf, lf), 0.0);
     }
     // ln(1 + x) = x below the epsilon; this also keeps subnormal x and -0.
@@ -178,7 +181,10 @@ fn exp<T: Real>(w: T) -> T {
         mul(h, h)
     } else if wf < -708.0 {
         let low = words(w)[1];
-        T::from_dd(wf.exp() * (1.0 + if wf.is_finite() { low } else { 0.0 }), 0.0)
+        T::from_dd(
+            wf.exp() * (1.0 + if wf.is_finite() { low } else { 0.0 }),
+            0.0,
+        )
     } else {
         w.exp()
     }

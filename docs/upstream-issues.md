@@ -2767,7 +2767,7 @@ CPython 3.12. None is reported upstream.
 - **Tiny `lmbda` at an infinite logarithm:** for `0 < abs(lmbda) < 1e-19` both
   return `ln x`, so `boxcox(0, 1e-20)` and `boxcox1p(-1, 1e-20)` are `-inf`
   and `boxcox(inf, -1e-20)` is `inf`, where the value is `-1/lmbda`. Here: the
-  shortcut needs a finite logarithm.
+  shortcut is not taken where the value is `-1/lmbda`.
 - **`lmbda y` next to -1:** both inverses evaluate `log1p` of the rounded
   product. `inv_boxcox(-1/3, 3)`, with `-1/3` rounded to `f64`, is `0`; the
   value is `(2^-54)^(1/3) = 3.8146972656249999e-6`. Where the exact

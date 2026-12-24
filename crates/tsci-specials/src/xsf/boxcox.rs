@@ -8,8 +8,8 @@
 //!
 //! Three deviations, where xsf is inaccurate (see `docs/upstream-issues.md`):
 //!
-//! * the tiny-`lmbda` shortcut (`ln x`) is not taken when the logarithm is
-//!   infinite, so `boxcox(0, 1e-20)` is `-1/lmbda`, not `-inf`;
+//! * the tiny-`lmbda` shortcut (`ln x`) is not taken where the value is
+//!   `-1/lmbda`, so `boxcox(0, 1e-20)` is `-1e20`, not `-inf`;
 //! * for `-1 <= lmbda y < -1/2` the inverses take `ln` of
 //!   `fma(lmbda, y, 1)`, which rounds `1 + lmbda y` once, instead of
 //!   `log1p` of the rounded product;
@@ -24,9 +24,16 @@ fn from_log(l: f64, lmbda: f64) -> f64 {
     }
 }
 
+/// Whether the transform at this logarithm is `l` itself for a tiny `lmbda`:
+/// everywhere except where the value is `-1/lmbda` (`l = -inf` with
+/// `lmbda > 0`, `l = +inf` with `lmbda < 0`).
+fn tiny_is_log(l: f64, lmbda: f64) -> bool {
+    lmbda.abs() < 1e-19 && !(l.is_infinite() && (l < 0.0) == (lmbda > 0.0))
+}
+
 pub(crate) fn boxcox(x: f64, lmbda: f64) -> f64 {
     let l = x.ln();
-    if lmbda == 0.0 || (lmbda.abs() < 1e-19 && l.is_finite()) {
+    if lmbda == 0.0 || tiny_is_log(l, lmbda) {
         l
     } else {
         from_log(l, lmbda)
@@ -35,10 +42,7 @@ pub(crate) fn boxcox(x: f64, lmbda: f64) -> f64 {
 
 pub(crate) fn boxcox1p(x: f64, lmbda: f64) -> f64 {
     let l = x.ln_1p();
-    if lmbda == 0.0
-        || (lmbda.abs() < 1e-19 && l.is_finite())
-        || (l.abs() < 1e-289 && lmbda.abs() < 1e273)
-    {
+    if lmbda == 0.0 || tiny_is_log(l, lmbda) || (l.abs() < 1e-289 && lmbda.abs() < 1e273) {
         l
     } else {
         from_log(l, lmbda)
