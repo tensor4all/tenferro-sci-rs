@@ -203,6 +203,7 @@
 //! | `lqn(n, x)` | [`lqn`] | 2e-29 for `Q_n`; the derivative loses a factor `1/abs(1 - x^2)`; at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `lqmn(m, n, x)` | [`lqmn`] | 2e-29, with a factor `1/abs(1 - x^2)^m` (`m + 1` for the derivative); at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `jve(v,x)` (`cyl_bessel_je`) | [`jve`] | Real-input scale is one; shares [`jv`] domain, accuracy and zero signs |
+//! | `lmbda(v, x)` | [`lmbda`] | Both arrays; f64 and Df64; even in `x`, so negative `x` is accepted; bound in [`lmbda`] |
 //! | `jv(v,x)` (`cyl_bessel_j`) | [`jv`] | Real inputs, f64 and Df64; condition-aware reference-grid bound and zero conventions in [`jv`] |
 //! | `jvp(v, x, n)` | [`jvp`] | Real inputs, f64 and Df64; the bounds of [`jv`] for the `n + 1` terms of DLMF 10.6.7, absolute where they cancel (see [`jvp`]); `n <= 1023` |
 //! | `jvp`, `yvp`, `ivp`, `kvp`, `h1vp`, `h2vp` (complex `z`) | [`complex::jvp`], [`complex::yvp`], [`complex::ivp`], [`complex::kvp`], [`complex::h1vp`], [`complex::h2vp`] | `f64` sum of the AMOS values (DLMF 10.6.7, 10.29.5), bound in [`complex::jvp`]; `Df64`: documented `f64` fallback; `n <= 1023` |
@@ -426,6 +427,8 @@ pub use gauss_roots::{
     roots_sh_chebyt, roots_sh_chebyu, roots_sh_jacobi, roots_sh_legendre,
 };
 pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
+mod lmbda;
+pub use lmbda::{lmbda, LmbdaError};
 pub use kolmogorov::{
     kolmogc, kolmogci, kolmogi, kolmogorov, kolmogp, smirnov, smirnovc, smirnovci, smirnovi,
     smirnovp,

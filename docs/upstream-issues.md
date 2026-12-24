@@ -2719,3 +2719,36 @@ CPython 3.12. None is reported upstream.
 - **Upstream:** not reported.
 - **Here:** the terms are `tsci_specials::jv`; the row is checked against mpmath
   and excluded from the parity check.
+
+## SciPy 1.16.3: `lmbda` crashes or returns wrong values
+
+- **Affects:** `scipy.special.lmbda` 1.16.3 (x86_64 Linux wheel, Python 3.12).
+- **Cause:** not analysed beyond the observed values; the routines are
+  specfun's `lamv` (non-integer `v`) and `lamn` (integer `v`).
+- **Evidence** (mpmath values from `scripts/gen_lmbda_reference.py`):
+  - A non-integer `v` segfaults the interpreter: `lmbda(2.5, nan)`,
+    `lmbda(2.5, inf)`, `lmbda(2.5, -inf)` and `lmbda(3.5, 1e15)`.
+  - `lmbda(0, 1e4)` and `lmbda(0, 1e6)` are NaN; the values are
+    `J_0(x)` = -0.0071 and 0.00033.
+  - Where `J_u(x)` underflows the entries are 0: `lmbda(500.5, 67)` entries
+    499 and 500 are 0.106, `lmbda(1000.25, 20)` entry 1000 is 0.905.
+  - For `0 < abs(x) < 1e-100` or `x = 0` and integer `v`: `Lambda_1'` is 0.5
+    (it is `-x/4`), and at `x = 1e-300` `Lambda_1` and `Lambda_2` are 0 (they
+    are 1).
+  - For a non-integer `v` and `x < 0` the derivative is that of `abs(x)`
+    (`lmbda(2.5, -1)` = `lmbda(2.5, 1)`), although `Lambda` is even.
+  - `lmbda(v, ±inf)` with integer `v` gives NaN entries.
+- **Upstream:** not reported.
+- **Here:** `tsci_specials::lmbda` returns the mathematical values and limits;
+  `tests/lmbda.rs` lists the finite parity rows it disagrees with.
+
+## few_special_functions 0.2.2: `jahnke_emden::lambda` is NaN at large order
+
+- **Affects:** `tsci_specials::jahnke_emden::lambda` and `lambda_derivative`
+  (re-exports).
+- **Example:** `lambda(500.5, 67.18258702967607)` is NaN; the value is 0.1049.
+- **Cause:** outside its series region it multiplies `J_nu(x)`, which
+  underflows, by `exp(ln Gamma(nu+1) + nu ln(2/x))`, which overflows.
+- **Upstream:** not reported.
+- **Here:** the re-export is unchanged; [`lmbda`](../crates/tsci-specials/src/lmbda.rs)
+  does not use it.
