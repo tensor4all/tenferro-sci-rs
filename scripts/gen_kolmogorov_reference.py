@@ -236,6 +236,8 @@ def smirnov_em(n, d, direct=4000):
 
     def level(j):
         m = nf - j
+        if m <= tf:
+            return -math.inf
         near = j * math.log1p(tf / j) - tf if j > 0 else -tf
         return near + m * math.log1p(-tf / m) + tf
 
