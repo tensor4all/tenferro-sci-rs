@@ -686,6 +686,8 @@ impl Cholesky {
     /// Factorizes `H + λI`; `Err` holds the 0-based index of the first
     /// non-positive pivot (LAPACK's `info - 1`).
     fn factor(&mut self, h: &[f64], lambda: f64) -> Result<(), usize> {
+        #[cfg(test)]
+        scipy_cases::record_factor(lambda);
         let n = self.l.nrows();
         self.l.copy_from(MatRef::from_column_major_slice(h, n, n));
         for i in 0..n {
@@ -799,6 +801,7 @@ fn solve_exact(
     chol: &mut Cholesky,
 ) -> Result<ExactStep, Termination> {
     let ctx = &mut ();
+    let (k_easy, k_hard) = stop_criteria();
     let n = g.len();
     let mut neg_g = g.to_vec();
     neg_g.scale(ctx, -1.0);
@@ -852,7 +855,7 @@ fn solve_exact(
                     let relative_error = (step_len * step_len * s_min * s_min)
                         / (quadratic_term + lambda * radius * radius);
                     lambda_ub = lambda;
-                    if relative_error > K_HARD {
+                    if relative_error > k_hard {
                         lambda_lb = lambda_lb.max(lambda - s_min * s_min);
                         factored = chol.factor(&hd.h, lambda_new);
                         if factored.is_ok() {
@@ -864,7 +867,7 @@ fn solve_exact(
                     }
                     // Hard case; also taken when the bounds have collapsed onto
                     // this λ, so that no better one can be represented.
-                    if relative_error <= K_HARD || lambda >= lambda_ub {
+                    if relative_error <= k_hard || lambda >= lambda_ub {
                         p.axpy(ctx, step_len, &z_min);
                         return Ok(ExactStep {
                             p,
@@ -873,7 +876,7 @@ fn solve_exact(
                         });
                     }
                 } else {
-                    if (p_norm - radius).abs() / radius <= K_EASY {
+                    if (p_norm - radius).abs() / radius <= k_easy {
                         return Ok(ExactStep {
                             p,
                             hits_boundary: true,
@@ -894,7 +897,7 @@ fn solve_exact(
                     });
                 }
                 let (s_min, mut z_min) = estimate_smallest_singular_value(&chol.lower(), n);
-                if radius * radius * s_min * s_min <= K_HARD * lambda * radius * radius {
+                if radius * radius * s_min * s_min <= k_hard * lambda * radius * radius {
                     z_min.scale(ctx, radius);
                     return Ok(ExactStep {
                         p: z_min,
@@ -1197,3 +1200,15 @@ mod tests {
         assert!(step.p.norm(&mut ()) <= 1e3 * (1.0 + 1e-12), "{step:?}");
     }
 }
+
+/// `(k_easy, k_hard)`, SciPy's stop criteria of the subproblem. Only a test can replace them.
+fn stop_criteria() -> (f64, f64) {
+    #[cfg(test)]
+    if let Some(criteria) = scipy_cases::STOP_CRITERIA.with(std::cell::Cell::get) {
+        return criteria;
+    }
+    (K_EASY, K_HARD)
+}
+
+#[cfg(test)]
+mod scipy_cases;
