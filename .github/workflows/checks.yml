@@ -324,7 +324,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mathematical fixtures and separate SciPy parity
-        run: uv run scripts/gen_kolmogorov_reference.py --check
+        run: uv run scripts/gen_kolmogorov_reference.py --check --jobs 4
       - name: Check the oracle against closed forms, both theta series and the full sum
         run: uv run scripts/gen_kolmogorov_reference.py --self-test
 
