@@ -70,6 +70,135 @@ pub fn jve<T: Real>(v: T, x: T) -> T {
     jv(v, x)
 }
 
+/// Real-order modified Bessel function of the first kind, `I_v(x)`,
+/// `scipy.special.iv(v, x)` for real `x`.
+///
+/// Accepts real orders and arguments. `x < 0` requires an integer `v`
+/// (`I_n(-x) = (-1)^n I_n(x)`), otherwise the result is NaN. `I_(-n) = I_n`;
+/// negative non-integer orders use `I_v + (2/π) sin(π abs(v)) K_abs(v)`
+/// (DLMF 10.27.2). At `x = 0` the value is 1 for `v = 0`, `+inf` for a
+/// negative non-integer `v` (as SciPy, also where the limit is `-inf`) and 0
+/// otherwise. Infinite `v` gives 0, infinite `x` and NaN inputs give NaN, as
+/// SciPy does. Overflow is `±inf` and underflow `±0`.
+///
+/// **`f64`** is a port of xsf's Cephes `iv` (commit `92888e60`), which
+/// `scipy.special.iv` calls for a real argument. **`Df64`** is computed in its
+/// own arithmetic by the series, the large-argument and uniform large-order
+/// expansions, independently of xsf.
+///
+/// # Accuracy
+///
+/// The bound of the tests is `C eps (abs(f) + abs(x df/dx) + abs(v df/dv))`
+/// with `C = 256` and `eps` = `2^-52` (`f64`) or `2^-104` (`Df64`): relative
+/// for well-conditioned values, absolute next to a zero of `I_v` with
+/// negative non-integer `v`. See `tests/bessel_iv_kv.rs`.
+///
+/// **The `f64` functions `iv`, `ive`, [`kv`] and [`kve`] do not meet this
+/// bound at the range limits of the ported code**, where they behave as xsf and
+/// SciPy do (`docs/upstream-issues.md`): for `x` below about `2.2e-305`, and
+/// where AMOS treats a representable result as out of range (magnitudes beyond
+/// about `1e304` or below `1e-304`), `kv`/`kve` can be `inf`, `ive` and `kv`
+/// can be 0 or NaN; `kv(v, x)` is 0 for `x > 710 (1 + abs(v))`; `kve` loses
+/// several digits for arguments or orders far above `1e4`; `iv` is NaN for
+/// `abs(v) > 50` at huge `x`. `Df64` has none of these limits.
+///
+/// ```
+/// use tsci_specials::iv;
+///
+/// assert!((iv(0.5_f64, 1.0) - 0.9376748882454876).abs() < 1e-14);
+/// assert!(iv(0.5_f64, -1.0).is_nan());
+/// assert_eq!(iv(1.0_f64, -1.0), -iv(1.0_f64, 1.0));
+/// ```
+pub fn iv<T: Real>(v: T, x: T) -> T {
+    match T::STRATEGY {
+        crate::Strategy::F64Kernels => {
+            crate::real::k(crate::xsf::scipy_iv::iv(v.approx_f64(), x.approx_f64()))
+        }
+        _ => crate::generic::bessel_ik::iv(v, x, false),
+    }
+}
+
+/// Exponentially scaled [`iv`], `I_v(x) exp(-abs(x))`, `scipy.special.ive(v, x)`
+/// for real `x`.
+///
+/// Domain and signs as for [`iv`]. At `x = 0` the value for a negative
+/// non-integer `v` is NaN, and infinite `v` or `x` give NaN (as SciPy).
+///
+/// **`f64`** is a port of xsf's real-argument `cyl_bessel_ie` over the AMOS
+/// complex kernels (`zbesi`, `zbesk`), so it is NaN where AMOS reports a total
+/// loss of significance (arguments or orders above `2^51`). **`Df64`**
+/// shares the algorithms of [`iv`] and has no such limit. Accuracy bound and
+/// `f64` limits as for [`iv`].
+///
+/// ```
+/// use tsci_specials::ive;
+///
+/// assert!((ive(0.5_f64, 1.0) - 0.3449513138882451).abs() < 1e-14);
+/// ```
+pub fn ive<T: Real>(v: T, x: T) -> T {
+    match T::STRATEGY {
+        crate::Strategy::F64Kernels => crate::real::k(crate::xsf::bessel_real_ik::ive(
+            v.approx_f64(),
+            x.approx_f64(),
+        )),
+        _ => crate::generic::bessel_ik::iv(v, x, true),
+    }
+}
+
+/// Real-order modified Bessel function of the second kind, `K_v(x)`,
+/// `scipy.special.kv(v, x)` for real `x`.
+///
+/// `K_(-v) = K_v`. NaN for `x < 0` and NaN inputs; `+inf` at `x = 0` (also for
+/// a NaN `v`, as SciPy) and on overflow; 0 at `x = +inf`. An infinite `v`
+/// with `x > 0` gives NaN.
+///
+/// **`f64`** is a port of xsf's real-argument `cyl_bessel_k` over the AMOS
+/// kernel `zbesk`. **`Df64`** is computed in its own arithmetic by Temme's
+/// series and backward recurrence and the uniform large-order expansion.
+///
+/// # Accuracy
+///
+/// The bound and the `f64` limits of [`iv`].
+///
+/// ```
+/// use tsci_specials::kv;
+///
+/// assert!((kv(0.5_f64, 1.0) - 0.4610685044478946).abs() < 1e-14);
+/// assert_eq!(kv(-2.5_f64, 3.0), kv(2.5_f64, 3.0));
+/// assert_eq!(kv(1.0_f64, 0.0), f64::INFINITY);
+/// ```
+pub fn kv<T: Real>(v: T, x: T) -> T {
+    match T::STRATEGY {
+        crate::Strategy::F64Kernels => crate::real::k(crate::xsf::bessel_real_ik::kv(
+            v.approx_f64(),
+            x.approx_f64(),
+        )),
+        _ => crate::generic::bessel_ik::kv(v, x, false),
+    }
+}
+
+/// Exponentially scaled [`kv`], `K_v(x) exp(x)`, `scipy.special.kve(v, x)` for
+/// real `x`.
+///
+/// Domain as for [`kv`]; NaN at `x = +inf` (as SciPy). **`f64`** is AMOS and
+/// is NaN for arguments or orders above `2^51`; **`Df64`** has no such limit.
+/// Accuracy bound and `f64` limits as for [`iv`].
+///
+/// ```
+/// use tsci_specials::kve;
+///
+/// assert!((kve(0.5_f64, 1.0) - 1.2533141373155003).abs() < 1e-14);
+/// ```
+pub fn kve<T: Real>(v: T, x: T) -> T {
+    match T::STRATEGY {
+        crate::Strategy::F64Kernels => crate::real::k(crate::xsf::bessel_real_ik::kve(
+            v.approx_f64(),
+            x.approx_f64(),
+        )),
+        _ => crate::generic::bessel_ik::kv(v, x, true),
+    }
+}
+
 /// Largest derivative order: SciPy's `2.0 ** n` overflows above it.
 const MAX_DERIVATIVE: u32 = 1023;
 
