@@ -22,6 +22,11 @@ Rust port (and of xsf's algorithm):
 - Inverses by a bracketed Newton iteration on the logarithms of those functions; SciPy only
   supplies the starting point.
 SciPy supplies seeds and parity, never mathematical truth.
+
+`kolmogorov_df64.csv` holds double-double inputs (hi, lo). For n > 2*10^4 the
+Smirnov sum is taken by the Euler-Maclaurin formula (Bernoulli numbers,
+`mp.diffs`, tanh-sinh quadrature of the term as a function of a real index),
+which `--self-test` compares with the term-by-term sum.
 """
 
 import argparse
@@ -193,6 +198,106 @@ def smirnov_inverse(n, p, upper):
     raise RuntimeError(("smirnov inverse", n, p, upper))
 
 
+# ------------------------------------------------------ Smirnov, large n
+
+EM_ABOVE = 20000
+EM_ENABLED = [False]  # switched on for the double-double rows only
+EM_BLOCK = 500
+EM_ORDER = 10
+
+
+def smirnov_em(n, d, direct=4000):
+    """(sf, cdf, d sf/dd) for large n and 0 < d < 1 with n d > 1."""
+    nm = mp.mpf(n)
+    with mp.extraprec(200):
+        t = nm * d
+        top = int(mp.floor(nm - t))
+        if nm - top - t == 0:
+            top -= 1
+    cache = {}
+
+    def term(j):
+        key = (mp.mp.prec, j)
+        if key not in cache:
+            with mp.extraprec(100):
+                x = mp.mpf(j)
+                m = nm - x
+                a = (m - t) / nm
+                b = d + x / nm
+                f = d * mp.exp(
+                    mp.loggamma(nm + 1) - mp.loggamma(x + 1) - mp.loggamma(m + 1)
+                    + m * mp.log(a) + (x - 1) * mp.log(b)
+                )
+                cache[key] = (f, f * (1 / d + (x - 1) / b - m / a))
+        return cache[key]
+
+    # The window of terms within e^-140 of the largest, found in f64.
+    tf, nf = float(t), float(n)
+
+    def level(j):
+        m = nf - j
+        near = j * math.log1p(tf / j) - tf if j > 0 else -tf
+        return near + m * math.log1p(-tf / m) + tf
+
+    lo, hi = 0.0, float(top)
+    for _ in range(200):
+        a, b = lo + (hi - lo) / 3, hi - (hi - lo) / 3
+        lo, hi = (a, hi) if level(a) < level(b) else (lo, b)
+    peak = lo
+    floor = level(peak) - 140 - 2 * math.log(nf)
+
+    def edge(inside, outside):
+        if level(outside) >= floor:
+            return outside
+        for _ in range(200):
+            mid = (inside + outside) / 2
+            inside, outside = (mid, outside) if level(mid) >= floor else (inside, mid)
+        return outside
+
+    first = max(0, int(edge(peak, 0.0)))
+    end = min(top, int(math.ceil(edge(peak, float(top)))))
+
+    def block(i, j):
+        values = [term(k) for k in range(i, j + 1)]
+        return [mp.fsum(v[c] for v in values) for c in (0, 1)]
+
+    a = max(first, EM_BLOCK)
+    b = min(end, top - EM_BLOCK)
+    if end - first <= direct or b - a <= 100:
+        s = block(first, end)
+        return s[0], 1 - s[0], s[1]
+    s = [x + y for x, y in zip(block(first, a - 1) if a > first else (0, 0), block(b + 1, end) if end > b else (0, 0))]
+    # Breakpoints: geometric from both ends (the singularities are at j = 0 and
+    # m = t) and a uniform grid across the peak.
+    points = {a, b}
+    step = a
+    while a + step < b:
+        points.add(a + step)
+        step *= 2
+    step = max(int(top - b), 1)
+    while b - step > a:
+        points.add(b - step)
+        step *= 2
+    width = max(int(nf / (8 * max(1.0, tf / math.sqrt(nf)))), 1)
+    for k in range(1, 40):
+        for x in (int(peak) - k * width // 2, int(peak) + k * width // 2):
+            if a < x < b:
+                points.add(x)
+    points = sorted(points)
+    for c in (0, 1):
+        s[c] += mp.quad(lambda x: term(x)[c], points, maxdegree=7)
+        for end_point, sign in ((a, -1), (b, 1)):
+            value = term(end_point)[c]
+            # A negligible end needs no correction.
+            if abs(value) < mp.mpf(2) ** -190 * abs(s[c]):
+                continue
+            s[c] += value / 2
+            derivatives = list(mp.diffs(lambda x: term(x)[c], mp.mpf(end_point), 2 * EM_ORDER - 1))
+            for k in range(1, EM_ORDER + 1):
+                s[c] += sign * mp.bernoulli(2 * k) / mp.factorial(2 * k) * derivatives[2 * k - 1]
+    return s[0], 1 - s[0], s[1]
+
+
 # ------------------------------------------------------------------- oracle
 
 
@@ -243,15 +348,29 @@ def oracle(name, n, x):
         return {"smirnov": mp.mpf(1), "smirnovc": mp.mpf(0)}[name]
     if x == 1:
         return {"smirnov": mp.mpf(0), "smirnovc": mp.mpf(1)}[name]
-    sf, cdf, dsf = smirnov3(n, x)
+    if n > EM_ABOVE and x * n > 1 and EM_ENABLED[0]:
+        sf, cdf, dsf = cached_em(n, x)
+    else:
+        sf, cdf, dsf = smirnov3(n, x)
     return {"smirnov": sf, "smirnovc": cdf, "smirnovp": dsf}[name]
+
+
+EM_CACHE = {}
+
+
+def cached_em(n, x):
+    key = (mp.mp.prec, n, x)
+    if key not in EM_CACHE:
+        EM_CACHE[key] = smirnov_em(n, x)
+    return EM_CACHE[key]
 
 
 def stable(name, n, x):
     values = []
     for bits in (256, 640):
         with mp.workprec(bits):
-            values.append(oracle(name, n, mp.mpf(x)))
+            # `x` is a float or an exact mpf (a double-double sum).
+            values.append(oracle(name, n, x if isinstance(x, mp.mpf) else mp.mpf(x)))
     a, b = values
     if (mp.isnan(a) and mp.isnan(b)) or a == b:
         return b
@@ -324,6 +443,139 @@ def cases():
     return result
 
 
+# ------------------------------------------------------- double-double cases
+
+
+def pair(value):
+    """(hi, lo) of an exact or high-precision number."""
+    with mp.workprec(400):
+        hi = float(value)
+        return hi, float(mp.mpf(value) - hi) if hi and math.isfinite(hi) else 0.0
+
+
+def low_neighbors(v):
+    """The pair of `v` and two pairs that differ only in the low word."""
+    h, l = pair(v)
+    delta = math.ulp(h) * 2.0**-50
+    return [(h, l - delta), (h, l), (h, l + delta)]
+
+
+def random_pair(rng, a, b):
+    h = rng.uniform(a, b)
+    return pair(mp.fadd(h, rng.uniform(-0.4, 0.4) * math.ulp(h), exact=True))
+
+
+def df64_cases():
+    rng = random.Random(20261224)
+    result = {name: [] for name in ONE + TWO}
+
+    def forward_one(points):
+        for name in ("kolmogorov", "kolmogc", "kolmogp"):
+            result[name] += [("", p) for p in points]
+
+    def forward_two(n, points, names=("smirnov", "smirnovc", "smirnovp")):
+        for name in names:
+            result[name] += [(n, p) for p in points]
+
+    with mp.workprec(400):
+        # The switch between the theta series, with the low word alone and the
+        # neighbouring high words; underflow and subnormal limits of both tails.
+        xs = [(0.828, -(2.0**-60)), (0.828, 0.0), (0.828, 2.0**-60)]
+        xs += [(x, 0.0) for x in neighbors(0.828)]
+        xs += [(x, 0.0) for x in (1e-10, 0.039, 0.04, 0.0405, 0.0406, 0.0407, 0.041, 0.042, 0.0433, 0.05, 0.06)]
+        xs += [(x, 0.0) for x in (13.0, 17.0, 18.0, 18.8, 19.0, 19.2, 19.3, 19.4, 25.0, 31.0, 1e200)]
+        xs += [random_pair(rng, 0.05, 3.0) for _ in range(20)]
+        xs += [random_pair(rng, 3.0, 12.0) for _ in range(4)]
+        forward_one(xs)
+
+        ps = [(0.5, -(2.0**-60)), (0.5, 0.0), (0.5, 2.0**-60), (1.0, -(2.0**-80)), (1.0, -1e-30)]
+        ps += [(p, 0.0) for p in (5e-324, 1e-320, 1e-310, 1e-300, 1e-200, 1e-30, 2.0**-30)]
+        ps += [random_pair(rng, 0.001, 0.999) for _ in range(12)]
+        for name in ("kolmogi", "kolmogci"):
+            result[name] += [("", p) for p in ps]
+
+        # Next to d = k/n, where the number of terms changes (the density
+        # jumps at d = 1/n).
+        for n in (2, 3, 10, 57, 64, 1000):
+            for k in sorted({1, 2, n // 2, n - 1}):
+                if 0 < k < n:
+                    forward_two(n, low_neighbors(mp.mpf(k) / n))
+        # Both sides of the switch to the alternating complement, 2 n d^2 = 0.7.
+        for n in (10, 1000):
+            forward_two(n, low_neighbors(mp.sqrt(mp.mpf("0.35") / n)))
+        # Both tails, subnormal and underflow limits.
+        for n in (2, 7, 100):
+            forward_two(n, [(d, 0.0) for d in (5e-324, 1e-320, 1e-300, 1e-100, 1e-30, 1e-15)])
+            forward_two(n, [(1.0, -1e-20), (1.0, -1e-40), pair(1 - mp.mpf("1e-5"))])
+        forward_two(5, [(1.0, -1e-60), (1.0, -1e-64), (1.0, -1e-65)])
+        forward_two(1000, [(d, 0.0) for d in (0.55, 0.59, 0.6, 0.605, 0.61, 0.62)])
+        # Random double-double arguments.
+        for _ in range(24):
+            n = max(int(10 ** rng.uniform(0.3, 3.0)), 2)
+            forward_two(n, [random_pair(rng, 0.0, 1.0)])
+        for _ in range(12):
+            n = max(int(10 ** rng.uniform(1.0, 3.3)), 2)
+            forward_two(n, [random_pair(rng, 0.0, 2.0 / math.sqrt(n))])
+        # The longest term-by-term sum and the shortest quadrature (n = 3000).
+        for n in (2999, 3000, 3001, 3002):
+            forward_two(n, [pair(mp.mpf("1.3") / mp.sqrt(n))])
+        forward_two(10000, [pair(mp.mpf(z) / 100) for z in ("0.05", "0.7", "3")])
+        forward_two(10000, low_neighbors(mp.mpf("0.0001")))
+        # Large n: the alternating complement up to n d = 200, both sides of
+        # that switch, and the quadrature.
+        forward_two(10**6, [pair(mp.mpf(k) / 10**6) for k in ("10.5", "1500", "4000")])
+        forward_two(10**6, low_neighbors(mp.mpf(200) / 10**6))
+        forward_two(10**6, [pair(mp.mpf("0.0003"))])
+        forward_two(10**9, [pair(mp.mpf(z) / mp.sqrt(10**9)) for z in ("0.004", "0.3", "1.5")])
+        forward_two(10**12, [pair(mp.mpf(z) / mp.sqrt(10**12)) for z in ("0.3", "2")])
+
+        inverse_p = [(0.5, -(2.0**-60)), (0.5, 0.0), (0.5, 2.0**-60), (1.0, -1e-25), (1e-300, 0.0), (1e-30, 0.0)]
+        for n in (2, 3, 57):
+            points = inverse_p + [random_pair(rng, 0.0, 1.0) for _ in range(3)]
+            for name in ("smirnovi", "smirnovci"):
+                result[name] += [(n, p) for p in points]
+        for name in ("smirnovi", "smirnovci"):
+            result[name] += [(1000, p) for p in [(1e-300, 0.0), (0.5, 0.0), (1e-6, 0.0), (0.999, 0.0)]]
+            result[name] += [(10, (5e-324, 0.0)), (1000, (1e-310, 0.0))]
+    return result
+
+
+def df64_large_inverses():
+    """(name, n, p, d): d from one Newton step at the rounded probability."""
+    rows = []
+    for n, z in ((10000, "1.3"), (10**6, "0.05"), (10**6, "1.1"), (10**9, "0.9")):
+        for name in ("smirnovi", "smirnovci"):
+            values = []
+            for bits in (256, 640):
+                with mp.workprec(bits):
+                    d0 = mp.mpf(float(mp.mpf(z) / mp.sqrt(n)))
+                    sf, cdf, dsf = cached_em(n, d0)
+                    values.append((sf if name == "smirnovi" else cdf, dsf if name == "smirnovi" else -dsf, d0))
+            q, slope, d0 = values[1]
+            assert abs(values[0][0] - q) <= q * mp.mpf(2) ** -150, (name, n, z)
+            with mp.workprec(640):
+                p = pair(q)
+                d = d0 + (mp.fadd(*p, exact=True) - q) / slope
+            rows.append((name, n, p, pair(d)))
+    return rows
+
+
+def generate_df64(header):
+    rows = [header, "# function,n,x_hi,x_lo,reference_hi,reference_lo\n"]
+    EM_ENABLED[0] = True
+    for name, args in df64_cases().items():
+        print("df64", name, len(args), flush=True)
+        for n, (hi, lo) in args:
+            value = stable(name, n, mp.fadd(hi, lo, exact=True))
+            h, l = pair(value)
+            rows.append(f"{name},{n},{hi!r},{lo!r},{h!r},{l!r}\n")
+    print("df64 large-n inverses", flush=True)
+    for name, n, (hi, lo), (h, l) in df64_large_inverses():
+        rows.append(f"{name},{n},{hi!r},{lo!r},{h!r},{l!r}\n")
+    EM_ENABLED[0] = False
+    return "".join(rows)
+
+
 def scipy_value(name, n, x):
     f = SCIPY[name]
     return float(f(x) if name in ONE else f(n, x))
@@ -357,6 +609,7 @@ def generate():
                 h, l = dd(stable(name, n, x))
                 rows.append(f"{name},{n},{x!r},{h!r},{l!r},{scipy_value(name, n, x)!r}\n")
     outputs["kolmogorov_special_values.csv"] = "".join(rows)
+    outputs["kolmogorov_df64.csv"] = generate_df64(header)
     return outputs
 
 
@@ -371,6 +624,8 @@ def check(path, text):
             continue
         if before == after:
             continue
+        # The double-double table has no SciPy column.
+        assert path.name != "kolmogorov_df64.csv", (path, i + 1, "mathematics")
         a, b = before.split(","), after.split(",")
         # Arbitrary-precision mathematics is platform independent; SciPy
         # runtime parity may drift by a few ulp across platforms.
@@ -422,7 +677,15 @@ def self_test():
             assert abs(smirnov3(n, d)[0] - full) < eps * full
             # Smirnov tends to exp(-2 n d^2) (Smirnov 1944): a coarse check.
             assert abs(smirnov3(10**4, mp.mpf("0.01"))[0] / mp.exp(-2) - 1) < mp.mpf("0.02")
-    print("Theta series, Smirnov closed forms, derivatives and the truncated sum pass at 256/640 bits.")
+    # The Euler-Maclaurin sum against the term-by-term sum.
+    for bits in (256, 640):
+        with mp.workprec(bits):
+            for n, d in ((8000, "0.0009"), (8000, "0.02"), (20000, "0.001")):
+                d = mp.mpf(d)
+                got, want = smirnov_em(n, d, direct=100), smirnov3(n, d)
+                for g, w in ((got[0], want[0]), (got[2], want[2])):
+                    assert abs(g - w) <= abs(w) * mp.mpf(2) ** -150, (bits, n, d, g / w - 1)
+    print("Theta series, Smirnov closed forms, derivatives, the truncated and Euler-Maclaurin sums pass at 256/640 bits.")
 
 
 if __name__ == "__main__":
