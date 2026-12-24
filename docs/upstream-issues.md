@@ -2753,3 +2753,28 @@ CPython 3.12. None is reported upstream.
 - **Upstream:** not reported.
 - **Here:** the re-export is unchanged; [`lmbda`](../crates/tsci-specials/src/lmbda.rs)
   does not use it.
+
+## SciPy 1.16.3 / scipy/xsf: accuracy of the Box-Cox inverses and tiny `lmbda` (#20)
+
+- **Sources:** SciPy v1.16.3 `scipy/special/_boxcox.pxd`; xsf
+  `include/xsf/boxcox.h` at `92888e60c07b78ee6c6709b1d50a4f6079abf43d`.
+  References: mpmath 1.3.0 (`scripts/gen_boxcox_reference.py`, which names
+  each row's divergence). Not reported upstream.
+- **`inv_boxcox1p` returns `y` instead of `e^y - 1`** where
+  `0 < abs(lmbda y) < 1e-154` (SciPy 1.16.3 only; xsf has `expm1`). Example:
+  `inv_boxcox1p(-10, 5e-324)` is `-10`, outside the range of the function; the
+  value is `-0.99995460007023752`. Here: xsf's `expm1`.
+- **Tiny `lmbda` at an infinite logarithm:** for `0 < abs(lmbda) < 1e-19` both
+  return `ln x`, so `boxcox(0, 1e-20)` and `boxcox1p(-1, 1e-20)` are `-inf`
+  and `boxcox(inf, -1e-20)` is `inf`, where the value is `-1/lmbda`. Here: the
+  shortcut needs a finite logarithm.
+- **`lmbda y` next to -1:** both inverses evaluate `log1p` of the rounded
+  product. `inv_boxcox(-1/3, 3)`, with `-1/3` rounded to `f64`, is `0`; the
+  value is `(2^-54)^(1/3) = 3.8146972656249999e-6`. Where the exact
+  `1 + lmbda y` is slightly negative and the product rounds to -1, they return
+  the edge value (`0` or `inf`) instead of NaN. Here: for `-2 <= lmbda y < -1/2`
+  and `1 + lmbda y > 0`, `ln(fma(lmbda, y, 1))`; otherwise as upstream, so the
+  edge value is kept where the product rounds to -1 outside the domain.
+- **Subnormal `lmbda y` in `inv_boxcox`:** the product keeps few bits or
+  rounds to 0, so `inv_boxcox(0.3, 5e-324)` is `1` instead of `e^0.3`. Here:
+  `exp(y)` for `abs(lmbda y)` below the normal range.
