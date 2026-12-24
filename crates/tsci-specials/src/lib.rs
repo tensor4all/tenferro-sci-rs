@@ -218,6 +218,7 @@
 //! | `kv(v, z)`, `kve(v, z)` (complex) | [`complex::kv`], [`complex::kve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `hankel1(v, z)`, `hankel1e(v, z)` (complex) | [`complex::hankel1`], [`complex::hankel1e`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `hankel2(v, z)`, `hankel2e(v, z)` (complex) | [`complex::hankel2`], [`complex::hankel2e`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
+//! | `airy(x)`, `airye(x)` (real) | [`airy`], [`airye`] | `(Ai, Ai', Bi, Bi')`, f64 and Df64; `u = 2^-52` / `2^-104`; `x >= 0` relative, `x < 0` absolute in units of the modulus: `airy` f64 `128 u` (`x < 0`), `(256 + 4 x^1.5) u`; `airye` f64 `(256 + 4 abs(x)^1.5) u` (`x < 0`), `256 u`; Df64 `64 u` (`x < 0`), `(64 + 8 x^1.5) u`, `airye` `64 u` for `x > 30`. f64 NaN for negative `x` where xsf has no result; corrected above `x = 103` (see [`airy`]) |
 //! | `airy(z)`, `airye(z)` (complex) | [`complex::airy`], [`complex::airye`] | `f64`: xsref `cd-cd_cd_cd_cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `j0(x)`, `j1(x)` (`cyl_bessel_j0`, `cyl_bessel_j1`) | [`j0`], [`j1`] | `Df64`: 2e-29 for `abs(x)` up to 1e308; `f64`: on the Arb audit grid, at most 3.14/3.96 ulp of `max(abs(J), M)`, `M = sqrt(J^2 + Y^2)`, and at most 1.2/1.5 relative ulp around the first 11/10 zeros below `11 π`; absolute at larger zeros (see [`j0`]) |
 //! | `y0(x)`, `y1(x)` | [`y0`], [`y1`] | `Df64`: 2e-29 (absolute next to the zeros, as `j0`); `f64`: on the Arb audit grid, at most 2.96/3.23 ulp of `max(abs(Y), M)`, and at most 1.2/1.8 relative ulp around the first 11 zeros below `11 π`; absolute at larger zeros |
@@ -391,6 +392,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod airy_real;
+pub use airy_real::{airy, airye};
 mod bessel_real;
 pub use bessel_real::{besselpoly, jv, jve, jvp};
 
