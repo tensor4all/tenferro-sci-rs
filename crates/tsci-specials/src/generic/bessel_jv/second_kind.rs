@@ -15,6 +15,7 @@
 //! * `a >= 16384`: the Debye and Airy expansions (`jv_large`);
 //! * `v < 0`: `Y_(-a) = sin(pi a) J_a + cos(pi a) Y_a` (10.4.7).
 use super::super::elementary::{cospi, sinpi};
+use super::super::hyp2f1::Sc;
 use super::super::{add, div, ldexp, mul};
 use super::{base, jv, small_base};
 use crate::real::{k, Real};
@@ -36,6 +37,33 @@ fn weighted<T: Real>(a: T, x: T, weight: T) -> T {
     if a >= k(16384.) {
         return super::super::bessel::jv_large(a, x, weight).1;
     }
+    let (q, e) = recurrence(a, x, weight, true);
+    if e > 1100 {
+        T::infinity().copysign(q)
+    } else if e < -1200 {
+        T::zero().copysign(q)
+    } else {
+        ldexp(q, e)
+    }
+}
+
+/// [`weighted`] as a scaled number, which does not overflow, for `a < 16384`.
+/// From the order 16384 on it is the value of [`weighted`].
+fn weighted_sc<T: Real>(a: T, x: T, weight: T) -> Sc<T> {
+    if a >= k(16384.) {
+        return Sc::new(weighted(a, x, weight));
+    }
+    let (q, e) = recurrence(a, x, weight, false);
+    Sc {
+        m: q,
+        e: i64::from(e),
+    }
+    .norm()
+}
+
+/// `(q, e)` with `q 2^e = weight Y_a(x)`, `a < 16384`. With `stop` the
+/// recurrence ends as soon as the value is known to overflow.
+fn recurrence<T: Real>(a: T, x: T, weight: T, stop: bool) -> (T, i32) {
     let n = a.round().approx_f64() as usize;
     let mu = a - k::<T>(n as f64);
     let we = exponent(weight);
@@ -45,7 +73,7 @@ fn weighted<T: Real>(a: T, x: T, weight: T) -> T {
     if x <= k(2.) {
         let (_, _, y0, yx1) = small_base(mu, x);
         if n == 0 {
-            return mul(y0, weight);
+            return (mul(y0, weight), 0);
         }
         // Y_(mu+1) = (x Y_(mu+1)) / x can overflow by itself: keep the
         // exponent of x apart.
@@ -57,7 +85,7 @@ fn weighted<T: Real>(a: T, x: T, weight: T) -> T {
     } else {
         let (_, _, y0, y1) = base(mu, x);
         if n == 0 {
-            return mul(y0, weight);
+            return (mul(y0, weight), 0);
         }
         p = y0 * w;
         q = y1 * w;
@@ -88,17 +116,80 @@ fn weighted<T: Real>(a: T, x: T, weight: T) -> T {
             e += shift;
         }
         // Past the turning point Y only grows with the order.
-        if e > 1200 && r as f64 > xf + 4. {
-            return T::infinity().copysign(q);
+        if stop && e > 1200 && r as f64 > xf + 4. {
+            return (T::infinity().copysign(q), 0);
         }
     }
-    if e > 1100 {
-        T::infinity().copysign(q)
-    } else if e < -1200 {
-        T::zero().copysign(q)
-    } else {
-        ldexp(q, e)
+    (q, e)
+}
+
+/// `(cos πa, sin πa)` of `a = -(v + shift)`, from the unrounded `v`.
+fn reflected_weights<T: Real>(v: T, shift: i32) -> (T, T) {
+    let parity = if shift % 2 == 0 { T::one() } else { -T::one() };
+    (parity * cospi(v), -parity * sinpi(v))
+}
+
+/// Whether the term `Y_{v+shift}(x)` of a derivative sum needs the unrounded
+/// order: a negative order below the turning point (`x < abs(v + shift)`), `v`
+/// within `1/256` of a half-integer, an inexact sum `v + shift`. The caller
+/// evaluates every other term at that one sum, not at another rounding of it. There `Y_{-a}` is
+/// `sin πa J_a + cos πa Y_a` with a huge `Y_a` and a tiny `cos πa`, which the
+/// rounding of the order changes (`v + shift` of `v = 0.5 + 2^-53` is a
+/// half-integer). Next to the other orders `Y` is insensitive to it.
+fn needs_unrounded<T: Real>(v: T, shift: i32, x: T) -> bool {
+    let m = k::<T>(f64::from(shift));
+    let order = v + m;
+    v.is_finite()
+        && order < T::zero()
+        && order - m != v
+        && x >= T::zero()
+        && x < -order
+        && (v - v.floor() - k(0.5)).abs() < k(1. / 256.)
+}
+
+/// `weight Y_{v+shift}(x)` as a scaled number, finite `v` and finite `x > 0`.
+pub(crate) fn y_shifted_sc<T: Real>(v: T, shift: i32, x: T, weight: T) -> Sc<T> {
+    let order = v + k::<T>(f64::from(shift));
+    let a = order.abs();
+    let w = Sc::new(weight);
+    // `weighted` takes the weight into the expansion from the order 16384 on.
+    let y = |c: T| {
+        if a >= k(16384.) {
+            Sc::new(weighted(a, x, weight * c))
+        } else {
+            weighted_sc(a, x, c).mul(w)
+        }
+    };
+    if needs_unrounded(v, shift, x) {
+        let (cos, sin) = reflected_weights(v, shift);
+        let j = Sc::new(sin * jv(a, x)).mul(w);
+        return if cos == T::zero() { j } else { j.add(y(cos)) };
     }
+    if order >= T::zero() {
+        return y(T::one());
+    }
+    let c = cospi(a);
+    if order == order.floor() {
+        return y(c);
+    }
+    let j = Sc::new(sinpi(a) * jv(a, x)).mul(w);
+    if c == T::zero() {
+        j
+    } else {
+        j.add(y(c))
+    }
+}
+
+/// `Y_{v+shift}(x)` where the sum `v + shift` rounds and the rounded order would
+/// lose digits (see `needs_unrounded`), else `None`.
+pub(crate) fn y_shifted<T: Real>(v: T, shift: i32, x: T) -> Option<T> {
+    if !needs_unrounded(v, shift, x) {
+        return None;
+    }
+    if x == T::zero() {
+        return Some(T::infinity().copysign(-reflected_weights(v, shift).0));
+    }
+    Some(y_shifted_sc(v, shift, x, T::one()).value())
 }
 
 /// `Y_v(x)` for finite `v` and finite `x > 0`.

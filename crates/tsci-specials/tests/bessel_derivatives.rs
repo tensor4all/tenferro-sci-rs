@@ -1,5 +1,5 @@
-//! Bessel-function derivatives (#99): `jvp` with real argument and
-//! `complex::{jvp, yvp, ivp, kvp, h1vp, h2vp}`.
+//! Bessel-function derivatives (#99): `jvp`, `yvp`, `ivp`, `kvp` with real
+//! argument and `complex::{jvp, yvp, ivp, kvp, h1vp, h2vp}`.
 //!
 //! References, and the tolerance of every row, come from
 //! `scripts/gen_bessel_derivative_reference.py` (mpmath; SciPy 1.16.3 for
@@ -7,9 +7,11 @@
 //! Bessel functions the finite sum of DLMF 10.6.7 / 10.29.5 is built from, so
 //! it is condition-aware: near a zero of the derivative, or where the terms
 //! cancel, it is large relative to the value.
+// `!(error <= bound)` is deliberate: a NaN error must fail.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use num_complex::Complex;
-use tsci_specials::{complex, jv, jvp};
+use tsci_specials::{complex, iv, ivp, jv, jvp, kv, kvp, yv, yvp};
 #[cfg(feature = "xprec")]
 use xprec::Df64;
 
@@ -349,4 +351,403 @@ fn df64_complex_uses_the_f64_path() {
         same(complex::h1vp(v, wide, n), complex::h1vp(-1.3, z, n));
         same(complex::h2vp(v, wide, n), complex::h2vp(-1.3, z, n));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Real-argument `yvp`, `ivp`, `kvp`. The bounds are the documented bounds of
+// `yv`, `iv`, `kv` for the terms, weighted (see the generator).
+// ---------------------------------------------------------------------------
+
+/// The exact numbers of rows: `[yvp, ivp, kvp]`, those with one-word inputs,
+/// those where SciPy is within the bound, and those compared with `complex::*`.
+const ROW_COUNTS: [usize; 3] = [1039, 1108, 779];
+const ONE_WORD_ROWS: usize = 2890;
+const SCIPY_ROWS: usize = 2542;
+const COMPLEX_AXIS_ROWS: usize = 945;
+const IVP_NEAR_ROWS: usize = 304;
+const REAL_DATA: &str = include_str!("data/bessel_derivatives_real.csv");
+
+struct RealRow {
+    name: &'static str,
+    v: (f64, f64),
+    x: (f64, f64),
+    n: u32,
+    /// mpmath/Arb value as two words.
+    want: (f64, f64),
+    bound: f64,
+    #[cfg_attr(not(feature = "xprec"), allow(dead_code))]
+    bound_dd: f64,
+    /// Bound of the complex function on the real axis, NaN where not compared.
+    complex_bound: f64,
+    scipy: Option<f64>,
+    scipy_ok: bool,
+}
+
+impl RealRow {
+    fn one_word(&self) -> bool {
+        self.v.1 == 0.0 && self.x.1 == 0.0
+    }
+
+    fn at(&self) -> String {
+        format!(
+            "{}(v={:e}+{:e}, x={:e}+{:e}, n={})",
+            self.name, self.v.0, self.v.1, self.x.0, self.x.1, self.n
+        )
+    }
+}
+
+fn real_rows() -> Vec<RealRow> {
+    REAL_DATA
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let p: Vec<&str> = line.split(',').collect();
+            assert_eq!(p.len(), 13, "{line}");
+            let num = |i: usize| -> f64 { p[i].parse().expect(line) };
+            RealRow {
+                name: p[0],
+                v: (num(1), num(2)),
+                x: (num(3), num(4)),
+                n: p[5].parse().expect(line),
+                want: (num(6), num(7)),
+                bound: num(8),
+                bound_dd: num(9),
+                complex_bound: num(10),
+                scipy: (!p[11].is_empty()).then(|| num(11)),
+                scipy_ok: p[12] == "1",
+            }
+        })
+        .collect()
+}
+
+fn real_eval<T: tsci_specials::Real>(name: &str, v: T, x: T, n: u32) -> T {
+    match name {
+        "yvp" => yvp(v, x, n),
+        "ivp" => ivp(v, x, n),
+        "kvp" => kvp(v, x, n),
+        _ => panic!("unknown function {name}"),
+    }
+}
+
+/// `(passes, error / bound)` for the difference `error = got - want` of a finite
+/// reference; an infinite reference must be returned as such.
+fn real_check(got: f64, error: f64, want: f64, bound: f64) -> (bool, f64) {
+    if want.is_infinite() {
+        return (got == want, 0.0);
+    }
+    if !got.is_finite() {
+        // Only an overflow that the bound itself allows.
+        let allowed = got.is_infinite()
+            && got.is_sign_negative() == want.is_sign_negative()
+            && want.abs() + bound >= f64::MAX;
+        return (allowed, 0.0);
+    }
+    // A value well above the subnormals keeps its sign (or is zero, if the
+    // bound allows that).
+    let wrong_sign = want.abs() > bound && got.is_sign_negative() != want.is_sign_negative();
+    (error.abs() <= bound && !wrong_sign, error.abs() / bound)
+}
+
+fn count(rows: &[RealRow], name: &str) -> usize {
+    rows.iter().filter(|r| r.name == name).count()
+}
+
+fn record_real(worst: &mut Vec<(&'static str, f64, String)>, row: &RealRow, ratio: f64) {
+    match worst.iter_mut().find(|w| w.0 == row.name) {
+        Some(w) if ratio > w.1 => (w.1, w.2) = (ratio, row.at()),
+        Some(_) => {}
+        None => worst.push((row.name, ratio, row.at())),
+    }
+}
+
+#[test]
+fn real_yvp_ivp_kvp_match_mpmath() {
+    let (mut failures, mut worst, mut checked) = (Vec::new(), Vec::new(), 0);
+    let rows = real_rows();
+    assert_eq!(
+        [
+            count(&rows, "yvp"),
+            count(&rows, "ivp"),
+            count(&rows, "kvp")
+        ],
+        ROW_COUNTS
+    );
+    for row in rows.iter().filter(|r| r.one_word()) {
+        let got = real_eval(row.name, row.v.0, row.x.0, row.n);
+        let error = (got - row.want.0) - row.want.1;
+        let (ok, ratio) = real_check(got, error, row.want.0, row.bound);
+        checked += 1;
+        record_real(&mut worst, row, ratio);
+        if !ok {
+            failures.push(format!(
+                "{}: got {got:e}, want {:e}, bound {:e}",
+                row.at(),
+                row.want.0,
+                row.bound
+            ));
+        }
+    }
+    println!("worst error/bound: {worst:#?}");
+    assert_eq!(checked, ONE_WORD_ROWS);
+    report(failures, checked);
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_real_yvp_ivp_kvp_match_mpmath() {
+    let (mut failures, mut worst, mut checked) = (Vec::new(), Vec::new(), 0);
+    let dd = |w: (f64, f64)| Df64::from(w.0) + Df64::from(w.1);
+    for row in &real_rows() {
+        let got = real_eval(row.name, dd(row.v), dd(row.x), row.n);
+        let error = if row.want.0.is_finite() {
+            f64::from(got - dd(row.want))
+        } else {
+            0.0
+        };
+        let (ok, ratio) = real_check(f64::from(got), error, row.want.0, row.bound_dd);
+        checked += 1;
+        record_real(&mut worst, row, ratio);
+        if !ok {
+            failures.push(format!(
+                "{}: got {got:?}, want {:?}, bound {:e}",
+                row.at(),
+                row.want,
+                row.bound_dd
+            ));
+        }
+    }
+    println!("worst Df64 error/bound: {worst:#?}");
+    assert_eq!(checked, ROW_COUNTS.iter().sum::<usize>());
+    report(failures, checked);
+}
+
+/// `ivp` next to integer orders is held to more than the documented bound: the
+/// bound of `iv` contains `v dI_v/dv`, which is huge next to a negative integer
+/// and would hide a term evaluated at a rounded order. Here the order of every
+/// term is meant to be exact, which leaves `256 eps (1 + abs(order) + x)`,
+/// below `1e-12` relative for these orders and arguments (all below 20); the
+/// terms of these rows do not cancel.
+#[test]
+fn real_ivp_next_to_integers_keeps_the_relative_accuracy() {
+    let (mut failures, mut worst, mut checked) = (Vec::new(), 0.0_f64, 0);
+    let near = |v: f64| v != v.round() && (v - v.round()).abs() < 2e-10 && v.abs() < 10.0;
+    for row in real_rows()
+        .iter()
+        .filter(|r| r.name == "ivp" && r.one_word() && near(r.v.0))
+    {
+        if !(row.x.0 > 1e-6 && row.x.0 <= 2.0) {
+            continue;
+        }
+        let got = ivp(row.v.0, row.x.0, row.n);
+        let error = ((got - row.want.0) - row.want.1).abs() / row.want.0.abs();
+        checked += 1;
+        worst = worst.max(error);
+        if !(error <= 1e-12) {
+            failures.push(format!("{}: relative error {error:e}", row.at()));
+        }
+    }
+    println!("worst relative error: {worst:e}");
+    assert_eq!(checked, IVP_NEAR_ROWS);
+    report(failures, checked);
+}
+
+/// Parity, on the rows where SciPy itself is within the bound of mpmath.
+#[test]
+fn real_scipy_parity() {
+    let (mut failures, mut checked) = (Vec::new(), 0);
+    for row in real_rows().iter().filter(|r| r.scipy_ok) {
+        let got = real_eval(row.name, row.v.0, row.x.0, row.n);
+        let scipy = row.scipy.expect("a SciPy value");
+        checked += 1;
+        if !real_check(got, got - scipy, scipy, 2.0 * row.bound).0 {
+            failures.push(format!("{}: got {got:e}, SciPy {scipy:e}", row.at()));
+        }
+    }
+    assert_eq!(checked, SCIPY_ROWS);
+    report(failures, checked);
+}
+
+/// On the real axis the real functions agree with the complex ones, within the
+/// sum of the two contracts.
+#[test]
+fn real_and_complex_yvp_ivp_kvp_agree() {
+    let (mut failures, mut checked) = (Vec::new(), 0);
+    for row in real_rows().iter().filter(|r| !r.complex_bound.is_nan()) {
+        let z = C::new(row.x.0, 0.0);
+        let real = real_eval(row.name, row.v.0, row.x.0, row.n);
+        let complex = eval(row.name, row.v.0, z, row.n);
+        checked += 1;
+        if let Some(why) = axis_mismatch(real, complex, row.bound + row.complex_bound) {
+            failures.push(format!("{}: {why}", row.at()));
+        }
+    }
+    assert_eq!(checked, COMPLEX_AXIS_ROWS);
+    report(failures, checked);
+}
+
+fn axis_mismatch(real: f64, complex: C, bound: f64) -> Option<String> {
+    let ok = (complex - C::new(real, 0.0)).norm() <= bound;
+    (!ok).then(|| format!("real {real:e}, complex {complex:?}, bound {bound:e}"))
+}
+
+/// The real comparisons reject wrong sums: a `K` sum without the `(-1)^n`, and
+/// an `I` sum with the alternating signs of `J`.
+#[test]
+fn real_comparisons_reject_wrong_sums() {
+    let rows = real_rows();
+    let row = |name, v| {
+        rows.iter()
+            .find(|r| r.name == name && r.v == (v, 0.0) && r.x == (1.0, 0.0) && r.n == 1)
+            .expect("row")
+    };
+    let kv_row = row("kvp", 1.0);
+    let ivp_row = row("ivp", 1.0);
+    let wrong_k = (kv(0.0_f64, 1.0) + kv(2.0, 1.0)) * 0.5;
+    let wrong_i = (iv(0.0_f64, 1.0) - iv(2.0, 1.0)) * 0.5;
+    for (r, wrong) in [(kv_row, wrong_k), (ivp_row, wrong_i)] {
+        assert!(!real_check(wrong, wrong - r.want.0, r.want.0, r.bound).0);
+        assert!(axis_mismatch(wrong, eval(r.name, 1.0, C::new(1.0, 0.0), 1), r.bound).is_some());
+    }
+    let inf = f64::INFINITY;
+    assert!(!real_check(-inf, 0.0, inf, 1.0).0);
+    assert!(!real_check(f64::NAN, 0.0, inf, 1.0).0);
+    assert!(!real_check(1e308, 0.0, inf, 1.0).0);
+    assert!(!real_check(f64::NAN, f64::NAN, 1.0, 1.0).0);
+    assert!(!real_check(inf, inf, 1e307, 1e292).0);
+    assert!(!real_check(0.0, -1e-300, 1e-300, 1e-314).0);
+    assert!(!real_check(-1.0, -2.0, 1.0, 0.5).0);
+}
+
+#[test]
+fn real_order_zero_is_the_function_itself() {
+    for v in [0.0_f64, -1.3, 2.5, -2.5, 1e-17] {
+        for x in [-1.5, 0.0, 1.7, 1e-300, 800.0, f64::INFINITY, f64::NAN] {
+            assert_eq!(yvp(v, x, 0).to_bits(), yv(v, x).to_bits(), "{v} {x}");
+            assert_eq!(ivp(v, x, 0).to_bits(), iv(v, x).to_bits(), "{v} {x}");
+            assert_eq!(kvp(v, x, 0).to_bits(), kv(v, x).to_bits(), "{v} {x}");
+        }
+    }
+}
+
+/// The special values of `n >= 1`, decided from the limits and SciPy 1.16.3
+/// (the documentation of each function).
+fn real_special_cases<T: tsci_specials::Real>() {
+    // `from_dd` of an infinity is not an infinity in double-double.
+    let t = |x: f64| {
+        if x == f64::INFINITY {
+            T::infinity()
+        } else if x == f64::NEG_INFINITY {
+            T::neg_infinity()
+        } else {
+            T::from_dd(x, 0.0)
+        }
+    };
+    let y = |v, x, n| yvp(t(v), t(x), n).approx_f64();
+    let i = |v, x, n| ivp(t(v), t(x), n).approx_f64();
+    let k = |v, x, n| kvp(t(v), t(x), n).approx_f64();
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+    for x in [0.0, -0.0] {
+        // Y_0' = -Y_1 and Y_(-1/2)' = J_(1/2)'.
+        assert_eq!(y(0.0, x, 1), inf);
+        assert_eq!(y(-0.5, x, 1), inf);
+        assert_eq!(y(0.5, x, 1), inf);
+        // Infinite terms of opposite signs, as `jvp`.
+        assert!(y(0.0, x, 2).is_nan());
+        assert!(y(1.0, x, 1).is_nan());
+        // All terms are zeros: the sign of the limit. Y_(-3/2) = -J_(3/2).
+        assert_eq!(y(-1.5, x, 1).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(y(-2.5, x, 1).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(y(-2.5, x, 2).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(i(0.0, x, 1), 0.0);
+        assert_eq!(i(1.0, x, 1), 0.5);
+        assert_eq!(i(-1.0, x, 1), 0.5);
+        assert_eq!(i(0.0, x, 2), 0.5);
+        assert_eq!(i(2.0, x, 2), 0.25);
+        assert_eq!(i(1.0, x, 3), 0.375);
+        assert_eq!(i(2.5, x, 2), 0.0);
+        // The limits of the derivatives of x^v / (2^v Γ(v + 1)).
+        assert_eq!(i(0.5, x, 1), inf);
+        assert_eq!(i(0.5, x, 2), -inf);
+        assert_eq!(i(0.5, x, 3), inf);
+        assert_eq!(i(-0.5, x, 1), -inf);
+        assert_eq!(i(-0.5, x, 2), inf);
+        assert_eq!(i(-1.5, x, 1), inf);
+        assert_eq!(i(2.5, x, 3), inf);
+        // The order of the term rounds to -1, the limit of x^(1e-17 - 1) v.
+        assert_eq!(i(1e-17, x, 1), inf);
+        assert_eq!(i(-1e-17, x, 1), -inf);
+        for v in [0.0, 1.0, -2.5, inf, nan] {
+            assert_eq!(k(v, x, 1), -inf, "{v}");
+            assert_eq!(k(v, x, 2), inf, "{v}");
+        }
+        assert!(y(inf, x, 1).is_nan());
+        assert!(y(nan, x, 1).is_nan());
+        assert!(i(nan, x, 1).is_nan());
+    }
+    for v in [0.0, 0.5, -2.5, 3.0] {
+        assert_eq!(k(v, inf, 1).to_bits(), (-0.0_f64).to_bits(), "{v}");
+        assert_eq!(k(v, inf, 2).to_bits(), 0.0_f64.to_bits(), "{v}");
+        for x in [inf, -inf, nan] {
+            assert!(y(v, x, 1).is_nan(), "{v} {x}");
+            assert!(i(v, x, 1).is_nan(), "{v} {x}");
+        }
+        for x in [-inf, nan, -1.0] {
+            assert!(k(v, x, 1).is_nan(), "{v} {x}");
+        }
+        assert!(y(v, -1.0, 1).is_nan(), "{v}");
+    }
+    assert!(i(0.5, -1.0, 1).is_nan());
+    // The order of a term rounds to an integer; the order itself is none.
+    assert!(i(1e-17, -1.0, 1).is_nan());
+    assert!((i(2.0, -1.0, 1) - -i(2.0, 1.0, 1)).abs() == 0.0);
+    for x in [1.0, -1.0] {
+        assert_eq!(i(inf, x, 1), 0.0);
+        assert_eq!(i(-inf, x, 2), 0.0);
+    }
+    assert!(y(inf, 1.0, 1).is_nan());
+    assert!(k(inf, 1.0, 1).is_nan());
+    assert!(y(nan, 1.0, 1).is_nan() && i(nan, 1.0, 1).is_nan() && k(nan, 1.0, 1).is_nan());
+}
+
+#[test]
+fn real_yvp_ivp_kvp_special_values() {
+    real_special_cases::<f64>();
+    #[cfg(feature = "xprec")]
+    real_special_cases::<Df64>();
+}
+
+#[test]
+fn real_derivative_order_limit() {
+    for name in ["yvp", "ivp", "kvp"] {
+        assert!(real_eval(name, 0.0_f64, 500.0, 1023).is_finite(), "{name}");
+        assert!(real_eval(name, 0.0_f64, 1.0, 1024).is_nan(), "{name}");
+        assert!(real_eval(name, 0.0_f64, 1.0, u32::MAX).is_nan(), "{name}");
+    }
+}
+
+/// No NaN at finite arguments inside the domain, also where terms of opposite
+/// signs overflow.
+fn never_nan<T: tsci_specials::Real>() {
+    let orders = [
+        0.0, 1.0, -1.0, 0.3, -0.3, 0.5, -0.5, 2.5, -7.5, 1e-17, 100.5, -100.5, 2000.5, 40000.5,
+        -40000.5,
+    ];
+    let arguments = [5e-324, 1e-310, 1e-200, 1e-30, 1.0, 700.0, 1e5, 1e300];
+    for name in ["yvp", "ivp", "kvp"] {
+        for v in orders {
+            for x in arguments {
+                for n in [1, 2, 5] {
+                    let got = real_eval(name, T::from_dd(v, 0.0), T::from_dd(x, 0.0), n);
+                    assert!(!got.approx_f64().is_nan(), "{name}({v:e}, {x:e}, {n})");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn real_derivatives_are_never_nan_for_positive_finite_arguments() {
+    never_nan::<f64>();
+    #[cfg(feature = "xprec")]
+    never_nan::<Df64>();
 }
