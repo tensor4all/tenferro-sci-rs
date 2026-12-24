@@ -31,7 +31,7 @@
 //!   from SciPy's own basis evaluation and `numpy.linalg`.
 //! * `make_lsq_spline` (QR): least-squares perturbation theory (Higham, Accuracy and Stability of Numerical Algorithms,
 //!   2nd ed., Theorems 19.10 and 20.1). Givens QR is backward stable column by column, so the computed `c` solves a
-//!   problem with `||dA|| <= K eps ||A||` and `||db|| <= K eps ||b||`, `A = W A`, `b = W y`; to first order
+//!   problem with `||dA|| <= K eps ||A||` and `||db|| <= K eps ||b||`, `A = W B` (`B` the collocation matrix), `b = W y`; to first order
 //!   `||dc||_2 <= K eps (cond_2(A) ||c||_2 + (||b||_2 + cond_2(A) ||r||_2) / sigma_min(A))`, `r = b - A c`, for each
 //!   batch entry. The crate is compared with this bound against the mpmath solution, and with twice this bound against
 //!   SciPy, whose own QR has the same error. The generator records `cond_2`, `sigma_min`, `||b||` and `||r||`.

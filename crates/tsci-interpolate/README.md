@@ -31,7 +31,8 @@ ordinates, with not-a-knot, user knots, clamped, natural or prescribed derivativ
 conditions; its banded collocation systems are solved by `colmat`'s banded LU. `make_lsq_spline` fits a weighted
 least-squares spline on given knots, by the banded normal equations (`colmat`'s banded Cholesky) or by SciPy's `qr`
 method (`colmat`'s banded QR), which keeps about twice as many digits on an ill-conditioned fit and accepts repeated
-abscissae; the default is the normal equations, unlike SciPy's. `make_smoothing_spline` the penalized cubic smoothing spline, with the
+abscissae; the default is the normal equations, unlike SciPy's. `make_smoothing_spline` builds the penalized cubic
+smoothing spline, with the
 generalized cross-validation choice of the penalty from `tsci-optimize`'s bounded minimizer. Coefficients are stored
 `[coefficient, batch...]` and values `[x, batch...]`, row-major.
 
