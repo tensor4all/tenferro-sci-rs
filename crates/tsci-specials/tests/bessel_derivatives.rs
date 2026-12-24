@@ -65,16 +65,25 @@ fn eval(name: &str, v: f64, z: C, n: u32) -> C {
     }
 }
 
-/// `None` if `got` is within `bound` of `want` (in norm), or has the same
-/// non-finite classification; otherwise the reason.
+/// `None` if `got` is within `bound` of `want`; otherwise the reason. A finite
+/// `want` is compared in norm. A non-finite `want` is compared component by
+/// component: NaN matches NaN only, an infinity the infinity of the same sign,
+/// and a finite component is within `bound`.
 fn mismatch(got: C, want: C, bound: f64) -> Option<String> {
     let finite = |z: C| z.re.is_finite() && z.im.is_finite();
+    let part = |got: f64, want: f64| {
+        if want.is_nan() {
+            got.is_nan()
+        } else if want.is_infinite() {
+            got == want
+        } else {
+            got.is_finite() && (got - want).abs() <= bound
+        }
+    };
     let ok = if finite(want) {
         finite(got) && (got - want).norm() <= bound
-    } else if want.im == 0.0 {
-        got.re == want.re
     } else {
-        !finite(got)
+        part(got.re, want.re) && part(got.im, want.im)
     };
     (!ok).then(|| {
         format!(
@@ -217,6 +226,14 @@ fn comparison_rejects_wrong_values() {
     let inf = C::new(f64::INFINITY, 0.0);
     assert!(mismatch(C::new(1e308, 0.0), inf, 1.0).is_some());
     assert!(mismatch(-inf, inf, 1.0).is_some());
+    // The imaginary part counts next to a non-finite real part.
+    assert!(mismatch(C::new(f64::INFINITY, 1.0), inf, 0.5).is_some());
+    assert!(mismatch(C::new(f64::INFINITY, f64::NAN), inf, 0.5).is_some());
+    assert!(mismatch(C::new(f64::INFINITY, 0.0), C::new(f64::INFINITY, 1.0), 0.5).is_some());
+    assert!(mismatch(inf, inf, 0.5).is_none());
+    let nan = C::new(f64::NAN, 0.0);
+    assert!(mismatch(nan, nan, 0.5).is_none());
+    assert!(mismatch(C::new(0.0, 0.0), nan, 0.5).is_some());
     // A sum without the alternating signs (the `ivp` rule applied to J) fails
     // the bound of every row it is tried on where the signs matter.
     let row = rows()

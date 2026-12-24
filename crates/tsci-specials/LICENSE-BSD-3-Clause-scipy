@@ -57,3 +57,11 @@ Applies to src/gauss_roots.rs, ported from scipy/special/_orthogonal.py at SciPy
 Scope: regression cases for chndtr, ncfdtr and nctdtr in tests/noncentral.rs, their
 inputs and expected values taken from SciPy special/tests/test_basic.py and
 special/tests/test_cdflib.py at b9105ccc2237f57acb1060202cd77f6dd264fb34.
+
+Scope: the derivative sum `diff_formula` in `src/bessel_real.rs` (used by `jvp`) and the derivatives `jvp`, `yvp`, `ivp`, `kvp`, `h1vp` and `h2vp` in `src/complex/bessel.rs`, following `scipy/special/_basic.py` at SciPy v1.16.3, b9105ccc2237f57acb1060202cd77f6dd264fb34.
+
+Scope: `src/legendre_derivatives.rs`, ported from `scipy/special/_multiufuncs.py` and `scipy/special/_gufuncs.cpp` at SciPy v1.16.3, b9105ccc2237f57acb1060202cd77f6dd264fb34 (its xsf parts are under LICENSE-BSD-3-Clause-xsf).
+
+Scope: API conventions in `src/airy_zeros.rs`, `src/bessel_zeros.rs`, `src/erf_zeros.rs` and `src/kelvin_zeros.rs`, following `scipy/special/_basic.py` at SciPy v1.16.3, b9105ccc2237f57acb1060202cd77f6dd264fb34. The implementations are independent.
+
+Scope: cases taken from SciPy's tests (`scipy/special/tests`, SciPy 1.16.3, b9105ccc2237f57acb1060202cd77f6dd264fb34) in `tests/airy.rs`, `tests/bessel_iv_kv.rs`, `tests/bessel_yv.rs`, `tests/distributions.rs`, `tests/gdtrib.rs`, `tests/kelvin.rs` and `tests/kolmogorov.rs`.
