@@ -213,12 +213,9 @@ where
             if matches!(options.x_scale, XScale::Default | XScale::Jacobian)
                 && minpack_diag.is_none()
             {
+                // Only the initial scale replaces a zero norm by one (below).
                 for j in 0..n {
-                    scale[j] = scale[j].max(if column_norms[j] == 0.0 {
-                        1.0
-                    } else {
-                        column_norms[j]
-                    });
+                    scale[j] = scale[j].max(column_norms[j]);
                 }
             }
         } else {
@@ -288,7 +285,8 @@ where
             damping = step.damping;
             let p = step.p;
             let pnorm = scaled_norm(&p, diag);
-            if total_jacobians == 1 && nfev == 1 {
+            // MINPACK's `iter == 1`: every trial before the first accepted step.
+            if total_jacobians == 1 {
                 delta = delta.min(pnorm);
             }
 
@@ -373,14 +371,13 @@ where
             };
             let precision_status =
                 precision_limited_status(actred, prered, ratio, delta, xnorm, gnorm);
-            let status = step_status.or_else(|| {
-                if options.max_nfev.is_some() && function_evaluations >= max_nfev {
-                    Some(LeastSquaresStatus::MaxNfev)
-                } else {
-                    precision_status
-                        .or_else(|| (count >= max_nfev).then_some(LeastSquaresStatus::MaxNfev))
-                }
-            });
+            // `lmdif`/`lmder` set code 5 first and let 6, 7 and 8 override it.
+            // An explicit limit also counts finite-difference probes.
+            let budget_spent =
+                count >= max_nfev || options.max_nfev.is_some() && function_evaluations >= max_nfev;
+            let status = step_status
+                .or(precision_status)
+                .or_else(|| budget_spent.then_some(LeastSquaresStatus::MaxNfev));
             if let Some(status) = status {
                 let (final_optimality, final_jac) = if accepted && matches!(api, Api::LeastSquares)
                 {
@@ -1009,7 +1006,7 @@ fn factor_hybrid_jacobian(jac: &[f64], n: usize, residual: &[f64]) -> HybridFact
 
 /// MINPACK's `r1updt` update for the lower-triangular transpose of R.
 ///
-/// The returned work vector, together with the mutated `v`, encodes the two
+/// The work vector `w`, together with the mutated `v`, encodes the two
 /// Givens-rotation families consumed by `r1mpyq`. The lower-triangular matrix
 /// is represented in-place as the upper triangle of R, matching MINPACK's
 /// packed transpose without allocating a second matrix.

@@ -396,3 +396,33 @@ and its small coupling entry `2e-3 x1` can carry an error near `1e-5` that
 enters the step multiplied by `1e-3`. Both are well below `1e-6`, and the
 differences of the uncorrected code are above `0.4`. It is an estimate, not a
 theorem.
+
+## Levenberg-Marquardt scaling, first radius and stop-code order (#289)
+
+`lm_stop_scaling.csv` comes from
+`scripts/gen_minpack_lm_stop_scaling_reference.py` (SciPy 1.16.3, NumPy 2.3.5,
+Python 3.12). `tests/minpack_lm_stop_scaling.rs` runs the rows: `leastsq`,
+`root(method="lm")` and `least_squares(method="lm")`, all with analytic
+Jacobians. Status, call count, final point and every solver evaluation point
+are compared, each component within `1e-6 max(1, |SciPy value|)`, the bound of
+the hybrid rows above.
+
+- `scale`: the rooted `path` system of the previous section from
+  `[0.14, 0.58]`. Its second column becomes zero with a norm below one before.
+  Before the fix the scale was raised to 1: status 2 and 7 calls with
+  `leastsq` and `root`, against 3 and 8. The `least_squares` row agreed before
+  and after.
+- `radius`: `atan(4.69 x0) + 1.4 x1`, `atan(4.69 x1) - 1.4 x0^2 + 0.3`, `0.5`
+  in three variables. The third is unused, so `lmpar` has no lower bound for
+  the damping and a retry after the rejected first step can be shorter than
+  the radius. MINPACK then shrinks the radius to the step; before the fix only
+  the first trial did, and the runs took 10 calls against 8. With a full-rank
+  first Jacobian a random search found no such retry.
+- `stop`: all tolerances zero, without a limit and with `maxfev` at the
+  evaluation where status 6, 7 or 8 fires. Before the fix the capped runs
+  reported 5. Which of 6, 7 and 8 fires depends on rounding; these rows are the
+  ones SciPy and this crate agree on without a limit.
+
+`least_squares` rejects tolerances below machine epsilon, so status 6 to 8
+cannot occur there: whenever their tests hold, `ftol`, `xtol` or `gtol` has
+already stopped the run.
