@@ -48,3 +48,4 @@ All workspace crates are released at 0.18.0. Changes since 0.17.0:
 - `tenferro-fft`: CPU in-place complex FFTs can process two adjacent strided lines in one RustFFT call (#250).
 - `tenferro-fft`: with the FFTW provider, contiguous CPU complex-to-complex transforms are batched with `fftw_plan_many_dft` (#251).
 - `tenferro-fft`: with a multi-threaded FFTW provider, scaled contiguous transforms that run threaded plans batch lanes in the same chunk size as unscaled ones (#274).
+- `tsci-optimize`: the MINPACK hybrid solver (`fsolve`, `root` with `hybr`) reuses its step and rank-one update buffers instead of allocating them in every iteration (#275).
