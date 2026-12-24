@@ -2911,3 +2911,30 @@ CPython 3.12. None is reported upstream.
 - **Upstream:** not reported.
 - **Here:** `scripts/gen_bessel_integrals_reference.py` rounds subnormal references from the
   integer number of `2^-1074`.
+
+## SciPy 1.16.3 / scipy/xsf: real-argument `yv` and `yve` (#13)
+
+- **Sources:** SciPy 1.16.3 (xsf `33768a09623689efdf7bcaf0afa167341dda0758`)
+  and scipy/xsf `92888e60c07b78ee6c6709b1d50a4f6079abf43d`, `cyl_bessel_y`
+  and `cyl_bessel_ye`. References: Arb and mpmath
+  (`scripts/gen_yv_reference.py`, `tests/data/yv/`). **Not reported.**
+- **Finite values returned as infinity:** AMOS overflows above about `1e304`
+  and for every `x` below about `2.2e-305`: `yv(0, 1e-307)` is `-inf`, the
+  value is `-450.096...`; `yv(171.5, 2)` is `-inf`, the value is `-3.036e307`. Here:
+  the real-order recurrence.
+- **Reflection of that infinity:** `yv(-0.5, 1e-310)` is `-4.886e138`, the
+  value is `7.979e-156`; `yv(-171.5, 2)` is `-8.19e293`, the value `-6.11e-311`.
+  Here: the value.
+- **`yv(-n - 1/2, 0)`** is an infinity, from the rounding of `cos(pi v)`; the
+  limit is `(-1)^n 0`. Here: the limit.
+- **`yve` overflow has the wrong sign** in SciPy 1.16.3: `yve(10.25, 1e-100)`
+  is `+inf`, the value is negative and xsf `92888e60` returns `-inf`. Here:
+  `-inf`.
+- **Zero or NaN for finite values:** `yv(100.5, 1e9)` is `-0.0`, the value is
+  `-2.1141e-5`; many negative orders give NaN from `yve` at small `x`. Here:
+  the values of the pinned xsf and, where AMOS overflows, of the recurrence.
+- **Kept from upstream:** `yv` and `yve` are NaN at `x = +inf` (the limit is
+  0) and `yve(v, 0)` is NaN. `yve` is NaN where AMOS loses all significance
+  (`x` or `v` above about `1e9`: `yve(86, 2e15)`, where SciPy 1.16.3 gives
+  `-0.0` and the value is `5.14e-9`).
+
