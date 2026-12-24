@@ -439,6 +439,9 @@ Design limits of xsf's `cephes/kolmogorov.h`, kept by the port
   `exp(-π²/(8x²))` underflows). The true values there are subnormal, below
   1e-317 in magnitude (`kolmogc(0.04066637540590976) = 6.4e-323`).
 
+These are limits of the `f64` path only. The `Df64` path
+(`src/generic/kolmogorov.rs`) has its own algorithms and bounds.
+
 ## xprec: `Df64::ln` and `ln_1p` return NaN for `x >= 2^1023`
 
 - **Affects:** xprec 0.2.3, `Df64::ln` and `Df64::ln_1p` for finite arguments
