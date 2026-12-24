@@ -227,6 +227,7 @@
 //! | `k0(x)`, `k1(x)`, `k0e(x)`, `k1e(x)` | [`k0`], [`k1`], [`k0e`], [`k1e`] | 1e-30 (measured within `6 2^-106`, 7.4e-32, against Arb; results below 1e-292 have a subnormal low word: `f64` accuracy there) |
 //! | `kn(n, x)` | [`kn`] | `(3.5 abs(n) + 40) 2^-106`, about `4.3e-32 abs(n) + 4.9e-31` (linear cost below `abs(n) = 1000`, then constant-work Debye; results below about 1e-292 have a subnormal low word); `f64` is xsf's series for `x <= 2`, `abs(n) <= 31`, a stable recurrence for `x > 2`, within `abs(n)/2 + 4` ulp, and Debye's expansion for `abs(n) >= 32`, within 4 ulp at a cost independent of `n` (`docs/upstream-issues.md`) |
 //! | `yn(n, x)` | [`yn`] | `Df64`: `(4 abs(n) + 128) 2^-106`, about `4.9e-32 abs(n) + 1.6e-30`, times the modulus `M_n(x) = sqrt(J_n(x)^2 + Y_n(x)^2)` for `abs(n) >= 2`: relative for `x <= n` (`M_n` within 16 % of `abs(Y_n)` there), absolute in units of the amplitude `M_n >= sqrt(2/(π x))` next to the zeros (see [`yn`]); linear below `abs(n) = 1000`, bounded transition recurrence up to `abs(n) < 16384`, then constant-work Debye/Airy; `f64`: at most 66 ULP of `M_n` on 9,637 Arb points for `2 <= n <= 1000` (xsf: 98), no sign or class failures, and no per-order maximum above xsf's (see [`yn`]); `n = 0`, `±1` as `y0`, `y1` |
+//! | `struve(v, x)`, `modstruve(v, x)` | [`struve::struve_h`], [`modstruve`] | `f64` only, from `few_special_functions`: `1e-12` relative on the xsref tables; 0 at `x = 0` for `v = -3/2, -5/2, ...`, where SciPy gives `inf` (`docs/upstream-issues.md`) |
 //! | `itstruve0(x)`, `itmodstruve0(x)` | [`itstruve0`], [`itmodstruve0`] | `16 ε` relative, `ε = 2^-52` (`f64`) or `2^-104` (`Df64`); SciPy 1.16.3's `itstruve0` is wrong for `abs(x) > 30` (`docs/upstream-issues.md`) |
 //! | `it2struve0(x)` | [`it2struve0`] | `16 ε` absolute, relative for `x > 40` (`f64`) or `x > 80` (`Df64`), `ε` as above; SciPy keeps about 7 digits for `x > 24` |
 //! | `hyp2f1(a, b, c, x)` | [`hyp2f1`] | **`Df64`**, a priori (independent of the measured result): `C 2^-104 (scale + (m + 1/dist) abs(f))`, `C = 256`, `scale = abs(f) + sum abs(p df/dp)` over the arguments that are not exact integers (the condition number times `abs(f)`, `tests/data`), `m` the length of the recurrence (the most negative of `a`, `b`, `c - a`, `c - b`) and `dist` the distance of `c - a - b` (`1/2 < x < 1`) or `b - a` (`x < -1`) from an integer where it is not zero (the two terms of DLMF 15.8.4 and 15.8.2 carry `1/sin(π dist)` and cancel); relative `5e-24` where the series cancels by up to `1e8` (`c` a negative non-integer with `x < 0`, or `a`/`b` a non-integer below `-1` with `x < 1`) and where a recurrence or the integration below gives the value (they keep 78 of 104 bits; on the random points of the mid-size benchmark two values of 18,690 exceed it, by 2 and 13 times, with condition numbers 0.12 and 54). Algorithms: DLMF 15.2.1 for `x <= 1/2` and, above, where it cancels by at most 16 up to `x = 0.9` (all parameters positive up to `x = 0.92`, or `c - a - b` within 0.1 of an integer up to `x = 0.99`), 15.8.4 and the logarithmic case 15.8.10 otherwise, Euler 15.8.1 for a negative integer `c - a - b`, Pfaff 15.8.1 for `x < 0` (the form with positive parameters), the polynomial recurrence in the degree (15.5.11) for `a` or `b` a non-positive integer (`c > 0` or degree above `abs(c)`; accepted where its own forward error bound stays within the bits it may lose, else 15.8.7, Pfaff or the series with their cancellation checks; for `c - b = -n` with `n` below the degree Euler 15.8.1 first, `(1 - x)^(m - n)` times a polynomial of degree `n`, where the wanted solution is minimal), the same recurrence in a negative non-integer `a` or `b`, also in Euler's form 15.8.1 (`negative_parameter_recurrence`, accepted only where the errors of its two start values are amplified by less than the bits it may lose and a second run from a neighbouring start agrees: past `a = c` the wanted solution can turn minimal, which the first measure does not see), the Gauss series in `x`, in Euler's form or in Pfaff's `x/(x-1)` with the term on its own binary exponent where the others fail (`direct_series`: a large negative `c` passes the terms far beyond the range of the type), the relation in `c` (15.5.18) run down from a large positive `c` for a negative non-integer `c` (`c_recurrence`, with the same two checks), and last the hypergeometric equation (15.10.1) integrated in Taylor steps from a point near 0 where the series does not cancel (`ode`, accepted where the amplification of its errors, estimated with the transfer matrix of the solutions and the Wronskian 15.10.3, stays within the bits it may lose; at most 8,000 steps), 15.8.7 and Chu-Vandermonde at `x = 1`; for a negative integer `c` and `a` or `b` a non-positive integer that ends the series at or before its pole, the terminated sum (#158): `(1 - x)^m` as a product where the other parameter is `c` (15.4.6), else the sum in `x` or the same polynomial in `1 - x` (15.8.7, valid there since `(c)_m != 0`), whichever has the smaller sum of absolute terms (a degree above 20,000: the `f64` kernel). **Declared `Df64` fallbacks (the `f64` kernel, tested bit for bit):** `a` and `b` both non-integers below `-5` with `x < 0` where the recurrence in `a` amplifies errors by more than `2^48` (or its second run disagrees) (the tests accept the kernel's value or the recurrence's value within `1e-16`; with a growth of `2^26` to `2^48` the recurrence keeps `1e-23` to `1e-16`, better than the kernel's `1e-12` there; the three rows of the data with `a`, `b` near `-24` and `x` near `-2` lose `2^39` to `2^58`), a series that cancels by more than `1e8`, more than 20,000 series terms, an integer `c - a - b` above 2,000, `x > 1` other than `(1 - x)^(-n)` (NaN and `±∞` as xsf), `c = 0` with `a = 0` or `b = 0`, non-finite arguments, and the large-parameter points where no algorithm passes its check (below). **`f64`:** for `0 < abs(c) < 0.25` with `x < 1` and `a, b != c`, Gauss's contiguous relation `F(a, b; c; x) = F(a, b; c + 1; x) + (a b x / (c (c + 1))) F(a + 1, b + 1; c + 2; x)` in scaled arithmetic (with `tiny_c` first for `abs(c) < 2^-1000`), avoiding the loss of low bits of `c` in `c + n` recurrences (#139; xsf is 2.1% off at `hyp2f1(0.25, 0.75, 1e-14, 0.5)`); for `max(abs(a), abs(b), abs(c)) > 20` the adaptive algorithms evaluated in `f64` (xsf's Cephes kernel returns NaN, an infinity or a grossly wrong value on 8% of random points with parameters up to `1e3`; the adaptive algorithms on 0.25%, `Df64` on 0.18%: the points where none of them passes its check and the kernel's value is returned, in every range of `x` but `0.9 < x < 1`, most often `1/2 < x < 0.9` with large `a` and `b` of opposite signs and `-1 < x < -1/2` with `a` and `b` of the same sign: the remaining region of #15, measured by the mid-size benchmark). Below: xsf's `cephes::hyp2f1` with the `a priori` bound `64 2^-52 (scale + m abs(f))`; where xsf is wrong it is routed to the adaptive algorithms (evaluated in `f64`): `0.9 < x < 1` (xsf is wrong there beyond the conditioning: 212 for 8.56 and `∞` for 8.7 at `x = 1 - 2^-53` with `c - a - b` within 0.05 of an integer, 29% at `hyp2f1(-0.0258, -0.0357, -0.00556, 1 - 1.4e-15)` where `64 2^-52 (1 + κ)` is 16%, `2e-8` at `hyp2f1(-16.6, 11.7, -0.048, 1 - 2.1e-4)` with `κ = 94`; the `near-one` rows of the data), `0 < abs(c) < 2^-1000` with `x < 1` (the limit in `c` of the adaptive code: xsf's series returned `1` for `hyp2f1(1e-162, 1e-162, 1e-323, 0.5) = 1.07`), a non-finite value, and a NaN for a polynomial that ends before the pole of `c` (`hyp2f1(10, -1, -10, -1) = 0`); for a negative integer `c` and a polynomial that ends at or before its pole, the terminated sum in two words instead of xsf (#158: xsf's value is often not that sum and not symmetric in `a` and `b`, `2^-10` for `hyp2f1(-10, 10, -10, -1) = 60172`); for `a` and `b` non-integers below `-5` with `x < 0` (the oscillating region: xsf is wrong by up to 48% at `hyp2f1(-30.5, -5.5, 40.5, -1.25)` and `1e-10` elsewhere) the adaptive recurrence is used when it amplifies errors by less than `2^16` and its second run agrees, else xsf's value (tolerance `1e-9 scale`). Whatever the algorithm, these regions have relative tolerances: `1/2 < x < 1` with `c - a - b` near an integer (`2^-52/dist`, at most `1e-6`), `x < -1` with `b - a` near an integer (`2^-52/dist`, at most `1e-6`, `1e-7` at an integer), and `0.9 < x < 1` (`1e-12`); on the xsref rows `f64` passes xsf's criterion or `64 2^-52 (1 + κ)` with `κ` the condition number (central differences) |
@@ -237,6 +238,8 @@
 //! | `jn_zeros(n, nt)`, `jnp_zeros(n, nt)`, `yn_zeros(n, nt)`, `ynp_zeros(n, nt)`, `jnyn_zeros(n, nt)` | [`jn_zeros`], [`jnp_zeros`], [`yn_zeros`], [`ynp_zeros`], [`jnyn_zeros`] | `f64` only; `2 ε` relative (`ε = 2^-52`), checked against mpmath for `abs(n) <= 16383`, the largest order; SciPy parity `1e-12` relative |
 //! | `y0_zeros(nt)`, `y1_zeros(nt)`, `y1p_zeros(nt)` | [`y0_zeros`], [`y1_zeros`], [`y1p_zeros`] | `f64` only, real zeros only (no `complex=True`); zeros as above, function values `16 ε` relative; SciPy's `y0_zeros` returns `Y_0'` with the wrong sign (`docs/upstream-issues.md`) |
 //! | `jnjnp_zeros(nt)` | [`jnjnp_zeros`] | `f64` only; accuracy as for `jn_zeros`; no limit of 1200 zeros |
+//! | `spherical_jn(n, x)`, `spherical_yn(n, x)` (real `x`, `derivative`) | [`spherical_jn`], [`spherical_jn_derivative`], [`spherical_yn`], [`spherical_yn_derivative`] | `(8 + min(n, 16384)) ε M`, `ε = 2^-52` (`f64`) or `2^-104` (`Df64`), `M` the size of the value for `x <= n + 1/2` and `sqrt(j_n^2 + y_n^2)` beyond (absolute next to the zeros); work independent of `n` from 16,384; SciPy parity 1e-12 |
+//! | `spherical_in(n, x)`, `spherical_kn(n, x)` (real `x`, `derivative`) | [`spherical_in`], [`spherical_in_derivative`], [`spherical_kn`], [`spherical_kn_derivative`] | `(8 + n) ε` relative up to `n = 1000`, `8 ε` beyond, `ε` as above; work independent of `n` from 1000; SciPy parity 1e-12 |
 //! | `ai_zeros(nt)`, `bi_zeros(nt)` | [`ai_zeros`], [`bi_zeros`] | `f64` only; zeros and function values `4 ε` relative (`ε = 2^-52`), checked against mpmath through the 20000th; SciPy parity `1e-10` relative |
 //! | `ber_zeros(nt)`, `bei_zeros`, `ker_zeros`, `kei_zeros`, `berp_zeros`, `beip_zeros`, `kerp_zeros`, `keip_zeros`, `kelvin_zeros` | [`ber_zeros`], [`bei_zeros`], [`ker_zeros`], [`kei_zeros`], [`berp_zeros`], [`beip_zeros`], [`kerp_zeros`], [`keip_zeros`], [`kelvin_zeros`] | `f64` only; `8 ε` relative, checked against mpmath through the 5000th; SciPy parity `1e-10` relative |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
@@ -309,7 +312,7 @@
 //! [`voigt`], [`parabolic_cylinder`], [`struve`], [`jahnke_emden`] and [`mathieu`]
 //! are re-exported from
 //! [`few_special_functions`](https://crates.io/crates/few_special_functions)
-//! 0.2.2, pinned exactly in the workspace manifest. They take `f64` (some also
+//! 0.2.3, pinned exactly in the workspace manifest. They take `f64` (some also
 //! `Complex64` from `num-complex` 0.4) and have no `Df64` form. Domain errors
 //! give NaN, as above. Each function that iterates also has a `*_checked` form
 //! that returns [`SpecialError`] when an iteration reaches its cap; the plain
@@ -338,6 +341,7 @@
 //! | [`parabolic_cylinder`] | `U`, `V`, `D_ν` and derivatives | 176, 54 | 1.8e-13 |
 //! | [`parabolic_cylinder`] | `W` and its derivative | 48 | 4.6e-11 |
 //! | [`struve`] | `H_ν(x)`, `L_ν(x)` of real order | 162, 150 | 3.7e-13 (6.6e-14 for \|ν\| ≤ 50) |
+//! | [`struve`] | the same for `100 < \|ν\| ≤ 10000` | 50, 50 | 1.4e-11 |
 //! | [`jahnke_emden`] | `Λ_ν(x)` and its derivative | 124 | 1.4e-13 |
 //! | [`mathieu`] | `a_m(q)`, `b_m(q)` (error / max(\|a\|, m², \|q\|)) | 936 | 6.7e-16 |
 //! | [`mathieu`] | `ce_m`, `se_m` (error / max(\|value\|, 1)) and derivatives | 936 | 9.5e-15, 2.4e-14 |
@@ -345,8 +349,13 @@
 //! The [`mathieu`] functions take `x` in radians; SciPy's `mathieu_cem` and
 //! `mathieu_sem` take degrees.
 //!
+//! SciPy's `struve(v, x)` is [`struve::struve_h`] and its `modstruve(v, x)` is
+//! [`struve::struve_l`], also exported as [`modstruve`].
+//!
 //! `tests/few_special_functions.rs` checks one mpmath value per family through
-//! these re-exports.
+//! these re-exports, and `tests/struve.rs` checks xsref's `struve_h` and
+//! `struve_l` tables (1,149 rows, `f64` only) to `1e-12` relative; measured
+//! maxima 7.6e-13 and 1.8e-13.
 //!
 //! # Validation
 //!
@@ -421,6 +430,7 @@ mod legendre_derivatives;
 mod poisson;
 mod powm1;
 mod real;
+mod spherical_bessel;
 mod struve_integrals;
 mod student_t;
 mod wrightomega;
@@ -468,6 +478,10 @@ pub use lmbda::{lmbda, LmbdaError};
 pub use poisson::{pdtr, pdtrc, pdtri};
 pub use powm1::powm1;
 pub use real::{Real, Strategy};
+pub use spherical_bessel::{
+    spherical_in, spherical_in_derivative, spherical_jn, spherical_jn_derivative, spherical_kn,
+    spherical_kn_derivative, spherical_yn, spherical_yn_derivative,
+};
 pub use struve_integrals::{it2struve0, itmodstruve0, itstruve0};
 pub use student_t::{stdtr, stdtridf, stdtrit};
 pub use wrightomega::wrightomega;
@@ -476,6 +490,19 @@ pub use few_special_functions::{
     bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
     mathieu, parabolic_cylinder, struve, voigt, whittaker, SpecialError,
 };
+
+/// The modified Struve function `L_v(x)` of real order (`scipy.special.modstruve`,
+/// DLMF 11.2.2): [`struve::struve_l`] under SciPy's name, `f64` only.
+///
+/// ```
+/// use tsci_specials::modstruve;
+/// // L_{1/2}(x) = sqrt(2/(πx)) (cosh x − 1), DLMF 11.4.7.
+/// let x = 2.0_f64;
+/// let want = (2.0 / (core::f64::consts::PI * x)).sqrt() * (x.cosh() - 1.0);
+/// assert!((modstruve(0.5, x) - want).abs() <= 1e-14 * want);
+/// ```
+#[doc(inline)]
+pub use few_special_functions::struve::struve_l as modstruve;
 
 /// Γ(x), the gamma function (DLMF 5.2.1).
 ///

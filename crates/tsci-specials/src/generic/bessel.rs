@@ -60,7 +60,7 @@
 //! module (xprec returns NaN where a double-double product overflows).
 
 mod debye;
-pub(super) use debye::debye_j_amplitude;
+pub(super) use debye::{debye_j_amplitude, ik_debye, Modified};
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod ik_tables;
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
@@ -784,7 +784,7 @@ fn log2_scaled<T: Real>(v: T, e: i64, x: T) -> f64 {
 
 /// `v 2^e exp(-x)` for a positive `v`: `x = q ln 2 + r` with `abs(r) <= ln 2 / 2`
 /// (`LN2_PIECES`), so the result is `(v exp(-r)) 2^(e - q)`.
-fn unscale_exp<T: Real>(v: T, e: i64, x: T) -> T {
+pub(super) fn unscale_exp<T: Real>(v: T, e: i64, x: T) -> T {
     let est = log2_scaled(v, e, x);
     if est < -1080.0 {
         return T::zero();
@@ -795,8 +795,18 @@ fn unscale_exp<T: Real>(v: T, e: i64, x: T) -> T {
     // Here q < e + 1100 + log2(v) < 2^53.
     let q = (x.approx_f64() * core::f64::consts::LOG2_E).round();
     let mut r = x;
-    for p in LN2_PIECES {
-        r = r - k::<T>(q) * k::<T>(p);
+    match T::STRATEGY {
+        crate::Strategy::Adaptive => {
+            for p in LN2_PIECES {
+                r = r - k::<T>(q) * k::<T>(p);
+            }
+        }
+        // One rounding: the product of two `f64` is not one, and its error would grow with `x`.
+        crate::Strategy::F64Kernels => {
+            for p in LN2_PIECES {
+                r = k::<T>(-q).mul_add(k(p), r);
+            }
+        }
     }
     let shift = e - q as i64;
     let p = mul(v, (-r).exp());

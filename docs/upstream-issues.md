@@ -2859,3 +2859,12 @@ CPython 3.12. None is reported upstream.
   `gammainc`, which matches mpmath on all these rows.
   `tests/data/gdtrib_scipy_differences.csv` lists the 61 table rows that differ
   from SciPy for the last three reasons (parity only).
+
+## SciPy 1.16.3: `struve(v, 0)` and `modstruve(v, 0)` are infinite at `v = -3/2, -5/2, ...`
+
+- **Affects:** `scipy.special.struve` and `scipy.special.modstruve`, SciPy 1.16.3.
+- **Evidence:** both return `inf` at `(-1.5, 0)`. There `H_{-3/2}(x) = -J_{3/2}(x)` and
+  `L_{-3/2}(x) = I_{3/2}(x)` (DLMF 11.4.3-4), which are 0 at `x = 0`.
+- **Upstream:** not reported.
+- **Here:** `struve::struve_h`, `struve::struve_l` and `modstruve` return the limit 0
+  (`few_special_functions` 0.2.3; checked in `tests/struve.rs`).
