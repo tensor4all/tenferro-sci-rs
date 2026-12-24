@@ -363,7 +363,9 @@ fn i_any_order<T: Real>(v: T, x: T, scaled: bool) -> Sc<T> {
 }
 
 /// Whether the term `I_{v+shift}(x)` of a derivative sum needs the unrounded
-/// order: a negative order, `v` within `1/256` of an integer, an inexact sum.
+/// order: a negative order, `v` within `1/256` of an integer, an inexact sum
+/// `v + shift`. The caller evaluates every other term at that one sum, not at
+/// another rounding of it.
 /// Next to a negative integer `I` is sensitive to the order: `1e-17 - 1` is
 /// `-1`, and `I_{-1+1e-17} - I_1 = (2/π) sin(π 1e-17) K_1` is `2e-9` at
 /// `x = 1e-8`, against `I_1 = 5e-9`.

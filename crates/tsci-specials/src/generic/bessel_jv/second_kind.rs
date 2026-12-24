@@ -131,7 +131,8 @@ fn reflected_weights<T: Real>(v: T, shift: i32) -> (T, T) {
 
 /// Whether the term `Y_{v+shift}(x)` of a derivative sum needs the unrounded
 /// order: a negative order below the turning point (`x < abs(v + shift)`), `v`
-/// within `1/256` of a half-integer, an inexact sum. There `Y_{-a}` is
+/// within `1/256` of a half-integer, an inexact sum `v + shift`. The caller
+/// evaluates every other term at that one sum, not at another rounding of it. There `Y_{-a}` is
 /// `sin πa J_a + cos πa Y_a` with a huge `Y_a` and a tiny `cos πa`, which the
 /// rounding of the order changes (`v + shift` of `v = 0.5 + 2^-53` is a
 /// half-integer). Next to the other orders `Y` is insensitive to it.

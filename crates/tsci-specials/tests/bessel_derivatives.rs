@@ -7,6 +7,8 @@
 //! Bessel functions the finite sum of DLMF 10.6.7 / 10.29.5 is built from, so
 //! it is condition-aware: near a zero of the derivative, or where the terms
 //! cancel, it is large relative to the value.
+// `!(error <= bound)` is deliberate: a NaN error must fail.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use num_complex::Complex;
 use tsci_specials::{complex, iv, ivp, jv, jvp, kv, kvp, yv, yvp};
@@ -341,10 +343,11 @@ fn df64_complex_uses_the_f64_path() {
 
 /// The exact numbers of rows: `[yvp, ivp, kvp]`, those with one-word inputs,
 /// those where SciPy is within the bound, and those compared with `complex::*`.
-const ROW_COUNTS: [usize; 3] = [797, 864, 759];
-const ONE_WORD_ROWS: usize = 2384;
-const SCIPY_ROWS: usize = 2094;
+const ROW_COUNTS: [usize; 3] = [1039, 1108, 779];
+const ONE_WORD_ROWS: usize = 2890;
+const SCIPY_ROWS: usize = 2542;
 const COMPLEX_AXIS_ROWS: usize = 945;
+const IVP_NEAR_ROWS: usize = 304;
 const REAL_DATA: &str = include_str!("data/bessel_derivatives_real.csv");
 
 struct RealRow {
@@ -498,6 +501,36 @@ fn df64_real_yvp_ivp_kvp_match_mpmath() {
     }
     println!("worst Df64 error/bound: {worst:#?}");
     assert_eq!(checked, ROW_COUNTS.iter().sum::<usize>());
+    report(failures, checked);
+}
+
+/// `ivp` next to integer orders is held to more than the documented bound: the
+/// bound of `iv` contains `v dI_v/dv`, which is huge next to a negative integer
+/// and would hide a term evaluated at a rounded order. Here the order of every
+/// term is meant to be exact, which leaves `256 eps (1 + abs(order) + x)`,
+/// below `1e-12` relative for these orders and arguments (all below 20); the
+/// terms of these rows do not cancel.
+#[test]
+fn real_ivp_next_to_integers_keeps_the_relative_accuracy() {
+    let (mut failures, mut worst, mut checked) = (Vec::new(), 0.0_f64, 0);
+    let near = |v: f64| v != v.round() && (v - v.round()).abs() < 2e-10 && v.abs() < 10.0;
+    for row in real_rows()
+        .iter()
+        .filter(|r| r.name == "ivp" && r.one_word() && near(r.v.0))
+    {
+        if !(row.x.0 > 1e-6 && row.x.0 <= 2.0) {
+            continue;
+        }
+        let got = ivp(row.v.0, row.x.0, row.n);
+        let error = ((got - row.want.0) - row.want.1).abs() / row.want.0.abs();
+        checked += 1;
+        worst = worst.max(error);
+        if !(error <= 1e-12) {
+            failures.push(format!("{}: relative error {error:e}", row.at()));
+        }
+    }
+    println!("worst relative error: {worst:e}");
+    assert_eq!(checked, IVP_NEAR_ROWS);
     report(failures, checked);
 }
 

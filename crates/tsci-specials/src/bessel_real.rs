@@ -434,6 +434,14 @@ pub fn jvp<T: Real>(v: T, x: T, n: u32) -> T {
     diff_formula(v, n, true, term, |term, w| term * w).unwrap_or_else(T::nan)
 }
 
+/// The order `v + shift` of a term, formed with one rounding: the number that
+/// `needs_unrounded` tests. The order that `diff_formula` passes, `(v - n) + 2i`,
+/// is rounded twice: `-1.0000000000000004 - 1` is `-2.0000000000000004`, but
+/// `(v - 3) + 2` is `-2`.
+fn shifted<T: Real>(v: T, shift: i32) -> T {
+    v + crate::real::k(f64::from(shift))
+}
+
 /// [`diff_formula`] of real terms, with the IEEE rules for infinite terms also
 /// in double-double arithmetic (where `inf * w` alone is NaN).
 fn term_sum<T: Real>(v: T, n: u32, alternate: bool, l: impl Fn(T, i32) -> T) -> Option<T> {
@@ -496,11 +504,13 @@ impl<T: Real> core::ops::Add for ScTerm<T> {
 /// `C(n, i)/2^n`: where a weighted term still overflows, the result is an
 /// infinity of the sign of the term of the largest order.
 ///
-/// **Deviation from SciPy:** where the shifted order `v - n + 2i` is negative,
-/// rounds, `x` is below its size and `v` is within `1/256` of a half-integer,
-/// the term is evaluated for the unrounded order: `v = 0.5 + 2^-53` minus 3
-/// rounds to `-2.5`, and `Y_{-2.5} = J_{2.5}` misses the term
-/// `cos πv Y_{2.5}`, which dominates at small `x`.
+/// **Deviation from SciPy:** the shifted order `v - n + 2i` is formed with one
+/// rounding, `v + (2i - n)`, where SciPy rounds twice, `(v - n) + 2i`. Where
+/// that one sum still rounds, is negative, `x` is below its size and `v` is
+/// within `1/256` of a half-integer, the term is evaluated for the unrounded
+/// order: `v = 0.5 + 2^-53` minus 3 rounds to `-2.5`, and
+/// `Y_{-2.5} = J_{2.5}` misses the term `cos πv Y_{2.5}`, which dominates at
+/// small `x`.
 ///
 /// # Accuracy
 ///
@@ -533,15 +543,15 @@ pub fn yvp<T: Real>(v: T, x: T, n: u32) -> T {
     if n == 0 {
         return yv(v, x);
     }
-    let term = |order, shift| second_kind::y_shifted(v, shift, x).unwrap_or_else(|| yv(order, x));
+    let term =
+        |_, shift| second_kind::y_shifted(v, shift, x).unwrap_or_else(|| yv(shifted(v, shift), x));
     let Some(sum) = term_sum(v, n, true, term) else {
         return T::nan();
     };
     if x == T::zero() && sum == T::zero() {
         // Signed zeros only: the sign is that of the term of the largest order,
         // which vanishes most slowly.
-        let order = v + crate::real::k(f64::from(n));
-        let last = term(order, n as i32);
+        let last = term(T::zero(), n as i32);
         return if n.is_multiple_of(2) { last } else { -last };
     }
     if sum.is_finite() || !v.is_finite() || !x.is_finite() || x <= T::zero() {
@@ -591,10 +601,12 @@ pub fn yvp<T: Real>(v: T, x: T, n: u32) -> T {
 /// scaled terms, so a finite derivative is returned also where `I_v` itself
 /// overflows, and an overflow has the sign of the derivative.
 ///
-/// **Deviation from SciPy:** where the shifted order `v - n + 2i` is negative,
-/// rounds, and `v` is within `1/256` of an integer (`v = 1e-17`, for example),
-/// the term is evaluated for the unrounded order. SciPy rounds it and is wrong
-/// there: `5e-9` instead of `6e-9` for `ivp(1e-17, 1e-8, 1)`.
+/// **Deviation from SciPy:** the shifted order `v - n + 2i` is formed with one
+/// rounding, `v + (2i - n)`, where SciPy rounds twice, `(v - n) + 2i`. Where
+/// that one sum still rounds, is negative, and `v` is within `1/256` of an
+/// integer (`v = 1e-17`, for example), the term is evaluated for the unrounded
+/// order. SciPy rounds it and is wrong there: `5e-9` instead of `6e-9` for
+/// `ivp(1e-17, 1e-8, 1)`.
 ///
 /// # Accuracy
 ///
@@ -638,7 +650,8 @@ pub fn ivp<T: Real>(v: T, x: T, n: u32) -> T {
     if x < T::zero() && v != v.floor() {
         return T::nan();
     }
-    let term = |order: T, shift| {
+    let term = |_, shift| {
+        let order = shifted(v, shift);
         if x == T::zero() && order < T::zero() && v != v.floor() {
             T::infinity().copysign(reflected_sine(v, shift))
         } else if i_needs_unrounded(v, shift) && x.is_finite() {
@@ -695,7 +708,7 @@ pub fn kvp<T: Real>(v: T, x: T, n: u32) -> T {
     if n == 0 {
         return kv(v, x);
     }
-    let term = |order, _| kv(order, x);
+    let term = |_, shift| kv(shifted(v, shift), x);
     let Some(mut sum) = term_sum(v, n, false, term) else {
         return T::nan();
     };
