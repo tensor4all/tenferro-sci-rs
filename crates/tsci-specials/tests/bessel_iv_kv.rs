@@ -621,6 +621,8 @@ fn hand_written() -> Vec<(usize, f64, f64, f64, f64)> {
         // near the underflow threshold
         (KV, 0.0, 699.0, 1.2702841880327418e-305, 5e-14),
         (KV, 50.0, 700.0, 2.7793358770120587e-305, 5e-14),
+        // deviation from xsf: the `K` term of `ive` at a negative order and `x > 354`
+        (IVE, -1000.5, 662.7434193, 7.21123093136515e-290, 1e-11),
         // SciPy: negative and half-integer orders (`test_ticket_853`), overflow range
         (IV, -1.0, 1.0, 0.5651591039924851, 1e-7),
         (IV, -2.0, 1.0, 0.1357476697670383, 1e-7),

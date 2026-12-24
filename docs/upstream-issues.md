@@ -2904,7 +2904,8 @@ CPython 3.12. None is reported upstream.
 - **Cause:** xsf's `cyl_bessel_ie` multiplies `e^x K` by `exp(-2x)`, which is 0
   for `x > 373` although the product is representable.
 - **Upstream:** not reported.
-- **Here:** as upstream.
+- **Here:** `ive` applies `exp(-x)` twice for a real argument (`complex::ive` is
+  unchanged).
 
 ## scipy/xsref: two `cyl_bessel_i` rows hold SciPy's `inf` near overflow (#13)
 

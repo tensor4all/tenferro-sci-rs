@@ -24,6 +24,19 @@ pub(crate) fn ive(v: f64, x: f64) -> f64 {
     if v != v.floor() && x < 0.0 {
         return f64::NAN;
     }
+    // Deviation from xsf: the complex code multiplies `e^x K` by `exp(-2x)`, which
+    // underflows from `x = 354` on although the product is representable
+    // (`ive(-1000.5, 662.74)` loses seven eighths of its value). Apply `e^(-x)` twice.
+    if v < 0.0 && v != v.floor() && x > 354.0 {
+        let u = -v;
+        let z = Complex::new(x, 0.0);
+        let k = cyl_bessel_ke(u, z).re;
+        if k.is_finite() {
+            let e = (-x).exp();
+            let s = (u * core::f64::consts::PI).sin() * (2.0 / core::f64::consts::PI);
+            return cyl_bessel_ie(u, z).re + s * (k * e) * e;
+        }
+    }
     cyl_bessel_ie(v, Complex::new(x, 0.0)).re
 }
 
