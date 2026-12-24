@@ -16,6 +16,7 @@ pub(crate) mod bessel_jv;
 pub(crate) mod besselpoly;
 pub(crate) mod beta;
 pub(crate) mod binom;
+pub(crate) mod boxcox;
 pub(crate) mod carlson;
 pub(crate) mod digamma;
 pub(crate) mod digammainv;

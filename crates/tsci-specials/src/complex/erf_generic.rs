@@ -38,6 +38,9 @@
 //!   for `|x| < 9.5`, the asymptotic series (DLMF 7.12.1) for `|x| >= 9.5,
 //!   |y| <= 1`, and `(√π/2) i (exp(-z^2) - wofz(z))` (with odd symmetry
 //!   `D(-z) = -D(z)`) elsewhere.
+//!
+//! The entry points take finite `z`; [`super`] sends an infinite or NaN
+//! component to the `xsf` port.
 
 use num_complex::Complex;
 
@@ -565,30 +568,11 @@ pub(crate) fn wofz<T: Real>(z: Complex<T>) -> Complex<T> {
         return Complex::new(real_erf::erfcx(z.im), z.re);
     }
     if z.im == T::zero() {
-        if z.re.is_nan() {
-            return cnan();
-        }
-        if z.re.is_infinite() {
-            return Complex::new(T::zero(), T::zero());
-        }
         return Complex::new(
             exp_neg_sq(z.re),
             mul(T::FRAC_2_SQRT_PI(), real_erf::dawsn(z.re)),
         );
     }
-    if cis_nan(z) {
-        return cnan();
-    }
-    if !cis_finite(z) {
-        if z.im == T::infinity() {
-            return Complex::new(T::zero(), T::zero());
-        }
-        if z.re.is_infinite() && z.im > T::zero() {
-            return Complex::new(T::zero(), T::zero());
-        }
-        return cnan();
-    }
-
     let x = z.re.abs();
     let ya = z.im.abs();
     let w_q1 = wofz_q1(x, ya);
@@ -631,9 +615,6 @@ pub(crate) fn erfc<T: Real>(z: Complex<T>) -> Complex<T> {
     }
     if z.im == T::zero() {
         return Complex::new(real_erf::erfc(z.re), T::zero());
-    }
-    if cis_nan(z) {
-        return cnan();
     }
     let (re_m, im_m) = neg_z2_parts(z);
     if re_m.approx_f64() < -750.0 {
@@ -740,9 +721,6 @@ pub(crate) fn erf<T: Real>(z: Complex<T>) -> Complex<T> {
     }
     if z.im == T::zero() {
         return Complex::new(real_erf::erf(z.re), z.im);
-    }
-    if cis_nan(z) {
-        return cnan();
     }
     let ax = z.re.abs();
     let ay = z.im.abs();
@@ -869,9 +847,6 @@ pub(crate) fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
         return Complex::new(real_erf::dawsn(z.re), -z.im);
     }
     if z.re == T::zero() {
-        if z.im.is_nan() {
-            return Complex::new(z.re, T::nan());
-        }
         let ay = z.im.abs();
         if dawsn_im_axis_use_series(ay) {
             // D(i y) = i y Σ (2 y^2)^n / (2n + 1)!! (all positive terms)
@@ -891,9 +866,6 @@ pub(crate) fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
         let spi2 = sqrt_pi_over_2::<T>();
         let mag = mul(spi2, add(exp_pos_sq(ay), -real_erf::erfcx(ay)));
         return Complex::new(z.re, if z.im > T::zero() { mag } else { -mag });
-    }
-    if cis_nan(z) {
-        return cnan();
     }
 
     let ax = z.re.abs();
