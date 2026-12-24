@@ -502,7 +502,16 @@ mod df64 {
             let kappa = if slope == 0.0 && w == 1.0 {
                 0.0
             } else {
-                relative(q) / (64.0 * U) / (w.abs() * slope)
+                // Where `smirnovc` is formed as `1 - smirnov` (see below), the
+                // forward error that is inverted includes the `smirnov` bound.
+                let (n, t) = (r.n as f64, r.n as f64 * w);
+                let amplified = !r.name.starts_with("kolm") && t > 200.0 && 2.0 * t * t / n < 0.7;
+                let sf = if amplified {
+                    relative(smirnov(r.n, r.want).hi())
+                } else {
+                    0.0
+                };
+                (relative(q) + sf) / (64.0 * U) / (w.abs() * slope)
             };
             assert!(kappa.is_finite(), "{}({}, {:e})", r.name, r.n, r.x.hi());
             return 64.0 * U * w.abs() * (1.0 + kappa) + floor;
@@ -553,7 +562,7 @@ mod df64 {
             if q > worst[i].0 {
                 worst[i] = (q, r.n, r.x.hi(), r.x.lo(), worst[i].4);
             }
-            if !(q <= 1.0) {
+            if q.is_nan() || q > 1.0 {
                 failures.push(format!(
                     "{}({}, {:e} + {:e}) = {:e} + {:e}, want {:e} + {:e}: {q:.3e} of the bound",
                     r.name,

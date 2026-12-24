@@ -545,7 +545,7 @@ def df64_cases():
 def df64_large_inverses():
     """(name, n, p, d): d from one Newton step at the rounded probability."""
     rows = []
-    for n, z in ((10000, "1.3"), (10**6, "0.05"), (10**6, "1.1"), (10**9, "0.9")):
+    for n, z in ((10000, "1.3"), (10**6, "0.05"), (10**6, "1.1"), (10**9, "0.9"), (10**9, "0.05")):
         for name in ("smirnovi", "smirnovci"):
             values = []
             for bits in (256, 640):
