@@ -208,7 +208,8 @@ fn zeros(kind: Kind, nt: usize) -> Result<ZerosAndValues, BesselZerosError> {
 /// conjugates are zeros too. The real zeros are [`y0_zeros`](crate::y0_zeros). `f64` only.
 ///
 /// SciPy 1.16.3 returns `Y_1(z) = -Y_0'(z)` as the second array, against its documentation; this
-/// function returns `Y_0'(z)`.
+/// function returns `Y_0'(z)`. Some of its zeros and values with `12 < abs(z) < 22` are also off
+/// by up to `6e-9` relative (`docs/upstream-issues.md`).
 ///
 /// **Accuracy** (`ε = 2^-52`): `abs(Δ Re z) <= 32 ε + 2 ε abs(Re z)`, `abs(Δ Im z) <= 32 ε`, and
 /// the values within `64 ε` relative, checked against mpmath up to `n = 100000`.
