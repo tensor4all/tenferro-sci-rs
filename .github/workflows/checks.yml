@@ -383,6 +383,10 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mpmath derivatives, tolerances and separate SciPy parity
         run: uv run scripts/gen_bessel_derivative_reference.py --check
+      - name: Check the jvp overflow references
+        run: uv run scripts/gen_jvp_overflow_reference.py --check
+      - name: Check the F-distribution references with tiny degrees of freedom
+        run: uv run scripts/gen_fdtr_tiny_dof_reference.py --check
 
   tsci-specials-yv-reference:
     name: tsci-specials yv/yve references (Arb, mpmath, SciPy 1.16.3)
@@ -457,6 +461,10 @@ jobs:
         run: uv run scripts/gen_spherical_bessel_reference.py --check
       - name: Check the spherical Bessel oracle against mpmath's Bessel functions
         run: uv run scripts/gen_spherical_bessel_reference.py --self-test
+      - name: Check the Riccati-Bessel references and SciPy parity
+        run: uv run scripts/gen_riccati_bessel_reference.py --check
+      - name: Check the Riccati-Bessel oracle against closed forms and the Wronskian
+        run: uv run scripts/gen_riccati_bessel_reference.py --self-test
 
   tsci-specials-bessel-zeros-reference:
     name: Bessel zeros reference data (SciPy 1.16.3)

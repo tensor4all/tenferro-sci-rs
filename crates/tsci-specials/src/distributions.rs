@@ -271,6 +271,9 @@ fn f_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     if x.is_infinite() {
         return if upper { T::zero() } else { T::one() };
     }
+    if tiny_shape(a) || tiny_shape(b) {
+        return f_tiny_shape(a, b, x, upper);
+    }
     f_tail(a, b, x, T::zero(), upper)
 }
 
@@ -278,7 +281,64 @@ fn f_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
 /// `a > 0`, `b > 0`, `x >= 0` and `shift >= 0`: the F distribution (`shift = 0`) and the terms of
 /// its non-central version.
 pub(crate) fn f_tail<T: Real>(a: T, b: T, x: T, shift: T, upper: bool) -> T {
-    let (ha, hb) = (half(a), half(b));
+    f_tails(a, b, half(a), half(b), x, shift, upper)
+}
+
+/// Whether [`fdtr`], [`fdtrc`] and [`fdtri`] work at a scaled shape: the terms
+/// of `ln(p B(p, q))` are of size `p = d/2`, so near the subnormal range each of
+/// them rounds to a few multiples of the smallest subnormal. This also covers a
+/// subnormal `d/2`, where halving may round (`5e-324 / 2` is 0).
+fn tiny_shape<T: Real>(d: T) -> bool {
+    d < k(2.0_f64.powi(-900))
+}
+
+/// Both degrees of freedom below this: `I_w(a/2, b/2)` is `b/(a + b)` to a
+/// relative error `max(a, b) abs(ln w) < 2^-108`, for every `x > 0`.
+fn both_tiny<T: Real>(a: T, b: T) -> bool {
+    a.max(b) < k(2.0_f64.powi(-120))
+}
+
+/// `d 2^600`, exact for a finite `d < 2^400`.
+fn scale_up<T: Real>(d: T) -> T {
+    mul(d, k(2.0_f64.powi(600)))
+}
+
+/// [`f_distribution`] for finite `x >= 0` where `a` or `b` is a [`tiny_shape`].
+///
+/// If both are tiny the value is the ratio of the degrees of freedom. If only
+/// `a` is, the upper tail is proportional to `a` (relative error of order
+/// `a abs(ln x)`, and `a/b` with `b >= 2^-120`): it is evaluated at the shape
+/// `a 2^600`, which is exact, and scaled back with one rounding; likewise the
+/// lower tail for `b`. The other tail is its complement.
+fn f_tiny_shape<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
+    if x == T::zero() {
+        return if upper { T::one() } else { T::zero() };
+    }
+    if both_tiny(a, b) {
+        let (sa, sb) = (scale_up(a), scale_up(b));
+        return div(if upper { sa } else { sb }, add(sa, sb));
+    }
+    // The tail that is proportional to the tiny shape.
+    let small_is_upper = tiny_shape(a);
+    let (ha, hb) = if small_is_upper {
+        (scale_up(a), half(b))
+    } else {
+        (half(a), scale_up(b))
+    };
+    let small = mul(
+        f_tails(a, b, ha, hb, x, T::zero(), small_is_upper),
+        k(2.0_f64.powi(-601)),
+    );
+    if upper == small_is_upper {
+        small
+    } else {
+        T::one() - small
+    }
+}
+
+/// [`f_tail`] with the shapes `ha` and `hb` of the incomplete beta (`a/2`,
+/// `b/2`, or a scaled tiny shape).
+fn f_tails<T: Real>(a: T, b: T, ha: T, hb: T, x: T, shift: T, upper: bool) -> T {
     // The first shape; `w` does not depend on the shift.
     let pa = if shift == T::zero() {
         ha
@@ -287,20 +347,34 @@ pub(crate) fn f_tail<T: Real>(a: T, b: T, x: T, shift: T, upper: bool) -> T {
     };
     let ax = mul(a, x);
     // The two tails are I_w(a/2, b/2) and I_{1-w}(b/2, a/2), w = ax/(b + ax).
+    // Where `ax` is near or below the subnormal range and `b` is tiny too, `w`
+    // need not be small, and `ax` (in `Df64` its low word, already below
+    // `2^-900`) has lost digits: form `w` with `x` and `b` scaled alike, which
+    // leaves it unchanged.
+    // A `w` that is zero here and below `2^-200` in truth stays with the
+    // logarithms below, which do not use `ax`.
+    let (mut wax, mut wb) = (ax, b);
+    if ax < k(2.0_f64.powi(-900)) && b < k(2.0_f64.powi(-200)) {
+        let (sax, sb) = (mul(a, scale_up(x)), scale_up(b));
+        let rounded_is_used = ax > T::zero() && scale_up(ax) >= mul(sb, tiny());
+        if rounded_is_used || sax >= mul(sb, k(2.0_f64.powi(-200))) {
+            (wax, wb) = (sax, sb);
+        }
+    }
     let (w, cw) = if ax.is_infinite() {
         // r = b/(ax) remains finite here; normalize both tails without ax.
         let r = div(div(b, x), a);
         let s = add(T::one(), r);
         (div(T::one(), s), div(r, s))
     } else {
-        let s = add(b, ax);
+        let s = add(wb, wax);
         if s.is_infinite() {
             // b + ax overflows although both terms are finite; halve them.
-            let (hb, hax) = (half(b), half(ax));
+            let (hb, hax) = (half(wb), half(wax));
             let hs = add(hb, hax);
             (div(hax, hs), div(hb, hs))
         } else {
-            (div(ax, s), div(b, s))
+            (div(wax, s), div(wb, s))
         }
     };
     if x > T::zero() && w < tiny() {
@@ -351,6 +425,12 @@ pub(crate) fn f_tail<T: Real>(a: T, b: T, x: T, shift: T, upper: bool) -> T {
 /// proportional to the condition number `x f(x) / F(x)`; the tests state that
 /// bound.
 ///
+/// Where `a` or `b` is below `2^-900`, subnormal values included: with both
+/// below `2^-120` the value is `b/(a + b)` for `x > 0`; else the tail
+/// proportional to the tiny one is formed at a scaled shape. The error there is
+/// within `4 ε (1 + abs(ln v)) v` plus 4 minimum-subnormal units (`ε = 2^-52`,
+/// `Df64` `2^-104`).
+///
 /// # Examples
 /// ```
 /// // F(2, 2) has CDF x / (1 + x).
@@ -382,6 +462,15 @@ pub fn fdtrc<T: Real>(a: T, b: T, x: T) -> T {
 /// [`crate::betainccinv`], then forms `x = b w / (a (1 - w))`. Accuracy and
 /// convergence are those of the incomplete beta inverse.
 ///
+/// Where `w` or `1 - w` is below `2^-120` (divided by the other shape where
+/// that exceeds one), its logarithm follows from the leading term of the tail,
+/// so it may be subnormal or zero although `x` is not. With both `a` and `b`
+/// below `2^-120` the quantile is 0, `b/a` or `+inf`; with one of them below
+/// `2^-900` it follows from the tail proportional to that one. In these three
+/// cases the error is within `64 ε (1 + abs(ln x))^2 x`, or `4 ε κ x` if that is
+/// larger, plus 4 minimum-subnormal units (`ε = 2^-52`, `Df64` `2^-104`), with
+/// `κ = abs(d ln x / d ln y)` the condition number.
+///
 /// # Examples
 /// ```
 /// assert!((tsci_specials::fdtri(2.0_f64, 2.0, 0.75) - 3.0).abs() < 1e-13);
@@ -399,7 +488,16 @@ pub fn fdtri<T: Real>(a: T, b: T, y: T) -> T {
     if y == T::one() {
         return T::infinity();
     }
+    if both_tiny(a, b) {
+        return f_quantile_both_tiny(a, b, y);
+    }
+    if tiny_shape(a) || tiny_shape(b) {
+        return f_quantile_tiny_shape(a, b, y);
+    }
     let (ha, hb) = (half(a), half(b));
+    if let Some(x) = f_quantile_endpoint(a, b, y) {
+        return x;
+    }
     let ratio = div(b, a);
     if y <= crate::betainc(ha, hb, k(0.5)) {
         let w = crate::betaincinv(ha, hb, y);
@@ -409,6 +507,110 @@ pub fn fdtri<T: Real>(a: T, b: T, y: T) -> T {
         let u = crate::betainccinv(hb, ha, y);
         div(mul(ratio, T::one() - u), u)
     }
+}
+
+/// [`fdtri`] where `w` or `u = 1 - w` of the quantile is so small that the
+/// leading term of its tail is exact to the working precision (and inverting
+/// the incomplete beta could lose it to underflow). There
+/// `I_w(p, q) = w^p / (p B(p, q))` to relative `O(q w)`, so
+/// `ln w = (ln I + ln(p B(p, q))) / p`, and likewise for `u` with the shapes
+/// exchanged.
+fn f_quantile_endpoint<T: Real>(a: T, b: T, y: T) -> Option<T> {
+    let (ha, hb) = (half(a), half(b));
+    // `ln z` for the side with shape `p`, if `z` and `q z` are below `2^-120`.
+    let ln_small = |ln_tail: T, p: T, q: T| {
+        let ln_z = div(
+            add(ln_tail, crate::generic::incomplete_beta::log_beta_a(p, q)),
+            p,
+        );
+        let edge = k::<T>(-120.0 * core::f64::consts::LN_2) - ln(q.max(T::one()));
+        (ln_z < edge).then_some(ln_z)
+    };
+    // `ln x = ln(b/a) + ln w`, or `ln(b/a) - ln u`.
+    let ln_x = if let Some(ln_u) = ln_small(log1p(-y), hb, ha) {
+        ln(b) - ln(a) - ln_u
+    } else {
+        ln(b) - ln(a) + ln_small(ln(y), ha, hb)?
+    };
+    Some(if ln_x > k(710.0) {
+        T::infinity()
+    } else if ln_x < k(-746.0) {
+        T::zero()
+    } else {
+        exp(ln_x)
+    })
+}
+
+/// [`fdtri`] for `0 < y < 1` where both degrees of freedom are [`both_tiny`].
+fn f_quantile_both_tiny<T: Real>(a: T, b: T, y: T) -> T {
+    // `fdtr` is `b/(a + b)` for every `x > 0`, rising through it at
+    // `x = b/a`. In `f64` the fused product gives the exact sign of
+    // `y (a + b) - b`.
+    let (sa, sb) = (scale_up(a), scale_up(b));
+    let s = add(sa, sb);
+    let excess = match T::STRATEGY {
+        Strategy::F64Kernels => y.mul_add(s, -sb),
+        _ => mul(y, s) - sb,
+    };
+    if excess < T::zero() {
+        return T::zero();
+    }
+    if excess > T::zero() {
+        return T::infinity();
+    }
+    // `b/a`, from the scaled pair: a subnormal quotient loses `Df64` digits.
+    div(sb, sa)
+}
+
+/// [`fdtri`] for `0 < y < 1` where `a` or `b` is a [`tiny_shape`] and the
+/// other is at least `2^-120`.
+fn f_quantile_tiny_shape<T: Real>(a: T, b: T, y: T) -> T {
+    if tiny_shape(b) {
+        return quantile_tiny_denominator(a, b, y);
+    }
+    // `fdtr(a, b, x) = y` is `fdtr(b, a, 1/x) = 1 - y`.
+    let inverse = quantile_tiny_denominator(b, a, T::one() - y);
+    if inverse == T::zero() {
+        T::infinity()
+    } else if inverse.is_infinite() {
+        T::zero()
+    } else {
+        div(T::one(), inverse)
+    }
+}
+
+/// The quantile for a tiny `b` and an ordinary `a`, where `fdtr` is
+/// proportional to `b`: the shape `b 2^600` with the target `y 2^601`.
+fn quantile_tiny_denominator<T: Real>(a: T, b: T, y: T) -> T {
+    let (ha, q) = (half(a), scale_up(b));
+    // With `u = 1 - w`, `fdtrc = I_u(b/2, a/2)`, which for `u a` tiny is
+    // `u^(b/2) / ((b/2) B(b/2, a/2))`: `ln u = c + 2 ln(1 - y) / b`.
+    let twice_ln = mul(log1p(-y), k(2.0));
+    if y >= T::one() || -twice_ln > mul(b, k(1e300)) {
+        return T::infinity();
+    }
+    let c = div(crate::generic::incomplete_beta::log_beta_a(q, ha), q);
+    // Scaled alike: a `Df64` quotient by a subnormal `b` keeps only `f64` digits.
+    let ln_u = c + div(scale_up(twice_ln), scale_up(b));
+    let edge = k::<T>(-120.0 * core::f64::consts::LN_2) - ln(ha.max(T::one()));
+    if ln_u < edge {
+        let ln_x = ln(b) - ln(a) - ln_u;
+        return if ln_x > k(720.0) {
+            T::infinity()
+        } else {
+            exp(ln_x)
+        };
+    }
+    // Here `y` is a modest multiple of `b` (or of `b/a`), and `y 2^601` tiny.
+    let target = mul(y, k(2.0_f64.powi(601)));
+    let odds = if target <= crate::betainc(ha, q, k(0.5)) {
+        let w = crate::betaincinv(ha, q, target);
+        div(w, T::one() - w)
+    } else {
+        let u = crate::betainccinv(q, ha, target);
+        div(T::one() - u, u)
+    };
+    mul(div(mul(q, odds), a), k(2.0_f64.powi(-600)))
 }
 
 fn gamma_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
