@@ -5,8 +5,8 @@ mod refdata;
 const NAMES: [&str; 4] = ["betainc", "betaincc", "betaincinv", "betainccinv"];
 fn eval<T: Real>(name: &str, a: T, b: T, x: T) -> T {
     match name {
-        "betainc" | "betainc_huge" => betainc(a, b, x),
-        "betaincc" | "betaincc_huge" => betaincc(a, b, x),
+        "betainc" | "betainc_huge" | "betainc_switch" => betainc(a, b, x),
+        "betaincc" | "betaincc_huge" | "betaincc_switch" => betaincc(a, b, x),
         "betaincinv" => betaincinv(a, b, x),
         _ => betainccinv(a, b, x),
     }
@@ -18,7 +18,9 @@ fn rows(name: &str) -> Vec<refdata::Row> {
         "betaincinv" => include_str!("data/betaincinv.csv"),
         "betainccinv" => include_str!("data/betainccinv.csv"),
         "betainc_huge" => include_str!("data/betainc_huge.csv"),
-        _ => include_str!("data/betaincc_huge.csv"),
+        "betaincc_huge" => include_str!("data/betaincc_huge.csv"),
+        "betainc_switch" => include_str!("data/betainc_switch.csv"),
+        _ => include_str!("data/betaincc_switch.csv"),
     };
     refdata::parse(text, 3)
 }
@@ -393,10 +395,10 @@ fn extreme_shape_inverse_regressions() {
 
 /// One shape from 1e60 to 1.7e308, the other from 1e-3 to 1e3, in both orders.
 /// Every row is evaluated, and the failures are counted before the assertion.
-fn huge_shapes<T: Real + std::panic::UnwindSafe>(tol: f64) {
-    for name in ["betainc_huge", "betaincc_huge"] {
+fn large_shapes<T: Real + std::panic::UnwindSafe>(names: [&str; 2], least: usize, tol: f64) {
+    for name in names {
         let all = rows(name);
-        assert!(all.len() > 700);
+        assert!(all.len() > least);
         let failed: Vec<String> = all
             .iter()
             .filter(|r| std::mem::size_of::<T>() > 8 || r.is_f64())
@@ -418,15 +420,31 @@ fn huge_shapes<T: Real + std::panic::UnwindSafe>(tol: f64) {
     }
 }
 
+const HUGE: [&str; 2] = ["betainc_huge", "betaincc_huge"];
+/// Both sides of the switch to the gamma limit: one shape at `2^80`, the other
+/// at 4096, in both orders.
+const SWITCH: [&str; 2] = ["betainc_switch", "betaincc_switch"];
+
 #[test]
 fn f64_huge_shapes() {
-    huge_shapes::<f64>(4e-13);
+    large_shapes::<f64>(HUGE, 700, 4e-13);
+}
+
+#[test]
+fn f64_gamma_switch() {
+    large_shapes::<f64>(SWITCH, 150, 4e-13);
 }
 
 #[cfg(feature = "xprec")]
 #[test]
 fn df64_huge_shapes() {
-    huge_shapes::<xprec::Df64>(3e-29);
+    large_shapes::<xprec::Df64>(HUGE, 700, 3e-29);
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_gamma_switch() {
+    large_shapes::<xprec::Df64>(SWITCH, 150, 3e-29);
 }
 
 /// Shapes whose sum overflows, with x within the reciprocal of one of them.
