@@ -37,7 +37,7 @@ use super::digamma::digamma;
 use super::gamma::{lgamma2p, lgamma_diff_large, lgamma_pos, rgamma, stirling_tail};
 use super::incomplete_gamma::exp;
 use super::tables::{EULER_GAMMA, LN_SQRT_2PI};
-use super::{add, div, ln, mul};
+use super::{add, div, div_tiny, ldexp, ln, mul};
 use crate::real::{c, k, Real};
 
 /// From this width on the sum uses the trapezoidal rule with a step above one.
@@ -48,8 +48,9 @@ const COMBINED_PEAK: f64 = 1e15;
 /// Bound on the terms on each side of the peak; never reached (see the module
 /// documentation).
 const MAX_TERMS: u32 = 4000;
-/// `Φ` overflows `f64` above this logarithm.
-const LN_MAX: f64 = 709.782_712_893_384;
+/// `Φ` overflows above this logarithm, `ln f64::MAX` in double-double: the
+/// first part alone lies 2e-14 below it.
+const LN_MAX: (f64, f64) = (709.782_712_893_384, 2.363_601_707_132_359_2e-14);
 
 /// `ln Φ = top + ln(1 + rest)`: `top` the logarithm of one term, `rest` the
 /// rest of the sum relative to it.
@@ -74,8 +75,12 @@ impl<T: Real> PeakSum<T> {
             return mul(exp(self.top), T::one() + self.rest);
         }
         let total = self.ln();
-        if total > k(LN_MAX) {
+        if total > c::<T>(LN_MAX) {
             T::infinity()
+        } else if total > k(709.0) {
+            // In two halves, next to the overflow of `exp`.
+            let half = exp(total * k(0.5));
+            mul(half, half)
         } else {
             exp(total)
         }
@@ -254,6 +259,18 @@ fn gamma_factors<T: Real>(y: T) -> (T, impl Iterator<Item = T>, impl Iterator<It
     (f, up, down)
 }
 
+/// `v` as `m · 2^e` with `1 <= |m| < 2`, for finite `v != 0`, subnormal
+/// included.
+fn split<T: Real>(v: T) -> (T, i32) {
+    let (h, lift) = if v.approx_f64().abs() < f64::MIN_POSITIVE {
+        (ldexp(v, 600).approx_f64(), 600)
+    } else {
+        (v.approx_f64(), 0)
+    };
+    let e = ((h.to_bits() >> 52) & 0x7ff) as i32 - 1023 - lift;
+    (ldexp(v, -e), e)
+}
+
 /// `x Γ(b) / Γ(a + b)`, the ratio of the terms `k = 1` and `k = 0`, for `b > 0`
 /// and `a + b <= PRODUCT_MAX`. Its relative error is a few hundred roundings
 /// at most, and does not grow with the logarithms of the gamma functions. This
@@ -263,17 +280,28 @@ fn second_over_first<T: Real>(a: T, b: T, x: T) -> T {
     let (fab, up_ab, down_ab) = gamma_factors(a + b);
     let mut num = up_b.chain(down_ab);
     let mut den = up_ab.chain(down_b);
-    let mut r = x * (lgamma2p(fb - k(2.0)) - lgamma2p(fab - k(2.0))).exp();
+    // The product of mantissas and the sum of exponents: a tiny factor (x, b or
+    // a + b) then neither overflows a partial product nor is a divisor in the
+    // range where double-double division loses digits.
+    let (mut r, mut exponent) = split(x);
+    r = r * (lgamma2p(fb - k(2.0)) - lgamma2p(fab - k(2.0))).exp();
     loop {
         let (m, d) = (num.next(), den.next());
         if let Some(d) = d {
-            r = div(r, d);
+            let (d, e) = split(d);
+            r = r / d;
+            exponent -= e;
         }
         if let Some(m) = m {
-            r = mul(r, m);
+            let (m, e) = split(m);
+            r = r * m;
+            exponent += e;
         }
+        let (mantissa, e) = split(r);
+        r = mantissa;
+        exponent += e;
         if m.is_none() && d.is_none() {
-            return r;
+            return ldexp(r, exponent);
         }
     }
 }
@@ -355,7 +383,8 @@ pub(crate) fn peak_sum<T: Real>(a: T, b: T, x: T) -> PeakSum<T> {
         let mut k0 = k::<T>(kf);
         let y = add(mul(a, k0), b);
         let slope = add(lnx - digamma(k0 + one), -mul(a, digamma(y)));
-        let delta = slope / k::<T>(curv);
+        // `curv` is below 2^-1000 next to the largest `x`.
+        let delta = div_tiny(slope, k::<T>(curv));
         // At the largest `x` the step can leave the range of `f64`.
         let next = add(k0, delta);
         if delta.abs() < k(kf * 1e-6) && next.is_finite() {

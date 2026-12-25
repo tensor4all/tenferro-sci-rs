@@ -31,9 +31,20 @@ fn lgam(x: f64) -> f64 {
     lgam_sgn(x).0
 }
 
-/// `exp(x) / Γ(y)` through the Lanczos approximation, without overflow.
-fn exp_rgamma(x: f64, y: f64) -> f64 {
-    (x + (1.0 - (y + LANCZOS_G - 0.5).ln()) * (y - 0.5)).exp() / lanczos_sum_expg_scaled(y)
+/// `factor · exp(x) / Γ(y)` through the Lanczos approximation, also where the
+/// numerator of that form leaves the range although the result does not: for
+/// `y < 1/2` it is larger than `exp(x) / Γ(y)`.
+fn exp_rgamma(x: f64, y: f64, factor: f64) -> f64 {
+    let exponent = x + (1.0 - (y + LANCZOS_G - 0.5).ln()) * (y - 0.5);
+    let sum = lanczos_sum_expg_scaled(y);
+    if (-690.0..700.0).contains(&exponent) {
+        factor * (exponent.exp() / sum)
+    } else {
+        // In two halves, so that only the result can overflow, or round to the
+        // subnormal grid.
+        let half = (0.5 * exponent).exp();
+        half / sum * factor * half
+    }
 }
 
 /// 1. Taylor series in `x`, the terms `nstart..nstop`.
@@ -131,10 +142,18 @@ fn wb_small_a(log_wb: bool, a: f64, b: f64, x: f64, mut order: usize) -> f64 {
         pa[2] = px[3] / 6.0 * (C[2] + C[3] * b + C[4] * pb[2]);
         pa[1] = px[4] / 24.0 * (C[3] + C[4] * b);
         pa[0] = px[5] / 120.0 * C[4];
+        // Where the sum, about b + a x, comes close to the subnormal range,
+        // `polevl` would round to its grid before exp(x) scales the error up:
+        // the sum is then formed times 2^600.
+        let lift = if pa[5] + a * x < 1e-200 { 600 } else { 0 };
+        let scale = 2.0_f64.powi(lift);
+        for c in &mut pa {
+            *c *= scale;
+        }
         if !log_wb {
-            x.exp() * polevl(a, &pa)
+            x.exp() * polevl(a, &pa) / scale
         } else {
-            x + polevl(a, &pa).ln()
+            x + polevl(a, &pa).ln() - f64::from(lift) * std::f64::consts::LN_2
         }
     } else {
         let dg = digamma(b);
@@ -170,7 +189,7 @@ fn wb_small_a(log_wb: bool, a: f64, b: f64, x: f64, mut order: usize) -> f64 {
             polevl(a, &pa[..=order])
         };
         if !log_wb {
-            res *= exp_rgamma(x, b);
+            res = exp_rgamma(x, b, res);
         } else {
             res = x - loggamma(b) + res.ln_1p();
         }
@@ -601,7 +620,7 @@ fn wright_bessel_t(log_wb: bool, a: f64, b: f64, x: f64) -> f64 {
                 }
             }
             (false, false) => {
-                let v = exp_rgamma(x, b);
+                let v = exp_rgamma(x, b, 1.0);
                 // Towards the subnormal range the quotient rounds twice.
                 if v < 1e-290 {
                     (x - gammaln(b)).exp()
