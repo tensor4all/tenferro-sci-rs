@@ -388,8 +388,12 @@ where
 /// `n = 0` is `jv(v, x)`. The value is the finite sum (DLMF 10.6.7)
 /// `2^-n Σ_i (-1)^i C(n, i) J_{v-n+2i}(x)` of `n + 1` calls of [`jv`], whose
 /// domain, types (`f64`, and `Df64` in its own arithmetic) and cost apply to
-/// every term: NaN for NaN or infinite input and for negative `x` with a
+/// every term: NaN for a NaN input, an infinite `x`, and negative `x` with a
 /// non-integer `v`. `n > 1023` gives NaN (SciPy raises `OverflowError`).
+///
+/// For `n >= 1` and an infinite `v`, the value is `jv(v, x)`, that is 0, in
+/// both types: the limit at fixed `x` for `v -> +inf`. For `v -> -inf` there is
+/// no limit for general `x`; 0 is the convention of [`jv`] (SciPy gives 0 too).
 ///
 /// Where a term of a negative order overflows at `x > 0`, the sum is formed
 /// again from scaled terms, so the result is the signed infinity, or the finite
@@ -433,6 +437,10 @@ where
 /// assert_eq!(jvp(1.0_f64, 0.0, 1), 0.5);
 /// ```
 pub fn jvp<T: Real>(v: T, x: T, n: u32) -> T {
+    // Every term is `jv(±inf, x)`; a double-double `inf - n` is NaN.
+    if v.is_infinite() && n <= MAX_DERIVATIVE {
+        return jv(v, x);
+    }
     // Every term of a non-integer order is complex for x < 0, also one whose
     // order rounds to an integer.
     if n > 0 && x < T::zero() && v != v.floor() {

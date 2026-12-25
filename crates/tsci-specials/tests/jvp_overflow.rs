@@ -1,9 +1,10 @@
-//! `jvp` where terms of the derivative sum overflow, against mpmath. References
-//! and bounds come from `scripts/gen_jvp_overflow_reference.py`.
+//! `jvp` where terms of the derivative sum overflow, against mpmath, and at
+//! infinite order. References and bounds come from
+//! `scripts/gen_jvp_overflow_reference.py`.
 // `!(error <= bound)` is deliberate: a NaN error must fail.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use tsci_specials::jvp;
+use tsci_specials::{jv, jvp, Real};
 
 const DATA: &str = include_str!("data/jvp_overflow.csv");
 const ROWS: usize = 160;
@@ -92,6 +93,29 @@ fn df64_overflowing_terms_match_mpmath() {
             r.bound_dd,
         )
     });
+}
+
+/// `jvp` at infinite order is `jv` there: 0, the limit for `v -> +inf`.
+fn infinite_order<T: Real>() {
+    let d = |v| T::from_dd(v, 0.0);
+    for v in [T::infinity(), T::neg_infinity()] {
+        for x in [-1.0, 0.0, 1.0, 100.0] {
+            for n in [1, 2, 3, 1023] {
+                assert_eq!(jvp(v, d(x), n), T::zero(), "jvp({v:?}, {x}, {n})");
+            }
+            assert_eq!(jv(v, d(x)), T::zero());
+        }
+        assert!(jvp(v, T::infinity(), 1).is_nan());
+        assert!(jvp(v, T::nan(), 1).is_nan());
+        assert!(jvp(v, d(1.0), 1024).is_nan());
+    }
+}
+
+#[test]
+fn infinite_order_is_zero() {
+    infinite_order::<f64>();
+    #[cfg(feature = "xprec")]
+    infinite_order::<xprec::Df64>();
 }
 
 /// The comparison rejects NaN, a finite value for an infinity and the opposite
