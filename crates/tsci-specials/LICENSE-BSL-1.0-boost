@@ -21,6 +21,13 @@ Boost's digamma implementation ("Rational approximation on [1, 2] taken from
 Boost", (C) Copyright John Maddock 2006). The rest of psi.rs is under
 LICENSE-BSD-3-Clause-xsf and LICENSE-BSD-3-Clause-cephes.
 
+and to the reference tables in tests/data/noncentral_boost.txt, Boost.Math's
+test/nccs.ipp and test/nccs_big.ipp as shipped in SciPy v1.16.3
+special/tests/data/boost/{nccs_ipp,nccs_big_ipp} at
+b9105ccc2237f57acb1060202cd77f6dd264fb34, imported by
+scripts/import_noncentral_inputs.py and checked in tests/noncentral.rs:
+Copyright John Maddock 2008.
+
 Boost Software License - Version 1.0 - August 17th, 2003
 
 Permission is hereby granted, free of charge, to any person or organization
