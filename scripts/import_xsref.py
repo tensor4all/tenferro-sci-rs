@@ -46,6 +46,7 @@ from incomplete_gamma_reference import gamma_ratio, gamma_inverse, record_cases
 import besselpoly_reference
 import gen_struve_integrals_reference as struve_reference
 import gen_bessel_integrals_reference as bessel_integrals_reference
+import gen_wright_bessel_reference as wright_reference
 import pyarrow.parquet as pq
 
 BASE_PREC = 256
@@ -1063,7 +1064,9 @@ def _hyperu_poly(m, b, x):
 # The hyperu table has 250,814 rows and 225,170 of them carry a nonzero tolerance (xsf's own
 # rounding error, at most 45 eps for all but 4,251 rows). Committing the rows needs a deterministic
 # subset: SUBSET_RULE is written to the CSV header and is what `select_rows` implements.
-SCALE_TABLES = ("hyp2f1", "hyp2f1_cancel", "hyperu")  # these tables carry the dd_scale column (see hyp_scale)
+# These tables carry the dd_scale column: see hyp_scale, and for Wright's function the size of the parts of
+# the logarithm of the largest term (gen_wright_bessel_reference.size_of).
+SCALE_TABLES = ("hyp2f1", "hyp2f1_cancel", "hyperu", "wright_bessel", "log_wright_bessel")
 HYPERU_STRIDE = 40
 HYPERU_TOL_THRESHOLD = 1e-14
 SUBSET_RULE = {
@@ -1095,8 +1098,22 @@ GROUPS = {
 }
 
 
+def _wright_ref(log):
+    def ref(a, b, x):
+        a, b, x = float(a), float(b), float(x)
+        if not all(math.isfinite(v) and v >= 0 for v in (a, b, x)):
+            return None
+        ln = wright_reference.ln_phi((a, 0.0, b, 0.0, x, 0.0), 60)
+        return ln if log else (mp.mpf(0) if ln == -mp.inf else mp.exp(ln))
+
+    ref.__name__ = f"ref_{'log_' if log else ''}wright_bessel"
+    return ref
+
+
 # (crate name, xsref name, signature, reference, output column)
 FUNCS = [
+    ("wright_bessel", "wright_bessel", "d_d_d-d", _wright_ref(False), 0),
+    ("log_wright_bessel", "log_wright_bessel", "d_d_d-d", _wright_ref(True), 0),
     ("gamma", "gamma", "d-d", ref_gamma, 0),
     ("lgamma", "gammaln", "d-d", ref_lgamma, 0),
     ("rgamma", "rgamma", "d-d", ref_rgamma, 0),
@@ -2031,7 +2048,9 @@ def main(xsref: Path, only: list[str] | None = None):
                 if v is not None and not isinstance(v, mp.mpc):
                     ddv = tuple(fmt(c) for c in dd(v))
                     if name in SCALE_TABLES:
-                        scale_cell = ["%.6e" % hyp_scale(ref, [mp.mpf(a) for a in args], v)]
+                        scale = (wright_reference.size_of(*args) if name.endswith("wright_bessel")
+                                 else hyp_scale(ref, [mp.mpf(a) for a in args], v))
+                        scale_cell = ["%.6e" % scale]
             cells = [fmt(a) for a in args] + [fmt(o[f"out{col}"]), str(int(o["fallback"]))]
             cells += [fmt(t[i][f"err{col}"]) for t in tols] + list(ddv)
             if name in SCALE_TABLES:

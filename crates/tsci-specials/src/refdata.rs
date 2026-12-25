@@ -472,6 +472,9 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         "cbrt" => (include_str!("../tests/data/xsref/cbrt.csv"), 1),
         "expm1" => (include_str!("../tests/data/xsref/expm1.csv"), 1),
         "log1p" => (include_str!("../tests/data/xsref/log1p.csv"), 1),
+        // Wright's generalized Bessel function (#20).
+        "wright_bessel" => (include_str!("../tests/data/xsref/wright_bessel.csv"), 3),
+        "log_wright_bessel" => (include_str!("../tests/data/xsref/log_wright_bessel.csv"), 3),
         // Exponential and trigonometric integrals (#10).
         "exp1" => (include_str!("../tests/data/xsref/exp1.csv"), 1),
         "expi" => (include_str!("../tests/data/xsref/expi.csv"), 1),
