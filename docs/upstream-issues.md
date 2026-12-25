@@ -587,8 +587,11 @@ These are limits of the `f64` path only. The `Df64` path
   platform, i.e. xsref knows xsf disagrees; the exact value
   `atanh(sin(1.5707963267948966))` is 38.02500337382886806180240516117
   (mpmath 1.3.0, 60 digits).
-- **Here:** `f64` is the faithful port, so it returns `inf` (the xsref check is
-  vacuous on those two rows because of the infinite tolerance). `Df64` compares
+- **Here:** `f64` keeps xsf's choice at the `f64` value of pi/2, but returns
+  `-inf`, not `+inf`, for a negative `phi`, since `F` is odd (both types,
+  tensor4all/tenferro-sci-rs#28; `ellipkinc(-2, 1)` is `-inf` against xsf's and
+  SciPy's `+inf`). The xsref check is vacuous on those two rows because of the
+  infinite tolerance. `Df64` compares
   with the double-double pi/2 and returns the finite value, which agrees with
   the exact one to 1.5e-31 (relative); `df64_matches_mpmath_on_xsref_points`
   checks it. The special-value table does not contain this row.
@@ -2064,6 +2067,8 @@ exact binary inputs and that upstream version in the tests and generator.
 | `betainccinv(0.05,0.1,1-2^-52)` | approximately minimum normal | `2.43324828170963e-310` |
 | `betaincinv(2,3,2^-1074)` / `betainccinv(2,3,2^-1074)` | NaN / NaN | finite, independently checked roots |
 | `betaincinv(1e-310,2,1e-310)` / `betainccinv(1e-310,2,1e-310)` | `1.8189894035458565e-12` / approximately minimum normal | zero / `0.15859433956303937` (the latter independently checked by the small-shape limit) |
+| `betaincinv(5,300,1e-212)` / `betainccinv(300,5,1e-212)` | NaN / NaN | `3.4342670901708786e-45` / rounds to 1 |
+| `betaincinv(999,20,1e-290)` / `betainccinv(20,999,1e-290)` | `0.4794602547833691` / `0.5205397452166309` | `0.4731144075777443` / `0.5268855924222557`; the exact binomial sum at SciPy's root is 479578 times the requested probability |
 
 Our kernels avoid factor flushing, clipped inverse seeds and lost complementary
 probabilities; the generic inverse uses logarithmic residuals for subnormal
@@ -3162,6 +3167,32 @@ CPython 3.12. None is reported upstream.
 - **Here:** `trust-exact` solves a finite Hessian with `‖H‖∞` above `2^960` as
   `H / 2^128` with `g / 2^128`, which has the same minimizer.
 
+## SciPy 1.16.3 / xsf: `wright_bessel` and `log_wright_bessel` are wrong or NaN in parts of the domain (#20)
+
+- **Affects:** `scipy.special.wright_bessel` and `log_wright_bessel` in SciPy
+  1.16.3 (commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`), and xsf
+  `include/xsf/wright_bessel.h` at
+  `92888e60c07b78ee6c6709b1d50a4f6079abf43d`, read and ported here.
+- **Evidence** (SciPy's value; the mpmath series at two precisions):
+  - `wright_bessel(135, 0, 0.5)`: `0`; `2.5089e-229`. The series loop stops
+    one term before the last term `a k + b` below the range of `1/Γ`.
+  - `wright_bessel(4.946, 9.55e-241, 1.955e6)`: `3.924711e7`; `3.923960e7`
+    (asymptotic series used too close to its threshold).
+  - `wright_bessel(2.119, 105.8, 2.08e8)`: `inf`; `7.9003e83`.
+    `wright_bessel(4.054, 154.2, 1.631e10)`: `0`; `6.8843e-265` (integral
+    representation with a fitted contour radius).
+  - `wright_bessel(5e-6, 3, 709.782712893384)`: `inf`; `8.9591e307`.
+  - `log_wright_bessel(5, 1, 1e100)`: `-inf`; `7.2835e16` (the position of
+    the largest term does not fit an `int`).
+  - `wright_bessel(1, 100, 1e5)`: NaN; `1.0269e22`. SciPy returns NaN for
+    `a` or `b >= 178.47` and for `0.5 <= a <= 1.8`, `b >= 100`, `x >= 1e5`.
+- **Upstream:** not reported.
+- **Here:** `f64` keeps xsf's branches only where they were measured accurate
+  (the module header of `src/xsf/wright_bessel.rs` and the region predicates
+  there). Elsewhere it sums the defining series from its first term while
+  every term is a normal number, and otherwise, as `Df64` does everywhere,
+  around its largest term. The mapping table states the bound.
+
 ## SciPy 1.16.3: CDFLIB parameter inverses return search bounds or wrong numbers (#98)
 
 - **Affects:** `scipy.special.pdtrik`, `bdtrik`, `nbdtrik`, `btdtria`,
@@ -3252,6 +3283,63 @@ CPython 3.12. None is reported upstream.
 - **Upstream:** not reported.
 - **Here:** the references of `scripts/gen_noncentral_inverses_reference.py`
   are mpmath values; SciPy's are recorded next to them.
+
+## SciPy 1.16.3 / scipy/xsf: values next to poles and at the ends of the range (#28)
+
+Found while correcting the last rows of tensor4all/tenferro-sci-rs#28; mpmath
+1.3.0 is the reference. Not reported upstream.
+
+- `digamma(x)` just above a negative integer: `digamma((-1).next_up())` is
+  -5.545e15 in SciPy, -9.007199254740992e15 exactly (`tan(pi r)` with `r` next
+  to -1 loses the distance to the pole). `tsci-specials` folds `r` below
+  -15/16 by one period, and differs from SciPy there.
+- `zeta(x)` next to the trivial zeros: `zeta((-2).next_up())` is -1.098e-17,
+  exactly -6.761e-18.
+- `ellipj(u, m)` with `abs(m) < 1e-9` and a large `m u`: `sn` is -20.4 at
+  `(1e12, 1e-10)`, exactly -0.50111 (the first-order expansion in `m` has a
+  secular term).
+- `ellipkinc(phi, m)` next to an odd multiple of pi/2 with `m` next to 1:
+  5.9e-10 relative at `(pi/2, 1 - 2^-53)`. `ellipkinc(-2, 1)` is `+inf`,
+  exactly `-inf` (odd in `phi`).
+- `digammainv(y)` below about -1.34e154 is NaN; the value is about `-1/y`.
+- `binom(n, k)` with `n - k + 1` next to a negative integer:
+  `binom((20).next_down(), 99)` is 0, exactly -1.0488e-37.
+- `stirling2(223, 73, exact=False)` is `inf`; the value, 1.755e308, is finite.
+- `zeta(s, q)` with `q` negative and large loops `abs(q)` times.
+
+`tsci-specials` returns the correct values in all of these.
+
+## SciPy 1.16.3 / scipy/xsf: `lbeta` of two large arguments and `ellipj` `dn` at large `u` lose digits (#28)
+
+Both are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
+
+- `betaln(a, b)` forms `lgam(a) + (lgam(b) - lgam(a + b))`, which cancels for
+  two large arguments: relative error 6.1e-9 at
+  `(3.671645851096364e289, 2.5558346253026245e295)`, 9.4e-11 at
+  `(1.3055e264, 1.3088e268)`, and still about 2e-13 near `(1e10, 3e13)`.
+  `tsci-specials` uses the Stirling form with the large terms cancelled for
+  `a, b > 1e10`.
+- `ellipj(u, m)` takes `dn = cos(phi) / cos(phi - b)`; for a large amplitude the
+  rounding of `phi - b` destroys it: `dn` is 1.0 at
+  `(14708237752.914776, 2.447907520537601e-07)`, exactly 0.99999988526. Above
+  `abs(phi) = 1000`, `tsci-specials` takes `sqrt(1 - m sn^2)` for `m <= 0.9`.
+
+
+## SciPy 1.16.3 / scipy/xsf: `zeta(s, q)` of negative `q` loses all digits next to a half-integer
+
+Found in tensor4all/tenferro-sci-rs#318; mpmath 1.3.0 is the reference. Not
+reported upstream.
+
+- `zeta(s, q)` adds the terms `(q + k)^-s` one by one. For an odd `s` the terms
+  on the two sides of zero cancel when `q` is near a half-integer:
+  `zeta(31, -177.5)` is 1.3887e-7 (true 1.0227e-69), `zeta(13, -53.5)` is
+  -7.33e-13 (true 1.3525e-22), and `zeta(3, -1023.5)` has a relative error of
+  2e-10.
+- Where the two terms next to zero both overflow the result is `inf - inf`:
+  `zeta(2001, -1000.5)` is NaN (true value about 6e-6005), and so are
+  `zeta(2001, -10.65)` (`+inf`) and `zeta(2001, -0.7)` (`+inf`).
+
+`tsci-specials` pairs the terms about zero there and differs from SciPy.
 
 ## SciPy 1.16.3: `bdtrin`, `nbdtrin`, `fdtridfd` return search bounds or wrong numbers (#98)
 

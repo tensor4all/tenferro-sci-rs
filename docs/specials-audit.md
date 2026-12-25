@@ -91,6 +91,7 @@ where they pin a boundary. A random sweep complements this set.
   | `xsf_orthogonal.rs` | none | Every test runs its `f64` case; `for_both!` adds the `Df64` case. |
   | `erf.rs` (#9) | the five tests of its `df64` module | Their tolerances (1e-30 to 5e-30) are statements about `Df64`; the five `f64` tests run without the feature. `owens_t` and `voigt_profile` have no `Df64` version: the `df64` tests skip them, and `f64_only_functions_match_mpmath_on_xsref_points` checks their general case against mpmath. |
   | `kelvin.rs` (#66) | the eight tests of its `df64` module | Their tolerance (`8 · 2^-106 (1 + abs(x))` of the modulus) is a statement about `Df64`; the ten `f64` tests run without the feature. |
+  | `wright_bessel.rs` (#20) | `df64_matches_mpmath`, `df64_comparison_rejects_wrong_results`, `df64_agrees_in_class_where_ln_gamma_overflows` | Their bounds (multiples of `2^-106`) are statements about `Df64`; the other tests run without the feature. |
   | `kolmogorov.rs` (#14) | the five tests of its `df64` module | Their bounds (multiples of `2^-106`) are statements about `Df64`; the other seven tests run without the feature. |
 
   A test name that says `df64` but runs without `xprec` (for example

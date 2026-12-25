@@ -284,9 +284,121 @@ fn smallest_of_two_roots() {
         let p = fdtr(dfn, dfd, x);
         close(fdtridfd(dfn, p, x), dfd, 1e-9);
     }
-    // Why `fdtridfd` does not call `ncfdtridfd` at `nc = 0`: its scan starts above the maximum.
-    let p = fdtr(10.0, 2.5e-21, 1e-20);
-    assert!(ncfdtridfd(10.0, p, 0.0, 1e-20).is_nan());
+    // `p` from mpmath at `dfd = 2.5e-21`, far below `2^-30`.
+    let p = 2.157_542_892_921_484e-21;
+    close(fdtridfd(10.0, p, 1e-20), 2.5e-21, 1e-9);
+    close(ncfdtridfd(10.0, p, 0.0, 1e-20), 2.5e-21, 1e-9);
+}
+
+/// `ncfdtridfd` at `nc = 0` and `fdtridfd` are one solver: the same bits, NaN included.
+#[test]
+fn agrees_with_the_non_central_inverse_at_zero() {
+    for (dfn, p, x) in [
+        (1.0, 0.3, 0.7),
+        (2.0, 0.5, 3.0),
+        (5.0, 0.6, 2.0),
+        (10.0, 0.01, 0.1),
+        (10.0, 0.9, 0.1),
+        (2.5, 1e-300, 1e-300),
+        (1e-300, 0.5, 1e-300),
+        (1e10, 0.4, 0.5),
+    ] {
+        let (a, b) = (fdtridfd(dfn, p, x), ncfdtridfd(dfn, p, 0.0, x));
+        assert!(
+            a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+            "({dfn}, {p}, {x}): {a:e} and {b:e}"
+        );
+    }
+}
+
+/// `bdtrin` and `nbdtrin` at the ends of the unknown: the forward value there (one and zero,
+/// both exact) gives the end back, the values next to it have a root, and a value outside the
+/// range of the function has none.
+#[test]
+fn end_values_of_n() {
+    let (inf, below, above) = (f64::INFINITY, -f64::EPSILON, 1.0 + f64::EPSILON);
+    for k in [0.0, 0.5, 3.0, 40.0, 1e6] {
+        for p in [1e-12, 0.01, 0.5, 0.99, 1.0 - EPS] {
+            assert_eq!(bdtrin(k, 1.0, p), k, "{k} {p}");
+            assert_eq!(bdtrin(k, 0.0, p), inf, "{k} {p}");
+            assert_eq!(nbdtrin(k, 1.0, p), 0.0, "{k} {p}");
+            assert_eq!(nbdtrin(k, 0.0, p), inf, "{k} {p}");
+            for y in [below, above] {
+                assert!(bdtrin(k, y, p).is_nan() && nbdtrin(k, y, p).is_nan());
+            }
+        }
+        // The forward function at n = k, and at p = 1 above it, where every n solves.
+        if k.fract() == 0.0 {
+            assert_eq!(bdtrin(k, bdtr(k, k as i64, 0.5), 0.5), k);
+            assert_eq!(bdtrin(k, bdtr(k, k as i64, 1.0), 1.0), k);
+            assert!(bdtrin(k, bdtr(k, k as i64 + 1, 1.0), 1.0).is_nan());
+        }
+        // Where the function does not depend on n, nothing but its value is a solution, and
+        // that one is solved by every n.
+        for y in [0.0, 5e-324, 0.5, 1.0 - EPS, 1.0] {
+            assert!(bdtrin(k, y, 0.0).is_nan(), "{k} {y}");
+            assert!(nbdtrin(k, y, 0.0).is_nan() && nbdtrin(k, y, 1.0).is_nan());
+            if y != 1.0 {
+                assert!(bdtrin(k, y, 1.0).is_nan(), "{k} {y}");
+            }
+        }
+    }
+    // Next to the ends there is a root inside the range.
+    for (k, p) in [(0.0, 0.3), (3.0, 0.5), (40.0, 0.9)] {
+        for y in [1e-300, 1.0 - EPS / 2.0] {
+            let n = bdtrin(k, y, p);
+            assert!(n.is_finite() && n >= k, "{n:e}");
+            let back = betaincc(k + 1.0, n - k, p);
+            assert!(
+                (back - y).abs() <= 1e-12 * y.min(1.0 - y) + 2.0 * EPS * y,
+                "{y:e}"
+            );
+            let n = nbdtrin(k, y, p);
+            assert!(n.is_finite() && n > 0.0, "{n:e}");
+            let back = betainc(n, k + 1.0, p);
+            assert!(
+                (back - y).abs() <= 1e-12 * y.min(1.0 - y) + 2.0 * EPS * y,
+                "{y:e}"
+            );
+        }
+    }
+}
+
+/// `fdtridfd` at its ends: `p = 0` gives zero; the computed limit at infinite `dfd` gives
+/// infinity or a root; a `p` clearly above everything the function reaches gives NaN.
+#[test]
+fn end_values_of_dfd() {
+    let mut infinite = 0;
+    for dfn in [0.5, 2.0, 3.0, 30.0] {
+        for x in [1e-12, 0.3, 1.0, 5.0] {
+            assert_eq!(fdtridfd(dfn, 0.0, x), 0.0);
+            let limit = chdtr(dfn, dfn * x);
+            if !(limit > 0.0 && limit < 1.0) {
+                continue;
+            }
+            let got = fdtridfd(dfn, limit, x);
+            let t = limit.min(1.0 - limit);
+            if got.is_infinite() {
+                infinite += 1;
+            } else {
+                assert!(
+                    (fdtr(dfn, got, x) - limit).abs() <= 1e-10 * t + 1e-15,
+                    "({dfn}, {x}): {got:e}"
+                );
+            }
+            // Above the limit and above a sample of the function, by more than the sample can
+            // miss the maximum.
+            let top = (-480..=480)
+                .map(|k| fdtr(dfn, (f64::from(k) / 8.0).exp2() * x.min(1.0), x))
+                .fold(limit, f64::max);
+            let beyond = top + 0.01 * top.min(1.0 - top);
+            if beyond < 1.0 {
+                assert!(fdtridfd(dfn, beyond, x).is_nan(), "({dfn}, {x}) {beyond:e}");
+            }
+        }
+    }
+    // Elsewhere a finite `dfd` solves it.
+    assert!(infinite >= 5, "{infinite}");
 }
 
 /// SciPy 1.16.3 `test_basic.py`: `test_bdtrin`, `test_nbdtrin` and `test_fdtridfd` assert 5,

@@ -39,6 +39,27 @@ pub(crate) fn zeta(x: f64, q: f64) -> f64 {
         }
     }
 
+    // Not in xsf, whose loop below is of length |q| (and overflows its `i32`
+    // counter), and loses all digits to cancellation at an odd x next to a
+    // half-integer q (or gives `inf - inf`): the paired terms of the
+    // precision-adaptive kernel, evaluated in f64. It also takes x = inf,
+    // whose value there is +inf without a loop.
+    if q < 0.0
+        && (x.is_infinite()
+            || q <= crate::generic::zeta::FAR_NEGATIVE_Q
+            || crate::generic::zeta::needs_pairs(x, q))
+    {
+        return crate::generic::zeta::zeta(x, q);
+    }
+
+    cephes_sum(x, q)
+}
+
+/// The sum of xsf's kernel for `x > 1`, without the domain checks and the
+/// routing of [`zeta`]. The series of `digamma` about its first negative root
+/// calls it at that `q < 0`, next to a half-integer: its terms are small
+/// corrections there, and it keeps xsf's bits.
+pub(crate) fn cephes_sum(x: f64, q: f64) -> f64 {
     // Asymptotic expansion, DLMF 25.11.43.
     if q > 1e8 {
         let xq = if x.is_infinite() { 0.0 } else { x / q };

@@ -352,8 +352,10 @@ pub(crate) fn ncfdtr_tails(dfn: f64, dfd: f64, nc: f64, f: f64) -> (f64, f64) {
     if dfn.min(dfd) < SHAPE_FLOOR && dfn.max(dfd) < 1e-290 {
         let factor = 2.0_f64.powi(54);
         let zeroth = (-0.5 * nc).exp() * (dfd / (dfn + dfd));
-        let scaled = ncfdtr(factor * dfn, factor * dfd, nc, f);
-        return with_complement(zeroth + (scaled - zeroth) / factor);
+        let rest = (ncfdtr(factor * dfn, factor * dfd, nc, f) - zeroth) / factor;
+        // The upper tail on its own: 1 - zeroth = -expm1(-nc/2) + exp(-nc/2) dfn/(dfn + dfd).
+        let beyond = -(-0.5 * nc).exp_m1() + (-0.5 * nc).exp() * (dfn / (dfn + dfd));
+        return (zeroth + rest, beyond - rest);
     }
     if nc >= HUGE_NC {
         return ncfdtr_huge_nc(dfn, dfd, nc, f);

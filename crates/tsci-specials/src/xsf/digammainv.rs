@@ -94,5 +94,12 @@ pub(crate) fn digammainv(y: f64) -> f64 {
     if y.is_infinite() && y < 0.0 {
         return 0.0;
     }
-    newton_raphson(initial_guess(y), y)
+    let guess = initial_guess(y);
+    // Not in xsf (which returns NaN): below about y = -1.34e154, ψ'(x) =
+    // ζ(2, x) overflows at the root. There x = -1/(y + γ) to 1e-308
+    // relative, which is the starting point.
+    if zeta(2.0, guess).is_infinite() {
+        return guess;
+    }
+    newton_raphson(guess, y)
 }

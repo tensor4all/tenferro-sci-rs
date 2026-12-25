@@ -81,12 +81,10 @@ fn gamma_ratio(a: f64, b: f64) -> Option<f64> {
     )
 }
 
-/// ln B(a, b) for `a, b > 1e100` with `a + b > 1e300` (Stirling, DLMF 5.11.1),
-/// where `lgam(a + b)` overflows from about 2.5e305 although the result does
-/// not, and the subtraction of the three `lgam` loses 3 digits from 1e300: `lgam(a) + lgam(b) - lgam(a + b)`
-/// is formed with the large `a ln a` terms already cancelled,
+/// ln B(a, b) for `a, b > 1e10` (Stirling, DLMF 5.11.1), with the large
+/// `a ln a` terms of `lgam(a) + lgam(b) - lgam(a + b)` cancelled beforehand,
 /// `-a ln(1 + b/a) - b ln(1 + a/b) + (ln 2 pi + ln(a + b) - ln a - ln b) / 2`.
-/// The `1/(12 x)` corrections are below 1e-200 relative.
+/// The `1/(12 x)` corrections are below 1e-20 relative.
 fn lbeta_huge(a: f64, b: f64) -> f64 {
     let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
     let r = lo / hi; // in (0, 1], so `ln_1p(r)` and `ln_1p(1/r)` do not overflow
@@ -95,7 +93,9 @@ fn lbeta_huge(a: f64, b: f64) -> f64 {
 }
 
 fn lgam_sum(a: f64, b: f64) -> (f64, f64) {
-    if a > 1e100 && b > 1e100 && a + b > 1e300 {
+    // Not in xsf, whose `lgam(a) + (lgam(b) - lgam(a + b))` cancels: 6e-9
+    // relative at (3.7e289, 2.6e295).
+    if a > 1e10 && b > 1e10 {
         return (lbeta_huge(a, b), 1.0);
     }
     let (y, s1) = lgam_sgn(a + b);

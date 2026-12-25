@@ -64,7 +64,7 @@
 //! | `gdtrib(a,p,x)` | [`gdtrib`] | Relative error in `b` of `K (B + C abs(ln t)) + C S + 8 ε` (`Df64`: `64 ε`), `K`, `S` the condition numbers of the root in the smaller tail `t` and in `a x`, `B`, `C` those of [`gammainc`]; see [`gdtrib`] |
 //! | `digamma(x)`, `psi(x)`, `polygamma(0, x)` | [`digamma`] | 1e-29 for `Df64`; `f64` mpmath tolerance `5e-13` on the other references and `6e-9` within `2e-8` of a negative integer pole; SciPy parity `3e-12` |
 //! | `digamma(z)`, `psi(z)` (complex) | [`complex::digamma`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: 1e-29 (condition-limited near negative real zeros below `-1`) |
-//! | `zeta(x, q)` | [`zeta`] | 1e-29 |
+//! | `zeta(x, q)` | [`zeta`] | 1e-29; for `q < 0` and integer `x`, `(x + 16) ε (abs(zeta) + 2 zeta(x, 1 - q))` (`ε` = `2^-52`, `Df64` `2^-104`) at and near the half-integers, checked against mpmath; see [`zeta`] |
 //! | `zeta(z)`, `riemann_zeta(z)` (complex) | [`complex::riemann_zeta`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `f64` fallback (the `f64` value) |
 //! | `beta(a, b)` | [`beta`] | 1e-29 (`5e-30 · max(1, abs(ln B))` for huge arguments) |
 //! | `betaln(a, b)` | [`lbeta`] | 2e-29 |
@@ -138,6 +138,8 @@
 //! | `boxcox1p(x, lmbda)` | [`boxcox1p`] | as `boxcox`, `z = lmbda ln(1 + x)` |
 //! | `inv_boxcox(y, lmbda)` | [`inv_boxcox`] | relative, `w = ln(1 + lmbda y)/lmbda`: `f64` `ε (4 + 5 abs(w))`; `Df64` `4e-30 + 16 ε abs(w)`; both plus `2e-323` absolute |
 //! | `inv_boxcox1p(y, lmbda)` | [`inv_boxcox1p`] | as `inv_boxcox` with `max(w, 0)` for `abs(w)` |
+//! | `wright_bessel(a, b, x)` | [`wright_bessel`] | relative, `S` the size of the parts of the logarithm of the largest term: `f64` `2e-11 + 4 ε S` (`ε = 2^-52`); `Df64` `ε (64 + 4 S)` (`ε = 2^-106`); plus four minimum-subnormal units |
+//! | `log_wright_bessel(a, b, x)` | [`log_wright_bessel`] | absolute, `L = ln Φ`: `f64` `2e-11 abs(L) + 4 ε S`; `Df64` `ε (64 abs(L) + 4 S)` |
 //! | `exp2(x)` | [`exp2`] | 1e-30 |
 //! | `exp10(x)` | [`exp10`] | 1e-30 |
 //! | `cbrt(x)` | [`cbrt`] | 1e-30 |
@@ -663,6 +665,24 @@ pub fn digamma<T: Real>(x: T) -> T {
 /// `s < 1` gives NaN, `q` a non-positive integer gives `+∞`, and `q < 0`
 /// requires an integer `s` (NaN otherwise).
 ///
+/// # Accuracy for negative `q`
+///
+/// For an odd `s` the terms `(q + k)^-s` on the two sides of zero cancel when
+/// `q` is near a half-integer. Within `min(1/8, 1/(2 s))` of one, and for
+/// `q <= -1024`, the terms are summed in pairs about zero, and the error is at
+/// most about
+///
+/// `(s + 16) ε (|ζ(s, q)| + 2 ζ(s, 1 - q))`,
+///
+/// `ε = 2^-52` (`f64`) or `2^-104` (`Df64`). That is a relative bound except
+/// next to the zero of `ζ(s, q)` in `q`, which lies just above each
+/// negative half-integer (`ζ(s, q)` decreases from `+∞` to `-∞`
+/// between two negative integers): there the value is as small as the distance
+/// of `q` from the zero makes it, and only the absolute part
+/// `2 (s + 16) ε ζ(s, 1 - q)` holds. A value below the range of the type is 0.
+/// The bound is checked against mpmath on committed inputs with `s` up to
+/// 2001.
+///
 /// # Examples
 ///
 /// ```
@@ -671,6 +691,10 @@ pub fn digamma<T: Real>(x: T) -> T {
 /// // ζ(2) = π²/6
 /// let pi = core::f64::consts::PI;
 /// assert!((zeta(2.0_f64, 1.0) - pi * pi / 6.0).abs() < 1e-15);
+///
+/// // The terms on both sides of zero cancel: what is left is ζ(31, 178.5).
+/// let v: f64 = zeta(31.0, -177.5);
+/// assert!((v / 1.0226987351670745e-69 - 1.0).abs() < 1e-14);
 /// ```
 pub fn zeta<T: Real>(s: T, q: T) -> T {
     match T::STRATEGY {
@@ -839,11 +863,10 @@ pub fn trigamma<T: Real>(x: T) -> T {
 ///
 /// `0` for `y = -∞`; `+∞` for `y` above ln(`f64::MAX`) ≈ 709.78 and `y = +∞`.
 ///
-/// For `y` below about -1.3e154 the root is below 7.5e-155, where ψ'
-/// overflows. There the `f64` kernel (xsf's Newton iteration) returns NaN
-/// unless its starting point is already exact, for example at `y = -1e300`.
-/// The `Df64` path starts from the `f64` value, so it is NaN at the same
-/// points. Where it is finite, it holds 1e-30 down to `y = -1e290`. Below
+/// For `y` below about -1.34e154 the root is below 7.5e-155, where ψ'
+/// overflows and xsf's and SciPy's Newton iteration returns NaN. Both types
+/// return `-1/y` there, which differs from the root by less than 1e-154
+/// relative. `Df64` holds 1e-30 down to `y = -1e290`. Below
 /// that the root is under 1e-290, where the low word of a double-double is
 /// subnormal, and the accuracy falls towards that of `f64` at the bottom of the
 /// normal range.
@@ -1007,7 +1030,8 @@ pub fn ellipe<T: Real>(m: T) -> T {
 /// integrand is real on the whole path), where it is `sin φ R_F(cos²φ, 1 − m sin²φ, 1)`
 /// (`ellipkinc(1e-300, 1e300) = 1e-300`; xsf and SciPy return NaN for every
 /// `m > 1`), and NaN beyond; `ellipkinc(±∞, m) = ±∞` and `ellipkinc(φ, -∞) = 0`. For
-/// `m = 1` the integral is `asinh(tan φ)`, and `+∞` for `|φ| >= π/2`. Each type
+/// `m = 1` the integral is `asinh(tan φ)`, and `±∞` with the sign of `φ` for
+/// `|φ| >= π/2` (xsf and SciPy give `+∞` for both signs). Each type
 /// compares with its own value of π/2: the `f64` value 1.5707963267948966 is
 /// 6.1e-17 below π/2, so `ellipkinc(1.5707963267948966_f64, 1.0)` is `+∞` as in
 /// xsf, while the same number as a double-double gives the exact
@@ -4078,6 +4102,99 @@ pub fn hyp0f1<T: Real>(v: T, x: T) -> T {
     }
 }
 
+/// Wright's generalized Bessel function
+/// `Φ(a, b; x) = Σ_{k>=0} x^k / (k! Γ(ak + b))` for `a, b, x >= 0`
+/// (DLMF 10.46.1; `scipy.special.wright_bessel`).
+///
+/// NaN for a negative argument or a NaN, and for an infinite `a` or `b`;
+/// `+∞` at `x = +∞` and on overflow; `1/Γ(b)` at `x = 0`, `e^x/Γ(b)` at
+/// `a = 0` (both zero at `b = 0`). A signed zero counts as zero. Unlike
+/// SciPy, which returns NaN for `a` or `b` of 178.47 and above and for some
+/// large `b` and `x`, every finite `a`, `b`, `x` in the domain has a value.
+///
+/// # Accuracy
+///
+/// Let `k*` be the index of the largest term and
+/// `S = abs(k* ln x) + abs(ln Γ(k* + 1)) + abs(ln Γ(a k* + b))` the size of
+/// the parts of its logarithm (`S = x + abs(ln Γ(b))` for `a = 0`). The
+/// relative error is at most
+///
+/// * `f64`: `2e-11 + 4 ε S` (`ε = 2^-52`);
+/// * `Df64`: `ε (64 + 4 S)` (`ε = 2^-106`);
+///
+/// plus an absolute error of four minimum-subnormal units. `S` is small for
+/// small arguments (below 1500 whenever `a`, `b <= 100` and the result is
+/// finite), and grows with `b`.
+///
+/// For `f64` the branches of xsf are used where they reach this bound; its
+/// integral representation and the other parts of its regions, where it is
+/// wrong by many orders of magnitude, are replaced by the same series as for
+/// `Df64` (see `docs/upstream-issues.md`).
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::wright_bessel;
+///
+/// // Φ(0, 1; x) = e^x, and Φ(1, 1; x) = I_0(2 √x).
+/// assert!((wright_bessel(0.0_f64, 1.0, 1.0) - std::f64::consts::E).abs() < 1e-14);
+/// assert!((wright_bessel(1.0_f64, 1.0, 1.0) - 2.279585302336067).abs() < 1e-14);
+/// assert!(wright_bessel(-1.0_f64, 1.0, 1.0).is_nan());
+/// ```
+pub fn wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::wright_bessel::wright_bessel(
+            a.approx_f64(),
+            b.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::wright_bessel::wright_bessel(a, b, x),
+    }
+}
+
+/// `ln Φ(a, b; x)`, the logarithm of [`wright_bessel`]
+/// (`scipy.special.log_wright_bessel`), also where `Φ` overflows or
+/// underflows.
+///
+/// NaN as [`wright_bessel`]; `+∞` at `x = +∞`; `-∞` where `Φ = 0`
+/// (`b = 0` with `a = 0` or `x = 0`), and where `ln Φ` is below the range.
+/// (`ln Γ` overflows above about `2.556e305`. From there on, `ln Φ` is `-∞`
+/// for a huge `b`, and for `b = 0` with a huge `a`, unless a huge `x`
+/// compensates, as in `x - ln Γ(b)` at `a = 0`.)
+///
+/// # Accuracy
+///
+/// With `S` and `ε` as for [`wright_bessel`] and `L = ln Φ`, the absolute
+/// error is at most
+///
+/// * `f64`: `2e-11 abs(L) + 4 ε S`;
+/// * `Df64`: `ε (64 abs(L) + 4 S)`.
+///
+/// Where `L` is near zero through cancellation (`Φ` near one), the error is
+/// therefore absolute, of the order of `ε S`.
+/// For `x` of `2^1022` or more, within a factor of four of `f64::MAX`, the
+/// double-double operations overflow inside, and `Df64` has about `f64` accuracy.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::{log_wright_bessel, wright_bessel};
+///
+/// assert_eq!(log_wright_bessel(0.0_f64, 1.0, 1000.0), 1000.0);
+/// assert_eq!(wright_bessel(1.0_f64, 1.0, 1e6), f64::INFINITY);
+/// assert!((log_wright_bessel(1.0_f64, 1.0, 1e6) - 1995.2807).abs() < 1e-3);
+/// ```
+pub fn log_wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::wright_bessel::log_wright_bessel(
+            a.approx_f64(),
+            b.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::wright_bessel::log_wright_bessel(a, b, x),
+    }
+}
+
 #[inline]
 fn k64<T: Real>(x: f64) -> T {
     T::from_dd(x, 0.0)
@@ -4251,7 +4368,9 @@ pub fn betaincc<T: Real>(a: T, b: T, x: T) -> T {
 /// Gamma concentration bounds enclose large-shape quantiles; geometric
 /// bisection spans tiny roots without walking linearly from one. The solve
 /// has a 192-step cap and returns NaN on unresolved nonconvergence. A bracket
-/// narrower than the scalar resolution returns its rounded midpoint. The tested error
+/// narrower than the scalar resolution returns its rounded midpoint. With a shape
+/// below `1e-35` the root comes from the small-shape limit of the series instead,
+/// solved in the logarithm of the distance from the nearer endpoint. The tested error
 /// bound is relative to the distance from the nearer endpoint: `4e-13 +
 /// 64*f64::EPSILON*abs(ln(distance))` for f64, or `3e-29 +
 /// 64*2^-106*abs(ln(distance))` for Df64, plus four minimum-subnormal units and two ulps of the stored last word.

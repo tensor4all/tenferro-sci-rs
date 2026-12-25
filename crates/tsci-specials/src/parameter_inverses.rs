@@ -20,15 +20,13 @@
 //!   `nbdtr(k, n, p) = I_p(n, k + 1)` (DLMF 8.17.5), extended in `k`.
 //! * `bdtrin`, `nbdtrin`: the same two identities, solved for `n - k` and `n`.
 //! * `btdtria`, `btdtrib`: `I_x(a, b) = p` in one shape.
-//! * `fdtridfd`: `fdtr(dfn, dfd, x) = p` in `dfd`, with the search for the smallest
-//!   root in the degrees of freedom of the non-central inverses.
+//! * `fdtridfd`: `fdtr(dfn, dfd, x) = p` in `dfd`; it is `ncfdtridfd` at `nc = 0`.
 //!
 //! The roots are bracketed by steps of a factor of 8 (at most 360 evaluations,
 //! from the smallest subnormal to the largest number) and refined with
 //! Chandrupatla's method (at most 200).
 
 use crate::generic::incomplete_beta::{log_ratio, ratio};
-use crate::noncentral_inverses::{smallest_df, SCAN_BOTTOM};
 use crate::xsf::cdflib::{find_root_chandrupatla, gamma_shape};
 
 /// Below this a tail holds too few bits, and its logarithm is compared.
@@ -401,20 +399,18 @@ pub fn nbdtrin(k: f64, y: f64, p: f64) -> f64 {
 /// For `dfn <= 2` the function increases with `dfd`. For `dfn > 2` and `x < 1 - 2/dfn` it rises
 /// above its limit, to a maximum at a `dfd` of the order of `x` or larger, and comes down again,
 /// so that a `p` between the two has two roots, and the smaller one is returned. Only one maximum
-/// has been observed; there is no proof. For `dfn > 2` the degrees of freedom are therefore
-/// scanned upwards, from `min(2^-30, x 2^-20)`, in steps of the factor `2^(1/4)` with a search
-/// for extrema, as for [`ncfdtridfd`](crate::ncfdtridfd). Near `x = 1 - 2/dfn` the maximum moves
-/// to large `dfd` and exceeds the limit by less than the accuracy of `fdtr`: a `p` in that sliver
-/// can give NaN.
+/// has been observed; there is no proof.
+///
+/// This is [`ncfdtridfd`](crate::ncfdtridfd)`(dfn, p, 0, x)`, whose forward function at `nc = 0`
+/// is [`fdtr`](crate::fdtr) and [`fdtrc`](crate::fdtrc); the search for the smallest root, the
+/// scanned range and the rule at the ends are described there. In particular, where no root is
+/// found and `p` agrees with the limit at infinity within `t (8e-13 + 128 ε |ln t|) + 64 · 2^-1074`,
+/// plus `2 ε` above one half, infinity is returned.
 ///
 /// Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and `ε = 2^-52`, the result `θ`
 /// satisfies `|F(θ) - p| <= t (4e-13 + 64 ε |ln t|) + 16 ε |x ∂F/∂x| + 64 · 2^-1074`, widened by
 /// `4 ε θ` and 4 minimum-subnormal units; where `F` is flat in `θ` the error in `θ` is
 /// correspondingly large.
-///
-/// This is `ncfdtridfd(dfn, p, 0, x)` with the central forward function and a scan that reaches
-/// down to the maximum: [`ncfdtridfd`](crate::ncfdtridfd) starts its scan at `2^-30` and misses
-/// the roots below it for `x` below about `1e-9`.
 ///
 /// Differences from SciPy 1.16.3 (CDFLIB `cdff`): it searches `dfd` in `[1e-100, 1e100]`,
 /// assumes monotonicity, stops at a relative `1e-10`, and returns a bound without a solution.
@@ -435,41 +431,7 @@ pub fn nbdtrin(k: f64, y: f64, p: f64) -> f64 {
 /// assert!(dfd < 0.125 && (fdtr(10.0, dfd, 0.1) - p).abs() < 1e-14);
 /// ```
 pub fn fdtridfd(dfn: f64, p: f64, x: f64) -> f64 {
-    let positive = |v: f64| v > 0.0 && v.is_finite();
-    if !(0.0..=1.0).contains(&p) || !positive(dfn) || !positive(x) {
-        return f64::NAN;
-    }
-    if p == 0.0 {
-        return 0.0;
-    }
-    if p == 1.0 {
-        return f64::NAN;
-    }
-    let y = dfn * x;
-    // The maximum is at `dfd >= x` or so; 2^-1070 keeps the points below the first positive.
-    let bottom = (x.log2().floor() - 20.0).clamp(-1070.0, SCAN_BOTTOM);
-    smallest_df(
-        p,
-        |dfd| (crate::fdtr(dfn, dfd, x), crate::fdtrc(dfn, dfd, x)),
-        (0.0, 1.0),
-        limit_at_infinity(dfn, x),
-        (dfn <= 2.0).then_some(true),
-        bottom,
-        dfn.max(y),
-    )
-}
-
-/// The tails of `chdtr(dfn, dfn x)`, the limit of `fdtr(dfn, dfd, x)` at infinite `dfd`.
-fn limit_at_infinity(dfn: f64, x: f64) -> (f64, f64) {
-    let y = dfn * x;
-    if y >= f64::MIN_POSITIVE {
-        return (crate::chdtr(dfn, y), crate::chdtrc(dfn, y));
-    }
-    // The product holds too few bits, or none, while a tiny `dfn` still gives a limit near one:
-    // P(a, z) = z^a / Gamma(a + 1) (1 + O(z)), a = dfn/2, z = dfn x/2.
-    let a = 0.5 * dfn;
-    let ln_p = a * (dfn.ln() + x.ln() - std::f64::consts::LN_2) - crate::lgam1p(a);
-    (ln_p.exp(), -ln_p.exp_m1())
+    crate::ncfdtridfd(dfn, p, 0.0, x)
 }
 
 /// Shape `a` with `betainc(a, b, x) = p`.

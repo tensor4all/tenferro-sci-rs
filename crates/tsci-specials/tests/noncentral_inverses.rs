@@ -4,8 +4,8 @@
 // The reference literals are kept as SciPy writes them, with more digits than `f64` holds.
 #![allow(clippy::excessive_precision)]
 use tsci_specials::{
-    chndtr, chndtridf, chndtrinc, chndtrix, ncfdtr, ncfdtri, ncfdtridfd, ncfdtridfn, ncfdtrinc,
-    nctdtr, nctdtridf, nctdtrinc, nctdtrit,
+    chdtrc, chndtr, chndtridf, chndtrinc, chndtrix, ncfdtr, ncfdtri, ncfdtridfd, ncfdtridfn,
+    ncfdtrinc, nctdtr, nctdtridf, nctdtrinc, nctdtrit, ndtr,
 };
 
 const EPS: f64 = f64::EPSILON;
@@ -453,4 +453,275 @@ fn chndtrix_at_zero_degrees_of_freedom() {
     // Continuity in df: the quantile falls to zero.
     let [a, b, c] = [1e-1, 1e-2, 1e-3].map(|df| chndtrix(0.3, df, 2.0));
     assert!(a > b && b > c && c > 0.0 && c < 1e-100, "{a:e} {b:e} {c:e}");
+}
+
+/// `df = 0`, `p` next to one: the mass `exp(-nc/2)` rounds below the largest `p` although the
+/// mass above zero, `nc/2`, is larger than `1 - p`. mpmath.
+#[test]
+fn chndtrix_compares_the_mass_on_the_smaller_tail() {
+    let p = 1.0_f64.next_down();
+    close(chndtrix(p, 0.0, 2.5e-16), 0.23716526617316046642, 1e-12);
+    close(chndtrix(p, 0.0, 3e-16), 0.60180837976106952694, 1e-12);
+    // nc/2 is below 1 - p: the quantile is zero.
+    assert_eq!(chndtrix(p, 0.0, 2e-16), 0.0);
+    assert_eq!(chndtrix(p, 0.0, 5e-324), 0.0);
+}
+
+/// Degrees of freedom whose half is not representable.
+#[test]
+fn chndtrix_at_subnormal_degrees_of_freedom() {
+    for df in [5e-324, 1e-323, 1.5e-323, f64::MIN_POSITIVE] {
+        for nc in [0.0, 5e-324, 1e-300] {
+            assert_eq!(chndtrix(0.5, df, nc), 0.0, "{df:e} {nc:e}");
+            assert_eq!(chndtrix(1.0_f64.next_down(), df, nc), 0.0, "{df:e} {nc:e}");
+        }
+    }
+    assert_eq!(chndtrix(1.0, 5e-324, 0.0), f64::INFINITY);
+}
+
+/// The limit of `ncfdtr` at `dfd -> inf` where `dfn * f` is below the smallest number. mpmath.
+#[test]
+fn ncfdtridfd_where_dfn_times_f_underflows() {
+    close(
+        ncfdtridfd(1e-5, 0.5, 0.0, 1e-320),
+        1.0074092833886778799e-5,
+        1e-11,
+    );
+    close(
+        ncfdtridfd(1e-200, 0.4, 1.0, 1e-200),
+        1.9367584481478909843e-200,
+        1e-11,
+    );
+}
+
+/// The limit of `ncfdtr` at `dfn -> inf` where `dfd / f` is below the smallest number: the
+/// function falls from `exp(-1)` and never reaches 0.99.
+#[test]
+fn ncfdtridfn_where_dfd_over_f_underflows() {
+    assert!(ncfdtridfn(0.99, 1e-20, 2.0, 1e305).is_nan());
+}
+
+/// `p` next to one and equal to the rounded value at `nc = 0`, which it does not equal on the
+/// smaller tail: there is a root. mpmath.
+#[test]
+fn rounded_limit_is_not_the_limit() {
+    let p = 1.0_f64.next_down();
+    let (x, df) = (58.00653756722965, 0.018038656475470954);
+    close(chndtrinc(x, df, p), 0.00024279809371816809504, 1e-10);
+    let (dfn, dfd) = (7.37339049809518e-12, 0.009015886094563047);
+    let (p, f) = (0.9999999998716034, 2.901069735277864e187);
+    let nc = ncfdtrinc(dfn, dfd, p, f);
+    assert!(nc > 0.0, "{nc:e}");
+    close(ncfdtr(dfn, dfd, nc, f), p, 1e-15);
+}
+
+/// An extremum in the degrees of freedom far below `2^-30`, where the arguments put it: for
+/// the F distribution near `dfn f/(dfn + nc)`, for the t distribution near `(t/nc)^2`. Each
+/// `p` is the value at `df`, and the smallest root is not above it.
+#[test]
+fn extremum_below_the_ordinary_scan() {
+    for (dfn, df, nc, f) in [
+        (10.0, 2.5e-21, 0.0, 1e-20),
+        (10.0, 2.5e-21, 3.0, 1e-20),
+        (10.0, 3e-120, 5.0, 1e-120),
+        (5.0, 2e-31, 40.0, 1e-28),
+        (10.0, 1e-6, 2.0, 1e20),
+        (10.0, 1e-6, 0.0, 1e20),
+    ] {
+        let p = ncfdtr(dfn, df, nc, f);
+        let got = ncfdtridfd(dfn, p, nc, f);
+        assert!(got <= df * (1.0 + 1e-6), "{got:e} {df:e}");
+        close(ncfdtr(dfn, got, nc, f), p, 1e-12);
+    }
+    // The value at dfd = 2.5e-21, from mpmath.
+    let p = 2.1575428929214840666e-21;
+    close(ncfdtridfd(10.0, p, 0.0, 1e-20), 2.5e-21, 1e-9);
+    for (dfn, dfd, nc, f) in [
+        (2e-25, 0.01, 0.5, 1e35),
+        (1e-24, 0.01, 0.5, 1e35),
+        (1e-19, 5.0, 3.0, 1e20),
+        (1e-2, 5.0, 3.0, 1e-20),
+    ] {
+        let p = ncfdtr(dfn, dfd, nc, f);
+        let got = ncfdtridfn(p, dfd, nc, f);
+        assert!(got <= dfn * (1.0 + 1e-6), "{got:e} {dfn:e}");
+        close(ncfdtr(got, dfd, nc, f), p, 1e-12);
+    }
+    for (nc, t) in [(30.0, 1e-10), (-5.0, -1e-6), (30.0, 1e-50)] {
+        // The maximum in df is near (t/nc)^2.
+        let df = (t / nc) * (t / nc);
+        // Below the maximum, on the side of the small tail.
+        let p = nctdtr(0.03 * df, nc, t);
+        let got = nctdtridf(p, nc, t);
+        assert!(got > 0.0 && got <= 0.0301 * df, "{got:e} {df:e}");
+    }
+}
+
+/// Both degrees of freedom tiny: the upper tail of `ncfdtr` is
+/// `1 - exp(-nc/2) dfd/(dfn + dfd)`, and as the complement of the lower one it would have no
+/// accuracy near one.
+#[test]
+fn small_upper_tail_at_tiny_degrees_of_freedom() {
+    let p = 1.0 - 2.0_f64.powi(-40);
+    let got = ncfdtrinc(1e-310, 1e-295, p, 1.0);
+    close(got, 1.8169894035466836e-12, 1e-11);
+}
+
+/// The smaller tail of `p` minus that of `v`.
+fn tail_difference(p: f64, v: f64) -> f64 {
+    if p > 0.5 {
+        (1.0 - p) - (1.0 - v)
+    } else {
+        p - v
+    }
+}
+
+/// `p` is the value of the forward function `f` at the end `end` of the unknown's range. The
+/// inverse must give the end or a root. A `p` a clear distance from that value, which `f` does
+/// not reach anywhere on a sample of the unknown, has no solution.
+fn end_value(
+    label: &dyn Fn() -> String,
+    p: f64,
+    ends: &[(f64, f64)],
+    f: &dyn Fn(f64) -> f64,
+    inverse: &dyn Fn(f64) -> f64,
+) {
+    if !(p > 0.0 && p < 1.0) {
+        return;
+    }
+    let t = p.min(1.0 - p);
+    let got = inverse(p);
+    let solves = |q: f64, got: f64| {
+        let t = q.min(1.0 - q);
+        got > 0.0 && got.is_finite() && tail_difference(q, f(got)).abs() <= 1e-10 * t + 1e-15
+    };
+    // `ends` are the unknown and the value of `f` there; more than one can agree with `p`.
+    let is_end = ends
+        .iter()
+        .any(|&(u, v)| got == u && tail_difference(p, v).abs() <= 1e-10 * t + 2.0 * f64::EPSILON);
+    assert!(is_end || solves(p, got), "{}: p={p:e} got={got:e}", label());
+    let samples: Vec<f64> = (-20..=20).map(|k| f((f64::from(k) * 2.0).exp2())).collect();
+    for sign in [-1.0, 1.0] {
+        let step = (1e-9 * t).max(if p > 0.5 { 16.0 * f64::EPSILON } else { 0.0 });
+        let q = p + sign * step;
+        // Where no sample reaches q: NaN, or a root outside the samples.
+        if q > 0.0 && q < 1.0 && samples.iter().all(|&v| sign * (q - v) > 0.5 * step) {
+            let got = inverse(q);
+            assert!(
+                got.is_nan() || solves(q, got),
+                "{}: beyond p={q:e} got={got:e}",
+                label()
+            );
+        }
+    }
+}
+
+/// Fifteen numbers from `10^-12` to `10^2`.
+fn decades() -> impl Iterator<Item = f64> {
+    (0..15).map(|k| 10f64.powf(-12.0 + f64::from(k)))
+}
+
+#[test]
+fn end_values_of_the_chi_square_parameters() {
+    for v in decades() {
+        for x in [0.3, 5.0] {
+            let label = || format!("chndtridf x={x} nc={v:e}");
+            end_value(
+                &label,
+                chndtr(x, 0.0, v),
+                &[(0.0, chndtr(x, 0.0, v))],
+                &|df| chndtr(x, df, v),
+                &|p| chndtridf(x, p, v),
+            );
+            let label = || format!("chndtrinc x={x} df={v:e}");
+            end_value(
+                &label,
+                chndtr(x, v, 0.0),
+                &[(0.0, chndtr(x, v, 0.0))],
+                &|nc| chndtr(x, v, nc),
+                &|p| chndtrinc(x, v, p),
+            );
+        }
+    }
+}
+
+#[test]
+fn end_values_of_the_t_degrees_of_freedom() {
+    let mut cases = vec![(-7.134320903995671, 0.005447798509005959)];
+    for k in [-4, -2, 0, 2, 4] {
+        for t in [0.005, 2.0, 20.0, -0.005, -2.0] {
+            cases.push((f64::from(k) * 1.93, t));
+        }
+    }
+    for (nc, t) in cases {
+        let ends = [(0.0, ndtr(-nc)), (f64::INFINITY, ndtr(t - nc))];
+        for (_, p) in ends {
+            let label = || format!("nctdtridf nc={nc} t={t}");
+            end_value(&label, p, &ends, &|df| nctdtr(df, nc, t), &|p| {
+                nctdtridf(p, nc, t)
+            });
+        }
+    }
+}
+
+#[test]
+fn end_values_of_the_f_parameters() {
+    // Every third number, and `nc` up to 10: a call without a solution scans the whole range.
+    for v in decades().step_by(3) {
+        let nc = v.min(10.0);
+        for (a, f) in [(0.7, 0.3), (3.0, 2.0), (30.0, 1.5)] {
+            // ncfdtridfd: the end at infinite dfd.
+            let label = || format!("ncfdtridfd dfn={a} nc={nc:e} f={f}");
+            let p = chndtr(a * f, a, nc);
+            end_value(
+                &label,
+                p,
+                &[(f64::INFINITY, p)],
+                &|dfd| ncfdtr(a, dfd, nc, f),
+                &|p| ncfdtridfd(a, p, nc, f),
+            );
+            // ncfdtridfn: both ends. `a` is dfd.
+            let ends = [(0.0, (-0.5 * nc).exp()), (f64::INFINITY, chdtrc(a, a / f))];
+            for (_, p) in ends {
+                let label = || format!("ncfdtridfn dfd={a} nc={nc:e} f={f}");
+                end_value(&label, p, &ends, &|dfn| ncfdtr(dfn, a, nc, f), &|p| {
+                    ncfdtridfn(p, a, nc, f)
+                });
+            }
+            // ncfdtrinc: the end at nc = 0. `v` is dfn, then dfd.
+            for (dfn, dfd) in [(v, a), (a, v)] {
+                let label = || format!("ncfdtrinc dfn={dfn:e} dfd={dfd:e} f={f}");
+                end_value(
+                    &label,
+                    ncfdtr(dfn, dfd, 0.0, f),
+                    &[(0.0, ncfdtr(dfn, dfd, 0.0, f))],
+                    &|nc| ncfdtr(dfn, dfd, nc, f),
+                    &|p| ncfdtrinc(dfn, dfd, p, f),
+                );
+            }
+        }
+    }
+    let (dfn, dfd) = (2.2055894805901864e-77, 2.246706184089592e-275);
+    let (p, f) = (1.0186420473353121e-198, 1.5063787559769941e-208);
+    assert!(!ncfdtrinc(dfn, dfd, p, f).is_nan());
+}
+
+/// The F quantile at `nc = 0` where `fdtri` gives NaN. mpmath.
+#[test]
+fn ncfdtri_at_zero_noncentrality() {
+    close(
+        ncfdtri(
+            93.1783982260756,
+            9.724385054904015,
+            0.0,
+            4.1485093562001625e-34,
+        ),
+        0.018452186096079133316,
+        1e-12,
+    );
+    close(
+        ncfdtri(100.0, 10.0, 0.0, 1e-40),
+        0.014195976282294126182,
+        1e-12,
+    );
 }

@@ -19,8 +19,9 @@
 //! The zeros and poles follow xsf's `poch`: `(a)_m = 0` when `a` is a
 //! non-positive integer and `a + m` is not, and `+∞` the other way round.
 
+use super::beta::{frexp, gamma_scaled, DIRECT_MAX, NEXT_TO_POLE};
 use super::gamma::{gammasgn, lgamma, lgamma_diff_large, STIRLING_MIN};
-use super::{add, div, mul, sinpi};
+use super::{add, div, ldexp, mul, sinpi};
 use crate::real::{k, Real};
 use crate::xsf;
 
@@ -30,6 +31,26 @@ const TINY_A: f64 = 1e-200;
 /// A non-positive integer of magnitude below 1e13 (xsf's `is_nonpos_int`).
 fn is_nonpos_int<T: Real>(x: T) -> bool {
     x <= T::zero() && x == x.ceil() && x.abs() < k(1e13)
+}
+
+/// `x` within [`NEXT_TO_POLE`] of a negative integer, but not on it.
+fn next_to_pole<T: Real>(x: T) -> bool {
+    let n = x.round();
+    let d = x - n;
+    n <= -T::one() && d != T::zero() && d.abs() < k(NEXT_TO_POLE)
+}
+
+/// `sin(πx)` as `m 2^e`, from its value `s` and the distance `d` of `x` from
+/// the nearest integer: next to an integer `±πd`, which keeps the digits of a
+/// `d` whose product with π would be subnormal.
+fn sine<T: Real>(x: T, d: T, s: T) -> (T, i32) {
+    if d == T::zero() || d.abs() >= k(NEXT_TO_POLE) {
+        return frexp(s);
+    }
+    let (m, e) = frexp(d);
+    let odd = (x.round() / k(2.0)).fract() != T::zero();
+    let m = T::PI() * m;
+    (if odd { -m } else { m }, e)
 }
 
 /// `sin(π(a + m))` without rounding `a + m` first: the sum is not exact in
@@ -46,15 +67,32 @@ fn sinpi_sum<T: Real>(a: T, m: T) -> T {
     }
 }
 
-/// `exp(l)` that returns `+∞` instead of NaN on overflow (double-double
-/// reports the overflow of `exp` as NaN).
+/// [`exp_sat`](super::exp_sat), and 0 below the smallest subnormal.
 fn exp_sat<T: Real>(l: T) -> T {
-    if l.approx_f64() > 709.7 {
-        T::infinity()
-    } else if l.approx_f64() < -745.0 {
+    if l.approx_f64() < -745.0 {
         T::zero()
     } else {
-        l.exp()
+        super::exp_sat(l)
+    }
+}
+
+/// The running product of the reduction is `r 2^e`, so that it can pass through
+/// values beyond the range of the type and come back:
+/// `(-172 + 2^-1050)_344` is 2.2e304, and its first 171 factors give 171!.
+/// Once `|e|` passes this, no factor can bring the product back: all but the
+/// two next to zero have magnitude at least 1 (or at most 1 when dividing), and
+/// those two change it by at most 2^±1100 each.
+const EXPONENT_LIMIT: i32 = 3400;
+
+/// `x` moved by `2^∓600` into `[2^-500, 2^500]`, and the exponent removed.
+fn split<T: Real>(x: T) -> (T, i32) {
+    let h = x.approx_f64().abs();
+    if h > 2.0_f64.powi(500) && h.is_finite() {
+        (x * k::<T>(2.0_f64.powi(-600)), 600)
+    } else if h < 2.0_f64.powi(-500) && h != 0.0 {
+        (x * k::<T>(2.0_f64.powi(600)), -600)
+    } else {
+        (x, 0)
     }
 }
 
@@ -107,6 +145,7 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
     }
     let one = T::one();
     let mut r = one;
+    let mut e = 0_i32;
     let m0 = m;
     let mut m = m;
 
@@ -116,8 +155,11 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
             break;
         }
         m = m - one;
-        r = mul(r, a + m);
-        if !r.is_finite() || r == T::zero() {
+        let (f, fe) = split(a + m);
+        let (next, ne) = split(mul(r, f));
+        r = next;
+        e += fe + ne;
+        if !r.is_finite() || r == T::zero() || e.abs() > EXPONENT_LIMIT {
             break;
         }
     }
@@ -125,9 +167,12 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
         if a + m == T::zero() {
             break;
         }
-        r = div(r, a + m);
+        let (f, fe) = split(a + m);
+        let (next, ne) = split(div(r, f));
+        r = next;
+        e += ne - fe;
         m = m + one;
-        if !r.is_finite() || r == T::zero() {
+        if !r.is_finite() || r == T::zero() || e.abs() > EXPONENT_LIMIT {
             break;
         }
     }
@@ -135,6 +180,27 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
     if !r.is_finite() || r == T::zero() {
         return extreme(a, m, m0, r);
     }
+    if e.abs() > EXPONENT_LIMIT {
+        let huge = if e > 0 { T::infinity() } else { T::zero() };
+        // Not a product: `∞ * 1` is NaN in double-double.
+        let signed = if r < T::zero() { -huge } else { huge };
+        return extreme(a, m, m0, signed);
+    }
+    let value = times_remainder(a, m, r, &mut e);
+    let out = ldexp(value, e);
+    // A scaled product loses the sign of zero in double-double. Restored for a
+    // tiny `a`, whose exponent is kept in `e`.
+    if out == T::zero() && value < T::zero() && a.abs() < k(TINY_A) {
+        -T::zero()
+    } else {
+        out
+    }
+}
+
+/// `r (a)_m` for the reduced `|m| < 1` (or `a + m = 1`, or `a + m = 0`), to be
+/// multiplied by `2^e`.
+fn times_remainder<T: Real>(a: T, m: T, r: T, e: &mut i32) -> T {
+    let one = T::one();
     if m == T::zero() {
         return r;
     }
@@ -151,10 +217,24 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
     if !is_nonpos_int(a + m) && is_nonpos_int(a) {
         return T::zero();
     }
+    // Next to a pole of Γ(a) or Γ(a+m) the value is of the order of the
+    // distance, or of its inverse: the gamma values are taken apart into
+    // mantissa and exponent.
+    let in_reach = |x: T| x.abs() <= k(DIRECT_MAX);
+    if (next_to_pole(a) || next_to_pole(a + m)) && in_reach(a) && in_reach(a + m) {
+        let (top, et) = gamma_scaled(a + m);
+        let (bottom, eb) = gamma_scaled(a);
+        *e += et - eb;
+        return mul(r, div(top, bottom));
+    }
     if small_m && a < T::zero() && a + m < T::zero() {
         let b = one - a - m;
         if b >= k(STIRLING_MIN + 1.0) {
-            let ratio = div(sinpi(a), sinpi_sum(a, m));
+            let (top, et) = sine(a, a - a.round(), sinpi(a));
+            let near = a - a.round() + m;
+            let (bottom, eb) = sine(a + m, near - near.round(), sinpi_sum(a, m));
+            *e += et - eb;
+            let ratio = div(top, bottom);
             return mul(mul(r, ratio), exp_sat(lgamma_diff_large(b, m)));
         }
     }
@@ -162,12 +242,16 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
         // Γ(a) ≈ 1/a overflows its logarithm's range, and exp(ln Γ(a+m) - ln Γ(a))
         // underflows before the product `r` restores the value. Take the factor
         // `a` out: (a)_m = a Γ(a+m) / Γ(1+a), with Γ(1+a) > 0 for |a| < 1.
-        let e = exp_sat(add(lgamma(a + m), -lgamma(one + a))) * gammasgn(a + m);
-        let g = mul(r, e);
+        let rest = exp_sat(add(lgamma(a + m), -lgamma(one + a))) * gammasgn(a + m);
+        let g = mul(r, rest);
+        // The exponent of a tiny `a` is kept apart as well: `g a` alone may be
+        // below the range although `g a 2^e` is not.
+        let (a, ae) = split(a);
+        *e += ae;
         return if g.approx_f64().is_finite() {
             mul(g, a)
         } else {
-            mul(r, mul(e, a))
+            mul(r, mul(rest, a))
         };
     }
     let e = exp_sat(add(lgamma(a + m), -lgamma(a)));
