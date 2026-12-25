@@ -119,6 +119,38 @@ mod df64 {
 
     const EPS: f64 = 1.232595164407831e-32; // 2^-106
 
+    /// `Df64` returns a number of the same class as `f64`, with a finite low word.
+    #[test]
+    fn df64_agrees_in_class_where_ln_gamma_overflows() {
+        let mut bad = Vec::new();
+        for (a, b, x) in overflow_grid() {
+            let [p, q, r] = [a, b, x].map(Df64::new);
+            for (what, got, want) in [
+                ("value", wright_bessel(p, q, r), wright_bessel(a, b, x)),
+                ("ln", log_wright_bessel(p, q, r), log_wright_bessel(a, b, x)),
+            ] {
+                if class(got.hi()) != class(want) || got.lo().is_nan() {
+                    bad.push(format!(
+                        "{what}({a:e}, {b:e}, {x:e}): ({:e}, {:e}) f64 {want:e}",
+                        got.hi(),
+                        got.lo()
+                    ));
+                }
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "{} points:\n{}",
+            bad.len(),
+            bad.iter().take(20).cloned().collect::<Vec<_>>().join("\n")
+        );
+        for (a, b, x, want) in ln_at_the_edge() {
+            let [p, q, r] = [a, b, x].map(Df64::new);
+            close(log_wright_bessel(p, q, r).hi(), want, 1e-14, 0.0, "ln");
+            assert_eq!(wright_bessel(p, q, r).hi(), value_of(want));
+        }
+    }
+
     #[test]
     fn df64_matches_mpmath() {
         let mut failures = Vec::new();
@@ -300,6 +332,108 @@ fn special_values() {
     // ln Φ below the range of f64.
     assert_eq!(log_wright_bessel(1.0, 1e308, 1.0), -inf);
     assert_eq!(wright_bessel(1.0, 1e308, 1.0), 0.0);
+}
+
+/// Arguments around the overflow of `ln Γ`, which is at about `2.556e305`: a huge `b`, a huge
+/// `a` with `b = 0`, and `a k + b` huge at the largest term of a huge `x`.
+fn overflow_grid() -> Vec<(f64, f64, f64)> {
+    let mut out = Vec::new();
+    let edge = [1e300, 1e305, 2.5e305, 2.55e305, 2.6e305, 1e307, f64::MAX];
+    for x in [0.0, 1e-5, 1.0, 1e10, 1e300, 1e308, f64::MAX] {
+        for b in edge {
+            for a in [0.0, 1e-300, 1e-3, 1.0, 100.0, 1e300, f64::MAX] {
+                out.push((a, b, x));
+            }
+        }
+        for a in edge.into_iter().chain([1e306]) {
+            out.push((a, 0.0, x));
+            out.push((a, 1.0, x));
+        }
+    }
+    for x in [1e300, 1e308, f64::MAX] {
+        for a in [1e-300, 1e-10, 1e-3, 0.01, 0.5, 1.0, 5.0, 1e3, 1e100] {
+            for b in [0.0, 1.0] {
+                out.push((a, b, x));
+            }
+        }
+    }
+    out
+}
+
+fn class(v: f64) -> &'static str {
+    match v {
+        v if v.is_nan() => "nan",
+        v if v == f64::INFINITY => "inf",
+        v if v == f64::NEG_INFINITY => "-inf",
+        v if v == 0.0 => "zero",
+        _ => "finite",
+    }
+}
+
+#[test]
+fn no_nan_where_ln_gamma_overflows() {
+    let bad: Vec<_> = overflow_grid()
+        .into_iter()
+        .filter(|&(a, b, x)| wright_bessel(a, b, x).is_nan() || log_wright_bessel(a, b, x).is_nan())
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "{} points, first {:?}",
+        bad.len(),
+        bad.first()
+    );
+}
+
+/// `ln Φ(0, b, x) = x - ln Γ(b)`, mpmath 1.3.0 at 60 digits; `ln Γ(b)` alone overflows in the
+/// first two rows and the value is representable.
+const LN_AT_A_ZERO: [(f64, f64, f64); 4] = [
+    (2.6e305, 1e308, -8.258343085013494e307),
+    (2.6e305, 1.7e308, -1.2583430850134952e307),
+    (2.6e305, 1e300, f64::NEG_INFINITY),
+    (1e307, 1e308, f64::NEG_INFINITY),
+];
+
+/// `ln Φ(a, 0, x)` for a huge `a`: the term `k = 1`, `ln x - ln Γ(a)`.
+const LN_AT_HUGE_A: [(f64, f64, f64); 4] = [
+    (2.5e305, 1.0, -1.7555118602376452e308),
+    (2.5e305, 1e300, -1.7555118602376452e308),
+    (2.6e305, 1.0, f64::NEG_INFINITY),
+    (1e307, 1e300, f64::NEG_INFINITY),
+];
+
+/// `ln Φ(1e-300, b, f64::MAX)`: the factor `b^-a` of the largest term is one to double-double
+/// accuracy here, so this is `x - ln Γ(b)` too.
+const LN_AT_TINY_A: [(f64, f64); 2] = [
+    (2.5e305, 4.2181274624670456e+306),
+    (2.6e305, -2.814117363903374e+306),
+];
+
+fn ln_at_the_edge() -> impl Iterator<Item = (f64, f64, f64, f64)> {
+    let zero = LN_AT_A_ZERO.iter().map(|&(b, x, l)| (0.0, b, x, l));
+    let huge = LN_AT_HUGE_A.iter().map(|&(a, x, l)| (a, 0.0, x, l));
+    let tiny = LN_AT_TINY_A.iter().map(|&(b, l)| (1e-300, b, f64::MAX, l));
+    zero.chain(huge).chain(tiny)
+}
+
+/// `Φ` for the huge logarithms above: it overflows or underflows.
+fn value_of(ln: f64) -> f64 {
+    if ln > 0.0 {
+        f64::INFINITY
+    } else {
+        0.0
+    }
+}
+
+#[test]
+fn values_where_ln_gamma_overflows() {
+    for (a, b, x, want) in ln_at_the_edge() {
+        close(log_wright_bessel(a, b, x), want, 1e-14, 0.0, "ln");
+        assert_eq!(
+            wright_bessel(a, b, x),
+            value_of(want),
+            "({a:e}, {b:e}, {x:e})"
+        );
+    }
 }
 
 /// `actual` within `rtol |desired| + atol` of `desired`.
