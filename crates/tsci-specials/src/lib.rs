@@ -58,8 +58,8 @@
 //! | `bdtr(k,n,p)`, `bdtrc(k,n,p)` | [`bdtr`], [`bdtrc`] | Those of [`betaincc`]/[`betainc`] at `p`; exact `i64` trials, real counts are floored |
 //! | `bdtri(k,n,y)` | [`bdtri`] | Those of [`betainccinv`] |
 //! | `nbdtr(k,n,p)`, `nbdtrc(k,n,p)`, `nbdtri(k,n,y)` | [`nbdtr`], [`nbdtrc`], [`nbdtri`] | Those of [`betainc`], [`betaincc`], [`betaincinv`]; exact `i64` counts |
-//! | `fdtr(a,b,x)`, `fdtrc(a,b,x)` | [`fdtr`], [`fdtrc`] | [`betainc`]'s bound plus `16 ε κ`, `κ = x f(x)/F(x)` the condition number of rounding `ax/(b+ax)` |
-//! | `fdtri(a,b,y)` | [`fdtri`] | [`betaincinv`]'s bound, plus 8 ε relative |
+//! | `fdtr(a,b,x)`, `fdtrc(a,b,x)` | [`fdtr`], [`fdtrc`] | [`betainc`]'s bound plus `16 ε κ`, `κ = x f(x)/F(x)` the condition number of rounding `ax/(b+ax)`; where halving `a` or `b` rounds `4 ε (1 + abs(ln v)) v` plus 4 minimum-subnormal units (`ε` = `2^-52`, `Df64` `2^-104`) |
+//! | `fdtri(a,b,y)` | [`fdtri`] | [`betaincinv`]'s bound, plus 8 ε relative; for `a/2` or `b/2` subnormal the quantile is 0, `b/a`, `+inf`, or within `64 ε (1 + abs(ln x))^2 x` |
 //! | `gdtr(a,b,x)`, `gdtrc(a,b,x)` | [`gdtr`], [`gdtrc`] | [`gammainc`]'s bound plus `8 ε κ`, `κ = y p(y)/P(b,y)` at `y = a x` |
 //! | `gdtrib(a,p,x)` | [`gdtrib`] | Relative error in `b` of `K (B + C abs(ln t)) + C S + 8 ε` (`Df64`: `64 ε`), `K`, `S` the condition numbers of the root in the smaller tail `t` and in `a x`, `B`, `C` those of [`gammainc`]; see [`gdtrib`] |
 //! | `digamma(x)`, `psi(x)`, `polygamma(0, x)` | [`digamma`] | 1e-29 for `Df64`; `f64` mpmath tolerance `5e-13` on the other references and `6e-9` within `2e-8` of a negative integer pole; SciPy parity `3e-12` |
