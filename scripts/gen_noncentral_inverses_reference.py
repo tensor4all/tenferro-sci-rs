@@ -103,9 +103,6 @@ def forward(kind, args, fast=False):
         deriv = 0
     else:
         lower, upper, deriv = G.compute(kind, tuple(map(mp.mpf, args)), method)
-    if kind == "chndtr" and method == "closed" and args[1] == 3:
-        # chndtr_closed returns sqrt(x) times x f(x) at three degrees of freedom.
-        deriv /= mp.sqrt(args[0])
     if kind == "nctdtr" and method != "tiny":
         df, nc, t = map(mp.mpf, args)
         deriv = G.nct_kappa(df, nc, t)
