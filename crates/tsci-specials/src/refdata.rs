@@ -334,11 +334,7 @@ pub fn error<T: Real>(got: T, reference: (f64, f64), floor: f64) -> f64 {
         return if ok { 0.0 } else { f64::INFINITY };
     }
     if reference.0.abs() < f64::MIN_POSITIVE {
-        return if got.abs().approx_f64() <= f64::MIN_POSITIVE {
-            0.0
-        } else {
-            f64::INFINITY
-        };
+        return subnormal_error(got, reference, floor);
     }
     if !got.is_finite() {
         return f64::INFINITY;
@@ -352,6 +348,38 @@ pub fn error<T: Real>(got: T, reference: (f64, f64), floor: f64) -> f64 {
     }
     let denom = r.abs().max(T::from_dd(floor, 0.0));
     (diff / denom).approx_f64()
+}
+
+/// Units of `2^-1074` a result may differ from a subnormal or zero reference
+/// before the row's relative tolerance applies.
+pub const SUBNORMAL_UNITS: f64 = 4.0;
+
+/// [`error`] for a zero or subnormal reference: the difference beyond
+/// [`SUBNORMAL_UNITS`] units of `2^-1074`, relative to `max(|ref|, floor)`, so
+/// that a row accepts `4 units + tol |ref|`. A zero where the reference is two
+/// units or more (and above the floor), and a nonzero result of the opposite
+/// sign, are rejected.
+fn subnormal_error<T: Real>(got: T, reference: (f64, f64), floor: f64) -> f64 {
+    if !got.is_finite() {
+        return f64::INFINITY;
+    }
+    let unit = f64::from_bits(1);
+    let (r, g) = (reference.0, got.approx_f64());
+    let lost = g == 0.0 && r.abs() >= 2.0 * unit && floor <= r.abs();
+    let flipped = g != 0.0 && r != 0.0 && g.is_sign_negative() != r.is_sign_negative();
+    if lost || (flipped && floor <= r.abs()) {
+        return f64::INFINITY;
+    }
+    let diff = (got - T::from_dd(reference.0, reference.1))
+        .abs()
+        .approx_f64();
+    let excess = diff - SUBNORMAL_UNITS * unit;
+    if excess <= 0.0 {
+        0.0
+    } else {
+        // Infinite for a zero reference without a floor.
+        excess / r.abs().max(floor)
+    }
 }
 
 /// Size of the absolute error that the phase of `sn`, `cn` and `dn` allows:
@@ -1050,12 +1078,9 @@ pub fn error_complex<T: Real>(
     }
     let scale = r_re.0.abs().max(r_im.0.abs());
     if scale < f64::MIN_POSITIVE {
-        let g_scale = got.re.abs().approx_f64().max(got.im.abs().approx_f64());
-        return if g_scale <= f64::MIN_POSITIVE {
-            0.0
-        } else {
-            f64::INFINITY
-        };
+        // Each component in units of 2^-1074, with its sign.
+        return subnormal_error(got.re, r_re, floor.max(scale))
+            .max(subnormal_error(got.im, r_im, floor.max(scale)));
     }
     if !got.re.is_finite() || !got.im.is_finite() {
         return f64::INFINITY;
