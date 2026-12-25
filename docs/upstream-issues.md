@@ -2888,6 +2888,21 @@ CPython 3.12. None is reported upstream.
 - **Here:** `struve::struve_h`, `struve::struve_l` and `modstruve` return the limit 0
   (`few_special_functions` 0.2.3; checked in `tests/struve.rs`).
 
+## SciPy 1.16.3: `riccati_jn` and `riccati_yn` return stand-ins, NaN or unset memory
+
+- **Affects:** `scipy.special.riccati_jn` and `scipy.special.riccati_yn`, SciPy 1.16.3.
+- **Evidence:**
+  - `riccati_yn(3, -2.0)` returns `[-1, -1e300, -1e300, -1e300]` and `[0, 1e300, 1e300, 1e300]`,
+    the stand-ins for `x = 0`, for every `x < 0`. The functions are real there,
+    `v_n(-x) = (-1)^n v_n(x)`. `riccati_jn` accepts `x < 0`.
+  - `riccati_yn(3, 1e-99)` returns the same, though `v_1 = -1e99` and `v_2 = -3e198` are finite.
+  - `riccati_jn(3, 1e6)` is NaN except for `u_0'`; `u_0 = sin(1e6)`.
+  - `riccati_jn(3, inf)` returns, from the third entry on, whatever the output buffer held
+    (`np.empty` in `_basic.py`; the values of the previous call were seen).
+- **Upstream:** not reported.
+- **Here:** `riccati_jn` and `riccati_yn` return the values, `±inf` at `x = 0` and on overflow, and
+  NaN at `x = ±inf` (`tests/riccati_bessel.rs`).
+
 ## SciPy 1.16.3: `chndtr`, `ncfdtr`, `nctdtr` are wrong, NaN or capped outside the ordinary range (#98)
 
 - **Sources:** SciPy v1.16.3 (`b9105ccc`): `chndtr` is CDFLIB `cdfchn`
