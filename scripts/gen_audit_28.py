@@ -570,10 +570,31 @@ def gen_review_ellipj():
         row("ellipj_dn", "f64", [u, 2.5e-7], f, 100 * EPS, dps=(90, 130), check=check)
 
 
+def gen_review_beta_cancel():
+    """B(a, b) with a + b at or next to a pole of Gamma, where one of
+    Gamma(a)/Gamma(a+b) and Gamma(b)/Gamma(a+b) leaves the range."""
+    value = lambda a, b: mp.gammaprod([exact(a), exact(b)], [exact(a) + exact(b)])
+    log_value = lambda a, b: mp.log(abs(value(a, b)))
+    deltas = [5e-324, 1e-310, 1e-295, 1e-290, 1e-250, 1e-200, 1e-160, 1e-148, 1e-135, 1e-100, 1e-20]
+    for h in [0.5, 20.5, 100.5, 150.5, 160.5, 165.5, 169.5]:
+        for d in deltas:
+            for delta in [d, -d]:
+                # a + b = delta, in both orders.
+                a, b = (-h, 0.0), (h, delta)
+                row("beta", "df64", [a, b], value, 5e-29, dps=(400, 450))
+                row("beta", "df64", [b, a], value, 5e-29, dps=(400, 450))
+                # a + b = -3 + delta.
+                c = (h - 3.0, delta) if h > 3.0 else (-h - 3.0, delta)
+                a = (-h, 0.0) if h > 3.0 else (h, 0.0)
+                row("beta", "df64", [a, c], value, 5e-29, dps=(400, 450))
+            row("lbeta", "df64", [(-h, 0.0), (h, d)], log_value, 5e-29, dps=(400, 450))
+
+
 def generate():
     for g in (gen_ellipj, gen_ellipkinc, gen_elliprc, gen_gamma, gen_digamma, gen_digammainv,
               gen_lbeta, gen_binom, gen_poch, gen_stirling2, gen_zeta, gen_harmonic_rows,
-              gen_review_zeta, gen_review_digamma, gen_review_beta, gen_review_lbeta, gen_review_ellipj):
+              gen_review_zeta, gen_review_digamma, gen_review_beta, gen_review_lbeta, gen_review_ellipj,
+              gen_review_beta_cancel):
         g()
         print(f"{g.__name__}: {len(rows)} rows", file=sys.stderr, flush=True)
     if problems:
