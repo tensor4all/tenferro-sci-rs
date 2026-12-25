@@ -32,4 +32,6 @@
   at amplitudes above 1000. (#28)
 - `tsci-specials`, `Df64`: `zeta(s, q)` for an odd `s` and a small negative `q`
   whose first term overflows returns `-inf`, not `+inf` or NaN. (#28)
+- `tsci-specials`, `Df64`: `beta(a, b)` returns 0, not NaN, where `a + b` is a
+  pole of `gamma` and an argument is beyond 170 in magnitude. (#28)
 
