@@ -595,11 +595,26 @@ def gen_review_beta_cancel():
         row("binom", "df64", [n, k], binom_gamma, 5e-29, dps=(400, 450))
 
 
+def gen_review_poch_pole():
+    """(a)_m with a, or a + m, at a tiny distance from a pole of Gamma."""
+    value = lambda a, m: mp.gammaprod([exact(a) + exact(m)], [exact(a)])
+    for n in [1.0, 20.0, 100.0, 163.0, 256.0]:
+        for d in [5e-324, 1e-322, 1e-310, 1e-300, 1e-290]:
+            for delta in [d, -d]:
+                for m in [0.5, 20.5, 73.5, 99.5, -0.5]:
+                    row("poch", "df64", [(-n, delta), m], value, 1e-29, dps=(400, 450))
+                # a + m = -n + delta.
+                row("poch", "df64", [-4.5, (4.5 - n, delta)], value, 1e-29, dps=(400, 450))
+    for n, k in [((-90.5, -3.1170823773e-314), 73.5), ((-128.5, 2.5e-322), 128.5),
+                 ((-78.5, 5.592191271584477e-304), 34.5)]:
+        row("binom", "df64", [n, k], binom_gamma, 5e-29, dps=(400, 450))
+
+
 def generate():
     for g in (gen_ellipj, gen_ellipkinc, gen_elliprc, gen_gamma, gen_digamma, gen_digammainv,
               gen_lbeta, gen_binom, gen_poch, gen_stirling2, gen_zeta, gen_harmonic_rows,
               gen_review_zeta, gen_review_digamma, gen_review_beta, gen_review_lbeta, gen_review_ellipj,
-              gen_review_beta_cancel):
+              gen_review_beta_cancel, gen_review_poch_pole):
         g()
         print(f"{g.__name__}: {len(rows)} rows", file=sys.stderr, flush=True)
     if problems:
