@@ -388,8 +388,19 @@ where
 /// `n = 0` is `jv(v, x)`. The value is the finite sum (DLMF 10.6.7)
 /// `2^-n Σ_i (-1)^i C(n, i) J_{v-n+2i}(x)` of `n + 1` calls of [`jv`], whose
 /// domain, types (`f64`, and `Df64` in its own arithmetic) and cost apply to
-/// every term: NaN for NaN or infinite input and for negative `x` with a
+/// every term: NaN for a NaN input, an infinite `x`, and negative `x` with a
 /// non-integer `v`. `n > 1023` gives NaN (SciPy raises `OverflowError`).
+///
+/// For `n >= 1` and an infinite `v`, the value is `jv(v, x)`, that is 0, in
+/// both types: the limit at fixed `x` for `v -> +inf`. For `v -> -inf` there is
+/// no limit for general `x`; 0 is the convention of [`jv`] (SciPy gives 0 too).
+///
+/// Where a term of a negative order overflows at `x > 0`, the sum is formed
+/// again from scaled terms, so the result is the signed infinity, or the finite
+/// value, of the derivative (SciPy returns infinity or NaN there). For
+/// `abs(v - n + 2i) >= 16384` the terms are not scaled beyond their weight
+/// `C(n, i)/2^n`: where a weighted term still overflows, the result is an
+/// infinity of the sign of the term of the largest order.
 ///
 /// **Deviation from SciPy:** where the shifted order `v - n + 2i` is negative,
 /// rounds, and `v` is within `1/256` of an integer (`v = 1e-17`, for example),
@@ -414,8 +425,7 @@ where
 ///
 /// At `x = 0` terms of negative non-integer order are infinite: infinite terms
 /// of one sign give that infinity, and where two have opposite signs the result
-/// is NaN, as in SciPy (`jvp(0.5, 0, 3)`). The same holds next to 0 where such
-/// terms overflow (the sum is not rescaled), in `f64` and `Df64`.
+/// is NaN, as in SciPy (`jvp(0.5, 0, 3)`).
 ///
 /// # Examples
 ///
@@ -427,13 +437,60 @@ where
 /// assert_eq!(jvp(1.0_f64, 0.0, 1), 0.5);
 /// ```
 pub fn jvp<T: Real>(v: T, x: T, n: u32) -> T {
+    // Every term is `jv(±inf, x)`; a double-double `inf - n` is NaN.
+    if v.is_infinite() && n <= MAX_DERIVATIVE {
+        return jv(v, x);
+    }
     // Every term of a non-integer order is complex for x < 0, also one whose
     // order rounds to an integer.
     if n > 0 && x < T::zero() && v != v.floor() {
         return T::nan();
     }
     let term = |_, shift| crate::generic::bessel_jv::jv_shifted(v, shift, x);
-    term_sum(v, n, true, term).unwrap_or_else(T::nan)
+    let Some(sum) = term_sum(v, n, true, term) else {
+        return T::nan();
+    };
+    if n == 0 || sum.is_finite() || !v.is_finite() || !x.is_finite() || x <= T::zero() {
+        return sum;
+    }
+    let (value, dominant) = alternating_scaled_sum(v, n, |shift, weight| {
+        second_kind::j_shifted_sc(v, shift, x, weight)
+    });
+    if value.is_nan() && dominant.is_infinite() {
+        T::infinity().copysign(dominant)
+    } else {
+        value
+    }
+}
+
+/// `2^-n Σ_i (-1)^i C(n, i) L_{v-n+2i}` with `l(2i - n, w)` the scaled number
+/// `w L_{v-n+2i}`, `n <= 1023`: the sum, and the term of the largest order.
+///
+/// The weights go into the terms, which keeps the huge orders in range.
+fn alternating_scaled_sum<T: Real>(v: T, n: u32, l: impl Fn(i32, T) -> Sc<T>) -> (T, T) {
+    let mut weight = Sc::new(T::one());
+    weight.e -= i64::from(n);
+    let mut total = Sc::zero();
+    let mut dominant = (T::zero(), T::zero());
+    for i in 0..=n {
+        if i > 0 {
+            let int = |k: u32| crate::real::k::<T>(f64::from(k));
+            weight = weight.scale(int(n - i + 1) / int(i));
+        }
+        let shift = 2 * i as i32 - n as i32;
+        let signed = if i % 2 == 0 {
+            weight.value()
+        } else {
+            -weight.value()
+        };
+        let term = l(shift, signed);
+        let size = (v + crate::real::k(f64::from(shift))).abs();
+        if size >= dominant.0 {
+            dominant = (size, term.m);
+        }
+        total = total.add(term);
+    }
+    (total.value(), dominant.1)
 }
 
 /// The order `v + shift` of a term, formed with one rounding: the number that
@@ -559,32 +616,11 @@ pub fn yvp<T: Real>(v: T, x: T, n: u32) -> T {
     if sum.is_finite() || !v.is_finite() || !x.is_finite() || x <= T::zero() {
         return sum;
     }
-    // The weights go into the terms, which keeps the huge orders in range.
-    let mut weight = Sc::new(T::one());
-    weight.e -= i64::from(n);
-    let mut total = Sc::zero();
-    let mut dominant = (T::zero(), T::zero());
-    for i in 0..=n {
-        if i > 0 {
-            let int = |k: u32| crate::real::k::<T>(f64::from(k));
-            weight = weight.scale(int(n - i + 1) / int(i));
-        }
-        let shift = 2 * i as i32 - n as i32;
-        let signed = if i % 2 == 0 {
-            weight.value()
-        } else {
-            -weight.value()
-        };
-        let term = second_kind::y_shifted_sc(v, shift, x, signed);
-        let size = (v + crate::real::k(f64::from(shift))).abs();
-        if size >= dominant.0 {
-            dominant = (size, term.m);
-        }
-        total = total.add(term);
-    }
-    let value = total.value();
+    let (value, dominant) = alternating_scaled_sum(v, n, |shift, weight| {
+        second_kind::y_shifted_sc(v, shift, x, weight)
+    });
     if value.is_nan() {
-        T::infinity().copysign(dominant.1)
+        T::infinity().copysign(dominant)
     } else {
         value
     }
