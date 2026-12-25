@@ -81,6 +81,19 @@ fn reduce_half<T: Real>(x: T) -> (T, bool) {
     (r, (n / k::<T>(2.0)).fract() != T::zero())
 }
 
+/// `e^l`, `+∞` above `ln(f64::MAX)`. The double-double `exp` overflows before
+/// that bound, so next to it the value is formed as `2^512 e^(l - 512 ln 2)`.
+pub(crate) fn exp_sat<T: Real>(l: T) -> T {
+    let h = l.approx_f64();
+    if h > crate::xsf::consts::MAXLOG {
+        T::infinity()
+    } else if h > 709.7 {
+        ldexp((l - k::<T>(512.0) * T::LN_2()).exp(), 512)
+    } else {
+        l.exp()
+    }
+}
+
 /// `a * b` that follows IEEE rules for infinite operands and overflow.
 /// Double-double multiplication computes an error term `fma(a, b, -ab)`,
 /// which is `inf - inf = NaN` when the product is infinite.

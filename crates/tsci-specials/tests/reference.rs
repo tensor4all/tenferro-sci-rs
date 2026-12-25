@@ -215,6 +215,8 @@ fn f64_tolerance(name: &str, a: &[f64], tol: f64) -> f64 {
 fn scipy_comparable(name: &str, a: &[f64]) -> bool {
     match name {
         "zetac" => a[0] < 127.0,
+        // Above 171.62 SciPy 1.16.3 returns 0 where 1/Γ(x) is subnormal (#62).
+        "rgamma" => a[0] <= 171.624,
         "binom" => a[1] <= 1e8 * a[0].abs(),
         "stirling2" => a[0] <= 50.0,
         // SciPy 1.16.3 predates xsf's fixes of the large-argument tails of j0, y0, j1, y1
@@ -351,6 +353,13 @@ const DF64_ODD_AT_MINUS_ZERO: &[&str] = &["i1", "i1e", "sici_si", "shichi_shi"];
 #[test]
 fn special_values_match_scipy() {
     for (name, args, expected) in special_values() {
+        // SciPy gives +∞ for both signs of phi; `ellipkinc(phi, 1)` is odd
+        // (`docs/upstream-issues.md`).
+        let expected = if name == "ellipkinc" && args == [-2.0, 1.0] {
+            -expected
+        } else {
+            expected
+        };
         let got = eval::<f64>(&name, &args);
         assert!(
             same(got, expected),

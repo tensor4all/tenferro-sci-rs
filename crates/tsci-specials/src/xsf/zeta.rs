@@ -39,6 +39,12 @@ pub(crate) fn zeta(x: f64, q: f64) -> f64 {
         }
     }
 
+    // Not in xsf, whose loop below is of length |q| (and overflows its `i32`
+    // counter): the shift of the precision-adaptive kernel, evaluated in f64.
+    if q <= crate::generic::zeta::FAR_NEGATIVE_Q && x.is_finite() {
+        return crate::generic::zeta::zeta(x, q);
+    }
+
     // Asymptotic expansion, DLMF 25.11.43.
     if q > 1e8 {
         let xq = if x.is_infinite() { 0.0 } else { x / q };

@@ -83,6 +83,10 @@ pub(crate) fn psi(mut x: f64) -> f64 {
         if r == 0.0 {
             return f64::NAN;
         }
+        // Not in xsf: tan has period π, and `r - round(r)` is exact, while
+        // `tan(πr)` next to r = -1 loses the distance from the pole.
+        // Only next to the pole, so that other values stay xsf's.
+        let r = if r < -0.9375 { r + 1.0 } else { r };
         y = -core::f64::consts::PI / (core::f64::consts::PI * r).tan();
         x = 1.0 - x;
     }

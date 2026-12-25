@@ -328,7 +328,14 @@ pub(crate) fn rc(x: f64, y: f64, rerr: f64, res: &mut f64) -> ExitStatus {
         if is_horrible(status) {
             *res = f64::NAN;
         } else {
-            *res = tmpres * (x / (x - y)).sqrt();
+            let q = x / (x - y);
+            *res = if x > 0.0 && q < f64::MIN_POSITIVE {
+                // Not in xsf: the quotient has lost its digits (or is 0)
+                // although the result need not.
+                x.sqrt() * (tmpres / (x - y).sqrt())
+            } else {
+                tmpres * q.sqrt()
+            };
         }
         return status;
     } else if too_small(y) || !ph_good(x) {
