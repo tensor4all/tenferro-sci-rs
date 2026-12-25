@@ -3160,3 +3160,29 @@ CPython 3.12. None is reported upstream.
   decrease the model. SciPy's solver was not tested there.
 - **Here:** `trust-exact` solves a finite Hessian with `‖H‖∞` above `2^960` as
   `H / 2^128` with `g / 2^128`, which has the same minimizer.
+
+## SciPy 1.16.3 / xsf: `wright_bessel` and `log_wright_bessel` are wrong or NaN in parts of the domain (#20)
+
+- **Affects:** `scipy.special.wright_bessel` and `log_wright_bessel` in SciPy
+  1.16.3 (commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`), and xsf
+  `include/xsf/wright_bessel.h` at
+  `92888e60c07b78ee6c6709b1d50a4f6079abf43d`, read and ported here.
+- **Evidence** (SciPy's value; the mpmath series at two precisions):
+  - `wright_bessel(135, 0, 0.5)`: `0`; `2.5089e-229`. The series loop stops
+    one term before the last term `a k + b` below the range of `1/Γ`.
+  - `wright_bessel(4.946, 9.55e-241, 1.955e6)`: `3.924711e7`; `3.923960e7`
+    (asymptotic series used too close to its threshold).
+  - `wright_bessel(2.119, 105.8, 2.08e8)`: `inf`; `7.9003e83`.
+    `wright_bessel(4.054, 154.2, 1.631e10)`: `0`; `6.8843e-265` (integral
+    representation with a fitted contour radius).
+  - `wright_bessel(5e-6, 3, 709.782712893384)`: `inf`; `8.9591e307`.
+  - `log_wright_bessel(5, 1, 1e100)`: `-inf`; `7.2835e16` (the position of
+    the largest term does not fit an `int`).
+  - `wright_bessel(1, 100, 1e5)`: NaN; `1.0269e22`. SciPy returns NaN for
+    `a` or `b >= 178.47` and for `0.5 <= a <= 1.8`, `b >= 100`, `x >= 1e5`.
+- **Upstream:** not reported.
+- **Here:** `f64` keeps xsf's branches only where they were measured accurate
+  (the module header of `src/xsf/wright_bessel.rs` and the region predicates
+  there). Elsewhere it sums the defining series from its first term while
+  every term is a normal number, and otherwise, as `Df64` does everywhere,
+  around its largest term. The mapping table states the bound.
