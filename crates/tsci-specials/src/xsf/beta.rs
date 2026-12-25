@@ -94,11 +94,10 @@ fn rounds_next_to_pole(sum: f64, error: f64) -> bool {
 /// Γ(a) Γ(b) / Γ(a + b) in the order that keeps the product in range, or
 /// `None` where a factor or a partial product is infinite, 0 or deep in the
 /// subnormal range: then the quotient is infinite, 0 or short of digits
-/// although B need not be. Also
-/// `None` where the rounding error of `a + b`, over its distance from a pole of
-/// Γ, exceeds the accuracy of the quotient: that rounding, not the arguments,
-/// would then set the error. A 0
-/// from a pole of Γ(a + b) is kept (B = 0).
+/// although B need not be. Also `None` where the rounding error of `a + b`, over
+/// its distance from a pole of Γ, exceeds the accuracy of the quotient: that
+/// rounding, not the arguments, would then set the error. A 0 from a pole of
+/// Γ(a + b) is kept (B = 0).
 fn gamma_ratio(a: f64, b: f64) -> Option<f64> {
     let (sum, error) = two_sum(a, b);
     if rounds_next_to_pole(sum, error) {
@@ -354,6 +353,22 @@ pub(crate) fn beta(a: f64, b: f64) -> f64 {
             .unwrap_or_else(|| signed_exp(lbeta_signed(a, b)));
     }
     // An infinite or NaN argument: xsf's values.
+    if beyond_gamma(a, b) {
+        return signed_exp(lgam_sum(a, b));
+    }
+    xsf_ratio(a, b).unwrap_or(f64::INFINITY)
+}
+
+/// [`beta`] as xsf computes it, to tell where the value here departs from it.
+pub(super) fn xsf_beta(a: f64, b: f64) -> f64 {
+    let (a, b) = match head(a, b, beta_negint) {
+        Head::Done(v) => return v,
+        Head::Go(a, b) => (a, b),
+    };
+    if a.abs() > ASYMP_FACTOR * b.abs() && a > ASYMP_FACTOR {
+        let (y, sign) = lbeta_asymp(a, b);
+        return sign * y.exp();
+    }
     if beyond_gamma(a, b) {
         return signed_exp(lgam_sum(a, b));
     }

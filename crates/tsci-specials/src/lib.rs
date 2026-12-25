@@ -777,6 +777,11 @@ pub fn lgam1p<T: Real>(x: T) -> T {
 /// `binom(1e-9, 0.5)`; see `docs/upstream-issues.md`. The `Df64` path is not
 /// affected.
 ///
+/// The general `f64` case is `1 / ((n + 1) B(1 + n - k, 1 + k))`. Where [`beta`]
+/// there departs from xsf's, the rounding of `1 + n - k` and `1 + k` is
+/// corrected to first order (next to a pole, with the exact distance from it).
+/// Elsewhere the value is xsf's, rounding included.
+///
 /// # Examples
 ///
 /// ```

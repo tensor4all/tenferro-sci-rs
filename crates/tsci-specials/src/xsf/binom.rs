@@ -2,9 +2,14 @@
 //!
 //! Ported from xsf `include/xsf/binom.h` (`binom`). Original authors: Pauli
 //! Virtanen, Eric Moore; C++ translation by SciPy developers (2024).
+//!
+//! Deviations from upstream, not ported: [`next_to_pole`], and in the last,
+//! general case [`at_exact_arguments`] where `beta` itself departs from xsf
+//! (tensor4all/tenferro-sci-rs#318).
 
-use super::beta::{beta, lbeta};
+use super::beta::{beta, lbeta, xsf_beta};
 use super::gamma::{gamma, lgam_sgn};
+use super::psi::psi;
 use super::sinpi;
 use super::two_word::two_sum;
 
@@ -93,7 +98,71 @@ pub(crate) fn binom(n: f64, k: f64) -> f64 {
     if let Some(v) = next_to_pole(n, k) {
         return v;
     }
-    1.0 / (n + 1.0) / beta(1.0 + n - k, 1.0 + k)
+    // `n + 1` is rounded once: at most half an ulp of the result.
+    let (a, b) = (1.0 + n - k, 1.0 + k);
+    let quotient = beta(a, b);
+    let value = 1.0 / (n + 1.0) / quotient;
+    // Where `beta` is xsf's, so is the result: xsf's error there partly
+    // cancels that of the rounded arguments, so correcting only the latter
+    // would make some values worse. Where `beta` is accurate at `a` and `b`,
+    // their rounding is what remains.
+    if quotient.to_bits() == xsf_beta(a, b).to_bits() {
+        return value;
+    }
+    at_exact_arguments(value, n, k)
+}
+
+/// Not in xsf. `value = 1 / (n + 1) / B(a, b)` was computed at the rounded
+/// `a = 1 + n - k` and `b = 1 + k`; returns it at the exact ones,
+/// `ln B` moving by `ln Γ(a)`, `ln Γ(b)` and `- ln Γ(a + b)`, each shifted by
+/// its rounding error (`a + b = n + 2` exactly). With nothing to shift, and for
+/// a value that is 0 or not finite, `value` is returned as it is.
+fn at_exact_arguments(value: f64, n: f64, k: f64) -> f64 {
+    let (t, r1) = two_sum(1.0, n);
+    let (a, r2) = two_sum(t, -k);
+    let (b, eb) = two_sum(1.0, k);
+    let ea = r1 + r2;
+    if (ea == 0.0 && eb == 0.0) || !(value.is_finite() && value != 0.0) {
+        return value;
+    }
+    let (sum, error) = two_sum(a, b);
+    let es = ea + eb;
+    // The distance of the evaluated `a + b` from the integer next to it: from
+    // that of `n`, which is exact, so next to a pole nothing is lost.
+    let ds = if sum < 0.5 {
+        (n - n.round()) - es
+    } else {
+        (sum - sum.round()) + error
+    };
+    let shifts = (
+        ln_gamma_shift(a, a - a.round(), ea),
+        ln_gamma_shift(b, b - b.round(), eb),
+        ln_gamma_shift(sum, ds, es),
+    );
+    let (Some((la, sa)), Some((lb, sb)), Some((ls, ss))) = shifts else {
+        return value;
+    };
+    value * (ls - la - lb).exp() * (sa * sb * ss)
+}
+
+/// `(ln |Γ(x + e) / Γ(x)|, its sign)` for a rounding error `e`, where `d` is
+/// the distance of `x` from the nearest integer. First order in `e` through ψ;
+/// below `x = 1/2` through the reflection formula (DLMF 5.5.3), whose sine
+/// takes the exact distance, so that it holds next to a pole. `None` at a pole
+/// of `Γ(x)` or for an `e` too large to be a rounding error here.
+fn ln_gamma_shift(x: f64, d: f64, e: f64) -> Option<(f64, f64)> {
+    if e == 0.0 {
+        return Some((0.0, 1.0));
+    }
+    if x >= 0.5 {
+        return Some((e * psi(x), 1.0));
+    }
+    let exact = d + e;
+    if d == 0.0 || e.abs() >= 0.25 {
+        return None;
+    }
+    let ratio = sinpi(d) / sinpi(exact);
+    Some((ratio.abs().ln() + e * psi(1.0 - x), ratio.signum()))
 }
 
 /// Not in xsf. `C(n, k)` where `n - k + 1` is negative and its rounding loses
