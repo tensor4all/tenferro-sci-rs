@@ -3165,6 +3165,32 @@ CPython 3.12. None is reported upstream.
 - **Here:** `trust-exact` solves a finite Hessian with `‖H‖∞` above `2^960` as
   `H / 2^128` with `g / 2^128`, which has the same minimizer.
 
+## SciPy 1.16.3: CDFLIB parameter inverses return search bounds or wrong numbers (#98)
+
+- **Affects:** `scipy.special.pdtrik`, `bdtrik`, `nbdtrik`, `btdtria`,
+  `btdtrib`, `chdtriv` in SciPy 1.16.3 (commit
+  `b9105ccc2237f57acb1060202cd77f6dd264fb34`, `scipy/special/cdflib.c`).
+- **Evidence** (the true values are rows of
+  `crates/tsci-specials/tests/data/parameter_inverses.csv`, from mpmath):
+
+  | call | SciPy | true |
+  | --- | --- | --- |
+  | `btdtria(1e-300, 2, 0.5)` | `1957.4999999` | `1005.555...` |
+  | `btdtria(0, 2, 0.5)` | `1957.4999999` | `inf` |
+  | `btdtrib(2, 1e-300, 0.5)` | `1e-100` | `5.17739889912...e-300` |
+  | `btdtrib(2, 1, 0.5)` | `1957.4999999` | `inf` |
+  | `chdtriv(1e-300, 1)` | `394.99999998` | `293.4294666...` |
+  | `pdtrik(0.5, 1e300)` | `0` | `1e300` |
+  | `nbdtrik(0.5, 0.5, 0.9999999999999999)` | `1e100` | `0` (`p <= nbdtr(0, n, p)`) |
+  | `nbdtrik(0.5, 10, 0)` | `0` | no solution; the limit is `inf` |
+  | `nbdtrik(0.5, 10, 1)` | `1e100` | `0` |
+
+- **Cause:** CDFLIB searches `[1e-100, 1e100]` (or `[0, n]`), stops at a
+  relative `1e-10`, and compares forward values that underflow to zero.
+- **Upstream:** not reported.
+- **Here:** the roots are computed by `tsci-specials` itself; the parity test
+  compares moderate values only.
+
 ## SciPy 1.16.3 / scipy/xsf: `tklmbda` has absolute accuracy only, and `nrdtrimn`, `nrdtrisd` return stand-ins (#98)
 
 - **Sources:** SciPy v1.16.3 (`b9105ccc`): `tklmbda` is xsf `cephes/tukey.h` (submodule

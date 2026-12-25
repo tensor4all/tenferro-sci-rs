@@ -191,15 +191,26 @@ pub(crate) fn gdtrib(a: f64, p: f64, x: f64) -> f64 {
     if let Some(value) = boundary(a, p, x) {
         return value;
     }
-    if p < f64::MIN_POSITIVE {
-        return crate::generic::gdtrib::gdtrib(a, p, x);
-    }
     let q = 1.0 - p;
+    if p <= q {
+        gamma_shape(a, x, p, false)
+    } else {
+        gamma_shape(a, x, q, true)
+    }
+}
+
+/// The shape `b` with `P(b, a x) = t`, or `Q(b, a x) = t` if `upper`, for
+/// `a > 0`, `x > 0` and `0 < t <= 1/2`: `gdtrib`'s search, also used by
+/// `pdtrik`.
+pub(crate) fn gamma_shape(a: f64, x: f64, t: f64, upper: bool) -> f64 {
+    if t < f64::MIN_POSITIVE {
+        return crate::generic::gdtrib::shape(a, x, t, upper);
+    }
     let func = |b: f64| {
-        if p <= q {
-            crate::gdtr(a, b, x) - p
+        if upper {
+            t - crate::gdtrc(a, b, x)
         } else {
-            q - crate::gdtrc(a, b, x)
+            crate::gdtr(a, b, x) - t
         }
     };
     // xsf's constants: start at 1, step by -7/8 or +7, then scale the bracket
