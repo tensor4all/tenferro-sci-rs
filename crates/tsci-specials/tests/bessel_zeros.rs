@@ -185,3 +185,56 @@ fn conventions_and_errors() {
     );
     assert_eq!(jnjnp_zeros(1).unwrap().len(), 1);
 }
+
+/// `tests/xsf_tests/test_cyzo.cpp` of scipy/xsf at
+/// `92888e60c07b78ee6c6709b1d50a4f6079abf43d` (both cases, real zeros), with its tolerances. Its
+/// value for `Y_0` is `Y_1 = -Y_0'`.
+#[test]
+fn xsf_cyzo_real_zeros() {
+    type RealZeros = fn(usize) -> Result<(Vec<f64>, Vec<f64>), BesselZerosError>;
+    let relative = |got: f64, want: f64| (got - want).abs() / want.abs();
+    // function, sign of the value, x5, v5, x140, x150, v150.
+    let cases: [(RealZeros, f64, [f64; 5]); 3] = [
+        (
+            y0_zeros,
+            -1.0,
+            [
+                13.361097473872764,
+                -0.21835829659767134,
+                437.4670627473985,
+                468.882970138688,
+                0.0368474938665893,
+            ],
+        ),
+        (
+            y1_zeros,
+            1.0,
+            [
+                14.897442128336726,
+                0.2065471103565926,
+                439.03671919843214,
+                470.4527027720758,
+                -0.03678592741791805,
+            ],
+        ),
+        (
+            y1p_zeros,
+            1.0,
+            [
+                16.44005800729328,
+                0.19682760568385493,
+                440.6063837622912,
+                472.022442473055,
+                -0.03672475095937137,
+            ],
+        ),
+    ];
+    for (zeros, sign, [x5, v5, x140, x150, v150]) in cases {
+        let (z, v) = zeros(150).unwrap();
+        assert!(relative(z[4], x5) <= 1e-12);
+        assert!(relative(sign * v[4], v5) <= 5e-12);
+        assert!(relative(z[139], x140) <= 1e-14);
+        assert!(relative(z[149], x150) <= 1e-14);
+        assert!(relative(sign * v[149], v150) <= 1e-13);
+    }
+}
