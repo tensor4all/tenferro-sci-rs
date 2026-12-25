@@ -43,7 +43,7 @@ const STEP: f64 = 0.75;
 const NODES: u32 = 35;
 /// `1 - w cot w = sum_{k>=1} c_k w^(2k)`, `c_k = 2 zeta(2k) / pi^(2k)`
 /// (DLMF 4.19.6), as numerator and denominator. `w < 0.04` here, so the next
-/// term is below `1e-37` of the first.
+/// term is about `5e-35` of the first, below `2^-106`.
 const COT: [(f64, f64); 9] = [
     (1.0, 3.0),
     (1.0, 45.0),
@@ -628,7 +628,12 @@ fn upper_sum<T: Real>(n: i64, d: T, t: T) -> Option<(T, T)> {
         if m >= n || nd_minus(n, d, m) <= T::zero() {
             break;
         }
-        let gap = tb.sub(&integer(m), p, rm);
+        // `n d - m` from the two words of `d`: `tb - m` would round a tiny
+        // positive gap to zero, and `1 / gap` below to infinity.
+        let gap = nb
+            .mul(&B::from_f64(dh, p), p, rm)
+            .sub(&integer(m), p, rm)
+            .add(&nb.mul(&B::from_f64(dl, p), p, rm), p, rm);
         let base = nb.add(&gap, p, rm);
         let power = base.div(&nb, p, rm).powi((n - m - 1) as usize, p, rm);
         let mut term = lead
@@ -846,8 +851,9 @@ fn smirnov_inverse<T: Real>(n: i64, p: T, upper: bool) -> T {
             return -super::elementary::expm1(ln_q / nt);
         }
         if ln_q >= log1p(-exp(ln_cdf_first)) {
+            // `d <= 1/n`: the middle of the bracket.
             hi = first;
-            start = T::one() - q;
+            start = first / k(2.0);
         } else {
             lo = first;
             start = (-ln_q / (k::<T>(2.0) * nt)).sqrt() - T::one() / (k::<T>(6.0) * nt);

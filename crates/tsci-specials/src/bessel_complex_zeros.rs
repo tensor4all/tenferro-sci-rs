@@ -161,7 +161,10 @@ fn far(kind: Kind, j: usize) -> (Complex<f64>, Complex<f64>) {
             Kind::Y1 => -I * sign,
             Kind::Y1p => -sign * Complex::new(1.0, 0.0),
         };
-    // The companion is of the other order, or of order 1 for Y_1'.
+    // The companion of a zero of Y_0 or Y_1 is of the other order n', and e^(iχ_n')
+    // follows from e^(iχ_n) by χ_1 = χ_0 - π/2. For a zero of Y_1' it is Y_1: the
+    // equation H1_1' + 3 H2_1' = 0 fixes e^(2iχ_0) = -3/R, but `phase` above is
+    // already e^(iχ_1) = -i e^(iχ_0), the real ±sqrt(3/R), so it is used as it is.
     let (mu, phase, factor) = match kind {
         Kind::Y0 => (4.0, -I * phase, I / 2.0),
         Kind::Y1 => (0.0, I * phase, I / 2.0),
