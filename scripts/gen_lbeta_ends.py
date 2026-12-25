@@ -194,6 +194,11 @@ def gen_beta():
         (-23.999999999988702, -2.860755554134842e-16), (-53.99999999934134, 2.2133241391419165e-20),
     ]:
         lbeta_row(a, b)
+    # 1 - a alone rounds from 2^52 on: the reflection takes 1 - (a + b) exactly.
+    for a, b in [(-4503599627370495.5, 4503599627370495.0), (-4503599627370495.5, 4503599627370496.0),
+                 (-2251799813685248.5, 2251799813685248.0)]:
+        lbeta_row(a, b)
+        lbeta_row(a, b, name="beta")
     # beta: the same reductions.
     for a, b in [(1.65e-230, -171.5), (1e3, 9e2), (5.0, 1e6), (100.0, 1e3), (200.0, -0.5),
                  (-171.5, 0.5), (-200.5, 3.25), (-200.5, -0.5), (200.25, -100.5), (-2.5, 0.5 - 2.0**-54)]:
@@ -272,6 +277,8 @@ def gen_binom():
         (100.1, 1234.1000000001), (7.0 + 2.0**-49, 50.0),
         # Next to a pole of Gamma(1 + k) and of Gamma(n + 2).
         (10.5, -30.000000001), (-30.000000001, 5.5), (-200.0000000001, -0.3),
+        # A zero of 1 / B at the rounded arguments: its sign stays xsf's.
+        (-129.94471261405153, -4503599627370495.5),
     ]:
         binom_row(n, k)
 
@@ -311,6 +318,10 @@ def gen_poch():
     for a in [5e-324, 1e-320, down(2.0**-1022), 2.0**-1022, 1e-305, 1e-200, down(1e-200), up(1e-200)]:
         for m in [0.5, 7.25, 150.75, 250.5, -0.5]:
             poch_row(a, m)
+    # A pole of Gamma(a + m) reached through an underflowing product.
+    for a, m in [(-391.5, -391.5), (-386.5, -386.5), (-399.5, -399.5),
+                 (-999999.9999999999, 999999.9999999999)]:
+        poch_row(a, m)
     # Negative arguments and poles.
     for a, m in [(-170.5, 180.25), (-2.0**-1074, 200.5), (-1e-300, 175.5), (-150.0 - 2.0**-40, 320.5),
                  (-3.0, 400.0), (-200.5, 390.0), (0.5, -200.0), (1e-300, -1.5), (300.5, -300.0),
@@ -412,6 +423,12 @@ def gen_carlson():
     # Df64 above 1e-292, its documented range.
     for a in [[a0 * 0.9, a0 * 0.9, a0 * 0.9], [1.0, a0 * 0.01, a0 * 0.01], [1e-200, 1e-200, 1e193]]:
         carlson_row("elliprd", a, ("df64",))
+    # Arguments all next to the top of the range: R_D underflows, and the means
+    # of the wide form must not overflow.
+    for t in [MAX, down(MAX), *around(2.0**1000), 2.0**1023]:
+        carlson_row("elliprd", [t, t, t])
+    carlson_row("elliprd", [MAX, MAX, 2.0**1000])
+    carlson_row("elliprd", [2.0**1000, MAX, MAX])
     # elliprg
     carlson_row("elliprg", [0.5, 1e308, 1e308])
     for a in [
