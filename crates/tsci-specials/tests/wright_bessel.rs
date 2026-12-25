@@ -360,6 +360,7 @@ fn overflow_grid() -> Vec<(f64, f64, f64)> {
     out
 }
 
+#[cfg(feature = "xprec")]
 fn class(v: f64) -> &'static str {
     match v {
         v if v.is_nan() => "nan",
