@@ -260,24 +260,46 @@ fn order_zero_is_the_function_itself() {
     }
 }
 
+/// A special-value argument. `from_dd` is documented for finite pairs, so the
+/// infinities come from the type's constants.
+fn arg<T: tsci_specials::Real>(x: f64) -> T {
+    if x == f64::INFINITY {
+        T::infinity()
+    } else if x == f64::NEG_INFINITY {
+        T::neg_infinity()
+    } else {
+        T::from_dd(x, 0.0)
+    }
+}
+
+fn jvp_special_cases<T: tsci_specials::Real>() {
+    let j = |v, x, n| jvp(arg::<T>(v), arg::<T>(x), n).approx_f64();
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+    assert_eq!(j(0.0, 0.0, 1), 0.0);
+    assert_eq!(j(1.0, 0.0, 1), 0.5);
+    assert_eq!(j(-1.0, 0.0, 1), -0.5);
+    assert_eq!(j(0.0, 0.0, 2), -0.5);
+    assert_eq!(j(2.0, 0.0, 2), 0.25);
+    assert_eq!(j(1.0, 0.0, 3), -0.375);
+    assert_eq!(j(0.5, 0.0, 1), inf);
+    assert_eq!(j(0.5, 0.0, 2), -inf);
+    assert_eq!(j(-0.5, 0.0, 1), -inf);
+    // Two infinite terms of opposite signs, as in SciPy.
+    assert!(j(0.5, 0.0, 3).is_nan());
+    // A term that overflows next to 0 is such an infinity.
+    assert_eq!(j(0.5, 5e-324, 2), -inf);
+    for x in [nan, inf, -inf] {
+        assert!(j(1.0, x, 1).is_nan(), "{x}");
+    }
+    assert!(j(nan, 1.0, 1).is_nan());
+    assert!(j(0.5, -1.0, 1).is_nan());
+}
+
 #[test]
 fn real_special_values() {
-    assert_eq!(jvp(0.0_f64, 0.0, 1), 0.0);
-    assert_eq!(jvp(1.0_f64, 0.0, 1), 0.5);
-    assert_eq!(jvp(-1.0_f64, 0.0, 1), -0.5);
-    assert_eq!(jvp(0.0_f64, 0.0, 2), -0.5);
-    assert_eq!(jvp(2.0_f64, 0.0, 2), 0.25);
-    assert_eq!(jvp(1.0_f64, 0.0, 3), -0.375);
-    assert_eq!(jvp(0.5_f64, 0.0, 1), f64::INFINITY);
-    assert_eq!(jvp(0.5_f64, 0.0, 2), f64::NEG_INFINITY);
-    assert_eq!(jvp(-0.5_f64, 0.0, 1), f64::NEG_INFINITY);
-    // Two infinite terms of opposite signs, as in SciPy.
-    assert!(jvp(0.5_f64, 0.0, 3).is_nan());
-    for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert!(jvp(1.0_f64, x, 1).is_nan(), "{x}");
-    }
-    assert!(jvp(f64::NAN, 1.0_f64, 1).is_nan());
-    assert!(jvp(0.5_f64, -1.0, 1).is_nan());
+    jvp_special_cases::<f64>();
+    #[cfg(feature = "xprec")]
+    jvp_special_cases::<Df64>();
 }
 
 #[test]
@@ -632,16 +654,7 @@ fn real_order_zero_is_the_function_itself() {
 /// The special values of `n >= 1`, decided from the limits and SciPy 1.16.3
 /// (the documentation of each function).
 fn real_special_cases<T: tsci_specials::Real>() {
-    // `from_dd` of an infinity is not an infinity in double-double.
-    let t = |x: f64| {
-        if x == f64::INFINITY {
-            T::infinity()
-        } else if x == f64::NEG_INFINITY {
-            T::neg_infinity()
-        } else {
-            T::from_dd(x, 0.0)
-        }
-    };
+    let t = arg::<T>;
     let y = |v, x, n| yvp(t(v), t(x), n).approx_f64();
     let i = |v, x, n| ivp(t(v), t(x), n).approx_f64();
     let k = |v, x, n| kvp(t(v), t(x), n).approx_f64();
