@@ -3187,3 +3187,35 @@ CPython 3.12. None is reported upstream.
   there). Elsewhere it sums the defining series from its first term while
   every term is a normal number, and otherwise, as `Df64` does everywhere,
   around its largest term. The mapping table states the bound.
+
+## SciPy 1.16.3 / scipy/xsf: `tklmbda` has absolute accuracy only, and `nrdtrimn`, `nrdtrisd` return stand-ins (#98)
+
+- **Sources:** SciPy v1.16.3 (`b9105ccc`): `tklmbda` is xsf `cephes/tukey.h` (submodule
+  `33768a09`); `nrdtrimn` and `nrdtrisd` are CDFLIB `cdfnor` (`special/cdflib.c`,
+  `_cdflib_wrappers.pxd`). References: mpmath 1.3.0
+  (`scripts/gen_tukey_normal_reference.py`, `tests/data/tukey_normal.csv`). Not reported
+  upstream. The rows are named in `tests/tukey_normal.rs`.
+- **`tklmbda`, lower tail:** the bisection stops at the absolute width `1e-14`:
+  `tklmbda(-1e300, -1)` is `7.1e-15`; the value is `1e-300`.
+- **`tklmbda`, small `lmbda`:** for `abs(lmbda) < 1e-4` it is the logistic function,
+  whatever `lmbda` and also outside the support.
+- **`tklmbda`, the support:** the end is the rounded `1/lmbda`: `tklmbda(-1/3, 3)` is `0`;
+  the double `-1/3` lies inside `[-1/3, 1/3]` and the value is `1.85e-17`.
+- **`tklmbda`, infinite `lmbda`:** `tklmbda(1, -inf)` is `0.9999999999999929` (the limit
+  is `1/2`) and `tklmbda(0, inf)` is `0` (the value at `x = 0` is `1/2`).
+- **`nrdtrisd`:** where `x - mn` and `p - 1/2` differ in sign no standard deviation exists,
+  and a negative number is returned (`nrdtrisd(0, 0.025, 1)` is `-0.51`). The quantile at
+  `p = 1/2` is `-6.6e-17` instead of 0, so `nrdtrisd(1, 0.5, 0)` is `-1.5e16`, and SciPy's
+  own test expects `nrdtrisd(0.5, 0.5, 0.5) == 0` where every `std` is a solution.
+- **`tklmbda`, large `abs(lmbda)`:** the powers overflow or underflow: `tklmbda(50, -1e10)`
+  is `0.99999993` (the value is `1/2`).
+- **`tklmbda`, huge `x`:** at a negative `lmbda` and `abs(x)` near `f64::MAX`, `p^lmbda`
+  overflows: `tklmbda(-1e307, -100)` is `8.269e-4` (the value is `8.128e-4`).
+- **`nrdtrimn`, `nrdtrisd`, subnormal `p`:** CDFLIB's quantile is off by `1e-5`:
+  `nrdtrimn(5e-324, 1, 0)` is `38.46698`; the value is `38.46741`.
+- **`nrdtrisd`, next to `p = 1/2`:** the quantile has absolute accuracy only, so the result
+  loses relative accuracy (`nrdtrisd(0, 0.5 - 2^-54, -1)` is `1.37e16`; it is `7.19e15`).
+- **`nrdtrisd`, overflow:** `x - mn` overflows: `nrdtrisd(1e308, 1e-300, -1e308)` is `inf`;
+  it is `5.4e306`.
+- **Here:** `tklmbda` keeps the relative accuracy of the smaller tail; `nrdtrisd` returns
+  NaN where there is no positive solution.
