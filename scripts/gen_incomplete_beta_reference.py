@@ -497,6 +497,23 @@ def cases():
         ap += [(a, a, 0.1) for a in switch_neighbors(shape)]
     ap += [(2.0, 3.0, p) for p in neighbors(1e-280)]
     ap += [(2.0, 4.0, p) for p in neighbors(0.8125)]
+    # #321: the first Newton step leaves the bracket and the bisection then
+    # reaches x where the tail underflows. NaN before the fix, in both orders.
+    ap += [
+        row
+        for a, b, p in [
+            (50.0, 5.0, 1e-34),
+            (50.0, 5.0, 1e-40),
+            (50.0, 5.0, (1e-40, 1e-57)),
+            (100.0, 5.0, 1e-67),
+            (100.0, 10.0, 1e-66),
+            (300.0, 5.0, 1e-212),
+            (300.0, 10.0, 1e-203),
+            (999.0, 20.0, 1e-290),
+            (50.0, 5.0, 1e-20),
+        ]
+        for row in ((a, b, p), (b, a, p))
+    ]
     return ax, ap
 
 
@@ -771,10 +788,19 @@ def parity_qualified(name, a):
                 (0.01, 2.0, 1e-100),
                 (2.0, 3.0, 1e-310),
                 (2.0, 3.0, 5e-324),
+                (5.0, 300.0, 1e-212),
+                (999.0, 20.0, 1e-290),
             ]
         )
         or (
-            name == "betainccinv" and a in [(0.05, 0.1, 1 - 2**-52), (2.0, 3.0, 5e-324)]
+            name == "betainccinv"
+            and a
+            in [
+                (0.05, 0.1, 1 - 2**-52),
+                (2.0, 3.0, 5e-324),
+                (300.0, 5.0, 1e-212),
+                (20.0, 999.0, 1e-290),
+            ]
         )
     )
 
