@@ -463,12 +463,13 @@ pub fn fdtrc<T: Real>(a: T, b: T, x: T) -> T {
 /// convergence are those of the incomplete beta inverse.
 ///
 /// Where `w` or `1 - w` is below `2^-120` (divided by the other shape where
-/// that exceeds one), its logarithm follows from the leading term of the
-/// tail, so it may be subnormal or zero although `x` is not. With both `a` and `b` below `2^-120` the quantile is 0, `b/a` or
-/// `+inf`; with one of them below `2^-900` it follows from the tail
-/// proportional to that one. In these three cases the error is within
-/// `64 ε (1 + abs(ln x))^2 x` plus 4 minimum-subnormal units (`ε = 2^-52`,
-/// `Df64` `2^-104`).
+/// that exceeds one), its logarithm follows from the leading term of the tail,
+/// so it may be subnormal or zero although `x` is not. With both `a` and `b`
+/// below `2^-120` the quantile is 0, `b/a` or `+inf`; with one of them below
+/// `2^-900` it follows from the tail proportional to that one. In these three
+/// cases the error is within `64 ε (1 + abs(ln x))^2 x`, or `4 ε κ x` if that is
+/// larger, plus 4 minimum-subnormal units (`ε = 2^-52`, `Df64` `2^-104`), with
+/// `κ = abs(d ln x / d ln y)` the condition number.
 ///
 /// # Examples
 /// ```
