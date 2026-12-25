@@ -3,7 +3,7 @@
 - `tsci-specials`, `f64`: `lbeta` and `beta` with `a + b` beyond 171.62 lost
   digits to cancellation when one argument is much larger than the other
   (`lbeta(1e3, 9e8)` off by 1.1e-10, as SciPy), lost all digits for some
-  large negative arguments, and were `+inf` where only a gamma value left the
+  large negative arguments or where `a + b` rounds next to a pole, and were `+inf` where only a gamma value left the
   range (`lbeta(1.65e-230, -171.5)` is 529.09). `binom` uses them and changes
   with them (`binom(1e5, 60.5)` was off by 2e-10). (#318)
 - `tsci-specials`, `f64`: `poch` where the product of its recurrence or its last

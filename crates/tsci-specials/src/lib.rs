@@ -695,8 +695,9 @@ pub fn beta<T: Real>(a: T, b: T) -> T {
 /// Accurate in absolute terms near the zeros of ln|B| (where |B| = 1).
 ///
 /// In `f64`, with `κ = |a ∂ln|B|/∂a| + |b ∂ln|B|/∂b|` the condition number:
-/// where `|a|`, `|b|` or `|a + b|` exceeds 171.62, or the quotient of gamma
-/// functions would leave the normal range, the error is within
+/// where `|a|`, `|b|` or `|a + b|` exceeds 171.62, the quotient of gamma
+/// functions would leave the normal range, or the rounding of `a + b` next to
+/// a pole would cost it more than 1e-13, the error is within
 /// `16 ε (1 + |ln|B|| + κ)`, or, where xsf's sum of three ln Γ is kept because
 /// its terms stay below `32 |ln|B||`, within `1e-13 |ln|B||`. This differs
 /// from SciPy, which loses digits to cancellation when one argument is much
