@@ -87,7 +87,13 @@ fn increasing_root(g: impl Fn(f64) -> f64, lo: f64, hi: f64, start: f64, atol: f
         }
         let other = g(next);
         if other.is_nan() {
-            return f64::NAN;
+            // `betainc` is NaN at its largest shapes with a subnormal `x`, where `a + b`
+            // overflows. `g` is still below zero one step short of them.
+            return if up && next == f64::MAX {
+                f64::INFINITY
+            } else {
+                f64::NAN
+            };
         }
         if (other < 0.0) != up {
             let (a, b, fa, fb) = if up {
