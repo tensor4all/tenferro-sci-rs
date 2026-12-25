@@ -72,12 +72,14 @@ in `runs.csv` or `scipy_cases.csv` is known to depend on it; rows of `subproblem
 SciPy's loop also has no guard against a damping factor that rounding keeps from changing; the port
 does (`stalled_damping_factor_still_gives_a_step` in `trust_exact.rs`).
 
-Where an absolute row sum of a finite Hessian overflows, SciPy's `hess_inf`, and with it the threshold below which the
-gradient counts as zero, is infinite, so it takes no step. The port solves the subproblem for `H` and `g` divided by
-`2^128` (the `row_sum_overflow_*` tests; `docs/upstream-issues.md`).
+The port solves a finite Hessian with `‖H‖∞` above `2^960` as `H / 2^128` with `g / 2^128`; SciPy solves `H` as it is.
+Where an absolute row sum overflows, SciPy's `hess_inf`, and with it the threshold below which the gradient counts as
+zero, is infinite, so it takes no step (`docs/upstream-issues.md`). The rows of `runs.csv`, `scipy_cases.csv` and
+`subproblem_solves.csv` are all below `2^960`.
 
-`row_sum_overflow.csv` holds the optimal model values of three such subproblems with negative curvature, computed by mpmath
-1.3.0 (`uv run scripts/gen_trust_exact_row_sum_reference.py`, `--check`). `h` is column-major and `H` is symmetric.
+`huge_hessian.csv` holds the optimal model values, divided by `2^600`, of eight subproblems above `2^960`, computed by
+mpmath 1.3.0 (`uv run scripts/gen_trust_exact_huge_hessian_reference.py`, `--check`): three whose row sums overflow and
+five whose row sums are finite. `h` is column-major and `H` is symmetric.
 
 ## Convention note
 

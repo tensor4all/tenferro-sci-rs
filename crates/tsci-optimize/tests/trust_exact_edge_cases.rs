@@ -281,15 +281,16 @@ fn non_finite_hessian_entries_stop_at_the_start() {
 #[test]
 fn row_sum_overflow_of_a_finite_hessian_still_takes_the_newton_step() {
     // f(x) = xᵀHx/2 - bᵀx with H = s [[1e308, 9e307], [9e307, 1e308]], b = s (1e300, 0). At
-    // s = 1 the absolute row sums of H overflow, at s = 1/4 they do not; the minimizer is the
-    // same, and s is a power of two, so it is the same for the rounded entries too.
+    // s = 1 the absolute row sums of H overflow, at s = 1/4 they are finite but above 2⁹⁶⁰, at
+    // s = 2⁻¹⁰⁰ they are below it. The minimizer is the same, and s is a power of two, so it is
+    // the same for the rounded entries too.
     //
     // Reference: (1e300 d, -1e300 o) / (d² - o²), in exact rational arithmetic on the doubles.
     let want = [5.263157894736844e-08, -4.73684210526316e-08];
     // Backward error of a Cholesky solve with n = 2: ‖δx‖/‖x‖ ≤ κ₂(H) n γ₇, with κ₂(H) = 19
     // and γ₇ ≈ 7 eps/2.
     let tolerance = 19.0 * 2.0 * 7.0 * f64::EPSILON / 2.0;
-    for s in [1.0, 0.25] {
+    for s in [1.0, 0.25, 2f64.powi(-100)] {
         let (d, o, b) = (1e308 * s, 9e307 * s, 1e300 * s);
         let rep = minimize_trust_exact(
             |x: &[f64], g: &mut [f64]| {

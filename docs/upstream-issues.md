@@ -3075,6 +3075,10 @@ CPython 3.12. None is reported upstream.
   norm(hess, inf)` is `inf`, so `CLOSE_TO_ZERO = n·eps·hess_inf` is `inf` and
   every gradient counts as zero.
 - **Upstream:** not reported.
-- **Here:** `trust-exact` then solves the subproblem for `H` and `g` divided by
-  `2^128`, which has the same minimizer and leaves headroom for the squares
-  that a failed Cholesky factorization sums.
+- **Below that threshold:** intermediates of the subproblem solve still
+  overflow (the squares summed after a failed Cholesky factorization, and
+  `λ·Δ²`). This was observed in this crate's solver before it divided those
+  Hessians too, for `‖H‖∞` from about `2^976`: an error, or a step that does not
+  decrease the model. SciPy's solver was not tested there.
+- **Here:** `trust-exact` solves a finite Hessian with `‖H‖∞` above `2^960` as
+  `H / 2^128` with `g / 2^128`, which has the same minimizer.

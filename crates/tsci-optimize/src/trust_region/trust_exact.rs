@@ -46,9 +46,22 @@ const K_EASY: f64 = 0.1;
 const K_HARD: f64 = 0.2;
 const EPS: f64 = f64::EPSILON;
 
-/// 2¹²⁸, what a Hessian with an overflowing row sum is divided by, with `g`
-/// (see [`HessianData::new`]).
-const ROW_SUM_SCALE: f64 = f64::from_bits((1023 + 128) << 52);
+/// A finite Hessian with `‖H‖∞` above this, 2⁹⁶⁰, is divided by
+/// [`HUGE_HESSIAN_SCALE`] before the solve, and so is `g`.
+///
+/// Above `f64::MAX`, `‖H‖∞` itself overflows, and with it the threshold below
+/// which the gradient counts as zero. Below that, intermediates of the solve
+/// still overflow: the squares that a failed factorization sums, and `λ·Δ²`. On
+/// random problems with finite row sums, the first solve that failed only for
+/// this reason had `‖H‖∞` near 2⁹⁷⁶, and the first one that succeeded with other
+/// bits near 2¹⁰⁰⁵, some of them with a step that did not decrease the model.
+/// 2⁹⁶⁰ is below both. Just under it, `a²/d` with a pivot `d` at rounding level,
+/// about `2⁵³ a ≤ 2¹⁰¹³`, still fits in an `f64`, and so does `‖H‖∞·Δ²` for
+/// `Δ` up to 2³¹. Two such pivots in a row would not; none was seen there.
+const HUGE_HESSIAN_THRESHOLD: f64 = f64::from_bits((1023 + 960) << 52);
+
+/// 2¹²⁸, what a huge Hessian is divided by (see [`HessianData::new`]).
+const HUGE_HESSIAN_SCALE: f64 = f64::from_bits((1023 + 128) << 52);
 
 /// Limit on the damping updates of one subproblem solve. A normal solve takes
 /// a handful; reaching the limit means that rounding keeps λ from converging.
@@ -103,11 +116,11 @@ enum Phase {
 
 /// Precomputed Hessian data (SciPy's `IterativeSubproblem.__init__`).
 ///
-/// Every field but `scale` describes `H / scale`. `scale` is 1 unless an
-/// absolute row sum of a finite `H` overflows; see [`new`](Self::new).
+/// Every field but `scale` describes `H / scale`. `scale` is 1 unless a finite
+/// `H` has `‖H‖∞` above [`HUGE_HESSIAN_THRESHOLD`]; see [`new`](Self::new).
 #[derive(Clone, Debug)]
 struct HessianData {
-    /// What `H` was divided by: 1 or [`ROW_SUM_SCALE`].
+    /// What `H` was divided by: 1 or [`HUGE_HESSIAN_SCALE`].
     scale: f64,
     /// Column-major n×n `H / scale`.
     h: Vec<f64>,
@@ -126,8 +139,9 @@ struct HessianData {
 }
 
 impl HessianData {
-    /// The data of `H`, or of `H / 2¹²⁸` where `‖H‖∞` overflows although every
-    /// entry is finite. An infinite `‖H‖∞` would make every gradient negligible.
+    /// The data of `H`, or of `H / 2¹²⁸` where every entry is finite and
+    /// `‖H‖∞` is above [`HUGE_HESSIAN_THRESHOLD`], an overflowing row sum
+    /// included.
     ///
     /// The subproblem for `H / s` and `g / s` has the same minimizer, with the
     /// damping factor divided by `s`. `s` is a power of four, which divides
@@ -140,22 +154,22 @@ impl HessianData {
     /// With `a ≤ MAX / s`, `s = 2¹²⁸` admits both.
     ///
     /// Cost: what becomes subnormal is rounded, which takes a value below
-    /// `2⁻⁸⁹⁴` in `H` or `g`. The largest entry of `H` is at least `MAX / n`,
-    /// so that is more than `2¹⁸⁰⁰/n` times smaller, far below the rounding
-    /// level of the factorization and of the threshold for a negligible
-    /// gradient. Only a block of `H` decoupled from the large entries could
-    /// tell, one with entries below `2⁻⁸⁹⁴` next to rows that sum above
-    /// `f64::MAX`. [`solve_exact`] divides `g`, and [`product`](Self::product)
-    /// restores the scale of `H·p`.
+    /// `2⁻⁸⁹⁴` in `H` or `g`. The largest entry of `H` is above `2⁹⁶⁰ / n`, so
+    /// that is more than `2¹⁸⁵⁴/n` times smaller, far below the rounding level
+    /// of the factorization and of the threshold for a negligible gradient.
+    /// Only a block of `H` decoupled from the large entries could tell, one
+    /// with entries below `2⁻⁸⁹⁴` next to rows that sum above `2⁹⁶⁰`.
+    /// [`solve_exact`] divides `g`, and [`product`](Self::product) restores the
+    /// scale of `H·p`.
     fn new(h: &[f64], n: usize) -> Self {
         let data = Self::of(h.to_vec(), n);
-        if data.hess_inf != f64::INFINITY || !h.iter().all(|v| v.is_finite()) {
+        if data.hess_inf <= HUGE_HESSIAN_THRESHOLD || !h.iter().all(|v| v.is_finite()) {
             return data;
         }
         let mut scaled = data.h;
-        scaled.scale(&mut (), ROW_SUM_SCALE.recip());
+        scaled.scale(&mut (), HUGE_HESSIAN_SCALE.recip());
         Self {
-            scale: ROW_SUM_SCALE,
+            scale: HUGE_HESSIAN_SCALE,
             ..Self::of(scaled, n)
         }
     }
@@ -218,6 +232,8 @@ fn gershgorin_bounds(h: &[f64], n: usize) -> (f64, f64) {
         for j in 0..n {
             row_sum += h[i + j * n].abs();
         }
+        // [`HessianData`] divides a finite H with entries this large before it
+        // uses these bounds, so a solve no longer depends on the next branch.
         // SciPy's order of operations, except where `diag ± |diag|` overflows
         // (`|diag| > MAX/2`) although the row sum does not: there `|diag|`
         // leaves the row sum first.
@@ -1311,8 +1327,7 @@ mod tests {
     fn row_sum_overflow_gives_the_step_of_the_divided_problem() {
         // Dividing H and g by one number leaves the subproblem's minimizer unchanged, and by a
         // power of four also every rounding of the iteration (Cholesky takes square roots). The
-        // row sums of the divided problems are finite. These problems need no headroom beyond
-        // that, so they can be divided by as little as 4.
+        // divided problems are below the threshold, so they are solved as they are.
         for case in row_sum_overflow_cases() {
             let step = solve_divided(&case, 1.0, 0.0);
             let (name, radius, hits_boundary) = (case.0, case.4, case.5);
@@ -1326,7 +1341,7 @@ mod tests {
             } else {
                 assert!(p_norm > 0.0 && p_norm < radius, "{name}: {step:?}");
             }
-            for divisor in [4.0, 64.0, 2f64.powi(200)] {
+            for divisor in [2f64.powi(100), 2f64.powi(200)] {
                 let divided = solve_divided(&case, divisor, 0.0);
                 assert_eq!(bits(&step.p), bits(&divided.p), "{name} / {divisor}");
                 assert_eq!(step.hits_boundary, divided.hits_boundary, "{name}");
@@ -1335,13 +1350,15 @@ mod tests {
     }
 
     #[test]
-    fn row_sum_overflow_with_negative_curvature_reaches_the_reference_value() {
-        // Failed factorizations with a pivot at rounding level: the sum of squares in
-        // `singular_leading_submatrix` needs headroom above the row sums. Reference values from
-        // `scripts/gen_trust_exact_row_sum_reference.py` (mpmath).
-        let csv = include_str!("../../tests/data/trust_exact/row_sum_overflow.csv");
+    fn huge_hessian_steps_reach_the_reference_value() {
+        // ‖H‖∞ > 2⁹⁶⁰, with and without overflowing row sums: failed factorizations with a pivot
+        // at rounding level, and radii above 1, where intermediates of an undivided solve
+        // overflow. Reference values from `scripts/gen_trust_exact_huge_hessian_reference.py`
+        // (mpmath), in units of 2⁶⁰⁰.
+        let csv = include_str!("../../tests/data/trust_exact/huge_hessian.csv");
         let numbers =
             |field: &str| -> Vec<f64> { field.split(' ').map(|t| t.parse().unwrap()).collect() };
+        let unit = 2f64.powi(-600);
         let mut problems = 0;
         for line in csv.lines().filter(|line| !line.starts_with('#')).skip(1) {
             let field: Vec<&str> = line.split(',').collect();
@@ -1354,18 +1371,53 @@ mod tests {
                 .unwrap_or_else(|reason| panic!("{name}: {reason:?}"))
                 .p;
             assert!(p.norm(&mut ()) <= (1.0 + K_EASY) * radius, "{name}: {p:?}");
-            // The model value in units of 2⁶⁰⁰, so that nothing overflows.
-            let unit = 2f64.powi(-600);
             let small = |v: &[f64]| -> Vec<f64> { v.iter().map(|x| x * unit).collect() };
             let value = model(&small(&h), &small(&g), &p);
             assert!(
-                value <= (1.0 - K_HARD) * (optimum * unit),
-                "{name}: {value:e} against {:e}",
-                optimum * unit
+                value <= (1.0 - K_HARD) * optimum,
+                "{name}: {value:e} against {optimum:e}"
             );
             problems += 1;
         }
-        assert_eq!(problems, 3);
+        assert_eq!(problems, 8);
+    }
+
+    #[test]
+    fn huge_hessian_threshold_is_2_to_the_960() {
+        // H = [[3b, c], [c, 3b]] has ‖H‖∞ = 3b + c: 2⁹⁶⁰ at c = b, and the next double at
+        // c = b + 2⁹⁰⁸.
+        let (b, at) = (2f64.powi(958), 2f64.powi(960));
+        let g = [2f64.powi(955), -(2f64.powi(950))];
+        let mut steps = Vec::new();
+        for (c, norm, scale) in [
+            (b, at, 1.0),
+            (b + 2f64.powi(908), at.next_up(), 2f64.powi(128)),
+        ] {
+            let h = [3.0 * b, c, c, 3.0 * b];
+            let hd = HessianData::new(&h, 2);
+            assert_eq!((hd.scale, hd.hess_inf * hd.scale), (scale, norm));
+            // Interior and boundary: the same bits with and without the division.
+            for radius in [1.0, 1e-3] {
+                let solve = |hd: &HessianData| {
+                    let g_norm = g.to_vec().norm(&mut ());
+                    solve_exact(hd, &g, g_norm, radius, 0.0, &mut Cholesky::new(2)).unwrap()
+                };
+                let (step, undivided) = (solve(&hd), solve(&HessianData::of(h.to_vec(), 2)));
+                assert_eq!(
+                    bits(&step.p),
+                    bits(&undivided.p),
+                    "{norm:e}, radius {radius}"
+                );
+                assert!(step.p.norm(&mut ()) > 0.0);
+                steps.push(step.p);
+            }
+        }
+        // The two Hessians differ in the last bit, and so do the steps at most.
+        for (x, y) in steps[..2].iter().zip(&steps[2..]) {
+            for (x, y) in x.iter().zip(y) {
+                assert!((x - y).abs() <= 8.0 * EPS * x.abs(), "{x:e} {y:e}");
+            }
+        }
     }
 
     #[test]
@@ -1373,7 +1425,7 @@ mod tests {
         // n·eps·‖H‖∞ is about 1e293: g = (1e200, 0) is rounding noise for this H.
         let h = vec![1e308, 9e307, 9e307, 1e308];
         let case: Subproblem = ("negligible", 2, h, vec![1e200, 0.0], 1.0, false);
-        for divisor in [1.0, 4.0] {
+        for divisor in [1.0, 2f64.powi(100)] {
             let step = solve_divided(&case, divisor, 0.0);
             assert_eq!(step.p, vec![0.0, 0.0], "/ {divisor}");
             assert!(!step.hits_boundary);
@@ -1396,13 +1448,13 @@ mod tests {
                 continue;
             }
             let first = solve_divided(&case, 1.0, 0.0);
-            let first_quarter = solve_divided(&case, 4.0, 0.0);
+            let first_small = solve_divided(&case, 2f64.powi(100), 0.0);
             let mut smaller = case.clone();
             smaller.4 *= 0.25;
             let again = solve_divided(&smaller, 1.0, first.lambda_lb);
-            let again_quarter = solve_divided(&smaller, 4.0, first_quarter.lambda_lb);
+            let again_small = solve_divided(&smaller, 2f64.powi(100), first_small.lambda_lb);
             assert!(again.p.norm(&mut ()) > 0.0, "{}", case.0);
-            assert_eq!(bits(&again.p), bits(&again_quarter.p), "{}", case.0);
+            assert_eq!(bits(&again.p), bits(&again_small.p), "{}", case.0);
         }
     }
 }
