@@ -303,6 +303,8 @@ jobs:
         run: uv run scripts/gen_incomplete_beta_quadrature.py --check
       - name: Check the oracle against positive binomial sums
         run: uv run scripts/gen_incomplete_beta_reference.py --self-test
+      - name: Check the inverse references at a tiny shape
+        run: uv run scripts/gen_incomplete_beta_tiny_shape_reference.py --check
 
   chi-square-reference:
     name: chi-square reference data (SciPy 1.16.3)

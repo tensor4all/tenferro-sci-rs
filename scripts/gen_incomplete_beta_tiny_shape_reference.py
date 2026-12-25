@@ -1,0 +1,193 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["mpmath==1.3.0"]
+# ///
+"""Incomplete beta inverses at a tiny shape, for #319.
+
+uv run scripts/gen_incomplete_beta_tiny_shape_reference.py [--check]
+
+Each row holds a, b, q (Df64 pairs) and the root x of 1 - I_x(a, b) = q as the
+pairs x and 1 - x. So x = betainccinv(a, b, q) and 1 - x = betaincinv(b, a, q).
+
+The root is found with the full DLMF 8.17.7 series of I_x(a, b), or of
+I_{1-x}(b, a) for x > 1/2, at a working precision that holds 1 - I_x without
+cancellation. The small-shape limit used by the Rust code is not used here.
+Every root is computed at two precisions, which must agree.
+"""
+
+import argparse
+import datetime
+import math
+import multiprocessing
+import os
+from pathlib import Path
+import platform
+
+import mpmath as mp
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "crates/tsci-specials/tests/data/incomplete_beta_tiny_shape.csv"
+
+
+def series(a, b, x):
+    """sum_{n>=0} a (1-b)_n x^n / (n! (a+n))."""
+    term = total = mp.mpf(1)
+    n = 0
+    while True:
+        n += 1
+        term *= (n - b) * x / n
+        add = a * term / (a + n)
+        total += add
+        if abs(add) <= mp.eps * abs(total):
+            return total
+        if n > 20000:
+            raise RuntimeError("series did not converge")
+
+
+def log_beta(a, b):
+    return mp.loggamma(a) + mp.loggamma(b) - mp.loggamma(a + b)
+
+
+def tail(a, b, lb, w, upper_half):
+    """1 - I_x(a, b) and its derivative in ln w; w = 1 - x if upper_half, else x."""
+    if upper_half:
+        value = mp.exp(b * mp.log(w) - mp.log(b) - lb) * series(b, a, w)
+        slope = mp.exp(b * mp.log(w) + (a - 1) * mp.log1p(-w) - lb)
+    else:
+        value = 1 - mp.exp(a * mp.log(w) - mp.log(a) - lb) * series(a, b, w)
+        slope = -mp.exp(a * mp.log(w) + (b - 1) * mp.log1p(-w) - lb)
+    return value, slope
+
+
+def root(a, b, q, start=None):
+    """(x, 1 - x) by bisection in ln w (or from the pair start), then Newton."""
+    lb = log_beta(a, b)
+    half = tail(a, b, lb, mp.mpf(1) / 2, False)[0]
+    upper_half = q < half
+    lo, hi = mp.mpf(-2000), -mp.log(2)
+
+    def sign(z):
+        v = tail(a, b, lb, mp.exp(z), upper_half)[0] - q
+        return v if upper_half else -v
+
+    if sign(lo) >= 0:
+        w = mp.mpf(0)
+    else:
+        if start is None:
+            for _ in range(24):
+                mid = (lo + hi) / 2
+                if sign(mid) < 0:
+                    lo = mid
+                else:
+                    hi = mid
+            z = (lo + hi) / 2
+        else:
+            # The Newton steps below still have to converge at this precision.
+            z = mp.log(min(start)) + mp.mpf(2) ** -30
+        for _ in range(12):
+            value, slope = tail(a, b, lb, mp.exp(z), upper_half)
+            step = (value - q) / slope
+            z -= step
+            if abs(step) < mp.mpf(2) ** -200:
+                break
+        else:
+            raise RuntimeError(f"no convergence: {a}, {b}, {q}")
+        w = mp.exp(z)
+    # 1 - w holds w in its low word, down to the smallest subnormal.
+    with mp.workprec(mp.mp.prec + 1100):
+        return (1 - w, w) if upper_half else (w, 1 - w)
+
+
+def dd(v):
+    hi = float(v)
+    return hi, float(v - hi) + 0.0  # no negative zero
+
+
+def exact(p):
+    return mp.mpf(p[0]) + mp.mpf(p[1])
+
+
+def reference(a, b, q):
+    prev = None
+    for bits in (320, 700):
+        # Cancellation: 1 - I_x = q, its sensitivity 1/b to q, and the
+        # alternating series, whose terms are at most (1+x)^b.
+        extra = int(-math.log2(min(a[0], q[0])) + max(b[0], -math.log2(b[0])))
+        with mp.workprec(bits + extra):
+            got = root(exact(a), exact(b), exact(q), prev)
+            if prev is not None:
+                for u, v in zip(prev, got):
+                    # Relative to the nearer endpoint, so 1 - w is covered by w.
+                    assert abs(u - v) <= abs(v) * mp.mpf(2) ** -180, (a, b, q)
+                with mp.workprec(mp.mp.prec + 1100):
+                    return dd(got[0]) + dd(got[1])
+            prev = got
+
+
+def cases():
+    # Reported in #319: NaN on main, in Df64 and in f64.
+    rows = [
+        ((8.096680816089916e-137, 0.0), (1.428224454928902e-2, 0.0), (1.0638307728096287e-134, 0.0)),
+        ((1.1369999999999996e-220, 0.0), (1.5, 0.0), (4.206899999999999e-218, 0.0)),
+        ((1.1369999999999996e-140, 0.0), (0.0143, 0.0), (1.4894699999999995e-140, 0.0)),
+        ((2.6927634428222236e-245, 0.0), (0.08013109007626659, 0.0), (1.1467373255644393e-246, 0.0)),
+    ]
+    shapes = [5e-324, 3.3e-310, 1.7e-300, 1.137e-220, 8.1e-137, 2.3e-60, 9.9e-36, 1.1e-35]
+    others = [3e-20, 1e-5, 0.0143, 0.5, 1.5, 2.0, 7.0, 300.0]
+    roots = ["1e-300", "1e-100", "2e-27", "1e-3", "0.3", "0.499999", "0.500001", "0.9"]
+    with mp.workprec(2000):
+        for i, a in enumerate(shapes):
+            for j, b in enumerate(others):
+                # Half of the roots for each pair, all of them over the grid.
+                for x in roots[(i + j) % 2 :: 2]:
+                    if a == 1.1e-35 and b < 0.1:
+                        # Above the switch of the Rust code, where a small b
+                        # still exceeds the documented bound: "Not covered" in #319.
+                        continue
+                    x = mp.mpf(x)
+                    big = x > 0.5
+                    ma, mb = mp.mpf(a), mp.mpf(b)
+                    q = tail(ma, mb, log_beta(ma, mb), 1 - x if big else x, big)[0]
+                    hi, lo = dd(q)
+                    if hi == 0:
+                        continue
+                    row = ((a, 0.0), (b, 0.0), (hi, 0.0))
+                    if row not in rows:
+                        rows.append(row)
+                    if lo != 0 and a > 1e-250:
+                        rows.append(((a, a * 2.0**-60), (b, -b * 2.0**-60), (hi, lo)))
+    return rows
+
+
+def render():
+    rows = cases()
+    with multiprocessing.Pool(min(4, os.cpu_count() or 1)) as pool:
+        references = pool.starmap(reference, rows, chunksize=8)
+    return [
+        ",".join(repr(v) for v in (*a, *b, *q, *ref))
+        for (a, b, q), ref in zip(rows, references)
+    ]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    lines = render()
+    if args.check:
+        have = [l for l in OUT.read_text().splitlines() if not l.startswith("#")]
+        if have != lines:
+            raise SystemExit(f"{OUT.name} is out of date")
+        print(f"{OUT.name} is up to date ({len(lines)} rows)")
+        return
+    header = [
+        f"# generated by scripts/{Path(__file__).name} on {datetime.date.today()}",
+        f"# mpmath {mp.__version__}, python {platform.python_version()}; two precisions >= 320/700 bits",
+        "# columns: a_hi,a_lo,b_hi,b_lo,q_hi,q_lo,x_hi,x_lo,xc_hi,xc_lo (x = betainccinv(a,b,q), xc = 1 - x)",
+    ]
+    OUT.write_text("\n".join(header + lines) + "\n")
+    print(f"wrote {len(lines)} rows")
+
+
+if __name__ == "__main__":
+    main()
