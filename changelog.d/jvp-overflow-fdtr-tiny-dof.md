@@ -4,6 +4,7 @@
   is finite or has a definite sign. It now returns that value.
 - `jvp` at infinite order returned NaN for `Df64`. It now returns 0, as for `f64`.
 - `fdtr`, `fdtrc` and `fdtri` returned NaN or wrong values where `a/2` or `b/2` is subnormal, and `fdtr`/`fdtrc`
-  were wrong where `a x` underflows while `b` is tiny.
+  were wrong where `a x` underflows while `b` is tiny. `fdtr` and `fdtrc` also lost digits of tails near the
+  subnormal range where `a` or `b` is below `2^-900`.
 - `smirnovp` (`Df64`) returned NaN for `d` just above a jump `m/n`, where `n d - m` is far below the working
   precision of the sum.

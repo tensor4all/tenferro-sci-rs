@@ -271,8 +271,8 @@ fn f_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     if x.is_infinite() {
         return if upper { T::zero() } else { T::one() };
     }
-    if halving_rounds(a) || halving_rounds(b) {
-        return f_subnormal_shape(a, b, x, upper);
+    if tiny_shape(a) || tiny_shape(b) {
+        return f_tiny_shape(a, b, x, upper);
     }
     f_tail(a, b, x, T::zero(), upper)
 }
@@ -291,11 +291,12 @@ fn subnormal_shape<T: Real>(d: T) -> bool {
     d < k(2.0 * f64::MIN_POSITIVE)
 }
 
-/// Whether halving `d` actually rounds. Where it does not, the incomplete beta
-/// at the shape `d/2` is kept, so those values of `fdtr` and `fdtrc` are the
-/// same as at a normal shape.
-fn halving_rounds<T: Real>(d: T) -> bool {
-    subnormal_shape(d) && half(d) + half(d) != d
+/// Whether [`fdtr`] and [`fdtrc`] form the tail at a scaled shape: the terms
+/// of `ln(p B(p, q))` are of size `p = d/2`, so near the subnormal range each of
+/// them rounds to a few multiples of the smallest subnormal. This also covers a
+/// subnormal `d/2`, where halving may round.
+fn tiny_shape<T: Real>(d: T) -> bool {
+    d < k(2.0_f64.powi(-900))
 }
 
 /// Both degrees of freedom below this: `I_w(a/2, b/2)` is `b/(a + b)` to a
@@ -304,19 +305,19 @@ fn both_tiny<T: Real>(a: T, b: T) -> bool {
     a.max(b) < k(2.0_f64.powi(-120))
 }
 
-/// `d 2^600`, exact for a `d` with a subnormal shape.
+/// `d 2^600`, exact for a finite `d < 2^400`.
 fn scale_up<T: Real>(d: T) -> T {
     mul(d, k(2.0_f64.powi(600)))
 }
 
-/// [`f_distribution`] for finite `x >= 0` where `a/2` or `b/2` is subnormal.
+/// [`f_distribution`] for finite `x >= 0` where `a` or `b` is a [`tiny_shape`].
 ///
 /// If both are tiny the value is the ratio of the degrees of freedom. If only
 /// `a` is, the upper tail is proportional to `a` (relative error of order
-/// `a abs(ln x)`): it is evaluated at the shape `a 2^600`, which is exact, and
-/// scaled back; likewise the lower tail for `b`. The other tail is its
+/// `a abs(ln x)`, and `a/b` with `b >= 2^-120`): it is evaluated at the shape `a 2^600`, which is exact, and
+/// scaled back with one rounding; likewise the lower tail for `b`. The other tail is its
 /// complement.
-fn f_subnormal_shape<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
+fn f_tiny_shape<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     if x == T::zero() {
         return if upper { T::one() } else { T::zero() };
     }
@@ -325,7 +326,7 @@ fn f_subnormal_shape<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
         return div(if upper { sa } else { sb }, add(sa, sb));
     }
     // The tail that is proportional to the tiny shape.
-    let small_is_upper = halving_rounds(a);
+    let small_is_upper = tiny_shape(a);
     let (ha, hb) = if small_is_upper {
         (scale_up(a), half(b))
     } else {
@@ -353,12 +354,14 @@ fn f_tails<T: Real>(a: T, b: T, ha: T, hb: T, x: T, shift: T, upper: bool) -> T 
     };
     let ax = mul(a, x);
     // The two tails are I_w(a/2, b/2) and I_{1-w}(b/2, a/2), w = ax/(b + ax).
-    // Where `ax` is subnormal or zero and `b` is tiny too, `w` need not be
-    // small: form it with `x` and `b` scaled alike, which leaves it unchanged.
+    // Where `ax` is near or below the subnormal range and `b` is tiny too, `w`
+    // need not be small, and `ax` (in `Df64` its low word, already below
+    // `2^-900`) has lost digits: form `w` with `x` and `b` scaled alike, which
+    // leaves it unchanged.
     // A `w` that is zero here and below `2^-200` in truth stays with the
     // logarithms below, which do not use `ax`.
     let (mut wax, mut wb) = (ax, b);
-    if ax < k(f64::MIN_POSITIVE) && b < k(2.0_f64.powi(-200)) {
+    if ax < k(2.0_f64.powi(-900)) && b < k(2.0_f64.powi(-200)) {
         let (sax, sb) = (mul(a, scale_up(x)), scale_up(b));
         let rounded_is_used = ax > T::zero() && scale_up(ax) >= mul(sb, tiny());
         if rounded_is_used || sax >= mul(sb, k(2.0_f64.powi(-200))) {
@@ -429,9 +432,11 @@ fn f_tails<T: Real>(a: T, b: T, ha: T, hb: T, x: T, shift: T, upper: bool) -> T 
 /// proportional to the condition number `x f(x) / F(x)`; the tests state that
 /// bound.
 ///
-/// Where halving `a` or `b` rounds (a subnormal shape such as `5e-324 / 2`):
-/// with both below `2^-120` the value is `b/(a + b)` for `x > 0`; else the
-/// tail proportional to the tiny one is formed at a scaled shape.
+/// Where `a` or `b` is below `2^-900`, subnormal values included: with both
+/// below `2^-120` the value is `b/(a + b)` for `x > 0`; else the tail
+/// proportional to the tiny one is formed at a scaled shape. The error there is
+/// within `4 ε (1 + abs(ln v)) v` plus 4 minimum-subnormal units (`ε = 2^-52`,
+/// `Df64` `2^-104`).
 ///
 /// # Examples
 /// ```
