@@ -58,3 +58,9 @@ independently with mpmath; original inputs, outputs and tolerances are retained.
 
 Scope also includes tests/data/xsref/it1j0y0_*.csv, it2j0y0_*.csv, it1i0k0_*.csv, it2i0k0_*.csv and
 itairy_*.csv, imported from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d by scripts/import_xsref.py.
+
+Scope also includes tests/data/xsref/wright_bessel.csv and
+log_wright_bessel.csv, imported from scipy/xsref
+c5fde949accb98bcad515b19af1cd64bed8cb19d
+(tables/scipy_special_tests/{wright_bessel,log_wright_bessel}) by
+scripts/import_xsref.py.
