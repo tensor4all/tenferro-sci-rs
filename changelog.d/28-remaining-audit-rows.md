@@ -25,3 +25,9 @@
 - `tsci-specials` tests: a zero or subnormal reference is compared in units of
   `2^-1074` with its sign; before, any result up to the smallest normal number
   passed. (#28)
+- `tsci-specials`: `Df64` `digamma` of tiny negative arguments, `beta`,
+  `lbeta` and `binom` where a gamma value nears the underflow range, and `zeta`
+  far below zero with overflowing powers (NaN for a large odd `s` at a
+  half-integer); `f64` `lbeta` of two arguments above `1e10` and `ellipj` `dn`
+  at amplitudes above 1000. (#28)
+

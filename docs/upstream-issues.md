@@ -3221,3 +3221,19 @@ Found while correcting the last rows of tensor4all/tenferro-sci-rs#28; mpmath
 - `zeta(s, q)` with `q` negative and large loops `abs(q)` times.
 
 `tsci-specials` returns the correct values in all of these.
+
+## SciPy 1.16.3 / scipy/xsf: `lbeta` of two large arguments and `ellipj` `dn` at large `u` lose digits (#28)
+
+Both are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
+
+- `betaln(a, b)` forms `lgam(a) + (lgam(b) - lgam(a + b))`, which cancels for
+  two large arguments: relative error 6.1e-9 at
+  `(3.671645851096364e289, 2.5558346253026245e295)`, 9.4e-11 at
+  `(1.3055e264, 1.3088e268)`, and still about 2e-13 near `(1e10, 3e13)`.
+  `tsci-specials` uses the Stirling form with the large terms cancelled for
+  `a, b > 1e10`.
+- `ellipj(u, m)` takes `dn = cos(phi) / cos(phi - b)`; for a large amplitude the
+  rounding of `phi - b` destroys it: `dn` is 1.0 at
+  `(14708237752.914776, 2.447907520537601e-07)`, exactly 0.99999988526. Above
+  `abs(phi) = 1000`, `tsci-specials` takes `sqrt(1 - m sn^2)` for `m <= 0.9`.
+
