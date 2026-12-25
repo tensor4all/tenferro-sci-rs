@@ -3289,3 +3289,19 @@ Both are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
   `(14708237752.914776, 2.447907520537601e-07)`, exactly 0.99999988526. Above
   `abs(phi) = 1000`, `tsci-specials` takes `sqrt(1 - m sn^2)` for `m <= 0.9`.
 
+
+## SciPy 1.16.3 / scipy/xsf: `zeta(s, q)` of negative `q` loses all digits next to a half-integer
+
+Found in tensor4all/tenferro-sci-rs#318; mpmath 1.3.0 is the reference. Not
+reported upstream.
+
+- `zeta(s, q)` adds the terms `(q + k)^-s` one by one. For an odd `s` the terms
+  on the two sides of zero cancel when `q` is near a half-integer:
+  `zeta(31, -177.5)` is 1.3887e-7 (true 1.0227e-69), `zeta(13, -53.5)` is
+  -7.33e-13 (true 1.3525e-22), and `zeta(3, -1023.5)` has a relative error of
+  2e-10.
+- Where the two terms next to zero both overflow the result is `inf - inf`:
+  `zeta(2001, -1000.5)` is NaN (true value about 6e-6005), and so are
+  `zeta(2001, -10.65)` (`+inf`) and `zeta(2001, -0.7)` (`+inf`).
+
+`tsci-specials` pairs the terms about zero there and differs from SciPy.

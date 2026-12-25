@@ -64,7 +64,7 @@
 //! | `gdtrib(a,p,x)` | [`gdtrib`] | Relative error in `b` of `K (B + C abs(ln t)) + C S + 8 ε` (`Df64`: `64 ε`), `K`, `S` the condition numbers of the root in the smaller tail `t` and in `a x`, `B`, `C` those of [`gammainc`]; see [`gdtrib`] |
 //! | `digamma(x)`, `psi(x)`, `polygamma(0, x)` | [`digamma`] | 1e-29 for `Df64`; `f64` mpmath tolerance `5e-13` on the other references and `6e-9` within `2e-8` of a negative integer pole; SciPy parity `3e-12` |
 //! | `digamma(z)`, `psi(z)` (complex) | [`complex::digamma`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: 1e-29 (condition-limited near negative real zeros below `-1`) |
-//! | `zeta(x, q)` | [`zeta`] | 1e-29 |
+//! | `zeta(x, q)` | [`zeta`] | 1e-29; for `q < 0` and integer `x`, `(x + 16) ε (abs(zeta) + 2 zeta(x, 1 - q))` (`ε` = `2^-52`, `Df64` `2^-104`) at and near the half-integers, checked against mpmath; see [`zeta`] |
 //! | `zeta(z)`, `riemann_zeta(z)` (complex) | [`complex::riemann_zeta`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `f64` fallback (the `f64` value) |
 //! | `beta(a, b)` | [`beta`] | 1e-29 (`5e-30 · max(1, abs(ln B))` for huge arguments) |
 //! | `betaln(a, b)` | [`lbeta`] | 2e-29 |
@@ -653,6 +653,24 @@ pub fn digamma<T: Real>(x: T) -> T {
 /// `s < 1` gives NaN, `q` a non-positive integer gives `+∞`, and `q < 0`
 /// requires an integer `s` (NaN otherwise).
 ///
+/// # Accuracy for negative `q`
+///
+/// For an odd `s` the terms `(q + k)^-s` on the two sides of zero cancel when
+/// `q` is near a half-integer. Within `min(1/8, 1/(2 s))` of one, and for
+/// `q <= -1024`, the terms are summed in pairs about zero, and the error is at
+/// most about
+///
+/// `(s + 16) ε (|ζ(s, q)| + 2 ζ(s, 1 - q))`,
+///
+/// `ε = 2^-52` (`f64`) or `2^-104` (`Df64`). That is a relative bound except
+/// next to the zero of `ζ(s, q)` in `q`, which lies just above each
+/// negative half-integer (`ζ(s, q)` decreases from `+∞` to `-∞`
+/// between two negative integers): there the value is as small as the distance
+/// of `q` from the zero makes it, and only the absolute part
+/// `2 (s + 16) ε ζ(s, 1 - q)` holds. A value below the range of the type is 0.
+/// The bound is checked against mpmath on committed inputs with `s` up to
+/// 2001.
+///
 /// # Examples
 ///
 /// ```
@@ -661,6 +679,10 @@ pub fn digamma<T: Real>(x: T) -> T {
 /// // ζ(2) = π²/6
 /// let pi = core::f64::consts::PI;
 /// assert!((zeta(2.0_f64, 1.0) - pi * pi / 6.0).abs() < 1e-15);
+///
+/// // The terms on both sides of zero cancel: what is left is ζ(31, 178.5).
+/// let v: f64 = zeta(31.0, -177.5);
+/// assert!((v / 1.0226987351670745e-69 - 1.0).abs() < 1e-14);
 /// ```
 pub fn zeta<T: Real>(s: T, q: T) -> T {
     match T::STRATEGY {

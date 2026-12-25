@@ -12,7 +12,7 @@
 
 use super::consts::SCIPY_EULER;
 use super::polevl::polevl;
-use super::zeta::zeta;
+use super::zeta::cephes_sum;
 
 const PSI_A: [f64; 7] = [
     8.33333333333333333333E-2,
@@ -126,7 +126,7 @@ fn digamma_zeta_series(z: f64, root: f64, rootval: f64) -> f64 {
     let z = z - root;
     for n in 1..100 {
         coeff *= -z;
-        let term = coeff * zeta(f64::from(n + 1), root);
+        let term = coeff * cephes_sum(f64::from(n + 1), root);
         res += term;
         if term.abs() < f64::EPSILON * res.abs() {
             break;
