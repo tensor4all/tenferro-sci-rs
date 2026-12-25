@@ -12,7 +12,7 @@
 //!
 //! * `gdtria`, `gdtrix`: the quantile of the incomplete gamma function
 //!   ([`crate::gammaincinv`], [`crate::gammainccinv`]) divided by the given rate
-//!   or point; below `2^-808` from DLMF 8.7.1 in logarithms.
+//!   or point; below `e^-40` from DLMF 8.7.1 in logarithms.
 //! * `chdtriv`: `P(v/2, x/2) = p`, which is `2 gdtrib(1/2, p, x)`.
 //! * `pdtrik`: `pdtr(k, m) = Q(k + 1, m)` (DLMF 8.4.10, extended in `k`), with
 //!   the bracketing of `gdtrib`.
@@ -355,11 +355,12 @@ fn quantile_over(p: f64, shape: f64, divisor: f64) -> f64 {
     }
     let (upper, t) = smaller_tail(p);
     if shape < 2.0 {
-        // DLMF 8.7.1: P(b, y) = y^b / Gamma(b + 1) (1 + O(y)). Below 2^-808 the
-        // quantile keeps few digits or none, while its quotient may be large.
+        // DLMF 8.7.1: P(b, y) = y^b / Gamma(b + 1) (1 + O(y)). Below e^-40 the
+        // neglected term is under one rounding error, and `y` itself may
+        // underflow while its quotient is large.
         let ln_p = if upper { (-t).ln_1p() } else { p.ln() };
         let ln_y = (ln_p + crate::lgam1p(shape)) / shape;
-        if ln_y < -560.0 {
+        if ln_y < -40.0 {
             return (ln_y - divisor.ln()).exp();
         }
     }
