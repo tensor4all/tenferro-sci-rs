@@ -99,6 +99,18 @@ pub(crate) fn non_finite<T: Real>(a: T, b: T, x: T) -> Option<T> {
     None
 }
 
+/// `x - ln Γ(b)` for finite `x >= 0` and `b > 0`, the logarithm of `Φ` at
+/// `a = 0` or `x = 0`.
+fn minus_lgamma<T: Real>(x: T, b: T) -> T {
+    let lg = lgamma_pos(b);
+    if lg.is_finite() {
+        return add(x, -lg);
+    }
+    // ln Γ(b) overflows (b above about 2.5e305) although the difference may
+    // not. There ln Γ(b) = b (ln b - 1) to the last place.
+    mul(add(div(x, b), T::one() - ln(b)), b)
+}
+
 /// `Φ(a, b; x)`.
 pub(crate) fn wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
     if let Some(v) = non_finite(a, b, x) {
@@ -117,7 +129,7 @@ pub(crate) fn wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
             return mul(x.exp(), rgamma(b));
         }
         return PeakSum {
-            top: x - lgamma_pos(b),
+            top: minus_lgamma(x, b),
             rest: T::zero(),
         }
         .value();
@@ -134,7 +146,7 @@ pub(crate) fn log_wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
         return if b == T::zero() {
             T::neg_infinity()
         } else {
-            x - lgamma_pos(b)
+            minus_lgamma(x, b)
         };
     }
     peak_sum(a, b, x).ln()
@@ -294,7 +306,9 @@ impl<T: Real> Series<T> {
         }
         if kk <= k(COMBINED_PEAK) {
             let lg_y = if y.is_infinite() { y } else { lgamma_pos(y) };
-            return add(mul(kk, self.lnx), -lgamma_pos(kk + one)) - lg_y;
+            // `add`: the difference of an infinite ln Γ and a number is NaN
+            // in double-double.
+            return add(add(mul(kk, self.lnx), -lgamma_pos(kk + one)), -lg_y);
         }
         // ln Γ(z) = (z - ½) ln z - z + ln √(2π) + S(z) for z = k + 1 and,
         // where it is large, z = ak + b, with the terms in k collected.
@@ -309,11 +323,19 @@ impl<T: Real> Series<T> {
         }
         let ly = ln(y);
         let bracket = add(head, -mul(self.a, ly - one));
-        let rest = add(
-            -mul(self.b, ly - one),
-            tail + half * ly - c::<T>(LN_SQRT_2PI) - stirling_tail(y),
+        let small = tail + half * ly - c::<T>(LN_SQRT_2PI) - stirling_tail(y);
+        let g = add(mul(kk, bracket), add(-mul(self.b, ly - one), small));
+        if g.is_finite() {
+            return g;
+        }
+        // A part overflowed where the sum of the parts may not: form it scaled
+        // by an exact power of two.
+        let s = k::<T>(2.0_f64.powi(-64));
+        let g = add(
+            mul(mul(kk, s), bracket),
+            add(-mul(mul(self.b, s), ly - one), mul(small, s)),
         );
-        add(mul(kk, bracket), rest)
+        mul(g, k(2.0_f64.powi(64)))
     }
 }
 
@@ -334,8 +356,10 @@ pub(crate) fn peak_sum<T: Real>(a: T, b: T, x: T) -> PeakSum<T> {
         let y = add(mul(a, k0), b);
         let slope = add(lnx - digamma(k0 + one), -mul(a, digamma(y)));
         let delta = slope / k::<T>(curv);
-        if delta.is_finite() && delta.abs() < k(kf * 1e-6) {
-            k0 = k0 + delta;
+        // At the largest `x` the step can leave the range of `f64`.
+        let next = add(k0, delta);
+        if delta.abs() < k(kf * 1e-6) && next.is_finite() {
+            k0 = next;
         }
         (k0, k::<T>((0.5 * width).floor()))
     } else {

@@ -4112,8 +4112,9 @@ pub fn wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
 ///
 /// NaN as [`wright_bessel`]; `+∞` at `x = +∞`; `-∞` where `Φ = 0`
 /// (`b = 0` with `a = 0` or `x = 0`), and where `ln Φ` is below the range.
-/// (The latter includes `b` above about `2.5e305`, where `ln Γ(b)` itself
-/// overflows, even for an `x` above `1e305` that would compensate it.)
+/// (`ln Γ` overflows above about `2.556e305`. From there on, `ln Φ` is `-∞`
+/// for a huge `b`, and for `b = 0` with a huge `a`, unless a huge `x`
+/// compensates, as in `x - ln Γ(b)` at `a = 0`.)
 ///
 /// # Accuracy
 ///
