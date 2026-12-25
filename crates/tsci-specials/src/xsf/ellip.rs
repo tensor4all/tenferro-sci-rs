@@ -609,6 +609,9 @@ fn ellpj_small_m(u: f64, m: f64) -> (f64, f64, f64, f64) {
     (sn, cn, dn, v + w)
 }
 
+/// Above this amplitude `dn` comes from `sn`, not from `cos(phi - b)`.
+const LARGE_PHI: f64 = 1000.0;
+
 /// `(sn, cn, dn, ph)` of `u` with parameter `m` (`cephes/ellpj.h`).
 pub(crate) fn ellpj(u: f64, m: f64) -> (f64, f64, f64, f64) {
     // Check for special cases
@@ -708,7 +711,9 @@ pub(crate) fn ellpj(u: f64, m: f64) -> (f64, f64, f64, f64) {
         // 1 - m sn^2 = (1 - m) + m cn^2: the left side cancels when m is
         // close to 1 and sn is close to +-1, the right side does not.
         (1.0 - m + m * t * t).sqrt()
-    } else if dnfac.abs() < 0.1 {
+    } else if dnfac.abs() < 0.1 || phi.abs() > LARGE_PHI {
+        // Not in xsf for a large phase: the rounding of `phi - b` there is
+        // large against the quotient below (`dn = 1` at (1.5e10, 2.4e-7)).
         (1.0 - m * sn * sn).sqrt()
     } else {
         t / dnfac
