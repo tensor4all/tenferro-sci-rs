@@ -365,7 +365,7 @@ fn class(v: f64) -> &'static str {
         v if v.is_nan() => "nan",
         v if v == f64::INFINITY => "inf",
         v if v == f64::NEG_INFINITY => "-inf",
-        v if v == 0.0 => "zero",
+        0.0 => "zero",
         _ => "finite",
     }
 }
