@@ -44,7 +44,7 @@ fn rows() -> Vec<Row> {
 }
 
 /// The number of rows of the data file.
-const ROWS: usize = 640;
+const ROWS: usize = 680;
 
 /// The error of `got = (hi, lo)` against the reference, as a fraction of the documented bound;
 /// infinite for a wrong class or sign.

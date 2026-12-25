@@ -110,6 +110,9 @@ def ln_phi(args, extra):
             return (X if a == 0 else 0) - lg(B)
         k0 = peak(a, b, x)
         lx = mp.log(X)
+        if a < 1e-60 and b < 1e-60 and A * X + B < mp.mpf("1e-70"):
+            # 1/Gamma(y) = y to 70 digits for y = a k + b, and sum x^k (a k + b) / k! = e^x (a x + b).
+            return X + mp.log(A * X + B)
         if a < 1e-60 and A * X < mp.mpf("1e-70") and (b == 0 or b >= 1e-3):
             # To first order in a: e^x / Gamma(b), or a x e^x at b = 0.
             return X - lg(B) if b else mp.log(A) + lx + X
@@ -310,7 +313,16 @@ def points():
                     (0.5, 1e-320, 0.5), (1e-290, 1e-310, 1e-22), (200.0, 5e-324, 1e3)):
         add(a, b, x)
     add(1e-310, 1e-310, 0.1, 0.0, 0.0, math.ulp(0.1) / 3)
-    # The asymptotic series.
+    # a k + b at the largest term below 2^-960, where its low word is subnormal (double-double),
+    # or itself subnormal at the nodes between the integers.
+    add(1.921421037035e-312, 2.57947e-319, 598590.0538990104)
+    for a, b in ((5e-324, 0.0), (5e-324, 5e-324), (2e-312, 2.6e-319), (7e-318, 1e-310),
+                 (1e-300, 1e-310), (1e-297, 0.0), (1e-295, 3e-294)):
+        for x in (1.0, 17.3, 750.0, 598590.0538990104, 1e8):
+            add(a, b, x)
+    # The same for a + b in the ratio of the second term to the first.
+    for a, b, x in ((3e-300, 1e-300, 0.1), (1.7e-300, 1.1e-298, 0.3), (1e-295, 3e-321, 1e-40), (2e-310, 7e-295, 0.2)):
+        add(a, b, x)
     for a, b in ((0.5, 1.0), (1.0, 0.0), (2.5, 10.0), (4.9, 3.0)):
         x = (3.0 * (14 + b * b / (2 * (1 + a)))) ** (1 + a) / a
         for v in (x * (1 - 1e-12), x * (1 + 1e-12)):
