@@ -120,21 +120,34 @@ fn gamma_ratio<T: Real>(a: T, b: T) -> T {
     let (gb, pb) = gamma_over(b);
     let (gab, pab) = gamma_over(a + b);
     let one = T::one();
-    if pa != one || pb != one || pab != one {
-        // All three are within range here. `pab / (pa pb)` comes last.
-        let value = mul(div(gb, gab), ga);
-        return mul(value, div(pab, mul(pa, pb)));
-    }
+    let shifted = pa != one || pb != one || pab != one;
     if !gab.is_finite() || gab == T::zero() {
         // a + b at a pole of Γ (1/Γ = 0) or beyond its range.
         let y = rgamma(a + b);
-        return mul(mul(ga, y), gb);
+        if !shifted {
+            return mul(mul(ga, y), gb);
+        }
+        // Each shifting product has 64 negative factors: it is positive, and
+        // a shifted value has the sign of the gamma value it stands for.
+        return div(mul(mul(ga, gb), y), mul(pa, pb));
     }
     let (ta, tb) = (div(ga, gab), div(gb, gab));
-    if (ta.abs() - T::one()).abs() > (tb.abs() - T::one()).abs() {
-        mul(tb, ga)
+    let (t, other) = if (ta.abs() - T::one()).abs() > (tb.abs() - T::one()).abs() {
+        (tb, ga)
     } else {
-        mul(ta, gb)
+        (ta, gb)
+    };
+    if !shifted {
+        return mul(t, other);
+    }
+    // All three gamma values are within range here. `pab / (pa pb)` comes
+    // last, unless the first product leaves the range.
+    let q = div(pab, mul(pa, pb));
+    let first = mul(t, other);
+    if first.is_finite() && first.abs() > k(1e-280) {
+        mul(first, q)
+    } else {
+        mul(mul(t, q), other)
     }
 }
 
