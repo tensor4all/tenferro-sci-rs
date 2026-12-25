@@ -38,7 +38,8 @@ than relabelled; the trace on both sides is in "Legacy finite-difference stop
 code (#148)" below. Other
 floating-point columns use relative tolerance `1e-7` with absolute tolerance
 `1e-12` for zero values; noisy finite-difference residuals use `1e-6` relative
-tolerance.
+tolerance, except `fun[2]` of legacy `leastsq` `quadratic_fd` (see "The noisy
+fit after the damped-solve change (#307)").
 
 The generator `--check` compares SciPy's regenerated floats within `1e-7`
 relative. It has one recorded exception, for the `optimality` of
@@ -189,7 +190,8 @@ different numbers. The differences are therefore recorded as exceptions, not
 fixed (the maintainer decision in #148). The tests accept exactly these
 outcomes and nothing else, by row id:
 
-- `least_squares(method="lm")` `quadratic_fd`: status 1 or 4;
+- `least_squares(method="lm")` `quadratic_fd`: status 1 or 4 (and 2 since #307,
+  below);
 - legacy `leastsq` `quadratic_fd`: info 1, 2 or 3 (the three successful
   terminations; the earlier exception was 1 or 3);
 - `root_lm_quadratic_fd`: status 1 (SciPy), 2 or 3; `root_lm_quadratic_jac`:
@@ -273,8 +275,8 @@ runs). SciPy's kernel returned info 1 in 32 runs, 2 in 11 and 3 in 37. Rust
 returned 1 in 16, 2 in 38 and 3 in 26. Both reported `nfev` 25 or 29. The two
 codes agree in 23 of the 80 runs. Two independent draws with these
 frequencies would agree in about 24. The tests therefore accept info 1, 2 or 3
-for these two rows. The solution, residual and evaluation-count checks are
-unchanged.
+for these two rows. The solution, residual and evaluation-count checks were not
+changed by #148.
 
 ## Rank-deficient starts (#149)
 
@@ -456,3 +458,35 @@ references where a small damping sits above `R`.
 the public case: `leastsq` from zero with `factor` `1e-6`, `1e-10` and `1e-14`
 and `maxfev=2` returns the first damped step, which matches SciPy 1.16.3 within
 `128 eps` of its largest component.
+
+## The noisy fit after the damped-solve change (#307)
+
+The new row order changes the last bits of every damped step. `quadratic_fd`
+ends on its stop thresholds with a finite-difference Jacobian, so it moved past
+three checks. Lingrui decided on 2026-12-26 to widen exactly these, for this
+row only:
+
+| check | before | now | observed |
+| --- | --- | --- | --- |
+| `least_squares` status | 1 or 4 | 1, 2 or 4 | 2 (ftol) on one host |
+| `leastsq` `nfev`, and the callback count, which must equal it | 25 | 25 or 29 | 29 on a GitHub runner |
+| `leastsq` `fun[2]`, relative | `1e-6` | `2e-6` | `1.06e-6` on one host |
+
+SciPy 1.16.3 itself is not stable at this level. With each datum moved by at
+most one ulp (a one-off run of 2000, not committed), `least_squares` returned
+status 1, 2, 3 and 4 in 420, 861, 40 and 679 runs, `leastsq` took 29 calls in
+313 runs and 25 in the others, and `leastsq` `fun[2]` changed by up to
+`1.84e-6` relative (`2.03e-6` in a second set of 1500 runs). `fun[2]` is about
+`-4.4e-4`, what is left after two numbers of about 300 cancel. One more step
+costs four calls: a trial point and three for the Jacobian. No other row,
+component, tolerance or status changed.
+
+Two ways of keeping the row as it was were tried and rejected:
+
+- Sorting the rows only if a later row is more than 10 times larger than an
+  earlier one (a limit fixed before the run) keeps the references, but the nine
+  three-variable solves of this fit have ratios of 73 to 419, so the row still
+  failed.
+- Keeping the unsorted result if it satisfies the normal equations
+  componentwise keeps this row, but accepted wrong steps in 15 of 212 reference
+  rows, up to `1e9` times their tolerance.

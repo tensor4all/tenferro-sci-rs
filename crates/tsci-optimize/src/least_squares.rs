@@ -39,7 +39,10 @@
 //! the reference-data README in `tests/data/minpack` records the traces for the
 //! rows that moved between colmat 0.34.0 and 0.36.0. The damped step orders
 //! the rows of `[R; sqrt(par) D P]` by decreasing size before the pivoted QR, so
-//! that it stays accurate when the damping and `R` differ by many orders. The noisy quadratic
+//! that it stays accurate when the damping and `R` differ by many orders. This
+//! changes the last bits of damped steps: the noisy finite-difference quadratic
+//! can now stop on ftol alone (status 2) in `least_squares`, and take 29 calls
+//! instead of 25 in `leastsq`, depending on the host. The noisy quadratic
 //! callback evaluates `a * (x * x)`, matching the square-first arithmetic in
 //! SciPy's fixture generator. With the same callback arithmetic, the default
 //! modern `least_squares` counts match SciPy, and so does its status with

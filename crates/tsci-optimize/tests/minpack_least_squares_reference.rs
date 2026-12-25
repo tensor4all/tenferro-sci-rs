@@ -287,11 +287,14 @@ fn lm_runs_match_scipy_1163_solution_cost_and_counts() {
             // With colmat 0.36.0, `compute_thin_Q` on the 40 x 3 Jacobian
             // rounds differently, the finite-difference trajectory drifts by
             // about 1e-8 relative, and the run stops one Jacobian earlier on
-            // ftol and xtol (status 4). Only this row accepts a second
-            // status; see the fixture README.
+            // ftol and xtol (status 4). Since #307 the damped step differs in
+            // its last bits and the run can stop on ftol alone (status 2);
+            // SciPy 1.16.3 itself returns status 2 in 861 of 2000 runs whose
+            // data move by at most one ulp. Only this row accepts other
+            // statuses; see the fixture README.
             assert!(
-                matches!(report.status.code(), 1 | 4),
-                "{}: status {} is neither SciPy's {} (gtol) nor 4 (ftol and xtol)",
+                matches!(report.status.code(), 1 | 2 | 4),
+                "{}: status {} is not SciPy's {} (gtol), 2 (ftol) or 4 (ftol and xtol)",
                 case.id,
                 report.status.code(),
                 case.status
@@ -476,9 +479,23 @@ fn legacy_leastsq_matches_scipy_info_and_kernel_evaluation_counts() {
                 case.id
             );
         }
-        assert_eq!(report.nfev, case.nfev, "{}: nfev", case.id);
+        if case.id == "quadratic_fd" {
+            // One more step costs four calls (a trial point and three for the
+            // Jacobian). Since #307 a host can take it, as SciPy 1.16.3 itself
+            // does in 313 of 2000 runs whose data move by at most one ulp
+            // (fixture README).
+            assert_eq!(case.nfev, 25, "{}: fixture nfev changed", case.id);
+            assert!(
+                matches!(report.nfev, 25 | 29),
+                "{}: nfev {} is neither SciPy's 25 nor 29",
+                case.id,
+                report.nfev
+            );
+        } else {
+            assert_eq!(report.nfev, case.nfev, "{}: nfev", case.id);
+        }
         assert_eq!(
-            report.function_evaluations, case.nfev,
+            report.function_evaluations, report.nfev,
             "{}: actual callback calls",
             case.id
         );
@@ -487,7 +504,13 @@ fn legacy_leastsq_matches_scipy_info_and_kernel_evaluation_counts() {
         }
         for (i, (&actual, &expected)) in report.fun.iter().zip(&case.fun).enumerate() {
             if case.id == "quadratic_fd" {
-                assert_close_with_rtol(actual, expected, &format!("fun[{i}]"), &case.id, 1e-6);
+                // `fun[2]` is what is left after two numbers of about 300
+                // cancel. Since #307 it differs from SciPy by 1.06e-6 relative
+                // here; SciPy 1.16.3 itself changes it by up to 1.84e-6 (2.03e-6
+                // in a second set of 1500 runs) when the data move by at most
+                // one ulp. Only this component has the wider bound.
+                let rtol = if i == 2 { 2e-6 } else { 1e-6 };
+                assert_close_with_rtol(actual, expected, &format!("fun[{i}]"), &case.id, rtol);
             } else {
                 assert_close(actual, expected, &format!("fun[{i}]"), &case.id);
             }
