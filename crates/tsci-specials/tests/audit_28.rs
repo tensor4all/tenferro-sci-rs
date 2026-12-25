@@ -157,3 +157,54 @@ fn comparison_rejects_the_old_values() {
     }
     assert!(refdata::error(f64::from_bits(0x19e0a), (want, 0.0), 0.0) > 0.0);
 }
+
+/// `beta` with Γ(a) or Γ(b) near the underflow range and `a + b` at a special
+/// value of Γ: the class and sign of the result (review of the pull request).
+#[cfg(feature = "xprec")]
+#[test]
+fn beta_at_special_values_of_the_sum() {
+    use tsci_specials::{beta, gammasgn, lbeta};
+    use xprec::Df64;
+    let d = Df64::from;
+    let mut failures = Vec::new();
+    // a + b a pole of Γ or zero: B is a zero with the sign of Γ(a) Γ(b).
+    // Inside and outside the range in which a gamma value is shifted.
+    for (a, b) in [
+        (-165.5, 162.5),
+        (162.5, -165.5),
+        (-168.5, 167.5),
+        (-165.5, -2.5),
+        (-159.5, -10.5),
+        (-10.5, 7.5),
+        (-165.5, 165.5),
+        (-169.5, 169.5),
+        (-10.5, 10.5),
+    ] {
+        let got = beta(d(a), d(b)).approx_f64();
+        let sign = (gammasgn(a) * gammasgn(b)).signum();
+        if got != 0.0 || got.signum() != sign {
+            failures.push(format!("beta({a}, {b}) = {got:e}, want {sign} * 0"));
+        }
+        let l = lbeta(d(a), d(b)).approx_f64();
+        if l != f64::NEG_INFINITY {
+            failures.push(format!("lbeta({a}, {b}) = {l:e}, want -inf"));
+        }
+    }
+    // Γ(a + b) overflows (a + b below 1/f64::MAX), a + b next to a pole, and
+    // beyond the range of the direct quotient: a number, as on the f64 path.
+    let tiny = 1e-310;
+    for (a, b) in [
+        (d(-165.5), d(165.5) + d(tiny)),
+        (d(-10.5), d(10.5) + d(tiny)),
+        (d(-165.5), d(162.5) + d(1e-20)),
+        (d(-165.5), d(-10.5)),
+        (d(-165.5), d(340.25)),
+    ] {
+        for (name, got) in [("beta", beta(a, b)), ("lbeta", lbeta(a, b))] {
+            if got.approx_f64().is_nan() {
+                failures.push(format!("{name}({a:?}, {b:?}) is NaN"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
