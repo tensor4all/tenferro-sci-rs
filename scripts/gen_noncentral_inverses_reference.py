@@ -31,7 +31,10 @@ functions 0F1 and 1F1. `nct` roots are certified on a subset by Lenth's series. 
 found at 110 bits and its sign change is confirmed at 150 bits.
 
 Where the distribution function is not monotone in a degrees-of-freedom argument, the
-reference is the smallest root, and a scan below it confirms that there is no smaller one.
+reference is the smallest root. For every row of nctdtridf, ncfdtridfd and ncfdtridfn a scan of
+SciPy's distribution function looks below the root for another one (a row built from a solution
+need not be built from the smallest), which is then solved for in mpmath. For the rows of
+NONMONOTONE a second scan in mpmath confirms that there is no smaller root.
 """
 
 import argparse
@@ -309,6 +312,31 @@ def can_certify(kind, args):
     return 0.5 <= df <= 100 and abs(nc) <= 8 and 0.05 <= abs(t) <= 20
 
 
+# The degrees of freedom of t and F.
+SMALLEST = ("nctdtridf", "ncfdtridfd", "ncfdtridfn")
+
+
+def smaller_root(name, args, ref):
+    """The first interval of a grid (factor 2^(1/8), from 2^-30) below ref in which SciPy's
+    distribution function crosses p, or None. Differences from p below 1e-10 of the smaller
+    tail are ignored: near a limit they are rounding."""
+    kind = INVERSES[name][0]
+    function = getattr(sc, kind)
+    _, p = forward_args(name, args, 0)
+    previous = None
+    steps = int(8 * (math.log2(float(ref)) + 30))
+    for k in range(steps, 0, -1):
+        theta = float(ref) * 2 ** (-k / 8)
+        with sc.errstate(all="ignore"):
+            d = float(function(*forward_args(name, args, theta)[0])) - p
+        if not abs(d) > 1e-10 * min(p, 1 - p):
+            continue
+        if previous is not None and (d < 0) != (previous[1] < 0):
+            return previous[0], theta
+        previous = (theta, d)
+    return None
+
+
 # One row.
 
 
@@ -332,6 +360,11 @@ def row(case):
         kind, t = problem.kind, problem.t
         ref = solve(problem, guess, 0, mp.mpf("1e-19"))
         assert mp.isfinite(ref) and (either or ref > 0), ("no root", name, args, ref)
+        below = smaller_root(name, args, ref) if name in SMALLEST else None
+        if below is not None:
+            ref = solve(problem, mp.sqrt(mp.mpf(below[0]) * below[1]), 0, mp.mpf("1e-19"))
+            assert below[0] <= ref <= below[1], ("smaller root", name, args, below, ref)
+            print(f"smaller root {name} {args}: {mp.nstr(ref, 8)}", file=sys.stderr)
         h = max(abs(ref), mp.mpf("1e-320")) * problem.step
         if either and ref == 0:
             h = mp.mpf("1e-20")
