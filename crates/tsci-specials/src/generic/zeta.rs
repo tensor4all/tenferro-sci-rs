@@ -7,11 +7,15 @@
 //! otherwise s = 1 gives +∞, s < 1 NaN, q a non-positive integer +∞, and q < 0
 //! needs an integer s. For `|s| < 0.1` the Riemann function uses its Taylor
 //! series about 0 (coefficients ζ⁽ⁿ⁾(0)/n! from mpmath).
+//!
+//! For an odd `s` and `q < 0` the terms `(q+k)^-s` on the two sides of zero
+//! cancel next to the half-integers; they are then summed in symmetric pairs
+//! (see `paired`).
 
 use super::gamma::{gamma, lgamma};
 use super::tables::{EULER_MACLAURIN, ZETA_TAYLOR0};
 use super::{add, mul, power_series, sinpi};
-use crate::real::{c, k, Real};
+use crate::real::{c, k, Real, Strategy};
 
 /// `y^-s` for `y != 0`; a negative `y` requires an integer `s`.
 fn pow_neg<T: Real>(y: T, s: T, s_int: Option<i32>) -> T {
@@ -76,10 +80,13 @@ pub(crate) fn zeta<T: Real>(s: T, q: T) -> T {
         };
     }
     if q <= k(FAR_NEGATIVE_Q) {
-        return far_negative(s, q);
+        return paired(s, q);
     }
     if s_is_int && s >= k(HUGE_S) && q < T::zero() {
         return huge_order(s, q);
+    }
+    if s_is_int && q < T::zero() && needs_pairs(s, q) {
+        return paired(s, q);
     }
     let s_int = (s_is_int && s < k(HUGE_S)).then(|| s.approx_f64() as i32);
     let first = pow_neg(q, s, s_int);
@@ -114,34 +121,75 @@ fn huge_order<T: Real>(s: T, q: T) -> T {
     }
 }
 
-/// From here down the direct sum, of length `|q|`, gives way to
-/// [`far_negative`].
+/// From here down the direct sum, of length `|q|`, gives way to [`paired`]
+/// for every integer `s`.
 pub(crate) const FAR_NEGATIVE_Q: f64 = -1024.0;
 
-/// ζ(s, q) for an integer `s >= 2` and a non-integer `q <= -1024`, at a cost
-/// independent of `q`. With `N = ceil(-q)`, `r = q + N` in `(0, 1)` and
-/// `v = 1 - r`, the terms with `q + k < 0` are `(-1)^s (v + i)^-s`, `i < N`,
-/// so (DLMF 25.11.1, 25.11.4)
+/// Within `min(PAIR_WINDOW, 1 / (2 s))` of a half-integer an odd `s` takes
+/// [`paired`] also above [`FAR_NEGATIVE_Q`]. Farther away the direct sum is
+/// well conditioned: the two terms next to zero, at the distances `1/2 - t`
+/// and `1/2 + t`, differ at least by `(5/3)^3` (`s = 3`, `t = 1/8`) and by
+/// `e^2` for a larger `s`, so the sum of the magnitudes is below 1.6 times the
+/// magnitude of their sum.
+const PAIR_WINDOW: f64 = 0.125;
+
+/// `ln(f64::MAX)`, rounded down: a power above `e^709` may overflow.
+const LN_OVERFLOW: f64 = 709.0;
+
+/// Whether the direct sum fails at the integer `s >= 2` and the non-integer
+/// `q < 0`: `s` is odd and `q` is next to a half-integer, where the terms
+/// cancel, or both terms next to zero overflow and give `∞ - ∞`.
+pub(crate) fn needs_pairs<T: Real>(s: T, q: T) -> bool {
+    let odd = (s / k(2.0)).fract() != T::zero();
+    if !odd || q == q.floor() {
+        return false;
+    }
+    let t = (q - (q.floor() + k(0.5))).abs().approx_f64();
+    let s = s.approx_f64();
+    // The farther of the two terms is at the distance 1/2 + t.
+    t <= PAIR_WINDOW.min(0.5 / s) || -s * (0.5 + t).ln() > LN_OVERFLOW
+}
+
+/// ζ(s, q) for an integer `s >= 2` and a non-integer `q < 0`, pairing the
+/// terms symmetrically about zero. With `N = ceil(-q)`, `r = q + N` in
+/// `(0, 1)` and `v = 1 - r`, the terms with `q + k < 0` are
+/// `(-1)^s (v + i)^-s`, `i < N`, so (DLMF 25.11.1, 25.11.4)
 ///
 /// `ζ(s, q) = ζ(s, r) + (-1)^s (ζ(s, v) - ζ(s, 1 - q))`.
 ///
-/// Every function on the right has a positive argument and takes a bounded
-/// number of terms. For an odd `s` the difference `ζ(s, r) - ζ(s, v)` cancels
-/// next to `r = 1/2` and is summed term by term ([`difference`]).
-fn far_negative<T: Real>(s: T, q: T) -> T {
-    let r = q - q.floor();
-    let v = T::one() - r;
+/// Every function on the right has a positive argument, and the cost does not
+/// grow with `|q|` beyond that of `ζ(s, 1 - q)`. For an odd `s` the
+/// difference `ζ(s, r) - ζ(s, v)` cancels next to `r = 1/2` and is summed pair
+/// by pair ([`difference`]) from `t = q - floor(q) - 1/2`, the distance from
+/// the half-integer, which is exact there: `r = 1/2 + t`, `v = 1/2 - t`,
+/// `v - r = -2t`. (For `q` in `(-1/2, 0)`, `q + 1` itself would be rounded.)
+///
+/// The error is at most about `(s + 16) ε (|ζ(s, q)| + 2 ζ(s, 1 - q))`: the
+/// only subtraction left is between the difference and `ζ(s, 1 - q)`. That is
+/// within what the condition number with respect to `q`,
+/// `|q ∂ζ/∂q| = |q| s ζ(s + 1, q)`, allows. `ζ(s, q)` decreases from `+∞` to
+/// `-∞` between two negative integers for an odd `s`; next to that zero only
+/// the absolute part of the bound is small.
+fn paired<T: Real>(s: T, q: T) -> T {
+    let t = q - (q.floor() + k(0.5));
+    let r = k::<T>(0.5) + t;
+    let v = k::<T>(0.5) - t;
     let far = T::one() - q;
     if (s / k(2.0)).fract() == T::zero() {
         add(zeta(s, r), add(zeta(s, v), -zeta(s, far)))
     } else {
-        add(difference(s, r, v), zeta(s, far))
+        // Above the switch `f64` takes the powers of the pairs from libm:
+        // `powi` is off by up to about `s` units, more than the direct sum
+        // that this replaces at the edge of the window.
+        let libm = T::STRATEGY == Strategy::F64Kernels && q > k(FAR_NEGATIVE_Q);
+        add(difference(s, r, v, -t - t, libm), zeta(s, far))
     }
 }
 
 /// `a^-p - b^-p` for `a, b > 0` with `d = b - a` given exactly, to full
-/// relative accuracy also where `a` and `b` are close.
-fn power_difference<T: Real>(a: T, b: T, d: T, p: T) -> T {
+/// relative accuracy also where `a` and `b` are close. With `libm` the power is
+/// the type's `powf` instead of [`pow_neg`].
+fn power_difference<T: Real>(a: T, b: T, d: T, p: T, libm: bool) -> T {
     let p_int = (p == p.floor() && p < k(1e9)).then(|| p.approx_f64() as i32);
     // Factor out the larger of the two powers, that of the smaller base.
     let (base, d, sign) = if d >= T::zero() {
@@ -154,7 +202,11 @@ fn power_difference<T: Real>(a: T, b: T, d: T, p: T) -> T {
         return T::zero();
     }
     let one_minus_ratio = -(-mul(p, (d / base).ln_1p())).exp_m1();
-    let power = pow_neg(base, p, p_int);
+    let power = if libm {
+        base.powf(-p)
+    } else {
+        pow_neg(base, p, p_int)
+    };
     if power.is_finite() {
         return mul(sign, mul(power, one_minus_ratio));
     }
@@ -166,17 +218,17 @@ fn power_difference<T: Real>(a: T, b: T, d: T, p: T) -> T {
     mul(sign, mul(mul(one_minus_ratio, first), second))
 }
 
-/// `ζ(s, r) - ζ(s, v)` for `r, v` in `(0, 1)` and `s > 1`: the differences of
-/// the terms, then of the Euler–Maclaurin tails.
-fn difference<T: Real>(s: T, r: T, v: T) -> T {
+/// `ζ(s, r) - ζ(s, v)` for `r, v` in `(0, 1)` and `s > 1`, with `d = v - r`
+/// given exactly: the differences of the terms, then of the Euler–Maclaurin
+/// tails.
+fn difference<T: Real>(s: T, r: T, v: T, d: T, libm: bool) -> T {
     let eps = T::epsilon();
-    let d = v - r;
     let target = s.max(k(25.0));
     let sm1 = s - T::one();
     let (mut a, mut b) = (r, v);
     let mut sum = T::zero();
     while a < target {
-        let t = power_difference(a, b, d, s);
+        let t = power_difference(a, b, d, s, libm);
         if !t.is_finite() {
             // The first difference overflowed: it decides the result.
             return t;
@@ -189,14 +241,14 @@ fn difference<T: Real>(s: T, r: T, v: T) -> T {
             return sum;
         }
     }
-    let lead = power_difference(a, b, d, sm1) / sm1;
-    sum = sum + lead + power_difference(a, b, d, s) / k(2.0);
+    let lead = power_difference(a, b, d, sm1, libm) / sm1;
+    sum = sum + lead + power_difference(a, b, d, s, libm) / k(2.0);
     // (s)_{2j-1} and the exponent s + 2j - 1.
     let mut rising = s;
     let mut j = 0.0;
     for &cf in &EULER_MACLAURIN {
         let p = s + k(2.0 * j + 1.0);
-        let term = c::<T>(cf) * mul(rising, power_difference(a, b, d, p));
+        let term = c::<T>(cf) * mul(rising, power_difference(a, b, d, p, libm));
         sum = sum + term;
         if term.abs() <= eps * sum.abs() {
             break;
@@ -226,7 +278,9 @@ fn euler_maclaurin<T: Real>(s: T, q: T, target: T, s_int: Option<i32>) -> T {
         if t.is_nan() {
             return t;
         }
-        sum = sum + t;
+        // `add`, not `+`: a term next to zero can overflow after finite ones
+        // (`q < 0`), where a raw double-double sum becomes NaN.
+        sum = add(sum, t);
         a = a + T::one();
         if t.abs() <= eps * sum.abs() && a > T::zero() {
             // The remaining terms, including the tail ~ a^(1-s)/(s-1), are below eps.
@@ -235,6 +289,10 @@ fn euler_maclaurin<T: Real>(s: T, q: T, target: T, s_int: Option<i32>) -> T {
                 return sum;
             }
         }
+    }
+    if !sum.approx_f64().is_finite() {
+        // An overflowed term: the tail would only turn it into NaN.
+        return sum;
     }
 
     // Tail: a^(1-s)/(s-1) + a^-s/2 + Σ_j B_{2j}/(2j)! (s)_{2j-1} a^(-s-2j+1).
@@ -362,6 +420,23 @@ mod tests {
         let v = zeta(k::<T>(s), k::<T>(q));
         assert!(!v.is_nan(), "zeta({s}, {q})");
         work::POWERS.with(|n| n.get())
+    }
+
+    /// Next to a half-integer an odd `s` takes the paired sum, whose cost is
+    /// bounded also below the switch at `q = -1024`.
+    #[test]
+    fn near_half_integers_take_bounded_work() {
+        for s in [3.0, 13.0, 101.0, 2001.0, 1e8 + 1.0] {
+            for q in [-0.5, -10.5000001, -177.5, -1023.5, -1023.5001] {
+                let f = powers::<f64>(s, q);
+                assert!(f <= 600, "zeta({s}, {q}): {f} powers");
+                #[cfg(feature = "xprec")]
+                {
+                    let d = powers::<xprec::Df64>(s, q);
+                    assert!(d <= 600, "Df64 zeta({s}, {q}): {d} powers");
+                }
+            }
+        }
     }
 
     /// The number of terms does not grow with `|q|`.
