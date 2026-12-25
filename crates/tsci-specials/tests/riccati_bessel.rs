@@ -23,38 +23,51 @@ fn at<T: Real>(i: usize, n: usize, x: T) -> [T; 4] {
     [u[i], du[i], v[i], dv[i]]
 }
 
-/// `|got - want|` over `tol scale` beyond `4 + n/x` smallest subnormals; infinite where one of the
-/// two is not finite and they differ.
-fn error<T: Real>(got: T, want: T, scale: f64, tol: f64, n: usize, x: f64) -> f64 {
+/// The rows of the reference file: `n`, `x` (two words), then value (two words) and scale for each
+/// of [`NAMES`].
+fn rows() -> Vec<Vec<f64>> {
+    include_str!("data/riccati_bessel.csv")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .skip(1)
+        .map(|l| {
+            let r: Vec<f64> = l.split(',').map(|s| s.parse().unwrap()).collect();
+            assert_eq!(r.len(), 15);
+            r
+        })
+        .collect()
+}
+
+/// `|got - want|` over `tol scale`; infinite where one of the two is not finite and they differ.
+///
+/// Below the range in which every word of `T` is normal, one smallest subnormal is allowed, but
+/// never a zero or a wrong sign.
+fn error<T: Real>(got: T, want: T, scale: f64, tol: f64) -> f64 {
     let (g, w) = (got.approx_f64(), want.approx_f64());
     if !g.is_finite() || !w.is_finite() {
         return if g == w { 0.0 } else { f64::INFINITY };
     }
-    let floor = (4.0 + n as f64 / x) * f64::from_bits(1);
     let d = (got - want).abs().approx_f64();
-    if d <= floor {
-        0.0
-    } else {
-        (d - floor) / scale / tol
+    if d == 0.0 {
+        return 0.0;
     }
+    let normal = f64::MIN_POSITIVE / if tol < EPS_F64 { EPS_F64 } else { 1.0 };
+    if d <= f64::from_bits(1) && w.abs() < normal && g != 0.0 && (g < 0.0) == (w < 0.0) {
+        return 0.0;
+    }
+    d / scale / tol
 }
 
 fn compare<T: Real>(what: &str, eps: f64, words: usize, perturb: f64) -> Vec<String> {
     let mut fails = vec![];
     let mut worst = [(0.0, 0, 0.0); 4];
-    let mut rows = 0;
-    for l in include_str!("data/riccati_bessel.csv")
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .skip(1)
-    {
-        let r: Vec<f64> = l.split(',').map(|s| s.parse().unwrap()).collect();
-        assert_eq!(r.len(), 15);
+    let mut count = 0;
+    for r in rows() {
         let n = r[0] as usize;
         if words == 1 && r[2] != 0.0 {
             continue;
         }
-        rows += 1;
+        count += 1;
         let x = T::from_dd(r[1], r[2]);
         for size in [n, n + 1, 2 * n + 40] {
             for (f, got) in at(n, size, x).into_iter().enumerate() {
@@ -65,7 +78,7 @@ fn compare<T: Real>(what: &str, eps: f64, words: usize, perturb: f64) -> Vec<Str
                     got + got * T::from_dd(perturb, 0.0)
                 };
                 let tol = eps * (8.0 + n as f64);
-                let e = error(got, T::from_dd(want.0, want.1), scale, tol, n, r[1]);
+                let e = error(got, T::from_dd(want.0, want.1), scale, tol);
                 if e > worst[f].0 {
                     worst[f] = (e, n, r[1]);
                 }
@@ -78,8 +91,8 @@ fn compare<T: Real>(what: &str, eps: f64, words: usize, perturb: f64) -> Vec<Str
             }
         }
     }
-    assert!(rows > 900, "{what}: only {rows} rows");
-    println!("{what}: {rows} rows; worst (fraction of the tolerance, n, x): {worst:?}");
+    assert!(count > 900, "{what}: only {count} rows");
+    println!("{what}: {count} rows; worst (fraction of the tolerance, n, x): {worst:?}");
     fails
 }
 
@@ -102,9 +115,49 @@ fn comparison_rejects_wrong_results() {
     for name in NAMES {
         assert!(fails.iter().any(|f| f.starts_with(&format!("{name} "))));
     }
-    assert!(error(0.0, 1e-300, 1e-300, 1e-14, 1, 1.0) > 1.0);
-    assert!(error(f64::INFINITY, 1e308, 1e308, 1e-14, 1, 1.0) > 1.0);
-    assert!(error(f64::NAN, 1.0, 1.0, 1e-14, 1, 1.0) > 1.0);
+    assert!(error(0.0, 1e-300, 1e-300, 1e-14) > 1.0);
+    assert!(error(f64::INFINITY, 1e308, 1e308, 1e-14) > 1.0);
+    assert!(error(f64::NAN, 1.0, 1.0, 1e-14) > 1.0);
+    assert!(error(5e-324, 1e-323, 1e-323, 1e-14) <= 1.0);
+    rejects_on_every_row::<f64>(EPS_F64);
+    #[cfg(feature = "xprec")]
+    rejects_on_every_row::<xprec::Df64>(EPS_DF64);
+}
+
+/// Every reference value, also the subnormal ones and those at tiny `x`, rejects three times its
+/// tolerance, and a zero, a wrong sign and a large value.
+fn rejects_on_every_row<T: Real>(eps: f64) {
+    let mut subnormal = 0;
+    for r in rows() {
+        let tol = eps * (8.0 + r[0]);
+        for f in 0..4 {
+            let (want, scale) = (T::from_dd(r[3 + 3 * f], r[4 + 3 * f]), r[5 + 3 * f]);
+            let w = want.approx_f64();
+            if !w.is_finite() {
+                continue;
+            }
+            let row = format!("{} n = {}, x = {:e}", NAMES[f], r[0], r[1]);
+            // At least 3 smallest subnormals: `3 tol scale` can underflow.
+            let off = T::from_dd((3.0 * tol * scale).max(3.0 * f64::from_bits(1)), 0.0);
+            for wrong in [want + off, want - off] {
+                // An offset below the rounding of `want` or of the scale cannot be seen.
+                if (wrong - want).abs().approx_f64() > 2.0 * tol * scale {
+                    assert!(
+                        error(wrong, want, scale, tol) > 1.0,
+                        "{row}: off by {off:?}"
+                    );
+                }
+            }
+            if w.abs() > 2.0 * tol * scale {
+                let far = T::from_dd(if w.abs() < 1e200 { 1e300 } else { 1.0 }, 0.0);
+                for wrong in [T::zero(), -want, far] {
+                    assert!(error(wrong, want, scale, tol) > 1.0, "{row}: {wrong:?}");
+                }
+                subnormal += usize::from(w.abs() < f64::MIN_POSITIVE);
+            }
+        }
+    }
+    assert!(subnormal >= 5, "only {subnormal} subnormal values");
 }
 
 /// `u v' - u' v = 1` for every order of one array, relative to the size of the products.
@@ -176,6 +229,13 @@ fn special_values<T: Real>() {
     assert!(u[2..].iter().chain(&du[2..]).all(|&v| v == zero));
     let (v, dv) = riccati_yn(400, T::from_dd(0.1, 0.0));
     assert!(v[250..].iter().all(|&v| v == -inf) && dv[250..].iter().all(|&v| v == inf));
+    let (v, dv) = riccati_yn(400, T::from_dd(-0.1, 0.0));
+    for i in 250..=400 {
+        assert_eq!(
+            (v[i], dv[i]),
+            (signed(i % 2 == 1, inf), signed(i % 2 == 0, -inf))
+        );
+    }
 }
 
 #[test]

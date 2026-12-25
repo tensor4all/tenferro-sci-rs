@@ -184,8 +184,8 @@ pub fn spherical_kn_derivative<T: Real>(n: i64, x: T) -> T {
 /// **Accuracy** (tested against high-precision references up to order 2500, `ε = 2^-52` for `f64`
 /// and `2^-104` for `Df64`): `(8 + i) ε M`, where `M = abs(u_i)` for `x <= i + 1/2` and
 /// `M = sqrt(u_i^2 + v_i^2)` beyond, `v_i = x y_i(x)`: relative where `u_i` is monotonic, absolute
-/// next to the zeros. For a derivative `M` is the sum of those of `u_i` and `u_i'`. Subnormal
-/// results add `4 + i/x` units of the smallest subnormal.
+/// next to the zeros. For a derivative `M` is the sum of those of `u_i` and `u_i'`. Results
+/// below `2^-1022` (`f64`) or `2^-970` (`Df64`) add one smallest subnormal.
 ///
 /// **Work:** about `2n` recurrence steps, a few hundred more next to `x = n`.
 ///
@@ -210,8 +210,8 @@ pub fn riccati_jn<T: Real>(n: usize, x: T) -> (Vec<T>, Vec<T>) {
 /// sign in the definition.
 ///
 /// Real `x` of either sign, `v_i(-x) = (-1)^i v_i(x)`. At `x = 0` (of either sign) the limits from
-/// the right: `v_0 = -1`, `v_0' = 0`, and `-∞` and `+∞` for `i >= 1`, also on overflow for
-/// `x > 0`. NaN as [`riccati_jn`]. SciPy returns `-1e300` and `1e300` for these infinities, and
+/// the right: `v_0 = -1`, `v_0' = 0`, and `-∞` and `+∞` for `i >= 1`. Overflow gives the same
+/// infinities for `x > 0`, and for `x < 0` those with the signs of the reflection. NaN as [`riccati_jn`]. SciPy returns `-1e300` and `1e300` for these infinities, and
 /// also for every `x < 0` (`docs/upstream-issues.md`).
 ///
 /// Accuracy as [`riccati_jn`], with the roles of `u_i` and `v_i` exchanged. **Work:** `n`
