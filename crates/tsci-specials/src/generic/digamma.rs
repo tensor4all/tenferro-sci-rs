@@ -6,12 +6,11 @@
 //! series about the zero near -0.504 follows xsf's `digamma`; the series about
 //! the positive zero replaces xsf's rational approximation on [1, 2].
 
-use super::cotpi;
-use super::power_series;
 use super::tables::{
     DIGAMMA_ASY, DIGAMMA_NEGROOT, DIGAMMA_NEGROOT_VAL, DIGAMMA_NEG_TAYLOR, DIGAMMA_POSROOT,
-    DIGAMMA_POSROOT_VAL, DIGAMMA_POS_TAYLOR,
+    DIGAMMA_POSROOT_VAL, DIGAMMA_POS_TAYLOR, EULER_GAMMA,
 };
+use super::{add, cotpi, div_tiny, ln, power_series};
 use crate::real::{c, k, Real};
 
 /// The asymptotic series is used from here on.
@@ -24,6 +23,11 @@ const NEG_RADIUS: f64 = 0.25;
 
 /// ψ(x) for x >= ASY_MIN: `ln x - 1/(2x) - Σ B_{2k} / (2k x^{2k})`.
 fn digamma_asy<T: Real>(x: T) -> T {
+    // From 2^900 on the corrections are below 1e-270 of ln x, and the
+    // double-double `recip` and `ln` fail near `f64::MAX`.
+    if x > k(2.0_f64.powi(900)) {
+        return ln(x);
+    }
     let eps = T::epsilon();
     // 1/x² as (1/x)², which does not overflow for large x.
     let xi = x.recip();
@@ -64,6 +68,13 @@ pub(crate) fn digamma<T: Real>(x: T) -> T {
     }
     if x < T::zero() && x == x.floor() {
         return T::nan();
+    }
+
+    if x.abs() < k(2.0_f64.powi(-1000)) {
+        // ψ(x) = -1/x - γ + O(x); the double-double 1/x fails here.
+        let pole = div_tiny(T::one(), x.abs());
+        let pole = if x > T::zero() { -pole } else { pole };
+        return add(pole, -c::<T>(EULER_GAMMA));
     }
 
     let pos = c::<T>(DIGAMMA_POSROOT);

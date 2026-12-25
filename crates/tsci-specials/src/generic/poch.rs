@@ -20,7 +20,7 @@
 //! non-positive integer and `a + m` is not, and `+∞` the other way round.
 
 use super::gamma::{gammasgn, lgamma, lgamma_diff_large, STIRLING_MIN};
-use super::{add, div, mul, sinpi};
+use super::{add, div, ldexp, mul, sinpi};
 use crate::real::{k, Real};
 use crate::xsf;
 
@@ -46,15 +46,32 @@ fn sinpi_sum<T: Real>(a: T, m: T) -> T {
     }
 }
 
-/// `exp(l)` that returns `+∞` instead of NaN on overflow (double-double
-/// reports the overflow of `exp` as NaN).
+/// [`exp_sat`](super::exp_sat), and 0 below the smallest subnormal.
 fn exp_sat<T: Real>(l: T) -> T {
-    if l.approx_f64() > 709.7 {
-        T::infinity()
-    } else if l.approx_f64() < -745.0 {
+    if l.approx_f64() < -745.0 {
         T::zero()
     } else {
-        l.exp()
+        super::exp_sat(l)
+    }
+}
+
+/// The running product of the reduction is `r 2^e`, so that it can pass through
+/// values beyond the range of the type and come back:
+/// `(-172 + 2^-1050)_344` is 2.2e304, and its first 171 factors give 171!.
+/// Once `|e|` passes this, no factor can bring the product back: all but the
+/// two next to zero have magnitude at least 1 (or at most 1 when dividing), and
+/// those two change it by at most 2^±1100 each.
+const EXPONENT_LIMIT: i32 = 3400;
+
+/// `x` moved by `2^∓600` into `[2^-500, 2^500]`, and the exponent removed.
+fn split<T: Real>(x: T) -> (T, i32) {
+    let h = x.approx_f64().abs();
+    if h > 2.0_f64.powi(500) && h.is_finite() {
+        (x * k::<T>(2.0_f64.powi(-600)), 600)
+    } else if h < 2.0_f64.powi(-500) && h != 0.0 {
+        (x * k::<T>(2.0_f64.powi(600)), -600)
+    } else {
+        (x, 0)
     }
 }
 
@@ -107,6 +124,7 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
     }
     let one = T::one();
     let mut r = one;
+    let mut e = 0_i32;
     let m0 = m;
     let mut m = m;
 
@@ -116,8 +134,11 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
             break;
         }
         m = m - one;
-        r = mul(r, a + m);
-        if !r.is_finite() || r == T::zero() {
+        let (f, fe) = split(a + m);
+        let (next, ne) = split(mul(r, f));
+        r = next;
+        e += fe + ne;
+        if !r.is_finite() || r == T::zero() || e.abs() > EXPONENT_LIMIT {
             break;
         }
     }
@@ -125,9 +146,12 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
         if a + m == T::zero() {
             break;
         }
-        r = div(r, a + m);
+        let (f, fe) = split(a + m);
+        let (next, ne) = split(div(r, f));
+        r = next;
+        e += ne - fe;
         m = m + one;
-        if !r.is_finite() || r == T::zero() {
+        if !r.is_finite() || r == T::zero() || e.abs() > EXPONENT_LIMIT {
             break;
         }
     }
@@ -135,6 +159,18 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
     if !r.is_finite() || r == T::zero() {
         return extreme(a, m, m0, r);
     }
+    if e.abs() > EXPONENT_LIMIT {
+        let huge = if e > 0 { T::infinity() } else { T::zero() };
+        // Not a product: `∞ * 1` is NaN in double-double.
+        let signed = if r < T::zero() { -huge } else { huge };
+        return extreme(a, m, m0, signed);
+    }
+    ldexp(times_remainder(a, m, r), e)
+}
+
+/// `r (a)_m` for the reduced `|m| < 1` (or `a + m = 1`, or `a + m = 0`).
+fn times_remainder<T: Real>(a: T, m: T, r: T) -> T {
+    let one = T::one();
     if m == T::zero() {
         return r;
     }

@@ -22,7 +22,7 @@
 use super::beta::{beta, lbeta};
 use super::gamma::{gamma, gammasgn};
 use super::poch::poch;
-use super::{div, mul, sinpi};
+use super::{div, exp_sat, ln, mul, sinpi};
 use crate::real::{k, Real};
 use crate::xsf;
 
@@ -70,11 +70,7 @@ pub(crate) fn binom<T: Real>(n: T, kk: T) -> T {
 
     if n >= k::<T>(1e10) * kk && kk > zero {
         let l = -lbeta(one + n - kk, one + kk) - (n + one).ln();
-        return if l.approx_f64() > 709.7 {
-            T::infinity()
-        } else {
-            l.exp()
-        };
+        return exp_sat(l);
     }
     if kk > k::<T>(1e8) * n.abs() {
         // C(n, k) = Γ(n+1) sin(π(k-n)) / (π (k-n)_{n+1}). The Pochhammer
@@ -97,6 +93,11 @@ pub(crate) fn binom<T: Real>(n: T, kk: T) -> T {
         }
         return div(g, poch(a, m));
     }
+    if kk == kk.floor()
+        && let Some(v) = next_to_pole(n, kk)
+    {
+        return v;
+    }
     if kk > -one && kk < k(PRODUCT_MAX) {
         let p = poch(one + n - kk, kk);
         if p.is_finite() {
@@ -113,9 +114,53 @@ pub(crate) fn binom<T: Real>(n: T, kk: T) -> T {
     let l = -lbeta(a, b) - (n + one).abs().ln();
     let sign = mul(gammasgn(a), mul(gammasgn(b), gammasgn(a + b)));
     let sign = mul(sign, if n + one < zero { -one } else { one });
-    if l.approx_f64() > 709.7 {
-        mul(sign, T::infinity())
-    } else {
-        mul(sign, l.exp())
+    mul(sign, exp_sat(l))
+}
+
+/// `C(n, k)` for an integer `k` where `n - k + 1` is negative and its rounding
+/// loses the distance from the pole of Γ (`binom(20 - 2^-100, 171)`), else
+/// `None`. With `s = sin(π(k - n))`, taken from the exact distance of `n` from
+/// an integer (used only within 0.01 of one): `C = s B(n+1, k-n) / π` for `n > -1`, and
+/// `C = s / (sin(-πn) (k-n) B(-n, k+1))` for `n < 0` (DLMF 5.5.3).
+fn next_to_pole<T: Real>(n: T, kk: T) -> Option<T> {
+    let one = T::one();
+    let a = one + n - kk;
+    if !(a < k(0.5) && kk > -one) {
+        return None;
     }
+    let delta = n - n.round();
+    let mut error = delta - (a - a.round());
+    error = error - error.round();
+    // Only next to a pole, and only where the rounding matters.
+    if delta.abs() > k(0.01) || error.abs() <= k::<T>(256.0) * T::epsilon() * delta.abs() {
+        return None;
+    }
+    // sin(π(k - n)) = ±sin(πδ): + when the integer nearest n - k + 1 is even.
+    let m = n.round() - kk + one;
+    let s = sinpi(delta);
+    let s = if (m / k(2.0)).fract() == T::zero() {
+        s
+    } else {
+        -s
+    };
+    let (factor, x, y) = if n > -one {
+        (div(s, T::PI()), n + one, kk - n)
+    } else {
+        (div(div(s, -sinpi(n)), kk - n), -n, kk + one)
+    };
+    let b = beta(x, y);
+    let normal = b.approx_f64().is_normal();
+    Some(if n > -one {
+        if normal {
+            mul(factor, b)
+        } else {
+            let v = exp_sat(lbeta(x, y) + ln(factor.abs()));
+            mul(v, one.copysign(factor))
+        }
+    } else if normal {
+        div(factor, b)
+    } else {
+        let v = exp_sat(ln(factor.abs()) - lbeta(x, y));
+        mul(v, one.copysign(factor))
+    })
 }

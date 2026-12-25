@@ -4,7 +4,7 @@
 //! series of ln Γ(1+z)) and 5.11.1 / 5.11.3 (Stirling series).
 
 use super::tables::{EULER_GAMMA, LN_PI, LN_SQRT_2PI, SQRT_2PI, STIRLING, ZETA_M1};
-use super::{div, ldexp, ln, mul, sinpi};
+use super::{add, div, div_tiny, ldexp, ln, mul, sinpi};
 use crate::real::{c, k, Real};
 
 /// Below this, Stirling's series is not used.
@@ -206,8 +206,11 @@ pub(crate) fn gamma<T: Real>(x: T) -> T {
     }
     if x.abs() < k(1e-20) {
         // DLMF 5.7.1: Γ(x) = 1/x - γ + O(x). Avoids sin(πx), whose low word
-        // underflows for tiny x.
-        return x.recip() - c::<T>(EULER_GAMMA);
+        // underflows for tiny x. `div_tiny`: the double-double 1/x fails
+        // below 2^-1000, where Γ(x) may also overflow.
+        let pole = div_tiny(T::one(), x.abs());
+        let pole = if x > T::zero() { pole } else { -pole };
+        return add(pole, -c::<T>(EULER_GAMMA));
     }
     if x >= k(0.5) {
         return gamma_pos(x);
@@ -292,14 +295,15 @@ pub(crate) fn lgamma_diff_large<T: Real>(a: T, b: T) -> T {
     // (a+b-½)ln(a+b) - (a-½)ln a - b = (a-½) ln(1 + b/a) + b ln(a+b) - b.
     let half = k::<T>(0.5);
     let ab = a + b;
-    let r = b / a;
+    // `div` and `ln`: the raw double-double operations fail near `f64::MAX`.
+    let r = div(b, a);
     let lead = if r.abs() < k(1e-30) {
         // (a-½) ln(1+r) = b - r/2 + O(a r²); r itself may be subnormal.
         b - half * r
     } else {
         (a - half) * r.ln_1p()
     };
-    lead + b * (a.ln() + r.ln_1p()) - b + (stirling_tail(ab) - stirling_tail(a))
+    lead + b * (ln(a) + r.ln_1p()) - b + (stirling_tail(ab) - stirling_tail(a))
 }
 
 /// ln B(a, b) for `a, b >= STIRLING_MIN`, from the Stirling series of all
@@ -307,11 +311,18 @@ pub(crate) fn lgamma_diff_large<T: Real>(a: T, b: T) -> T {
 /// `(a-½) ln(a/(a+b)) + (b-½) ln(b/(a+b)) - ½ ln(a+b) + ln√(2π) + S(a) + S(b) - S(a+b)`.
 pub(crate) fn lbeta_large<T: Real>(a: T, b: T) -> T {
     let half = k::<T>(0.5);
-    let r = b / a;
+    let r = div(b, a);
     let l1p = r.ln_1p(); // ln((a+b)/a)
-    let ln_ab = a.ln() + l1p;
-    let t_a = -(a - half) * l1p;
-    let t_b = (b - half) * (ln(r) - l1p);
+    let ln_ab = ln(a) + l1p;
+    // As in `lgamma_diff_large`: for a tiny r = b/a, whose low word is in the
+    // subnormal range or gone, (a-½) ln(1+r) = b - r/2 + O(a r²) and
+    // ln r = ln b - ln a.
+    let (t_a, ln_r) = if r.abs() < k(1e-30) {
+        (half * r - b, ln(b) - ln(a))
+    } else {
+        (-(a - half) * l1p, ln(r))
+    };
+    let t_b = (b - half) * (ln_r - l1p);
     let ab = a + b;
     let s_ab = if ab.is_finite() {
         stirling_tail(ab)
