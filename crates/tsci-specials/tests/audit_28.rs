@@ -250,3 +250,48 @@ fn poch_tiny_a_and_zeta_tiny_negative_q() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `a + b` a pole of Γ or zero with arguments beyond the range of the direct
+/// quotient: B = 0, `ln|B|` = -∞, and `binom` as on the `f64` path.
+#[cfg(feature = "xprec")]
+#[test]
+fn beta_at_a_pole_of_the_sum_beyond_the_direct_range() {
+    use tsci_specials::{beta, binom, lbeta};
+    use xprec::Df64;
+    let d = Df64::from;
+    let mut failures = Vec::new();
+    for (x, y) in [
+        (-173.5, 166.5),
+        (-176.5, 168.5),
+        (-171.5, 163.5),
+        (-174.5, 171.5),
+        (-180.5, 175.5),
+        (-200.5, 193.5),
+        (-175.5, 175.5),
+        (-200.5, 200.5),
+    ] {
+        for (a, b) in [(x, y), (y, x)] {
+            let got = beta(d(a), d(b)).approx_f64();
+            if got != 0.0 || beta(a, b) != 0.0 {
+                failures.push(format!("beta({a}, {b}) = {got:e}, f64 {:e}", beta(a, b)));
+            }
+            let l = lbeta(d(a), d(b)).approx_f64();
+            if l != f64::NEG_INFINITY || lbeta(a, b) != f64::NEG_INFINITY {
+                failures.push(format!("lbeta({a}, {b}) = {l:e}, f64 {:e}", lbeta(a, b)));
+            }
+            // `binom` of the same arguments, and the one that is 1/((n+1) B(a, b)).
+            for (n, k) in [(a, b), (a + b - 2.0, b - 1.0)] {
+                let (got, want) = (binom(d(n), d(k)).approx_f64(), binom(n, k));
+                let same = if want.is_nan() {
+                    got.is_nan()
+                } else {
+                    got == want || (got / want - 1.0).abs() < 1e-10
+                };
+                if !same {
+                    failures.push(format!("binom({n}, {k}) = {got:e}, f64 {want:e}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -166,12 +166,12 @@ pub(crate) fn beta<T: Real>(a: T, b: T) -> T {
     if l.is_nan() {
         return l;
     }
-    let e = if l == T::neg_infinity() {
-        T::zero()
-    } else {
-        l.exp()
-    };
-    mul(sign, e)
+    if l == T::neg_infinity() {
+        // a + b at a pole of Γ: B = 0. The sign is not formed there (Γ has
+        // none at a pole), so it must not enter the result.
+        return T::zero();
+    }
+    mul(sign, l.exp())
 }
 
 pub(crate) fn lbeta<T: Real>(a: T, b: T) -> T {
