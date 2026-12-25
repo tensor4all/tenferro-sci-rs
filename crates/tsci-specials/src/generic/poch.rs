@@ -167,8 +167,9 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
     }
     let value = times_remainder(a, m, r, &mut e);
     let out = ldexp(value, e);
-    // A scaled product loses the sign of zero in double-double.
-    if out == T::zero() && value < T::zero() {
+    // A scaled product loses the sign of zero in double-double. Restored for a
+    // tiny `a`, whose exponent is kept in `e`.
+    if out == T::zero() && value < T::zero() && a.abs() < k(TINY_A) {
         -T::zero()
     } else {
         out
