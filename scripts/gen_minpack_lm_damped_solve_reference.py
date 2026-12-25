@@ -35,6 +35,7 @@ further ``4 n eps`` covers the norm of ``w``.
 from __future__ import annotations
 
 import argparse
+import datetime
 import platform
 import random
 import sys
@@ -253,7 +254,7 @@ def render():
     lines = [
         "# Damped LM solve references (#307), see scripts/gen_minpack_lm_damped_solve_reference.py.",
         f"# Python {platform.python_version()}, mpmath {mpmath.__version__}; exact rational M^-1, square roots at 60 and 120 digits.",
-        "# Generated 2026-12-25.",
+        f"# Generated {datetime.date.today().isoformat()}.",
         "# name|R column-major|d|b|c|y|y tolerance|t|t tolerance",
     ]
     for name, r, d, b, c in cases():
