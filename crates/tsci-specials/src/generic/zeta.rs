@@ -126,8 +126,21 @@ fn power_difference<T: Real>(a: T, b: T, d: T, p: T) -> T {
     } else {
         (b, -d, -T::one())
     };
+    if d == T::zero() {
+        // Not the formula below: the power may overflow, and `∞ * 0` is NaN.
+        return T::zero();
+    }
     let one_minus_ratio = -(-mul(p, (d / base).ln_1p())).exp_m1();
-    mul(sign, mul(pow_neg(base, p, p_int), one_minus_ratio))
+    let power = pow_neg(base, p, p_int);
+    if power.is_finite() {
+        return mul(sign, mul(power, one_minus_ratio));
+    }
+    // The power overflows although the difference may not: take it in halves.
+    let half = (p * k(0.5)).floor();
+    let half_int = |h: T| p_int.map(|_| h.approx_f64() as i32);
+    let first = pow_neg(base, half, half_int(half));
+    let second = pow_neg(base, p - half, half_int(p - half));
+    mul(sign, mul(mul(one_minus_ratio, first), second))
 }
 
 /// `ζ(s, r) - ζ(s, v)` for `r, v` in `(0, 1)` and `s > 1`: the differences of
