@@ -216,7 +216,7 @@
 //! | `kv(v, x)`, `kve(v, x)` (`cyl_bessel_k`, `cyl_bessel_ke`) | [`kv`], [`kve`] | `f64`: AMOS within its range, else as [`iv`]; `Df64`: own arithmetic. Bound of [`iv`] |
 //! | `lmbda(v, x)` | [`lmbda`] | Both arrays; f64 and Df64; even in `x`, so negative `x` is accepted; bound in [`lmbda`] |
 //! | `jv(v,x)` (`cyl_bessel_j`) | [`jv`] | Real inputs, f64 and Df64; condition-aware reference-grid bound and zero conventions in [`jv`] |
-//! | `jvp(v, x, n)` | [`jvp`] | Real inputs, f64 and Df64; the bounds of [`jv`] for the `n + 1` terms of DLMF 10.6.7, absolute where they cancel (see [`jvp`]); `n <= 1023` |
+//! | `jvp(v, x, n)` | [`jvp`] | Real inputs, f64 and Df64; the bounds of [`jv`] for the `n + 1` terms of DLMF 10.6.7, absolute where they cancel (see [`jvp`]), also where a term overflows; `n <= 1023` |
 //! | `jvp`, `yvp`, `ivp`, `kvp`, `h1vp`, `h2vp` (complex `z`) | [`complex::jvp`], [`complex::yvp`], [`complex::ivp`], [`complex::kvp`], [`complex::h1vp`], [`complex::h2vp`] | `f64` sum of the AMOS values (DLMF 10.6.7, 10.29.5), bound in [`complex::jvp`]; `Df64`: documented `f64` fallback; `n <= 1023` |
 //! | `yvp(v, x, n)` (real `x`) | [`yvp`] | Real inputs, f64 and Df64; the bounds of [`yv`] for the `n + 1` terms of DLMF 10.6.7, absolute where they cancel (see [`yvp`]); finite where only a term overflows; `n <= 1023` |
 //! | `ivp(v, x, n)`, `kvp(v, x, n)` (real `x`) | [`ivp`], [`kvp`] | Real inputs, f64 and Df64; the bounds of [`iv`] and [`kv`] for the `n + 1` terms of DLMF 10.29.5; finite where only a term overflows; signed limits of `ivp` at 0; `n <= 1023` |
