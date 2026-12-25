@@ -317,6 +317,9 @@ fn positive(x: f64) -> bool {
 ///
 /// There is no limit on `x` or `nc`; to add one: `if x > 1e100 { f64::NAN } else { x }`.
 ///
+/// At the ends SciPy gives NaN for `p = 1` (here infinity), and at `df = 0` below the mass it
+/// returns a tiny positive number (`5.7e-51` for `chndtrix(0.3, 0, 2)`; here NaN).
+///
 /// # Examples
 /// ```
 /// use tsci_specials::{chndtr, chndtrix};
@@ -377,6 +380,9 @@ pub fn chndtrix(p: f64, df: f64, nc: f64) -> f64 {
 /// There is no limit on the result; to add one: `if df > 1e10 { f64::NAN } else { df }` or
 /// `df.min(1e10)`.
 ///
+/// At the ends SciPy gives about `395` for `chndtridf(3, 0, 1)` (here infinity) and `1e-300`
+/// for `chndtridf(3, 1, 1)` (here NaN).
+///
 /// # Examples
 /// ```
 /// use tsci_specials::{chndtr, chndtridf};
@@ -429,6 +435,9 @@ pub fn chndtridf(x: f64, p: f64, nc: f64) -> f64 {
 ///
 /// Without a solution the result is NaN, whereas the central `pdtrik`, `bdtrik`, `nbdtrik`
 /// and `chdtriv` return zero in a few such cases, as SciPy does.
+///
+/// At the ends SciPy gives about `395` for `chndtrinc(3, 2, 0)` (here infinity) and `0` for
+/// `chndtrinc(3, 2, 1)` (here NaN).
 ///
 /// # Examples
 /// ```
@@ -485,6 +494,8 @@ fn t_tails(df: f64, nc: f64, t: f64, upper: bool) -> (f64, f64) {
 ///
 /// There is no limit on the result; to add one: `if t.abs() > 1e100 { f64::NAN } else { t }`.
 ///
+/// At the ends SciPy gives `+inf` for `nctdtrit(3, 1, 0)` (here `-inf`).
+///
 /// # Examples
 /// ```
 /// use tsci_specials::{nctdtr, nctdtrit};
@@ -523,6 +534,9 @@ pub fn nctdtrit(df: f64, nc: f64, p: f64) -> f64 {
 /// Differences from SciPy 1.16.3 (CDFLIB): it searches `nc` in `[-1e6, 1e6]` and returns zero
 /// or `1e6` outside, clamps `df` to `1e10`, and does not return for some large negative
 /// `t`. To limit `nc` as SciPy does, use `if nc.abs() > 1e6 { f64::NAN } else { nc }`.
+///
+/// At the ends SciPy gives about `82.5` for `nctdtrinc(3, 0, 1)` (here infinity) and NaN
+/// for `p = 1` (here `-inf`); at `df = inf` it returns the value at a clamped `df`.
 ///
 /// # Examples
 /// ```
@@ -578,6 +592,8 @@ pub fn nctdtrinc(df: f64, p: f64, t: f64) -> f64 {
 ///
 /// There is no limit on the result; to add one: `if df > 1e10 { f64::NAN } else { df }` or
 /// `df.min(1e10)`.
+///
+/// At the ends SciPy gives `-1e100` for `nctdtridf(0, 1, 1)` and for `t = 0` (here NaN).
 ///
 /// # Examples
 /// ```
@@ -676,6 +692,9 @@ pub fn ncfdtri(dfn: f64, dfd: f64, nc: f64, p: f64) -> f64 {
 /// There is no limit on the result; to add one: `if dfd > 1e100 { f64::NAN } else { dfd }` or
 /// `dfd.min(1e100)`.
 ///
+/// At the ends SciPy gives `1e-100` for `ncfdtridfd(2, 0, 1, 1.5)` (here zero) and for
+/// `f = 0` (here NaN).
+///
 /// # Examples
 /// ```
 /// use tsci_specials::{ncfdtr, ncfdtridfd};
@@ -731,6 +750,8 @@ pub fn ncfdtridfd(dfn: f64, p: f64, nc: f64, f: f64) -> f64 {
 /// There is no limit on the result; to add one: `if dfn > 1e100 { f64::NAN } else { dfn }` or
 /// `dfn.min(1e100)`.
 ///
+/// At the ends SciPy gives `1e100` for `ncfdtridfn(0, 3, 1, 1.5)` (here NaN).
+///
 /// # Examples
 /// ```
 /// use tsci_specials::{ncfdtr, ncfdtridfn};
@@ -776,6 +797,9 @@ pub fn ncfdtridfn(p: f64, dfd: f64, nc: f64, f: f64) -> f64 {
 ///
 /// Without a solution the result is NaN, whereas the central `pdtrik`, `bdtrik`, `nbdtrik`
 /// and `chdtriv` return zero in a few such cases, as SciPy does.
+///
+/// At the ends SciPy gives about `9770` for `ncfdtrinc(2, 3, 0, 1.5)` (here infinity) and `5`
+/// for `ncfdtrinc(2, 3, 0, 0)` (here NaN).
 ///
 /// # Examples
 /// ```

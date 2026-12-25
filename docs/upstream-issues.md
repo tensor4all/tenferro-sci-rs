@@ -3245,6 +3245,7 @@ CPython 3.12. None is reported upstream.
     range (true `1e6`).
   - Without a solution a search bound is returned, for example `1e100` for
     `nctdtridf(0.999, 1, 1)` and `0` for `ncfdtrinc(2, 3, 0.999, 1.5)`.
+  - `nctdtrit(3, 1, 0)` is `+inf`; the quantile at `p = 0` is `-inf`.
 - **Cause:** CDFLIB searches fixed ranges, inverts its own forward functions
   (whose series stop early or clamp `nc`), and signals failures only by a
   warning next to the bound.
