@@ -290,6 +290,24 @@ def points():
         add(0.0, b, 300.0)
     # A far peak whose two logarithms cancel.
     add(4.291918803374047e-58, 2.517606043795504e-107, 1.5340488074724885e290)
+    # e^x / Gamma(b) is finite although e^x, or the numerator of its Lanczos form, is not.
+    for b, x in ((0.01, 712.0), (1e-5, 720.0), (0.1, 710.0), (1e-3, 711.0), (0.4, 709.782712893384),
+                 (1e-10, 725.0), (1e-17, 745.0), (0.6, 709.79)):
+        add(0.0, b, x)
+    add(1e-5, 0.01, 709.78)
+    add(1e-5, 1.5, 709.79)
+    add(1e-6, 0.002, 709.782)
+    # Subnormal b and a x in the series in a = 0: e^x scales their rounding up.
+    for a, b, x in ((5e-324, 0.0, 700.1), (1e-320, 0.0, 100.1), (1e-318, 0.0, 700.1), (5e-324, 5e-324, 700.1),
+                    (1e-320, 1e-320, 9.5), (0.0, 1e-320, 700.0), (3e-310, 1e-312, 50.0), (1e-300, 1e-305, 1e-12),
+                    (1e-315, 0.0, 1e-5), (1e-220, 0.0, 690.0), (2e-160, 1e-250, 1e-90)):
+        add(a, b, x)
+    # The ratio of the second term to the first for a tiny b, where x / b overflows.
+    for a, b, x in ((1e-310, 1e-310, 0.1), (1e-310, 1e-310, 0.01), (5e-324, 5e-324, 0.2), (1e-320, 1e-310, 0.15),
+                    (1e-310, 1e-320, 1e-12), (1e-305, 1e-305, 0.1), (0.0, 1e-310, 0.1), (3.0, 1e-310, 2.0),
+                    (0.5, 1e-320, 0.5), (1e-290, 1e-310, 1e-22), (200.0, 5e-324, 1e3)):
+        add(a, b, x)
+    add(1e-310, 1e-310, 0.1, 0.0, 0.0, math.ulp(0.1) / 3)
     # The asymptotic series.
     for a, b in ((0.5, 1.0), (1.0, 0.0), (2.5, 10.0), (4.9, 3.0)):
         x = (3.0 * (14 + b * b / (2 * (1 + a)))) ** (1 + a) / a

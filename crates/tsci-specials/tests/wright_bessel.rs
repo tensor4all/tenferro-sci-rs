@@ -44,7 +44,7 @@ fn rows() -> Vec<Row> {
 }
 
 /// The number of rows of the data file.
-const ROWS: usize = 603;
+const ROWS: usize = 637;
 
 /// The error of `got = (hi, lo)` against the reference, as a fraction of the documented bound;
 /// infinite for a wrong class or sign.
@@ -103,7 +103,7 @@ fn f64_matches_mpmath() {
             ));
         }
     }
-    assert_eq!(checked, ROWS - 5);
+    assert_eq!(checked, ROWS - 6);
     assert!(
         failures.is_empty(),
         "{} rows:\n{}",
