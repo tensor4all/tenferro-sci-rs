@@ -628,7 +628,12 @@ fn upper_sum<T: Real>(n: i64, d: T, t: T) -> Option<(T, T)> {
         if m >= n || nd_minus(n, d, m) <= T::zero() {
             break;
         }
-        let gap = tb.sub(&integer(m), p, rm);
+        // `n d - m` from the two words of `d`: `tb - m` would round a tiny
+        // positive gap to zero, and `1 / gap` below to infinity.
+        let gap = nb
+            .mul(&B::from_f64(dh, p), p, rm)
+            .sub(&integer(m), p, rm)
+            .add(&nb.mul(&B::from_f64(dl, p), p, rm), p, rm);
         let base = nb.add(&gap, p, rm);
         let power = base.div(&nb, p, rm).powi((n - m - 1) as usize, p, rm);
         let mut term = lead

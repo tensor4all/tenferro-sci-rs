@@ -678,6 +678,27 @@ mod df64 {
         println!("round trips: max error/bound {worst:.3}");
     }
 
+    /// `d` just above `m/n`: the gap `n d - m` of the last term is far smaller
+    /// than the working precision of the sum (it gave NaN). References: the
+    /// derivative of the Birnbaum-Tingey sum for `smirnov` in mpmath 1.3.0 at 500 and 700
+    /// digits, at `d = m/n + 1e-300`.
+    #[test]
+    fn density_just_above_a_jump() {
+        for (n, d, pdf) in [
+            (64, 0.015625, dd(-4.229976296192494, -3.659131995818698e-16)),
+            (16, 0.0625, dd(-3.673423497064703, -2.7755575615628914e-17)),
+            (
+                128,
+                0.0078125,
+                dd(-4.331842569385076, -3.9928162887308715e-16),
+            ),
+        ] {
+            let got = smirnovp(n, dd(d, 1e-300));
+            let error = (got - pdf).hi().abs();
+            assert!(error <= relative(pdf.hi()), "n = {n}: {got:?}, {error:e}");
+        }
+    }
+
     /// The comparison rejects a result with an `f64`-sized error, a zero for a
     /// subnormal reference and an infinity for a finite one.
     #[test]
