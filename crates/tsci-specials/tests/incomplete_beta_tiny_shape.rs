@@ -1,5 +1,5 @@
 //! `betaincinv`, `betainccinv` and `fdtri` at a tiny shape (#319), and with both
-//! shapes small including both sides of the switch at 0.1 (#322), against mpmath. References come from
+//! shapes small including both sides of the switch at 0.25 (#322), against mpmath. References come from
 //! `scripts/gen_incomplete_beta_tiny_shape_reference.py`. The bound is the one
 //! documented for `betaincinv`.
 // `!(error <= bound)` is deliberate: a NaN error must fail.
@@ -70,7 +70,7 @@ fn f64_inverses() {
 
 #[test]
 fn f64_inverses_with_small_shapes() {
-    check::<f64>(SMALL, 200, false);
+    check::<f64>(SMALL, 300, false);
 }
 
 #[cfg(feature = "xprec")]
@@ -82,7 +82,7 @@ fn df64_inverses() {
 #[cfg(feature = "xprec")]
 #[test]
 fn df64_inverses_with_small_shapes() {
-    check::<xprec::Df64>(SMALL, 600, true);
+    check::<xprec::Df64>(SMALL, 900, true);
 }
 
 /// The comparison rejects a NaN and an error of twice the bound.

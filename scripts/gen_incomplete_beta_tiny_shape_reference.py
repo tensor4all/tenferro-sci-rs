@@ -185,19 +185,24 @@ def cases():
 
 
 def small_cases():
-    """#322: both shapes below 0.1, and both sides of that switch."""
-    edge = [math.nextafter(0.1, 0), 0.1, math.nextafter(0.1, 1)]
+    """#322: both shapes below 0.25, and both sides of that switch; also around 0.1."""
+    switch = [math.nextafter(0.25, 0), 0.25, math.nextafter(0.25, 1)]
+    tenth = [math.nextafter(0.1, 0), 0.1, math.nextafter(0.1, 1)]
+    edge = switch + tenth
     small = [1.1e-35, 1e-20, 1e-8, 1e-3, 0.03]
     others = [1e-30, 1e-15, 1e-6, 1e-3, 0.0143, 0.06]
     pairs = [(a, b) for a in small for b in others]
-    pairs += [(a, b) for a in edge for b in edge]
+    pairs += [(a, b) for e in (switch, tenth) for a in e for b in e]
     pairs += [(a, b) for a in edge for b in (1e-15, 1e-3, 0.06, 0.3)]
     pairs += [(a, b) for a in (1e-20, 1e-3, 0.06, 0.3) for b in edge]
     roots = ["1e-300", "1e-100", "2e-27", "1e-3", "0.3", "0.499999", "0.500001", "0.9", "0.999999"]
-    rows = []
+    # 1.03 of the documented Df64 bound before the switch was put at 0.25.
+    rows = [
+        ((1.2120256456509079e-29, 0.0), (0.10143633084654122, 0.0), (9.244286276902704e-29, 0.0))
+    ]
     with mp.workprec(2000):
         for i, (a, b) in enumerate(pairs):
-            # All roots at the switch, a third of them elsewhere.
+            # All roots with both shapes at an edge, a third of them elsewhere.
             step = 1 if a in edge and b in edge else 3
             for x in roots[i % step :: step]:
                 ma, mb, x = mp.mpf(a), mp.mpf(b), mp.mpf(x)
