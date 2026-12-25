@@ -70,8 +70,9 @@ pub(crate) fn digamma<T: Real>(x: T) -> T {
         return T::nan();
     }
 
-    if x.abs() < k(2.0_f64.powi(-1000)) {
-        // ψ(x) = -1/x - γ + O(x); the double-double 1/x fails here.
+    if x.abs() < k(2.0_f64.powi(-900)) {
+        // ψ(x) = -1/x - γ + O(x). Below about 2^-970 the low word of πx in the
+        // reflection is subnormal, and below 2^-1000 1/x fails too.
         let pole = div_tiny(T::one(), x.abs());
         let pole = if x > T::zero() { -pole } else { pole };
         return add(pole, -c::<T>(EULER_GAMMA));
