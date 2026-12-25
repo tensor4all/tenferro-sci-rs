@@ -4,8 +4,8 @@
 // The reference literals are kept as SciPy writes them, with more digits than `f64` holds.
 #![allow(clippy::excessive_precision)]
 use tsci_specials::{
-    chndtr, chndtridf, chndtrinc, chndtrix, ncfdtr, ncfdtri, ncfdtridfd, ncfdtridfn, ncfdtrinc,
-    nctdtr, nctdtridf, nctdtrinc, nctdtrit,
+    chdtrc, chndtr, chndtridf, chndtrinc, chndtrix, ncfdtr, ncfdtri, ncfdtridfd, ncfdtridfn,
+    ncfdtrinc, nctdtr, nctdtridf, nctdtrinc, nctdtrit, ndtr,
 };
 
 const EPS: f64 = f64::EPSILON;
@@ -565,4 +565,163 @@ fn small_upper_tail_at_tiny_degrees_of_freedom() {
     let p = 1.0 - 2.0_f64.powi(-40);
     let got = ncfdtrinc(1e-310, 1e-295, p, 1.0);
     close(got, 1.8169894035466836e-12, 1e-11);
+}
+
+/// The smaller tail of `p` minus that of `v`.
+fn tail_difference(p: f64, v: f64) -> f64 {
+    if p > 0.5 {
+        (1.0 - p) - (1.0 - v)
+    } else {
+        p - v
+    }
+}
+
+/// `p` is the value of the forward function `f` at the end `end` of the unknown's range. The
+/// inverse must give the end or a root. A `p` a clear distance from that value, which `f` does
+/// not reach anywhere on a sample of the unknown, has no solution.
+fn end_value(
+    label: &dyn Fn() -> String,
+    p: f64,
+    ends: &[(f64, f64)],
+    f: &dyn Fn(f64) -> f64,
+    inverse: &dyn Fn(f64) -> f64,
+) {
+    if !(p > 0.0 && p < 1.0) {
+        return;
+    }
+    let t = p.min(1.0 - p);
+    let got = inverse(p);
+    let solves = |q: f64, got: f64| {
+        let t = q.min(1.0 - q);
+        got > 0.0 && got.is_finite() && tail_difference(q, f(got)).abs() <= 1e-10 * t + 1e-15
+    };
+    // `ends` are the unknown and the value of `f` there; more than one can agree with `p`.
+    let is_end = ends
+        .iter()
+        .any(|&(u, v)| got == u && tail_difference(p, v).abs() <= 1e-10 * t + 2.0 * f64::EPSILON);
+    assert!(is_end || solves(p, got), "{}: p={p:e} got={got:e}", label());
+    let samples: Vec<f64> = (-20..=20).map(|k| f((f64::from(k) * 2.0).exp2())).collect();
+    for sign in [-1.0, 1.0] {
+        let step = (1e-9 * t).max(if p > 0.5 { 16.0 * f64::EPSILON } else { 0.0 });
+        let q = p + sign * step;
+        // Where no sample reaches q: NaN, or a root outside the samples.
+        if q > 0.0 && q < 1.0 && samples.iter().all(|&v| sign * (q - v) > 0.5 * step) {
+            let got = inverse(q);
+            assert!(
+                got.is_nan() || solves(q, got),
+                "{}: beyond p={q:e} got={got:e}",
+                label()
+            );
+        }
+    }
+}
+
+/// Fifteen numbers from `10^-12` to `10^2`.
+fn decades() -> impl Iterator<Item = f64> {
+    (0..15).map(|k| 10f64.powf(-12.0 + f64::from(k)))
+}
+
+#[test]
+fn end_values_of_the_chi_square_parameters() {
+    for v in decades() {
+        for x in [0.3, 5.0] {
+            let label = || format!("chndtridf x={x} nc={v:e}");
+            end_value(
+                &label,
+                chndtr(x, 0.0, v),
+                &[(0.0, chndtr(x, 0.0, v))],
+                &|df| chndtr(x, df, v),
+                &|p| chndtridf(x, p, v),
+            );
+            let label = || format!("chndtrinc x={x} df={v:e}");
+            end_value(
+                &label,
+                chndtr(x, v, 0.0),
+                &[(0.0, chndtr(x, v, 0.0))],
+                &|nc| chndtr(x, v, nc),
+                &|p| chndtrinc(x, v, p),
+            );
+        }
+    }
+}
+
+#[test]
+fn end_values_of_the_t_degrees_of_freedom() {
+    let mut cases = vec![(-7.134320903995671, 0.005447798509005959)];
+    for k in [-4, -2, 0, 2, 4] {
+        for t in [0.005, 2.0, 20.0, -0.005, -2.0] {
+            cases.push((f64::from(k) * 1.93, t));
+        }
+    }
+    for (nc, t) in cases {
+        let ends = [(0.0, ndtr(-nc)), (f64::INFINITY, ndtr(t - nc))];
+        for (_, p) in ends {
+            let label = || format!("nctdtridf nc={nc} t={t}");
+            end_value(&label, p, &ends, &|df| nctdtr(df, nc, t), &|p| {
+                nctdtridf(p, nc, t)
+            });
+        }
+    }
+}
+
+#[test]
+fn end_values_of_the_f_parameters() {
+    // Every third number, and `nc` up to 10: a call without a solution scans the whole range.
+    for v in decades().step_by(3) {
+        let nc = v.min(10.0);
+        for (a, f) in [(0.7, 0.3), (3.0, 2.0), (30.0, 1.5)] {
+            // ncfdtridfd: the end at infinite dfd.
+            let label = || format!("ncfdtridfd dfn={a} nc={nc:e} f={f}");
+            let p = chndtr(a * f, a, nc);
+            end_value(
+                &label,
+                p,
+                &[(f64::INFINITY, p)],
+                &|dfd| ncfdtr(a, dfd, nc, f),
+                &|p| ncfdtridfd(a, p, nc, f),
+            );
+            // ncfdtridfn: both ends. `a` is dfd.
+            let ends = [(0.0, (-0.5 * nc).exp()), (f64::INFINITY, chdtrc(a, a / f))];
+            for (_, p) in ends {
+                let label = || format!("ncfdtridfn dfd={a} nc={nc:e} f={f}");
+                end_value(&label, p, &ends, &|dfn| ncfdtr(dfn, a, nc, f), &|p| {
+                    ncfdtridfn(p, a, nc, f)
+                });
+            }
+            // ncfdtrinc: the end at nc = 0. `v` is dfn, then dfd.
+            for (dfn, dfd) in [(v, a), (a, v)] {
+                let label = || format!("ncfdtrinc dfn={dfn:e} dfd={dfd:e} f={f}");
+                end_value(
+                    &label,
+                    ncfdtr(dfn, dfd, 0.0, f),
+                    &[(0.0, ncfdtr(dfn, dfd, 0.0, f))],
+                    &|nc| ncfdtr(dfn, dfd, nc, f),
+                    &|p| ncfdtrinc(dfn, dfd, p, f),
+                );
+            }
+        }
+    }
+    let (dfn, dfd) = (2.2055894805901864e-77, 2.246706184089592e-275);
+    let (p, f) = (1.0186420473353121e-198, 1.5063787559769941e-208);
+    assert!(!ncfdtrinc(dfn, dfd, p, f).is_nan());
+}
+
+/// The F quantile at `nc = 0` where `fdtri` gives NaN. mpmath.
+#[test]
+fn ncfdtri_at_zero_noncentrality() {
+    close(
+        ncfdtri(
+            93.1783982260756,
+            9.724385054904015,
+            0.0,
+            4.1485093562001625e-34,
+        ),
+        0.018452186096079133316,
+        1e-12,
+    );
+    close(
+        ncfdtri(100.0, 10.0, 0.0, 1e-40),
+        0.014195976282294126182,
+        1e-12,
+    );
 }
