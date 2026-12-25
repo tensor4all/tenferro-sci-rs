@@ -3183,6 +3183,8 @@ CPython 3.12. None is reported upstream.
   own test expects `nrdtrisd(0.5, 0.5, 0.5) == 0` where every `std` is a solution.
 - **`tklmbda`, large `abs(lmbda)`:** the powers overflow or underflow: `tklmbda(50, -1e10)`
   is `0.99999993` (the value is `1/2`).
+- **`tklmbda`, huge `x`:** at a negative `lmbda` and `abs(x)` near `f64::MAX`, `p^lmbda`
+  overflows: `tklmbda(-1e307, -100)` is `8.269e-4` (the value is `8.128e-4`).
 - **`nrdtrimn`, `nrdtrisd`, subnormal `p`:** CDFLIB's quantile is off by `1e-5`:
   `nrdtrimn(5e-324, 1, 0)` is `38.46698`; the value is `38.46741`.
 - **`nrdtrisd`, next to `p = 1/2`:** the quantile has absolute accuracy only, so the result

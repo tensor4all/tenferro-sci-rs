@@ -110,8 +110,12 @@ fn lower_tail(y: f64, l: f64) -> f64 {
             if power.is_finite() {
                 power * e > y
             } else {
-                // Only l < 0: p^l overflows where p^l / abs(l) may not.
-                (l * p.ln() - m.ln()).exp() * gap > y
+                // Only l < 0: p^l overflows where p^l gap / abs(l) may not. Split it into two
+                // factors h = sqrt(p^l / abs(l)) in range (l / 2 is exact), so that no
+                // logarithm of the size of 700 is rounded. gap goes in between: h * h alone
+                // can overflow next to p = 1/2, where gap is small and the product is not.
+                let h = p.powf(0.5 * l) / m.sqrt();
+                h * gap * h > y
             }
         }
     })
