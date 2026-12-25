@@ -12,6 +12,8 @@
 - `tsci-specials`, `f64`: `poch` where the product of its recurrence or its last
   factor leaves the range: `poch(1.09e-114, 177.5)` was `+inf` and is
   2.868e207; subnormal `a` lost digits. (#318)
+- `tsci-specials`: `poch` at a pole of `Γ(a + m)` whose recurrence product
+  leaves the range is `+inf` (`poch(-391.5, -391.5)` was 0 in `Df64`). (#318)
 - `tsci-specials`: `elliprd` with arguments near `f64::MAX` or too far apart to
   be scaled together (`elliprd(1e308, 1e308, 0.5)` was `+inf`, now 4.24e-308),
   and `elliprg` with extreme arguments of a wide spread (`elliprg(0.5, 1e308,

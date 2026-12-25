@@ -271,7 +271,10 @@ fn lbeta_reflected(a: f64, b: f64) -> (f64, f64) {
     let (sa, ln_sa) = sine(a);
     let sign = sab.signum() * sa.signum();
     if b > 0.0 {
-        return (lbeta_of_positive(b, 1.0 - a - b) + (ln_sab - ln_sa), sign);
+        // 1 - (a + b) from the exact sum: `1 - a` alone rounds from 2^52 on.
+        let (sum, error) = two_sum(a, b);
+        let c = (1.0 - sum) - error;
+        return (lbeta_of_positive(b, c) + (ln_sab - ln_sa), sign);
     }
     let (sb, ln_sb) = sine(b);
     let c = 1.0 - a - b;
@@ -325,13 +328,11 @@ fn beyond_gamma(a: f64, b: f64) -> bool {
     (a + b).abs() > MAXGAM || a.abs() > MAXGAM || b.abs() > MAXGAM
 }
 
-/// `sign exp(l)`, and 0 for `l = -∞` whatever the sign.
+/// `sign exp(l)` as xsf forms it: the sign of a zero is kept, which decides
+/// that of an infinite `1 / B` in `binom`.
 fn signed_exp((l, sign): (f64, f64)) -> f64 {
     if l > MAXLOG {
         return sign * f64::INFINITY;
-    }
-    if l == f64::NEG_INFINITY {
-        return 0.0;
     }
     sign * l.exp()
 }

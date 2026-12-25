@@ -106,24 +106,33 @@ pub(crate) fn binom(n: f64, k: f64) -> f64 {
     // cancels that of the rounded arguments, so correcting only the latter
     // would make some values worse. Where `beta` is accurate at `a` and `b`,
     // their rounding is what remains.
-    if quotient.to_bits() == xsf_beta(a, b).to_bits() {
-        return value;
+    let xsf = xsf_beta(a, b);
+    // Equal as numbers, not as bits: the sign of a zero at a pole of
+    // Γ(a + b) is xsf's, and it decides the sign of the infinity here.
+    let kept = 1.0 / (n + 1.0) / xsf;
+    if quotient == xsf {
+        return kept;
     }
-    at_exact_arguments(value, n, k)
+    // Where the value cannot be corrected, it stays xsf's.
+    at_exact_arguments(value, n, k).unwrap_or(kept)
 }
 
 /// Not in xsf. `value = 1 / (n + 1) / B(a, b)` was computed at the rounded
 /// `a = 1 + n - k` and `b = 1 + k`; returns it at the exact ones,
 /// `ln B` moving by `ln Γ(a)`, `ln Γ(b)` and `- ln Γ(a + b)`, each shifted by
-/// its rounding error (`a + b = n + 2` exactly). With nothing to shift, and for
-/// a value that is 0 or not finite, `value` is returned as it is.
-fn at_exact_arguments(value: f64, n: f64, k: f64) -> f64 {
+/// its rounding error (`a + b = n + 2` exactly). With nothing to shift, `value`
+/// is returned as it is. `None` where the shift cannot be applied: a value that
+/// is 0 or not finite, or a rounding error too large for the first order.
+fn at_exact_arguments(value: f64, n: f64, k: f64) -> Option<f64> {
     let (t, r1) = two_sum(1.0, n);
     let (a, r2) = two_sum(t, -k);
     let (b, eb) = two_sum(1.0, k);
     let ea = r1 + r2;
-    if (ea == 0.0 && eb == 0.0) || !(value.is_finite() && value != 0.0) {
-        return value;
+    if ea == 0.0 && eb == 0.0 {
+        return Some(value);
+    }
+    if !(value.is_finite() && value != 0.0) {
+        return None;
     }
     let (sum, error) = two_sum(a, b);
     let es = ea + eb;
@@ -140,9 +149,10 @@ fn at_exact_arguments(value: f64, n: f64, k: f64) -> f64 {
         ln_gamma_shift(sum, ds, es),
     );
     let (Some((la, sa)), Some((lb, sb)), Some((ls, ss))) = shifts else {
-        return value;
+        return None;
     };
-    value * (ls - la - lb).exp() * (sa * sb * ss)
+    let factor = (ls - la - lb).exp();
+    (factor.is_finite() && factor != 0.0).then(|| value * factor * (sa * sb * ss))
 }
 
 /// `(ln |Γ(x + e) / Γ(x)|, its sign)` for a rounding error `e`, where `d` is

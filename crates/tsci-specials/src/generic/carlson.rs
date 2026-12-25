@@ -226,14 +226,23 @@ fn add_scaled<T: Real>(sum: &mut (T, i32), m: T, e: i32) {
     }
 }
 
+/// 2^1000: from here on [`rd_wide`] moves three such arguments down.
+const TOP: f64 = 1.0715086071862673e301;
+
 /// R_D(x, y, z) at any spread of the arguments, `x, y >= 0` (not both zero)
 /// and `z > 0`: the duplication of [`rd_core`] with the terms of its sum kept
 /// as `m 2^e`, and `λ / 4` formed from the halved roots, so that no sum
 /// overflows. Arguments below 1 are first moved up by a power of four (exact),
-/// R_D being homogeneous of degree -3/2.
+/// R_D being homogeneous of degree -3/2, and arguments all next to the top of
+/// the range are moved down, where their means would round past it.
 pub(crate) fn rd_wide<T: Real>(x: T, y: T, z: T) -> T {
     let max = max_of(&[x, y, z]);
-    let k4 = (-(frexp(max).1) / 2).max(0);
+    let top = k::<T>(TOP);
+    let k4 = if x >= top && y >= top && z >= top {
+        -2
+    } else {
+        (-(frexp(max).1) / 2).max(0)
+    };
     let (mut x, mut y, mut z) = (ldexp(x, 2 * k4), ldexp(y, 2 * k4), ldexp(z, 2 * k4));
     let limit = spread_limit::<T>();
     let fifth = k::<T>(5.0);
@@ -427,10 +436,10 @@ pub(crate) fn elliprd<T: Real>(x: T, y: T, z: T) -> T {
     if !unscalable(&[x, y, z]) {
         let j = scale_exponent(&[x, y, z]);
         let r = rd_core(ldexp(x, -2 * j), ldexp(y, -2 * j), ldexp(z, -2 * j));
-        let r = ldexp(r, -3 * j);
-        // NaN, infinite or 0: a term left the range.
+        // NaN, infinite or 0: a term left the range. Tested before the
+        // final scaling, which may under- or overflow by right.
         if r.is_finite() && r != T::zero() {
-            return r;
+            return ldexp(r, -3 * j);
         }
     }
     rd_wide(x, y, z)

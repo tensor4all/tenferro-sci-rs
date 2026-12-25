@@ -33,6 +33,12 @@ fn is_nonpos_int<T: Real>(x: T) -> bool {
     x <= T::zero() && x == x.ceil() && x.abs() < k(1e13)
 }
 
+/// `a + m` exactly a non-positive integer, and `a` not an integer.
+fn is_pole_of_sum<T: Real>(a: T, m: T) -> bool {
+    let sum = a + m;
+    a != a.ceil() && sum <= T::zero() && sum == sum.ceil() && sum - a == m && sum - m == a
+}
+
 /// `x` within [`NEXT_TO_POLE`] of a negative integer, but not on it.
 fn next_to_pole<T: Real>(x: T) -> bool {
     let n = x.round();
@@ -142,6 +148,11 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
     if !a.is_finite() || !m.is_finite() {
         // The value is a special one (0, 1, ±∞ or NaN): take xsf's.
         return T::from_dd(xsf::poch::poch(a.approx_f64(), m.approx_f64()), 0.0);
+    }
+    // A pole of Γ(a+m) alone. Decided before the reduction, whose product can
+    // leave the range first and lose it.
+    if is_pole_of_sum(a, m) {
+        return T::infinity();
     }
     let one = T::one();
     let mut r = one;
