@@ -1,9 +1,9 @@
 //! Inverses in one parameter of the central distributions: `pdtrik`, `bdtrik`,
-//! `nbdtrik`, `btdtria`, `btdtrib`, `gdtria`, `gdtrix` and `chdtriv`
-//! (SciPy 1.16.3's names and argument order), `f64` only.
+//! `bdtrin`, `nbdtrik`, `nbdtrin`, `btdtria`, `btdtrib`, `gdtria`, `gdtrix`,
+//! `chdtriv` and `fdtridfd` (SciPy 1.16.3's names and argument order), `f64` only.
 //!
 //! Written independently from the DLMF, not translated from CDFLIB (which SciPy
-//! 1.16.3, commit `b9105ccc`, calls for all eight).
+//! 1.16.3, commit `b9105ccc`, calls for all of them).
 //!
 //! Every function solves for the smaller of the two tails, `t = min(p, 1 - p)`
 //! (`1 - p` is exact for `p >= 1/2`), and no complement of an argument is formed
@@ -18,7 +18,9 @@
 //!   the bracketing of `gdtrib`.
 //! * `bdtrik`, `nbdtrik`: `bdtr(k, n, p) = 1 - I_p(k + 1, n - k)` and
 //!   `nbdtr(k, n, p) = I_p(n, k + 1)` (DLMF 8.17.5), extended in `k`.
+//! * `bdtrin`, `nbdtrin`: the same two identities, solved for `n - k` and `n`.
 //! * `btdtria`, `btdtrib`: `I_x(a, b) = p` in one shape.
+//! * `fdtridfd`: `fdtr(dfn, dfd, x) = p` in `dfd`; it is `ncfdtridfd` at `nc = 0`.
 //!
 //! The roots are bracketed by steps of a factor of 8 (at most 360 evaluations,
 //! from the smallest subnormal to the largest number) and refined with
@@ -296,6 +298,140 @@ pub fn nbdtrik(y: f64, n: f64, p: f64) -> f64 {
     } else {
         k
     }
+}
+
+/// Number of trials `n` with `bdtr(k, n, p) = y`.
+///
+/// `k` and `n` are continuous here, as in [`bdtrik`]: `bdtr(k, n, p) = 1 - I_p(k + 1, n - k)`
+/// for `n >= k`, which falls from one at `n = k` to zero as `n` grows, so there is exactly one
+/// root. [`bdtr`](crate::bdtr) takes an integer `n` and floors `k`; it gives `y` back only at
+/// integers. For finite `k >= 0`, `0 <= y <= 1` and `0 <= p <= 1`; other inputs and NaNs give
+/// NaN. For `0 < p < 1`, `y = 1` gives `k` and `y = 0` infinity. At `p = 0` the function is one
+/// for every `n`, so every `y` gives NaN (`y = 1`: every `n` solves; `y < 1`: none does). At
+/// `p = 1` it is one at `n = k` and zero above: `y = 1` gives `k`, every other `y` NaN. A root
+/// above the largest `f64` is returned as infinity.
+///
+/// Accuracy, tested against mpmath: with `t = min(y, 1 - y)` and `ε = 2^-52`, the result `θ`
+/// satisfies `|F(θ) - y| <= t (4e-13 + 64 ε |ln t|) + 8 ε R + 64 · 2^-1074`,
+/// `R = min(p, 1 - p) |∂F/∂p| + (k + 1) |∂F/∂k|` at fixed `n - k`, widened by `4 ε θ` and
+/// 4 minimum-subnormal units.
+///
+/// Differences from SciPy 1.16.3 (CDFLIB `cdfbin`): it searches `n` in `[1e-100, 1e100]`, stops
+/// at a relative `1e-10`, and returns a number, often a bound, without a solution and at the
+/// ends; see `docs/upstream-issues.md`. In particular `bdtrin(1, 0, 1)` is 5 there, its
+/// starting point, and NaN here; for `bdtrin(3, 1, 0.5)` it gives 2.5, below `k`.
+///
+/// There is no limit on the result; to add one: `if n > 1e4 { f64::NAN } else { n }` or
+/// `n.min(1e4)` (`min` also turns NaN, no solution, into the limit).
+///
+/// # Examples
+/// ```
+/// let y = tsci_specials::bdtr(3.0_f64, 10, 0.5);
+/// assert!((tsci_specials::bdtrin(3.0, y, 0.5) - 10.0).abs() < 1e-11);
+/// ```
+pub fn bdtrin(k: f64, y: f64, p: f64) -> f64 {
+    if !(k >= 0.0 && k.is_finite()) || !(0.0..=1.0).contains(&y) || !(0.0..=1.0).contains(&p) {
+        return f64::NAN;
+    }
+    if p == 0.0 || (p == 1.0 && y != 1.0) {
+        return f64::NAN;
+    }
+    if y == 1.0 {
+        return k;
+    }
+    if y == 0.0 {
+        return f64::INFINITY;
+    }
+    let (upper, t) = smaller_tail(y);
+    // Solved for d = n - k. bdtr is the upper tail of I_p(k + 1, d), which grows with d.
+    k + shape_root(|d| {
+        let r = residual(k + 1.0, d, p, !upper, t);
+        if upper {
+            r
+        } else {
+            -r
+        }
+    })
+}
+
+/// Number of successes `n` with `nbdtr(k, n, p) = y`.
+///
+/// `k` and `n` are continuous here, as in [`nbdtrik`]: `nbdtr(k, n, p) = I_p(n, k + 1)`, which
+/// falls from one towards `n = 0` to zero as `n` grows, so there is exactly one root; it is
+/// [`btdtria`]`(y, k + 1, p)`. [`nbdtr`](crate::nbdtr) takes integers and gives `y` back only
+/// there. For finite `k >= 0`, `0 < p < 1` and `0 <= y <= 1`; other inputs and NaNs give NaN.
+/// `y = 1` gives zero (the limit) and `y = 0` infinity. `p = 0` and `p = 1` give NaN: the
+/// function is then zero, respectively one, for every `n > 0`. A root above the largest `f64`
+/// is returned as infinity, one below the smallest subnormal as zero.
+///
+/// Accuracy, tested against mpmath: as for [`bdtrin`], with `R` over `p` and `k + 1` at fixed
+/// `n`.
+///
+/// Differences from SciPy 1.16.3 (CDFLIB `cdfnbn`): it searches `n` in `[0, 1e100]`, stops at a
+/// relative `1e-10`, rejects `y = 1`, and returns a number, often a bound, without a solution;
+/// see `docs/upstream-issues.md`. In particular `nbdtrin(1, 0, 0)` is 5 there, its starting
+/// point, and NaN here.
+///
+/// There is no limit on the result; to add one: `if n > 1e4 { f64::NAN } else { n }` or
+/// `n.min(1e4)` (`min` also turns NaN, no solution, into the limit).
+///
+/// # Examples
+/// ```
+/// let y = tsci_specials::nbdtr(3, 5, 0.5_f64);
+/// assert!((tsci_specials::nbdtrin(3.0, y, 0.5) - 5.0).abs() < 1e-11);
+/// ```
+pub fn nbdtrin(k: f64, y: f64, p: f64) -> f64 {
+    if !(k >= 0.0 && k.is_finite()) || !(p > 0.0 && p < 1.0) {
+        return f64::NAN;
+    }
+    btdtria(y, k + 1.0, p)
+}
+
+/// Denominator degrees of freedom `dfd` with `fdtr(dfn, dfd, x) = p`; the smallest one where
+/// there are two.
+///
+/// For finite `dfn > 0` and `x > 0` and `0 <= p <= 1`; other inputs and NaNs give NaN, as does
+/// `x = 0`, where the function is zero for every `dfd`. `p = 0` gives zero. As `dfd` grows from
+/// zero to infinity, [`fdtr`](crate::fdtr) goes from zero to `chdtr(dfn, dfn x)`, which is below
+/// one, so `p = 1` gives NaN, as does any `p` that is not reached; `p` equal to the limit at
+/// infinity gives infinity unless a finite `dfd` solves.
+///
+/// For `dfn <= 2` the function increases with `dfd`. For `dfn > 2` and `x < 1 - 2/dfn` it rises
+/// above its limit, to a maximum at a `dfd` of the order of `x` or larger, and comes down again,
+/// so that a `p` between the two has two roots, and the smaller one is returned. Only one maximum
+/// has been observed; there is no proof.
+///
+/// This is [`ncfdtridfd`](crate::ncfdtridfd)`(dfn, p, 0, x)`, whose forward function at `nc = 0`
+/// is [`fdtr`](crate::fdtr) and [`fdtrc`](crate::fdtrc); the search for the smallest root, the
+/// scanned range and the rule at the ends are described there. In particular, where no root is
+/// found and `p` agrees with the limit at infinity within `t (8e-13 + 128 ε |ln t|) + 64 · 2^-1074`,
+/// plus `2 ε` above one half, infinity is returned.
+///
+/// Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and `ε = 2^-52`, the result `θ`
+/// satisfies `|F(θ) - p| <= t (4e-13 + 64 ε |ln t|) + 16 ε |x ∂F/∂x| + 64 · 2^-1074`, widened by
+/// `4 ε θ` and 4 minimum-subnormal units; where `F` is flat in `θ` the error in `θ` is
+/// correspondingly large.
+///
+/// Differences from SciPy 1.16.3 (CDFLIB `cdff`): it searches `dfd` in `[1e-100, 1e100]`,
+/// assumes monotonicity, stops at a relative `1e-10`, and returns a bound without a solution.
+/// `fdtridfd(1, 0, 0)` is 5 there, its starting point, and NaN here.
+///
+/// There is no limit on the result; to add one: `if dfd > 1e4 { f64::NAN } else { dfd }` or
+/// `dfd.min(1e4)` (`min` also turns NaN, no solution, into the limit).
+///
+/// # Examples
+/// ```
+/// use tsci_specials::{fdtr, fdtridfd};
+///
+/// let p = fdtr(2.0, 5.0, 3.0);
+/// assert!((fdtridfd(2.0, p, 3.0) - 5.0).abs() < 1e-11);
+/// // Two degrees of freedom give this value; the smaller one is returned.
+/// let p = fdtr(10.0, 5.0, 0.1);
+/// let dfd = fdtridfd(10.0, p, 0.1);
+/// assert!(dfd < 0.125 && (fdtr(10.0, dfd, 0.1) - p).abs() < 1e-14);
+/// ```
+pub fn fdtridfd(dfn: f64, p: f64, x: f64) -> f64 {
+    crate::ncfdtridfd(dfn, p, 0.0, x)
 }
 
 /// Shape `a` with `betainc(a, b, x) = p`.
