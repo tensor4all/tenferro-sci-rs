@@ -203,6 +203,8 @@ fn power_difference<T: Real>(a: T, b: T, d: T, p: T, libm: bool) -> T {
     }
     let one_minus_ratio = -(-mul(p, (d / base).ln_1p())).exp_m1();
     let power = if libm {
+        #[cfg(test)]
+        work::POWERS.with(|n| n.set(n.get() + 1));
         base.powf(-p)
     } else {
         pow_neg(base, p, p_int)

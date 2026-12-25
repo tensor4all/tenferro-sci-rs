@@ -64,7 +64,7 @@
 //! | `gdtrib(a,p,x)` | [`gdtrib`] | Relative error in `b` of `K (B + C abs(ln t)) + C S + 8 ε` (`Df64`: `64 ε`), `K`, `S` the condition numbers of the root in the smaller tail `t` and in `a x`, `B`, `C` those of [`gammainc`]; see [`gdtrib`] |
 //! | `digamma(x)`, `psi(x)`, `polygamma(0, x)` | [`digamma`] | 1e-29 for `Df64`; `f64` mpmath tolerance `5e-13` on the other references and `6e-9` within `2e-8` of a negative integer pole; SciPy parity `3e-12` |
 //! | `digamma(z)`, `psi(z)` (complex) | [`complex::digamma`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: 1e-29 (condition-limited near negative real zeros below `-1`) |
-//! | `zeta(x, q)` | [`zeta`] | 1e-29; for `q < 0` and integer `s`, `(s + 16) ε (abs(zeta) + 2 zeta(s, 1 - q))` (`ε` = `2^-52`, `Df64` `2^-104`) at and near the half-integers, checked against mpmath; see [`zeta`] |
+//! | `zeta(x, q)` | [`zeta`] | 1e-29; for `q < 0` and integer `x`, `(x + 16) ε (abs(zeta) + 2 zeta(x, 1 - q))` (`ε` = `2^-52`, `Df64` `2^-104`) at and near the half-integers, checked against mpmath; see [`zeta`] |
 //! | `zeta(z)`, `riemann_zeta(z)` (complex) | [`complex::riemann_zeta`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `f64` fallback (the `f64` value) |
 //! | `beta(a, b)` | [`beta`] | 1e-29 (`5e-30 · max(1, abs(ln B))` for huge arguments) |
 //! | `betaln(a, b)` | [`lbeta`] | 2e-29 |
