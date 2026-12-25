@@ -138,6 +138,8 @@
 //! | `boxcox1p(x, lmbda)` | [`boxcox1p`] | as `boxcox`, `z = lmbda ln(1 + x)` |
 //! | `inv_boxcox(y, lmbda)` | [`inv_boxcox`] | relative, `w = ln(1 + lmbda y)/lmbda`: `f64` `ε (4 + 5 abs(w))`; `Df64` `4e-30 + 16 ε abs(w)`; both plus `2e-323` absolute |
 //! | `inv_boxcox1p(y, lmbda)` | [`inv_boxcox1p`] | as `inv_boxcox` with `max(w, 0)` for `abs(w)` |
+//! | `wright_bessel(a, b, x)` | [`wright_bessel`] | relative, `S` the size of the parts of the logarithm of the largest term: `f64` `2e-11 + 4 ε S` (`ε = 2^-52`); `Df64` `ε (64 + 4 S)` (`ε = 2^-106`); plus four minimum-subnormal units |
+//! | `log_wright_bessel(a, b, x)` | [`log_wright_bessel`] | absolute, `L = ln Φ`: `f64` `2e-11 abs(L) + 4 ε S`; `Df64` `ε (64 abs(L) + 4 S)` |
 //! | `exp2(x)` | [`exp2`] | 1e-30 |
 //! | `exp10(x)` | [`exp10`] | 1e-30 |
 //! | `cbrt(x)` | [`cbrt`] | 1e-30 |
@@ -4051,6 +4053,96 @@ pub fn hyp0f1<T: Real>(v: T, x: T) -> T {
     match T::STRATEGY {
         Strategy::F64Kernels => k64(xsf::hyp0f1::hyp0f1(v.approx_f64(), x.approx_f64())),
         Strategy::Adaptive => generic::hyp0f1::hyp0f1(v, x),
+    }
+}
+
+/// Wright's generalized Bessel function
+/// `Φ(a, b; x) = Σ_{k>=0} x^k / (k! Γ(ak + b))` for `a, b, x >= 0`
+/// (DLMF 10.46.1; `scipy.special.wright_bessel`).
+///
+/// NaN for a negative argument or a NaN, and for an infinite `a` or `b`;
+/// `+∞` at `x = +∞` and on overflow; `1/Γ(b)` at `x = 0`, `e^x/Γ(b)` at
+/// `a = 0` (both zero at `b = 0`). A signed zero counts as zero. Unlike
+/// SciPy, which returns NaN for `a` or `b` of 178.47 and above and for some
+/// large `b` and `x`, every finite `a`, `b`, `x` in the domain has a value.
+///
+/// # Accuracy
+///
+/// Let `k*` be the index of the largest term and
+/// `S = abs(k* ln x) + abs(ln Γ(k* + 1)) + abs(ln Γ(a k* + b))` the size of
+/// the parts of its logarithm (`S = x + abs(ln Γ(b))` for `a = 0`). The
+/// relative error is at most
+///
+/// * `f64`: `2e-11 + 4 ε S` (`ε = 2^-52`);
+/// * `Df64`: `ε (64 + 4 S)` (`ε = 2^-106`);
+///
+/// plus an absolute error of four minimum-subnormal units. `S` is small for
+/// small arguments (below 1500 whenever `a`, `b <= 100` and the result is
+/// finite), and grows with `b`.
+///
+/// For `f64` the branches of xsf are used where they reach this bound; its
+/// integral representation and the other parts of its regions, where it is
+/// wrong by many orders of magnitude, are replaced by the same series as for
+/// `Df64` (see `docs/upstream-issues.md`).
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::wright_bessel;
+///
+/// // Φ(0, 1; x) = e^x, and Φ(1, 1; x) = I_0(2 √x).
+/// assert_eq!(wright_bessel(0.0_f64, 1.0, 1.0), std::f64::consts::E);
+/// assert!((wright_bessel(1.0_f64, 1.0, 1.0) - 2.279585302336067).abs() < 1e-14);
+/// assert!(wright_bessel(-1.0_f64, 1.0, 1.0).is_nan());
+/// ```
+pub fn wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::wright_bessel::wright_bessel(
+            a.approx_f64(),
+            b.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::wright_bessel::wright_bessel(a, b, x),
+    }
+}
+
+/// `ln Φ(a, b; x)`, the logarithm of [`wright_bessel`]
+/// (`scipy.special.log_wright_bessel`), also where `Φ` overflows or
+/// underflows.
+///
+/// NaN as [`wright_bessel`]; `+∞` at `x = +∞`; `-∞` where `Φ = 0`
+/// (`b = 0` with `a = 0` or `x = 0`), and where `ln Φ` is below the range.
+/// (The latter includes `b` above about `2.5e305`, where `ln Γ(b)` itself
+/// overflows, even for an `x` above `1e305` that would compensate it.)
+///
+/// # Accuracy
+///
+/// With `S` and `ε` as for [`wright_bessel`] and `L = ln Φ`, the absolute
+/// error is at most
+///
+/// * `f64`: `2e-11 abs(L) + 4 ε S`;
+/// * `Df64`: `ε (64 abs(L) + 4 S)`.
+///
+/// Where `L` is near zero through cancellation (`Φ` near one), the error is
+/// therefore absolute, of the order of `ε S`.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::{log_wright_bessel, wright_bessel};
+///
+/// assert_eq!(log_wright_bessel(0.0_f64, 1.0, 1000.0), 1000.0);
+/// assert_eq!(wright_bessel(1.0_f64, 1.0, 1e6), f64::INFINITY);
+/// assert!((log_wright_bessel(1.0_f64, 1.0, 1e6) - 1995.2807).abs() < 1e-3);
+/// ```
+pub fn log_wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::wright_bessel::log_wright_bessel(
+            a.approx_f64(),
+            b.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::wright_bessel::log_wright_bessel(a, b, x),
     }
 }
 
