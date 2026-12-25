@@ -795,7 +795,11 @@ fn tiny_shape_lower_root<T: Real>(b: T, a: T, q: T) -> Option<T> {
 }
 
 /// Below this value of both shapes, `inverse` solves [`small_shapes_root`].
-const SMALL_SHAPE: f64 = 0.1;
+///
+/// The amplification described there falls as the larger shape grows. With the
+/// switch at 0.1, `Df64` roots just above it still reached 1.03 of the
+/// documented bound; from 0.25 on the iteration in `solve` stays below half of it.
+const SMALL_SHAPE: f64 = 0.25;
 
 /// `(x, 1 - x)` with `1 - I_x(a, b) = q <= 1/2`, for two shapes from
 /// `TINY_SHAPE` to `SMALL_SHAPE`.

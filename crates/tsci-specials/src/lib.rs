@@ -4367,7 +4367,7 @@ pub fn betaincc<T: Real>(a: T, b: T, x: T) -> T {
 /// narrower than the scalar resolution returns its rounded midpoint. With a shape
 /// below `1e-35` the root comes from the small-shape limit of the series instead,
 /// solved in the logarithm of the distance from the nearer endpoint, and with both
-/// shapes below 0.1 from the same series without the limit. The tested error
+/// shapes below 0.25 from the same series without the limit. The tested error
 /// bound is relative to the distance from the nearer endpoint: `4e-13 +
 /// 64*f64::EPSILON*abs(ln(distance))` for f64, or `3e-29 +
 /// 64*2^-106*abs(ln(distance))` for Df64, plus four minimum-subnormal units and two ulps of the stored last word.
