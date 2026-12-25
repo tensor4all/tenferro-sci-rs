@@ -392,6 +392,26 @@ def gen_carlson():
         [1.1883781373189648e-305, 4.033818235420124e-305, 7.70547690584055e+205],
     ]:
         carlson_row("elliprd", a)
+    # f64 elliprd where xsf's denominators overflow (normal and subnormal values).
+    for a in [
+        [1.7353601671540928e204, 1.1867112840602662e75, 2.9024141320487017e205],
+        [2.4621382456315613e101, 8.41619270296629e140, 3.3678290138614485e206],
+        [8.072255067584542e94, 1.7018696403614887e182, 8.739478158844843e206],
+        [4.6530009375045693e-07, 1.8503141385154698e126, 2.381086818053711e207],
+        [2.0**683, 2.0**683, 2.0**683], [2.0**690, 1.0, 2.0**690],
+    ]:
+        carlson_row("elliprd", a, ("f64",))
+    # Both sides of 16 / (eps MAX), below which xsf's value is not kept:
+    # R_D(a, a, a) = a^-1.5 and two unequal arguments.
+    edge = 16 / MAX / EPS
+    a0 = edge ** (-2 / 3)
+    for a in [a0 * 0.999, *around(a0), a0 * 1.001]:
+        carlson_row("elliprd", [a, a, a], ("f64",))
+    for f in [0.99, 0.999999, 1.000001, 1.01]:
+        carlson_row("elliprd", [1.0, a0 * f, a0 * f], ("f64",))
+    # Df64 above 1e-292, its documented range.
+    for a in [[a0 * 0.9, a0 * 0.9, a0 * 0.9], [1.0, a0 * 0.01, a0 * 0.01], [1e-200, 1e-200, 1e193]]:
+        carlson_row("elliprd", a, ("df64",))
     # elliprg
     carlson_row("elliprg", [0.5, 1e308, 1e308])
     for a in [
