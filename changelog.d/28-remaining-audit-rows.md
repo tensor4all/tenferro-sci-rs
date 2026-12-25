@@ -39,4 +39,7 @@
   and where the value nears the underflow range. (#28)
 - `tsci-specials`, `Df64`: `zeta(s, q)` with an integer `s >= 1e9` and a
   negative non-integer `q` returns `+-inf` or 0 instead of NaN. (#28)
+- `tsci-specials`, `Df64`: `poch`, and with it `binom`, keeps its digits where
+  `a` or `a + m` is within `1e-20` of a pole of `gamma`; `lgamma`, `lbeta` and
+  `beta` at negative arguments at a subnormal distance from an integer. (#28)
 

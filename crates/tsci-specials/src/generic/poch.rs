@@ -19,6 +19,7 @@
 //! The zeros and poles follow xsf's `poch`: `(a)_m = 0` when `a` is a
 //! non-positive integer and `a + m` is not, and `+∞` the other way round.
 
+use super::beta::{frexp, gamma_scaled, DIRECT_MAX, NEXT_TO_POLE};
 use super::gamma::{gammasgn, lgamma, lgamma_diff_large, STIRLING_MIN};
 use super::{add, div, ldexp, mul, sinpi};
 use crate::real::{k, Real};
@@ -30,6 +31,26 @@ const TINY_A: f64 = 1e-200;
 /// A non-positive integer of magnitude below 1e13 (xsf's `is_nonpos_int`).
 fn is_nonpos_int<T: Real>(x: T) -> bool {
     x <= T::zero() && x == x.ceil() && x.abs() < k(1e13)
+}
+
+/// `x` within [`NEXT_TO_POLE`] of a negative integer, but not on it.
+fn next_to_pole<T: Real>(x: T) -> bool {
+    let n = x.round();
+    let d = x - n;
+    n <= -T::one() && d != T::zero() && d.abs() < k(NEXT_TO_POLE)
+}
+
+/// `sin(πx)` as `m 2^e`, from its value `s` and the distance `d` of `x` from
+/// the nearest integer: next to an integer `±πd`, which keeps the digits of a
+/// `d` whose product with π would be subnormal.
+fn sine<T: Real>(x: T, d: T, s: T) -> (T, i32) {
+    if d == T::zero() || d.abs() >= k(NEXT_TO_POLE) {
+        return frexp(s);
+    }
+    let (m, e) = frexp(d);
+    let odd = (x.round() / k(2.0)).fract() != T::zero();
+    let m = T::PI() * m;
+    (if odd { -m } else { m }, e)
 }
 
 /// `sin(π(a + m))` without rounding `a + m` first: the sum is not exact in
@@ -196,10 +217,24 @@ fn times_remainder<T: Real>(a: T, m: T, r: T, e: &mut i32) -> T {
     if !is_nonpos_int(a + m) && is_nonpos_int(a) {
         return T::zero();
     }
+    // Next to a pole of Γ(a) or Γ(a+m) the value is of the order of the
+    // distance, or of its inverse: the gamma values are taken apart into
+    // mantissa and exponent.
+    let in_reach = |x: T| x.abs() <= k(DIRECT_MAX);
+    if (next_to_pole(a) || next_to_pole(a + m)) && in_reach(a) && in_reach(a + m) {
+        let (top, et) = gamma_scaled(a + m);
+        let (bottom, eb) = gamma_scaled(a);
+        *e += et - eb;
+        return mul(r, div(top, bottom));
+    }
     if small_m && a < T::zero() && a + m < T::zero() {
         let b = one - a - m;
         if b >= k(STIRLING_MIN + 1.0) {
-            let ratio = div(sinpi(a), sinpi_sum(a, m));
+            let (top, et) = sine(a, a - a.round(), sinpi(a));
+            let near = a - a.round() + m;
+            let (bottom, eb) = sine(a + m, near - near.round(), sinpi_sum(a, m));
+            *e += et - eb;
+            let ratio = div(top, bottom);
             return mul(mul(r, ratio), exp_sat(lgamma_diff_large(b, m)));
         }
     }

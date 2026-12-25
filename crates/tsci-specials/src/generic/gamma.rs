@@ -118,7 +118,18 @@ pub(crate) fn lgamma<T: Real>(x: T) -> T {
         return -ln(-x) - c::<T>(EULER_GAMMA) * x;
     }
     // Reflection, DLMF 5.5.3: ln|Γ(x)| = ln π - ln|sin πx| - ln Γ(1-x).
-    c::<T>(LN_PI) - sinpi(x).abs().ln() - lgamma_pos(T::one() - x)
+    c::<T>(LN_PI) - ln_abs_sinpi(x) - lgamma_pos(T::one() - x)
+}
+
+/// `ln|sin πx|` for a non-integer `x`. Next to an integer it is `ln π|d|`, from
+/// the distance `d`: the product `πd` may be subnormal and have few digits.
+pub(crate) fn ln_abs_sinpi<T: Real>(x: T) -> T {
+    let d = x - x.round();
+    if d != T::zero() && d.abs() < k(1e-20) {
+        ln(d.abs()) + c::<T>(LN_PI)
+    } else {
+        sinpi(x).abs().ln()
+    }
 }
 
 /// The sign of Γ(x), with SciPy's conventions at zeros, poles and infinities.

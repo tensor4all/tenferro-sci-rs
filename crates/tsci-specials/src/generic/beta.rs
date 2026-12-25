@@ -6,13 +6,15 @@
 //! ln Γ(a+b) - ln Γ(a) is evaluated from the Stirling series directly to
 //! avoid the cancellation of two large logarithms.
 
-use super::gamma::{gamma, gammasgn, lbeta_large, lgamma, lgamma_diff_large, rgamma, STIRLING_MIN};
+use super::gamma::{
+    gamma, gammasgn, lbeta_large, lgamma, lgamma_diff_large, ln_abs_sinpi, rgamma, STIRLING_MIN,
+};
 use super::tables::EULER_GAMMA;
 use super::{add, div, ldexp, ln, mul, sinpi};
 use crate::real::{c, k, Real};
 
 /// Γ arguments up to here are evaluated directly.
-const DIRECT_MAX: f64 = 170.0;
+pub(super) const DIRECT_MAX: f64 = 170.0;
 
 /// `Some(n)` when `x` is an integer that fits in `i32`.
 fn as_int<T: Real>(x: T) -> Option<i32> {
@@ -81,7 +83,7 @@ fn lbeta_signed<T: Real>(a: T, b: T) -> (T, T) {
             // a + b is a pole of Γ: B = 0.
             return (T::neg_infinity(), T::one());
         }
-        let l = lgamma(b) - lgamma_diff_large(c, b) + ln(sab.abs()) - ln(sa.abs());
+        let l = lgamma(b) - lgamma_diff_large(c, b) + ln_abs_sinpi(a + b) - ln_abs_sinpi(a);
         return (l, gammasgn(b) * sab.signum() * sa.signum());
     }
     let ab = a + b;
@@ -101,7 +103,7 @@ fn in_direct_range<T: Real>(a: T, b: T) -> bool {
 // then overflow or underflow.
 
 /// `x = m 2^e` with `1 <= |m| < 2`, exactly; zero, ∞ and NaN stay, with `e = 0`.
-fn frexp<T: Real>(x: T) -> (T, i32) {
+pub(super) fn frexp<T: Real>(x: T) -> (T, i32) {
     let h = x.approx_f64();
     if h == 0.0 || !h.is_finite() {
         return (x, 0);
@@ -129,10 +131,10 @@ fn product<T: Real>(x: T, n: i32) -> (T, i32) {
 
 /// Below this distance from a pole, the first two terms of the expansion of
 /// Γ are exact to double-double precision.
-const NEXT_TO_POLE: f64 = 1e-20;
+pub(super) const NEXT_TO_POLE: f64 = 1e-20;
 
 /// Γ(x) as `m 2^e`, for `|x| <= DIRECT_MAX` and `x` not a pole.
-fn gamma_scaled<T: Real>(x: T) -> (T, i32) {
+pub(super) fn gamma_scaled<T: Real>(x: T) -> (T, i32) {
     let one = T::one();
     let euler = c::<T>(EULER_GAMMA);
     if x.abs() < k(NEXT_TO_POLE) {
