@@ -47,14 +47,17 @@ pub(crate) fn log_factor<T: Real>(a: T, x: T) -> T {
     }
 }
 /// ln of the factor in front of the lower series.
+///
+/// A non-finite `log_factor` is an underflow of the factor: for finite positive
+/// `a` and `x` it is -inf, or NaN where double-double arithmetic meets that
+/// infinity (`ln(x/a)` with `x/a` rounded to zero, as for `a = 100` and a
+/// subnormal `x`). Both are reported as -inf; a failure to converge is a NaN
+/// of the sum or fraction, which is kept.
 fn lower_log_factor<T: Real>(a: T, x: T) -> T {
     if a < k(20.) {
         a * ln(x) - x - lgam1p(a)
     } else {
         let lf = log_factor(a, x);
-        if lf.is_nan() {
-            return lf;
-        }
         if !lf.is_finite() {
             return T::neg_infinity();
         }
@@ -78,9 +81,6 @@ fn lower_sum<T: Real>(a: T, x: T) -> T {
 }
 fn lower_series<T: Real>(a: T, x: T, shift: T) -> T {
     let log_pref = lower_log_factor(a, x);
-    if log_pref.is_nan() {
-        return log_pref;
-    }
     // Adding to an infinity gives NaN in double-double arithmetic.
     if !log_pref.is_finite() || log_pref + shift < k(-800.) {
         return T::zero();
@@ -264,9 +264,6 @@ pub(crate) fn log_ratio<T: Real>(a: T, x: T, upper: bool) -> T {
     let uniform_region = a >= k(200.) && div((x - a).abs(), a) <= k(0.3);
     if !uniform_region && !upper && x < a {
         let factor = lower_log_factor(a, x);
-        if factor.is_nan() {
-            return factor;
-        }
         if !factor.is_finite() {
             return T::neg_infinity();
         }
@@ -274,9 +271,6 @@ pub(crate) fn log_ratio<T: Real>(a: T, x: T, upper: bool) -> T {
     }
     if !uniform_region && upper && x > k(1.1) && x >= a {
         let factor = log_factor(a, x);
-        if factor.is_nan() {
-            return factor;
-        }
         if !factor.is_finite() {
             return T::neg_infinity();
         }
