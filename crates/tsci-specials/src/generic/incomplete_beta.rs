@@ -611,27 +611,45 @@ pub(crate) fn inverse<T: Real>(a: T, b: T, p: T, upper: bool) -> T {
 /// Below this shape a, `1 - I_x(a, b)` is formed as `exp(ln q)`.
 const TINY_SHAPE: f64 = 1e-35;
 
-/// For a shape `a < TINY_SHAPE` and `q` in units of `a`: `a s`, `q s` and
-/// `((a - (a+b) q) s)`, with `a s` in `[1, 2)`. The difference is exact up to
-/// its final rounding, because it cancels where `q` is near `a/(a+b)`.
-fn scaled_by_tiny_shape<T: Real>(a: T, b: T, q: T) -> (T, T, T) {
-    // Two exact steps: the scale of a subnormal a is not representable.
-    let exponent = a.approx_f64().log2().floor() as i32;
-    let first = -exponent / 2;
-    let s1 = k::<T>(2_f64.powi(first));
-    let s2 = k::<T>(2_f64.powi(-exponent - first));
-    let sa = (a * s1) * s2;
-    let sq = (q * s1) * s2;
-    let difference = if sq.is_finite() {
-        exact_sum([
-            (words(sa), [1., 0.], 1.),
-            (words(a), words(sq), -1.),
-            (words(b), words(sq), -1.),
-        ])
+/// `v 2^e` in two steps, for a result in range whose scale may not be.
+fn scale_by<T: Real>(v: T, e: i32) -> T {
+    (v * k(2_f64.powi(e / 2))) * k(2_f64.powi(e - e / 2))
+}
+
+/// `n/d`, or the signed infinity where the quotient overflows. In `Df64` an
+/// overflowing division can leave a NaN.
+fn quotient<T: Real>(n: T, d: T) -> T {
+    let estimate = n.approx_f64() / d.approx_f64();
+    if estimate.is_infinite() {
+        k(estimate)
     } else {
-        T::neg_infinity()
-    };
-    (sa, sq, difference)
+        div(n, d)
+    }
+}
+
+/// `1 - r` with `r = q (a+b)/a`, for a shape `a < TINY_SHAPE` and `q <= 1/2`,
+/// or `None` where r is above about 16 (it may overflow there).
+///
+/// Near `r = 1` the difference is formed exactly before one final rounding.
+/// Every factor is scaled to a range where no product overflows; a, b and q
+/// may each be subnormal, and b may be near the largest finite value.
+fn one_minus_ratio<T: Real>(a: T, b: T, q: T) -> Option<T> {
+    let exponent = |v: T| v.approx_f64().log2().floor() as i32;
+    let (ea, eb, eq) = (exponent(a), exponent(b), exponent(q));
+    let e = eq + eb.max(ea) - ea;
+    if e > 4 {
+        return None;
+    }
+    if e < -4 {
+        return Some(T::one() - mul(div(q, a), a + b));
+    }
+    let sa = scale_by(a, -ea);
+    let difference: T = exact_sum([
+        (words(sa), [1., 0.], 1.),
+        (words(sa), words(q), -1.),
+        (words(scale_by(b, eq - ea)), words(scale_by(q, -eq)), -1.),
+    ]);
+    Some(div(difference, sa))
 }
 
 /// The root `x <= 1/2` of `1 - I_x(a, b) = q` for a shape `a < TINY_SHAPE`, or
@@ -650,11 +668,26 @@ fn tiny_shape_upper_root<T: Real>(a: T, b: T, q: T) -> Option<T> {
     if a >= k(TINY_SHAPE) {
         return None;
     }
-    let (sa, _, difference) = scaled_by_tiny_shape(a, b, q);
-    if difference == T::neg_infinity() {
-        return Some(T::zero());
+    // d = (a - (a+b) q)/b; the right-hand side is ln(1 + d)/a.
+    let d_over_a = match one_minus_ratio(a, b, q) {
+        Some(t) => quotient(t, b),
+        None => {
+            let unit = quotient(q, a);
+            if unit.is_infinite() {
+                return Some(T::zero());
+            }
+            // 1/b is at most unit/16 here, so nothing cancels.
+            div(T::one(), b) - mul(unit, T::one() + div(a, b))
+        }
+    };
+    if d_over_a.is_infinite() {
+        // The root is within exp(-1e288) of an endpoint.
+        return if d_over_a < T::zero() {
+            Some(T::zero())
+        } else {
+            None
+        };
     }
-    let d_over_a = div(difference, b * sa);
     let d = mul(d_over_a, a);
     let lead = if d.abs() < k(TINY_SHAPE) {
         d_over_a
@@ -665,6 +698,10 @@ fn tiny_shape_upper_root<T: Real>(a: T, b: T, q: T) -> Option<T> {
     if rhs < k(-800.) {
         // S(x) is below rounding here, and exp(-800) is zero.
         return Some(T::zero());
+    }
+    if rhs > T::zero() {
+        // S(1/2) <= ln 2 for b < 1, and S < 0 for b > 1: beyond the cap.
+        return None;
     }
     let cap = -ln(b.max(k(2.)));
     // The left side is increasing in ln x, concave for b > 1 (where S < 0) and
@@ -707,17 +744,16 @@ fn tiny_shape_lower_root<T: Real>(b: T, a: T, q: T) -> Option<T> {
     if a >= k(TINY_SHAPE) {
         return None;
     }
-    let (sa, sq, difference) = scaled_by_tiny_shape(a, b, q);
-    let (sum, unit) = (a + b, div(sq, sa));
-    let ratio = mul(unit, sum);
-    let log = if ratio > k(0.5) {
-        log1p(-div(difference, sa))
-    } else if ratio > k(1e-250) {
-        ln(ratio)
+    let t = one_minus_ratio(a, b, q)?;
+    if t <= T::zero() {
+        return None;
+    }
+    let log = if t < k(0.5) {
+        log1p(-t)
     } else {
-        ln(unit) + ln(sum)
+        ln(mul(div(q, a), a + b))
     };
-    let rhs = div(log, b);
+    let rhs = quotient(log, b);
     if rhs < k(-800.) {
         return Some(T::zero());
     }
