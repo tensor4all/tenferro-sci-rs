@@ -2693,7 +2693,8 @@ CPython 3.12. None is reported upstream.
   `F₊(-1) = 1.5311813065580222 + 0.9369253703811312i`; xsf and SciPy give
   `1.5311813065580218 - 0.27786716924252186i`. `F₋(-1)` is the conjugate; xsf gives
   `1.5311813065580218 - 2.7844954438735217i`.
-- **Upstream:** not reported.
+- **Upstream:** reported and open: scipy/xsf#367 (issue) and scipy/xsf#327 (fix; its
+  references are scipy/xsref#26).
 - **Here:** `complex::modified_fresnel_plus` / `_minus` use the correct reflection.
   `tests/complex_misc.rs` checks the four xsref rows with `x < 0` against mpmath
   instead of xsref's value (`known_xsf_disagreement`) and every other row against
@@ -3160,3 +3161,61 @@ CPython 3.12. None is reported upstream.
   decrease the model. SciPy's solver was not tested there.
 - **Here:** `trust-exact` solves a finite Hessian with `‖H‖∞` above `2^960` as
   `H / 2^128` with `g / 2^128`, which has the same minimizer.
+
+## SciPy 1.16.3: CDFLIB parameter inverses return search bounds or wrong numbers (#98)
+
+- **Affects:** `scipy.special.pdtrik`, `bdtrik`, `nbdtrik`, `btdtria`,
+  `btdtrib`, `chdtriv` in SciPy 1.16.3 (commit
+  `b9105ccc2237f57acb1060202cd77f6dd264fb34`, `scipy/special/cdflib.c`).
+- **Evidence** (the true values are rows of
+  `crates/tsci-specials/tests/data/parameter_inverses.csv`, from mpmath):
+
+  | call | SciPy | true |
+  | --- | --- | --- |
+  | `btdtria(1e-300, 2, 0.5)` | `1957.4999999` | `1005.555...` |
+  | `btdtria(0, 2, 0.5)` | `1957.4999999` | `inf` |
+  | `btdtrib(2, 1e-300, 0.5)` | `1e-100` | `5.17739889912...e-300` |
+  | `btdtrib(2, 1, 0.5)` | `1957.4999999` | `inf` |
+  | `chdtriv(1e-300, 1)` | `394.99999998` | `293.4294666...` |
+  | `pdtrik(0.5, 1e300)` | `0` | `1e300` |
+  | `nbdtrik(0.5, 0.5, 0.9999999999999999)` | `1e100` | `0` (`p <= nbdtr(0, n, p)`) |
+  | `nbdtrik(0.5, 10, 0)` | `0` | no solution; the limit is `inf` |
+  | `nbdtrik(0.5, 10, 1)` | `1e100` | `0` |
+
+- **Cause:** CDFLIB searches `[1e-100, 1e100]` (or `[0, n]`), stops at a
+  relative `1e-10`, and compares forward values that underflow to zero.
+- **Upstream:** not reported.
+- **Here:** the roots are computed by `tsci-specials` itself; the parity test
+  compares moderate values only.
+
+## SciPy 1.16.3 / scipy/xsf: `tklmbda` has absolute accuracy only, and `nrdtrimn`, `nrdtrisd` return stand-ins (#98)
+
+- **Sources:** SciPy v1.16.3 (`b9105ccc`): `tklmbda` is xsf `cephes/tukey.h` (submodule
+  `33768a09`); `nrdtrimn` and `nrdtrisd` are CDFLIB `cdfnor` (`special/cdflib.c`,
+  `_cdflib_wrappers.pxd`). References: mpmath 1.3.0
+  (`scripts/gen_tukey_normal_reference.py`, `tests/data/tukey_normal.csv`). Not reported
+  upstream. The rows are named in `tests/tukey_normal.rs`.
+- **`tklmbda`, lower tail:** the bisection stops at the absolute width `1e-14`:
+  `tklmbda(-1e300, -1)` is `7.1e-15`; the value is `1e-300`.
+- **`tklmbda`, small `lmbda`:** for `abs(lmbda) < 1e-4` it is the logistic function,
+  whatever `lmbda` and also outside the support.
+- **`tklmbda`, the support:** the end is the rounded `1/lmbda`: `tklmbda(-1/3, 3)` is `0`;
+  the double `-1/3` lies inside `[-1/3, 1/3]` and the value is `1.85e-17`.
+- **`tklmbda`, infinite `lmbda`:** `tklmbda(1, -inf)` is `0.9999999999999929` (the limit
+  is `1/2`) and `tklmbda(0, inf)` is `0` (the value at `x = 0` is `1/2`).
+- **`nrdtrisd`:** where `x - mn` and `p - 1/2` differ in sign no standard deviation exists,
+  and a negative number is returned (`nrdtrisd(0, 0.025, 1)` is `-0.51`). The quantile at
+  `p = 1/2` is `-6.6e-17` instead of 0, so `nrdtrisd(1, 0.5, 0)` is `-1.5e16`, and SciPy's
+  own test expects `nrdtrisd(0.5, 0.5, 0.5) == 0` where every `std` is a solution.
+- **`tklmbda`, large `abs(lmbda)`:** the powers overflow or underflow: `tklmbda(50, -1e10)`
+  is `0.99999993` (the value is `1/2`).
+- **`tklmbda`, huge `x`:** at a negative `lmbda` and `abs(x)` near `f64::MAX`, `p^lmbda`
+  overflows: `tklmbda(-1e307, -100)` is `8.269e-4` (the value is `8.128e-4`).
+- **`nrdtrimn`, `nrdtrisd`, subnormal `p`:** CDFLIB's quantile is off by `1e-5`:
+  `nrdtrimn(5e-324, 1, 0)` is `38.46698`; the value is `38.46741`.
+- **`nrdtrisd`, next to `p = 1/2`:** the quantile has absolute accuracy only, so the result
+  loses relative accuracy (`nrdtrisd(0, 0.5 - 2^-54, -1)` is `1.37e16`; it is `7.19e15`).
+- **`nrdtrisd`, overflow:** `x - mn` overflows: `nrdtrisd(1e308, 1e-300, -1e308)` is `inf`;
+  it is `5.4e306`.
+- **Here:** `tklmbda` keeps the relative accuracy of the smaller tail; `nrdtrisd` returns
+  NaN where there is no positive solution.

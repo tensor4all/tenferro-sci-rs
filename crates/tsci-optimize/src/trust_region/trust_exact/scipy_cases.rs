@@ -340,6 +340,8 @@ fn random_entries() {
         match stop {
             None => j_accurate = j,
             Some((k_opt, k_trf)) => {
+                // A NaN here would pass the comparison with `j` below.
+                assert!(j_accurate.is_finite(), "{at}: accurate J = {j_accurate:e}");
                 checked += 1;
                 let p_norm = step.p.norm(&mut ());
                 let in_region = if step.hits_boundary {

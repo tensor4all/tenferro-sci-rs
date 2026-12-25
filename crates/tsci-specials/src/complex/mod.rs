@@ -721,7 +721,7 @@ pub fn kelvin<T: Real>(x: T) -> (Complex<T>, Complex<T>, Complex<T>, Complex<T>)
 
 /// Modified Fresnel integrals `F₊(x) = ∫_x^∞ e^{it²} dt` and
 /// `K₊(x) = e^{-i(x² + π/4)} F₊(x) / √π` (DLMF 7.2.6-7 in xsf's normalization), as
-/// `scipy.special.modified_fresnel_plus`; returns `(F₊(x), K₊(x))`.
+/// `scipy.special.modfresnelp`; returns `(F₊(x), K₊(x))`.
 ///
 /// For `x < 0` the reflection `F₊(-x) = √π e^{iπ/4} - F₊(x)`. xsf (and SciPy
 /// 1.16.3) get the imaginary part of `F₊(x)` wrong for `x < 0`; this crate does
@@ -759,7 +759,7 @@ pub fn modified_fresnel_plus<T: Real>(x: T) -> (Complex<T>, Complex<T>) {
 }
 
 /// Modified Fresnel integrals `F₋(x) = ∫_x^∞ e^{-it²} dt` and
-/// `K₋(x) = e^{i(x² + π/4)} F₋(x) / √π`, as `scipy.special.modified_fresnel_minus`;
+/// `K₋(x) = e^{i(x² + π/4)} F₋(x) / √π`, as `scipy.special.modfresnelm`;
 /// returns `(F₋(x), K₋(x))`, the complex conjugates of [`modified_fresnel_plus`].
 ///
 /// For `f64`, delegates to the `xsf` port (`ffk`, with the `x < 0` reflection

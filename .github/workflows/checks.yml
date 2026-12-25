@@ -354,6 +354,28 @@ jobs:
       - name: Check the imported Boost tables
         run: python3 scripts/import_noncentral_inputs.py --check
 
+  parameter-inverse-reference:
+    name: Parameter inverse reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical fixtures and separate SciPy parity
+        run: uv run scripts/gen_parameter_inverse_reference.py --check
+      - name: Check the imported Boost tables
+        run: python3 scripts/import_parameter_inverse_inputs.py --check
+
+  tukey-normal-reference:
+    name: tklmbda and nrdtr reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical fixtures and SciPy values
+        run: uv run scripts/gen_tukey_normal_reference.py --check
+
   tsci-specials-convenience-reference:
     name: tsci-specials convenience references (SciPy 1.16.3)
     if: inputs.tenferro == 'release'
@@ -373,6 +395,10 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mpmath derivatives, tolerances and separate SciPy parity
         run: uv run scripts/gen_bessel_derivative_reference.py --check
+      - name: Check the jvp overflow references
+        run: uv run scripts/gen_jvp_overflow_reference.py --check
+      - name: Check the F-distribution references with tiny degrees of freedom
+        run: uv run scripts/gen_fdtr_tiny_dof_reference.py --check
 
   tsci-specials-yv-reference:
     name: tsci-specials yv/yve references (Arb, mpmath, SciPy 1.16.3)
