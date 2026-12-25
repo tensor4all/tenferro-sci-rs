@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import platform
 import random
+import sys
 
 import mpmath as mp
 import scipy
@@ -187,6 +188,32 @@ def cases():
             add("tklmbda", -y, lam)
             if i % 3 == 0:
                 add("tklmbda", y, lam)
+    # Huge x at a negative lmbda, where p^lmbda overflows although p^lmbda / abs(lmbda) does
+    # not (x above f64::MAX / abs(lmbda)); and lmbda in -1025 .. -1100, where that happens
+    # next to p = 1/2.
+    largest = sys.float_info.max
+    for lam in (-1.0000001, -1.1, -1.5, -2, -3, -10, -100, -500, -1000, -1025, -1033, -1050,
+                -1075, -1100):
+        edge = largest / -lam
+        for y in (1e306, 1e307, 3e307, 1e308, 1.5e308, 1.7e308, largest, edge * 0.999,
+                  edge * (1 - 1e-12), math.nextafter(edge, 0), edge, math.nextafter(edge, math.inf),
+                  edge * (1 + 1e-12), edge * 1.001):
+            add("tklmbda", -y, lam)
+    # Both sides of the other switches: lmbda = 1, lmbda abs(x) = 1e-290 and 1/2, and
+    # abs(lmbda ln(p/(1-p))) = 1e-17.
+    for lam in (math.nextafter(1, 0), 1.0, math.nextafter(1, 2)):
+        for y in (1e-300, 0.1, 0.4999, 0.5001, 0.9):
+            add("tklmbda", -y, lam)
+    for lam in (1.0, 2.0, 1000.0, 1e20, 1e100, 1e250):
+        for f in (0.5, 0.999999, 1.000001, 2.0):
+            add("tklmbda", -f * 1e-290 / lam, lam)
+    for lam in (0.3, 1.0, 7.0, 1e5):
+        for f in (0.999999, 1.0, 1.000001):
+            add("tklmbda", -f * 0.5 / lam, lam)
+    for lam in (-1e-18, 1e-18, -3e-19, 3e-19):
+        for f in (0.999, 1.001):
+            y = f * 1e-17 / abs(lam)
+            add("tklmbda", -y, lam)
     add("tklmbda", 0, -3)
     add("tklmbda", 0, 1e300)
     rng = random.Random(98)

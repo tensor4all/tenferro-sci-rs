@@ -48,7 +48,7 @@ fn rows() -> Vec<Row> {
             }
         })
         .collect();
-    for (name, n) in [("tklmbda", 1245), ("nrdtrimn", 376), ("nrdtrisd", 340)] {
+    for (name, n) in [("tklmbda", 1491), ("nrdtrimn", 376), ("nrdtrisd", 340)] {
         let found = rows.iter().filter(|r| r.name == name).count();
         assert_eq!(found, n, "{name}");
     }
@@ -180,8 +180,9 @@ fn matches_scipy() {
                 exceptions[0] += 1;
             } else {
                 // The powers overflow or underflow.
+                let huge_x = l < 0.0 && r.args[0].abs() > 1e300;
                 assert!(
-                    l <= -1e10 || l >= 1e8,
+                    l <= -1e10 || l >= 1e8 || huge_x,
                     "{:?}: {got:e} {:e}",
                     r.args,
                     r.scipy
@@ -230,7 +231,7 @@ fn matches_scipy() {
         }
     }
     println!("rows where SciPy differs, by rule: {exceptions:?}");
-    assert_eq!(exceptions, [55, 23, 40, 147, 10, 30, 31]);
+    assert_eq!(exceptions, [55, 116, 40, 147, 10, 30, 31]);
 }
 
 /// The defects of SciPy 1.16.3 recorded in `docs/upstream-issues.md`, with mpmath values.
@@ -309,6 +310,23 @@ fn large_lmbda_subnormal_x() {
         (got / 7.260_167_556_630_252e-6 - 1.0).abs() < 1e-13,
         "{got:e}"
     );
+}
+
+/// `p^lmbda` beyond `f64::MAX` at a finite `p^lmbda / abs(lmbda)`: the review's values, to
+/// their documented bound `8 ε (1 + 1 / abs(lmbda))`.
+#[test]
+fn huge_x_where_the_power_overflows() {
+    for (x, l, want) in [
+        (-1.5e308, -2.0, 5.773_502_691_896_257_65e-155),
+        (-1.5e308, -1.5, 2.703_200_886_921_511_13e-206),
+        (-1.7e308, -1.1, 5.660_714_697_251_666_06e-281),
+        (-1e308, -3.0, 1.493_801_582_185_721_46e-103),
+        (-2e307, -10.0, 1.478_757_636_628_313_78e-31),
+    ] {
+        let got = tklmbda(x, l);
+        let bound = 8.0 * EPS * (1.0 - 1.0 / l);
+        assert!((got / want - 1.0).abs() <= bound, "{x:e} {l}: {got:e}");
+    }
 }
 
 #[test]
