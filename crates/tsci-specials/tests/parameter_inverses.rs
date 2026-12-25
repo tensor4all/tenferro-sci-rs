@@ -556,3 +556,63 @@ fn related_functions_agree() {
         close(pdtrik(p, m) + 1.0, gdtrib(1.0, 1.0 - p, m), 1e-13);
     }
 }
+
+/// Boost's tables, which SciPy's `test_data.py` uses for these names, at SciPy's relative
+/// tolerances. The complemented columns are called with `1 - p`, as SciPy calls them.
+#[test]
+fn boost_tables() {
+    let mut failures = Vec::new();
+    let mut counts = std::collections::BTreeMap::new();
+    for line in include_str!("data/parameter_inverses_boost.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+    {
+        let mut fields = line.split(' ');
+        let table = fields.next().unwrap();
+        let v: Vec<f64> = fields.map(|s| s.parse().unwrap()).collect();
+        let calls: Vec<(&str, Vec<f64>, f64, f64)> = match table {
+            "ibeta_inva_data" => vec![
+                ("btdtria", vec![v[2], v[0], v[1]], v[3], 5e-9),
+                ("btdtria", vec![1.0 - v[2], v[0], v[1]], v[4], 5e-9),
+                ("btdtrib", vec![v[0], v[2], v[1]], v[5], 5e-9),
+                ("btdtrib", vec![v[0], 1.0 - v[2], v[1]], v[6], 5e-9),
+            ],
+            "binomial_quantile_data" => vec![
+                ("bdtrik", vec![v[2], v[0], v[1]], v[3], 5e-9),
+                ("bdtrik", vec![1.0 - v[2], v[0], v[1]], v[4], 5e-9),
+            ],
+            "negative_binomial_quantile_data" => vec![
+                ("nbdtrik", vec![v[2], v[0], v[1]], v[3], 4e-9),
+                ("nbdtrik", vec![1.0 - v[2], v[0], v[1]], v[4], 4e-9),
+            ],
+            "poisson_quantile_data" => vec![
+                ("pdtrik", vec![v[1], v[0]], v[2], 3e-9),
+                ("pdtrik", vec![1.0 - v[1], v[0]], v[3], 4e-9),
+            ],
+            // SciPy marks some of these as known failures of its own.
+            _ => vec![
+                ("gdtrix", vec![1.0, v[0], v[1]], v[2], 3e-13),
+                ("gdtrix", vec![1.0, v[0], 1.0 - v[1]], v[3], 3e-13),
+            ],
+        };
+        for (name, args, want, rtol) in calls {
+            let got = eval(name, &args);
+            *counts.entry((table.to_string(), name.to_string())).or_insert(0) += 1;
+            // SciPy's default absolute tolerance, `5 * tiny`.
+            let apart = (got - want).abs();
+            if got != want && (apart.is_nan() || apart > rtol * want.abs() + 5.0 * f64::MIN_POSITIVE)
+            {
+                failures.push(format!("{table} {name}{args:?} = {got:e}, Boost {want:e}"));
+            }
+        }
+    }
+    println!("{counts:?}");
+    assert_eq!(counts.len(), 8);
+    assert_eq!(counts.values().sum::<usize>(), 16404);
+    assert!(
+        failures.is_empty(),
+        "{} rows; first: {}",
+        failures.len(),
+        failures[..failures.len().min(30)].join("\n")
+    );
+}
