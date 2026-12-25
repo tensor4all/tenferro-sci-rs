@@ -815,11 +815,10 @@ pub fn trigamma<T: Real>(x: T) -> T {
 ///
 /// `0` for `y = -∞`; `+∞` for `y` above ln(`f64::MAX`) ≈ 709.78 and `y = +∞`.
 ///
-/// For `y` below about -1.3e154 the root is below 7.5e-155, where ψ'
-/// overflows. There the `f64` kernel (xsf's Newton iteration) returns NaN
-/// unless its starting point is already exact, for example at `y = -1e300`.
-/// The `Df64` path starts from the `f64` value, so it is NaN at the same
-/// points. Where it is finite, it holds 1e-30 down to `y = -1e290`. Below
+/// For `y` below about -1.34e154 the root is below 7.5e-155, where ψ'
+/// overflows and xsf's and SciPy's Newton iteration returns NaN. Both types
+/// return `-1/y` there, which differs from the root by less than 1e-154
+/// relative. `Df64` holds 1e-30 down to `y = -1e290`. Below
 /// that the root is under 1e-290, where the low word of a double-double is
 /// subnormal, and the accuracy falls towards that of `f64` at the bottom of the
 /// normal range.
@@ -983,7 +982,8 @@ pub fn ellipe<T: Real>(m: T) -> T {
 /// integrand is real on the whole path), where it is `sin φ R_F(cos²φ, 1 − m sin²φ, 1)`
 /// (`ellipkinc(1e-300, 1e300) = 1e-300`; xsf and SciPy return NaN for every
 /// `m > 1`), and NaN beyond; `ellipkinc(±∞, m) = ±∞` and `ellipkinc(φ, -∞) = 0`. For
-/// `m = 1` the integral is `asinh(tan φ)`, and `+∞` for `|φ| >= π/2`. Each type
+/// `m = 1` the integral is `asinh(tan φ)`, and `±∞` with the sign of `φ` for
+/// `|φ| >= π/2` (xsf and SciPy give `+∞` for both signs). Each type
 /// compares with its own value of π/2: the `f64` value 1.5707963267948966 is
 /// 6.1e-17 below π/2, so `ellipkinc(1.5707963267948966_f64, 1.0)` is `+∞` as in
 /// xsf, while the same number as a double-double gives the exact

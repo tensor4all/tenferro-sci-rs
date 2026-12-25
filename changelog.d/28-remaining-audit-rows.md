@@ -1,0 +1,27 @@
+### Changed
+
+- `tsci-specials`: `ellipkinc(phi, 1)` is odd in `phi`: `-inf` for
+  `phi <= -pi/2`, where xsf and SciPy give `+inf`. `f64` and `Df64`. (#28)
+- `tsci-specials`: `digammainv(y)` below about `-1.34e154` returns the value,
+  about `-1/y`, instead of NaN (xsf and SciPy: NaN). `f64` and `Df64`. (#28)
+
+### Fixed
+
+- `tsci-specials`, `Df64`: `ellipj` with a phase from `2^30` on (wrong sign at
+  `u = 4e9`, a panic at `u = 1e15`); `gamma` and `digamma` of `abs(x) < 2^-1000`;
+  `digamma`, `lbeta` and `poch` with arguments near `f64::MAX`; `poch` whose
+  running product leaves the range; `zeta(s, q)` with a subnormal value;
+  `stirling2` next to overflow; `gen_harmonic` next to overflow; `elliprc`,
+  `elliprf` and `elliprd` with arguments near `f64::MAX` and widely spread. (#28)
+- `tsci-specials`, `f64`: `ellipj` with `abs(m) < 1e-9` and a large `m u`;
+  `digamma` next to the negative poles; `stirling2` next to overflow (`+inf`
+  for `S(223, 73)`); `binom(n, k)` with `n - k + 1` next to a negative integer;
+  `zeta` next to its trivial zeros; `gen_harmonic` sums of more than 128 terms
+  (compensated); `ellipkinc` near an odd multiple of `pi/2` with `m` near 1;
+  `elliprc(x, y)` with `y < 0` and `x / (x - y)` below the normal range. (#28)
+- `tsci-specials`: `zeta(s, q)` with `q <= -1024` takes a bounded number of
+  terms instead of a loop of length `abs(q)` (tens of seconds and an integer
+  overflow at `q = -1e12`). `f64` and `Df64`. (#28)
+- `tsci-specials` tests: a zero or subnormal reference is compared in units of
+  `2^-1074` with its sign; before, any result up to the smallest normal number
+  passed. (#28)
