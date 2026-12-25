@@ -43,6 +43,8 @@ fn eval<T: Real>(name: &str, a: &[T]) -> T {
         "lgamma" => tsci_specials::lgamma(a[0]),
         "rgamma" => tsci_specials::rgamma(a[0]),
         "gammasgn" => tsci_specials::gammasgn(a[0]),
+        "wright_bessel" => tsci_specials::wright_bessel(a[0], a[1], a[2]),
+        "log_wright_bessel" => tsci_specials::log_wright_bessel(a[0], a[1], a[2]),
         "digamma" => tsci_specials::digamma(a[0]),
         "zeta" => tsci_specials::zeta(a[0], a[1]),
         "beta" => tsci_specials::beta(a[0], a[1]),
@@ -111,12 +113,16 @@ const EXPINT_NAMES: [&str; 12] = [
 /// `transform_cancellation`, and the subset of the hyperu table (see its CSV header).
 const HYP_NAMES: [&str; 3] = ["hyp2f1", "hyp2f1_cancel", "hyperu"];
 
+/// Wright's generalized Bessel function (#20).
+const WRIGHT_NAMES: [&str; 2] = ["wright_bessel", "log_wright_bessel"];
+
 /// Every table: the older families, the exponential integrals and the hypergeometric functions.
 fn all_names() -> Vec<&'static str> {
     NAMES
         .into_iter()
         .chain(EXPINT_NAMES)
         .chain(HYP_NAMES)
+        .chain(WRIGHT_NAMES)
         .collect()
 }
 
@@ -428,19 +434,41 @@ fn df64_matches_mpmath_on_xsref_points() {
             let Some(d) = r.dd else { continue };
             let a: Vec<Df64> = r.args.iter().map(|&x| Df64::from(x)).collect();
             let got = eval::<Df64>(name, &a);
-            let tol = dd_tolerance(name, &r.args);
+            // Wright's function: the documented bound, ε (64 + 4 S) relative and, for the
+            // logarithm, ε (64 |L| + 4 S) absolute, ε = 2^-106.
+            let tol = if WRIGHT_NAMES.contains(&name) {
+                let size = r.dd_scale.unwrap_or(0.0);
+                let size = if name == "log_wright_bessel" && d.0 != 0.0 {
+                    size / d.0.abs()
+                } else {
+                    size
+                };
+                2.0_f64.powi(-106) * (64.0 + 4.0 * size)
+            } else {
+                dd_tolerance(name, &r.args)
+            };
             // Absolute error 24 ε scale, ε = 2^-105 (measured worst 1.6 ε scale).
             let scale = if matches!(name, "j0" | "j1" | "y0" | "y1") {
                 bessel_scale(r.args[0])
             } else {
                 refdata::jacobi_scale(name, r.args[0], r.args.get(1).copied().unwrap_or(0.0), d.0)
             };
-            let e = error(
-                got,
-                d,
-                refdata::jacobi_floor(scale, 24.0, 2.0_f64.powi(-105), tol)
-                    .max(refdata::expint_floor(name, tol)),
-            );
+            // Wright's function below the normal range: in units of the smallest subnormal.
+            let e = if WRIGHT_NAMES.contains(&name) && d.0.abs() < f64::MIN_POSITIVE {
+                let units = ((got.approx_f64() - d.0) / f64::from_bits(1)).abs();
+                if units <= 4.0 && !(got.approx_f64() < 0.0 && d.0 >= 0.0) {
+                    0.0
+                } else {
+                    f64::INFINITY
+                }
+            } else {
+                error(
+                    got,
+                    d,
+                    refdata::jacobi_floor(scale, 24.0, 2.0_f64.powi(-105), tol)
+                        .max(refdata::expint_floor(name, tol)),
+                )
+            };
             if e.is_nan() || e > tol {
                 fails.push(Failure {
                     line: r.line,

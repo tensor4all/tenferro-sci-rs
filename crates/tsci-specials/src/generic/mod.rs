@@ -49,6 +49,7 @@ pub(crate) mod struve_integrals;
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 pub(crate) mod tables;
 pub(crate) mod trigamma;
+pub(crate) mod wright_bessel;
 pub(crate) mod zeta;
 
 use crate::real::{k, Real};

@@ -430,6 +430,16 @@ jobs:
       - name: Check mathematical references and SciPy parity
         run: uv run scripts/gen_boxcox_reference.py --check
 
+  tsci-specials-wright-bessel-reference:
+    name: tsci-specials Wright function reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical references and SciPy parity
+        run: uv run scripts/gen_wright_bessel_reference.py --check
+
   tsci-specials-audit-28-reference:
     name: tsci-specials references of the remaining #28 rows (mpmath)
     if: inputs.tenferro == 'release'
