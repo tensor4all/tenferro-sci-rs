@@ -4205,6 +4205,8 @@ pub fn gammainccinv<T: Real>(a: T, q: T) -> T {
 /// used: its error is far below rounding, and the general formulas would form
 /// `a ln x + a ln b` from two large logarithms. Where `a + b` overflows and x
 /// or `1-x` is within the reciprocal of the other shape, the result is 0 or 1.
+/// With both shapes above 4096 and one of them above about `1e290`, `Df64`
+/// intermediates reach the subnormal range and only about `f64` accuracy is left.
 ///
 /// # Examples
 /// ```
