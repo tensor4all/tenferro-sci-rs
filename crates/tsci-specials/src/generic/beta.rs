@@ -185,6 +185,22 @@ fn unscale<T: Real>(m: T, e: i32) -> T {
     }
 }
 
+/// B(a, b) as `m 2^e`: for a caller that inverts it. A value next to the
+/// underflow range has a subnormal low word; its mantissa does not. Outside the
+/// direct range, and for a non-positive integer argument, `e = 0`.
+pub(super) fn beta_scaled<T: Real>(a: T, b: T) -> (T, i32) {
+    let negint = |x: T| x <= T::zero() && x == x.floor();
+    if !a.is_nan() && !b.is_nan() && !negint(a) && !negint(b) && in_direct_range(a, b) {
+        // The order of `head`.
+        return if a.abs() < b.abs() {
+            gamma_ratio_scaled(b, a)
+        } else {
+            gamma_ratio_scaled(a, b)
+        };
+    }
+    (beta(a, b), 0)
+}
+
 pub(crate) fn beta<T: Real>(a: T, b: T) -> T {
     if a.is_nan() || b.is_nan() {
         return T::nan();

@@ -19,10 +19,10 @@
 //! The domain conventions (undefined at negative integer `n`; `n` and `k`
 //! integer-valued handled exactly) follow xsf's `binom`.
 
-use super::beta::{beta, lbeta};
+use super::beta::{beta, beta_scaled, lbeta};
 use super::gamma::{gamma, gammasgn};
 use super::poch::poch;
-use super::{div, exp_sat, ln, mul, sinpi};
+use super::{div, exp_sat, ldexp, ln, mul, sinpi};
 use crate::real::{k, Real};
 use crate::xsf;
 
@@ -105,10 +105,13 @@ pub(crate) fn binom<T: Real>(n: T, kk: T) -> T {
         }
     }
     let (a, b) = (one + n - kk, one + kk);
-    let bt = beta(a, b);
+    // B = bt 2^e, with `bt` next to 1 in the direct range of B.
+    let (bt, e) = beta_scaled(a, b);
     if bt.is_infinite() || (bt.abs() > k(1e-300) && bt.abs() < k(1e300)) {
         // (B is infinite at the poles: the result is zero.)
-        return div(div(one, n + one), bt);
+        let v = div(div(one, n + one), bt);
+        let out = ldexp(v, -e);
+        return if out == zero && v < zero { -zero } else { out };
     }
     // B(a, b) is out of range (or its sign is needed separately).
     let l = -lbeta(a, b) - (n + one).abs().ln();
