@@ -260,8 +260,7 @@ fn order_zero_is_the_function_itself() {
     }
 }
 
-/// A special-value argument. `from_dd` is documented for finite pairs, so the
-/// infinities come from the type's constants.
+/// A special-value argument; the infinities are the type's own constants.
 fn arg<T: tsci_specials::Real>(x: f64) -> T {
     if x == f64::INFINITY {
         T::infinity()
