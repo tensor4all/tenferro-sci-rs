@@ -93,14 +93,38 @@ fn in_direct_range<T: Real>(a: T, b: T) -> bool {
     a.abs() <= m && b.abs() <= m && (a + b).abs() <= m
 }
 
+/// `(g, p)` with `Γ(x) = g / p`. `p` is 1 except where Γ(x) is so small that
+/// its low word is subnormal (x below about -155): there `g = Γ(x + 64)` and
+/// `p = x (x + 1) ... (x + 63)`.
+fn gamma_over<T: Real>(x: T) -> (T, T) {
+    let g = gamma(x);
+    if !(x < T::zero() && g != T::zero() && g.abs() < k(1e-280)) {
+        return (g, T::one());
+    }
+    let mut p = T::one();
+    for j in 0..SHIFT {
+        p = p * (x + k(f64::from(j)));
+    }
+    (gamma(x + k(f64::from(SHIFT))), p)
+}
+
+/// See [`gamma_over`].
+const SHIFT: i32 = 64;
+
 /// Γ(a) Γ(b) / Γ(a + b), ordered to stay in range. The quotients are formed
 /// by division rather than through 1/Γ(a+b): near the ends of the range that
 /// reciprocal is below 1e-292, where the low word of a double-double is
 /// subnormal and the result loses digits.
 fn gamma_ratio<T: Real>(a: T, b: T) -> T {
-    let ga = gamma(a);
-    let gb = gamma(b);
-    let gab = gamma(a + b);
+    let (ga, pa) = gamma_over(a);
+    let (gb, pb) = gamma_over(b);
+    let (gab, pab) = gamma_over(a + b);
+    let one = T::one();
+    if pa != one || pb != one || pab != one {
+        // All three are within range here. `pab / (pa pb)` comes last.
+        let value = mul(div(gb, gab), ga);
+        return mul(value, div(pab, mul(pa, pb)));
+    }
     if !gab.is_finite() || gab == T::zero() {
         // a + b at a pole of Γ (1/Γ = 0) or beyond its range.
         let y = rgamma(a + b);
