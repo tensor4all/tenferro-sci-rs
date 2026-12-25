@@ -2067,6 +2067,8 @@ exact binary inputs and that upstream version in the tests and generator.
 | `betainccinv(0.05,0.1,1-2^-52)` | approximately minimum normal | `2.43324828170963e-310` |
 | `betaincinv(2,3,2^-1074)` / `betainccinv(2,3,2^-1074)` | NaN / NaN | finite, independently checked roots |
 | `betaincinv(1e-310,2,1e-310)` / `betainccinv(1e-310,2,1e-310)` | `1.8189894035458565e-12` / approximately minimum normal | zero / `0.15859433956303937` (the latter independently checked by the small-shape limit) |
+| `betaincinv(5,300,1e-212)` / `betainccinv(300,5,1e-212)` | NaN / NaN | `3.4342670901708786e-45` / rounds to 1 |
+| `betaincinv(999,20,1e-290)` / `betainccinv(20,999,1e-290)` | `0.4794602547833691` / `0.5205397452166309` | `0.4731144075777443` / `0.5268855924222557`; the exact binomial sum at SciPy's root is 479578 times the requested probability |
 
 Our kernels avoid factor flushing, clipped inverse seeds and lost complementary
 probabilities; the generic inverse uses logarithmic residuals for subnormal
