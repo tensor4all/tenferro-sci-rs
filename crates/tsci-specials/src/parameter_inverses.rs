@@ -36,6 +36,16 @@ const SMALLEST_COUNT: f64 = 1e-17;
 /// Smallest positive subnormal.
 const TINY: f64 = 5e-324;
 
+/// `value`, but not below `floor`; NaN stays NaN, which `f64::max` would
+/// replace by `floor`.
+fn floored(value: f64, floor: f64) -> f64 {
+    if value < floor {
+        floor
+    } else {
+        value
+    }
+}
+
 /// `(upper, t)`: whether the smaller tail is `1 - p`, and its value.
 fn smaller_tail(p: f64) -> (bool, f64) {
     if p > 0.5 {
@@ -48,7 +58,7 @@ fn smaller_tail(p: f64) -> (bool, f64) {
 /// `ln(F / t)` for `F = I_x(a, b)`, or `1 - I_x(a, b)` if `upper`, `t > 0`.
 fn residual(a: f64, b: f64, x: f64, upper: bool, t: f64) -> f64 {
     let value = if t < DEEP && x > 0.0 && x < 1.0 && a > 0.0 && b > 0.0 {
-        return (log_ratio(a, b, x, upper) - t.ln()).max(-1e4);
+        return floored(log_ratio(a, b, x, upper) - t.ln(), -1e4);
     } else {
         ratio(a, b, x, upper)
     };
@@ -142,7 +152,7 @@ pub fn pdtrik(p: f64, m: f64) -> f64 {
     }
     // Q(b, m) = p: the tail of `gamma_shape` that is Q is the smaller one for p <= 1/2.
     let (complement, t) = smaller_tail(p);
-    (gamma_shape(1.0, m, t, !complement) - 1.0).max(0.0)
+    floored(gamma_shape(1.0, m, t, !complement) - 1.0, 0.0)
 }
 
 /// Number of successes `k` with `bdtr(k, n, p) = y`.
@@ -186,11 +196,19 @@ pub fn bdtrik(y: f64, n: f64, p: f64) -> f64 {
             r
         }
     };
-    if g(0.0, n) >= 0.0 {
+    let at_zero = g(0.0, n);
+    if at_zero.is_nan() {
+        return f64::NAN;
+    }
+    if at_zero >= 0.0 {
         return 0.0;
     }
     let half = 0.5 * n;
-    if g(half, n - half) >= 0.0 {
+    let at_half = g(half, n - half);
+    if at_half.is_nan() {
+        return f64::NAN;
+    }
+    if at_half >= 0.0 {
         let lo = SMALLEST_COUNT.min(half);
         let k = increasing_root(|k| g(k, n - k), lo, half, half.min(1.0), 0.0);
         if k <= lo {
@@ -201,8 +219,13 @@ pub fn bdtrik(y: f64, n: f64, p: f64) -> f64 {
     } else {
         // The root is above n/2: solve for d = n - k, which is then the small shape.
         let lo = (SMALLEST_COUNT * n).max(TINY);
-        let d = increasing_root(|d| -g(n - d, d), lo, half, half.min(1.0), 2.0 * TINY);
-        if d <= lo {
+        // Above n = 1e17, `lo` is past one.
+        let start = half.min(1.0).max(lo);
+        let d = increasing_root(|d| -g(n - d, d), lo, half, start, 2.0 * TINY);
+        // `d = half` has the sign of a root, so an infinite `d` is a failure.
+        if !d.is_finite() {
+            f64::NAN
+        } else if d <= lo {
             n
         } else {
             n - d
@@ -248,7 +271,11 @@ pub fn nbdtrik(y: f64, n: f64, p: f64) -> f64 {
             r
         }
     };
-    if g(0.0) >= 0.0 {
+    let at_zero = g(0.0);
+    if at_zero.is_nan() {
+        return f64::NAN;
+    }
+    if at_zero >= 0.0 {
         return 0.0;
     }
     let k = increasing_root(g, SMALLEST_COUNT, f64::MAX, 1.0, 0.0);
@@ -422,4 +449,19 @@ pub fn gdtrix(a: f64, b: f64, p: f64) -> f64 {
 /// ```
 pub fn chdtriv(p: f64, x: f64) -> f64 {
     2.0 * crate::gdtrib(0.5, p, x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::floored;
+
+    #[test]
+    fn floored_keeps_nan() {
+        assert!(floored(f64::NAN, -1e4).is_nan());
+        assert!(floored(f64::NAN, 0.0).is_nan());
+        assert_eq!(floored(f64::NEG_INFINITY, -1e4), -1e4);
+        assert_eq!(floored(-0.5, 0.0), 0.0);
+        assert_eq!(floored(2.0, 0.0), 2.0);
+        assert_eq!(floored(f64::INFINITY, 0.0), f64::INFINITY);
+    }
 }
