@@ -2693,7 +2693,8 @@ CPython 3.12. None is reported upstream.
   `F₊(-1) = 1.5311813065580222 + 0.9369253703811312i`; xsf and SciPy give
   `1.5311813065580218 - 0.27786716924252186i`. `F₋(-1)` is the conjugate; xsf gives
   `1.5311813065580218 - 2.7844954438735217i`.
-- **Upstream:** not reported.
+- **Upstream:** reported and open: scipy/xsf#367 (issue) and scipy/xsf#327 (fix; its
+  references are scipy/xsref#26).
 - **Here:** `complex::modified_fresnel_plus` / `_minus` use the correct reflection.
   `tests/complex_misc.rs` checks the four xsref rows with `x < 0` against mpmath
   instead of xsref's value (`known_xsf_disagreement`) and every other row against

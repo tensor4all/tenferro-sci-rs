@@ -17,7 +17,7 @@
 use super::super::elementary::{cospi, sinpi};
 use super::super::hyp2f1::Sc;
 use super::super::{add, div, ldexp, mul};
-use super::{base, jv, small_base};
+use super::{base, jv, jv_shifted, small_base};
 use crate::real::{k, Real};
 
 /// `floor(log2(abs(x)))` of a nonzero finite `x`, including subnormals.
@@ -178,6 +178,36 @@ pub(crate) fn y_shifted_sc<T: Real>(v: T, shift: i32, x: T, weight: T) -> Sc<T> 
     } else {
         j.add(y(c))
     }
+}
+
+/// `weight J_{v+shift}(x)` as a scaled number, finite `v` and finite `x > 0`:
+/// [`jv_shifted`] for a term that can leave the range of the type, which only
+/// the `Y_a` of the reflection DLMF 10.4.7 of a negative order can.
+pub(crate) fn j_shifted_sc<T: Real>(v: T, shift: i32, x: T, weight: T) -> Sc<T> {
+    let m = k::<T>(f64::from(shift));
+    let order = v + m;
+    let w = Sc::new(weight);
+    // As in `jv_shifted`: the reflection factors of the unrounded order.
+    let unrounded = v != v.floor()
+        && (v - v.round()).abs() < k(1. / 256.)
+        && order < T::zero()
+        && order - m != v;
+    if order >= T::zero() || (!unrounded && order == order.floor()) {
+        return Sc::new(jv_shifted(v, shift, x)).mul(w);
+    }
+    let a = -order;
+    let (cos, sin) = if unrounded {
+        reflected_weights(v, shift)
+    } else {
+        (cospi(a), sinpi(a))
+    };
+    // As in `y_shifted_sc`, the weight goes into the expansion from 16384 on.
+    let y = if a >= k(16384.) {
+        Sc::new(weighted(a, x, -(weight * sin)))
+    } else {
+        weighted_sc(a, x, -sin).mul(w)
+    };
+    Sc::new(cos * jv(a, x)).mul(w).add(y)
 }
 
 /// `Y_{v+shift}(x)` where the sum `v + shift` rounds and the rounded order would
