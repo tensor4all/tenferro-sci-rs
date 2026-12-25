@@ -412,8 +412,10 @@ where
 /// Away from those regions, for orders up to 200 and `n <= 10`, the ratio
 /// stayed below 100. See `tests/bessel_derivatives.rs`.
 ///
-/// At `x = 0` terms of negative non-integer order are infinite; where two of
-/// them have opposite signs the result is NaN, as in SciPy (`jvp(0.5, 0, 3)`).
+/// At `x = 0` terms of negative non-integer order are infinite: infinite terms
+/// of one sign give that infinity, and where two have opposite signs the result
+/// is NaN, as in SciPy (`jvp(0.5, 0, 3)`). The same holds next to 0 where such
+/// terms overflow (the sum is not rescaled), in `f64` and `Df64`.
 ///
 /// # Examples
 ///
@@ -431,7 +433,7 @@ pub fn jvp<T: Real>(v: T, x: T, n: u32) -> T {
         return T::nan();
     }
     let term = |_, shift| crate::generic::bessel_jv::jv_shifted(v, shift, x);
-    diff_formula(v, n, true, term, |term, w| term * w).unwrap_or_else(T::nan)
+    term_sum(v, n, true, term).unwrap_or_else(T::nan)
 }
 
 /// The order `v + shift` of a term, formed with one rounding: the number that
