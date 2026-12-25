@@ -5,8 +5,8 @@ mod refdata;
 const NAMES: [&str; 4] = ["betainc", "betaincc", "betaincinv", "betainccinv"];
 fn eval<T: Real>(name: &str, a: T, b: T, x: T) -> T {
     match name {
-        "betainc" => betainc(a, b, x),
-        "betaincc" => betaincc(a, b, x),
+        "betainc" | "betainc_huge" => betainc(a, b, x),
+        "betaincc" | "betaincc_huge" => betaincc(a, b, x),
         "betaincinv" => betaincinv(a, b, x),
         _ => betainccinv(a, b, x),
     }
@@ -16,7 +16,9 @@ fn rows(name: &str) -> Vec<refdata::Row> {
         "betainc" => include_str!("data/betainc.csv"),
         "betaincc" => include_str!("data/betaincc.csv"),
         "betaincinv" => include_str!("data/betaincinv.csv"),
-        _ => include_str!("data/betainccinv.csv"),
+        "betainccinv" => include_str!("data/betainccinv.csv"),
+        "betainc_huge" => include_str!("data/betainc_huge.csv"),
+        _ => include_str!("data/betaincc_huge.csv"),
     };
     refdata::parse(text, 3)
 }
@@ -387,4 +389,69 @@ fn extreme_shape_inverse_regressions() {
             && values[3] == 1.,
         "lower/upper roots for both shape pairs: {values:?}"
     );
+}
+
+/// One shape from 1e60 to 1.7e308, the other from 1e-3 to 1e3, in both orders.
+/// Every row is evaluated, and the failures are counted before the assertion.
+fn huge_shapes<T: Real + std::panic::UnwindSafe>(tol: f64) {
+    for name in ["betainc_huge", "betaincc_huge"] {
+        let all = rows(name);
+        assert!(all.len() > 700);
+        let failed: Vec<String> = all
+            .iter()
+            .filter(|r| std::mem::size_of::<T>() > 8 || r.is_f64())
+            .filter_map(|r| {
+                std::panic::catch_unwind(|| accurate::<T>(name, r, tol))
+                    .err()
+                    .map(|e| match e.downcast_ref::<String>() {
+                        Some(message) => message.clone(),
+                        None => format!("panic on {:?}", r.args),
+                    })
+            })
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "{name}: {} rows fail, first: {:#?}",
+            failed.len(),
+            &failed[..failed.len().min(5)]
+        );
+    }
+}
+
+#[test]
+fn f64_huge_shapes() {
+    huge_shapes::<f64>(4e-13);
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_huge_shapes() {
+    huge_shapes::<xprec::Df64>(3e-29);
+}
+
+/// Shapes whose sum overflows, with x within the reciprocal of one of them.
+fn overflowing_sum<T: Real>() {
+    for (a, b) in [
+        (1e308, f64::MAX),
+        (f64::MAX, 1e308),
+        (f64::MAX, f64::MAX / 2.),
+        (1e308, 1e308),
+    ] {
+        for x in [f64::from_bits(1), 1e-310, 1e-308] {
+            let [a, b, x] = [a, b, x].map(|v| T::from_dd(v, 0.));
+            assert_eq!(betainc(a, b, x).approx_f64(), 0., "{a:?} {b:?} {x:?}");
+            assert_eq!(betaincc(a, b, x).approx_f64(), 1., "{a:?} {b:?} {x:?}");
+        }
+    }
+}
+
+#[test]
+fn f64_overflowing_sum() {
+    overflowing_sum::<f64>();
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_overflowing_sum() {
+    overflowing_sum::<xprec::Df64>();
 }
