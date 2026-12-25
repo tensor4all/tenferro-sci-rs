@@ -914,7 +914,10 @@ fn solve<T: Real>(a: T, b: T, p: T, q: T, may_reflect: bool) -> T {
         } else if value > T::zero() {
             mul(exp(ln(value) - log_density), ln(div(value, target)))
         } else {
-            -x
+            // The tail underflows at this x, so there is no Newton step. NaN
+            // selects the bisection below: from here any multiple of x would
+            // need hundreds of steps back to an ordinary root.
+            T::nan()
         };
         if upper {
             step = -step;
