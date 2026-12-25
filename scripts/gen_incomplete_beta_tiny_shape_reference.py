@@ -62,9 +62,14 @@ def tail(a, b, lb, w, upper_half):
 def root(a, b, q, start=None):
     """(x, 1 - x) by bisection in ln w (or from the pair start), then Newton."""
     lb = log_beta(a, b)
-    half = tail(a, b, lb, mp.mpf(1) / 2, False)[0]
-    upper_half = q < half
-    lo, hi = mp.mpf(-2000), -mp.log(2)
+    if b > 1000:
+        # cases() takes these roots at b x <= 0.9; the series alternates with
+        # terms (b x)^n/n! and is not usable at x = 1/2.
+        upper_half = False
+        lo, hi = mp.mpf(-2000), -mp.log(b)
+    else:
+        upper_half = q < tail(a, b, lb, mp.mpf(1) / 2, False)[0]
+        lo, hi = mp.mpf(-2000), -mp.log(2)
 
     def sign(z):
         v = tail(a, b, lb, mp.exp(z), upper_half)[0] - q
@@ -111,8 +116,9 @@ def reference(a, b, q):
     prev = None
     for bits in (320, 700):
         # Cancellation: 1 - I_x = q, its sensitivity 1/b to q, and the
-        # alternating series, whose terms are at most (1+x)^b.
-        extra = int(-math.log2(min(a[0], q[0])) + max(b[0], -math.log2(b[0])))
+        # alternating series, whose terms are at most (1+x)^b; for a large b,
+        # the log-gamma difference of shapes b and a+b.
+        extra = int(-math.log2(min(a[0], q[0])) + min(b[0], 400) + 2 * abs(math.log2(b[0])))
         with mp.workprec(bits + extra):
             got = root(exact(a), exact(b), exact(q), prev)
             if prev is not None:
@@ -132,6 +138,27 @@ def cases():
         ((1.1369999999999996e-140, 0.0), (0.0143, 0.0), (1.4894699999999995e-140, 0.0)),
         ((2.6927634428222236e-245, 0.0), (0.08013109007626659, 0.0), (1.1467373255644393e-246, 0.0)),
     ]
+    # Review of #323: both shapes near the smallest subnormal, where q/a
+    # overflows, and a second shape so large that b q/a overflows.
+    for a, b, q in [
+        (1e-310, 1e-310, 0.25),
+        (1e-310, 1e-310, 0.4999),
+        (1e-320, 5e-324, 0.4),
+        (5e-324, 1e-320, 0.4),
+        (5e-324, 1e-320, 1e-4),
+        (3e-310, 1e-300, 1e-9),
+        (1e-300, 3e-310, 0.3),
+    ]:
+        rows.append(((a, 0.0), (b, 0.0), (q, 0.0)))
+    with mp.workprec(6000):
+        for a in (5e-324, 1e-150, 1e-40):
+            for b in (1e10, 1e200, 1.5e308):
+                for y in ("0.9", "0.01", "1e-12", "1e-90"):
+                    ma, mb = mp.mpf(a), mp.mpf(b)
+                    x = mp.mpf(y) / mb
+                    q = tail(ma, mb, log_beta(ma, mb), x, False)[0]
+                    if float(q) > 0:
+                        rows.append(((a, 0.0), (b, 0.0), (float(q), 0.0)))
     shapes = [5e-324, 3.3e-310, 1.7e-300, 1.137e-220, 8.1e-137, 2.3e-60, 9.9e-36, 1.1e-35]
     others = [3e-20, 1e-5, 0.0143, 0.5, 1.5, 2.0, 7.0, 300.0]
     roots = ["1e-300", "1e-100", "2e-27", "1e-3", "0.3", "0.499999", "0.500001", "0.9"]
