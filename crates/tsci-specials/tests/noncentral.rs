@@ -606,8 +606,8 @@ fn subnormal_degrees_of_freedom_are_not_clamped() {
     let tiny = f64::from_bits(1);
     for f in [1e-10, 1.0, 10.0, 1e10] {
         // F = dfd/(dfn + dfd) exp(-nc/2) + O(dfd): half of the j = 0 weight.
-        for nc in [1e-3, 1.0, 200.0] {
-            let want = 0.5 * (-0.5 * nc as f64).exp();
+        for nc in [1e-3_f64, 1.0, 200.0] {
+            let want = 0.5 * (-0.5 * nc).exp();
             for p in [tiny, 3.0 * tiny, 1e-310, 2.5e-308] {
                 let got = ncfdtr(p, p, nc, f);
                 assert!(
@@ -658,7 +658,7 @@ fn matches_the_plain_sum() {
     let mut compared = 0;
     for round in 0..400 {
         // Degrees of freedom: tiny, below one, or ordinary, each on its own.
-        let mut shape = |s: &mut Stream| match (s.unit() * 4.0) as u32 {
+        let shape = |s: &mut Stream| match (s.unit() * 4.0) as u32 {
             0 => 10f64.powf(-300.0 + 290.0 * s.unit()),
             1 => 10f64.powf(-10.0 + 10.0 * s.unit()),
             2 => 2.0 * s.unit(),
@@ -706,7 +706,7 @@ fn matches_the_plain_sum() {
                 return;
             }
             compared += 1;
-            if !((got - want).abs() <= 1e-10 * q + rounding) {
+            if got.is_nan() || (got - want).abs() > 1e-10 * q + rounding {
                 failures.push(format!("{label}: {got:e}, plain sum {want:e}"));
             }
         };
