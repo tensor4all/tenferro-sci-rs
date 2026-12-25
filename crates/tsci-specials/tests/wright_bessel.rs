@@ -255,7 +255,8 @@ fn named_scipy_defects() {
             "({a}, {b}, {x}): {got:e} want {want:e}"
         );
         // SciPy's value, as recorded, is far outside that tolerance.
-        assert!(!((scipy - want).abs() <= 1e-6 * want), "({a}, {b}, {x})");
+        let off = (scipy - want).abs();
+        assert!(off.is_nan() || off > 1e-6 * want, "({a}, {b}, {x})");
     }
     let got: f64 = log_wright_bessel(5.0, 1.0, 1e100);
     assert!((got / 7.283546772035005e16 - 1.0).abs() < 1e-14, "{got:e}");

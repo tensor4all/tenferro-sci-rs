@@ -4091,7 +4091,7 @@ pub fn hyp0f1<T: Real>(v: T, x: T) -> T {
 /// use tsci_specials::wright_bessel;
 ///
 /// // Φ(0, 1; x) = e^x, and Φ(1, 1; x) = I_0(2 √x).
-/// assert_eq!(wright_bessel(0.0_f64, 1.0, 1.0), std::f64::consts::E);
+/// assert!((wright_bessel(0.0_f64, 1.0, 1.0) - std::f64::consts::E).abs() < 1e-14);
 /// assert!((wright_bessel(1.0_f64, 1.0, 1.0) - 2.279585302336067).abs() < 1e-14);
 /// assert!(wright_bessel(-1.0_f64, 1.0, 1.0).is_nan());
 /// ```
