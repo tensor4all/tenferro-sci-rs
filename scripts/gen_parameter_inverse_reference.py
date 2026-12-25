@@ -528,8 +528,32 @@ def cases():
         x = probability(i + 2)
         out += [("btdtria", p, q, x), ("btdtrib", q, p, x), ("gdtrix", q, r, p), ("gdtria", p, q, r)]
         out += [("chdtriv", p, r), ("pdtrik", p, r), ("bdtrik", p, q, x), ("nbdtrik", p, q, x)]
+    out += huge_root_cases()
     out = list(dict.fromkeys(out))
     return out + huge_cases()
+
+
+def huge_root_cases():
+    """The incomplete beta with one huge shape and one small one. The roots of
+    `btdtrib` and `nbdtrik` are then 1e60 to 1e308; those of `btdtria` and `bdtrik`
+    are the small shape, with the huge one as an argument (in f64, x near 1 cannot
+    put their roots up there)."""
+    out = [
+        # Over their bound with the earlier `betainc` at huge shapes.
+        ("nbdtrik", 0.281772805778409, 15.334815860848382, 6.1191010143138935e-289),
+        ("btdtrib", 18.671845722890236, 0.2854830974559537, 6.270339846057646e-205),
+        ("btdtrib", 13.52328002164291, 2.3169869142893926e-07, 4.35502324821767e-244),
+        ("nbdtrik", 2.4115363652812393e-06, 10.103564253315021, 9.224161018902017e-300),
+    ]
+    rng = random.Random(20261226)
+    for x in (1e-60, 1e-100, 1e-150, 1e-200, 1e-250, 1e-300, 3e-307):
+        for shape in (0.3, 2.5, 14.64, 150.0):
+            p = rng.uniform(0.001, 0.999)
+            # I_x(shape, k + 1) and I_x(k + 1, n - k) with x tiny.
+            out += [("btdtrib", shape, p, x), ("nbdtrik", p, shape, x)]
+            if 2 * shape / x <= MAX:
+                out += [("btdtria", p, shape / x, x), ("bdtrik", p, 2 * shape / x, x)]
+    return out
 
 
 def table():
