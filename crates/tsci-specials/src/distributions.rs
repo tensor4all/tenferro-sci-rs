@@ -284,17 +284,10 @@ pub(crate) fn f_tail<T: Real>(a: T, b: T, x: T, shift: T, upper: bool) -> T {
     f_tails(a, b, half(a), half(b), x, shift, upper)
 }
 
-/// Whether `d/2`, the shape of a degrees-of-freedom argument `d`, is subnormal:
-/// halving rounds there (`5e-324 / 2` is 0, `1.5e-323 / 2` is `1e-323`), and
-/// the incomplete beta loses digits.
-fn subnormal_shape<T: Real>(d: T) -> bool {
-    d < k(2.0 * f64::MIN_POSITIVE)
-}
-
-/// Whether [`fdtr`] and [`fdtrc`] form the tail at a scaled shape: the terms
+/// Whether [`fdtr`], [`fdtrc`] and [`fdtri`] work at a scaled shape: the terms
 /// of `ln(p B(p, q))` are of size `p = d/2`, so near the subnormal range each of
 /// them rounds to a few multiples of the smallest subnormal. This also covers a
-/// subnormal `d/2`, where halving may round.
+/// subnormal `d/2`, where halving may round (`5e-324 / 2` is 0).
 fn tiny_shape<T: Real>(d: T) -> bool {
     d < k(2.0_f64.powi(-900))
 }
@@ -314,9 +307,9 @@ fn scale_up<T: Real>(d: T) -> T {
 ///
 /// If both are tiny the value is the ratio of the degrees of freedom. If only
 /// `a` is, the upper tail is proportional to `a` (relative error of order
-/// `a abs(ln x)`, and `a/b` with `b >= 2^-120`): it is evaluated at the shape `a 2^600`, which is exact, and
-/// scaled back with one rounding; likewise the lower tail for `b`. The other tail is its
-/// complement.
+/// `a abs(ln x)`, and `a/b` with `b >= 2^-120`): it is evaluated at the shape
+/// `a 2^600`, which is exact, and scaled back with one rounding; likewise the
+/// lower tail for `b`. The other tail is its complement.
 fn f_tiny_shape<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     if x == T::zero() {
         return if upper { T::one() } else { T::zero() };
@@ -469,9 +462,13 @@ pub fn fdtrc<T: Real>(a: T, b: T, x: T) -> T {
 /// [`crate::betainccinv`], then forms `x = b w / (a (1 - w))`. Accuracy and
 /// convergence are those of the incomplete beta inverse.
 ///
-/// Where `a/2` or `b/2` is subnormal, the quantile is 0, `b/a` or `+inf` if
-/// both are below `2^-120`, and otherwise follows from the tail proportional to
-/// the tiny one.
+/// Where `w` or `1 - w` is below `2^-120` (divided by the other shape where
+/// that exceeds one), its logarithm follows from the leading term of the
+/// tail, so it may be subnormal or zero although `x` is not. With both `a` and `b` below `2^-120` the quantile is 0, `b/a` or
+/// `+inf`; with one of them below `2^-900` it follows from the tail
+/// proportional to that one. In these three cases the error is within
+/// `64 ε (1 + abs(ln x))^2 x` plus 4 minimum-subnormal units (`ε = 2^-52`,
+/// `Df64` `2^-104`).
 ///
 /// # Examples
 /// ```
@@ -490,10 +487,16 @@ pub fn fdtri<T: Real>(a: T, b: T, y: T) -> T {
     if y == T::one() {
         return T::infinity();
     }
-    if subnormal_shape(a) || subnormal_shape(b) {
-        return f_quantile_subnormal_shape(a, b, y);
+    if both_tiny(a, b) {
+        return f_quantile_both_tiny(a, b, y);
+    }
+    if tiny_shape(a) || tiny_shape(b) {
+        return f_quantile_tiny_shape(a, b, y);
     }
     let (ha, hb) = (half(a), half(b));
+    if let Some(x) = f_quantile_endpoint(a, b, y) {
+        return x;
+    }
     let ratio = div(b, a);
     if y <= crate::betainc(ha, hb, k(0.5)) {
         let w = crate::betaincinv(ha, hb, y);
@@ -505,28 +508,63 @@ pub fn fdtri<T: Real>(a: T, b: T, y: T) -> T {
     }
 }
 
-/// [`fdtri`] for `0 < y < 1` where `a/2` or `b/2` is subnormal.
-fn f_quantile_subnormal_shape<T: Real>(a: T, b: T, y: T) -> T {
-    if both_tiny(a, b) {
-        // `fdtr` is `b/(a + b)` for every `x > 0`, rising through it at
-        // `x = b/a`. In `f64` the fused product gives the exact sign of
-        // `y (a + b) - b`.
-        let (sa, sb) = (scale_up(a), scale_up(b));
-        let s = add(sa, sb);
-        let excess = match T::STRATEGY {
-            Strategy::F64Kernels => y.mul_add(s, -sb),
-            _ => mul(y, s) - sb,
-        };
-        if excess < T::zero() {
-            return T::zero();
-        }
-        if excess > T::zero() {
-            return T::infinity();
-        }
-        // `b/a`, from the scaled pair: a subnormal quotient loses `Df64` digits.
-        return div(sb, sa);
+/// [`fdtri`] where `w` or `u = 1 - w` of the quantile is so small that the
+/// leading term of its tail is exact to the working precision (and inverting
+/// the incomplete beta could lose it to underflow). There
+/// `I_w(p, q) = w^p / (p B(p, q))` to relative `O(q w)`, so
+/// `ln w = (ln I + ln(p B(p, q))) / p`, and likewise for `u` with the shapes
+/// exchanged.
+fn f_quantile_endpoint<T: Real>(a: T, b: T, y: T) -> Option<T> {
+    let (ha, hb) = (half(a), half(b));
+    // `ln z` for the side with shape `p`, if `z` and `q z` are below `2^-120`.
+    let ln_small = |ln_tail: T, p: T, q: T| {
+        let ln_z = div(
+            add(ln_tail, crate::generic::incomplete_beta::log_beta_a(p, q)),
+            p,
+        );
+        let edge = k::<T>(-120.0 * core::f64::consts::LN_2) - ln(q.max(T::one()));
+        (ln_z < edge).then_some(ln_z)
+    };
+    // `ln x = ln(b/a) + ln w`, or `ln(b/a) - ln u`.
+    let ln_x = if let Some(ln_u) = ln_small(log1p(-y), hb, ha) {
+        ln(b) - ln(a) - ln_u
+    } else {
+        ln(b) - ln(a) + ln_small(ln(y), ha, hb)?
+    };
+    Some(if ln_x > k(710.0) {
+        T::infinity()
+    } else if ln_x < k(-746.0) {
+        T::zero()
+    } else {
+        exp(ln_x)
+    })
+}
+
+/// [`fdtri`] for `0 < y < 1` where both degrees of freedom are [`both_tiny`].
+fn f_quantile_both_tiny<T: Real>(a: T, b: T, y: T) -> T {
+    // `fdtr` is `b/(a + b)` for every `x > 0`, rising through it at
+    // `x = b/a`. In `f64` the fused product gives the exact sign of
+    // `y (a + b) - b`.
+    let (sa, sb) = (scale_up(a), scale_up(b));
+    let s = add(sa, sb);
+    let excess = match T::STRATEGY {
+        Strategy::F64Kernels => y.mul_add(s, -sb),
+        _ => mul(y, s) - sb,
+    };
+    if excess < T::zero() {
+        return T::zero();
     }
-    if subnormal_shape(b) {
+    if excess > T::zero() {
+        return T::infinity();
+    }
+    // `b/a`, from the scaled pair: a subnormal quotient loses `Df64` digits.
+    div(sb, sa)
+}
+
+/// [`fdtri`] for `0 < y < 1` where `a` or `b` is a [`tiny_shape`] and the
+/// other is at least `2^-120`.
+fn f_quantile_tiny_shape<T: Real>(a: T, b: T, y: T) -> T {
+    if tiny_shape(b) {
         return quantile_tiny_denominator(a, b, y);
     }
     // `fdtr(a, b, x) = y` is `fdtr(b, a, 1/x) = 1 - y`.
@@ -551,7 +589,8 @@ fn quantile_tiny_denominator<T: Real>(a: T, b: T, y: T) -> T {
         return T::infinity();
     }
     let c = div(crate::generic::incomplete_beta::log_beta_a(q, ha), q);
-    let ln_u = c + div(twice_ln, b);
+    // Scaled alike: a `Df64` quotient by a subnormal `b` keeps only `f64` digits.
+    let ln_u = c + div(scale_up(twice_ln), scale_up(b));
     let edge = k::<T>(-120.0 * core::f64::consts::LN_2) - ln(ha.max(T::one()));
     if ln_u < edge {
         let ln_x = ln(b) - ln(a) - ln_u;
