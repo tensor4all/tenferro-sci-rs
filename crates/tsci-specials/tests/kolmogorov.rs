@@ -700,9 +700,12 @@ mod df64 {
     }
 
     /// The comparison rejects a result with an `f64`-sized error, a zero for a
-    /// subnormal reference and an infinity for a finite one.
+    /// subnormal reference and an infinity for a finite one. The bound of an
+    /// inverse grows with its condition number, so there a result is rejected
+    /// only where the bound is below that error.
     #[test]
     fn comparison_can_fail() {
+        let mut inverses = [0, 0];
         for r in df64_rows() {
             let w = r.want.hi();
             if !w.is_finite() || w.abs() < 1e-270 {
@@ -710,6 +713,12 @@ mod df64 {
             }
             assert!(ratio(r.want, &r) <= 1.0);
             if r.name == "smirnovi" || r.name == "smirnovci" {
+                let error = 8.0 * f64::EPSILON;
+                if bound(&r) < 0.5 * error * w.abs() {
+                    assert!(ratio(r.want + r.want * dd(error, 0.0), &r) > 1.0);
+                    inverses[usize::from(r.name == "smirnovci")] += 1;
+                }
+                assert!(ratio(dd(f64::INFINITY, 0.0), &r) > 1.0);
                 continue;
             }
             let wrong = r.want * dd(1.0, 1e-24);
@@ -722,6 +731,8 @@ mod df64 {
             );
             assert!(ratio(dd(f64::INFINITY, 0.0), &r) > 1.0);
         }
+        println!("inverse rows that reject an `f64`-sized error: {inverses:?}");
+        assert!(inverses.iter().all(|&n| n > 20), "{inverses:?}");
         let tiny = Row {
             name: "smirnov",
             n: 2,
