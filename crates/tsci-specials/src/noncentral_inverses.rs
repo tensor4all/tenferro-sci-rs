@@ -78,7 +78,7 @@ use crate::{
 const TINY: f64 = 5e-324;
 
 /// The lower end of the scan of the degrees of freedom, `log2`.
-const SCAN_BOTTOM: f64 = -30.0;
+pub(crate) const SCAN_BOTTOM: f64 = -30.0;
 
 /// Steps of the scan in a factor of two.
 const SCAN_STEPS: f64 = 4.0;
@@ -139,13 +139,15 @@ fn normal_tails(z: f64) -> (f64, f64) {
 
 /// The smallest `u > 0` with `F(u) = p`, `0 < p < 1`, where `u` is a number of degrees of
 /// freedom, `tails(u) = (F, 1 - F)`, and `zero` and `infinity` are the tails of the limits.
-/// `monotone` is the direction of `F` where it is known. `scale` sets the end of the scan.
-fn smallest_df(
+/// `monotone` is the direction of `F` where it is known. `bottom <= SCAN_BOTTOM` is the start of
+/// the scan, `log2`, and `scale` sets its end.
+pub(crate) fn smallest_df(
     p: f64,
     tails: impl Fn(f64) -> (f64, f64),
     zero: (f64, f64),
     infinity: (f64, f64),
     monotone: Option<bool>,
+    bottom: f64,
     scale: f64,
 ) -> f64 {
     let target = Target::new(p);
@@ -170,7 +172,7 @@ fn smallest_df(
         };
     }
     let top = (20.0 + 2.0 * scale.max(1.0).log2()).clamp(30.0, 100.0);
-    match scan(&h, top) {
+    match scan(&h, bottom, top) {
         Scan::Root(u) => u,
         Scan::None(last) => {
             if end > 0.0 {
@@ -191,9 +193,10 @@ enum Scan {
     None(f64),
 }
 
-/// The first zero of `h`, negative towards zero, up to `2^top`; see the module docs.
-fn scan(h: &impl Fn(f64) -> f64, top: f64) -> Scan {
-    let point = |k: i32| (SCAN_BOTTOM + f64::from(k) / SCAN_STEPS).exp2();
+/// The first zero of `h`, negative towards zero, from `2^bottom` to `2^top`; see the module docs.
+fn scan(h: &impl Fn(f64) -> f64, bottom: f64, top: f64) -> Scan {
+    let point = |k: i32| (bottom + f64::from(k) / SCAN_STEPS).exp2();
+    let steps = ((top - bottom) * SCAN_STEPS).ceil() as i32;
     let bottom = point(0);
     let at_bottom = h(bottom);
     if at_bottom.is_nan() {
@@ -215,7 +218,6 @@ fn scan(h: &impl Fn(f64) -> f64, top: f64) -> Scan {
     };
     let mut before = (point(-1), h(point(-1)));
     let mut previous = (bottom, at_bottom);
-    let steps = ((top - SCAN_BOTTOM) * SCAN_STEPS).ceil() as i32;
     for k in 1..=steps {
         let u = point(k);
         let value = h(u);
@@ -644,6 +646,7 @@ pub fn nctdtridf(p: f64, nc: f64, t: f64) -> f64 {
         normal_tails(-nc),
         normal_tails(t - nc),
         monotone,
+        SCAN_BOTTOM,
         nc.abs().max(t.abs()),
     )
 }
@@ -748,6 +751,7 @@ pub fn ncfdtridfd(dfn: f64, p: f64, nc: f64, f: f64) -> f64 {
         (0.0, 1.0),
         chndtr_tails(dfn * f, dfn, nc),
         (dfn <= 2.0 && nc <= 2.0).then_some(true),
+        SCAN_BOTTOM,
         nc.max(dfn).max(dfn * f),
     )
 }
@@ -811,6 +815,7 @@ pub fn ncfdtridfn(p: f64, dfd: f64, nc: f64, f: f64) -> f64 {
         ((-0.5 * nc).exp(), -(-0.5 * nc).exp_m1()),
         (chdtrc(dfd, at), chdtr(dfd, at)),
         None,
+        SCAN_BOTTOM,
         nc.max(dfd),
     )
 }

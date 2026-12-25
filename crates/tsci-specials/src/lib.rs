@@ -182,6 +182,8 @@
 //! | `ncfdtri(dfn, dfd, nc, p)`, `ncfdtridfd(dfn, p, nc, f)`, `ncfdtridfn(p, dfd, nc, f)`, `ncfdtrinc(dfn, dfd, p, f)` | [`ncfdtri`], [`ncfdtridfd`], [`ncfdtridfn`], [`ncfdtrinc`] | `f64` only; as above with `8e-13 + 128 ε abs(ln t)`; the inverses in `dfd` and `dfn` return the smallest root, close roots can be passed over; no search limits (SciPy: `nc <= 1e4`, degrees of freedom in `1e±100`) |
 //! | `pdtrik(p, m)` | [`pdtrik`] | `f64` only; absolute error of `K (2e-13 + 16 ε abs(ln t)) + 16 ε (S + k + 1)`, `ε = 2^-52`, with `K`, `S` the condition numbers of the root in the smaller tail `t` and in the other arguments, plus 4 minimum-subnormal units |
 //! | `bdtrik(y, n, p)`, `nbdtrik(y, n, p)` | [`bdtrik`], [`nbdtrik`] | `f64` only; `K (4e-13 + 64 ε abs(ln t)) + 16 ε (S + k + 1)`, otherwise as `pdtrik`; real `n` |
+//! | `bdtrin(k, y, p)`, `nbdtrin(k, y, p)` | [`bdtrin`], [`nbdtrin`] | `f64` only; `abs(F(θ) - y) <= t (4e-13 + 64 ε abs(ln t)) + 8 ε R + 64 · 2^-1074`, `t = min(y, 1 - y)`, `R` the change of `F` per relative rounding of `p` and `k + 1`, θ widened by `4 ε` and 4 units; real `k` and `n`; no search limits (SciPy: `n <= 1e100`), NaN without a solution |
+//! | `fdtridfd(dfn, p, x)` | [`fdtridfd`] | `f64` only; as above with `t = min(p, 1 - p)` and `16 ε abs(x ∂F/∂x)`; the smallest root; no search limits (SciPy: `dfd` in `1e±100`), NaN without a solution |
 //! | `btdtria(p, b, x)`, `btdtrib(a, p, x)` | [`btdtria`], [`btdtrib`] | `f64` only; `K (4e-13 + 64 ε abs(ln t)) + 16 ε (S + u)` in the returned shape `u`, otherwise as `pdtrik` |
 //! | `gdtria(p, b, x)`, `gdtrix(a, b, p)` | [`gdtria`], [`gdtrix`] | `f64` only; `K (2e-13 + 16 ε abs(ln t)) + 32 ε u`, otherwise as `pdtrik` |
 //! | `chdtriv(p, x)` | [`chdtriv`] | `f64` only; the bound of [`gdtrib`] |
@@ -499,7 +501,9 @@ pub use gauss_roots::{
     roots_sh_chebyt, roots_sh_chebyu, roots_sh_jacobi, roots_sh_legendre,
 };
 pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
-pub use parameter_inverses::{bdtrik, btdtria, btdtrib, chdtriv, gdtria, gdtrix, nbdtrik, pdtrik};
+pub use parameter_inverses::{
+    bdtrik, bdtrin, btdtria, btdtrib, chdtriv, fdtridfd, gdtria, gdtrix, nbdtrik, nbdtrin, pdtrik,
+};
 mod lmbda;
 pub use kelvin_zeros::{
     bei_zeros, beip_zeros, ber_zeros, berp_zeros, kei_zeros, keip_zeros, kelvin_zeros, ker_zeros,

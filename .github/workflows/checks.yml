@@ -363,6 +363,8 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mathematical fixtures and separate SciPy parity
         run: uv run scripts/gen_parameter_inverse_reference.py --check
+      - name: Check the fixtures of bdtrin, nbdtrin and fdtridfd
+        run: uv run scripts/gen_n_dfd_inverse_reference.py --check
       - name: Check the imported Boost tables
         run: python3 scripts/import_parameter_inverse_inputs.py --check
 
