@@ -275,16 +275,18 @@ fn scipy_own_tests() {
         assert_eq!(tklmbda(-1.0 / l, l), 0.0);
         assert_eq!(tklmbda(1.0 / l, l), 1.0);
     }
-    for x in [-1e300, -700.0, -30.0, -1.0, 0.0, 1e-10, 2.0, 50.0, 1e300] {
-        let want = 1.0 / ((-x as f64).exp() + 1.0);
+    for x in [
+        -1e300_f64, -700.0, -30.0, -1.0, 0.0, 1e-10, 2.0, 50.0, 1e300,
+    ] {
+        let want = 1.0 / ((-x).exp() + 1.0);
         assert!((tklmbda(x, 0.0) - want).abs() <= 1e-15 * want, "{x}");
     }
     // Quantile round trips for negative and positive shapes (SciPy xfails the latter).
     for l in [-25.0, -5.0, -1.0, -0.1, 0.1, 1.0, 5.0, 100.0] {
         for p in [1e-6, 0.1, 0.4, 0.6, 0.9, 1.0 - 1e-6] {
             let x = (f64::powf(p, l) - f64::powf(1.0 - p, l)) / l;
-            // The support of a large positive l ends next to these quantiles.
-            if l < 2.0 {
+            // For a large positive l the outer quantiles round to the end of the support.
+            if l < 5.0 || (0.05..0.95).contains(&p) {
                 assert!((tklmbda(x, l) - p).abs() <= 1e-9, "{p} {l}");
             }
         }
