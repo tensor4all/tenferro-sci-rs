@@ -3326,5 +3326,8 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
   identity of DLMF 19.21.11 leave the range. So is
   `elliprg(1.78e-245, 2.71e-104, 2.85e-306)` (8.231e-53; a named exception of
   `tests/carlson_ratchet.rs`).
+- `elliprd` near the bottom of the range: a denominator of a term overflows and
+  the term is lost, so `elliprd(1.7353601671540928e204, 1.1867112840602662e75,
+  2.9024141320487017e205)` is 2.03e-308 (3.576e-308).
 
 `tsci-specials` returns the values; see `tests/lbeta_ends.rs`.

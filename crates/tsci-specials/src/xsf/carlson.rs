@@ -24,7 +24,7 @@
 //! arguments take xsf's path unchanged.
 //!
 //! Further deviations (tensor4all/tenferro-sci-rs#318): where [`elliprd`] is
-//! still NaN, infinite or 0, or its arguments are too far apart to be scaled
+//! still NaN, infinite, 0 or below [`RD_EXACT_FROM`], or its arguments are too far apart to be scaled
 //! together (a term can then underflow in a finite, nonzero value), it is
 //! [`rd_wide`]'s value, and [`elliprg`] takes
 //! the limits of [`rg_extreme`] for extreme arguments of a wide spread where
@@ -1044,6 +1044,15 @@ pub(crate) fn elliprc(x: f64, y: f64) -> f64 {
     })
 }
 
+/// From this magnitude on a value of xsf's R_D cannot have lost a term that
+/// matters. The terms of its sum, `4^-n / (√z_n (z_n + λ_n))`, and its last
+/// one, `4^-N / A_N^(3/2)`, are quotients: where the denominator overflows the
+/// term becomes 0, though it can be up to `4^-n / MAX`. All of them together,
+/// times the 3 of the result, lose less than `8 / MAX`, which is below half an
+/// ulp of a value of at least `16 / (ε MAX)`, about 4e-292. (Terms that are
+/// only subnormal lose far less, 2^-1075 each.)
+const RD_EXACT_FROM: f64 = 16.0 / f64::MAX / f64::EPSILON;
+
 pub(crate) fn elliprd(x: f64, y: f64, z: f64) -> f64 {
     let r = retry_scaled(&[x, y, z], 3, |a| {
         let mut r = 0.0;
@@ -1055,7 +1064,8 @@ pub(crate) fn elliprd(x: f64, y: f64, z: f64) -> f64 {
     let in_domain = [x, y, z].iter().all(|v| v.is_finite() && *v >= 0.0)
         && !too_small(z)
         && !(too_small(x) && too_small(y));
-    if !in_domain || (usable(r) && !unscalable(&[x, y, z])) {
+    let complete = usable(r) && r >= RD_EXACT_FROM;
+    if !in_domain || (complete && !unscalable(&[x, y, z])) {
         r
     } else {
         rd_wide(x, y, z)

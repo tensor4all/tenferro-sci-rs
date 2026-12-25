@@ -16,4 +16,7 @@
   be scaled together (`elliprd(1e308, 1e308, 0.5)` was `+inf`, now 4.24e-308),
   and `elliprg` with extreme arguments of a wide spread (`elliprg(0.5, 1e308,
   1e308)` was NaN, now 7.85e153). `f64` and `Df64`. (#318)
+- `tsci-specials`, `f64`: `elliprd` with a value near the bottom of the range
+  lost terms to overflow and was finite but wrong (2.03e-308 for 3.58e-308).
+  (#318)
 - `tsci-specials`, `Df64`: `beta` with a subnormal value returned 0. (#318)

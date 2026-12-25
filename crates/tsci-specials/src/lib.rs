@@ -1148,7 +1148,9 @@ pub fn elliprc<T: Real>(x: T, y: T) -> T {
 /// `+∞` if `z = 0` or if `x = y = 0`; 0 if an argument is infinite; NaN for a
 /// negative argument. As in xsf, a subnormal `z`, or subnormal `x` and `y`,
 /// count as zero. Arguments at the ends of the range, or too far apart to be
-/// scaled together, are evaluated with the exponent kept apart. The `Df64`
+/// scaled together, and `f64` values below 4e-292 (where a term of xsf's sum
+/// can be lost to overflow, unlike here) are evaluated with the exponent kept
+/// apart. The `Df64`
 /// result is accurate to 1e-30 while it is above about 1e-292 (a smaller
 /// double-double has a subnormal low word).
 ///
