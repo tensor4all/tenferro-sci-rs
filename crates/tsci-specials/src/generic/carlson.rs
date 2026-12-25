@@ -43,7 +43,8 @@ fn is_small<T: Real>(x: T) -> bool {
 /// 1, so that the sums and products of the duplication neither overflow nor
 /// push the double-double low word into the subnormal range. 0 (no scaling)
 /// for moderate arguments, and when scaling would push a nonzero argument
-/// below 2^-960.
+/// below 2^-960; if such a wide spread reaches 2^1020, `j = 2`, so that the
+/// sums of the duplication still do not overflow.
 fn scale_exponent<T: Real>(args: &[T]) -> i32 {
     let max = args
         .iter()
@@ -60,7 +61,7 @@ fn scale_exponent<T: Real>(args: &[T]) -> i32 {
     for a in args {
         let v = a.abs().approx_f64();
         if v != 0.0 && v.log2() - f64::from(2 * j) < -960.0 {
-            return 0;
+            return if e >= 1020 { 2 } else { 0 };
         }
     }
     j
@@ -92,9 +93,10 @@ fn rc_core<T: Real>(x: T, y: T) -> T {
     let (mut x, mut y) = (x, y);
     for _ in 0..MAX_STEPS {
         let a = (x + y + y) / three;
-        let spread = max_of(&[(a - x).abs(), (a - y).abs()]) / a;
+        // `div`: `/` loses the low word for a divisor beyond 2^900.
+        let spread = div(max_of(&[(a - x).abs(), (a - y).abs()]), a);
         if spread < limit {
-            let s = (y - a) / a;
+            let s = div(y - a, a);
             // DLMF 19.36.4: 1 + 3s²/10 + s³/7 + 3s⁴/8 + 9s⁵/22 + 159s⁶/208 + 9s⁷/8.
             let poly = T::one()
                 + s * s
@@ -136,10 +138,10 @@ fn rf_core<T: Real>(x: T, y: T, z: T) -> T {
     let (mut x, mut y, mut z) = (x, y, z);
     for _ in 0..MAX_STEPS {
         let a = (x + y + z) / three;
-        let spread = max_of(&[(a - x).abs(), (a - y).abs(), (a - z).abs()]) / a;
+        let spread = div(max_of(&[(a - x).abs(), (a - y).abs(), (a - z).abs()]), a);
         if spread < limit {
-            let xx = (a - x) / a;
-            let yy = (a - y) / a;
+            let xx = div(a - x, a);
+            let yy = div(a - y, a);
             let zz = -(xx + yy);
             let e2 = xx * yy - zz * zz;
             let e3 = xx * yy * zz;
@@ -248,7 +250,13 @@ pub(crate) fn elliprc<T: Real>(x: T, y: T) -> T {
     }
     if y < T::zero() {
         let t = elliprc(x - y, -y);
-        return mul(t, sqrt(div(x, x - y)));
+        let q = div(x, x - y);
+        // Below 2^-900 the quotient loses its low word, then its digits, and
+        // is then 0, although the result need not: take the roots separately.
+        if x > T::zero() && q.approx_f64() < 2.0_f64.powi(-900) {
+            return mul(sqrt(x), div(t, sqrt(x - y)));
+        }
+        return mul(t, sqrt(q));
     }
     if is_small(y) || x < T::zero() {
         return T::nan();
