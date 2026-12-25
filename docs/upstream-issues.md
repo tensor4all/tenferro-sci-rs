@@ -3219,3 +3219,35 @@ CPython 3.12. None is reported upstream.
   it is `5.4e306`.
 - **Here:** `tklmbda` keeps the relative accuracy of the smaller tail; `nrdtrisd` returns
   NaN where there is no positive solution.
+
+## SciPy 1.16.3: inverses of the non-central distributions return bounds, wrong numbers or hang (#98)
+
+- **Affects:** `chndtrix`, `chndtridf`, `chndtrinc`, `nctdtrit`, `nctdtridf`,
+  `nctdtrinc`, `ncfdtri`, `ncfdtridfd`, `ncfdtridfn` and `ncfdtrinc`
+  (commit `b9105ccc`; CDFLIB, and Boost for `nctdtrit` and `ncfdtri`).
+- **Evidence** (SciPy 1.16.3, values of mpmath 1.3.0 as "true"):
+  - `nctdtrinc(1, 0.6826894921370859, -1e8)` does not return within 60 s.
+  - `chndtrix(4.018228849924829e-294, 6, 100)` is `1.25e-10` (true `1e-90`),
+    `chndtrix(2.7e-311, 2, 4)` is 0, `chndtrix(0.49999999999960104, 3, 1e24)`
+    is `1.000000002e9` (`nc` clamped; true `1e24`), and
+    `chndtrix(1 - 2^-53, 3, 2)` is NaN (true `97.12`).
+  - `chndtridf(10, 1e-300, 1)` is `1957.5` (true `476.15`);
+    `chndtridf(1e-100, 0.044370190241978476, 6)` is `1e300` (true `1e-3`).
+  - `chndtrinc(1, 1, 3.0779592740986415e-301)` is `395` (true `1450`);
+    `chndtrinc(1e16, 3, 0.4999999960105772)` is 0 (true `1e16`).
+  - `ncfdtri(1, 50, 1400, 3.109172628257241e-306)` is `0.012728` (true
+    `0.001`); `ncfdtri(3, 7, 2, 1 - 2^-53)` is `144826` (true `166936`).
+  - `ncfdtridfd(1, 0.43325030165709066, 1, 1)` is `1e100` (true `3`), and
+    `ncfdtridfd(5, 0.6391470579975842, 3, 2)` is `1e-100` (true `10`).
+  - `ncfdtridfn(0.7807860400247291, 100, 0, 1.5)` is `1e100`; there are two
+    roots, near `0.854` and at `3`.
+  - `ncfdtrinc(1, 3, 0.6822701572366968, 2e6)` is `1e4`, the end of the search
+    range (true `1e6`).
+  - Without a solution a search bound is returned, for example `1e100` for
+    `nctdtridf(0.999, 1, 1)` and `0` for `ncfdtrinc(2, 3, 0.999, 1.5)`.
+- **Cause:** CDFLIB searches fixed ranges, inverts its own forward functions
+  (whose series stop early or clamp `nc`), and signals failures only by a
+  warning next to the bound.
+- **Upstream:** not reported.
+- **Here:** the references of `scripts/gen_noncentral_inverses_reference.py`
+  are mpmath values; SciPy's are recorded next to them.

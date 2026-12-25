@@ -49,7 +49,7 @@ use crate::generic::gamma::stirling_tail;
 use crate::generic::incomplete_beta_quadrature::GL32;
 use crate::generic::incomplete_gamma::{exp, log_factor};
 use crate::generic::lgam1p::lgam1p;
-use crate::{chdtr, chdtrc, fdtr, gammainc, ndtr, stdtr};
+use crate::{chdtr, chdtrc, fdtr, fdtrc, gammainc, ndtr, stdtr};
 
 /// Above this `nc` (where the spread of a chi-square variable is far below the spacing of
 /// `f64` near its mean) the limit of the numerator is used.
@@ -64,34 +64,42 @@ const MAX_TERMS: usize = 4000;
 /// Above this peak index the mixture is summed with a stride.
 const STRIDE_FROM: f64 = 400.0;
 
-/// The lower tail from the two directly computed tails: the one that is predicted to be small
-/// first, and the other one where the result shows that it is the better conditioned.
-fn from_tails(lower_first: bool, lower: impl Fn() -> f64, upper: impl Fn() -> f64) -> f64 {
+/// `(P, Q)`, the lower and upper tails, from the directly computed tails: the one that is
+/// predicted to be small first, and the other one where the result shows that it is the better
+/// conditioned. The smaller of the two is never formed as a complement of a value near one.
+fn from_tails(lower_first: bool, lower: impl Fn() -> f64, upper: impl Fn() -> f64) -> (f64, f64) {
     if lower_first {
         let p = lower();
         if p.is_nan() {
-            p
+            (p, p)
         } else if p <= 0.75 {
-            p.max(0.0)
+            (p.max(0.0), 1.0 - p.max(0.0))
         } else {
             let q = upper();
             // `f64::min` would drop a NaN.
             if q.is_nan() {
-                q
+                (q, q)
             } else {
-                (1.0 - q).min(1.0)
+                ((1.0 - q).min(1.0), q.max(0.0))
             }
         }
     } else {
-        let p = 1.0 - upper();
+        let q = upper();
+        let p = 1.0 - q;
         if p.is_nan() {
-            p
+            (p, p)
         } else if p >= 0.25 {
-            p.min(1.0)
+            (p.min(1.0), q.max(0.0))
         } else {
-            lower()
+            let p = lower();
+            (p, 1.0 - p)
         }
     }
+}
+
+/// A tail pair of which only the lower one is computed directly.
+fn with_complement(p: f64) -> (f64, f64) {
+    (p, 1.0 - p)
 }
 
 /// `sum_j exp(-lam) lam^j / j! term(j)`, where `term` is in `[0, 1]`: the `j = 0` term on its
@@ -186,29 +194,37 @@ fn from_one(lam: f64, shape: f64, peak: f64, term: impl Fn(f64) -> f64) -> f64 {
 /// assert!((chndtr(4.0, 1.0, 1.0) - 0.8399948480369128).abs() < 1e-15);
 /// ```
 pub fn chndtr(x: f64, df: f64, nc: f64) -> f64 {
+    chndtr_tails(x, df, nc).0
+}
+
+/// `(P(X <= x), P(X > x))` of [`chndtr`], with its domain.
+pub(crate) fn chndtr_tails(x: f64, df: f64, nc: f64) -> (f64, f64) {
+    const NAN: (f64, f64) = (f64::NAN, f64::NAN);
+    const NONE: (f64, f64) = (0.0, 1.0);
     if x.is_nan() || df.is_nan() || nc.is_nan() || x < 0.0 || df < 0.0 || nc < 0.0 {
-        return f64::NAN;
+        return NAN;
     }
     if x == 0.0 {
-        return 0.0;
+        return NONE;
     }
     if x.is_infinite() {
         return if df.is_infinite() || nc.is_infinite() {
-            f64::NAN
+            NAN
         } else {
-            1.0
+            (1.0, 0.0)
         };
     }
     if df.is_infinite() || nc.is_infinite() {
-        return 0.0;
+        return NONE;
     }
     if nc == 0.0 {
-        return chdtr(df, x);
+        return (chdtr(df, x), chdtrc(df, x));
     }
     if nc >= HUGE_NC {
         // Mean df + nc, variance 2 df + 4 nc; halved so that nothing overflows.
         let sd = core::f64::consts::SQRT_2 * (0.25 * df + 0.5 * nc).sqrt();
-        return ndtr((0.5 * x - 0.5 * nc - 0.5 * df) / sd);
+        let z = (0.5 * x - 0.5 * nc - 0.5 * df) / sd;
+        return (ndtr(z), ndtr(-z));
     }
     let (a, lam, y) = (0.5 * df, 0.5 * nc, 0.5 * x);
     // The largest term solves j (j + a) = lam y.
@@ -228,7 +244,7 @@ pub fn chndtr(x: f64, df: f64, nc: f64) -> f64 {
 /// [`ncfdtr`] for `nc >= 2^90`, where the numerator over `dfn` is close to `(dfn + nc)/dfn`.
 /// That value, its square and `dfn + nc` can all overflow, so everything is formed from `r`,
 /// `f` over that value.
-fn ncfdtr_huge_nc(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
+fn ncfdtr_huge_nc(dfn: f64, dfd: f64, nc: f64, f: f64) -> (f64, f64) {
     // (dfn + nc)/2 is always finite; `share` is dfn/(dfn + nc).
     let half = 0.5 * dfn + 0.5 * nc;
     let sum = dfn + nc;
@@ -254,17 +270,27 @@ fn ncfdtr_huge_nc(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
             (dfd.ln() - ln_r).exp()
         };
         if x > 1e-290 {
-            return chdtrc(shape, x) * (dfd / shape);
+            return if shape == dfd {
+                (chdtrc(shape, x), chdtr(shape, x))
+            } else {
+                with_complement(chdtrc(shape, x) * (dfd / shape))
+            };
         }
         // Here x underflows, and Q(a, x/2) = 1 - (x/2)^a/Gamma(a + 1) with a = dfd/2.
         let a = 0.5 * shape;
         let ln_y = dfd.ln() - core::f64::consts::LN_2 - ln_r;
-        return -(a * ln_y - lgam1p(a)).exp_m1() * (dfd / shape);
+        let ln_q = a * ln_y - lgam1p(a);
+        return if shape == dfd {
+            (-ln_q.exp_m1(), ln_q.exp())
+        } else {
+            with_complement(-ln_q.exp_m1() * (dfd / shape))
+        };
     }
     // Both normal. The relative variance of the numerator is 2 (dfn + 2 nc)/(dfn + nc)^2.
     let variance = (2.0 - share) / half;
     let spread = variance.sqrt().hypot(r * (2.0 / dfd).sqrt());
-    ndtr((r - 1.0) / spread)
+    let z = (r - 1.0) / spread;
+    (ndtr(z), ndtr(-z))
 }
 
 /// Non-central F distribution function `P(X <= f)` with `dfn` numerator and `dfd` denominator
@@ -298,20 +324,27 @@ fn ncfdtr_huge_nc(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
 /// assert!((ncfdtr(2.0, 3.0, 1.5, 0.5) - 0.207823524936032).abs() < 1e-15);
 /// ```
 pub fn ncfdtr(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
+    ncfdtr_tails(dfn, dfd, nc, f).0
+}
+
+/// `(P(X <= f), P(X > f))` of [`ncfdtr`], with its domain. Where a degree of freedom is next to
+/// zero the upper tail is the complement of the lower one.
+pub(crate) fn ncfdtr_tails(dfn: f64, dfd: f64, nc: f64, f: f64) -> (f64, f64) {
+    const NAN: (f64, f64) = (f64::NAN, f64::NAN);
     if dfn.is_nan() || dfd.is_nan() || nc.is_nan() || f.is_nan() {
-        return f64::NAN;
+        return NAN;
     }
     if dfn <= 0.0 || dfd <= 0.0 || nc < 0.0 || f < 0.0 {
-        return f64::NAN;
+        return NAN;
     }
     if f.is_infinite() {
-        return 1.0;
+        return (1.0, 0.0);
     }
     if dfn.is_infinite() || dfd.is_infinite() || nc.is_infinite() {
-        return f64::NAN;
+        return NAN;
     }
     if f == 0.0 {
-        return 0.0;
+        return (0.0, 1.0);
     }
     // Both degrees of freedom next to zero: the j = 0 term, b/(b + a), does not change with a
     // common factor, and the others are proportional to it. Computed with 2^54 times both,
@@ -319,7 +352,8 @@ pub fn ncfdtr(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
     if dfn.min(dfd) < SHAPE_FLOOR && dfn.max(dfd) < 1e-290 {
         let factor = 2.0_f64.powi(54);
         let zeroth = (-0.5 * nc).exp() * (dfd / (dfn + dfd));
-        return zeroth + (ncfdtr(factor * dfn, factor * dfd, nc, f) - zeroth) / factor;
+        let scaled = ncfdtr(factor * dfn, factor * dfd, nc, f);
+        return with_complement(zeroth + (scaled - zeroth) / factor);
     }
     if nc >= HUGE_NC {
         return ncfdtr_huge_nc(dfn, dfd, nc, f);
@@ -329,26 +363,26 @@ pub fn ncfdtr(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
         // I_z(a + j, b) is proportional to a tiny b at a fixed z, so at a fixed dfd/f.
         let share = dfd / SHAPE_FLOOR;
         let scaled = f * (SHAPE_FLOOR / dfd);
-        return if scaled.is_finite() {
+        return with_complement(if scaled.is_finite() {
             ncfdtr(dfn, SHAPE_FLOOR, nc, scaled) * share
         } else {
             // f is above 1e292, so 1 - z = dfd/(dfd + dfn f) is next to zero, where every
             // I_z(a + j, b) is b (-ln(1 - z)) plus a part without z; the weights add to one.
             ncfdtr(dfn, SHAPE_FLOOR, nc, f) * share + dfd * (0.5 * (SHAPE_FLOOR / dfd).ln())
-        };
+        });
     }
     if dfn < SHAPE_FLOOR {
         // I_z(a, b) is one here, and the terms j >= 1 see dfn only through dfn f.
         let scaled = f * (dfn / SHAPE_FLOOR);
         return if scaled >= f64::MIN_POSITIVE {
-            ncfdtr(SHAPE_FLOOR, dfd, nc, scaled)
+            ncfdtr_tails(SHAPE_FLOOR, dfd, nc, scaled)
         } else {
             // dfn f is below 1e-600, and so are those terms.
-            (-0.5 * nc).exp()
+            ((-0.5 * nc).exp(), -(-0.5 * nc).exp_m1())
         };
     }
     if nc == 0.0 {
-        return fdtr(dfn, dfd, f);
+        return (fdtr(dfn, dfd, f), fdtrc(dfn, dfd, f));
     }
     let (a, b, lam) = (0.5 * dfn, 0.5 * dfd, 0.5 * nc);
     // z = dfn f/(dfd + dfn f). dfd/dfn alone can overflow or underflow where dfd/(dfn f) does
@@ -575,4 +609,5 @@ pub fn nctdtr(df: f64, nc: f64, t: f64) -> f64 {
         || t_integral(df, nc, t, 1.0),
         || t_integral(df, nc, t, -1.0),
     )
+    .0
 }

@@ -137,8 +137,7 @@ fn nan_arguments() {
     }
 }
 
-/// Domain errors, the ends `p = 0` and `p = 1`, and inputs without a solution. These are the
-/// proposed conventions of the design (open questions of #98).
+/// Domain errors, the ends `p = 0` and `p = 1`, and inputs without a solution (#98).
 #[test]
 fn special_values() {
     let (inf, nan) = (f64::INFINITY, f64::NAN);
@@ -166,7 +165,8 @@ fn special_values() {
         (chndtrix(0.0, 2.0, 1.0), 0.0),
         (chndtrix(1.0, 2.0, 1.0), inf),
         // df = 0: the mass exp(-nc/2) at zero.
-        (chndtrix(0.3, 0.0, 2.0), 0.0),
+        (chndtrix(0.3, 0.0, 2.0), nan),
+        (chndtrix((-1.0_f64).exp(), 0.0, 2.0), 0.0),
         (nctdtrit(3.0, 1.0, 0.0), -inf),
         (nctdtrit(3.0, 1.0, 1.0), inf),
         (ncfdtri(2.0, 3.0, 1.0, 0.0), 0.0),
@@ -261,5 +261,91 @@ fn scipy_chndtrix_gh2158() {
     ];
     for (i, want) in want.into_iter().enumerate() {
         close(chndtrix(0.999999, 2.0, i as f64 + 1e-6), want, 1e-7);
+    }
+}
+
+// The tables below are ported from SciPy 1.16.3 (b9105ccc2237f57acb1060202cd77f6dd264fb34),
+// `scipy/special/tests/test_cdflib.py` and `test_basic.py`, BSD-3-Clause
+// (LICENSE-BSD-3-Clause-scipy), with SciPy's tolerances.
+
+/// `test_cdflib.py::test_ncfdtr_ncfdtri`: `(dfn, dfd, nc, f, cdf)` from mpmath, `rtol` 5e-11.
+/// The row with `cdf = 1` is skipped there too.
+#[test]
+fn scipy_ncfdtri_table() {
+    for [dfn, dfd, nc, f, cdf] in [
+        [100.0, 0.1, 0.1, 100.0, 0.29787396410092676],
+        [100.0, 100.0, 0.01, 0.1, 4.4344737598690424e-26],
+        [100.0, 0.01, 0.1, 0.01, 0.002848616633080384],
+        [10.0, 0.01, 1.0, 0.1, 0.012339557729057956],
+        [100.0, 100.0, 0.01, 0.01, 1.8926477420964936e-72],
+        [1.0, 100.0, 100.0, 0.1, 1.7925940526821304e-22],
+        [1.0, 0.01, 100.0, 10.0, 0.012334711965024968],
+        [1.0, 0.01, 10.0, 0.01, 0.00021944525290299],
+        [10.0, 1.0, 0.1, 100.0, 0.9219345555070705],
+        [0.1, 0.1, 1.0, 1.0, 0.3136335813423239],
+        [1.0, 0.1, 100.0, 10.0, 0.02926064279680897],
+    ] {
+        close(ncfdtri(dfn, dfd, nc, cdf), f, 5e-11);
+    }
+}
+
+/// `test_cdflib.py::test_ncfdtri_domain_error`.
+#[test]
+fn scipy_ncfdtri_domain_error() {
+    for [dfn, dfd, nc, p] in [
+        [-1.0, 0.1, 0.1, 0.5],
+        [1.0, -1.0, 0.1, 0.5],
+        [1.0, 1.0, -1.0, 0.5],
+        [1.0, 1.0, 1.0, 100.0],
+        [1.0, 1.0, 1.0, -1.0],
+    ] {
+        assert!(ncfdtri(dfn, dfd, nc, p).is_nan());
+    }
+}
+
+/// `test_cdflib.py::TestNoncentralTFunctions::test_nctdtrit`, `rtol` 1e-10.
+#[test]
+fn scipy_nctdtrit_table() {
+    for [df, nc, t, cdf] in [
+        [0.98, 38.0, 1.5, 2.591995360483094e-97],
+        [3000.0, 3.0, 0.1, 0.0018657780826323328],
+        [0.98, -3.8, 15.0, 0.9999990264591945],
+        [9.8, 38.0, 15.0, 2.252076291604796e-09],
+    ] {
+        close(nctdtrit(df, nc, cdf), t, 1e-10);
+    }
+}
+
+/// `test_basic.py::test_ncfdtridfd` and `test_ncfdtridfn`, which SciPy marks as expected
+/// failures (its inverses use another forward function than `ncfdtr`); they pass here.
+#[test]
+fn scipy_ncfdtr_degrees_of_freedom() {
+    for dfd in [1.0, 2.0, 3.0] {
+        close(
+            ncfdtridfd(2.0, ncfdtr(2.0, dfd, 0.25, 15.0), 0.25, 15.0),
+            dfd,
+            1e-7,
+        );
+    }
+    for dfn in [0.1, 1.0, 2.0, 3.0, 1e4] {
+        close(
+            ncfdtridfn(ncfdtr(dfn, 2.0, 0.25, 15.0), 2.0, 0.25, 15.0),
+            dfn,
+            1e-5,
+        );
+    }
+}
+
+/// The smallest of three roots, two of them less than a factor of two apart (mpmath:
+/// 0.0885, 0.174, 0.396).
+#[test]
+fn smallest_of_three_roots() {
+    let (p, nc, t) = (0.0200548, 2.4364, 0.40521);
+    let df = nctdtridf(p, nc, t);
+    assert!((df - 0.0885).abs() < 5e-4, "{df}");
+    close(nctdtr(df, nc, t), p, 1e-12);
+    // The other two are there.
+    for (lo, hi) in [(0.15, 0.2), (0.35, 0.45)] {
+        assert!((nctdtr(lo, nc, t) - p) * (nctdtr(hi, nc, t) - p) < 0.0);
     }
 }
