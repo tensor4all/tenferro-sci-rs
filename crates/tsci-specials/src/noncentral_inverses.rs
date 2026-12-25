@@ -36,7 +36,9 @@
 //!
 //! # Conventions
 //!
-//! * No solution: NaN. Every value solves: NaN.
+//! * No solution: NaN. Every value solves: NaN. The exception is `chndtrix` at `df = 0`, where the
+//!   distribution has a point mass at zero and the quantile is returned: zero for `p` up to the
+//!   mass.
 //! * `p = 0` or `p = 1`: the limit of the unknown at which `F` tends to `p`, and NaN if `p`
 //!   is not reached even as a limit. The same holds where `p` is the value of `F` at an end of
 //!   the unknown's range (`nc = 0`, `df -> 0`, `df -> inf`).
@@ -302,11 +304,16 @@ fn positive(x: f64) -> bool {
 /// The `x` with `chndtr(x, df, nc) = p`: the quantile of the non-central chi-square
 /// distribution.
 ///
-/// For `0 <= p <= 1` and finite `df, nc >= 0`; other inputs and NaNs give NaN. `p = 0` gives
-/// zero and `p = 1` infinity. At `df = 0` the distribution has the mass `m = exp(-nc/2)` at
-/// zero, `chndtr(x, 0, nc)` is zero at `x = 0` and above `m` for `x > 0`: `p < m` has no
-/// solution (NaN), `p = m` gives zero, and at `nc = 0` every `p` below one is NaN or zero, and
-/// `p = 1` is NaN (every `x > 0`). `nc = 0` is twice [`gammaincinv`](crate::gammaincinv).
+/// For `0 <= p <= 1` and finite `df, nc >= 0`; other inputs and NaNs give NaN. `p = 0` gives zero
+/// and `p = 1` infinity, except as follows.
+///
+/// At `df = 0` the distribution has the mass `exp(-nc/2)` at zero, so the quantile (the smallest
+/// `x` whose cumulative probability reaches `p`) is zero for `p` up to the mass; at `nc = 0` the
+/// mass is one, and every `p`, one included, gives zero. [`chndtr`](crate::chndtr) returns
+/// `chndtr(0, 0, nc) = 0` there, in this crate as in SciPy, so putting the result back does not
+/// give `p`.
+///
+/// `nc = 0` is twice [`gammaincinv`](crate::gammaincinv).
 /// Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and `ε = 2^-52`, the result
 /// `θ` satisfies `|F(θ) - p| <= t (5e-13 + 64 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074`
 /// (`x` the point), widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in
@@ -317,8 +324,9 @@ fn positive(x: f64) -> bool {
 ///
 /// There is no limit on `x` or `nc`; to add one: `if x > 1e100 { f64::NAN } else { x }`.
 ///
-/// At the ends SciPy gives NaN for `p = 1` (here infinity), and at `df = 0` below the mass it
-/// returns a tiny positive number (`5.7e-51` for `chndtrix(0.3, 0, 2)`; here NaN).
+/// At the ends SciPy gives NaN for `p = 1` (here infinity, or zero at `df = nc = 0`), and at `df = 0`
+/// below the mass it returns a tiny positive number (`5.7e-51` for `chndtrix(0.3, 0, 2)`; here
+/// zero).
 ///
 /// A root above the largest `f64` is returned as infinity, one below the smallest subnormal as
 /// zero.
@@ -337,14 +345,10 @@ pub fn chndtrix(p: f64, df: f64, nc: f64) -> f64 {
     if p == 0.0 {
         return 0.0;
     }
-    if df == 0.0 {
-        let mass = (-0.5 * nc).exp();
-        if p == mass && nc > 0.0 {
-            return 0.0;
-        }
-        if p < mass || nc == 0.0 {
-            return f64::NAN;
-        }
+    // At `df = 0` the quantile is zero up to the mass at zero. `p = 1` is above it for
+    // `nc > 0`, also where the mass rounds to one.
+    if df == 0.0 && p <= (-0.5 * nc).exp() && (p < 1.0 || nc == 0.0) {
+        return 0.0;
     }
     if p == 1.0 {
         return f64::INFINITY;

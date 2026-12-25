@@ -164,9 +164,6 @@ fn special_values() {
         // Quantiles at the ends.
         (chndtrix(0.0, 2.0, 1.0), 0.0),
         (chndtrix(1.0, 2.0, 1.0), inf),
-        // df = 0: the mass exp(-nc/2) at zero.
-        (chndtrix(0.3, 0.0, 2.0), nan),
-        (chndtrix((-1.0_f64).exp(), 0.0, 2.0), 0.0),
         (nctdtrit(3.0, 1.0, 0.0), -inf),
         (nctdtrit(3.0, 1.0, 1.0), inf),
         (ncfdtri(2.0, 3.0, 1.0, 0.0), 0.0),
@@ -431,4 +428,29 @@ fn extreme_arguments_terminate() {
     assert_eq!(nctdtrit(1e-5, 1.0, 0.9), f64::INFINITY);
     // SciPy 1.16.3 does not return from this call.
     close(nctdtrinc(1.0, 0.6826894921370859, -1e8), -1e8, 1e-12);
+}
+
+/// At `df = 0` the distribution has the mass `exp(-nc/2)` at zero, so the quantile (the
+/// smallest `x` whose cumulative probability reaches `p`) is zero for `p` up to the mass.
+#[test]
+fn chndtrix_at_zero_degrees_of_freedom() {
+    let mass = (-1.0_f64).exp();
+    assert_eq!(chndtrix(0.3, 0.0, 2.0), 0.0);
+    assert_eq!(chndtrix(mass, 0.0, 2.0), 0.0);
+    let above = chndtrix(mass.next_up(), 0.0, 2.0);
+    assert!((0.0..1e-12).contains(&above), "{above:e}");
+    // At nc = 0 all the mass is at zero.
+    for p in [0.0, 0.3, 1.0] {
+        assert_eq!(chndtrix(p, 0.0, 0.0), 0.0);
+    }
+    assert_eq!(chndtrix(1.0, 0.0, 2.0), f64::INFINITY);
+    // Also where the mass rounds to one.
+    assert_eq!(chndtrix(1.0, 0.0, 1e-300), f64::INFINITY);
+    // The mass underflows, and every positive p has a positive root.
+    let x = chndtrix(0.3, 0.0, 1e6);
+    assert!(x > 9e5 && x < 1.1e6, "{x:e}");
+    close(chndtr(x, 0.0, 1e6), 0.3, 1e-12);
+    // Continuity in df: the quantile falls to zero.
+    let [a, b, c] = [1e-1, 1e-2, 1e-3].map(|df| chndtrix(0.3, df, 2.0));
+    assert!(a > b && b > c && c > 0.0 && c < 1e-100, "{a:e} {b:e} {c:e}");
 }

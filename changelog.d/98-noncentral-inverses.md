@@ -8,3 +8,5 @@
   return NaN where there is no solution, where CDFLIB returns a search bound.
   The inverses in a degrees-of-freedom argument of the t and F distributions
   return the smallest root found; roots close to each other can be passed over.
+  `chndtrix` at `df = 0` returns zero for `p` up to the mass `exp(-nc/2)` at
+  zero (the quantile).
