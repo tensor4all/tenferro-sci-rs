@@ -70,3 +70,9 @@ tests/bessel_integrals.rs at scipy/xsf@d3b3d44a13ed20985c154817c37c060542fed15e.
 Scope also includes the regression cases derived from
 tests/xsf_tests/test_cyzo.cpp in crates/tsci-specials/tests/bessel_zeros.rs
 at scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d.
+
+Scope also includes src/xsf/wright_bessel.rs (ported from
+include/xsf/wright_bessel.h, original implementation by Christian Lorentzen)
+and the regression cases in tests/wright_bessel.rs derived from
+tests/xsf_tests/test_wright_bessel.cpp, both at
+scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d.
