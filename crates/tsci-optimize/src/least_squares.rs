@@ -37,7 +37,9 @@
 //! `colmat::Mat::col_piv_qr` and its least-squares solve. This changes rounding
 //! and may change iteration counts or exit codes near termination boundaries;
 //! the reference-data README in `tests/data/minpack` records the traces for the
-//! rows that moved between colmat 0.34.0 and 0.36.0. The noisy quadratic
+//! rows that moved between colmat 0.34.0 and 0.36.0. The damped step orders
+//! the rows of `[R; sqrt(par) D P]` by decreasing size before the pivoted QR, so
+//! that it stays accurate when the damping and `R` differ by many orders. The noisy quadratic
 //! callback evaluates `a * (x * x)`, matching the square-first arithmetic in
 //! SciPy's fixture generator. With the same callback arithmetic, the default
 //! modern `least_squares` counts match SciPy, and so does its status with

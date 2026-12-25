@@ -436,3 +436,23 @@ the hybrid rows above.
 `least_squares` rejects tolerances below machine epsilon, so status 6 to 8
 cannot occur there: whenever their tests hold, `ftol`, `xtol` or `gtol` has
 already stopped the run.
+
+## Damped solve (#307)
+
+`lm_damped_solve.txt` holds exact solutions of the damped problem
+`min ||[R; D] y - [b; 0]||` and of `sqrt(c' (R'R + D^2)^-1 c)`, the two
+quantities the loop takes from its QR factorization. `R` and `D` differ by up to
+32 orders, in both directions, with rank-deficient `R` and zero entries of `D`.
+The generator `scripts/gen_minpack_lm_damped_solve_reference.py` states the
+row-wise error bound the tolerances come from. The test is
+`src/minpack/damped_solve_tests.rs`.
+
+The solve orders the rows by their largest entry and factors with column
+pivoting (Cox and Higham). Neither part of a fixed block order is enough: `R`
+first loses `R` under a large damping, and damping rows first fails the same
+references where a small damping sits above `R`.
+
+`lm_small_radius.csv` (`scripts/gen_minpack_lm_small_radius_reference.py`) is
+the public case: `leastsq` from zero with `factor` `1e-6`, `1e-10` and `1e-14`
+and `maxfev=2` returns the first damped step, which matches SciPy 1.16.3 within
+`128 eps` of its largest component.
