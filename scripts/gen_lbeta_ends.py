@@ -3,8 +3,8 @@
 # dependencies = ["mpmath==1.3.0"]
 # ///
 """Generate and check `crates/tsci-specials/tests/data/lbeta_ends.csv`, the
-references for `lbeta`, `beta`, `poch`, `elliprd` and `elliprg` at large
-arguments and at the ends of the range (tensor4all/tenferro-sci-rs#318).
+references for `lbeta`, `beta`, `binom`, `poch`, `elliprd` and `elliprg` at
+large arguments and at the ends of the range (tensor4all/tenferro-sci-rs#318).
 
     uv run scripts/gen_lbeta_ends.py          # write the table
     uv run scripts/gen_lbeta_ends.py --check  # compare with the committed one
@@ -29,6 +29,9 @@ for Df64, `k` = |a d/da ln|B|| + |b d/db ln|B||, the condition number):
   first run: rows next to zeros of ln|B|, on the unchanged quotient, missed
   16 eps (1 + k).
 * beta: the same quantity, as a relative error (B = exp(ln B)).
+* binom (f64; C = 1 / ((n + 1) B(1 + n - k, 1 + k))): relative error at most
+  max(1e-13, 16 eps (1 + |ln|B|| + k_C)), with the condition number
+  k_C = |n d/dn ln|C|| + |k d/dk ln|C||; 1e-13 is the bound of reference.rs.
 * poch: relative 5e-13 (f64), 1e-29 (Df64), the bounds of reference.rs.
 * elliprd, elliprg: relative 1e-15 (f64), 1e-30 (Df64), those of reference.rs.
 
@@ -231,6 +234,48 @@ def gen_switches():
         lbeta_row(a, 10.0, ("f64",), name="beta")
 
 
+# ---- binom
+
+
+def binom_value(n, k):
+    a, b = 1 + n - k, 1 + k
+    pn, pa, pb = mp.digamma(n + 1), mp.digamma(a), mp.digamma(b)
+    cond = abs(n * (pn - pa)) + abs(k * (pa - pb))
+    ln_b = mp.re(mp.loggamma(a) + mp.loggamma(b) - mp.loggamma(a + b))
+    value = gamma_sign(n + 1) * gamma_sign(a) * gamma_sign(b)
+    value *= mp.exp(mp.re(mp.loggamma(n + 1) - mp.loggamma(a) - mp.loggamma(b)))
+    return [value, ln_b, cond]
+
+
+def binom_row(n, k):
+    value, ln_b, cond = two_precisions(binom_value, [n, k])
+    with mp.workprec(200):
+        bound = max(mpf("1e-13"), 16 * EPS * (1 + abs(ln_b) + cond))
+    emit("binom", "f64", [n, k], value, bound)
+
+
+def gen_binom():
+    # The rounding of 1 + n - k and 1 + k: large k or n, negative arguments.
+    for n, k in [
+        (13.649662923675663, 141721928.41050297), (-31.03734001997554, 50195865.87445422),
+        (-10.97834572487921, 28032480.5954553), (14.257270191892475, 8963311.5269994),
+        (30.48271442539142, 24411481.98349163), (-59.45544058589344, 975496.5029371621),
+        (18.14954217864909, 866327211.8710847), (-36.14050919589622, 392634369.3115412),
+        (42.82424731378836, 34891373.8680509), (-10624545128.450947, -26.911990188793233),
+        (-21.440519852081984, 361191.7749158614), (-975.9995530361664, 0.12230041950563675),
+        (76.98800174070756, 58629.96363672071), (-0.036422118026814804, 567658.2607155854),
+        (59.54015710439956, 1146287.6253234933), (1e5, 60.5), (250.5, 1e-10), (1000.3, 0.7),
+        # Small n: n + 1 is rounded too.
+        (1e-10, 30.3), (-1e-10, 40.7), (0.1, 25.25), (-0.9999999999, 33.5),
+        # Next to a pole of Gamma(1 + n - k): the exact distance.
+        (20.3, 99.30000000001), (20.3, 99.29999999999), (-5.7, 300.3000000001),
+        (100.1, 1234.1000000001), (7.0 + 2.0**-49, 50.0),
+        # Next to a pole of Gamma(1 + k) and of Gamma(n + 2).
+        (10.5, -30.000000001), (-30.000000001, 5.5), (-200.0000000001, -0.3),
+    ]:
+        binom_row(n, k)
+
+
 # ---- poch
 
 
@@ -383,6 +428,7 @@ def generate():
     rows.clear()
     gen_beta()
     gen_switches()
+    gen_binom()
     gen_poch()
     gen_carlson()
     if problems:
