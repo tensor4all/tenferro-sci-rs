@@ -9,10 +9,34 @@
 //! `F = sum_j exp(-nc/2) (nc/2)^j / j! G(j)`, with `G(j)` the chi-square distribution with
 //! `df + 2j` degrees of freedom or `I_w(dfn/2 + j, dfd/2)`. All terms are positive, and every
 //! term calls the crate's incomplete gamma or beta function, so no error accumulates in a
-//! recurrence. The summand is smooth and log-concave in `j`, with a peak at `j*` and a width
-//! `sigma` known in closed form; for `j* > 400` it is summed with a stride `h` between
-//! `sigma/4` and `sigma/2` (a power of two), the trapezoidal rule, whose aliasing error
-//! `exp(-2 pi^2 (sigma/h)^2)` is below `1e-30`. So the number of terms stays in the hundreds for every `nc`.
+//! recurrence. The `j = 0` term is added on its own. From `j = 1` on the summand is
+//! log-concave in `j` (below), so it has one peak; the sum runs outwards from an estimate `j*`
+//! of it and stops where the geometric bound of the rest is negligible. For `j* > 400` it is
+//! summed with a stride `h` of at most half the estimated width `sigma` (a power of two), the
+//! trapezoidal rule, whose aliasing error `exp(-2 pi^2 (sigma/h)^2)` is below `1e-30`. So the
+//! number of terms stays in the hundreds for every `nc`.
+//!
+//! # Where the summand is log-concave
+//!
+//! The weights `w_j` satisfy `w_{j+1} w_{j-1} / w_j^2 = j/(j+1)`. Let `a` be the first shape
+//! (`df/2` or `dfn/2`), `b = dfd/2`, and `d_j = |G(j+1) - G(j)|`, with `r_j = d_j/d_{j-1}`
+//! equal to `y/(a+j)` (chi-square, `y = x/2`) or `z (a+j+b-1)/(a+j)` (F,
+//! `z = dfn f/(dfd + dfn f)`).
+//!
+//! * Lower tail of `chndtr`, and of `ncfdtr` for `b >= 1`: `r_j` decreases, so `d` and its
+//!   tail sums `G(j)` are log-concave.
+//! * Upper tails, all `a`, `b`, `y`, `z`: `G(j) = G(0) + d_0 + .. + d_{j-1}` is log-concave at
+//!   `j >= 1` if `(G(j-1)/d_{j-1}) (r_j - 1) <= 1`. This is clear for `r_j <= 1`. Otherwise,
+//!   with `c = a+j-1`, `G(j-1)/d_{j-1}` is at most `c/(y-c+1)` (chi-square, `c >= 1`), `c/y`
+//!   (`c < 1`), `c/(z (b-1) - (c-1)(1-z))` (F, `c >= 1`, from the tangent of the concave
+//!   logarithm of the beta density) or `c/(z b)` (`c < 1`), and each gives a product below one.
+//! * Lower tail of `ncfdtr` for `b < 1`: `G` is log-*convex* (`r_j` increases). Here
+//!   `G(j) = d_j F(a+j)` with `F(c) = 2F1(c+b, 1; c+1; z)
+//!   = (1-z)^-b c int_0^1 s^(c-1) (1-zs)^(b-1) ds`, which by parts is a constant minus an
+//!   integral of `s^c` against a positive weight: concave in `c`, hence log-concave. So the
+//!   summand is log-concave at `j` if `(1-b) j <= (a+j+1)(a+j+b-1)`. That holds for every
+//!   `j >= 2`, and fails at `j = 1` when `a` and `b` are small: `G(0)` is then of order one
+//!   (`b/(a+b)` in the limit) and every later `G(j)` of order `b`.
 //!
 //! `nctdtr` is `E[Phi(t S - nc)]` with `S = sqrt(V/df)` and `V` chi-square with `df` degrees of
 //! freedom, integrated in `u = ln S` by composite Gauss-Legendre quadrature. The integrand is
@@ -31,6 +55,9 @@ use crate::{chdtr, chdtrc, fdtr, gammainc, ndtr, stdtr};
 /// `f64` near its mean) the limit of the numerator is used.
 const HUGE_NC: f64 = 1.2379400392853803e27; // 2^90
 
+/// Below this, half of a degree of freedom is not exact.
+const SHAPE_FLOOR: f64 = 2.0 * f64::MIN_POSITIVE;
+
 /// Cap on the terms of a mixture on either side of its largest one.
 const MAX_TERMS: usize = 4000;
 
@@ -42,14 +69,24 @@ const STRIDE_FROM: f64 = 400.0;
 fn from_tails(lower_first: bool, lower: impl Fn() -> f64, upper: impl Fn() -> f64) -> f64 {
     if lower_first {
         let p = lower();
-        if p <= 0.75 || p.is_nan() {
+        if p.is_nan() {
+            p
+        } else if p <= 0.75 {
             p.max(0.0)
         } else {
-            (1.0 - upper()).min(1.0)
+            let q = upper();
+            // `f64::min` would drop a NaN.
+            if q.is_nan() {
+                q
+            } else {
+                (1.0 - q).min(1.0)
+            }
         }
     } else {
         let p = 1.0 - upper();
-        if p >= 0.25 || p.is_nan() {
+        if p.is_nan() {
+            p
+        } else if p >= 0.25 {
             p.min(1.0)
         } else {
             lower()
@@ -57,11 +94,23 @@ fn from_tails(lower_first: bool, lower: impl Fn() -> f64, upper: impl Fn() -> f6
     }
 }
 
-/// `sum_j exp(-lam) lam^j / j! term(j)` for `lam > 0`, where `term` is in `[0, 1]`, the
-/// summand is log-concave in `j` and its peak is near `peak`. `shape` is the first shape of
-/// the incomplete function at `j = 0`. NaN if a term is NaN or the cap is reached.
+/// `sum_j exp(-lam) lam^j / j! term(j)`, where `term` is in `[0, 1]`: the `j = 0` term on its
+/// own, and from `j = 1` on, where the summand is log-concave in `j` (see the module docs),
+/// outwards from `peak`. `shape` is the first shape of the incomplete function at `j = 0`. NaN
+/// if a term is NaN or the cap is reached.
 fn mixture(lam: f64, shape: f64, peak: f64, term: impl Fn(f64) -> f64) -> f64 {
-    let start = peak.floor().max(0.0);
+    let weight = (-lam).exp();
+    let zeroth = if weight == 0.0 {
+        0.0
+    } else {
+        weight * term(0.0)
+    };
+    zeroth + from_one(lam, shape, peak, term)
+}
+
+/// [`mixture`] without its `j = 0` term.
+fn from_one(lam: f64, shape: f64, peak: f64, term: impl Fn(f64) -> f64) -> f64 {
+    let start = peak.floor().max(1.0);
     // 1/sigma^2 = 1/(j + 1) (the weights) + 1/(shape + j + 1) (the incomplete function).
     let width = ((start + 1.0) / (1.0 + (start + 1.0) / (shape + start + 1.0))).sqrt();
     // A power of two, so that every `start + k h` is exact also where the spacing of `f64` is
@@ -72,11 +121,7 @@ fn mixture(lam: f64, shape: f64, peak: f64, term: impl Fn(f64) -> f64) -> f64 {
         1.0
     };
     let summand = |j: f64| {
-        let weight = if j == 0.0 {
-            (-lam).exp()
-        } else {
-            exp(log_factor(j, lam)) / j
-        };
+        let weight = exp(log_factor(j, lam)) / j;
         if weight == 0.0 {
             0.0
         } else {
@@ -89,7 +134,7 @@ fn mixture(lam: f64, shape: f64, peak: f64, term: impl Fn(f64) -> f64) -> f64 {
         let (mut j, mut previous) = (start, first);
         let mut done = false;
         for _ in 0..MAX_TERMS {
-            if j + step < 0.0 {
+            if j + step < 1.0 {
                 done = true;
                 break;
             }
@@ -129,7 +174,8 @@ fn mixture(lam: f64, shape: f64, peak: f64, term: impl Fn(f64) -> f64) -> f64 {
 /// `κ = x f(x)/q` the condition number (`f` the density), the error is at most
 /// `q (5e-13 + 64 ε |ln q| + 8 ε κ)`, plus `2 ε` where the result is above 1/2 and 64
 /// minimum-subnormal units. The work is at most a few thousand [`crate::chdtr`]
-/// evaluations, a few hundred for most inputs; NaN if the cap is reached.
+/// evaluations, a few hundred for most inputs; NaN only if the cap is reached or a term has no
+/// value.
 ///
 /// # Examples
 ///
@@ -228,7 +274,13 @@ fn ncfdtr_huge_nc(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
 /// condition number `f p(f)/q` (`p` the density), the error is at most
 /// `q (8e-13 + 128 ε |ln q| + 8 ε κ)`, plus `2 ε` where the result is above 1/2 and 64
 /// minimum-subnormal units. The work is at most a few thousand incomplete beta functions, a few
-/// hundred for most inputs; NaN if the cap is reached or a term does not converge.
+/// hundred for most inputs; NaN only if the cap is reached or a term does not converge.
+///
+/// Degrees of freedom below `2^-1021` (subnormal, or next to it) are treated by their limits.
+/// With both below `1e-290` the value is `exp(-nc/2) dfd/(dfn + dfd)`; the terms with `j >= 1`
+/// that this leaves out are below `1e-286`, so for such inputs the relative bound above holds
+/// only where the value is far larger than that. With a single one that small, `dfn` enters
+/// only through `dfn f` and the value is proportional to `dfd`.
 ///
 /// # Examples
 ///
@@ -251,14 +303,27 @@ pub fn ncfdtr(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
     if dfn.is_infinite() || dfd.is_infinite() || nc.is_infinite() {
         return f64::NAN;
     }
-    if nc == 0.0 {
-        return fdtr(dfn, dfd, f);
-    }
     if f == 0.0 {
         return 0.0;
     }
+    // Both degrees of freedom next to zero: I_z(a + j, b) is b/(a + b) at j = 0 and of the
+    // order of b above.
+    if dfn.min(dfd) < SHAPE_FLOOR && dfn.max(dfd) < 1e-290 {
+        return (-0.5 * nc).exp() * (dfd / (dfn + dfd));
+    }
+    if nc == 0.0 {
+        return fdtr(dfn, dfd, f);
+    }
     if nc >= HUGE_NC {
         return ncfdtr_huge_nc(dfn, dfd, nc, f);
+    }
+    // One of them subnormal, so that its half is not exact. A tiny dfn matters only through
+    // dfn f, and the value is proportional to a tiny dfd.
+    if dfn < SHAPE_FLOOR {
+        return ncfdtr(SHAPE_FLOOR, dfd, nc, f * (dfn / SHAPE_FLOOR));
+    }
+    if dfd < SHAPE_FLOOR {
+        return ncfdtr(dfn, SHAPE_FLOOR, nc, f) * (dfd / SHAPE_FLOOR);
     }
     let (a, b, lam) = (0.5 * dfn, 0.5 * dfd, 0.5 * nc);
     // z = dfn f/(dfd + dfn f). dfd/dfn alone can overflow or underflow where dfd/(dfn f) does
@@ -325,7 +390,8 @@ fn t_integral(df: f64, nc: f64, t: f64, side: f64) -> f64 {
 
     // Beyond these the density is below the smallest subnormal.
     let m = (760.0 + ln_c.max(0.0)) / a;
-    let top = 0.5 * (m + (m * m + 2.0 * m).sqrt()).min(f64::MAX).ln_1p();
+    // sqrt(m (m + 2)) without forming m^2.
+    let top = 0.5 * (m + m.sqrt() * (m + 2.0).sqrt()).min(f64::MAX).ln_1p();
     let mut bottom = -0.5 * (m + 1.0).min(f64::MAX);
     // Below ln S0 the factor is Phi(-side nc) to working precision.
     let flat = -17.0 * core::f64::consts::LN_10 - t.abs().ln() - nc.abs().ln_1p();
@@ -371,8 +437,14 @@ fn t_integral(df: f64, nc: f64, t: f64, side: f64) -> f64 {
     ] {
         // t S - nc = k.
         if nc.abs() > 100.0 {
-            if nc / t > 0.0 {
-                ends.push((nc / t).ln() + (k / nc).ln_1p());
+            if (nc > 0.0) == (t > 0.0) {
+                let ratio = nc / t;
+                let centre = if ratio.is_normal() {
+                    ratio.ln()
+                } else {
+                    nc.abs().ln() - t.abs().ln()
+                };
+                ends.push(centre + (k / nc).ln_1p());
             }
         } else if (nc + k) / t > 0.0 {
             ends.push((nc + k).abs().ln() - t.abs().ln());
@@ -438,7 +510,8 @@ fn refine(f: &impl Fn(f64) -> f64, lo: f64, hi: f64, whole: f64, total: f64, dep
 /// `f64` only. Tested against mpmath: with `q` the smaller tail, `ε = 2^-52` and
 /// `κ = (|t| p(t) + |nc ∂F/∂nc|)/q` the condition number (`p` the density), the error is at most
 /// `q (2e-13 + 64 ε |ln q| + 8 ε κ)`, plus `2 ε` where the result is above 1/2 and 64
-/// minimum-subnormal units. Below `df = 1e-290` the limit `ndtr(-nc)` of small `df` is returned. The work is bounded for
+/// minimum-subnormal units. For a subnormal `df` (below `2.3e-308`) the limit
+/// `ndtr(-nc)` is returned, which is within `1100 df` of the value. The work is bounded for
 /// every input: fewer than 1200 panels (fewer than 100 for `df >= 0.1`), each
 /// halved at most 8 times, of a 32-point rule; typically a few thousand evaluations of
 /// [`crate::ndtr`].
@@ -469,7 +542,7 @@ pub fn nctdtr(df: f64, nc: f64, t: f64) -> f64 {
         return stdtr(df, t);
     }
     // S -> 0 as df -> 0.
-    if t == 0.0 || df < 1e-290 {
+    if t == 0.0 || df < f64::MIN_POSITIVE {
         return ndtr(-nc);
     }
     from_tails(

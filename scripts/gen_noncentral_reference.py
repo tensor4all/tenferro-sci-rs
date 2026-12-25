@@ -18,6 +18,8 @@ Oracles (none is the algorithm of the Rust code at the same parameters):
 * nctdtr, t > 0: F = Phi(-nc) + int_0^inf phi(w - nc) Q(df/2, df w^2/(2 t^2)) dw and
   1 - F = int phi(w - nc) P(...) dw; checked by Lenth's series on a subset. For df >= 1e5 the
   mixture over S = sqrt(V/df) instead, checked by the normal approximation.
+* nctdtr at a tiny df: Phi(-nc) plus the integral of phi(w - nc) Q over w, with mpmath's own
+  incomplete gamma function (E1 below 1e-28) and tanh-sinh quadrature.
 """
 
 import argparse
@@ -86,6 +88,12 @@ def gamma_drop(a, y):
     return mp.exp(a * mp.log(y) - y - mp.loggamma(a + 1))
 
 
+def tiny_bits(*shapes):
+    """Bits lost when a tail of the size of a tiny shape is formed as 1 - the other."""
+    smallest = min(shapes)
+    return int(-2 * mp.log(smallest, 2)) if 0 < smallest < mp.mpf("1e-20") else 0
+
+
 def gamma_pq(a, y):
     """(P(a, y), Q(a, y)), the smaller one to relative accuracy."""
     if a == 0:
@@ -116,7 +124,7 @@ def gamma_pq(a, y):
                 break
         q = lead * h
         return 1 - q, q
-    with mp.extraprec(200):
+    with mp.extraprec(200 + tiny_bits(a)):
         lead = gamma_drop(a, y)
         term, total, k = mp.mpf(1), mp.mpf(1), 0
         while True:
@@ -174,7 +182,7 @@ def beta_pq(a, b, x, xc):
     # the extra bits keep the complement.
     huge_b = b > 10**6 and b * x < 3000
     huge_a = a > 10**6 and a * xc < 3000
-    extra = 200 + int(3 * (b * x if huge_b else a * xc if huge_a else 0))
+    extra = 200 + tiny_bits(a, b) + int(3 * (b * x if huge_b else a * xc if huge_a else 0))
     with mp.extraprec(extra):
         if huge_b or (not huge_a and x <= (a + 1) / (a + b + 2)):
             p = beta_series(a, b, x)
@@ -198,7 +206,8 @@ def mixture(lam, a, pq, drop):
             w.append(w[-1] * lam / j)
         d = [drop(a)]
         for j in range(1, top + 1):
-            d.append(drop.step(d[-1], a + j - 1))
+            # Not a + j - 1: a tiny a would be lost against j.
+            d.append(drop.step(d[-1], a + (j - 1)))
         low = pq(a + top)[0]
         lower = w[top] * low
         deriv = w[top] * d[top] * (a + top)
@@ -448,6 +457,30 @@ def nct_mix(df, nc, t):
     return out
 
 
+def nct_tiny(df, nc, t):
+    """(lower, upper, |t dF/dt| + |nc dF/dnc| bound) at a small df, where the mass of S is near
+    zero: F = Phi(-nc) + int_0^inf phi(w - nc) Q(df/2, df w^2/(2 t^2)) dw for t > 0, with
+    mpmath's own incomplete gamma function and tanh-sinh quadrature."""
+    if t < 0:
+        lower, upper, deriv = nct_tiny(df, -nc, -t)
+        return upper, lower, deriv
+    a = df / 2
+    g = mp.gamma(a)
+    # Q(a, y) = a E1(y) (1 + O(a ln y)) at a small a, and E1 is much faster.
+    small = a < mp.mpf("1e-28")
+
+    def integrand(w):
+        # Over a: mp.quad stops at an absolute error.
+        y = a * (w / t) ** 2
+        return phi(w - nc) * (mp.e1(y) if small else mp.gammainc(a, y) / g / a)
+
+    end = max(nc, 0) + 45
+    points = {mp.mpf(0), mp.mpf("1e-6"), mp.mpf(1), end} | {nc + k for k in (-12, -5, 0, 5, 12)}
+    total = mp.quad(integrand, sorted(p for p in points if 0 <= p <= end), maxdegree=8)
+    lower = mp.ncdf(-nc) + a * total
+    return lower, 1 - lower, df * mp.ncdf(nc) + abs(nc) * phi(nc)
+
+
 def nct_pair(df, nc, t):
     if t == 0:
         return mp.ncdf(-nc), mp.ncdf(nc)
@@ -533,6 +566,8 @@ def compute(name, args, method):
             return ncfdtr_degenerate(*args)
         return ncfdtr_sum(*args)
     df, nc, t = map(mp.mpf, args)
+    if method == "tiny":
+        return nct_tiny(df, nc, t)
     lower, upper = nct_pair(df, nc, t)
     return lower, upper, None
 
@@ -550,7 +585,7 @@ def reference(name, args, method, check):
     with mp.workprec(BITS[1]):
         slack = mp.mpf("1e-22")
         assert abs(lower + upper - 1) < slack, ("tails", name, args, lower, upper)
-        if name == "nctdtr":
+        if name == "nctdtr" and method != "tiny":
             df, nc, t = map(mp.mpf, args)
             deriv = nct_kappa(df, nc, t)
         small = min(lower, upper)
@@ -650,6 +685,27 @@ def cases():
         add("ncfdtr", [(dfn, dfd, nc, f)], method="degenerate")
     add("ncfdtr", [(1e-280, 2e-10, 1e30, 1e300), (1e-300, 1e-40, 1e40, 1e300),
                    (1e-300, 6e-40, 1e40, 1e300)], method="degenerate")
+
+    # Tiny degrees of freedom, where the j = 0 term of a mixture stands apart from the rest.
+    add("ncfdtr", [(1e-30, 1e-30, 200, 1), (1e-100, 1e-100, 500, 1), (1e-250, 1e-250, 1000, 100)])
+    pairs = [(1e-300, 1e-300), (1e-100, 1e-100), (1e-30, 1e-30), (1e-10, 1e-10), (1e-3, 1e-3),
+             (1e-30, 1.0), (1.0, 1e-30), (0.1, 0.5), (0.5, 0.1), (1e-300, 0.5), (0.5, 1e-300),
+             (1e-20, 1e-5)]
+    spots = (1e-6, 0.5, 1 - 1e-6)
+    for i, (dfn, dfd) in enumerate(pairs):
+        for j, nc in enumerate((1e-3, 10.0, 200.0, 1400.0, 1600.0)):
+            z = spots[(i + j) % 3]
+            f = float(f"{z / (1 - z) * dfd / dfn:.6g}")
+            if f < 1e307:
+                add("ncfdtr", [(dfn, dfd, nc, f)])
+    for i, df in enumerate((1e-300, 1e-100, 1e-30, 1e-10, 1e-3, 0.5)):
+        for j, nc in enumerate((1e-3, 200.0, 1600.0)):
+            x = (1e-6, float(f"{df + nc:.6g}"), 30.0)[(i + j) % 3]
+            add("chndtr", [(x, df, nc)])
+    add("nctdtr", [(1e-3, 5, 40), (1e-5, 1, -20)])
+    add("nctdtr", [(1e-10, -1, 0.5), (1e-10, 3, 1e8), (1e-30, 2, 3), (1e-30, -3, -2),
+                   (1e-200, 1, 1), (1e-200, 40, 1), (1e-300, 38, 5), (1e-300, -38, -5),
+                   (3e-308, 2, 7)], method="tiny")
 
     # nctdtr(df, nc, t)
     add("nctdtr", [(3, 5, -2), (5, 1, 2), (10, -2, 1), (2, 3, 4), (7, -4, -6), (0.7, 2, 3),

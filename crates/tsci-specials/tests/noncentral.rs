@@ -39,7 +39,7 @@ fn rows() -> Vec<Row<'static>> {
             }
         })
         .collect();
-    for (name, n) in [("chndtr", 164), ("ncfdtr", 129), ("nctdtr", 120)] {
+    for (name, n) in [("chndtr", 182), ("ncfdtr", 192), ("nctdtr", 131)] {
         let found = rows.iter().filter(|r| r.name == name).count();
         assert_eq!(found, n, "{name}");
     }
@@ -445,7 +445,7 @@ fn scipy_test_cdflib_nctdtr() {
 
 /// Reference rows where SciPy 1.16.3 differs, besides the two classes of `chndtr` in
 /// `matches_scipy`. In every one mpmath agrees with this crate; see `docs/upstream-issues.md`.
-const SCIPY_DIFFERS: [(&str, &[f64]); 22] = [
+const SCIPY_DIFFERS: [(&str, &[f64]); 24] = [
     // CDFLIB's chndtr series stops early near one.
     ("chndtr", &[11000.0, 3.0, 10000.0]),
     ("chndtr", &[1008016.0, 1.0, 1000000.0]),
@@ -473,6 +473,9 @@ const SCIPY_DIFFERS: [(&str, &[f64]); 22] = [
     ("nctdtr", &[1e16, 5.0, -3.0]),
     ("nctdtr", &[1e16, -3.0, -10.0]),
     ("nctdtr", &[1.23937, 5.90616, -2.60987]),
+    // Boost nctdtr at a tiny df: NaN, and 3e-16 for 3e-298.
+    ("nctdtr", &[1e-200, 40.0, 1.0]),
+    ("nctdtr", &[1e-300, 38.0, 5.0]),
 ];
 
 /// SciPy 1.16.3 parity, separate from the accuracy checks: agreement to `1e-8` of the smaller
@@ -496,7 +499,9 @@ fn matches_scipy() {
             // CDFLIB caps nc at 1e9, and its series returns 0 below its absolute tolerance.
             let cdflib = r.name == "chndtr" && (r.args[2] > 1e9 || r.scipy == 0.0);
             // Boost's ncfdtr returns NaN at an nc of this size.
-            let boost = r.name == "ncfdtr" && r.args[2] > 1e26 && r.scipy.is_nan();
+            // And it is NaN, zero or inaccurate where a degree of freedom is 1e-10 or less.
+            let boost = r.name == "ncfdtr"
+                && (r.args[2] > 1e26 && r.scipy.is_nan() || r.args[0].min(r.args[1]) <= 1e-10);
             if !(cdflib || boost) {
                 unexplained.push(format!(
                     "{}{:?}: {got:e}, SciPy {:e}",
@@ -593,6 +598,148 @@ fn overflowing_dfd_over_dfn() {
         let (got, want) = (ncfdtr(dfn, dfd, nc, f), chndtr(dfn * f, dfn, nc));
         assert!((got - want).abs() < 1e-5 * want, "{got:e} for {want:e}");
     }
+}
+
+/// A lower or upper tail that has no value is not turned into 0 or 1.
+#[test]
+fn subnormal_degrees_of_freedom_are_not_clamped() {
+    let tiny = f64::from_bits(1);
+    for f in [1e-10, 1.0, 10.0, 1e10] {
+        // F = dfd/(dfn + dfd) exp(-nc/2) + O(dfd): half of the j = 0 weight.
+        for nc in [1e-3, 1.0, 200.0] {
+            let want = 0.5 * (-0.5 * nc as f64).exp();
+            for p in [tiny, 3.0 * tiny, 1e-310, 2.5e-308] {
+                let got = ncfdtr(p, p, nc, f);
+                assert!(
+                    (got / want - 1.0).abs() < 1e-12,
+                    "ncfdtr({p:e}, {p:e}, {nc}, {f:e}) = {got:e}, not {want:e}"
+                );
+            }
+        }
+        // Only one of them subnormal. A vanishing dfn leaves the atom of the numerator at
+        // zero, exp(-nc/2); a vanishing dfd leaves nothing.
+        let got = ncfdtr(tiny, 1.0, 1.0, f);
+        assert!((got / (-0.5f64).exp() - 1.0).abs() < 1e-12, "{got:e}");
+        let got = ncfdtr(1.0, tiny, 1.0, f);
+        assert!((0.0..1e-300).contains(&got), "{got:e}");
+    }
+    for df in [tiny, 1e-310] {
+        let want = chndtr(3.0, 1e-300, 2.0);
+        assert!((chndtr(3.0, df, 2.0) / want - 1.0).abs() < 1e-12);
+        assert!((nctdtr(df, 2.0, 3.0) / tsci_specials::ndtr(-2.0) - 1.0).abs() < 1e-13);
+    }
+    for nc in [tiny, 1e-310] {
+        assert!((chndtr(3.0, 2.0, nc) / chdtr(2.0, 3.0) - 1.0).abs() < 1e-14);
+        assert!((ncfdtr(2.0, 3.0, nc, 1.5) / fdtr(2.0, 3.0, 1.5) - 1.0).abs() < 1e-14);
+        assert!((nctdtr(3.0, nc, 1.5) / stdtr(3.0, 1.5) - 1.0).abs() < 1e-13);
+    }
+}
+
+/// Every term of the Poisson mixture from `j = 0` on, one by one.
+fn plain_sum(nc: f64, term: impl Fn(f64) -> f64) -> f64 {
+    let lam = 0.5 * nc;
+    let last = (lam + 40.0 * lam.sqrt() + 60.0) as u32;
+    let mut log_weight = -lam;
+    let mut sum = log_weight.exp() * term(0.0);
+    for j in 1..=last {
+        let j = f64::from(j);
+        log_weight += (lam / j).ln();
+        sum += log_weight.exp() * term(j);
+    }
+    sum
+}
+
+/// `chndtr` and `ncfdtr` against the plain sum of central distributions, over the whole
+/// range of the degrees of freedom and `nc` up to where `exp(-nc/2)` underflows.
+#[test]
+fn matches_the_plain_sum() {
+    let mut s = Stream(298);
+    let mut failures = Vec::new();
+    let mut compared = 0;
+    for round in 0..400 {
+        // Degrees of freedom: tiny, below one, or ordinary, each on its own.
+        let mut shape = |s: &mut Stream| match (s.unit() * 4.0) as u32 {
+            0 => 10f64.powf(-300.0 + 290.0 * s.unit()),
+            1 => 10f64.powf(-10.0 + 10.0 * s.unit()),
+            2 => 2.0 * s.unit(),
+            _ => 10f64.powf(3.0 * s.unit()),
+        };
+        let mut dfn = shape(&mut s);
+        let mut dfd = if round % 3 == 0 { dfn } else { shape(&mut s) };
+        let mut nc = match round % 4 {
+            0 => 10f64.powf(-3.0 + 3.0 * s.unit()),
+            1 => 40.0 * s.unit(),
+            2 => 10f64.powf(2.0 + s.unit()),
+            // Around and beyond where exp(-nc/2) underflows.
+            _ if round % 16 == 3 => 1400.0 + 600.0 * s.unit(),
+            _ => 200.0 + 600.0 * s.unit(),
+        };
+        // Both degrees of freedom tiny and of like size: the j = 0 term is then of order
+        // exp(-nc/2), the others of the order of dfd.
+        if round % 5 == 0 {
+            dfn = 10f64.powf(-300.0 + 290.0 * s.unit());
+            dfd = dfn * 10f64.powf(4.0 * s.unit() - 2.0);
+            nc = 10f64.powf(1.0 + 2.0 * s.unit());
+        }
+        // z = dfn f/(dfd + dfn f) near 0, in the middle or near 1.
+        let z = match (s.unit() * 3.0) as u32 {
+            0 => 10f64.powf(-12.0 * s.unit()),
+            1 => s.unit(),
+            _ => 1.0 - 10f64.powf(-12.0 * s.unit()),
+        };
+        let f = z / (1.0 - z) * dfd / dfn;
+        let x = match (s.unit() * 3.0) as u32 {
+            0 => 10f64.powf(-8.0 + 9.0 * s.unit()),
+            1 => (dfn + nc) * (0.3 + 1.4 * s.unit()),
+            _ => 100.0 * s.unit(),
+        };
+        let mut compare = |label: String, got: f64, lower: f64, upper: f64| {
+            // Relative to the smaller tail; a result formed as 1 - upper also carries the
+            // spacing of f64 at one.
+            let (want, q, rounding) = if lower <= 0.5 {
+                (lower, lower, 0.0)
+            } else {
+                (1.0 - upper, upper, 4.0 * f64::EPSILON)
+            };
+            // Below this the terms of the plain sum lose digits to underflow.
+            if q < 1e-280 {
+                return;
+            }
+            compared += 1;
+            if !((got - want).abs() <= 1e-10 * q + rounding) {
+                failures.push(format!("{label}: {got:e}, plain sum {want:e}"));
+            }
+        };
+        if f.is_normal() && f < 1e300 {
+            let central = |j: f64, upper: bool| {
+                let n = dfn + 2.0 * j;
+                let x = if j == 0.0 { f } else { dfn * f / n };
+                if upper {
+                    tsci_specials::fdtrc(n, dfd, x)
+                } else {
+                    fdtr(n, dfd, x)
+                }
+            };
+            compare(
+                format!("ncfdtr({dfn:e}, {dfd:e}, {nc:e}, {f:e})"),
+                ncfdtr(dfn, dfd, nc, f),
+                plain_sum(nc, |j| central(j, false)),
+                plain_sum(nc, |j| central(j, true)),
+            );
+        }
+        compare(
+            format!("chndtr({x:e}, {dfn:e}, {nc:e})"),
+            chndtr(x, dfn, nc),
+            plain_sum(nc, |j| chdtr(dfn + 2.0 * j, x)),
+            plain_sum(nc, |j| tsci_specials::chdtrc(dfn + 2.0 * j, x)),
+        );
+    }
+    println!(
+        "plain sum: {compared} compared, {} failures",
+        failures.len()
+    );
+    let shown = failures.iter().take(40).cloned().collect::<Vec<_>>();
+    assert!(failures.is_empty(), "{}", shown.join("\n"));
 }
 
 /// Fixed-seed xorshift in (0, 1).
