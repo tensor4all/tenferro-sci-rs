@@ -108,19 +108,6 @@ fn bound(r: &Row) -> f64 {
     condition + 16.0 * EPS * r.s + own * EPS * (r.u.abs() + counts(&r.name)) + 4.0 * UNIT
 }
 
-/// Rows where `betainc` itself misses its documented budget, so no inverse built on it can be
-/// held to its own: with one shape near `1e300` it is off by up to `1.7e-12` relative against the
-/// limit `P(a, b x)` (a defect of this crate's `betainc`, to be fixed there). Each must still be within
-/// `KERNEL_DEFECT_FACTOR` of the bound, and the test fails once one is within the bound, so that
-/// it is removed here.
-const KERNEL_DEFECT: [(&str, [f64; 3]); 4] = [
-    ("bdtrik", [0.9, 1e300, 1e-299]),
-    ("nbdtrik", [0.1, 10.5, 1e-300]),
-    ("nbdtrik", [0.5, 10.5, 1e-300]),
-    ("nbdtrik", [0.9, 10.0, 1e-300]),
-];
-const KERNEL_DEFECT_FACTOR: f64 = 2.0;
-
 /// The error as a fraction of the bound; infinite for a NaN or a negative value.
 fn fraction(got: f64, want: f64, limit: f64) -> f64 {
     if got == want {
@@ -136,7 +123,6 @@ fn fraction(got: f64, want: f64, limit: f64) -> f64 {
 fn matches_mpmath() {
     let rows = rows();
     let mut failures = Vec::new();
-    let mut defects = 0;
     for name in NAMES {
         let (mut worst, mut count, mut loose, mut meaningless) = ((0.0, String::new()), 0, 0, 0);
         for r in rows.iter().filter(|r| r.name == name) {
@@ -147,15 +133,6 @@ fn matches_mpmath() {
                 "{name}{:?} = {got:e}, expected {:e} (K {:e}, S {:e}): {f:.3e} of bound",
                 r.args, r.u, r.k, r.s
             );
-            if KERNEL_DEFECT
-                .iter()
-                .any(|d| d.0 == name && d.1[..] == r.args)
-            {
-                println!("known betainc defect: {text}");
-                assert!(f > 1.0 && f < KERNEL_DEFECT_FACTOR, "{text}");
-                defects += 1;
-                continue;
-            }
             if f > 1.0 {
                 failures.push(text.clone());
             }
@@ -175,7 +152,6 @@ fn matches_mpmath() {
             worst.1
         );
     }
-    assert_eq!(defects, KERNEL_DEFECT.len());
     assert!(
         failures.is_empty(),
         "{} rows:\n{}",

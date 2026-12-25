@@ -380,6 +380,57 @@ fn integral<T: Real>(a: T, b: T, x: T, xc: T, logarithm: bool) -> T {
         }
     }
 }
+/// From this shape on, with the other at most `GAMMA_SHAPE`, the beta
+/// distribution is a gamma distribution to the last bit of both precisions.
+const HUGE_SHAPE: f64 = (1u128 << 80) as f64;
+const GAMMA_SHAPE: f64 = 4096.;
+
+/// The gamma limit for one huge shape L and the other shape s (DLMF 8.17.2
+/// with t = u/L): `I_x(s, L) = P(s, y)` with `y = -(L + (s-1)/2) ln(1-x)`,
+/// up to a relative `O((s + y)^2 / L^2)`, below `1e-40` wherever the tail is
+/// representable. Returns `(s, y, swapped)`; `swapped` means a is the huge
+/// shape, where `I_x(L, s) = Q(s, y)` with `ln x` in place of `ln(1-x)`.
+///
+/// The general formulas form `s ln x + s ln L` from two large logarithms that
+/// cancel, which loses about `s ln(L)` rounding errors; here the logarithm is
+/// multiplied by L first.
+fn gamma_limit<T: Real>(a: T, b: T, x: T, xc: T) -> Option<(T, T, bool)> {
+    let swapped = a > b;
+    let (small, large) = if swapped { (b, a) } else { (a, b) };
+    if large < k(HUGE_SHAPE) || small > k(GAMMA_SHAPE) {
+        return None;
+    }
+    let (near, far) = if swapped { (x, xc) } else { (xc, x) };
+    // ln(near), from whichever of near and 1 - near is the accurate one.
+    let l = if far < k(2_f64.powi(-120)) {
+        // ln(1 - far) is -far here, and log1p would round a subnormal low
+        // word of far.
+        -far
+    } else if near > k(0.5) {
+        log1p(-far)
+    } else {
+        ln(near)
+    };
+    let y = mul(large + (small - T::one()) / k(2.), -l);
+    Some((small, y, swapped))
+}
+
+/// For shapes whose sum overflows: whether `I_x(a, b)` is zero (`Some(false)`)
+/// or one (`Some(true)`) because x, or 1-x, is within the reciprocal of the
+/// other shape. The series would form infinity minus infinity there, and the
+/// true tail is below `(e/a)^a`.
+fn overflowing_edge<T: Real>(a: T, b: T, x: T, xc: T) -> Option<bool> {
+    if add(a, b).is_finite() {
+        None
+    } else if mul(b, x) <= T::one() {
+        Some(false)
+    } else if mul(a, xc) <= T::one() {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     if a.is_nan()
         || b.is_nan()
@@ -420,6 +471,12 @@ pub(crate) fn ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     if a == T::one() {
         let z = b * log1p(-x);
         return if upper { exp(z) } else { -expm1(z) };
+    }
+    if let Some((s, y, swapped)) = gamma_limit(a, b, x, xc) {
+        return super::incomplete_gamma::ratio(s, y, upper != swapped);
+    }
+    if let Some(one) = overflowing_edge(a, b, x, xc) {
+        return if one != upper { T::one() } else { T::zero() };
     }
     if x <= k(0.75) && mul(b, x) <= T::one() {
         let (logp, q, _) = series(a, b, x);
@@ -473,6 +530,16 @@ pub(crate) fn log_ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     if a == T::one() {
         let z = b * log1p(-x);
         return if upper { z } else { ln(-expm1(z)) };
+    }
+    if let Some((s, y, swapped)) = gamma_limit(a, b, x, xc) {
+        return super::incomplete_gamma::log_ratio(s, y, upper != swapped);
+    }
+    if let Some(one) = overflowing_edge(a, b, x, xc) {
+        return if one != upper {
+            T::zero()
+        } else {
+            T::neg_infinity()
+        };
     }
     if x <= k(0.75) && mul(b, x) <= T::one() {
         let (logp, _, logq) = series(a, b, x);

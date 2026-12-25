@@ -87,13 +87,7 @@ fn increasing_root(g: impl Fn(f64) -> f64, lo: f64, hi: f64, start: f64, atol: f
         }
         let other = g(next);
         if other.is_nan() {
-            // `betainc` is NaN at its largest shapes with a subnormal `x`, where `a + b`
-            // overflows. `g` is still below zero one step short of them.
-            return if up && next == f64::MAX {
-                f64::INFINITY
-            } else {
-                f64::NAN
-            };
+            return f64::NAN;
         }
         if (other < 0.0) != up {
             let (a, b, fa, fb) = if up {
@@ -162,9 +156,7 @@ pub fn pdtrik(p: f64, m: f64) -> f64 {
 /// `D = |d bdtr/dk|`, `t = min(y, 1 - y)` and `S = sum |theta d bdtr/d theta| / D`
 /// over `p`, `k + 1` and `n - k` (`p` counted as `min(p, 1 - p)`), the tests bound
 /// the absolute error, plus four minimum-subnormal units, by
-/// `(t / D) (4e-13 + 64 ε abs(ln t)) + 16 ε (S + k + 1)`, `ε = 2^-52`. With a
-/// shape near `1e300` [`crate::betainc`] misses its own budget, and the tests
-/// allow twice the bound at the four reference inputs where this shows.
+/// `(t / D) (4e-13 + 64 ε abs(ln t)) + 16 ε (S + k + 1)`, `ε = 2^-52`.
 ///
 /// # Examples
 /// ```

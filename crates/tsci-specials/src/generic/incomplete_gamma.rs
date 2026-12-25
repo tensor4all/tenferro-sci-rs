@@ -46,21 +46,20 @@ pub(crate) fn log_factor<T: Real>(a: T, x: T) -> T {
         a * ln(x) - x - lgamma_pos(a)
     }
 }
-fn lower_series<T: Real>(a: T, x: T, shift: T) -> T {
-    let log_pref = if a < k(20.) {
+/// ln of the factor in front of the lower series.
+fn lower_log_factor<T: Real>(a: T, x: T) -> T {
+    if a < k(20.) {
         a * ln(x) - x - lgam1p(a)
     } else {
-        {
-            let lf = log_factor(a, x);
-            if !lf.is_finite() {
-                return T::zero();
-            }
-            lf - ln(a)
+        let lf = log_factor(a, x);
+        if !lf.is_finite() {
+            return T::neg_infinity();
         }
-    };
-    if log_pref + shift < k(-800.) {
-        return T::zero();
+        lf - ln(a)
     }
+}
+/// The sum of DLMF 8.7.1, without its factor; NaN if it does not converge.
+fn lower_sum<T: Real>(a: T, x: T) -> T {
     let mut term = T::one();
     let mut sum = term;
     let mut r = a;
@@ -69,22 +68,28 @@ fn lower_series<T: Real>(a: T, x: T, shift: T) -> T {
         term = term * div(x, r);
         sum = sum + term;
         if term.abs() <= T::epsilon() * sum.abs() {
-            return exp(log_pref + ln(sum) + shift);
+            return sum;
         }
     }
     T::nan()
 }
-fn upper_fraction<T: Real>(a: T, x: T, shift: T) -> T {
-    let lf = log_factor(a, x);
-    if !lf.is_finite() {
+fn lower_series<T: Real>(a: T, x: T, shift: T) -> T {
+    let log_pref = lower_log_factor(a, x);
+    // Adding to an infinity gives NaN in double-double arithmetic.
+    if !log_pref.is_finite() || log_pref + shift < k(-800.) {
         return T::zero();
     }
-    let lf = lf + shift;
-    if lf < k(-800.) {
-        return T::zero();
+    let sum = lower_sum(a, x);
+    if sum.is_nan() {
+        return sum;
     }
-    // Modified Lentz evaluation of DLMF 8.9.2; denominators are positive
-    // in the x>=a branch. Rescaling avoids growing numerator/denominator pairs.
+    exp(log_pref + ln(sum) + shift)
+}
+/// The continued fraction of DLMF 8.9.2, without its factor; NaN if it does
+/// not converge.
+fn upper_lentz<T: Real>(a: T, x: T) -> T {
+    // Modified Lentz evaluation; denominators are positive in the x>=a
+    // branch. Rescaling avoids growing numerator/denominator pairs.
     let tiny = k::<T>(1e-150);
     let mut b = x + T::one() - a;
     let mut cc = T::one() / tiny;
@@ -106,10 +111,25 @@ fn upper_fraction<T: Real>(a: T, x: T, shift: T) -> T {
         let delta = d * cc;
         h = h * delta;
         if (delta - T::one()).abs() <= k::<T>(4.) * T::epsilon() {
-            return exp(lf + ln(h));
+            return h;
         }
     }
     T::nan()
+}
+fn upper_fraction<T: Real>(a: T, x: T, shift: T) -> T {
+    let lf = log_factor(a, x);
+    if !lf.is_finite() {
+        return T::zero();
+    }
+    let lf = lf + shift;
+    if lf < k(-800.) {
+        return T::zero();
+    }
+    let h = upper_lentz(a, x);
+    if h.is_nan() {
+        return h;
+    }
+    exp(lf + ln(h))
 }
 fn upper_series<T: Real>(a: T, x: T, shift: T) -> T {
     let mut fac = T::one();
@@ -223,6 +243,35 @@ pub(crate) fn ratio<T: Real>(a: T, x: T, upper: bool) -> T {
             T::one() - q
         }
     }
+}
+
+/// ln P(a, x) or ln Q(a, x) for finite a > 0 and x > 0 or infinite x,
+/// including tails below the exponent range.
+pub(crate) fn log_ratio<T: Real>(a: T, x: T, upper: bool) -> T {
+    let value = ratio(a, x, upper);
+    if value > k(0.5) {
+        return super::elementary::log1p(-ratio(a, x, !upper));
+    }
+    if value >= k(1e-280) || value.is_nan() || x.is_infinite() {
+        return ln(value);
+    }
+    let uniform_region = a >= k(200.) && div((x - a).abs(), a) <= k(0.3);
+    if !uniform_region && !upper && x < a {
+        let factor = lower_log_factor(a, x);
+        if !factor.is_finite() {
+            return T::neg_infinity();
+        }
+        return factor + ln(lower_sum(a, x));
+    }
+    if !uniform_region && upper && x > k(1.1) && x >= a {
+        let factor = log_factor(a, x);
+        if !factor.is_finite() {
+            return T::neg_infinity();
+        }
+        return factor + ln(upper_lentz(a, x));
+    }
+    let shift = k::<T>(600.) * T::LN_2();
+    ln(inverse_tail(a, x, upper, shift)) - shift
 }
 
 /// Evaluate a small inverse tail before its low word underflows:
