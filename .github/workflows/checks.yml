@@ -364,6 +364,16 @@ jobs:
       - name: Check the imported Boost tables
         run: python3 scripts/import_parameter_inverse_inputs.py --check
 
+  tukey-normal-reference:
+    name: tklmbda and nrdtr reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical fixtures and SciPy values
+        run: uv run scripts/gen_tukey_normal_reference.py --check
+
   tsci-specials-convenience-reference:
     name: tsci-specials convenience references (SciPy 1.16.3)
     if: inputs.tenferro == 'release'

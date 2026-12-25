@@ -182,6 +182,9 @@
 //! | `btdtria(p, b, x)`, `btdtrib(a, p, x)` | [`btdtria`], [`btdtrib`] | `f64` only; `K (4e-13 + 64 ε abs(ln t)) + 16 ε (S + u)` in the returned shape `u`, otherwise as `pdtrik` |
 //! | `gdtria(p, b, x)`, `gdtrix(a, b, p)` | [`gdtria`], [`gdtrix`] | `f64` only; `K (2e-13 + 16 ε abs(ln t)) + 32 ε u`, otherwise as `pdtrik` |
 //! | `chdtriv(p, x)` | [`chdtriv`] | `f64` only; the bound of [`gdtrib`] |
+//! | `tklmbda(x, lmbda)` | [`tklmbda`] | `f64` only, no `Df64` version; smaller tail `p` within `8 ε (1 + κ) p` (`ε = 2^-52`, `κ` the condition number) plus 4 minimum-subnormal units, plus `ε` above 1/2; SciPy 1.16.3 has about `1e-14` absolute |
+//! | `nrdtrimn(p, std, x)` | [`nrdtrimn`] | `f64` only, no `Df64` version; a difference, so absolute: `ε (8 std abs(ndtri(p)) + abs(mean))` plus 2 minimum-subnormal units; `±inf` at `p = 0, 1` (SciPy: NaN) |
+//! | `nrdtrisd(mn, p, x)` | [`nrdtrisd`] | `f64` only, no `Df64` version; `8 ε` relative plus 2 minimum-subnormal units; NaN where no positive `std` exists (SciPy: a negative number or 0), `+inf` at `p = 1/2`, 0 at `p = 0, 1` with the matching sign |
 //! | `kolmogorov(x)`, `_kolmogc(x)` | [`kolmogorov`], [`kolmogc`] | `f64`: `2 ε (4 + abs(ln p)) p` (`ε = 2^-52`); `kolmogc` is 0 for `x <= π/√5968` (true value below 1e-317). `Df64`: `64 u (4 + abs(ln p)) p` (`u = 2^-106`), plus 4 minimum-subnormal units |
 //! | `_kolmogp(x)` | [`kolmogp`] | `f64`: as `kolmogorov` for the value; `-0` while `exp(-π²/(8x²))` underflows (`x < 0.04069`, true value below 1e-317). `Df64`: as `kolmogorov` |
 //! | `kolmogi(p)`, `_kolmogci(p)` | [`kolmogi`], [`kolmogci`] | `f64`: `8 ε` relative. `Df64`: `64 u (1 + κ)` relative, `κ = (4 + abs(ln q)) q / abs(x f'(x))` with `q = min(p, 1 - p)` and `f'` the density |
@@ -460,6 +463,7 @@ mod real;
 mod spherical_bessel;
 mod struve_integrals;
 mod student_t;
+mod tukey_normal;
 mod wrightomega;
 // Coefficients keep upstream's digits, so later xsf changes can be diffed.
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
@@ -517,6 +521,7 @@ pub use spherical_bessel::{
 };
 pub use struve_integrals::{it2struve0, itmodstruve0, itstruve0};
 pub use student_t::{stdtr, stdtridf, stdtrit};
+pub use tukey_normal::{nrdtrimn, nrdtrisd, tklmbda};
 pub use wrightomega::wrightomega;
 
 pub use few_special_functions::{
