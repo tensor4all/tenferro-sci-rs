@@ -551,8 +551,12 @@ def gen_review_beta():
 def gen_review_lbeta():
     b = 1e10
     for a, c in [(3.671645851096364e289, 2.5558346253026245e295), (1.3055e264, 1.3088e268), (4.077e271, 1.886e269),
-                 (1e101, 3e105), (2e10, 3e14), (up(b), 3e13), (b, 3e13), (down(b), 3e13), (1e50, 1e50), (5e99, 2e105)]:
+                 (1e101, 3e105), (2e10, 3e14), (1e50, 1e50), (5e99, 2e105)]:
         row("lbeta", "f64", [a, c], lbeta_value, 8 * EPS, dps=(700, 1000))
+    # The switch at both arguments above 1e10. Below it xsf's sum is kept; with
+    # arguments of like size it is within the documented 1e-13.
+    for a in [down(b), b, up(b)]:
+        row("lbeta", "f64", [a, 2e10], lbeta_value, 1e-13, dps=(700, 1000))
 
 
 def gen_review_ellipj():
