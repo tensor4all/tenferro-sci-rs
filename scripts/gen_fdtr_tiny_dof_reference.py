@@ -51,6 +51,12 @@ SMALL = [sub(1), sub(2), sub(3), sub(5), sub(1001), sub(2**40 + 1), 2.0**-1022 +
          1e-310, 1e-300, 1e-40]
 OTHER = [1e-30, 0.3, 1.0, 7.5, 1000.0]
 ARGS = [sub(1), 1e-300, 0.5, 1.0, 3.0, 1e300]
+# Shapes that halve exactly, in and just above the subnormal range: the terms
+# of `ln(p B(p, q))` are then a few subnormals each.
+EVEN = [sub(2), sub(6), sub(2**30), sub(2**40 + 2), 2.0**-1021, 2.0**-1000, 2.0**-960]
+PARTNERS = [4.35663771269283e-07, 1e-30, 1.0, 7.5, 1000.0]
+# With the shapes above, x giving w (or 1 - w) on both sides of 2^-800.
+EVEN_ARGS = [1e-300, 0.016825832274354094, 1.0, 3.0, 1e100, 1e300]
 
 
 def cdf_pair(a, b, x):
@@ -100,11 +106,21 @@ def pairs():
     return list(dict.fromkeys(out))
 
 
+def even_cases():
+    out = []
+    for s in EVEN:
+        out += [(s, s, x) for x in [1.0, 3.0]]
+        for o in PARTNERS:
+            out += [(a, b, x) for a, b in [(s, o), (o, s)] for x in EVEN_ARGS]
+    return out
+
+
 def cdf_cases():
     # And an `a x` that underflows with `w` near 1e-153, still in the range of
     # the leading term.
-    return [(a, b, x) for a, b in pairs() for x in ARGS] + [
+    out = [(a, b, x) for a, b in pairs() for x in ARGS] + [
         (sub(4), 1.1535129970934837e-256, 1.877167032841284e-87)]
+    return list(dict.fromkeys(out + even_cases()))
 
 
 def quantile_cases():
