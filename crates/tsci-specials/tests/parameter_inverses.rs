@@ -597,10 +597,13 @@ fn boost_tables() {
         };
         for (name, args, want, rtol) in calls {
             let got = eval(name, &args);
-            *counts.entry((table.to_string(), name.to_string())).or_insert(0) += 1;
+            *counts
+                .entry((table.to_string(), name.to_string()))
+                .or_insert(0) += 1;
             // SciPy's default absolute tolerance, `5 * tiny`.
             let apart = (got - want).abs();
-            if got != want && (apart.is_nan() || apart > rtol * want.abs() + 5.0 * f64::MIN_POSITIVE)
+            if got != want
+                && (apart.is_nan() || apart > rtol * want.abs() + 5.0 * f64::MIN_POSITIVE)
             {
                 failures.push(format!("{table} {name}{args:?} = {got:e}, Boost {want:e}"));
             }
