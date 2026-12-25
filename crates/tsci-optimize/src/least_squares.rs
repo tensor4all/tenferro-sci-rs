@@ -59,6 +59,15 @@
 //! `lm` default for [`least_squares`]/[`leastsq`], and
 //! [`crate::curve_fit`] resolves it from the bounds).
 //!
+//! For `lm`, a variable's scale starts as the norm of its column in the first
+//! Jacobian (1 if that column is zero) and afterwards only grows with the column
+//! norms. Every trial step before the first accepted one can shrink the initial
+//! trust radius. When several stop tests hold after the same step, `ftol` and
+//! `xtol` come first, then MINPACK codes 8 over 7 over 6 over the evaluation
+//! limit; codes 6 to 8 need a tolerance below machine epsilon, which
+//! [`leastsq`] and [`crate::root::root`] accept and [`least_squares`] rejects. These match SciPy 1.16.3 on the cases in
+//! `tests/data/minpack/lm_stop_scaling.csv`, points within `1e-6 max(1, |v|)`.
+//!
 //! For `trf` and `dogbox`, the dense SVD (`trf`) and dense least-squares
 //! (`dogbox`, NumPy `rcond=-1`, i.e. machine epsilon relative to the largest
 //! singular value) go through `colmat`; `tr_solver="lsmr"`, `jac_sparsity`, and
