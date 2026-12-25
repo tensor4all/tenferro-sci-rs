@@ -349,3 +349,27 @@ fn smallest_of_three_roots() {
         assert!((nctdtr(lo, nc, t) - p) * (nctdtr(hi, nc, t) - p) < 0.0);
     }
 }
+
+/// Two roots inside one step of the scan, on both sides of a maximum of the distribution
+/// function: no sign change between two samples, so the search for the extremum has to find
+/// them. The smaller one is returned.
+#[test]
+fn pair_of_roots_inside_one_step() {
+    let (nc, t) = (2.436447054049129, 0.4052057412188537);
+    let f = |df: f64| nctdtr(df, nc, t);
+    let (mut lo, mut hi) = (0.1_f64, 0.3_f64);
+    for _ in 0..80 {
+        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if f(a) < f(b) {
+            lo = a;
+        } else {
+            hi = b;
+        }
+    }
+    let peak = lo;
+    let p = f(peak) * (1.0 - 1e-6);
+    let df = nctdtridf(p, nc, t);
+    // Both roots are within 2% of the maximum; a step of the scan is 19%.
+    assert!(df < peak && df > 0.98 * peak, "{df} {peak}");
+    close(f(df), p, 1e-12);
+}
