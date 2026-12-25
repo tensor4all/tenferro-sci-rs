@@ -260,7 +260,7 @@ fn scipy_is_wrong_where_it_differs() {
 
 /// Rows of the data file where SciPy gives NaN, and where it otherwise differs from the
 /// reference by more than `1e-10`.
-const SCIPY_NAN_AND_DIFFERENT: (usize, usize) = (103, 76);
+const SCIPY_NAN_AND_DIFFERENT: (usize, usize) = (118, 85);
 
 /// Named rows where SciPy 1.16.3 is wrong (the value on the right is its result).
 #[test]
