@@ -78,7 +78,10 @@ pub(crate) fn zeta<T: Real>(s: T, q: T) -> T {
     if q <= k(FAR_NEGATIVE_Q) {
         return far_negative(s, q);
     }
-    let s_int = (s_is_int && s < k(1e9)).then(|| s.approx_f64() as i32);
+    if s_is_int && s >= k(HUGE_S) && q < T::zero() {
+        return huge_order(s, q);
+    }
+    let s_int = (s_is_int && s < k(HUGE_S)).then(|| s.approx_f64() as i32);
     let first = pow_neg(q, s, s_int);
     if first.is_nan() || first.is_infinite() {
         // q^-s alone overflows (or is undefined): so does the sum, with the
@@ -90,6 +93,25 @@ pub(crate) fn zeta<T: Real>(s: T, q: T) -> T {
     // fast. For large s the direct terms vanish long before that, and the
     // loop stops early.
     euler_maclaurin(s, q, s.max(k(25.0)), s_int)
+}
+
+/// From here on an integer `s` is not passed to `powi`.
+const HUGE_S: f64 = 1e9;
+
+/// ζ(s, q) for an integer `s >= HUGE_S` and a non-integer `q < 0`. The term
+/// next to zero, at the distance `d <= 1/2`, is at least `2^s` and outweighs
+/// the others, with the sign of `(q + k)^s`. At `d = 1/2` two terms share it:
+/// for an odd `s` they cancel, and all that is left underflows.
+fn huge_order<T: Real>(s: T, q: T) -> T {
+    let d = q - q.round();
+    let odd = (s / k(2.0)).fract() != T::zero();
+    if odd && d.abs() == k(0.5) {
+        T::zero()
+    } else if odd && d < T::zero() {
+        T::neg_infinity()
+    } else {
+        T::infinity()
+    }
 }
 
 /// From here down the direct sum, of length `|q|`, gives way to

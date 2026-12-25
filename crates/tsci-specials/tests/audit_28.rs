@@ -295,3 +295,35 @@ fn beta_at_a_pole_of_the_sum_beyond_the_direct_range() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `zeta` with an integer `s` from 1e9 on and a negative non-integer `q`: the
+/// term next to zero decides, and the parity of `s` gives its sign.
+#[cfg(feature = "xprec")]
+#[test]
+fn zeta_huge_integer_s_negative_q() {
+    use tsci_specials::zeta;
+    use xprec::Df64;
+    let d = Df64::from;
+    let inf = f64::INFINITY;
+    let (even, odd) = (1e10, 1e10 + 1.0);
+    let mut failures = Vec::new();
+    for (s, q, want) in [
+        (odd, -0.25, -inf),
+        (even, -0.25, inf),
+        (odd, -0.75, inf),
+        (odd, -3.25, -inf),
+        (odd, -3.75, inf),
+        (odd, -2000.25, -inf),
+        (even, -3.5, inf),
+        // The two terms at distance 1/2 cancel; the rest underflows.
+        (odd, -0.5, 0.0),
+        (odd, -3.5, 0.0),
+        (1e300, -0.25, inf),
+    ] {
+        let got = zeta(d(s), d(q)).approx_f64();
+        if got != want || got.is_sign_negative() != want.is_sign_negative() {
+            failures.push(format!("zeta({s:e}, {q}) = {got:e}, want {want:e}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
