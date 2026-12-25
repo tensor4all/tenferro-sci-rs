@@ -157,15 +157,45 @@ pub(crate) fn log_wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
     peak_sum(a, b, x).ln()
 }
 
+/// Below this `a k + b` the low word of a double-double is subnormal, and
+/// between the integers `a k` itself can round on the subnormal grid. It is then
+/// formed from `a` and `b` times `2^LIFT`, both exact. `Γ(y) = 1/y` to all
+/// digits there.
+const TINY_ARG: f64 = f64::from_bits((1023 - 960) << 52);
+const LIFT: i32 = 600;
+
+/// Whether `a k + b` is formed with `a` and `b` lifted. `a <= 1` keeps the
+/// lifted `a` finite; a larger `a` gives a tiny `a k + b` only at `k = 0`,
+/// where it is `b` itself.
+fn lifts(a: f64, argument: f64) -> bool {
+    argument < TINY_ARG && a <= 1.0
+}
+
+/// `a / (a k + b)`; `+∞` where `a k + b = 0`.
+fn a_over_argument(a: f64, b: f64, k: f64) -> f64 {
+    let y = a * k + b;
+    if !lifts(a, y) {
+        return a / y;
+    }
+    let (a, b) = (ldexp(a, LIFT), ldexp(b, LIFT));
+    let y = a * k + b;
+    if y == 0.0 {
+        f64::INFINITY
+    } else {
+        a / y
+    }
+}
+
 /// `g'(k)` in `f64`; `+∞` where the term vanishes (`ak + b = 0`).
 fn slope(a: f64, b: f64, lnx: f64, k: f64) -> f64 {
     let y = a * k + b;
-    if y == 0.0 {
-        return f64::INFINITY;
-    }
     // a ψ(y) with ψ(y) = -1/y - γ + O(y): ψ itself overflows for a subnormal y.
     let a_psi = if y < 1e-8 {
-        -(a / y) - a * EULER_GAMMA.0
+        let ratio = a_over_argument(a, b, k);
+        if ratio.is_infinite() {
+            return f64::INFINITY;
+        }
+        -ratio - a * EULER_GAMMA.0
     } else {
         a * crate::xsf::psi::digamma(y)
     };
@@ -213,7 +243,7 @@ fn curvature(a: f64, b: f64, k: f64) -> f64 {
     let y = a * k + b;
     // ψ'(y) = 1/y² + O(1); a² ψ'(y) then must not overflow before a/y does.
     let second = if y < 1e-8 {
-        (a / y) * (a / y)
+        a_over_argument(a, b, k) * a_over_argument(a, b, k)
     } else {
         a * (a * tri(y))
     };
@@ -315,6 +345,33 @@ struct Series<T> {
 }
 
 impl<T: Real> Series<T> {
+    /// `a k + b` times `2^LIFT` where it is below [`TINY_ARG`], else `None`.
+    fn tiny_argument(&self, kk: T) -> Option<T> {
+        let y = add(mul(self.a, kk), self.b);
+        if !lifts(self.a.approx_f64(), y.approx_f64()) {
+            return None;
+        }
+        Some(add(mul(ldexp(self.a, LIFT), kk), ldexp(self.b, LIFT)))
+    }
+
+    /// `ln Γ(a k + b)`; `+∞` where `a k + b = 0`.
+    fn lgamma_argument(&self, kk: T) -> T {
+        match self.tiny_argument(kk) {
+            Some(y) if y == T::zero() => T::infinity(),
+            Some(y) => k::<T>(f64::from(LIFT)) * T::LN_2() - ln(y),
+            None => {
+                let y = add(mul(self.a, kk), self.b);
+                if y == T::zero() {
+                    T::infinity()
+                } else if y.is_infinite() {
+                    y
+                } else {
+                    lgamma_pos(y)
+                }
+            }
+        }
+    }
+
     /// `g(k0 + d) - g(k0)`.
     fn step(&self, k0: T, d: T) -> T {
         let one = T::one();
@@ -322,18 +379,20 @@ impl<T: Real> Series<T> {
         let y0 = add(mul(self.a, k0), self.b);
         let y1 = add(mul(self.a, k1), self.b);
         let t = add(mul(d, self.lnx), -lgamma_step(k0 + one, k1 + one, d));
-        add(t, -lgamma_step(y0, y1, ad))
+        let of_argument = if y0 < k(TINY_ARG) || y1 < k(TINY_ARG) {
+            add(self.lgamma_argument(k1), -self.lgamma_argument(k0))
+        } else {
+            lgamma_step(y0, y1, ad)
+        };
+        add(t, -of_argument)
     }
 
     /// `g(k)`.
     fn term(&self, kk: T) -> T {
         let one = T::one();
         let y = add(mul(self.a, kk), self.b);
-        if y == T::zero() {
-            return T::neg_infinity();
-        }
         if kk <= k(COMBINED_PEAK) {
-            let lg_y = if y.is_infinite() { y } else { lgamma_pos(y) };
+            let lg_y = self.lgamma_argument(kk);
             // `add`: the difference of an infinite ln Γ and a number is NaN
             // in double-double.
             return add(add(mul(kk, self.lnx), -lgamma_pos(kk + one)), -lg_y);
@@ -347,7 +406,7 @@ impl<T: Real> Series<T> {
         let head = ln(div(self.x, kk + one)) + one;
         let tail = one - half * lk - c::<T>(LN_SQRT_2PI) - stirling_tail(kk + one);
         if y < k(20.0) {
-            return add(mul(kk, head), tail - lgamma_pos(y));
+            return add(mul(kk, head), tail - self.lgamma_argument(kk));
         }
         let ly = ln(y);
         let bracket = add(head, -mul(self.a, ly - one));
@@ -381,8 +440,12 @@ pub(crate) fn peak_sum<T: Real>(a: T, b: T, x: T) -> PeakSum<T> {
         // One Newton step in the type's precision: the peak of `f64` is off
         // by about 1e-15 k*, which would show in g(k*) for huge k*.
         let mut k0 = k::<T>(kf);
-        let y = add(mul(a, k0), b);
-        let slope = add(lnx - digamma(k0 + one), -mul(a, digamma(y)));
+        // a ψ(y) = -a/y - γ a for a tiny y.
+        let a_psi = match s.tiny_argument(k0) {
+            Some(y) => -div(ldexp(a, LIFT), y),
+            None => mul(a, digamma(add(mul(a, k0), b))),
+        };
+        let slope = add(lnx - digamma(k0 + one), -a_psi);
         // `curv` is below 2^-1000 next to the largest `x`.
         let delta = div_tiny(slope, k::<T>(curv));
         // At the largest `x` the step can leave the range of `f64`.
