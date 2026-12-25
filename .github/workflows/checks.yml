@@ -440,6 +440,16 @@ jobs:
       - name: Check the mathematical references
         run: uv run scripts/gen_audit_28.py --check
 
+  tsci-specials-lbeta-ends-reference:
+    name: tsci-specials references of lbeta and the ends of the range (mpmath)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mathematical references
+        run: uv run scripts/gen_lbeta_ends.py --check
+
   tsci-specials-airy-reference:
     name: tsci-specials real Airy reference data (SciPy 1.16.3)
     if: inputs.tenferro == 'release'
