@@ -1079,8 +1079,11 @@ pub fn error_complex<T: Real>(
     let scale = r_re.0.abs().max(r_im.0.abs());
     if scale < f64::MIN_POSITIVE {
         // Each component in units of 2^-1074, with its sign.
-        return subnormal_error(got.re, r_re, floor.max(scale))
-            .max(subnormal_error(got.im, r_im, floor.max(scale)));
+        return subnormal_error(got.re, r_re, floor.max(scale)).max(subnormal_error(
+            got.im,
+            r_im,
+            floor.max(scale),
+        ));
     }
     if !got.re.is_finite() || !got.im.is_finite() {
         return f64::INFINITY;

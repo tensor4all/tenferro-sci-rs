@@ -48,6 +48,8 @@ fn eval<T: Real>(name: &str, a: &[T]) -> T {
         "ellipj_ph" => s::ellipj(a[0], a[1]).3,
         "ellipkinc" => s::ellipkinc(a[0], a[1]),
         "elliprc" => s::elliprc(a[0], a[1]),
+        "elliprf" => s::elliprf(a[0], a[1], a[2]),
+        "elliprd" => s::elliprd(a[0], a[1], a[2]),
         "gamma" => s::gamma(a[0]),
         "digamma" => s::digamma(a[0]),
         "digammainv" => s::digammainv(a[0]),
@@ -94,7 +96,10 @@ fn check(prefix: &str) {
         }
     }
     // Without `xprec` only the `f64` rows run; some groups have none.
-    assert!(count > 0 || cfg!(not(feature = "xprec")), "no rows: {prefix}");
+    assert!(
+        count > 0 || cfg!(not(feature = "xprec")),
+        "no rows: {prefix}"
+    );
     assert!(
         failures.is_empty(),
         "{} of {count} rows:\n{}",
@@ -115,7 +120,7 @@ macro_rules! family {
 family!(
     ellipj_large_phase => "ellipj",
     ellipkinc_near_quarter_periods => "ellipkinc",
-    elliprc_extreme_arguments => "elliprc",
+    carlson_extreme_arguments => "ellipr",
     gamma_tiny => "gamma",
     digamma_next_to_poles_and_huge => "digamma",
     lbeta_huge => "lbeta",
