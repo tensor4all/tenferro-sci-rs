@@ -296,6 +296,8 @@ def points():
         add(0.0, b, x)
     add(1e-5, 0.01, 709.78)
     add(1e-5, 1.5, 709.79)
+    for a in (2e-307, 1e-100, 1e-20):
+        add(a, 1.0, 709.782712893384)
     add(1e-6, 0.002, 709.782)
     # Subnormal b and a x in the series in a = 0: e^x scales their rounding up.
     for a, b, x in ((5e-324, 0.0, 700.1), (1e-320, 0.0, 100.1), (1e-318, 0.0, 700.1), (5e-324, 5e-324, 700.1),

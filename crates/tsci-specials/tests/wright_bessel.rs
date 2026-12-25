@@ -44,7 +44,7 @@ fn rows() -> Vec<Row> {
 }
 
 /// The number of rows of the data file.
-const ROWS: usize = 637;
+const ROWS: usize = 640;
 
 /// The error of `got = (hi, lo)` against the reference, as a fraction of the documented bound;
 /// infinite for a wrong class or sign.
@@ -260,7 +260,7 @@ fn scipy_is_wrong_where_it_differs() {
 
 /// Rows of the data file where SciPy gives NaN, and where it otherwise differs from the
 /// reference by more than `1e-10`.
-const SCIPY_NAN_AND_DIFFERENT: (usize, usize) = (102, 58);
+const SCIPY_NAN_AND_DIFFERENT: (usize, usize) = (103, 76);
 
 /// Named rows where SciPy 1.16.3 is wrong (the value on the right is its result).
 #[test]
