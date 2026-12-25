@@ -450,7 +450,7 @@ pub(crate) fn ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
 
 /// Logarithmic tail before an otherwise representable result loses its low
 /// word to gradual underflow. Called only on finite, positive interior inputs.
-fn log_ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
+pub(crate) fn log_ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     let xc = T::one() - x;
     if x == T::zero() {
         return if upper { T::zero() } else { T::neg_infinity() };

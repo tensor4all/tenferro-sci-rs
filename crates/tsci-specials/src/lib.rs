@@ -177,6 +177,11 @@
 //! | `chndtr(x, df, nc)` | [`chndtr`] | `f64` only (#98 asks for `Df64` on request); `5e-13 + 64 ε abs(ln q) + 8 ε κ` relative to the smaller tail `q`, `κ` the condition number, plus `2 ε` above 1/2 and 64 minimum-subnormal units; no `nc` cap (SciPy: `1e9`) |
 //! | `ncfdtr(dfn, dfd, nc, f)` | [`ncfdtr`] | `f64` only; `8e-13 + 128 ε abs(ln q) + 8 ε κ`, otherwise as `chndtr` |
 //! | `nctdtr(df, nc, t)` | [`nctdtr`] | `f64` only; `2e-13 + 64 ε abs(ln q) + 8 ε κ`, otherwise as `chndtr` |
+//! | `pdtrik(p, m)` | [`pdtrik`] | `f64` only; absolute error of `K (2e-13 + 16 ε abs(ln t)) + 16 ε (S + k + 1)`, `ε = 2^-52`, with `K`, `S` the condition numbers of the root in the smaller tail `t` and in the other arguments, plus 4 minimum-subnormal units |
+//! | `bdtrik(y, n, p)`, `nbdtrik(y, n, p)` | [`bdtrik`], [`nbdtrik`] | `f64` only; `K (4e-13 + 64 ε abs(ln t)) + 16 ε (S + k + 1)`, otherwise as `pdtrik`; real `n`; missed by up to 2 times with a shape near `1e300`, where [`betainc`] misses its own budget |
+//! | `btdtria(p, b, x)`, `btdtrib(a, p, x)` | [`btdtria`], [`btdtrib`] | `f64` only; `K (4e-13 + 64 ε abs(ln t)) + 16 ε (S + u)` in the returned shape `u`, otherwise as `pdtrik` |
+//! | `gdtria(p, b, x)`, `gdtrix(a, b, p)` | [`gdtria`], [`gdtrix`] | `f64` only; `K (2e-13 + 16 ε abs(ln t)) + 32 ε u`, otherwise as `pdtrik` |
+//! | `chdtriv(p, x)` | [`chdtriv`] | `f64` only; the bound of [`gdtrib`] |
 //! | `kolmogorov(x)`, `_kolmogc(x)` | [`kolmogorov`], [`kolmogc`] | `f64`: `2 ε (4 + abs(ln p)) p` (`ε = 2^-52`); `kolmogc` is 0 for `x <= π/√5968` (true value below 1e-317). `Df64`: `64 u (4 + abs(ln p)) p` (`u = 2^-106`), plus 4 minimum-subnormal units |
 //! | `_kolmogp(x)` | [`kolmogp`] | `f64`: as `kolmogorov` for the value; `-0` while `exp(-π²/(8x²))` underflows (`x < 0.04069`, true value below 1e-317). `Df64`: as `kolmogorov` |
 //! | `kolmogi(p)`, `_kolmogci(p)` | [`kolmogi`], [`kolmogci`] | `f64`: `8 ε` relative. `Df64`: `64 u (1 + κ)` relative, `κ = (4 + abs(ln q)) q / abs(x f'(x))` with `q = min(p, 1 - p)` and `f'` the density |
@@ -447,6 +452,7 @@ mod kelvin_zeros;
 mod kolmogorov;
 mod legendre_derivatives;
 mod noncentral;
+mod parameter_inverses;
 mod poisson;
 mod powm1;
 mod real;
@@ -484,6 +490,7 @@ pub use gauss_roots::{
     roots_sh_chebyt, roots_sh_chebyu, roots_sh_jacobi, roots_sh_legendre,
 };
 pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
+pub use parameter_inverses::{bdtrik, btdtria, btdtrib, chdtriv, gdtria, gdtrix, nbdtrik, pdtrik};
 mod lmbda;
 pub use kelvin_zeros::{
     bei_zeros, beip_zeros, ber_zeros, berp_zeros, kei_zeros, keip_zeros, kelvin_zeros, ker_zeros,
