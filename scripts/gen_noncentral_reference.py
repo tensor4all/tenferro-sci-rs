@@ -707,6 +707,30 @@ def cases():
                    (1e-200, 1, 1), (1e-200, 40, 1), (1e-300, 38, 5), (1e-300, -38, -5),
                    (3e-308, 2, 7)], method="tiny")
 
+    # A subnormal degree of freedom, and both sides of 2^-1021. At fixed dfd/f the value is
+    # proportional to a tiny dfd; at fixed f it is not.
+    floor = 2.0**-1021
+    add("ncfdtr", [(1, 1e-308, 1, 1), (3, 2e-309, 10, 1e10), (0.5, 1e-310, 100, 1e-5)])
+    dfds = (2e-320, 1e-310, 2e-309, 1e-308, math.nextafter(floor, 0), floor, 1e-307)
+    fs = (1e-300, 1e-5, 1.0, 1e10, 1e300, 1.7e308)
+    for i, dfd in enumerate(dfds):
+        for j, f in enumerate(fs):
+            dfn = (0.5, 1.0, 3.0, 1e-280, 1e5)[(i + 2 * j) % 5]
+            nc = (1.0, 10.0, 100.0)[(i + j) % 3]
+            add("ncfdtr", [(dfn, dfd, nc, f)])
+    # A subnormal dfn, also where dfn f / 2^-1021 is below the smallest normal number.
+    add("ncfdtr", [(1e-310, 1, 5, 1), (5e-324, 3, 200, 1e300), (1e-310, 1, 10, 1e-320),
+                   (3e-309, 1e-200, 20, 1e100), (1e-310, 1e16, 10, 1e308),
+                   (2e-320, 0.5, 1, 1.7e308)])
+    # Both tiny, where the terms j >= 1 matter (exp(-nc/2) underflows) or nearly do.
+    add("ncfdtr", [(1e-310, 1e-300, 1600, 1), (1e-300, 1e-310, 1600, 1e10),
+                   (2e-309, 3e-309, 200, 1), (1e-310, 1e-292, 1500, 1e200),
+                   (1e-292, 2e-320, 1400, 1e300), (3e-320, 1e-308, 1450, 1e-10)])
+    # A subnormal degree of freedom at a huge nc.
+    add("ncfdtr", [(1e-310, 1e-40, 1e30, 1e300), (5e-324, 4e-43, 2.0**90, 1e308),
+                   (1, 1e-310, 1e30, 1e30), (3, 2e-309, 1e28, 1e10), (1, 2e-320, 1e40, 3e39),
+                   (2e-310, 1e-310, 1e300, 1e300)], method="degenerate")
+
     # nctdtr(df, nc, t)
     add("nctdtr", [(3, 5, -2), (5, 1, 2), (10, -2, 1), (2, 3, 4), (7, -4, -6), (0.7, 2, 3),
                    (30, 6, 5), (4, 0.5, 0.01)], check=True)

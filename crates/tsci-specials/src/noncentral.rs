@@ -237,22 +237,29 @@ fn ncfdtr_huge_nc(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
     } else {
         0.5 * dfn / half
     };
+    // A subnormal share means a small dfn, so the second form neither overflows nor halves it.
     let r = if share.is_normal() {
         f * share
     } else {
-        f / half * (0.5 * dfn)
+        f / half * dfn * 0.5
     };
     if dfd < 1e18 {
-        // The numerator varies too little to matter: P(chi2(dfd) >= dfd/r).
-        let x = dfd / r;
+        // The numerator varies too little to matter: P(chi2(dfd) >= dfd/r). A dfd below
+        // SHAPE_FLOOR is not exact to halve; the value is proportional to it at a fixed dfd/r.
+        let shape = dfd.max(SHAPE_FLOOR);
+        let ln_r = f.ln() + dfn.ln() - core::f64::consts::LN_2 - half.ln();
+        let x = if r.is_normal() {
+            dfd / r
+        } else {
+            (dfd.ln() - ln_r).exp()
+        };
         if x > 1e-290 {
-            return chdtrc(dfd, x);
+            return chdtrc(shape, x) * (dfd / shape);
         }
         // Here x underflows, and Q(a, x/2) = 1 - (x/2)^a/Gamma(a + 1) with a = dfd/2.
-        let a = 0.5 * dfd;
-        let ln_r = f.ln() + dfn.ln() - core::f64::consts::LN_2 - half.ln();
-        let ln_y = a.ln() - ln_r;
-        return -(a * ln_y - lgam1p(a)).exp_m1();
+        let a = 0.5 * shape;
+        let ln_y = dfd.ln() - core::f64::consts::LN_2 - ln_r;
+        return -(a * ln_y - lgam1p(a)).exp_m1() * (dfd / shape);
     }
     // Both normal. The relative variance of the numerator is 2 (dfn + 2 nc)/(dfn + nc)^2.
     let variance = (2.0 - share) / half;
@@ -276,11 +283,11 @@ fn ncfdtr_huge_nc(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
 /// minimum-subnormal units. The work is at most a few thousand incomplete beta functions, a few
 /// hundred for most inputs; NaN only if the cap is reached or a term does not converge.
 ///
-/// Degrees of freedom below `2^-1021` (subnormal, or next to it) are treated by their limits.
-/// With both below `1e-290` the value is `exp(-nc/2) dfd/(dfn + dfd)`; the terms with `j >= 1`
-/// that this leaves out are below `1e-286`, so for such inputs the relative bound above holds
-/// only where the value is far larger than that. With a single one that small, `dfn` enters
-/// only through `dfn f` and the value is proportional to `dfd`.
+/// A degree of freedom below `2^-1021` (subnormal, or next to it) is not exact to halve, and is
+/// reduced to a larger one. With both below `1e-290`, the `j = 0` term is `dfd/(dfn + dfd)`
+/// times its weight and the other terms are proportional to a common factor of the two. A single
+/// tiny `dfn` enters the terms `j >= 1` only through `dfn f`. The value is proportional to a
+/// single tiny `dfd` at a fixed `dfd/f` (not at a fixed `f`).
 ///
 /// # Examples
 ///
@@ -306,24 +313,42 @@ pub fn ncfdtr(dfn: f64, dfd: f64, nc: f64, f: f64) -> f64 {
     if f == 0.0 {
         return 0.0;
     }
-    // Both degrees of freedom next to zero: I_z(a + j, b) is b/(a + b) at j = 0 and of the
-    // order of b above.
+    // Both degrees of freedom next to zero: the j = 0 term, b/(b + a), does not change with a
+    // common factor, and the others are proportional to it. Computed with 2^54 times both,
+    // which are then exact to halve and still next to zero.
     if dfn.min(dfd) < SHAPE_FLOOR && dfn.max(dfd) < 1e-290 {
-        return (-0.5 * nc).exp() * (dfd / (dfn + dfd));
-    }
-    if nc == 0.0 {
-        return fdtr(dfn, dfd, f);
+        let factor = 2.0_f64.powi(54);
+        let zeroth = (-0.5 * nc).exp() * (dfd / (dfn + dfd));
+        return zeroth + (ncfdtr(factor * dfn, factor * dfd, nc, f) - zeroth) / factor;
     }
     if nc >= HUGE_NC {
         return ncfdtr_huge_nc(dfn, dfd, nc, f);
     }
-    // One of them subnormal, so that its half is not exact. A tiny dfn matters only through
-    // dfn f, and the value is proportional to a tiny dfd.
-    if dfn < SHAPE_FLOOR {
-        return ncfdtr(SHAPE_FLOOR, dfd, nc, f * (dfn / SHAPE_FLOOR));
-    }
+    // From here on at most one of them is below SHAPE_FLOOR, and the other is above 1e-290.
     if dfd < SHAPE_FLOOR {
-        return ncfdtr(dfn, SHAPE_FLOOR, nc, f) * (dfd / SHAPE_FLOOR);
+        // I_z(a + j, b) is proportional to a tiny b at a fixed z, so at a fixed dfd/f.
+        let share = dfd / SHAPE_FLOOR;
+        let scaled = f * (SHAPE_FLOOR / dfd);
+        return if scaled.is_finite() {
+            ncfdtr(dfn, SHAPE_FLOOR, nc, scaled) * share
+        } else {
+            // f is above 1e292, so 1 - z = dfd/(dfd + dfn f) is next to zero, where every
+            // I_z(a + j, b) is b (-ln(1 - z)) plus a part without z; the weights add to one.
+            ncfdtr(dfn, SHAPE_FLOOR, nc, f) * share + dfd * (0.5 * (SHAPE_FLOOR / dfd).ln())
+        };
+    }
+    if dfn < SHAPE_FLOOR {
+        // I_z(a, b) is one here, and the terms j >= 1 see dfn only through dfn f.
+        let scaled = f * (dfn / SHAPE_FLOOR);
+        return if scaled >= f64::MIN_POSITIVE {
+            ncfdtr(SHAPE_FLOOR, dfd, nc, scaled)
+        } else {
+            // dfn f is below 1e-600, and so are those terms.
+            (-0.5 * nc).exp()
+        };
+    }
+    if nc == 0.0 {
+        return fdtr(dfn, dfd, f);
     }
     let (a, b, lam) = (0.5 * dfn, 0.5 * dfd, 0.5 * nc);
     // z = dfn f/(dfd + dfn f). dfd/dfn alone can overflow or underflow where dfd/(dfn f) does

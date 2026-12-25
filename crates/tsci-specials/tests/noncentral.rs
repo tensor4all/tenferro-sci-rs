@@ -39,7 +39,7 @@ fn rows() -> Vec<Row<'static>> {
             }
         })
         .collect();
-    for (name, n) in [("chndtr", 182), ("ncfdtr", 192), ("nctdtr", 131)] {
+    for (name, n) in [("chndtr", 182), ("ncfdtr", 255), ("nctdtr", 131)] {
         let found = rows.iter().filter(|r| r.name == name).count();
         assert_eq!(found, n, "{name}");
     }
@@ -623,6 +623,8 @@ fn subnormal_degrees_of_freedom_are_not_clamped() {
         let got = ncfdtr(1.0, tiny, 1.0, f);
         assert!((0.0..1e-300).contains(&got), "{got:e}");
     }
+    // dfn f / 2^-1021 underflows: only the atom is left.
+    assert_eq!(ncfdtr(tiny, 3.0, 10.0, tiny), (-5.0f64).exp());
     for df in [tiny, 1e-310] {
         let want = chndtr(3.0, 1e-300, 2.0);
         assert!((chndtr(3.0, df, 2.0) / want - 1.0).abs() < 1e-12);
@@ -632,6 +634,49 @@ fn subnormal_degrees_of_freedom_are_not_clamped() {
         assert!((chndtr(3.0, 2.0, nc) / chdtr(2.0, 3.0) - 1.0).abs() < 1e-14);
         assert!((ncfdtr(2.0, 3.0, nc, 1.5) / fdtr(2.0, 3.0, 1.5) - 1.0).abs() < 1e-14);
         assert!((nctdtr(3.0, nc, 1.5) / stdtr(3.0, 1.5) - 1.0).abs() < 1e-13);
+    }
+}
+
+/// `ncfdtr / dfd` is continuous where a tiny `dfd` starts to be reduced, and `ncfdtr` where both
+/// degrees of freedom do.
+#[test]
+fn continuous_across_the_tiny_degrees_of_freedom_switches() {
+    let floor = 2.0 * f64::MIN_POSITIVE;
+    let below = f64::from_bits(floor.to_bits() - 1);
+    for dfn in [1e-290, 0.5, 3.0, 1e5] {
+        for f in [1e-300, 1e-5, 1.0, 1e10, 1e292, 1e300, f64::MAX] {
+            for nc in [0.0, 1.0, 100.0] {
+                let low = ncfdtr(dfn, below, nc, f) / below;
+                let high = ncfdtr(dfn, floor, nc, f) / floor;
+                // Rounding of a result next to the subnormals.
+                let slack = 1e-12 * high + 64.0 * 5e-324 / floor;
+                assert!(
+                    (low - high).abs() <= slack,
+                    "({dfn:e}, {floor:e}, {nc}, {f:e}): {low:e} against {high:e}"
+                );
+            }
+        }
+    }
+    // Both tiny: the larger one passes 1e-290.
+    let edge = 1e-290_f64;
+    let under = f64::from_bits(edge.to_bits() - 1);
+    for small in [1e-310, 3e-309] {
+        for (f, nc) in [(1.0, 1.0), (1e10, 200.0), (1.0, 1600.0)] {
+            for swap in [false, true] {
+                let at = |large: f64| {
+                    if swap {
+                        ncfdtr(large, small, nc, f)
+                    } else {
+                        ncfdtr(small, large, nc, f)
+                    }
+                };
+                let (low, high) = (at(under), at(edge));
+                assert!(
+                    (low - high).abs() <= 1e-11 * high + 64.0 * 5e-324,
+                    "({small:e}, {f:e}, {nc}, {swap}): {low:e} against {high:e}"
+                );
+            }
+        }
     }
 }
 
@@ -651,6 +696,10 @@ fn plain_sum(nc: f64, term: impl Fn(f64) -> f64) -> f64 {
 
 /// `chndtr` and `ncfdtr` against the plain sum of central distributions, over the whole
 /// range of the degrees of freedom and `nc` up to where `exp(-nc/2)` underflows.
+///
+/// Not at subnormal degrees of freedom: there the central `fdtr` and `chdtr` halve an inexact
+/// number, so the plain sum is no reference. The reference rows and the continuity test cover
+/// those.
 #[test]
 fn matches_the_plain_sum() {
     let mut s = Stream(298);
