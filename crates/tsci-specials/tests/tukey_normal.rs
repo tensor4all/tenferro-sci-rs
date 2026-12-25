@@ -11,6 +11,8 @@
 //! * `nrdtrimn`: absolute, `ε (8 std abs(z) + abs(mean)) + 2 u`, `z = Φ^-1(p)`: Cephes states
 //!   a peak relative error of `7.2e-16` (3.3 ε) for `ndtri`, and `x - std z` rounds once.
 //! * `nrdtrisd`: `8 ε abs(std) + 2 u`.
+// Reference values are written with more digits than `f64` holds.
+#![allow(clippy::excessive_precision)]
 use tsci_specials::{nrdtrimn, nrdtrisd, tklmbda};
 
 const EPS: f64 = f64::EPSILON;
