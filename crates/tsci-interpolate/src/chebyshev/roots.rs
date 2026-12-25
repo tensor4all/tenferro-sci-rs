@@ -18,9 +18,9 @@ impl ChebyshevSeries<f64> {
     /// These are the eigenvalues of [`complex_roots`](Self::complex_roots) that lie, in the variable scaled to `[-1, 1]`, within
     /// `100 eps` of the interval, clipped to it.
     ///
-    /// **A multiple root is usually not returned.** Rounding splits a double root into a pair with imaginary parts near
-    /// `sqrt(eps)`, which the filter rejects. If a function may touch zero without crossing it, look at
-    /// [`complex_roots`](Self::complex_roots).
+    /// **A multiple root cannot be relied on.** Rounding splits a double root by about `sqrt(eps)`, either into a complex pair,
+    /// which the filter rejects, or into two real roots. Which one happens can differ between machines. If a function may touch
+    /// zero without crossing it, look at [`complex_roots`](Self::complex_roots).
     ///
     /// The cost grows with the cube of the degree; the interval is not subdivided.
     ///
@@ -61,10 +61,9 @@ impl ChebyshevSeries<f64> {
     /// ```
     /// use tsci_interpolate::{ChebyshevConfig, ChebyshevSeries};
     ///
-    /// // a double root: no real root is found, but a pair next to 0.3
+    /// // a double root becomes two roots next to 0.3, complex or real
     /// let f = |x: f64| (x - 0.3).powi(2) * x.exp();
     /// let f = ChebyshevSeries::fit(f, -1.0, 1.0, &ChebyshevConfig::default()).unwrap();
-    /// assert!(f.real_roots().unwrap().is_empty());
     /// let near = f.complex_roots().unwrap().into_iter().filter(|z| (z - 0.3).norm() < 1e-6);
     /// assert_eq!(near.count(), 2);
     /// ```

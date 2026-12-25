@@ -539,19 +539,28 @@ fn zero_function() {
     assert_eq!(s.complex_roots().unwrap_err(), ChebyshevError::ZeroFunction);
 }
 
+/// Rounding splits a double root by about `sqrt(eps)`, into a complex pair or into two real roots depending on the machine.
 #[test]
-fn double_roots_are_complex_pairs() {
+fn a_double_root_becomes_two_close_roots() {
+    let near = |s: &ChebyshevSeries<f64>| -> Vec<c64> {
+        let mut roots = s.complex_roots().unwrap();
+        roots.retain(|z| (z - 0.3).norm() < 2e-6);
+        roots
+    };
     let s = fit(|x| (x - 0.3).powi(2) * x.exp());
+    let pair = near(&s);
+    assert_eq!(pair.len(), 2);
+    assert!(pair.iter().all(|z| (z - 0.3).norm() < 1e-6));
+    let real = s.real_roots().unwrap();
+    assert!(real.iter().all(|r| (r - 0.3).abs() < 1e-6), "{real:?}");
+
+    // a pair whose distance from the axis, 1e-6, is far above that splitting is complex on every machine
+    let s = fit(|x| ((x - 0.3).powi(2) + 1e-12) * x.exp());
     assert!(s.real_roots().unwrap().is_empty());
-    let near: Vec<c64> = s
-        .complex_roots()
-        .unwrap()
-        .into_iter()
-        .filter(|z| (z - 0.3).norm() < 1e-6)
-        .collect();
-    assert_eq!(near.len(), 2);
-    assert_eq!(near[0], near[1].conj());
-    assert!(near[1].im > 0.0);
+    let pair = near(&s);
+    assert_eq!(pair.len(), 2);
+    assert_eq!(pair[0], pair[1].conj());
+    assert!((pair[1].im - 1e-6).abs() < 1e-8, "{pair:?}");
 }
 
 #[test]

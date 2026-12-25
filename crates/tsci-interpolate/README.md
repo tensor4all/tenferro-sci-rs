@@ -48,8 +48,8 @@ come from `colmat`'s banded LU, one axis at a time.
 the grid of Chebyshev points until the coefficients have decayed (chebfun's rule) and cuts the tail; `interpolate` and
 `from_values` use a fixed degree. The series gives values, derivatives, the antiderivative, the integral and, for real
 series, the roots in the interval. Three limits to know: the tolerance is not an error bound, a peak narrower than the grid
-can be missed (raise `min_degree`), and `real_roots` usually does not return a multiple root (`complex_roots` shows it as a
-close pair). SciPy has no counterpart.
+can be missed (raise `min_degree`), and `real_roots` may return a double root as nothing or as two close roots, depending on
+rounding (`complex_roots` always shows both). SciPy has no counterpart.
 
 See the [SciPy mapping table](https://docs.rs/tsci-interpolate/latest/tsci_interpolate/#scipy-mapping)
 for the function mapping and documented accuracy bounds. The piecewise fixtures
