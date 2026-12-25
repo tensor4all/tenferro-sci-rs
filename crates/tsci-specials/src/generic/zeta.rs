@@ -81,8 +81,9 @@ pub(crate) fn zeta<T: Real>(s: T, q: T) -> T {
     let s_int = (s_is_int && s < k(1e9)).then(|| s.approx_f64() as i32);
     let first = pow_neg(q, s, s_int);
     if first.is_nan() || first.is_infinite() {
-        // q^-s alone overflows (or is undefined): so does the sum.
-        return first.abs();
+        // q^-s alone overflows (or is undefined): so does the sum, with the
+        // sign of that term.
+        return first;
     }
     // Sum directly up to a = q + N with a >= max(25, s), so that the
     // Euler–Maclaurin tail, whose terms shrink like ((s+2j)/(2πa))², converges

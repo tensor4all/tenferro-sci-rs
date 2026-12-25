@@ -165,11 +165,19 @@ pub(crate) fn poch<T: Real>(a: T, m: T) -> T {
         let signed = if r < T::zero() { -huge } else { huge };
         return extreme(a, m, m0, signed);
     }
-    ldexp(times_remainder(a, m, r), e)
+    let value = times_remainder(a, m, r, &mut e);
+    let out = ldexp(value, e);
+    // A scaled product loses the sign of zero in double-double.
+    if out == T::zero() && value < T::zero() {
+        -T::zero()
+    } else {
+        out
+    }
 }
 
-/// `r (a)_m` for the reduced `|m| < 1` (or `a + m = 1`, or `a + m = 0`).
-fn times_remainder<T: Real>(a: T, m: T, r: T) -> T {
+/// `r (a)_m` for the reduced `|m| < 1` (or `a + m = 1`, or `a + m = 0`), to be
+/// multiplied by `2^e`.
+fn times_remainder<T: Real>(a: T, m: T, r: T, e: &mut i32) -> T {
     let one = T::one();
     if m == T::zero() {
         return r;
@@ -198,12 +206,16 @@ fn times_remainder<T: Real>(a: T, m: T, r: T) -> T {
         // Γ(a) ≈ 1/a overflows its logarithm's range, and exp(ln Γ(a+m) - ln Γ(a))
         // underflows before the product `r` restores the value. Take the factor
         // `a` out: (a)_m = a Γ(a+m) / Γ(1+a), with Γ(1+a) > 0 for |a| < 1.
-        let e = exp_sat(add(lgamma(a + m), -lgamma(one + a))) * gammasgn(a + m);
-        let g = mul(r, e);
+        let rest = exp_sat(add(lgamma(a + m), -lgamma(one + a))) * gammasgn(a + m);
+        let g = mul(r, rest);
+        // The exponent of a tiny `a` is kept apart as well: `g a` alone may be
+        // below the range although `g a 2^e` is not.
+        let (a, ae) = split(a);
+        *e += ae;
         return if g.approx_f64().is_finite() {
             mul(g, a)
         } else {
-            mul(r, mul(e, a))
+            mul(r, mul(rest, a))
         };
     }
     let e = exp_sat(add(lgamma(a + m), -lgamma(a)));

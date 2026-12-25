@@ -214,3 +214,39 @@ fn beta_at_special_values_of_the_sum() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `poch` with a tiny `a`, where the running product is held with a separate
+/// exponent, and the sign of an overflowing `zeta` term (class comparison
+/// with the main branch over special arguments).
+#[cfg(feature = "xprec")]
+#[test]
+fn poch_tiny_a_and_zeta_tiny_negative_q() {
+    use tsci_specials::{poch, zeta};
+    use xprec::Df64;
+    let d = Df64::from;
+    let mut failures = Vec::new();
+    for (a, m) in [
+        (1e-310, 97.5),
+        (-1e-310, 97.5),
+        (1e-305, 97.5),
+        (1e-310, 100.5),
+    ] {
+        let got = poch(d(a), d(m)).approx_f64();
+        let want = poch(a, m);
+        if (got / want - 1.0).abs() > 1e-11 || got.is_nan() {
+            failures.push(format!("poch({a:e}, {m}) = {got:e}, want {want:e}"));
+        }
+    }
+    let got = poch(d(1e-310), d(-168.5)).approx_f64();
+    if got != 0.0 || !got.is_sign_negative() {
+        failures.push(format!("poch(1e-310, -168.5) = {got:e}, want -0"));
+    }
+    for (s, q) in [(3.0, -1e-310), (4.0, -1e-310), (3.0, -1e-200)] {
+        let got = zeta(d(s), d(q)).approx_f64();
+        let want = zeta(s, q);
+        if got != want {
+            failures.push(format!("zeta({s}, {q:e}) = {got:e}, want {want:e}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
