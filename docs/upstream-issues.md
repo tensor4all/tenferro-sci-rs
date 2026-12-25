@@ -2903,6 +2903,38 @@ CPython 3.12. None is reported upstream.
 - **Here:** `riccati_jn` and `riccati_yn` return the values, `±inf` at `x = 0` and on overflow, and
   NaN at `x = ±inf` (`tests/riccati_bessel.rs`).
 
+## SciPy 1.16.3: `chndtr`, `ncfdtr`, `nctdtr` are wrong, NaN or capped outside the ordinary range (#98)
+
+- **Sources:** SciPy v1.16.3 (`b9105ccc`): `chndtr` is CDFLIB `cdfchn`
+  (`special/cdflib.c`); `ncfdtr` and `nctdtr` are Boost's `non_central_f` and
+  `non_central_t` (`special/boost_special_functions.h`). References: mpmath
+  1.3.0 (`scripts/gen_noncentral_reference.py`, `tests/data/noncentral.csv`).
+  Not reported upstream. The rows are named in `tests/noncentral.rs`,
+  `matches_scipy`.
+- **`chndtr`, `nc` capped at `1e9`:** `chndtr(1e10, 1, 1e10)` is
+  `1.000001660999683`, a probability above one; the value is `0.500002`.
+  `chndtr(inf, 1, inf)` is the same number and `chndtr(inf, inf, 0)` is `2`
+  (SciPy's `test_basic.py` asserts the `2`).
+- **`chndtr`, small values become zero:** `chndtr(5, 100, 1000)` is `0`; the
+  value is `1.59e-254`. `chndtr(1e-10, 1e-10, 100)` is `0`; it is `1.9e-22`.
+- **`chndtr` near one:** `chndtr(1008016, 1, 1e6)` is `0.9999683285405953`; the
+  value is `0.9999683287581669`.
+- **`ncfdtr`:** NaN at, for example, `(1, 50, 1400, 0.001)`, `(1, 1, 1, 1e-320)`
+  and `nc = 1e16`, and at every reference row with `nc` of `1.2e27` and above;
+  `0` for `(8, 3, 5, 1e-80)` (value `1.02e-319`);
+  `(5, 1e-10, 3, 2)` is right to only `1.4e-8`.
+- **`ncfdtr`, tiny degrees of freedom:** `ncfdtr(1e-30, 1e-30, 200, 1)` is
+  `3.86e-54` and `ncfdtr(1e-100, 1e-100, 500, 1)` is `4.13e-157`; the values
+  are `1.86e-44` and `1.33e-109` (the `j = 0` term of the mixture is missing).
+  `ncfdtr(1e-300, 1e-300, 0.001, 1e-6)` is `0`; it is `0.4998`.
+- **`nctdtr`, tiny `df`:** `nctdtr(1e-300, 38, 5)` is `3.3e-16`; the value is
+  `3.4e-298`. `nctdtr(1e-200, 40, 1)` is NaN; it is `2.3e-198`.
+- **`nctdtr`:** `nctdtr(2, 37, -0.5)` is `3.98e-181`; the value is `3.28e-302`.
+  `nctdtr(1e6, 5, -3)` is `5.85e-16`; the value is `6.22e-16`.
+  `nctdtr(3, 40, -1)` is NaN; the value is below the smallest subnormal.
+- **Here:** independent implementations; see the module documentation of
+  `noncentral.rs`.
+
 ## SciPy 1.16.3 / scipy/xsf: `iv(v, 0)` has the wrong sign of infinity for some negative `v` (#13)
 
 - **Affects:** `tsci_specials::{iv}` at `x = 0`.
