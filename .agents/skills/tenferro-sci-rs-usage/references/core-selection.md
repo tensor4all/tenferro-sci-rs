@@ -4,7 +4,7 @@
 | --- | --- | --- | --- |
 | Scalar special functions | `tsci-specials` | `tsci_specials` | `scipy.special` mapping table in [rustdoc](https://docs.rs/tsci-specials/latest/tsci_specials/#scipy-mapping); default `f64`, optional `Df64` with `xprec` |
 | Optimization and line search | `tsci-optimize` | `tsci_optimize` | Unconstrained L-BFGS (`lbfgs`), bounded L-BFGS-B (`lbfgsb`), BFGS, and Moré–Thuente (`wolfe1`) / zoom (`wolfe2`) strong-Wolfe line searches; `Vec<f64>` implements `Vector` |
-| AAA and interpolation | `tsci-interpolate` | `tsci_interpolate` | AAA, `BarycentricInterpolator` and `FloaterHormannInterpolator` for real or complex samples. `PPoly`, `CubicHermiteSpline`, `PchipInterpolator` and `Akima1DInterpolator` for piecewise interpolation. `RegularGridInterpolator` and `interpn` for rectilinear grids with flat row-major values |
+| AAA and interpolation | `tsci-interpolate` | `tsci_interpolate` | AAA, `BarycentricInterpolator` and `FloaterHormannInterpolator` for real or complex samples. `PPoly`, `CubicHermiteSpline`, `PchipInterpolator` and `Akima1DInterpolator` for piecewise interpolation. `RegularGridInterpolator` and `interpn` for rectilinear grids with flat row-major values. `ChebyshevSeries` for a smooth function on an interval |
 | Sample-based 1-D integration | `tsci-integrate` | `tsci_integrate` | `trapezoid`, `cumulative_trapezoid`, `simpson`, `cumulative_simpson`, and `romb` on `&[f64]` slices with `SampleSpacing::Uniform` or `SampleSpacing::Points` |
 
 The names with `tenferro-` are intended for tensor-facing wrappers, which are

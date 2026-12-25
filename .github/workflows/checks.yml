@@ -813,6 +813,9 @@ jobs:
       - name: Compare regular-grid interpolation references with SciPy and mpmath
         run: uv run scripts/gen_interpolate_regular_grid_reference.py --check
 
+      - name: Recompute the Chebyshev series references with mpmath and NumPy
+        run: uv run scripts/gen_interpolate_chebyshev_reference.py --check
+
   # tsci-interpolate must stay pure Rust at build time, like tsci-optimize (REPOSITORY_RULES: no C, C++ or Fortran build dependency); its only
   # linear algebra is colmat, pinned with default-features = false. Fail if a native-build crate is in its tree.
   tsci-interpolate-pure-rust:
