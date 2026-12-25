@@ -21,14 +21,21 @@
 //! have been observed; there is no proof that there are no more). The **smallest** one is
 //! returned. Except where the function is known to be monotone (`t > 0, nc <= 2` and
 //! `t < 0, nc >= -2` for `nctdtridf`; `dfn <= 2, nc <= 2` for `ncfdtridfd`), the degrees of
-//! freedom are scanned upwards from `2^-30` in steps of the factor `2^(1/4)`. A sign change
-//! of `F - p` between two points brackets a root, and three points whose middle one is
-//! closest to zero without reaching it start a golden-section search for an extremum between
-//! them, which finds pairs of roots inside one step. The scan ends at `2^20 s^2`, clamped to
-//! `[2^30, 2^100]`, where `s` is the largest of the arguments that shape the function; below
-//! and above the scanned range the function is taken to be monotone. A full scan is 242 to
-//! 522 forward evaluations (about 25 to 70 ms for the t and F distributions at moderate
-//! arguments), with the search above it up to about 720; a root inside the range costs less.
+//! freedom are scanned upwards in steps of the factor `2^(1/4)`. A sign change of `F - p`
+//! between two points brackets a root, and three points whose middle one is closest to zero
+//! without reaching it start a golden-section search for an extremum between them, which finds
+//! pairs of roots inside one step.
+//!
+//! The scanned range follows the arguments. It starts at `2^-30`, or `2^20` below the smallest
+//! `df` at which the arguments put a feature, if that is lower (not below `2^-1070`):
+//! `(t/max(1, |nc|))^2` for `nctdtridf`, `min(1, dfn, dfn f/max(dfn, nc))` for `ncfdtridfd`,
+//! `min(1, dfd)/max(1, f)` for `ncfdtridfn`. It ends at `2^20 s^2`, clamped to
+//! `[2^30, 2^100]`, or at `2^20 s` up to `2^1020` if that is larger, where `s` is the largest of
+//! the arguments that shape the function. Below and above the scanned range the function is
+//! taken to be monotone. At moderate arguments a full scan is 242 to 522 forward evaluations,
+//! and a call without a solution takes up to about 200 ms; at extreme arguments the scan has up
+//! to about 8400 points, which are cheap there (under 10 ms in all). A root inside the range
+//! costs less.
 //!
 //! The scan is not exhaustive: **roots that are close to each other can be passed over**, when
 //! the function has two extrema within about one step, and then a larger root, or NaN, is
@@ -71,14 +78,20 @@ use crate::noncentral::{chndtr_tails, ncfdtr_tails};
 use crate::parameter_inverses::{increasing_root, ln_over, smaller_tail};
 use crate::xsf::cdflib::find_root_chandrupatla;
 use crate::{
-    chdtr, chdtrc, chdtriv, fdtri, gammainccinv, gammaincinv, nctdtr, ndtr, ndtri, stdtrit,
+    chdtr, chdtrc, chdtriv, fdtri, gammainccinv, gammaincinv, lgam1p, nctdtr, ndtr, ndtri, stdtrit,
 };
 
 /// Smallest positive subnormal.
 const TINY: f64 = 5e-324;
 
 /// The lower end of the scan of the degrees of freedom, `log2`.
-const SCAN_BOTTOM: f64 = -30.0;
+pub(crate) const SCAN_BOTTOM: f64 = -30.0;
+
+/// The lowest start of a scan, `log2`: the points below it are still distinct.
+const SCAN_FLOOR: f64 = -1070.0;
+
+/// Below this a product or quotient of two arguments holds too few bits, or none.
+const SHORT_PRODUCT: f64 = 1e-290;
 
 /// Steps of the scan in a factor of two.
 const SCAN_STEPS: f64 = 4.0;
@@ -137,15 +150,64 @@ fn normal_tails(z: f64) -> (f64, f64) {
     (ndtr(z), ndtr(-z))
 }
 
+/// Whether `p` is the value of `F` with the tails `end`, an end of the unknown's range: the
+/// smaller tails agree, or `p` is the rounded value and they agree within the bound. Next to
+/// one, the rounded value alone says nothing about the smaller tail.
+fn at_end(p: f64, target: Target, end: (f64, f64)) -> bool {
+    let gap = target.gap(end);
+    gap == 0.0 || (p == end.0 && gap.abs() <= 1e-13)
+}
+
+/// The start of a scan, `log2`, for a distribution function whose features in the degrees of
+/// freedom are at `2^core` or above.
+fn scan_start(core: f64) -> f64 {
+    (core.floor() - 20.0).clamp(SCAN_FLOOR, SCAN_BOTTOM)
+}
+
+/// The tails of the limit of `ncfdtr(dfn, dfd, nc, f)` at infinite `dfd`, which is
+/// `chndtr(dfn f, dfn, nc)`, also where `dfn f` is outside the range of `f64`.
+fn limit_at_infinite_dfd(dfn: f64, nc: f64, f: f64) -> (f64, f64) {
+    let x = dfn * f;
+    if x.is_infinite() {
+        // The normal limit, in units of dfn: the mean is 1 + r and the variance
+        // (2 + 4r)/dfn, r = nc/dfn.
+        let r = nc / dfn;
+        return normal_tails((f - 1.0 - r) * (0.25 * dfn / (r + 0.5)).sqrt());
+    }
+    if x >= SHORT_PRODUCT {
+        return chndtr_tails(x, dfn, nc);
+    }
+    // The first term of the mixture, exp(-nc/2) y^a / Gamma(a + 1) (1 + O(y)) with a = dfn/2
+    // and y = x/2, in logarithms of the two factors.
+    let ln_y = dfn.ln() + f.ln() - core::f64::consts::LN_2;
+    let ln_p = dfn * (0.5 * ln_y) - lgam1p(0.5 * dfn) - 0.5 * nc;
+    (ln_p.exp(), -ln_p.exp_m1())
+}
+
+/// The tails of the limit of `ncfdtr(dfn, dfd, nc, f)` at infinite `dfn`, which is
+/// `chdtrc(dfd, dfd / f)`, also where `dfd / f` is below the range of `f64`.
+fn limit_at_infinite_dfn(dfd: f64, f: f64) -> (f64, f64) {
+    let x = dfd / f;
+    if x >= SHORT_PRODUCT {
+        return (chdtrc(dfd, x), chdtr(dfd, x));
+    }
+    // The lower tail at x is y^a / Gamma(a + 1), a = dfd/2 and y = x/2.
+    let ln_y = dfd.ln() - f.ln() - core::f64::consts::LN_2;
+    let ln_q = dfd * (0.5 * ln_y) - lgam1p(0.5 * dfd);
+    (-ln_q.exp_m1(), ln_q.exp())
+}
+
 /// The smallest `u > 0` with `F(u) = p`, `0 < p < 1`, where `u` is a number of degrees of
 /// freedom, `tails(u) = (F, 1 - F)`, and `zero` and `infinity` are the tails of the limits.
-/// `monotone` is the direction of `F` where it is known. `scale` sets the end of the scan.
-fn smallest_df(
+/// `monotone` is the direction of `F` where it is known. `bottom <= SCAN_BOTTOM` is the start of
+/// the scan, `log2`, and `scale` sets its end.
+pub(crate) fn smallest_df(
     p: f64,
     tails: impl Fn(f64) -> (f64, f64),
     zero: (f64, f64),
     infinity: (f64, f64),
     monotone: Option<bool>,
+    bottom: f64,
     scale: f64,
 ) -> f64 {
     let target = Target::new(p);
@@ -153,13 +215,17 @@ fn smallest_df(
     if start.is_nan() || end.is_nan() {
         return f64::NAN;
     }
-    if p == zero.0 || start == 0.0 {
+    if at_end(p, target, zero) {
         return 0.0;
     }
     // h is negative towards u = 0; its first zero is wanted.
     let sign = if start < 0.0 { 1.0 } else { -1.0 };
     let h = |u: f64| sign * target.gap(tails(u));
-    let end = if p == infinity.0 { 0.0 } else { sign * end };
+    let end = if at_end(p, target, infinity) {
+        0.0
+    } else {
+        sign * end
+    };
     if let Some(increasing) = monotone {
         return if end == 0.0 {
             f64::INFINITY
@@ -169,8 +235,12 @@ fn smallest_df(
             positive_root(h)
         };
     }
-    let top = (20.0 + 2.0 * scale.max(1.0).log2()).clamp(30.0, 100.0);
-    match scan(&h, top) {
+    // Twice the exponent of the scale up to 2^100, the exponent itself beyond.
+    let octaves = scale.max(1.0).log2();
+    let top = (20.0 + 2.0 * octaves)
+        .clamp(30.0, 100.0)
+        .max((20.0 + octaves).min(1020.0));
+    match scan(&h, bottom, top) {
         Scan::Root(u) => u,
         Scan::None(last) => {
             if end > 0.0 {
@@ -191,9 +261,10 @@ enum Scan {
     None(f64),
 }
 
-/// The first zero of `h`, negative towards zero, up to `2^top`; see the module docs.
-fn scan(h: &impl Fn(f64) -> f64, top: f64) -> Scan {
-    let point = |k: i32| (SCAN_BOTTOM + f64::from(k) / SCAN_STEPS).exp2();
+/// The first zero of `h`, negative towards zero, from `2^bottom` to `2^top`; see the module docs.
+fn scan(h: &impl Fn(f64) -> f64, bottom: f64, top: f64) -> Scan {
+    let point = |k: i32| (bottom + f64::from(k) / SCAN_STEPS).exp2();
+    let steps = ((top - bottom) * SCAN_STEPS).ceil() as i32;
     let bottom = point(0);
     let at_bottom = h(bottom);
     if at_bottom.is_nan() {
@@ -215,7 +286,6 @@ fn scan(h: &impl Fn(f64) -> f64, top: f64) -> Scan {
     };
     let mut before = (point(-1), h(point(-1)));
     let mut previous = (bottom, at_bottom);
-    let steps = ((top - SCAN_BOTTOM) * SCAN_STEPS).ceil() as i32;
     for k in 1..=steps {
         let u = point(k);
         let value = h(u);
@@ -345,13 +415,24 @@ pub fn chndtrix(p: f64, df: f64, nc: f64) -> f64 {
     if p == 0.0 {
         return 0.0;
     }
-    // At `df = 0` the quantile is zero up to the mass at zero. `p = 1` is above it for
-    // `nc > 0`, also where the mass rounds to one.
-    if df == 0.0 && p <= (-0.5 * nc).exp() && (p < 1.0 || nc == 0.0) {
-        return 0.0;
+    // At `df = 0` the quantile is zero up to the mass at zero, compared on the smaller tail.
+    // `p = 1` is above it for `nc > 0`, however small.
+    if df == 0.0 {
+        let up_to_mass = if p <= 0.5 {
+            p <= (-0.5 * nc).exp()
+        } else {
+            nc == 0.0 || (p < 1.0 && 1.0 - p >= -(-0.5 * nc).exp_m1())
+        };
+        if up_to_mass {
+            return 0.0;
+        }
     }
     if p == 1.0 {
         return f64::INFINITY;
+    }
+    // Half of such a df is not representable; the quantile is below the smallest number.
+    if nc == 0.0 && df < 2.0 * f64::MIN_POSITIVE {
+        return 0.0;
     }
     let target = Target::new(p);
     if nc == 0.0 {
@@ -417,7 +498,7 @@ pub fn chndtridf(x: f64, p: f64, nc: f64) -> f64 {
     let target = Target::new(p);
     let zero = chndtr_tails(x, 0.0, nc);
     let gap = target.gap(zero);
-    if p == zero.0 || gap == 0.0 {
+    if at_end(p, target, zero) {
         return 0.0;
     }
     if gap.is_nan() || gap < 0.0 {
@@ -475,7 +556,7 @@ pub fn chndtrinc(x: f64, df: f64, p: f64) -> f64 {
     let target = Target::new(p);
     let zero = chndtr_tails(x, df, 0.0);
     let gap = target.gap(zero);
-    if p == zero.0 || gap == 0.0 {
+    if at_end(p, target, zero) {
         return 0.0;
     }
     if gap.is_nan() || gap < 0.0 {
@@ -604,8 +685,9 @@ pub fn nctdtrinc(df: f64, p: f64, t: f64) -> f64 {
 ///
 /// **Close roots can be passed over**: the degrees of freedom are scanned in steps of the
 /// factor `2^(1/4)` with a search for extrema, and two extrema within about one step can be
-/// missed; then a larger root, or NaN, is returned. The scan runs from `2^-30` to at least
-/// `2^30`, and below and above the scanned range `F` is taken to be monotone.
+/// missed; then a larger root, or NaN, is returned. The scan starts at `2^-30`, or at
+/// `2^-20 (t / max(1, |nc|))^2` if that is lower, and runs to at least `2^30`; below and
+/// above the scanned range `F` is taken to be monotone.
 ///
 /// Without a solution the result is NaN, whereas the central `pdtrik`, `bdtrik`, `nbdtrik`
 /// and `chdtriv` return zero in a few such cases, as SciPy does.
@@ -638,12 +720,19 @@ pub fn nctdtridf(p: f64, nc: f64, t: f64) -> f64 {
     } else {
         (nc >= -2.0).then_some(false)
     };
+    // The features are at df near (t/nc)^2 or above.
+    let core = if t == 0.0 {
+        0.0
+    } else {
+        2.0 * (t.abs().log2() - nc.abs().max(1.0).log2())
+    };
     smallest_df(
         p,
         |df| t_tails(df, nc, t, upper),
         normal_tails(-nc),
         normal_tails(t - nc),
         monotone,
+        scan_start(core),
         nc.abs().max(t.abs()),
     )
 }
@@ -710,8 +799,9 @@ pub fn ncfdtri(dfn: f64, dfd: f64, nc: f64, p: f64) -> f64 {
 ///
 /// **Close roots can be passed over**: the degrees of freedom are scanned in steps of the
 /// factor `2^(1/4)` with a search for extrema, and two extrema within about one step can be
-/// missed; then a larger root, or NaN, is returned. The scan runs from `2^-30` to at least
-/// `2^30`, and below and above the scanned range `F` is taken to be monotone.
+/// missed; then a larger root, or NaN, is returned. The scan starts at `2^-30`, or at
+/// `2^-20 min(1, dfn, dfn f / max(dfn, nc))` if that is lower, and runs to at least `2^30`; below and
+/// above the scanned range `F` is taken to be monotone.
 ///
 /// Without a solution the result is NaN, whereas the central `pdtrik`, `bdtrik`, `nbdtrik`
 /// and `chdtriv` return zero in a few such cases, as SciPy does.
@@ -742,12 +832,18 @@ pub fn ncfdtridfd(dfn: f64, p: f64, nc: f64, f: f64) -> f64 {
     if p == 1.0 {
         return f64::NAN;
     }
+    // The features are at dfd near min(1, dfn, dfn f/(dfn + nc)) or above.
+    let core = dfn
+        .log2()
+        .min(f.log2() + dfn.log2() - dfn.max(nc).log2())
+        .min(0.0);
     smallest_df(
         p,
         |dfd| ncfdtr_tails(dfn, dfd, nc, f),
         (0.0, 1.0),
-        chndtr_tails(dfn * f, dfn, nc),
+        limit_at_infinite_dfd(dfn, nc, f),
         (dfn <= 2.0 && nc <= 2.0).then_some(true),
+        scan_start(core),
         nc.max(dfn).max(dfn * f),
     )
 }
@@ -772,8 +868,9 @@ pub fn ncfdtridfd(dfn: f64, p: f64, nc: f64, f: f64) -> f64 {
 ///
 /// **Close roots can be passed over**: the degrees of freedom are scanned in steps of the
 /// factor `2^(1/4)` with a search for extrema, and two extrema within about one step can be
-/// missed; then a larger root, or NaN, is returned. The scan runs from `2^-30` to at least
-/// `2^30`, and below and above the scanned range `F` is taken to be monotone.
+/// missed; then a larger root, or NaN, is returned. The scan starts at `2^-30`, or at
+/// `2^-20 min(1, dfd) / max(1, f)` if that is lower, and runs to at least `2^30`; below and
+/// above the scanned range `F` is taken to be monotone.
 ///
 /// Without a solution the result is NaN, whereas the central `pdtrik`, `bdtrik`, `nbdtrik`
 /// and `chdtriv` return zero in a few such cases, as SciPy does.
@@ -804,14 +901,16 @@ pub fn ncfdtridfn(p: f64, dfd: f64, nc: f64, f: f64) -> f64 {
     if p == 1.0 {
         return if nc == 0.0 { 0.0 } else { f64::NAN };
     }
-    let at = dfd / f;
+    // The features are at dfn near min(1, dfd) / max(1, f) or above, and up to dfd / f.
+    let core = dfd.log2().min(0.0) - f.log2().max(0.0);
     smallest_df(
         p,
         |dfn| ncfdtr_tails(dfn, dfd, nc, f),
         ((-0.5 * nc).exp(), -(-0.5 * nc).exp_m1()),
-        (chdtrc(dfd, at), chdtr(dfd, at)),
+        limit_at_infinite_dfn(dfd, f),
         None,
-        nc.max(dfd),
+        scan_start(core),
+        nc.max(dfd).max(dfd / f),
     )
 }
 
@@ -862,7 +961,7 @@ pub fn ncfdtrinc(dfn: f64, dfd: f64, p: f64, f: f64) -> f64 {
     let target = Target::new(p);
     let zero = ncfdtr_tails(dfn, dfd, 0.0, f);
     let gap = target.gap(zero);
-    if p == zero.0 || gap == 0.0 {
+    if at_end(p, target, zero) {
         return 0.0;
     }
     if gap.is_nan() || gap < 0.0 {

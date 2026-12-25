@@ -454,3 +454,115 @@ fn chndtrix_at_zero_degrees_of_freedom() {
     let [a, b, c] = [1e-1, 1e-2, 1e-3].map(|df| chndtrix(0.3, df, 2.0));
     assert!(a > b && b > c && c > 0.0 && c < 1e-100, "{a:e} {b:e} {c:e}");
 }
+
+/// `df = 0`, `p` next to one: the mass `exp(-nc/2)` rounds below the largest `p` although the
+/// mass above zero, `nc/2`, is larger than `1 - p`. mpmath.
+#[test]
+fn chndtrix_compares_the_mass_on_the_smaller_tail() {
+    let p = 1.0_f64.next_down();
+    close(chndtrix(p, 0.0, 2.5e-16), 0.23716526617316046642, 1e-12);
+    close(chndtrix(p, 0.0, 3e-16), 0.60180837976106952694, 1e-12);
+    // nc/2 is below 1 - p: the quantile is zero.
+    assert_eq!(chndtrix(p, 0.0, 2e-16), 0.0);
+    assert_eq!(chndtrix(p, 0.0, 5e-324), 0.0);
+}
+
+/// Degrees of freedom whose half is not representable.
+#[test]
+fn chndtrix_at_subnormal_degrees_of_freedom() {
+    for df in [5e-324, 1e-323, 1.5e-323, f64::MIN_POSITIVE] {
+        for nc in [0.0, 5e-324, 1e-300] {
+            assert_eq!(chndtrix(0.5, df, nc), 0.0, "{df:e} {nc:e}");
+            assert_eq!(chndtrix(1.0_f64.next_down(), df, nc), 0.0, "{df:e} {nc:e}");
+        }
+    }
+    assert_eq!(chndtrix(1.0, 5e-324, 0.0), f64::INFINITY);
+}
+
+/// The limit of `ncfdtr` at `dfd -> inf` where `dfn * f` is below the smallest number. mpmath.
+#[test]
+fn ncfdtridfd_where_dfn_times_f_underflows() {
+    close(
+        ncfdtridfd(1e-5, 0.5, 0.0, 1e-320),
+        1.0074092833886778799e-5,
+        1e-11,
+    );
+    close(
+        ncfdtridfd(1e-200, 0.4, 1.0, 1e-200),
+        1.9367584481478909843e-200,
+        1e-11,
+    );
+}
+
+/// The limit of `ncfdtr` at `dfn -> inf` where `dfd / f` is below the smallest number: the
+/// function falls from `exp(-1)` and never reaches 0.99.
+#[test]
+fn ncfdtridfn_where_dfd_over_f_underflows() {
+    assert!(ncfdtridfn(0.99, 1e-20, 2.0, 1e305).is_nan());
+}
+
+/// `p` next to one and equal to the rounded value at `nc = 0`, which it does not equal on the
+/// smaller tail: there is a root. mpmath.
+#[test]
+fn rounded_limit_is_not_the_limit() {
+    let p = 1.0_f64.next_down();
+    let (x, df) = (58.00653756722965, 0.018038656475470954);
+    close(chndtrinc(x, df, p), 0.00024279809371816809504, 1e-10);
+    let (dfn, dfd) = (7.37339049809518e-12, 0.009015886094563047);
+    let (p, f) = (0.9999999998716034, 2.901069735277864e187);
+    let nc = ncfdtrinc(dfn, dfd, p, f);
+    assert!(nc > 0.0, "{nc:e}");
+    close(ncfdtr(dfn, dfd, nc, f), p, 1e-15);
+}
+
+/// An extremum in the degrees of freedom far below `2^-30`, where the arguments put it: for
+/// the F distribution near `dfn f/(dfn + nc)`, for the t distribution near `(t/nc)^2`. Each
+/// `p` is the value at `df`, and the smallest root is not above it.
+#[test]
+fn extremum_below_the_ordinary_scan() {
+    for (dfn, df, nc, f) in [
+        (10.0, 2.5e-21, 0.0, 1e-20),
+        (10.0, 2.5e-21, 3.0, 1e-20),
+        (10.0, 3e-120, 5.0, 1e-120),
+        (5.0, 2e-31, 40.0, 1e-28),
+        (10.0, 1e-6, 2.0, 1e20),
+        (10.0, 1e-6, 0.0, 1e20),
+    ] {
+        let p = ncfdtr(dfn, df, nc, f);
+        let got = ncfdtridfd(dfn, p, nc, f);
+        assert!(got <= df * (1.0 + 1e-6), "{got:e} {df:e}");
+        close(ncfdtr(dfn, got, nc, f), p, 1e-12);
+    }
+    // The value at dfd = 2.5e-21, from mpmath.
+    let p = 2.1575428929214840666e-21;
+    close(ncfdtridfd(10.0, p, 0.0, 1e-20), 2.5e-21, 1e-9);
+    for (dfn, dfd, nc, f) in [
+        (2e-25, 0.01, 0.5, 1e35),
+        (1e-24, 0.01, 0.5, 1e35),
+        (1e-19, 5.0, 3.0, 1e20),
+        (1e-2, 5.0, 3.0, 1e-20),
+    ] {
+        let p = ncfdtr(dfn, dfd, nc, f);
+        let got = ncfdtridfn(p, dfd, nc, f);
+        assert!(got <= dfn * (1.0 + 1e-6), "{got:e} {dfn:e}");
+        close(ncfdtr(got, dfd, nc, f), p, 1e-12);
+    }
+    for (nc, t) in [(30.0, 1e-10), (-5.0, -1e-6), (30.0, 1e-50)] {
+        // The maximum in df is near (t/nc)^2.
+        let df = (t / nc) * (t / nc);
+        // Below the maximum, on the side of the small tail.
+        let p = nctdtr(0.03 * df, nc, t);
+        let got = nctdtridf(p, nc, t);
+        assert!(got > 0.0 && got <= 0.0301 * df, "{got:e} {df:e}");
+    }
+}
+
+/// Both degrees of freedom tiny: the upper tail of `ncfdtr` is
+/// `1 - exp(-nc/2) dfd/(dfn + dfd)`, and as the complement of the lower one it would have no
+/// accuracy near one.
+#[test]
+fn small_upper_tail_at_tiny_degrees_of_freedom() {
+    let p = 1.0 - 2.0_f64.powi(-40);
+    let got = ncfdtrinc(1e-310, 1e-295, p, 1.0);
+    close(got, 1.8169894035466836e-12, 1e-11);
+}
