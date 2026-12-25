@@ -152,7 +152,7 @@ fn at_exact_arguments(value: f64, n: f64, k: f64) -> Option<f64> {
         return None;
     };
     let factor = (ls - la - lb).exp();
-    (factor.is_finite() && factor != 0.0).then(|| value * factor * (sa * sb * ss))
+    (factor.is_finite() && factor != 0.0).then_some(value * factor * (sa * sb * ss))
 }
 
 /// `(ln |Γ(x + e) / Γ(x)|, its sign)` for a rounding error `e`, where `d` is
