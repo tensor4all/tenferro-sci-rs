@@ -373,3 +373,62 @@ fn pair_of_roots_inside_one_step() {
     assert!(df < peak && df > 0.98 * peak, "{df} {peak}");
     close(f(df), p, 1e-12);
 }
+
+/// The switches of the method: either tail side of `p = 1/2`, and the last argument for which
+/// the distribution function is known to be monotone in the degrees of freedom next to the
+/// first one that is scanned.
+#[test]
+fn switches_of_the_method() {
+    let half = 0.5_f64;
+    for p in [half.next_down(), half, half.next_up()] {
+        close(chndtr(chndtrix(p, 3.0, 2.0), 3.0, 2.0), p, 1e-12);
+        close(ncfdtr(3.0, 7.0, 2.0, ncfdtri(3.0, 7.0, 2.0, p)), p, 1e-12);
+        close(nctdtr(5.0, 1.0, nctdtrit(5.0, 1.0, p)), p, 1e-12);
+    }
+    for nc in [2.0_f64, 2.0_f64.next_up()] {
+        close(nctdtridf(nctdtr(3.0, nc, 1.5), nc, 1.5), 3.0, 1e-11);
+        close(nctdtridf(nctdtr(3.0, -nc, -1.5), -nc, -1.5), 3.0, 1e-11);
+    }
+    for dfn in [2.0_f64, 2.0_f64.next_up()] {
+        close(
+            ncfdtridfd(dfn, ncfdtr(dfn, 5.0, 2.0, 1.5), 2.0, 1.5),
+            5.0,
+            1e-11,
+        );
+    }
+}
+
+/// Infinite arguments: the degrees of freedom of the t distribution have the normal limit, and
+/// everything else is NaN, as the unknown then has no or every value.
+#[test]
+fn infinite_arguments() {
+    let inf = f64::INFINITY;
+    assert_eq!(nctdtrit(inf, 1.0, 0.5), 1.0);
+    assert_eq!(nctdtrinc(inf, 0.5, 1.0), 1.0);
+    for name in NAMES {
+        let n = if name.starts_with("ncf") { 4 } else { 3 };
+        for i in 0..n {
+            let normal_limit = i == 0 && (name == "nctdtrit" || name == "nctdtrinc");
+            // A probability of infinity is outside [0, 1] like any other.
+            let mut args = vec![0.5; n];
+            for value in [inf, -inf] {
+                args[i] = value;
+                if !(normal_limit && value == inf) {
+                    assert!(eval(name, &args).is_nan(), "{name}{args:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Arguments far outside the ordinary range end with a value.
+#[test]
+fn extreme_arguments_terminate() {
+    close(chndtrix(0.3, 1e300, 1e300), 2e300, 1e-12);
+    close(chndtridf(1e300, 0.3, 2.0), 1e300, 1e-12);
+    close(chndtrinc(1e300, 2.0, 0.3), 1e300, 1e-12);
+    // The quantile is beyond the largest number.
+    assert_eq!(nctdtrit(1e-5, 1.0, 0.9), f64::INFINITY);
+    // SciPy 1.16.3 does not return from this call.
+    close(nctdtrinc(1.0, 0.6826894921370859, -1e8), -1e8, 1e-12);
+}
