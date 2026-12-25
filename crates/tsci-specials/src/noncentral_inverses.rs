@@ -320,6 +320,9 @@ fn positive(x: f64) -> bool {
 /// At the ends SciPy gives NaN for `p = 1` (here infinity), and at `df = 0` below the mass it
 /// returns a tiny positive number (`5.7e-51` for `chndtrix(0.3, 0, 2)`; here NaN).
 ///
+/// A root above the largest `f64` is returned as infinity, one below the smallest subnormal as
+/// zero.
+///
 /// # Examples
 /// ```
 /// use tsci_specials::{chndtr, chndtrix};
@@ -361,14 +364,14 @@ pub fn chndtrix(p: f64, df: f64, nc: f64) -> f64 {
 /// The degrees of freedom `df` with `chndtr(x, df, nc) = p`. `x` is the point, `p` the lower
 /// tail.
 ///
-/// For `0 <= p <= 1`, finite `x > 0` and finite `nc >= 0`; other inputs and NaNs give NaN, as
-/// does `x = 0`, where the function is zero for every `df`. `chndtr` falls from
-/// `chndtr(x, 0, nc)` to zero as `df` grows: `p = 0` gives infinity, `p` equal to the value at
-/// `df = 0` gives zero, and a larger `p` has no solution (NaN). `nc = 0` is
-/// [`chdtriv`](crate::chdtriv). Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and `ε = 2^-52`, the result
-/// `θ` satisfies `|F(θ) - p| <= t (5e-13 + 64 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074`
-/// (`x` the point), widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in
-/// `θ` the error in `θ` is correspondingly large.
+/// For `0 <= p <= 1`, finite `x > 0` and finite `nc >= 0`; other inputs and NaNs give NaN, as does
+/// `x = 0`, where the function is zero for every `df`. `chndtr` falls from `chndtr(x, 0, nc)` to
+/// zero as `df` grows: `p = 0` gives infinity, `p` equal to the value at `df = 0` gives zero, and a
+/// larger `p` has no solution (NaN). `nc = 0` is [`chdtriv`](crate::chdtriv). Accuracy, tested
+/// against mpmath: with `t = min(p, 1 - p)` and `ε = 2^-52`, the result `θ` satisfies
+/// `|F(θ) - p| <= t (5e-13 + 64 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074` (`x` the point), widened
+/// by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in `θ` the error in `θ` is
+/// correspondingly large.
 ///
 /// Differences from SciPy 1.16.3 (CDFLIB): it searches `df` in `[1e-300, 1e300]` and returns
 /// the bound where there is no solution, returns `5` where every `df` solves
@@ -378,10 +381,13 @@ pub fn chndtrix(p: f64, df: f64, nc: f64) -> f64 {
 /// and `chdtriv` return zero in a few such cases, as SciPy does.
 ///
 /// There is no limit on the result; to add one: `if df > 1e10 { f64::NAN } else { df }` or
-/// `df.min(1e10)`.
+/// `df.min(1e10)` (`min` also turns NaN, no solution, into the limit).
 ///
 /// At the ends SciPy gives about `395` for `chndtridf(3, 0, 1)` (here infinity) and `1e-300`
 /// for `chndtridf(3, 1, 1)` (here NaN).
+///
+/// A root above the largest `f64` is returned as infinity, one below the smallest subnormal as
+/// zero.
 ///
 /// # Examples
 /// ```
@@ -418,26 +424,30 @@ pub fn chndtridf(x: f64, p: f64, nc: f64) -> f64 {
 
 /// The non-centrality `nc` with `chndtr(x, df, nc) = p`.
 ///
-/// For `0 <= p <= 1`, finite `x > 0` and finite `df >= 0`; other inputs and NaNs give NaN, as
-/// does `x = 0`, where the function is zero for every `nc`. `chndtr` falls from
-/// `chdtr(df, x)` to zero as `nc` grows: `p = 0` gives infinity, `p = chdtr(df, x)` gives
-/// zero, and a larger `p` has no solution (NaN). `p = 1` is NaN unless `df = 0` (then zero).
-/// Above `nc` near `1e30` the function jumps from one to zero between neighbouring numbers,
-/// and the result is the number at the jump. Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and `ε = 2^-52`, the result
-/// `θ` satisfies `|F(θ) - p| <= t (5e-13 + 64 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074`
-/// (`x` the point), widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in
-/// `θ` the error in `θ` is correspondingly large.
+/// For `0 <= p <= 1`, finite `x > 0` and finite `df >= 0`; other inputs and NaNs give NaN, as does
+/// `x = 0`, where the function is zero for every `nc`. `chndtr` falls from `chdtr(df, x)` to zero
+/// as `nc` grows: `p = 0` gives infinity, `p = chdtr(df, x)` gives zero, and a larger `p` has no
+/// solution (NaN). `p = 1` is NaN unless `df = 0` (then zero). Above `nc` near `1e30` the function
+/// jumps from one to zero between neighbouring numbers, and the result is the number at the jump.
+/// Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and `ε = 2^-52`, the result `θ`
+/// satisfies `|F(θ) - p| <= t (5e-13 + 64 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074` (`x` the
+/// point), widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in `θ` the error
+/// in `θ` is correspondingly large.
 ///
-/// Differences from SciPy 1.16.3 (CDFLIB): it searches `nc` in `[0, 1e9]` and returns the
-/// bound where there is no solution or the root is beyond it, returns `5` for
-/// `chndtrinc(0, 1, 0)` (every `nc` solves), and is wrong for some deep tails. To limit `nc` as
-/// SciPy does, use `nc.min(1e9)`.
+/// Differences from SciPy 1.16.3 (CDFLIB): it searches `nc` in `[0, 1e9]` and returns the bound
+/// where there is no solution or the root is beyond it, returns `5` for `chndtrinc(0, 1, 0)` (every
+/// `nc` solves), and is wrong for some deep tails. To limit `nc` as SciPy does, use
+/// `if nc > 1e9 { f64::NAN } else { nc }` or `nc.min(1e9)` (`min` also turns NaN, no solution, into
+/// the limit).
 ///
 /// Without a solution the result is NaN, whereas the central `pdtrik`, `bdtrik`, `nbdtrik`
 /// and `chdtriv` return zero in a few such cases, as SciPy does.
 ///
 /// At the ends SciPy gives about `395` for `chndtrinc(3, 2, 0)` (here infinity) and `0` for
 /// `chndtrinc(3, 2, 1)` (here NaN).
+///
+/// A root above the largest `f64` is returned as infinity, one below the smallest subnormal as
+/// zero.
 ///
 /// # Examples
 /// ```
@@ -481,13 +491,14 @@ fn t_tails(df: f64, nc: f64, t: f64, upper: bool) -> (f64, f64) {
 
 /// The `t` with `nctdtr(df, nc, t) = p`: the quantile of the non-central t distribution.
 ///
-/// For `0 <= p <= 1`, `df > 0` (infinite: the normal distribution) and finite `nc`; other
-/// inputs and NaNs give NaN. `p = 0` gives `-inf` and `p = 1` gives `+inf`. A quantile beyond
-/// the largest `f64` (small `df`) is infinite. `nc = 0` is [`stdtrit`](crate::stdtrit).
-/// Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and `ε = 2^-52`, the result
-/// `θ` satisfies `|F(θ) - p| <= t (2e-13 + 64 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074`
-/// (the last term summed over `t` and `nc`), widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in
-/// `θ` the error in `θ` is correspondingly large.
+/// For `0 <= p <= 1`, `df > 0` (infinite: the normal distribution) and finite `nc`; other inputs
+/// and NaNs give NaN. `p = 0` gives `-inf` and `p = 1` gives `+inf`. A quantile beyond the largest
+/// `f64` (small `df`) is infinite, one below the smallest subnormal is zero. `nc = 0` is
+/// [`stdtrit`](crate::stdtrit). Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and
+/// `ε = 2^-52`, the result `θ` satisfies
+/// `|F(θ) - p| <= t (2e-13 + 64 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074` (the last term summed
+/// over `t` and `nc`), widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in `θ`
+/// the error in `θ` is correspondingly large.
 ///
 /// Differences from SciPy 1.16.3 (Boost): it returns NaN or an overflow value for some large
 /// `nc` or `t`.
@@ -525,11 +536,12 @@ pub fn nctdtrit(df: f64, nc: f64, p: f64) -> f64 {
 
 /// The non-centrality `nc` with `nctdtr(df, nc, t) = p`.
 ///
-/// For `0 <= p <= 1`, `df > 0` (infinite: the normal distribution) and finite `t`; other inputs
-/// and NaNs give NaN. `p = 0` gives `+inf` and `p = 1` gives `-inf`. Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and `ε = 2^-52`, the result
-/// `θ` satisfies `|F(θ) - p| <= t (2e-13 + 64 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074`
-/// (the middle term summed over `t` and `nc`), widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in
-/// `θ` the error in `θ` is correspondingly large.
+/// For `0 <= p <= 1`, `df > 0` (infinite: the normal distribution) and finite `t`; other inputs and
+/// NaNs give NaN. `p = 0` gives `+inf` and `p = 1` gives `-inf`. Accuracy, tested against mpmath:
+/// with `t = min(p, 1 - p)` and `ε = 2^-52`, the result `θ` satisfies
+/// `|F(θ) - p| <= t (2e-13 + 64 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074` (the middle term summed
+/// over `t` and `nc`), widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in `θ`
+/// the error in `θ` is correspondingly large.
 ///
 /// Differences from SciPy 1.16.3 (CDFLIB): it searches `nc` in `[-1e6, 1e6]` and returns zero
 /// or `1e6` outside, clamps `df` to `1e10`, and does not return for some large negative
@@ -537,6 +549,9 @@ pub fn nctdtrit(df: f64, nc: f64, p: f64) -> f64 {
 ///
 /// At the ends SciPy gives about `82.5` for `nctdtrinc(3, 0, 1)` (here infinity) and NaN
 /// for `p = 1` (here `-inf`); at `df = inf` it returns the value at a clamped `df`.
+///
+/// A root beyond the largest `f64` in magnitude is returned as an infinity of its sign, one below
+/// the smallest subnormal as zero.
 ///
 /// # Examples
 /// ```
@@ -569,15 +584,15 @@ pub fn nctdtrinc(df: f64, p: f64, t: f64) -> f64 {
 /// The degrees of freedom `df` with `nctdtr(df, nc, t) = p`; the smallest one where there are
 /// several.
 ///
-/// For `0 <= p <= 1` and finite `nc` and `t`; other inputs and NaNs give NaN. As `df` grows
-/// from zero to infinity, `nctdtr` goes from `ndtr(-nc)` to `ndtr(t - nc)`, not always
-/// monotonically (see below). `p = ndtr(-nc)` gives
-/// zero; `p = ndtr(t - nc)` gives infinity unless a finite `df` solves. `p = 0`, `p = 1` and
-/// `t = 0` (where the value is `ndtr(-nc)` for every `df`) give NaN, as does a `p` that is not
-/// reached. Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and `ε = 2^-52`, the result
-/// `θ` satisfies `|F(θ) - p| <= t (2e-13 + 64 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074`
-/// (the middle term summed over `t` and `nc`), widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in
-/// `θ` the error in `θ` is correspondingly large.
+/// For `0 <= p <= 1` and finite `nc` and `t`; other inputs and NaNs give NaN. As `df` grows from
+/// zero to infinity, `nctdtr` goes from `ndtr(-nc)` to `ndtr(t - nc)`, not always monotonically
+/// (see below). `p = ndtr(-nc)` gives zero; `p = ndtr(t - nc)` gives infinity unless a finite `df`
+/// solves. `p = 0`, `p = 1` and `t = 0` (where the value is `ndtr(-nc)` for every `df`) give NaN,
+/// as does a `p` that is not reached. Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and
+/// `ε = 2^-52`, the result `θ` satisfies
+/// `|F(θ) - p| <= t (2e-13 + 64 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074` (the middle term summed
+/// over `t` and `nc`), widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in `θ`
+/// the error in `θ` is correspondingly large.
 ///
 /// Differences from SciPy 1.16.3 (CDFLIB): it searches `df` in `[1e-100, 1e10]` and returns
 /// `1e-100` or `1e100` (not a number of degrees of freedom) without a solution, gives NaN or a
@@ -585,15 +600,19 @@ pub fn nctdtrinc(df: f64, p: f64, t: f64) -> f64 {
 ///
 /// **Close roots can be passed over**: the degrees of freedom are scanned in steps of the
 /// factor `2^(1/4)` with a search for extrema, and two extrema within about one step can be
-/// missed; then a larger root, or NaN, is returned.
+/// missed; then a larger root, or NaN, is returned. The scan runs from `2^-30` to at least
+/// `2^30`, and below and above the scanned range `F` is taken to be monotone.
 ///
 /// Without a solution the result is NaN, whereas the central `pdtrik`, `bdtrik`, `nbdtrik`
 /// and `chdtriv` return zero in a few such cases, as SciPy does.
 ///
 /// There is no limit on the result; to add one: `if df > 1e10 { f64::NAN } else { df }` or
-/// `df.min(1e10)`.
+/// `df.min(1e10)` (`min` also turns NaN, no solution, into the limit).
 ///
 /// At the ends SciPy gives `-1e100` for `nctdtridf(0, 1, 1)` and for `t = 0` (here NaN).
+///
+/// A root above the largest `f64` is returned as infinity, one below the smallest subnormal as
+/// zero.
 ///
 /// # Examples
 /// ```
@@ -639,7 +658,10 @@ pub fn nctdtridf(p: f64, nc: f64, t: f64) -> f64 {
 /// some large parameters and deep tails.
 ///
 /// There is no limit on the result; to add one: `if f > 1e100 { f64::NAN } else { f }` or
-/// `f.min(1e100)`.
+/// `f.min(1e100)` (`min` also turns NaN, no solution, into the limit).
+///
+/// A root above the largest `f64` is returned as infinity, one below the smallest subnormal as
+/// zero.
 ///
 /// # Examples
 /// ```
@@ -668,15 +690,15 @@ pub fn ncfdtri(dfn: f64, dfd: f64, nc: f64, p: f64) -> f64 {
 /// The denominator degrees of freedom `dfd` with `ncfdtr(dfn, dfd, nc, f) = p`; the smallest
 /// one where there are several.
 ///
-/// For `0 <= p <= 1`, finite `dfn > 0`, `nc >= 0` and `f > 0`; other inputs and NaNs give NaN,
-/// as does `f = 0`, where the function is zero for every `dfd`. As `dfd` grows from zero to
-/// infinity, `ncfdtr` goes from zero to `chndtr(dfn * f, dfn, nc)`, not always monotonically
-/// (see below). `p = 0` gives zero; `p = 1` and a
-/// `p` that is not reached give NaN; `p` equal to the limit at infinity gives infinity unless a
-/// finite `dfd` solves. Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and `ε = 2^-52`, the result
-/// `θ` satisfies `|F(θ) - p| <= t (8e-13 + 128 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074`
-/// (`x` the point `f`), widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in
-/// `θ` the error in `θ` is correspondingly large.
+/// For `0 <= p <= 1`, finite `dfn > 0`, `nc >= 0` and `f > 0`; other inputs and NaNs give NaN, as
+/// does `f = 0`, where the function is zero for every `dfd`. As `dfd` grows from zero to infinity,
+/// `ncfdtr` goes from zero to `chndtr(dfn * f, dfn, nc)`, not always monotonically (see below).
+/// `p = 0` gives zero; `p = 1` and a `p` that is not reached give NaN; `p` equal to the limit at
+/// infinity gives infinity unless a finite `dfd` solves. Accuracy, tested against mpmath: with
+/// `t = min(p, 1 - p)` and `ε = 2^-52`, the result `θ` satisfies
+/// `|F(θ) - p| <= t (8e-13 + 128 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074` (`x` the point `f`),
+/// widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in `θ` the error in `θ` is
+/// correspondingly large.
 ///
 /// Differences from SciPy 1.16.3 (CDFLIB): it searches `dfd` in `[1e-100, 1e100]` and returns
 /// a bound without a solution, and where there are several roots returns any of them or a
@@ -684,16 +706,20 @@ pub fn ncfdtri(dfn: f64, dfd: f64, nc: f64, p: f64) -> f64 {
 ///
 /// **Close roots can be passed over**: the degrees of freedom are scanned in steps of the
 /// factor `2^(1/4)` with a search for extrema, and two extrema within about one step can be
-/// missed; then a larger root, or NaN, is returned.
+/// missed; then a larger root, or NaN, is returned. The scan runs from `2^-30` to at least
+/// `2^30`, and below and above the scanned range `F` is taken to be monotone.
 ///
 /// Without a solution the result is NaN, whereas the central `pdtrik`, `bdtrik`, `nbdtrik`
 /// and `chdtriv` return zero in a few such cases, as SciPy does.
 ///
 /// There is no limit on the result; to add one: `if dfd > 1e100 { f64::NAN } else { dfd }` or
-/// `dfd.min(1e100)`.
+/// `dfd.min(1e100)` (`min` also turns NaN, no solution, into the limit).
 ///
 /// At the ends SciPy gives `1e-100` for `ncfdtridfd(2, 0, 1, 1.5)` (here zero) and for
 /// `f = 0` (here NaN).
+///
+/// A root above the largest `f64` is returned as infinity, one below the smallest subnormal as
+/// zero.
 ///
 /// # Examples
 /// ```
@@ -742,15 +768,19 @@ pub fn ncfdtridfd(dfn: f64, p: f64, nc: f64, f: f64) -> f64 {
 ///
 /// **Close roots can be passed over**: the degrees of freedom are scanned in steps of the
 /// factor `2^(1/4)` with a search for extrema, and two extrema within about one step can be
-/// missed; then a larger root, or NaN, is returned.
+/// missed; then a larger root, or NaN, is returned. The scan runs from `2^-30` to at least
+/// `2^30`, and below and above the scanned range `F` is taken to be monotone.
 ///
 /// Without a solution the result is NaN, whereas the central `pdtrik`, `bdtrik`, `nbdtrik`
 /// and `chdtriv` return zero in a few such cases, as SciPy does.
 ///
 /// There is no limit on the result; to add one: `if dfn > 1e100 { f64::NAN } else { dfn }` or
-/// `dfn.min(1e100)`.
+/// `dfn.min(1e100)` (`min` also turns NaN, no solution, into the limit).
 ///
 /// At the ends SciPy gives `1e100` for `ncfdtridfn(0, 3, 1, 1.5)` (here NaN).
+///
+/// A root above the largest `f64` is returned as infinity, one below the smallest subnormal as
+/// zero.
 ///
 /// # Examples
 /// ```
@@ -783,23 +813,28 @@ pub fn ncfdtridfn(p: f64, dfd: f64, nc: f64, f: f64) -> f64 {
 
 /// The non-centrality `nc` with `ncfdtr(dfn, dfd, nc, f) = p`.
 ///
-/// For `0 <= p <= 1`, finite `dfn, dfd > 0` and `f > 0`; other inputs and NaNs give NaN, as
-/// does `f = 0`, where the function is zero for every `nc`. `ncfdtr` falls from
-/// `fdtr(dfn, dfd, f)` to zero as `nc` grows: `p = 0` gives infinity, `p = fdtr(dfn, dfd, f)`
-/// gives zero, and a larger `p` (and `p = 1`) has no solution (NaN). Accuracy, tested against mpmath: with `t = min(p, 1 - p)` and `ε = 2^-52`, the result
-/// `θ` satisfies `|F(θ) - p| <= t (8e-13 + 128 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074`
-/// (`x` the point `f`), widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in
-/// `θ` the error in `θ` is correspondingly large.
+/// For `0 <= p <= 1`, finite `dfn, dfd > 0` and `f > 0`; other inputs and NaNs give NaN, as does
+/// `f = 0`, where the function is zero for every `nc`. `ncfdtr` falls from `fdtr(dfn, dfd, f)` to
+/// zero as `nc` grows: `p = 0` gives infinity, `p = fdtr(dfn, dfd, f)` gives zero, and a larger `p`
+/// (and `p = 1`) has no solution (NaN). Accuracy, tested against mpmath: with `t = min(p, 1 - p)`
+/// and `ε = 2^-52`, the result `θ` satisfies
+/// `|F(θ) - p| <= t (8e-13 + 128 ε |ln t|) + 8 ε |x ∂F/∂x| + 64 · 2^-1074` (`x` the point `f`),
+/// widened by `4 ε |θ|` and 4 minimum-subnormal units; where `F` is flat in `θ` the error in `θ` is
+/// correspondingly large.
 ///
-/// Differences from SciPy 1.16.3 (CDFLIB): it searches `nc` in `[0, 1e4]` and returns the
-/// bound where there is no solution or the root is beyond it, and its forward function stops
-/// at a relative term of `1e-4`. To limit `nc` as SciPy does, use `nc.min(1e4)`.
+/// Differences from SciPy 1.16.3 (CDFLIB): it searches `nc` in `[0, 1e4]` and returns the bound
+/// where there is no solution or the root is beyond it, and its forward function stops at a
+/// relative term of `1e-4`. To limit `nc` as SciPy does, use `if nc > 1e4 { f64::NAN } else { nc }`
+/// or `nc.min(1e4)` (`min` also turns NaN, no solution, into the limit).
 ///
 /// Without a solution the result is NaN, whereas the central `pdtrik`, `bdtrik`, `nbdtrik`
 /// and `chdtriv` return zero in a few such cases, as SciPy does.
 ///
 /// At the ends SciPy gives about `9770` for `ncfdtrinc(2, 3, 0, 1.5)` (here infinity) and `5`
 /// for `ncfdtrinc(2, 3, 0, 0)` (here NaN).
+///
+/// A root above the largest `f64` is returned as infinity, one below the smallest subnormal as
+/// zero.
 ///
 /// # Examples
 /// ```
