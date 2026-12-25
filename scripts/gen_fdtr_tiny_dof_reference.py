@@ -27,7 +27,9 @@ results: the result is exp or expm1 of a logarithm L of size at most 745, so
 its relative error is a few eps (1 + |L|): bound = 4 eps (1 + |ln|v||) |v| +
 4 * 2^-1074, with eps = 2^-52 (f64) and 2^-104 (Df64). For a finite quantile
 the relative error of ln x is amplified by |ln x|: bound = 64 eps
-(1 + |ln x|)^2 |x| with the same eps, plus 4 * 2^-1074.
+(1 + |ln x|)^2 |x| with the same eps, plus 4 * 2^-1074. For the inputs in
+ROUND_TRIP the factor is at least 4 kappa, kappa = |d ln x / d ln y|: the
+rounding of an ill-conditioned quantile.
 """
 
 import argparse
@@ -140,7 +142,41 @@ def quantile_cases():
         for o in [1.0, 2.0, 7.5]:
             for factor in [0.25, 2.0, 30.0]:
                 out.append((o, s, s * factor))
-    return out
+    return list(dict.fromkeys(out + endpoint_quantile_cases()))
+
+
+# Inputs on which a round-trip check failed. The last one is ill-conditioned:
+# `ln u` is the difference of two terms near 860,000.
+ROUND_TRIP = [
+    (22.45516197953516, 3.5821216975859245e-304, 1.3241777782419525e-301),
+    (6.62706990020789, 2.1753982129329104e-305, 8.124554054762935e-303),
+    (2.3266454362749888e-6, 5.53725711832583e-277, 2.3816329702947445e-271)]
+
+
+def condition(a, b, y, x):
+    """`abs(d ln x / d ln y)`, `y / (x f(x))` with `x f(x) = w^p (1-w)^q / B(p, q)`."""
+    a, b, y = mp.mpf(a), mp.mpf(b), mp.mpf(y)
+    p, q, s = a / 2, b / 2, b + a * x
+    density = mp.exp(p * mp.log(a * x / s) + q * mp.log(b / s)
+                     + mp.loggamma(p + q) - mp.loggamma(p) - mp.loggamma(q))
+    return y / density
+
+
+def endpoint_quantile_cases():
+    """(a, b, y) where `w` or `1 - w` of the quantile is subnormal or zero, or
+    where a shape is tiny but its half is normal."""
+    out = []
+    for t in [2.0**-1000, 5.53725711832583e-277, 1e-240, 1e-100, 1e-25, 1e-12]:
+        for o in [2.3266454362749888e-6, 0.3, 22.45516197953516]:
+            # The tail proportional to `b = t`, then ordinary `y`.
+            out += [(o, t, t * factor) for factor in [0.5, 30.0, 370.0, 1200.0]]
+            out += [(o, t, 0.25), (t, o, 0.25), (t, o, 1 - 2.0**-40)]
+    # An ordinary `b` and `y` near 1: `1 - w` underflows, `x` does not.
+    out += [(1.0, 0.1, 1 - 2.0**-53), (7.5, 0.1, 1 - 1e-16),
+            (0.3, 0.09, 1 - 4e-16), (1e-3, 0.05, 1 - 1e-9)]
+    # `w` underflows, `x = b w / a` does not.
+    out += [(1e-10, 3.0, math.exp(-715 * 5e-11)), (1e-12, 0.3, math.exp(-712 * 5e-13))]
+    return out + ROUND_TRIP
 
 
 def quantile(a, b, y):
@@ -186,11 +222,14 @@ def words(v):
     return total, (hi - total) + lo
 
 
-def bounds(v, eps_pair=(mp.mpf(2) ** -52, mp.mpf(2) ** -104), quantile_row=False):
+def bounds(v, eps_pair=(mp.mpf(2) ** -52, mp.mpf(2) ** -104), quantile_row=False,
+           kappa=0):
     if v == 0 or v == mp.inf or v >= mp.mpf(2) ** 1024:
         return 0.0, 0.0
     ln = abs(mp.log(v))
     scale = 64 * (1 + ln) ** 2 if quantile_row else 4 * (1 + ln)
+    # The rounding of the arithmetic, amplified by the condition number.
+    scale = max(scale, 4 * kappa)
     return tuple(float(scale * eps * v + 4 * TINY) for eps in eps_pair)
 
 
@@ -209,7 +248,8 @@ def rows():
         with mp.workdps(700):
             (x,) = quantile(a, b, y)
             hi, lo = words(x)
-            bound, bound_dd = bounds(x, quantile_row=True)
+            kappa = condition(a, b, y, x) if (a, b, y) in ROUND_TRIP else 0
+            bound, bound_dd = bounds(x, quantile_row=True, kappa=kappa)
         out.append(["fdtri", repr(a), repr(b), repr(y), repr(hi), repr(lo),
                     repr(bound), repr(bound_dd)])
     return out

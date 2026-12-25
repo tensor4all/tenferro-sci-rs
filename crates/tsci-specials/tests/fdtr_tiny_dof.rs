@@ -6,7 +6,7 @@
 use tsci_specials::{fdtr, fdtrc, fdtri, Real};
 
 const DATA: &str = include_str!("data/fdtr_tiny_dof.csv");
-const ROWS: usize = 2628;
+const ROWS: usize = 2763;
 
 struct Row {
     name: &'static str,
