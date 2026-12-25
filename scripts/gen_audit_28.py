@@ -466,9 +466,9 @@ def gen_zeta():
     small = [(2.0, -1024.5), (3.0, -1024.5), (2.0, down(-1024.0)), (2.0, up(-1024.0)), (3.0, down(-1024.0)), (7.0, -1500.5), (3.0, -2000.25), (3.0, -2000.75), (4.0, -1500.75), (5.0, -1500.4999999)]
     for s, q in small:
         both("zeta", [s, q], zeta_shift, 1e-13, dps=(90, 130), check=zeta_negative)
-    # Above the switch the direct sum is unchanged. At an odd s next to a
-    # half-integer q its terms cancel: the error is eps times
-    # sum |term| / |value| = 2 zeta(3, 1/2) / 4.8e-7 = 3.5e7.
+    # Above the switch, at an odd s next to a half-integer q, the direct sum
+    # cancels: its error is eps times sum |term| / |value| = 3.5e7. The paired
+    # sum of #318 is far more accurate (gen_zeta_half_integers.py).
     both("zeta", [3.0, -1023.5], zeta_shift, 3.5e7 * EPS, toldd=3.5e7 * 2.0**-105, dps=(90, 130), check=zeta_negative)
     for q in [(-1024.0, -(2.0**-60)), (-1024.0, 2.0**-60)]:
         row("zeta", "df64", [3.0, q], zeta_shift, 1e-29, dps=(90, 130), check=zeta_negative)

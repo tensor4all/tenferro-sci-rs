@@ -303,6 +303,8 @@ jobs:
         run: uv run scripts/gen_incomplete_beta_quadrature.py --check
       - name: Check the oracle against positive binomial sums
         run: uv run scripts/gen_incomplete_beta_reference.py --self-test
+      - name: Check the inverse references at a tiny shape
+        run: uv run scripts/gen_incomplete_beta_tiny_shape_reference.py --check
 
   chi-square-reference:
     name: chi-square reference data (SciPy 1.16.3)
@@ -430,6 +432,16 @@ jobs:
       - name: Check mathematical references and SciPy parity
         run: uv run scripts/gen_boxcox_reference.py --check
 
+  tsci-specials-wright-bessel-reference:
+    name: tsci-specials Wright function reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical references and SciPy parity
+        run: uv run scripts/gen_wright_bessel_reference.py --check
+
   tsci-specials-audit-28-reference:
     name: tsci-specials references of the remaining #28 rows (mpmath)
     if: inputs.tenferro == 'release'
@@ -439,6 +451,16 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check the mathematical references
         run: uv run scripts/gen_audit_28.py --check
+
+  tsci-specials-zeta-half-integers-reference:
+    name: tsci-specials zeta references near negative half-integers (mpmath)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mathematical references
+        run: uv run scripts/gen_zeta_half_integers.py --check
 
   tsci-specials-lbeta-ends-reference:
     name: tsci-specials references of lbeta and the ends of the range (mpmath)
