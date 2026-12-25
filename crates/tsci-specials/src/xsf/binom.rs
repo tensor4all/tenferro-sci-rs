@@ -111,8 +111,9 @@ fn next_to_pole(n: f64, k: f64) -> Option<f64> {
     }
     // The exact signed distance of n - k + 1 from the integer `a.round()`.
     let delta = (a - a.round()) + rounding;
-    // Below this the rounding costs less than about 2e-13 relative: xsf's path.
-    if delta.abs() > 0.01 || rounding.abs() <= 256.0 * f64::EPSILON * delta.abs() {
+    // Below this the rounding costs less than about 1e-12 relative, the size
+    // of xsf's own error through ln Γ there: keep xsf's path.
+    if delta.abs() > 0.01 || rounding.abs() <= 4096.0 * f64::EPSILON * delta.abs() {
         return None;
     }
     let s = if a.round() % 2.0 == 0.0 {
