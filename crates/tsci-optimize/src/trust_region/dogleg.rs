@@ -173,6 +173,9 @@ impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> DoglegState<V> {
     /// Passes `f` and the gradient at the point last asked by
     /// [`DoglegStep::Evaluate`]; the next [`ask`](Self::ask) says what is next.
     ///
+    /// A `grad` whose length differs from that of `x` stops the run with
+    /// [`Termination::NonFiniteValue`].
+    ///
     /// # Examples
     ///
     /// ```

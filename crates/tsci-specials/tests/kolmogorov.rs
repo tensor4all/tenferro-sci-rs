@@ -399,3 +399,314 @@ fn scipy_test_kolmogorov_regressions() {
 fn k_pow(n: i64) -> i32 {
     (n - 2) as i32
 }
+
+/// The double-double instances, in their own arithmetic, against the same
+/// mpmath rows and `kolmogorov_df64.csv` (inputs with a low word).
+#[cfg(feature = "xprec")]
+mod df64 {
+    use super::*;
+    use xprec::Df64;
+
+    fn dd(hi: f64, lo: f64) -> Df64 {
+        <Df64 as Real>::from_dd(hi, lo)
+    }
+
+    fn eval(name: &str, n: i64, x: Df64) -> Df64 {
+        match name {
+            "kolmogorov" => kolmogorov(x),
+            "kolmogc" => kolmogc(x),
+            "kolmogi" => kolmogi(x),
+            "kolmogci" => kolmogci(x),
+            "kolmogp" => kolmogp(x),
+            "smirnov" => smirnov(n, x),
+            "smirnovc" => smirnovc(n, x),
+            "smirnovi" => smirnovi(n, x),
+            "smirnovci" => smirnovci(n, x),
+            "smirnovp" => smirnovp(n, x),
+            _ => unreachable!(),
+        }
+    }
+
+    struct Row {
+        name: &'static str,
+        n: i64,
+        x: Df64,
+        want: Df64,
+    }
+
+    fn rows_of(name: &'static str) -> Vec<Row> {
+        rows(name)
+            .iter()
+            .map(|r| Row {
+                name,
+                n: r.n,
+                x: dd(r.x, 0.0),
+                want: dd(r.reference.0, r.reference.1),
+            })
+            .collect()
+    }
+
+    fn df64_rows() -> Vec<Row> {
+        include_str!("data/kolmogorov_df64.csv")
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| {
+                let f: Vec<&str> = l.split(',').collect();
+                assert_eq!(f.len(), 6, "{l}");
+                Row {
+                    name: NAMES.iter().find(|&&s| s == f[0]).unwrap(),
+                    n: if f[1].is_empty() {
+                        0
+                    } else {
+                        f[1].parse().unwrap()
+                    },
+                    x: dd(float(f[2]), float(f[3])),
+                    want: dd(float(f[4]), float(f[5])),
+                }
+            })
+            .collect()
+    }
+
+    /// `2^-106`.
+    const U: f64 = f64::EPSILON * f64::EPSILON / 4.0;
+
+    /// `64 u (4 + |ln |w||) |w|`.
+    fn relative(w: f64) -> f64 {
+        let w = w.abs();
+        if w == 0.0 {
+            0.0
+        } else {
+            64.0 * U * (4.0 + w.ln().abs()) * w
+        }
+    }
+
+    /// The bound on `|got - want|`, stated in the crate's mapping table.
+    fn bound(r: &Row) -> f64 {
+        let w = r.want.hi();
+        let floor = 4.0 * f64::from_bits(1);
+        if matches!(r.name, "kolmogi" | "kolmogci" | "smirnovi" | "smirnovci") {
+            // Condition number of the inverse at the reference, from the smaller
+            // tail `q` and the density there.
+            let q = r.x.hi().min((Df64::from(1.0) - r.x).hi());
+            if q == 0.0 {
+                // `p = 0` or `1`: an exact value.
+                return floor;
+            }
+            let slope = if r.name.starts_with("kolm") {
+                kolmogp(r.want).hi().abs()
+            } else {
+                smirnovp(r.n, r.want).hi().abs()
+            };
+            // A reference rounded to 1 (within 1e-150 of the root) has density
+            // 0: no conditioning term there.
+            let kappa = if slope == 0.0 && w == 1.0 {
+                0.0
+            } else {
+                relative(q) / (64.0 * U) / (w.abs() * slope)
+            };
+            assert!(kappa.is_finite(), "{}({}, {:e})", r.name, r.n, r.x.hi());
+            return 64.0 * U * w.abs() * (1.0 + kappa) + floor;
+        }
+        relative(w) + floor
+    }
+
+    /// The error as a fraction of the bound; infinite for a wrong class.
+    fn ratio(got: Df64, r: &Row) -> f64 {
+        let want = r.want.hi();
+        if want.is_nan() || want.is_infinite() {
+            return if refdata::same(got.hi(), want) {
+                0.0
+            } else {
+                f64::INFINITY
+            };
+        }
+        if !got.hi().is_finite() {
+            return f64::INFINITY;
+        }
+        if want == 0.0 {
+            // An exact zero, or a value below the smallest subnormal.
+            return if got.hi() == 0.0 { 0.0 } else { f64::INFINITY };
+        }
+        (got - r.want).hi().abs() / bound(r)
+    }
+
+    fn check(label: &str, all: Vec<Row>) {
+        let mut worst = [(0.0f64, 0i64, 0.0f64, 0.0f64, 0usize); 10];
+        let mut failures = Vec::new();
+        for r in all {
+            let got = eval(r.name, r.n, r.x);
+            let q = ratio(got, &r);
+            let i = NAMES.iter().position(|&s| s == r.name).unwrap();
+            worst[i].4 += 1;
+            if q > worst[i].0 {
+                worst[i] = (q, r.n, r.x.hi(), r.x.lo(), worst[i].4);
+            }
+            if q.is_nan() || q > 1.0 {
+                failures.push(format!(
+                    "{}({}, {:e} + {:e}) = {:e} + {:e}, want {:e} + {:e}: {q:.3e} of the bound",
+                    r.name,
+                    r.n,
+                    r.x.hi(),
+                    r.x.lo(),
+                    got.hi(),
+                    got.lo(),
+                    r.want.hi(),
+                    r.want.lo()
+                ));
+            }
+        }
+        for (name, w) in NAMES.iter().zip(worst) {
+            println!(
+                "{label} {name}: {} rows; max error/bound {:.3} at n = {}, x = {:e} + {:e}",
+                w.4, w.0, w.1, w.2, w.3
+            );
+        }
+        assert!(
+            failures.is_empty(),
+            "{} failures:\n{}",
+            failures.len(),
+            failures[..failures.len().min(40)].join("\n")
+        );
+    }
+
+    #[test]
+    fn mathematics_at_binary64_points() {
+        check(
+            "f64 points",
+            NAMES.iter().flat_map(|n| rows_of(n)).collect(),
+        );
+    }
+
+    #[test]
+    fn mathematics_at_double_double_points() {
+        check("Df64 points", df64_rows());
+    }
+
+    /// SciPy's special values, and the same non-finite values and zeros.
+    #[test]
+    fn special_values() {
+        for line in include_str!("data/kolmogorov_special_values.csv")
+            .lines()
+            .filter(|s| !s.starts_with('#'))
+        {
+            let f: Vec<_> = line.split(',').collect();
+            let n: i64 = if f[1].is_empty() {
+                0
+            } else {
+                f[1].parse().unwrap()
+            };
+            let x = float(f[2]);
+            let (want, scipy) = (float(f[3]), float(f[5]));
+            let got = eval(f[0], n, dd(x, 0.0)).hi();
+            if want.is_nan() || want.is_infinite() || want == 0.0 || want.abs() == 1.0 {
+                assert!(
+                    refdata::same(got, scipy),
+                    "{}({n}, {x:e}) = {got:e}, SciPy {scipy:e}",
+                    f[0]
+                );
+            } else {
+                assert!(
+                    (got - want).abs() <= 2.0 * f64::EPSILON * want.abs(),
+                    "{}({n}, {x:e}) = {got:e}, want {want:e}",
+                    f[0]
+                );
+            }
+        }
+        let nan = dd(f64::NAN, 0.0);
+        for name in NAMES {
+            assert!(eval(name, 5, nan).hi().is_nan(), "{name}(NaN)");
+        }
+    }
+
+    /// `f(f^-1(p)) = p` to the conditioning of `f` at the returned point.
+    #[test]
+    fn inverse_round_trips() {
+        let mut ps = vec![
+            dd(1e-300, 0.0),
+            dd(1e-100, 0.0),
+            dd(0.5, 1e-20),
+            dd(1.0, -1e-20),
+        ];
+        ps.extend((1..20).map(|i| dd(f64::from(i) / 20.0, 1e-19)));
+        // Small `smirnovc` = small `p` for `smirnovci`, next to 1 for `smirnovi`.
+        for p in [1e-12, 1e-3] {
+            ps.extend([dd(p, 0.0), Df64::from(1.0) - dd(p, 0.0)]);
+        }
+        let one = Df64::from(1.0);
+        let mut worst = 0.0f64;
+        let mut close = |name: &str, n: i64, x: Df64, side: Df64, slope: Df64, p: Df64| {
+            let q = p.hi().min((one - p).hi());
+            // A root at 1 or next to it may be unrepresentable.
+            let allowed = 64.0 * U * (x * slope).hi().abs()
+                + relative(q)
+                + relative(p.hi())
+                + 4.0 * f64::from_bits(1);
+            let error = (side - p).hi().abs();
+            worst = worst.max(error / allowed);
+            assert!(
+                error <= allowed,
+                "{name}({n}, {:e}): {error:e} > {allowed:e}",
+                p.hi()
+            );
+        };
+        for &p in &ps {
+            let x = kolmogi(p);
+            close("kolmogi", 0, x, kolmogorov(x), kolmogp(x), p);
+            let x = kolmogci(p);
+            close("kolmogci", 0, x, kolmogc(x), kolmogp(x), p);
+            // The last three have the region n d > 200, 2 n d^2 < 0.7.
+            for n in [
+                2i64,
+                3,
+                50,
+                1000,
+                100_000,
+                1_000_000,
+                10i64.pow(12),
+                i64::MAX,
+            ] {
+                let x = smirnovi(n, p);
+                if x != one {
+                    close("smirnovi", n, x, smirnov(n, x), smirnovp(n, x), p);
+                }
+                let x = smirnovci(n, p);
+                if x != one {
+                    close("smirnovci", n, x, smirnovc(n, x), smirnovp(n, x), p);
+                }
+            }
+        }
+        println!("round trips: max error/bound {worst:.3}");
+    }
+
+    /// The comparison rejects a result with an `f64`-sized error, a zero for a
+    /// subnormal reference and an infinity for a finite one.
+    #[test]
+    fn comparison_can_fail() {
+        for r in df64_rows() {
+            let w = r.want.hi();
+            if !w.is_finite() || w.abs() < 1e-270 {
+                continue;
+            }
+            assert!(ratio(r.want, &r) <= 1.0);
+            if r.name == "smirnovi" || r.name == "smirnovci" {
+                continue;
+            }
+            let wrong = r.want * dd(1.0, 1e-24);
+            assert!(
+                ratio(wrong, &r) > 1.0,
+                "{}({}, {:e})",
+                r.name,
+                r.n,
+                r.x.hi()
+            );
+            assert!(ratio(dd(f64::INFINITY, 0.0), &r) > 1.0);
+        }
+        let tiny = Row {
+            name: "smirnov",
+            n: 2,
+            x: dd(0.5, 0.0),
+            want: dd(f64::from_bits(0x19e0f), 0.0),
+        };
+        assert!(ratio(dd(0.0, 0.0), &tiny) > 1.0);
+    }
+}

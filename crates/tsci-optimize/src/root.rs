@@ -30,6 +30,11 @@
 //! (5 over 4 over 3 over 2). A run that reaches `max_nfev` can therefore report
 //! a slow-progress status. The callback limit holds either way.
 //!
+//! The Levenberg–Marquardt method follows MINPACK's order too: codes 1 to 3
+//! first, then 8 over 7 over 6 over 5. A run that reaches `max_nfev` can
+//! therefore report that a tolerance is too small. Codes 6 to 8 need `ftol`,
+//! `xtol` or `gtol` below machine epsilon.
+//!
 //! When the Jacobian at `x0` is singular, rounding in its QR factors decides
 //! the first step. The path, the root reached and `nfev` can then differ from
 //! SciPy's, and change with a one-ulp change of `x0` in either library. When

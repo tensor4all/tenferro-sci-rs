@@ -5,6 +5,7 @@ use super::elementary::{cospi, sinpi};
 use super::{add, div, div_tiny, ldexp, ln, mul, sqrt};
 use crate::real::{c, k, Real};
 mod binary64;
+pub(crate) mod second_kind;
 // INVARIANT: independently generated two-word coefficients retain their digits.
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod tables;
@@ -19,7 +20,7 @@ pub(super) fn exp<T: Real>(x: T) -> T {
         x.exp()
     }
 }
-fn gamma_parts<T: Real>(mu: T) -> (T, T) {
+pub(super) fn gamma_parts<T: Real>(mu: T) -> (T, T) {
     let z = mu * mu;
     let mut even = T::zero();
     let mut odd = T::zero();
@@ -31,7 +32,7 @@ fn gamma_parts<T: Real>(mu: T) -> (T, T) {
     }
     (even, odd)
 }
-fn sinc<T: Real>(z: T) -> T {
+pub(super) fn sinc<T: Real>(z: T) -> T {
     let zz = -z * z;
     let mut t = T::one();
     let mut s = t;
@@ -44,7 +45,7 @@ fn sinc<T: Real>(z: T) -> T {
     }
     s
 }
-fn sinhc<T: Real>(z: T) -> T {
+pub(super) fn sinhc<T: Real>(z: T) -> T {
     if z.abs() > k(0.5) {
         return div(z.sinh(), z);
     }
@@ -395,6 +396,12 @@ fn positive<T: Real>(v: T, x: T, need_y: bool, weight: T) -> (T, T) {
     };
     (j, out)
 }
+
+/// [`binary64::yv`], the two-word `Y_v(x)` in `f64` for large arguments.
+pub(crate) fn yv_binary64(v: f64, x: f64) -> f64 {
+    binary64::yv(v, x)
+}
+
 pub(crate) fn jv<T: Real>(v: T, x: T) -> T {
     if v.is_nan() || x.is_nan() || x.is_infinite() {
         return T::nan();

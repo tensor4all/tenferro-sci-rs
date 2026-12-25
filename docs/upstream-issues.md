@@ -439,6 +439,9 @@ Design limits of xsf's `cephes/kolmogorov.h`, kept by the port
   `exp(-π²/(8x²))` underflows). The true values there are subnormal, below
   1e-317 in magnitude (`kolmogc(0.04066637540590976) = 6.4e-323`).
 
+These are limits of the `f64` path only. The `Df64` path
+(`src/generic/kolmogorov.rs`) has its own algorithms and bounds.
+
 ## xprec: `Df64::ln` and `ln_1p` return NaN for `x >= 2^1023`
 
 - **Affects:** xprec 0.2.3, `Df64::ln` and `Df64::ln_1p` for finite arguments
@@ -2787,7 +2790,23 @@ CPython 3.12. None is reported upstream.
 - **Evidence:** mpmath 1.3.0 gives `Y_0'(z0) = 0.8794208024971948`. `Y_0` rises from `-∞` through its
   first zero, so the derivative there is positive. `y1_zeros` and `y1p_zeros` have the right sign.
 - **Upstream:** not reported.
-- **Here:** `y0_zeros` returns `Y_0'(z0)` (`tests/bessel_zeros.rs`, against mpmath).
+- **Complex zeros:** `y0_zeros(nt, complex=True)` has the same sign error: at
+  `z0 = -2.4030166 + 0.5398823i` it gives `0.1007477 - 0.8819677i`, which is `Y_1(z0)`.
+- **Here:** `y0_zeros` and `y0_complex_zeros` return `Y_0'(z0)` (`tests/bessel_zeros.rs`,
+  `tests/complex_y_zeros.rs`, against mpmath).
+
+## SciPy 1.16.3: the first complex zero of `Y_1'` has a positive real part (#99)
+
+- **Affects:** the documentation of `scipy.special.y1p_zeros(nt, complex=True)` (likewise
+  `y0_zeros` and `y1_zeros`): "only the complex zeros with negative real part and positive
+  imaginary part".
+- **Observed:** `y1p_zeros(1, complex=True)` returns `0.5767851 + 0.9039848i`. The value is
+  right; the sentence is not.
+- **Evidence:** mpmath 1.3.0 gives a zero of `Y_1'` there, and the argument principle counts it as
+  the first one in the upper half plane
+  (`scripts/gen_complex_y_zeros_reference.py --self-test`).
+- **Upstream:** not reported.
+- **Here:** `y1p_complex_zeros` returns it and says so.
 
 ## SciPy 1.16.3 and scipy/xsf: `itstruve0`, `it2struve0`, `itmodstruve0` lose accuracy at moderate and large `x`
 
@@ -2883,3 +2902,229 @@ CPython 3.12. None is reported upstream.
 - **Upstream:** not reported.
 - **Here:** `riccati_jn` and `riccati_yn` return the values, `±inf` at `x = 0` and on overflow, and
   NaN at `x = ±inf` (`tests/riccati_bessel.rs`).
+
+## SciPy 1.16.3 / scipy/xsf: `iv(v, 0)` has the wrong sign of infinity for some negative `v` (#13)
+
+- **Affects:** `tsci_specials::{iv}` at `x = 0`.
+- **Example:** `scipy.special.iv(-1.5, 0.0)` is `+inf`. `I_v(x)` behaves as
+  `(x/2)^v / Gamma(v + 1)` and `Gamma(-0.5) < 0`, so the limit is `-inf`
+  (mpmath 1.3.0: `besseli(-1.5, mpf("1e-30"))` is about `-7.98e44`).
+- **Cause:** Cephes `iv` returns `+inf` for every negative non-integer order at
+  zero.
+- **Upstream:** not reported.
+- **Here:** `iv` follows SciPy (`+inf`), in `f64` and `Df64`.
+
+## SciPy 1.16.3 / scipy/xsf: real-argument `iv`, `ive`, `kv`, `kve` at the range limits (#13)
+
+- **Affects:** `tsci_specials::{iv, ive, kv, kve}` in `f64` (`Df64` is not
+  affected). References: mpmath 1.3.0 and Arb
+  (`scripts/gen_bessel_ik_real_reference.py`). Not reported upstream.
+- **AMOS range limits.** `kv(0, 1e-310)` is `inf` (713.917...), `kv(171.5, 2.0)`
+  is `inf` (4.71e307), `ive(171.5, 2.0)` is 0 (8.37e-312), `ive(-50.5, 1e-10)`
+  is NaN (`+inf`). AMOS declares overflow or underflow below the limits of
+  `f64`, and refuses arguments under `1000 * f64::MIN_POSITIVE`.
+- **`kv` shortcut.** xsf returns 0 for `x > 710 (1 + abs(v))`:
+  `kv(0, 713)` is 1.0459e-311 (the complex `kv` of xsf returns it).
+- **AMOS precision.** `kve(1e6, 1e12)` in xsf is off by a relative 5e-11
+  (SciPy 1.16.3 gives NaN).
+- **Largest arguments.** All four are NaN at `(1.5e308, 1.5e308)` (`inf`, 0, 0,
+  `inf`), and `iv(0.5, 8e307)` is NaN (`inf`).
+- **Cephes `iv`.** `iv(100, 1e300)` is NaN (`inf`). For subnormal `x`,
+  `iv(1e-300, 5e-324)` is NaN in SciPy (1; `0.5 * x` underflows).
+- **Here:** where the arguments are beyond the range of the port
+  (`src/bessel_ik_range.rs`: `abs(x) < 1000 * f64::MIN_POSITIVE`,
+  `max(abs(v), abs(x)) > 32767` or a leading exponent beyond `±690` for `ive`,
+  `kv`, `kve`; `abs(x) > 1e150` for `iv`), `f64` evaluates
+  the crate's `Df64` algorithm, which gives the values above. The differing
+  inputs of the reference rows are listed in
+  `tests/data/bessel_iv_kv_scipy_differences.csv`. The subnormal `x` case of
+  `iv` is computed without halving `x`.
+  At `kve(1000, 1e6)` and `kve(-1000.5, 1e6)` SciPy is only about `5e-14` and
+  `1.2e-13` off, inside the mathematical bound; the parity test names these two
+  as exceptions.
+
+## SciPy 1.16.3 / scipy/xsf: `ive` of a negative non-integer order loses the `K` term (#13)
+
+- **Example:** `scipy.special.ive(-1000.5, 662.7434193)` is `9.439e-291`; the
+  value is `7.2112e-290` (mpmath / Arb, DLMF 10.27.2).
+- **Cause:** xsf's `cyl_bessel_ie` multiplies `e^x K` by `exp(-2x)`, which is 0
+  for `x > 373` although the product is representable.
+- **Upstream:** not reported.
+- **Here:** `ive` applies `exp(-x)` twice for a real argument (`complex::ive` is
+  unchanged).
+
+## scipy/xsref: two `cyl_bessel_i` rows hold SciPy's `inf` near overflow (#13)
+
+- **Rows** (`fallback` set, xsref `c5fde949`): `(v, x) = (2081,
+  -1810.0189399960286)` holds `-inf`, the value is `-8.59694064874734e306`;
+  `(-1770.2462270665908, 1611.000032729132)` holds `inf`, the value is
+  `2.39196426878278e307`.
+- **Evidence:** the power series DLMF 10.25.2 at the signed order and Debye's
+  expansions 10.41.3-4 (with 10.27.2) agree to 30 digits at 60 and 120 digits;
+  for the first row mpmath's `besseli` and Arb give the same.
+- **Upstream:** not reported.
+- **Here:** the port returns the finite values. The rows are kept; the xsref
+  comparison names them as its two exceptions and checks the finite values.
+
+## scipy/xsref: eight `cyl_bessel_i` rows hold SciPy's NaN where `I_v` overflows (#13)
+
+- **Rows** (xsref `c5fde949`): `v` = `±1e100` or `±3.162277660168379e50` with
+  `x = ±8.98846567431105e307`. The table holds NaN; the value is `inf`.
+- **Upstream:** not reported.
+- **Here:** `f64` returns `inf` (Cephes `iv` is left for the `Df64` algorithm at
+  these arguments). The rows are kept; they are named exceptions of the `f64`
+  comparison with this table, which check for `+inf`.
+
+## SciPy 1.16.3: `erf_zeros`, `fresnel_zeros` and the single Fresnel zeros return NaN for large counts (#99)
+
+- **Sources:** SciPy v1.16.3 `scipy.special.erf_zeros`, `fresnelc_zeros`, `fresnels_zeros`
+  (`fresnel_zeros` calls the last two), which are xsf's `specfun::cerzo` (`specfun/specfun.h`)
+  and `fcszo` (`fresnel.h`) at SciPy's pin `33768a09623689efdf7bcaf0afa167341dda0758`.
+  Observed on Linux x86_64 with the published wheel. Not reported upstream.
+- **`erf_zeros(nt)`:** NaN from the 77th zero on (`erf_zeros(100)` has 24 NaN entries). The zeros
+  before are within `1e-14` relative of mpmath.
+- **`fresnelc_zeros(nt)`, `fresnels_zeros(nt)`:** NaN from the 332nd zero on (`nt = 400`: 69 NaN
+  entries). No error or warning is raised in either case.
+- **Cause:** not traced. Both routines deflate the earlier zeros by products of differences,
+  which grow with the index and also make the work cubic in `nt`.
+- **Here:** `src/erf_zeros.rs` computes each zero on its own from the branch of a logarithmic
+  equation; `tests/erf_zeros.rs` checks up to `n = 100000` against mpmath.
+
+## SciPy 1.16.3: `itj0y0`, `it2i0k0`, `itairy` are wrong at moderate `x`, and several integrals fail at the ends
+
+- **Affects:** SciPy 1.16.3 `scipy.special.itj0y0`, `it2i0k0`, `itairy` (and, with fewer digits
+  lost, `iti0k0`, `it2j0y0`). The kernels are Zhang and Jin's `specfun` routines through xsf.
+- **Evidence** (values from `scripts/gen_bessel_integrals_reference.py`, mpmath 1.3.0):
+  - `itj0y0(30.0)` is `(-6545878365.2, -8967886612.3)`; the integrals are
+    `(0.8842490888254749, 0.08822971194803665)`. Already wrong at 20.5.
+  - `it2i0k0(15.0)[1]` is `9.0055e-8`, value `5.9836e-9`; `it2i0k0(40.0)` is
+    `(387240528589932.56, 8.098e-19)`, values `(387326525512364.4, 2.0242e-20)`.
+  - `itairy(9.25)[0]`, `∫Ai`, is `-2.2924`; the value is `0.33333333296339557`. At 8 it is
+    `0.2379` for `0.33333331724`. Below `abs(x) = 9.25` about 8 digits are right even at 1
+    (`itairy(1)[0]` is `0.2363173285`, value `0.2363173419`).
+  - At the ends: `it2j0y0(0)[1]` is `-1e300` and `it2i0k0(0)[1]` is `1e300` for `∓∞`;
+    `iti0k0(5e-324)[1]` is NaN (value `3.7e-321`); most integrals are NaN at `±inf`, and
+    `itairy(1e300)` returns NaN for three of the four.
+- **Upstream:** xsf `d3b3d44` has regression tests with the right values of `it1j0y0` up to 50,
+  of `it2i0k0` to `1e-6` and of `itairy` at infinity (xsf#448). The rest: not reported.
+- **Here:** independent algorithms, `16 ε` for every `x` (`src/generic/bessel_integrals.rs`), the
+  limits at infinity, and `∓∞` at 0. Odd integrals keep the sign of a zero argument (SciPy returns
+  `+0` from `itj0y0(-0.0)` and `iti0k0(-0.0)`). `tests/bessel_integrals.rs` compares with SciPy
+  only where SciPy is right, to its accuracy.
+
+## scipy/xsref: tables of `it2j0y0` and `it2i0k0` with inaccurate values
+
+- **Affects:** xsref `c5fde949`, `scipy_special_tests/it2j0y0` and `it2i0k0`.
+- **Evidence:** the second output of `it2j0y0` is `-18115.550314067244` at 10, where
+  `∫_10^∞ Y_0(t)/t dt` is `-0.02298793356465965`; its tolerance, 1.0, accepts any small value.
+  The `it2i0k0` rows are all marked `fallback`, with tolerance 0: at 10 they hold
+  `(340.81536680407874, 1.562928193088453e-06)` where the values are
+  `(340.81536680408095, 1.5629281430764054e-06)`.
+- **Upstream:** not reported.
+- **Here:** `tests/bessel_integrals.rs` lists the three rows that are off by more than their
+  tolerance and checks them against mpmath only.
+
+## mpmath 1.3.0: `float()` of a subnormal `mpf` rounds twice
+
+- **Affects:** mpmath 1.3.0 `float(mpf)` below `2^-1022`.
+- **Evidence:** `float(mp.mpf(2)**-1074 * (mp.mpf('2.5') + mp.mpf(2)**-60))` is
+  `2 * 2^-1074`; the nearest `f64` is `3 * 2^-1074`.
+- **Upstream:** not reported.
+- **Here:** `scripts/gen_bessel_integrals_reference.py` rounds subnormal references from the
+  integer number of `2^-1074`.
+
+## SciPy 1.16.3 / scipy/xsf: real-argument `yv` and `yve` (#13)
+
+- **Sources:** SciPy 1.16.3 (xsf `33768a09623689efdf7bcaf0afa167341dda0758`)
+  and scipy/xsf `92888e60c07b78ee6c6709b1d50a4f6079abf43d`, `cyl_bessel_y`
+  and `cyl_bessel_ye`. References: Arb and mpmath
+  (`scripts/gen_yv_reference.py`, `tests/data/yv/`). **Not reported.**
+- **Parity list:** every input where SciPy fails the mathematical check is in
+  `crates/tsci-specials/tests/data/yv/scipy_differences.csv`, with what SciPy
+  returns.
+- **Finite values returned as infinity:** AMOS overflows above about `1e304`
+  and for every `x` below about `2.2e-305`: `yv(0, 1e-307)` is `-inf`, the
+  value is `-450.096...`; `yv(171.5, 2)` is `-inf`, the value is `-3.036e307`.
+- **Reflection of that infinity:** `yv(-0.5, 1e-310)` is `-4.886e138`, the
+  value is `7.979e-156`; `yv(-171.5, 2)` is `-8.19e293`, the value `-6.11e-311`.
+- **`yv(-n - 1/2, 0)`** is an infinity, from the rounding of `cos(pi v)`; the
+  limit is `(-1)^n 0`.
+- **`yve` overflow has the wrong sign** in SciPy 1.16.3: `yve(10.25, 1e-100)`
+  is `+inf`, the value is negative and xsf `92888e60` returns `-inf`.
+- **Zero or NaN for finite values:** `yv(100.5, 1e9)` is `-0.0`, the value is
+  `-2.1141e-5`; `yv` and `yve` are NaN or zero at many large or tiny
+  arguments.
+- **AMOS flushes `J` early for a negative order:** the scaled reflection gives
+  `yve(-700.5, 203.25...) = 0` where the value is about `4e-292`.
+- **Here:** `f64` follows AMOS inside its range and evaluates the crate's own
+  algorithm outside it (`src/bessel_y_range.rs`).
+- **Kept from upstream:** `yv` and `yve` are NaN at `x = +inf` (the limit is
+  0) and `yve(v, 0)` is NaN.
+- **xsref `cyl_bessel_y`:** 84 rows hold NaN where the value is `-inf`, and 10
+  rows (large orders at `x = 36367.9...`) differ from the reference by up to a
+  relative `4e-11`. The test names these rows and compares them with the
+  reference.
+
+## SciPy 1.16.3: complex zeros of `Y_0`, `Y_1` and `Y_1'` lose accuracy just above `abs(z) = 12` (#99)
+
+- **Affects:** SciPy 1.16.3 `scipy.special.y0_zeros`, `y1_zeros`, `y1p_zeros` with
+  `complex=True` (the real zeros go through the same code). Its xsf
+  (`33768a09623689efdf7bcaf0afa167341dda0758`, `include/xsf/specfun/specfun.h`, `cy01`) has
+  coefficient tables for `abs(z) > 12` without their exponents.
+- **Observed:** against mpmath, `y0_zeros` 5 to 7, `y1_zeros` 5 to 7 and `y1p_zeros` 6 to 8 are
+  off by more than `1e-10` relative: up to `1.6e-9` in the zeros and `5.5e-9` in the values.
+- **Evidence:** `scripts/gen_complex_y_zeros_reference.py`, `tests/data/complex_y_zeros*.csv`
+  (mpmath 1.3.0 at two precisions).
+- **Upstream:** fixed in scipy/xsf by `92888e60c07b78ee6c6709b1d50a4f6079abf43d` or earlier
+  (`tests/xsf_tests/test_cyzo.cpp` tests it); SciPy 1.16.3 does not have the fix.
+- **Here:** not translated; `tests/complex_y_zeros.rs` checks against mpmath and names these rows
+  in its SciPy parity test.
+
+## SciPy 1.16.3: real `yvp`, `ivp`, `kvp` (#99)
+
+- **Source:** SciPy v1.16.3 (`b9105ccc2237f57acb1060202cd77f6dd264fb34`),
+  `scipy/special/_basic.py`, `_bessel_diff_formula`. References: Arb and mpmath
+  (`scripts/gen_bessel_derivative_reference.py`,
+  `tests/data/bessel_derivatives_real.csv`, column `scipy_ok`). **Not
+  reported.** The errors of `yv`, `iv`, `kv` above propagate into the sums;
+  the following come from the sum itself.
+- **Rounded shifted order:** the term of order `v - n + 2i` uses the order
+  rounded twice, as `(v - n) + 2i`, and a term is lost next to integers and
+  half-integers even where `v + (2i - n)` is exact. `ivp(1e-17, 1e-8, 1)` is `5e-9`, the value is `6e-9`;
+  `ivp(1e-17, 1e-300, 2)` is `0.5`, the value is `-inf`;
+  `yvp(-0.5000000000000001, 1e-12, 1)` has a relative error of `3.5e-4`.
+- **Infinite terms:** a term that overflows makes the sum NaN or infinite
+  although the derivative is finite (`ivp(-10.25, 4.45256e-23, 3)` is `-inf`,
+  the value is `-3.5439...e307`) or a definite infinity (`yvp(0, 1e-300, 6)` is
+  NaN, the value is `-inf`).
+- **Weights:** the binomial weights are divided by `2^n` only after the sum,
+  so large `n` overflows: `kvp(0, 500, 1023)` is `-inf`, the value is
+  `-5.33...e-128`.
+- **`ivp` at `x = 0`:** `ivp(0.5, 0, 2)` is `+inf`, the limit is `-inf`
+  (`iv(v, 0)` is `+inf` for every negative non-integer `v`).
+- **Here:** the shifted order is formed with one rounding, the unrounded order
+  is used where that one matters, a sum with an
+  infinite term is formed again from scaled terms, and `ivp` takes the sign of
+  the limit at 0.
+
+## SciPy 1.16.3: `trust-exact` returns a zero step when `‖H‖∞` overflows (#296)
+
+- **Affects:** `scipy.optimize.minimize(method="trust-exact")` in SciPy 1.16.3
+  (commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`), a Hessian with finite
+  entries of which an absolute row sum is above `f64::MAX`.
+- **Evidence:** `f(x) = x·Hx/2 - b·x` from `x0 = 0` with
+  `H = s [[1e308, 9e307], [9e307, 1e308]]` and `b = s (1e300, 0)`. The
+  minimizer, about `(5.263e-8, -4.737e-8)`, does not depend on `s`. At
+  `s = 0.25` SciPy reaches it in one iteration (status 2). At `s = 1` it
+  returns `x = (0, 0)` with `nit = 0`, status 2.
+- **Cause:** in `scipy/optimize/_trustregion_exact.py`, `hess_inf =
+  norm(hess, inf)` is `inf`, so `CLOSE_TO_ZERO = n·eps·hess_inf` is `inf` and
+  every gradient counts as zero.
+- **Upstream:** not reported.
+- **Below that threshold:** intermediates of the subproblem solve still
+  overflow (the squares summed after a failed Cholesky factorization, and
+  `λ·Δ²`). This was observed in this crate's solver before it divided those
+  Hessians too, for `‖H‖∞` from about `2^976`: an error, or a step that does not
+  decrease the model. SciPy's solver was not tested there.
+- **Here:** `trust-exact` solves a finite Hessian with `‖H‖∞` above `2^960` as
+  `H / 2^128` with `g / 2^128`, which has the same minimizer.

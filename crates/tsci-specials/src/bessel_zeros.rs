@@ -168,7 +168,7 @@ fn zero(kind: Kind, n: u64, k: usize) -> f64 {
     x
 }
 
-fn collect<T>(nt: usize, f: impl Fn(usize) -> T) -> Result<Vec<T>, BesselZerosError> {
+pub(crate) fn collect<T>(nt: usize, f: impl Fn(usize) -> T) -> Result<Vec<T>, BesselZerosError> {
     if nt == 0 {
         return Err(BesselZerosError::InvalidCount(nt));
     }
@@ -332,8 +332,8 @@ fn zeros_and_values(
 /// function returns `Y_0'(z)`.
 ///
 /// SciPy returns both as complex arrays, with zero imaginary parts; here they are real. The
-/// complex zeros (`complex=True`) are not available. The accuracy of the zeros is that of
-/// [`yn_zeros`]; the values are within `16 ε` relative.
+/// complex zeros (`complex=True`) are [`y0_complex_zeros`](crate::y0_complex_zeros). The accuracy
+/// of the zeros is that of [`yn_zeros`]; the values are within `16 ε` relative.
 ///
 /// # Errors
 ///

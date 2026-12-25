@@ -46,6 +46,23 @@ const K_EASY: f64 = 0.1;
 const K_HARD: f64 = 0.2;
 const EPS: f64 = f64::EPSILON;
 
+/// A finite Hessian with `‖H‖∞` above this, 2⁹⁶⁰, is divided by
+/// [`HUGE_HESSIAN_SCALE`] before the solve, and so is `g`.
+///
+/// Above `f64::MAX`, `‖H‖∞` itself overflows, and with it the threshold below
+/// which the gradient counts as zero. Below that, intermediates of the solve
+/// still overflow: the squares that a failed factorization sums, and `λ·Δ²`. On
+/// random problems with finite row sums, the first solve that failed only for
+/// this reason had `‖H‖∞` near 2⁹⁷⁶, and the first one that succeeded with other
+/// bits near 2¹⁰⁰⁵, some of them with a step that did not decrease the model.
+/// 2⁹⁶⁰ is below both. Just under it, `a²/d` with a pivot `d` at rounding level,
+/// about `2⁵³ a ≤ 2¹⁰¹³`, still fits in an `f64`, and so does `‖H‖∞·Δ²` for
+/// `Δ` up to 2³¹. Two such pivots in a row would not; none was seen there.
+const HUGE_HESSIAN_THRESHOLD: f64 = f64::from_bits((1023 + 960) << 52);
+
+/// 2¹²⁸, what a huge Hessian is divided by (see [`HessianData::new`]).
+const HUGE_HESSIAN_SCALE: f64 = f64::from_bits((1023 + 128) << 52);
+
 /// Limit on the damping updates of one subproblem solve. A normal solve takes
 /// a handful; reaching the limit means that rounding keeps λ from converging.
 const MAX_DAMPING_UPDATES: usize = 1000;
@@ -98,9 +115,14 @@ enum Phase {
 }
 
 /// Precomputed Hessian data (SciPy's `IterativeSubproblem.__init__`).
+///
+/// Every field but `scale` describes `H / scale`. `scale` is 1 unless a finite
+/// `H` has `‖H‖∞` above [`HUGE_HESSIAN_THRESHOLD`]; see [`new`](Self::new).
 #[derive(Clone, Debug)]
 struct HessianData {
-    /// Column-major n×n Hessian.
+    /// What `H` was divided by: 1 or [`HUGE_HESSIAN_SCALE`].
+    scale: f64,
+    /// Column-major n×n `H / scale`.
     h: Vec<f64>,
     /// Gershgorin lower bound on eigenvalues.
     gershgorin_lb: f64,
@@ -117,8 +139,52 @@ struct HessianData {
 }
 
 impl HessianData {
+    /// The data of `H`, or of `H / 2¹²⁸` where every entry is finite and
+    /// `‖H‖∞` is above [`HUGE_HESSIAN_THRESHOLD`], an overflowing row sum
+    /// included.
+    ///
+    /// The subproblem for `H / s` and `g / s` has the same minimizer, with the
+    /// damping factor divided by `s`. `s` is a power of four, which divides
+    /// exactly, also under the square roots of the Cholesky factorization.
+    ///
+    /// Headroom: the row sums need only `s ≥ 4n`, but a failed factorization
+    /// sums squares `l_kj²`, about `a²/d` for an entry `a` and an earlier pivot
+    /// `d`, in [`singular_leading_submatrix`]. A pivot at rounding level,
+    /// `d ≈ 2⁻⁵³ a`, gives `2⁵³ a`, and two such pivots in a row `2¹⁰⁶ a`.
+    /// With `a ≤ MAX / s`, `s = 2¹²⁸` admits both.
+    ///
+    /// Cost: what becomes subnormal is rounded, which takes a value below
+    /// `2⁻⁸⁹⁴` in `H` or `g`. The largest entry of `H` is above `2⁹⁶⁰ / n`, so
+    /// that is more than `2¹⁸⁵⁴/n` times smaller, far below the rounding level
+    /// of the factorization and of the threshold for a negligible gradient.
+    /// Only a block of `H` decoupled from the large entries could tell, one
+    /// with entries below `2⁻⁸⁹⁴` next to rows that sum above `2⁹⁶⁰`.
+    /// [`solve_exact`] divides `g`, and [`product`](Self::product) restores the
+    /// scale of `H·p`.
     fn new(h: &[f64], n: usize) -> Self {
-        let (gershgorin_lb, gershgorin_ub) = gershgorin_bounds(h, n);
+        let data = Self::of(h.to_vec(), n);
+        if data.hess_inf <= HUGE_HESSIAN_THRESHOLD || !h.iter().all(|v| v.is_finite()) {
+            return data;
+        }
+        let mut scaled = data.h;
+        scaled.scale(&mut (), HUGE_HESSIAN_SCALE.recip());
+        Self {
+            scale: HUGE_HESSIAN_SCALE,
+            ..Self::of(scaled, n)
+        }
+    }
+
+    /// `H·p` of the unscaled Hessian.
+    fn product(&self, p: &[f64]) -> Vec<f64> {
+        let mut hp = dense::product(&self.h, p);
+        if self.scale != 1.0 {
+            hp.scale(&mut (), self.scale);
+        }
+        hp
+    }
+
+    fn of(h: Vec<f64>, n: usize) -> Self {
+        let (gershgorin_lb, gershgorin_ub) = gershgorin_bounds(&h, n);
         let mut hess_inf: f64 = 0.0;
         let mut hess_fro: f64 = 0.0;
         let mut min_diag: f64 = f64::INFINITY;
@@ -140,7 +206,8 @@ impl HessianData {
         hess_fro = hess_fro.sqrt();
         let close_to_zero = (n as f64) * EPS * hess_inf;
         Self {
-            h: h.to_vec(),
+            scale: 1.0,
+            h,
             gershgorin_lb,
             gershgorin_ub,
             hess_inf,
@@ -165,8 +232,22 @@ fn gershgorin_bounds(h: &[f64], n: usize) -> (f64, f64) {
         for j in 0..n {
             row_sum += h[i + j * n].abs();
         }
-        let lower = diag + diag_abs - row_sum;
-        let upper = diag - diag_abs + row_sum;
+        // [`HessianData`] divides a finite H with entries this large before it
+        // uses these bounds, so a solve no longer depends on the next branch.
+        // SciPy's order of operations, except where `diag ± |diag|` overflows
+        // (`|diag| > MAX/2`) although the row sum does not: there `|diag|`
+        // leaves the row sum first.
+        let huge = diag_abs > f64::MAX / 2.0 && row_sum.is_finite();
+        let lower = if huge && diag > 0.0 {
+            diag - (row_sum - diag_abs)
+        } else {
+            diag + diag_abs - row_sum
+        };
+        let upper = if huge && diag < 0.0 {
+            diag + (row_sum - diag_abs)
+        } else {
+            diag - diag_abs + row_sum
+        };
         if lower < lb {
             lb = lower;
         }
@@ -648,7 +729,7 @@ impl<V: Vector + AsRef<[f64]> + AsMut<[f64]>> TrustExactState<V> {
             }
         };
         self.previous_solve = Some((step.lambda_lb, radius));
-        let hp = dense::vector_like(&outer.x, &dense::product(&hd.h, &step.p));
+        let hp = dense::vector_like(&outer.x, &hd.product(&step.p));
         let p = dense::vector_like(&outer.x, &step.p);
         if outer.propose(ctx, &p, &hp, step.hits_boundary) {
             self.phase = Phase::EvaluateTrial;
@@ -674,6 +755,8 @@ impl Cholesky {
     /// Factorizes `H + λI`; `Err` holds the 0-based index of the first
     /// non-positive pivot (LAPACK's `info - 1`).
     fn factor(&mut self, h: &[f64], lambda: f64) -> Result<(), usize> {
+        #[cfg(test)]
+        scipy_cases::record_factor(lambda);
         let n = self.l.nrows();
         self.l.copy_from(MatRef::from_column_major_slice(h, n, n));
         for i in 0..n {
@@ -730,7 +813,8 @@ impl Cholesky {
 struct ExactStep {
     p: Vec<f64>,
     hits_boundary: bool,
-    /// The final lower bound on the damping factor.
+    /// The final lower bound on the damping factor, divided by the
+    /// [`HessianData::scale`] of the solve.
     lambda_lb: f64,
 }
 
@@ -762,8 +846,8 @@ fn increased(lambda: f64, next: f64, nudge: &mut f64) -> f64 {
 }
 
 /// Solves the trust-region subproblem nearly exactly (SciPy's
-/// `IterativeSubproblem.solve`). `known_lb` is a lower bound on the damping
-/// factor from an earlier solve at the same iterate, or 0.
+/// `IterativeSubproblem.solve`). `g` and `g_norm` are of the unscaled problem.
+/// `known_lb` is the `lambda_lb` of an earlier solve with the same `hd`, or 0.
 ///
 /// SciPy's loop has no iteration limit and repeats forever once rounding keeps
 /// λ from changing. Safeguards make this one finite; none acts while λ
@@ -787,9 +871,12 @@ fn solve_exact(
     chol: &mut Cholesky,
 ) -> Result<ExactStep, Termination> {
     let ctx = &mut ();
+    let (k_easy, k_hard) = stop_criteria();
     let n = g.len();
+    // From here on H, g and λ are all divided by `hd.scale`; p is unchanged.
     let mut neg_g = g.to_vec();
-    neg_g.scale(ctx, -1.0);
+    neg_g.scale(ctx, -hd.scale.recip());
+    let g_norm = g_norm / hd.scale;
 
     // Initial bounds and damping factor (SciPy's _initial_values).
     let mut lambda_ub =
@@ -840,7 +927,7 @@ fn solve_exact(
                     let relative_error = (step_len * step_len * s_min * s_min)
                         / (quadratic_term + lambda * radius * radius);
                     lambda_ub = lambda;
-                    if relative_error > K_HARD {
+                    if relative_error > k_hard {
                         lambda_lb = lambda_lb.max(lambda - s_min * s_min);
                         factored = chol.factor(&hd.h, lambda_new);
                         if factored.is_ok() {
@@ -852,7 +939,7 @@ fn solve_exact(
                     }
                     // Hard case; also taken when the bounds have collapsed onto
                     // this λ, so that no better one can be represented.
-                    if relative_error <= K_HARD || lambda >= lambda_ub {
+                    if relative_error <= k_hard || lambda >= lambda_ub {
                         p.axpy(ctx, step_len, &z_min);
                         return Ok(ExactStep {
                             p,
@@ -861,7 +948,7 @@ fn solve_exact(
                         });
                     }
                 } else {
-                    if (p_norm - radius).abs() / radius <= K_EASY {
+                    if (p_norm - radius).abs() / radius <= k_easy {
                         return Ok(ExactStep {
                             p,
                             hits_boundary: true,
@@ -882,7 +969,7 @@ fn solve_exact(
                     });
                 }
                 let (s_min, mut z_min) = estimate_smallest_singular_value(&chol.lower(), n);
-                if radius * radius * s_min * s_min <= K_HARD * lambda * radius * radius {
+                if radius * radius * s_min * s_min <= k_hard * lambda * radius * radius {
                     z_min.scale(ctx, radius);
                     return Ok(ExactStep {
                         p: z_min,
@@ -1146,6 +1233,21 @@ mod tests {
         assert!(solved > 500, "{solved}");
     }
 
+    #[test]
+    fn a_diagonal_above_half_of_max_gives_finite_gershgorin_bounds() {
+        // d > MAX/2, so d + |d| overflows; o and d ± o are exact.
+        let (d, o) = (2f64.powi(1023), 2f64.powi(1020));
+        assert_eq!(gershgorin_bounds(&[d], 1), (d, d));
+        assert_eq!(gershgorin_bounds(&[-d], 1), (-d, -d));
+        assert_eq!(gershgorin_bounds(&[d, o, o, d], 2), (d - o, d + o));
+        assert_eq!(gershgorin_bounds(&[-d, o, o, -d], 2), (-d - o, -d + o));
+        // With an upper bound of -inf the lower bound on λ was +inf: LinalgError.
+        let g = [1.0];
+        let hd = HessianData::new(&[-d], 1);
+        let step = solve_exact(&hd, &g, 1.0, 1.0, 0.0, &mut Cholesky::new(1)).unwrap();
+        assert!(step.hits_boundary && step.p[0].abs() == 1.0, "{step:?}");
+    }
+
     /// One example of each way in which λ stops moving in SciPy's loop.
     #[test]
     fn stalled_damping_factor_still_gives_a_step() {
@@ -1169,4 +1271,202 @@ mod tests {
         let step = solve(&[0.0, 0.0, 0.0, 3e-7], &[0.0, 7.305816619675709e-22], 1e3);
         assert!(step.p.norm(&mut ()) <= 1e3 * (1.0 + 1e-12), "{step:?}");
     }
+
+    /// `(name, n, column-major H, g, radius, hits_boundary)`.
+    type Subproblem = (&'static str, usize, Vec<f64>, Vec<f64>, f64, bool);
+
+    /// Subproblems with finite entries of which an absolute row sum overflows, except `n = 1`,
+    /// where a row sum is one entry and cannot.
+    fn row_sum_overflow_cases() -> Vec<Subproblem> {
+        let (d, o) = (1e308, 9e307);
+        let pd = vec![d, o, o, d];
+        // Eigenvalues 2.5e308 along (1, 1) and -5e307 along (1, -1).
+        let indefinite = vec![1e308, 1.5e308, 1.5e308, 1e308];
+        // Diagonal 9e307, the rest 4e307: eigenvalues 5e307 and 2.5e308.
+        let mut five = vec![4e307; 25];
+        for i in 0..5 {
+            five[i * 6] = 9e307;
+        }
+        let g5 = vec![1e300, -2e299, 0.0, 5e299, -1e300];
+        vec![
+            ("interior", 2, pd.clone(), vec![-1e300, 0.0], 1.0, false),
+            ("boundary", 2, pd, vec![-1e300, 0.0], 1e-8, true),
+            (
+                "indefinite",
+                2,
+                indefinite.clone(),
+                vec![1e300, 0.0],
+                1.0,
+                true,
+            ),
+            ("hard case", 2, indefinite, vec![1e300, 1e300], 1.0, true),
+            ("n = 1", 1, vec![f64::MAX], vec![1e300], 1.0, false),
+            ("n = 5 interior", 5, five.clone(), g5.clone(), 1.0, false),
+            ("n = 5 boundary", 5, five, g5, 1e-8, true),
+        ]
+    }
+
+    fn solve_divided(
+        (name, n, h, g, radius, _): &Subproblem,
+        divisor: f64,
+        known_lb: f64,
+    ) -> ExactStep {
+        let h: Vec<f64> = h.iter().map(|v| v / divisor).collect();
+        let g: Vec<f64> = g.iter().map(|v| v / divisor).collect();
+        let g_norm = g.norm(&mut ());
+        let hd = HessianData::new(&h, *n);
+        solve_exact(&hd, &g, g_norm, *radius, known_lb, &mut Cholesky::new(*n))
+            .unwrap_or_else(|reason| panic!("{name} / {divisor}, radius {radius:e}: {reason:?}"))
+    }
+
+    fn bits(v: &[f64]) -> Vec<u64> {
+        v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    #[test]
+    fn row_sum_overflow_gives_the_step_of_the_divided_problem() {
+        // Dividing H and g by one number leaves the subproblem's minimizer unchanged, and by a
+        // power of four also every rounding of the iteration (Cholesky takes square roots). The
+        // divided problems are below the threshold, so they are solved as they are.
+        for case in row_sum_overflow_cases() {
+            let step = solve_divided(&case, 1.0, 0.0);
+            let (name, radius, hits_boundary) = (case.0, case.4, case.5);
+            assert_eq!(step.hits_boundary, hits_boundary, "{name}: {step:?}");
+            let p_norm = step.p.norm(&mut ());
+            if hits_boundary {
+                assert!(
+                    (p_norm / radius - 1.0).abs() <= K_EASY + 1e-12,
+                    "{name}: {step:?}"
+                );
+            } else {
+                assert!(p_norm > 0.0 && p_norm < radius, "{name}: {step:?}");
+            }
+            for divisor in [2f64.powi(100), 2f64.powi(200)] {
+                let divided = solve_divided(&case, divisor, 0.0);
+                assert_eq!(bits(&step.p), bits(&divided.p), "{name} / {divisor}");
+                assert_eq!(step.hits_boundary, divided.hits_boundary, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn huge_hessian_steps_reach_the_reference_value() {
+        // ‖H‖∞ > 2⁹⁶⁰, with and without overflowing row sums: failed factorizations with a pivot
+        // at rounding level, and radii above 1, where intermediates of an undivided solve
+        // overflow. Reference values from `scripts/gen_trust_exact_huge_hessian_reference.py`
+        // (mpmath), in units of 2⁶⁰⁰.
+        let csv = include_str!("../../tests/data/trust_exact/huge_hessian.csv");
+        let numbers =
+            |field: &str| -> Vec<f64> { field.split(' ').map(|t| t.parse().unwrap()).collect() };
+        let unit = 2f64.powi(-600);
+        let mut problems = 0;
+        for line in csv.lines().filter(|line| !line.starts_with('#')).skip(1) {
+            let field: Vec<&str> = line.split(',').collect();
+            let (name, n) = (field[0], field[1].parse::<usize>().unwrap());
+            let (radius, optimum) = (numbers(field[2])[0], numbers(field[3])[0]);
+            let (h, g) = (numbers(field[4]), numbers(field[5]));
+            let hd = HessianData::new(&h, n);
+            let g_norm = g.norm(&mut ());
+            let p = solve_exact(&hd, &g, g_norm, radius, 0.0, &mut Cholesky::new(n))
+                .unwrap_or_else(|reason| panic!("{name}: {reason:?}"))
+                .p;
+            assert!(p.norm(&mut ()) <= (1.0 + K_EASY) * radius, "{name}: {p:?}");
+            let small = |v: &[f64]| -> Vec<f64> { v.iter().map(|x| x * unit).collect() };
+            let value = model(&small(&h), &small(&g), &p);
+            assert!(
+                value <= (1.0 - K_HARD) * optimum,
+                "{name}: {value:e} against {optimum:e}"
+            );
+            problems += 1;
+        }
+        assert_eq!(problems, 8);
+    }
+
+    #[test]
+    fn huge_hessian_threshold_is_2_to_the_960() {
+        // H = [[3b, c], [c, 3b]] has ‖H‖∞ = 3b + c: 2⁹⁶⁰ at c = b, and the next double at
+        // c = b + 2⁹⁰⁸.
+        let (b, at) = (2f64.powi(958), 2f64.powi(960));
+        let g = [2f64.powi(955), -(2f64.powi(950))];
+        let mut steps = Vec::new();
+        for (c, norm, scale) in [
+            (b, at, 1.0),
+            (b + 2f64.powi(908), at.next_up(), 2f64.powi(128)),
+        ] {
+            let h = [3.0 * b, c, c, 3.0 * b];
+            let hd = HessianData::new(&h, 2);
+            assert_eq!((hd.scale, hd.hess_inf * hd.scale), (scale, norm));
+            // Interior and boundary: the same bits with and without the division.
+            for radius in [1.0, 1e-3] {
+                let solve = |hd: &HessianData| {
+                    let g_norm = g.to_vec().norm(&mut ());
+                    solve_exact(hd, &g, g_norm, radius, 0.0, &mut Cholesky::new(2)).unwrap()
+                };
+                let (step, undivided) = (solve(&hd), solve(&HessianData::of(h.to_vec(), 2)));
+                assert_eq!(
+                    bits(&step.p),
+                    bits(&undivided.p),
+                    "{norm:e}, radius {radius}"
+                );
+                assert!(step.p.norm(&mut ()) > 0.0);
+                steps.push(step.p);
+            }
+        }
+        // The two Hessians differ in the last bit, and so do the steps at most.
+        for (x, y) in steps[..2].iter().zip(&steps[2..]) {
+            for (x, y) in x.iter().zip(y) {
+                assert!((x - y).abs() <= 8.0 * EPS * x.abs(), "{x:e} {y:e}");
+            }
+        }
+    }
+
+    #[test]
+    fn row_sum_overflow_keeps_a_negligible_gradient_negligible() {
+        // n·eps·‖H‖∞ is about 1e293: g = (1e200, 0) is rounding noise for this H.
+        let h = vec![1e308, 9e307, 9e307, 1e308];
+        let case: Subproblem = ("negligible", 2, h, vec![1e200, 0.0], 1.0, false);
+        for divisor in [1.0, 2f64.powi(100)] {
+            let step = solve_divided(&case, divisor, 0.0);
+            assert_eq!(step.p, vec![0.0, 0.0], "/ {divisor}");
+            assert!(!step.hits_boundary);
+        }
+    }
+
+    #[test]
+    fn row_sum_overflow_leaves_the_hessian_product_unscaled() {
+        // The row (1e308, 1e308, -1e308) sums to 3e308 in absolute value, and to 1e308 at
+        // p = (1, 1, 1).
+        let a = 1e308;
+        let h = [a, a, -a, a, -a, a, -a, a, a];
+        assert_eq!(HessianData::new(&h, 3).product(&[1.0; 3]), vec![a; 3]);
+    }
+
+    #[test]
+    fn row_sum_overflow_carries_the_damping_bound_to_a_smaller_radius() {
+        for case in row_sum_overflow_cases() {
+            if case.1 == 1 {
+                continue;
+            }
+            let first = solve_divided(&case, 1.0, 0.0);
+            let first_small = solve_divided(&case, 2f64.powi(100), 0.0);
+            let mut smaller = case.clone();
+            smaller.4 *= 0.25;
+            let again = solve_divided(&smaller, 1.0, first.lambda_lb);
+            let again_small = solve_divided(&smaller, 2f64.powi(100), first_small.lambda_lb);
+            assert!(again.p.norm(&mut ()) > 0.0, "{}", case.0);
+            assert_eq!(bits(&again.p), bits(&again_small.p), "{}", case.0);
+        }
+    }
 }
+
+/// `(k_easy, k_hard)`, SciPy's stop criteria of the subproblem. Only a test can replace them.
+fn stop_criteria() -> (f64, f64) {
+    #[cfg(test)]
+    if let Some(criteria) = scipy_cases::STOP_CRITERIA.with(std::cell::Cell::get) {
+        return criteria;
+    }
+    (K_EASY, K_HARD)
+}
+
+#[cfg(test)]
+mod scipy_cases;
