@@ -86,12 +86,6 @@ fn center<T: Real>(a: T, b: T, x: T, xc: T) -> (T, T) {
     };
     let a = a * scale;
     let b = b * scale;
-    let words = |v: T| {
-        let h = v.approx_f64();
-        [h, (v - k(h)).approx_f64()]
-    };
-    let mut expansion = [0_f64; 32];
-    let mut len = 0;
     // Retain the smaller argument: its complement may have rounded already.
     // Form a-(a+b)x, or (a+b)xc-b after reflection, as an exact expansion.
     let pairs = if x <= k(0.5) {
@@ -107,6 +101,17 @@ fn center<T: Real>(a: T, b: T, x: T, xc: T) -> (T, T) {
             (words(b), [1., 0.], -1.),
         ]
     };
+    (exact_sum(pairs), scale)
+}
+/// The leading and trailing f64 words of a scalar.
+fn words<T: Real>(v: T) -> [f64; 2] {
+    let h = v.approx_f64();
+    [h, (v - k(h)).approx_f64()]
+}
+/// Sum of `sign * left * right` over the pairs, exact until the final rounding.
+fn exact_sum<T: Real>(pairs: [([f64; 2], [f64; 2], f64); 3]) -> T {
+    let mut expansion = [0_f64; 32];
+    let mut len = 0;
     for (left, right, sign) in pairs {
         for p in left {
             for q in right {
@@ -138,7 +143,7 @@ fn center<T: Real>(a: T, b: T, x: T, xc: T) -> (T, T) {
     for &v in &expansion[..len] {
         value = value + k(v);
     }
-    (value, scale)
+    value
 }
 /// w*(log(1+z)-z), ordering w*z*z before a tiny square can underflow.
 fn weighted_log1pmx<T: Real>(w: T, z: T) -> T {
@@ -380,6 +385,57 @@ fn integral<T: Real>(a: T, b: T, x: T, xc: T, logarithm: bool) -> T {
         }
     }
 }
+/// From this shape on, with the other at most `GAMMA_SHAPE`, the beta
+/// distribution is a gamma distribution to the last bit of both precisions.
+const HUGE_SHAPE: f64 = (1u128 << 80) as f64;
+const GAMMA_SHAPE: f64 = 4096.;
+
+/// The gamma limit for one huge shape L and the other shape s (DLMF 8.17.2
+/// with t = u/L): `I_x(s, L) = P(s, y)` with `y = -(L + (s-1)/2) ln(1-x)`,
+/// up to a relative `O((s + y)^2 / L^2)`, below `1e-40` wherever the tail is
+/// representable. Returns `(s, y, swapped)`; `swapped` means a is the huge
+/// shape, where `I_x(L, s) = Q(s, y)` with `ln x` in place of `ln(1-x)`.
+///
+/// The general formulas form `s ln x + s ln L` from two large logarithms that
+/// cancel, which loses about `s ln(L)` rounding errors; here the logarithm is
+/// multiplied by L first.
+fn gamma_limit<T: Real>(a: T, b: T, x: T, xc: T) -> Option<(T, T, bool)> {
+    let swapped = a > b;
+    let (small, large) = if swapped { (b, a) } else { (a, b) };
+    if large < k(HUGE_SHAPE) || small > k(GAMMA_SHAPE) {
+        return None;
+    }
+    let (near, far) = if swapped { (x, xc) } else { (xc, x) };
+    // ln(near), from whichever of near and 1 - near is the accurate one.
+    let l = if far < k(2_f64.powi(-120)) {
+        // ln(1 - far) is -far here, and log1p would round a subnormal low
+        // word of far.
+        -far
+    } else if near > k(0.5) {
+        log1p(-far)
+    } else {
+        ln(near)
+    };
+    let y = mul(large + (small - T::one()) / k(2.), -l);
+    Some((small, y, swapped))
+}
+
+/// For shapes whose sum overflows: whether `I_x(a, b)` is zero (`Some(false)`)
+/// or one (`Some(true)`) because x, or 1-x, is within the reciprocal of the
+/// other shape. The series would form infinity minus infinity there, and the
+/// true tail is below `(e/a)^a`.
+fn overflowing_edge<T: Real>(a: T, b: T, x: T, xc: T) -> Option<bool> {
+    if add(a, b).is_finite() {
+        None
+    } else if mul(b, x) <= T::one() {
+        Some(false)
+    } else if mul(a, xc) <= T::one() {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     if a.is_nan()
         || b.is_nan()
@@ -421,6 +477,12 @@ pub(crate) fn ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
         let z = b * log1p(-x);
         return if upper { exp(z) } else { -expm1(z) };
     }
+    if let Some((s, y, swapped)) = gamma_limit(a, b, x, xc) {
+        return super::incomplete_gamma::ratio(s, y, upper != swapped);
+    }
+    if let Some(one) = overflowing_edge(a, b, x, xc) {
+        return if one != upper { T::one() } else { T::zero() };
+    }
     if x <= k(0.75) && mul(b, x) <= T::one() {
         let (logp, q, _) = series(a, b, x);
         return if upper { q } else { exp(logp) };
@@ -450,7 +512,7 @@ pub(crate) fn ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
 
 /// Logarithmic tail before an otherwise representable result loses its low
 /// word to gradual underflow. Called only on finite, positive interior inputs.
-fn log_ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
+pub(crate) fn log_ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     let xc = T::one() - x;
     if x == T::zero() {
         return if upper { T::zero() } else { T::neg_infinity() };
@@ -473,6 +535,16 @@ fn log_ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     if a == T::one() {
         let z = b * log1p(-x);
         return if upper { z } else { ln(-expm1(z)) };
+    }
+    if let Some((s, y, swapped)) = gamma_limit(a, b, x, xc) {
+        return super::incomplete_gamma::log_ratio(s, y, upper != swapped);
+    }
+    if let Some(one) = overflowing_edge(a, b, x, xc) {
+        return if one != upper {
+            T::zero()
+        } else {
+            T::neg_infinity()
+        };
     }
     if x <= k(0.75) && mul(b, x) <= T::one() {
         let (logp, _, logq) = series(a, b, x);
@@ -536,6 +608,189 @@ pub(crate) fn inverse<T: Real>(a: T, b: T, p: T, upper: bool) -> T {
         solve(a, b, p, T::one() - p, true)
     }
 }
+/// Below this shape a, `1 - I_x(a, b)` is formed as `exp(ln q)`.
+const TINY_SHAPE: f64 = 1e-35;
+
+/// `v 2^e` in two steps, for a result in range whose scale may not be.
+fn scale_by<T: Real>(v: T, e: i32) -> T {
+    (v * k(2_f64.powi(e / 2))) * k(2_f64.powi(e - e / 2))
+}
+
+/// `n/d`, or the signed infinity where the quotient overflows. In `Df64` an
+/// overflowing division can leave a NaN.
+fn quotient<T: Real>(n: T, d: T) -> T {
+    let estimate = n.approx_f64() / d.approx_f64();
+    if estimate.is_infinite() {
+        k(estimate)
+    } else {
+        div(n, d)
+    }
+}
+
+/// `1 - r` with `r = q (a+b)/a`, for a shape `a < TINY_SHAPE` and `q <= 1/2`,
+/// or `None` where r is above about 16 (it may overflow there).
+///
+/// Near `r = 1` the difference is formed exactly before one final rounding.
+/// Every factor is scaled to a range where no product overflows; a, b and q
+/// may each be subnormal, and b may be near the largest finite value.
+fn one_minus_ratio<T: Real>(a: T, b: T, q: T) -> Option<T> {
+    let exponent = |v: T| v.approx_f64().log2().floor() as i32;
+    let (ea, eb, eq) = (exponent(a), exponent(b), exponent(q));
+    let e = eq + eb.max(ea) - ea;
+    if e > 4 {
+        return None;
+    }
+    if e < -4 {
+        return Some(T::one() - mul(div(q, a), a + b));
+    }
+    let sa = scale_by(a, -ea);
+    let difference: T = exact_sum([
+        (words(sa), [1., 0.], 1.),
+        (words(sa), words(q), -1.),
+        (words(scale_by(b, eq - ea)), words(scale_by(q, -eq)), -1.),
+    ]);
+    Some(div(difference, sa))
+}
+
+/// The root `x <= 1/2` of `1 - I_x(a, b) = q` for a shape `a < TINY_SHAPE`, or
+/// `None` for a larger one or where the root is beyond `min(1/2, 1/b)`.
+///
+/// There (DLMF 8.17.7, with `Gamma(b)/Gamma(a+b) = (1 + a/b)
+/// Gamma(1+b)/Gamma(1+a+b)` and a -> 0 in the regular factors)
+/// `ln x + S(x) = ln(1 + (a - (a+b) q)/b)/a - gamma - psi(1+b)`,
+/// `S(x) = sum_{n>=1} (1-b)_n x^n / (n n!)`, up to a relative O(a).
+///
+/// The iteration in `solve` compares probabilities formed as `exp(ln q)`. Their
+/// rounding error `abs(ln q) eps` moves the root by a relative
+/// `q/(x density) abs(ln q) eps`, which can exceed its step tolerance at every
+/// iterate. This equation has no such factor.
+fn tiny_shape_upper_root<T: Real>(a: T, b: T, q: T) -> Option<T> {
+    if a >= k(TINY_SHAPE) {
+        return None;
+    }
+    // d = (a - (a+b) q)/b; the right-hand side is ln(1 + d)/a.
+    let d_over_a = match one_minus_ratio(a, b, q) {
+        Some(t) => quotient(t, b),
+        None => {
+            let unit = quotient(q, a);
+            if unit.is_infinite() {
+                return Some(T::zero());
+            }
+            // 1/b is at most unit/16 here, so nothing cancels.
+            div(T::one(), b) - mul(unit, T::one() + div(a, b))
+        }
+    };
+    if d_over_a.is_infinite() {
+        // The root is within exp(-1e288) of an endpoint.
+        return if d_over_a < T::zero() {
+            Some(T::zero())
+        } else {
+            None
+        };
+    }
+    let d = mul(d_over_a, a);
+    let lead = if d.abs() < k(TINY_SHAPE) {
+        d_over_a
+    } else {
+        div(log1p(d), a)
+    };
+    let rhs = lead - c::<T>(EULER_GAMMA) - super::digamma::digamma(T::one() + b);
+    if rhs < k(-800.) {
+        // S(x) is below rounding here, and exp(-800) is zero.
+        return Some(T::zero());
+    }
+    if rhs > T::zero() {
+        // S(1/2) <= ln 2 for b < 1, and S < 0 for b > 1: beyond the cap.
+        return None;
+    }
+    let cap = -ln(b.max(k(2.)));
+    // The left side is increasing in ln x, concave for b > 1 (where S < 0) and
+    // convex for b < 1 (where S > 0): from here Newton's method is monotone.
+    let mut u = rhs.min(cap);
+    for _ in 0..64 {
+        let x = exp(u);
+        let mut product = T::one();
+        let mut sum = T::zero();
+        for j in 1..=MAXITER {
+            let n = k::<T>(j as f64);
+            product = product * ((n - b) * x / n);
+            let term = product / n;
+            sum = sum + term;
+            if term.abs() <= T::epsilon() * sum.abs() || term == T::zero() {
+                break;
+            }
+        }
+        let step = (u + sum - rhs) * exp((T::one() - b) * log1p(-x));
+        u = u - step;
+        if u > cap + k(1e-3) {
+            return None;
+        }
+        // The next error is of the order of step^2.
+        if step * step <= k::<T>(0.25) * T::epsilon() {
+            return Some(exp(u));
+        }
+    }
+    None
+}
+
+/// The root `y <= 1/2` of `I_y(b, a) = q` for a shape `a < TINY_SHAPE`, or
+/// `None` for a larger one or where the root is beyond 1/2: the other end of
+/// [`tiny_shape_upper_root`].
+///
+/// With a -> 0 in the regular factors of DLMF 8.17.7,
+/// `y^b (1 + b R(y)) = q (a+b)/a`, `R(y) = sum_{n>=1} y^n/(b+n)`, up to a
+/// relative O(a b).
+fn tiny_shape_lower_root<T: Real>(b: T, a: T, q: T) -> Option<T> {
+    if a >= k(TINY_SHAPE) {
+        return None;
+    }
+    let t = one_minus_ratio(a, b, q)?;
+    if t <= T::zero() {
+        return None;
+    }
+    let log = if t < k(0.5) {
+        log1p(-t)
+    } else {
+        ln(mul(div(q, a), a + b))
+    };
+    let rhs = quotient(log, b);
+    if rhs < k(-800.) {
+        return Some(T::zero());
+    }
+    // 1 + b R is a positive sum of exponentials in ln y, so its logarithm is
+    // convex, and Newton's method is monotone from the right of the root.
+    let cap = -ln(k::<T>(2.));
+    let mut v = rhs.min(cap);
+    for _ in 0..64 {
+        let y = exp(v);
+        let mut power = T::one();
+        let mut r = T::zero();
+        for j in 1..=MAXITER {
+            power = power * y;
+            let term = power / (b + k(j as f64));
+            r = r + term;
+            if term <= T::epsilon() * r {
+                break;
+            }
+        }
+        let br = b * r;
+        let correction = if br < k(TINY_SHAPE) {
+            r
+        } else {
+            div(log1p(br), b)
+        };
+        let step = (v + correction - rhs) * (T::one() + br) * (T::one() - y);
+        v = v - step;
+        if v > cap + k(1e-3) {
+            return None;
+        }
+        if step * step <= k::<T>(0.25) * T::epsilon() {
+            return Some(exp(v));
+        }
+    }
+    None
+}
+
 /// Keep both complementary probabilities: reflecting a tiny q must not form
 /// 1-(1-q) after it has already rounded to one in f64.
 fn solve<T: Real>(a: T, b: T, p: T, q: T, may_reflect: bool) -> T {
@@ -554,6 +809,23 @@ fn solve<T: Real>(a: T, b: T, p: T, q: T, may_reflect: bool) -> T {
     }
     let upper = q < p;
     if may_reflect {
+        // Before the comparison at 1/2: its rounding error picks the wrong half
+        // where a small change of q moves the root across the whole interval.
+        if upper {
+            if let Some(x) = tiny_shape_upper_root(a, b, q) {
+                return x;
+            }
+            if let Some(y) = tiny_shape_lower_root(b, a, q) {
+                return T::one() - y;
+            }
+        } else {
+            if let Some(y) = tiny_shape_upper_root(b, a, p) {
+                return T::one() - y;
+            }
+            if let Some(x) = tiny_shape_lower_root(a, b, p) {
+                return x;
+            }
+        }
         let middle = ratio(a, b, k(0.5), upper);
         if (upper && middle > q) || (!upper && middle < p) {
             return T::one() - solve(b, a, q, p, false);
@@ -642,7 +914,10 @@ fn solve<T: Real>(a: T, b: T, p: T, q: T, may_reflect: bool) -> T {
         } else if value > T::zero() {
             mul(exp(ln(value) - log_density), ln(div(value, target)))
         } else {
-            -x
+            // The tail underflows at this x, so there is no Newton step. NaN
+            // selects the bisection below: from here any multiple of x would
+            // need hundreds of steps back to an ordinary root.
+            T::nan()
         };
         if upper {
             step = -step;

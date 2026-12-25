@@ -279,10 +279,22 @@ def chndtr_closed(x, df, nc):
         if df == 3:
             low -= (phi(s - m) - phi(s + m)) / m
             up += (phi(s - m) - phi(s + m)) / m
-            dens = s / m * (phi(s - m) - phi(s + m)) / 2
+            dens = (phi(s - m) - phi(s + m)) / (2 * m)
         else:
             assert df == 1
     return +low, +up, x * dens
+
+
+def closed_density_check():
+    """The density term of the closed forms against the derivative of their lower tail, which
+    it does not use. No point has x = 1 or nc = 1, where a wrong power of either would hide."""
+    with mp.workprec(BITS[0]):
+        for df in (1, 3):
+            for x, nc in ((0.25, 4), (7, 3), (30, 25)):
+                x = mp.mpf(x)
+                want = x * mp.diff(lambda t: chndtr_closed(t, df, nc)[0], x)
+                got = chndtr_closed(x, df, nc)[2]
+                assert abs(got / want - 1) < mp.mpf("1e-18"), ("closed density", x, df, nc, got, want)
 
 
 def chndtr_check(x, df, nc, lower):
@@ -786,6 +798,7 @@ def row(case):
 
 
 def render():
+    closed_density_check()
     lines = [
         "# chndtr, ncfdtr, nctdtr references; written by scripts/gen_noncentral_reference.py",
         f"# mpmath {mp.__version__}, SciPy {scipy.__version__}, Python {platform.python_version()}, "

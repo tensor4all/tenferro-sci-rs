@@ -11,7 +11,8 @@ crates/tsci-specials/LICENSE-BSL-1.0-boost. Columns: df, nc, x, cdf, ccdf.
 import hashlib
 from pathlib import Path
 import sys
-import urllib.request
+
+from download import fetch
 
 REVISION = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
 BASE = f"https://raw.githubusercontent.com/scipy/scipy/{REVISION}/scipy/special/tests/data/boost"
@@ -22,7 +23,7 @@ rows = [
     "# scripts/import_noncentral_inputs.py; df nc x cdf ccdf\n",
 ]
 for name in ("nccs", "nccs_big"):
-    text = urllib.request.urlopen(f"{BASE}/{name}_ipp/{name}.txt").read()
+    text = fetch(f"{BASE}/{name}_ipp/{name}.txt")
     print(name, len(text.splitlines()), "rows", hashlib.sha256(text).hexdigest())
     rows += [" ".join(line.split()) + "\n" for line in text.decode().splitlines()]
 text = "".join(rows)

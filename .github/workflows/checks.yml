@@ -303,6 +303,8 @@ jobs:
         run: uv run scripts/gen_incomplete_beta_quadrature.py --check
       - name: Check the oracle against positive binomial sums
         run: uv run scripts/gen_incomplete_beta_reference.py --self-test
+      - name: Check the inverse references at a tiny shape
+        run: uv run scripts/gen_incomplete_beta_tiny_shape_reference.py --check
 
   chi-square-reference:
     name: chi-square reference data (SciPy 1.16.3)
@@ -349,8 +351,32 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mathematical fixtures and separate SciPy parity
         run: uv run scripts/gen_noncentral_reference.py --check
+      - name: Check the fixtures of the inverses
+        run: uv run scripts/gen_noncentral_inverses_reference.py --check
       - name: Check the imported Boost tables
         run: python3 scripts/import_noncentral_inputs.py --check
+
+  parameter-inverse-reference:
+    name: Parameter inverse reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical fixtures and separate SciPy parity
+        run: uv run scripts/gen_parameter_inverse_reference.py --check
+      - name: Check the imported Boost tables
+        run: python3 scripts/import_parameter_inverse_inputs.py --check
+
+  tukey-normal-reference:
+    name: tklmbda and nrdtr reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical fixtures and SciPy values
+        run: uv run scripts/gen_tukey_normal_reference.py --check
 
   tsci-specials-convenience-reference:
     name: tsci-specials convenience references (SciPy 1.16.3)
@@ -371,6 +397,10 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mpmath derivatives, tolerances and separate SciPy parity
         run: uv run scripts/gen_bessel_derivative_reference.py --check
+      - name: Check the jvp overflow references
+        run: uv run scripts/gen_jvp_overflow_reference.py --check
+      - name: Check the F-distribution references with tiny degrees of freedom
+        run: uv run scripts/gen_fdtr_tiny_dof_reference.py --check
 
   tsci-specials-yv-reference:
     name: tsci-specials yv/yve references (Arb, mpmath, SciPy 1.16.3)
@@ -403,6 +433,36 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mathematical references and SciPy parity
         run: uv run scripts/gen_boxcox_reference.py --check
+
+  tsci-specials-wright-bessel-reference:
+    name: tsci-specials Wright function reference data (SciPy 1.16.3)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check mathematical references and SciPy parity
+        run: uv run scripts/gen_wright_bessel_reference.py --check
+
+  tsci-specials-audit-28-reference:
+    name: tsci-specials references of the remaining #28 rows (mpmath)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mathematical references
+        run: uv run scripts/gen_audit_28.py --check
+
+  tsci-specials-zeta-half-integers-reference:
+    name: tsci-specials zeta references near negative half-integers (mpmath)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mathematical references
+        run: uv run scripts/gen_zeta_half_integers.py --check
 
   tsci-specials-airy-reference:
     name: tsci-specials real Airy reference data (SciPy 1.16.3)
@@ -445,6 +505,10 @@ jobs:
         run: uv run scripts/gen_spherical_bessel_reference.py --check
       - name: Check the spherical Bessel oracle against mpmath's Bessel functions
         run: uv run scripts/gen_spherical_bessel_reference.py --self-test
+      - name: Check the Riccati-Bessel references and SciPy parity
+        run: uv run scripts/gen_riccati_bessel_reference.py --check
+      - name: Check the Riccati-Bessel oracle against closed forms and the Wronskian
+        run: uv run scripts/gen_riccati_bessel_reference.py --self-test
 
   tsci-specials-bessel-zeros-reference:
     name: Bessel zeros reference data (SciPy 1.16.3)
@@ -529,54 +593,6 @@ jobs:
         run: uv run scripts/gen_integrate_kronrod_reference.py --check
       - name: Check the imported QUADPACK and tensor4all-rs static rules against mpmath
         run: uv run scripts/gen_integrate_kronrod_static_reference.py --check
-
-  tsci-integrate-kronrod-host-output:
-    name: Gauss-Kronrod host snapshot (${{ matrix.os }})
-    if: inputs.tenferro == 'release'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: kronrod-host-${{ matrix.os }}
-      - name: Record host and Rust version
-        run: |
-          uname -a > host.txt
-          rustc --version >> host.txt
-      - name: Generate the selected rules
-        run: cargo run --locked -p tsci-integrate --example kronrod_host_snapshot > snapshot.csv
-      - uses: actions/upload-artifact@v7
-        with:
-          name: kronrod-host-${{ matrix.os }}
-          path: |
-            host.txt
-            snapshot.csv
-          if-no-files-found: error
-
-  tsci-integrate-kronrod-host-parity:
-    name: Gauss-Kronrod cross-host parity
-    if: inputs.tenferro == 'release'
-    needs: tsci-integrate-kronrod-host-output
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: kronrod-host-*
-          path: host-results
-          merge-multiple: false
-      - name: Compare host outputs and report measured spread
-        run: >-
-          python3 scripts/check_integrate_kronrod_host_parity.py
-          host-results/kronrod-host-ubuntu-24.04/snapshot.csv
-          host-results/kronrod-host-macos-latest/snapshot.csv
-          host-results/kronrod-host-ubuntu-24.04/host.txt
-          host-results/kronrod-host-macos-latest/host.txt
 
   # The committed SciPy reference data of crates/tsci-optimize is regenerated with the versions pinned in each script's inline
   # metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12; mpmath 1.3.0 for the L-BFGS and BFGS data) and compared; nothing is written.

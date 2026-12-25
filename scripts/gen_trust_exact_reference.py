@@ -422,8 +422,11 @@ def render_subproblems() -> dict[str, str]:
         f"{datetime.date.today().isoformat()}\n"
         f"# scipy {scipy.__version__} ({SCIPY_COMMIT[:7]}), numpy {np.__version__}, "
         f"python {platform.python_version()}\n"
-        f"# inputs of SciPy's test_for_random_entries (seed 1); h is row-major 5x5\n"
+        f"# inputs of SciPy's test_for_random_entries (seed 1)"
     )
+    # Only the problems file has the column h.
+    notes = {"subproblem_problems.csv": "; h is row-major 5x5\n",
+             "subproblem_solves.csv": "\n"}
     inputs = random_problems()
     out = {}
     for name, headers, rows in (
@@ -435,7 +438,7 @@ def render_subproblems() -> dict[str, str]:
         writer = csv.DictWriter(buf, fieldnames=headers, lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
-        out[name] = header + buf.getvalue()
+        out[name] = header + notes[name] + buf.getvalue()
     return out
 
 

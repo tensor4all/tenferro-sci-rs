@@ -16,6 +16,8 @@
 //! * **Large orders**, with work independent of `n`: `j_n` and `y_n` from the Debye and Airy-type
 //!   expansions of `J_ν` and `Y_ν` from [`JY_LARGE`] on, `i_n` and `k_n` from Debye's expansions
 //!   of `I_ν` and `K_ν` from [`IK_LARGE`] on (`bessel/debye.rs`).
+//! * **Riccati–Bessel functions** `x j_i`, `x y_i` for all orders up to `n` (#102) in one pass of
+//!   the same recurrences ([`riccati_j`], [`riccati_y`]).
 //!
 //! The derivatives use the form of 10.51.2 and 10.51.5 whose two terms do not cancel where the
 //! function is monotonic, and the differentiated series in the series region.
@@ -73,6 +75,16 @@ fn sin_cos<T: Real>(x: T) -> (T, T) {
     match T::STRATEGY {
         crate::Strategy::F64Kernels => x.sin_cos(),
         crate::Strategy::Adaptive => reduce_2pi(x).sin_cos(),
+    }
+}
+
+/// [`sin_cos`] with a relatively accurate sine for small `x > 0` (the reduction has an absolute
+/// error).
+fn sin_cos_relative<T: Real>(x: T) -> (T, T) {
+    if x < T::one() {
+        x.sin_cos()
+    } else {
+        sin_cos(x)
     }
 }
 
@@ -400,6 +412,115 @@ pub(crate) fn yn_derivative<T: Real>(n: i64, x: T) -> T {
     let t = mul(y, div_tiny(order::<T>(n) + T::one(), a));
     let v = if t.is_infinite() { -t } else { below - t };
     signed(x < T::zero() && odd(n), v)
+}
+
+/// The Riccati–Bessel functions `u_i(x) = x j_i(x)` and `u_i'(x)` for `i = 0..=n`.
+///
+/// For `i <= x`, `u_i` comes from the upward recurrence (10.51.1). Beyond, `u_i` is positive (the
+/// first zero of `j_i` is above `i + 1/2`) and minimal, and the ratios `u_i/u_(i-1) = x q_i` come
+/// from the same recurrence run backwards, `q_i = 1/(2i + 1 - x² q_(i+1))`, multiplied onto the
+/// last value of the first part. The derivative `u_i' = u_(i-1) - (i/x) u_i` (10.51.2) is
+/// `u_(i-1) (1 - i q_i)` there, so nothing divides by a small `x`.
+pub(crate) fn riccati_j<T: Real>(n: usize, x: T) -> (Vec<T>, Vec<T>) {
+    if !x.is_finite() {
+        return (vec![T::nan(); n + 1], vec![T::nan(); n + 1]);
+    }
+    let a = x.abs();
+    let (sin, cos) = sin_cos_relative(a);
+    let (mut u, mut du) = (vec![sin; n + 1], vec![cos; n + 1]);
+    // The last order of the upward recurrence.
+    let last = a.approx_f64().min(n as f64) as usize;
+    if last >= 1 {
+        u[1] = div(sin, a) - cos;
+        for i in 1..last {
+            u[i + 1] = div(mul(int(2 * i as i64 + 1), u[i]), a) - u[i - 1];
+        }
+        for i in 1..=last {
+            du[i] = u[i - 1] - div(mul(int(i as i64), u[i]), a);
+        }
+    }
+    if last < n {
+        let mut r = T::zero(); // x q_(i+1)
+        let mut i = miller_start::<T>(n as i64, a.approx_f64(), -1.0);
+        while i > last as i64 {
+            let q = (int::<T>(2 * i + 1) - a * r).recip();
+            r = a * q;
+            if i <= n as i64 {
+                u[i as usize] = r;
+                du[i as usize] = T::one() - int::<T>(i) * q;
+            }
+            i -= 1;
+        }
+        for i in last + 1..=n {
+            du[i] = du[i] * u[i - 1];
+            u[i] = u[i] * u[i - 1];
+        }
+    }
+    if x < T::zero() {
+        // u_i(-x) = (-1)^(i+1) u_i(x).
+        for i in 0..=n {
+            if i % 2 == 0 {
+                u[i] = -u[i];
+            } else {
+                du[i] = -du[i];
+            }
+        }
+    }
+    (u, du)
+}
+
+/// The Riccati–Bessel functions `v_i(x) = x y_i(x)` and `v_i'(x)` for `i = 0..=n`, by the upward
+/// recurrence (10.51.1); at 0 the limits for `x -> 0+`.
+pub(crate) fn riccati_y<T: Real>(n: usize, x: T) -> (Vec<T>, Vec<T>) {
+    if !x.is_finite() {
+        return (vec![T::nan(); n + 1], vec![T::nan(); n + 1]);
+    }
+    let a = x.abs();
+    let (sin, cos) = sin_cos_relative(a);
+    // Beyond the first overflow every value is infinite.
+    let mut v = vec![T::neg_infinity(); n + 1];
+    let mut dv = vec![T::infinity(); n + 1];
+    v[0] = -cos;
+    dv[0] = sin;
+    if n >= 1 && a > T::zero() {
+        v[1] = add(-div_tiny(cos, a), -sin);
+        let down = k::<T>(2.0_f64.powi(-64));
+        let up = k::<T>(2.0_f64.powi(64));
+        for i in 1..=n {
+            if v[i].is_infinite() {
+                break;
+            }
+            // `sign (below - c v_i/x)`; the product with `c` can overflow where the result does not.
+            let (below, value) = (v[i - 1], v[i]);
+            let combine = |c: i64, sign: f64| {
+                let at = |s: T| {
+                    let t = div_tiny(mul(int(c), value * s), a);
+                    add(below * s * k(sign), if sign < 0.0 { t } else { -t })
+                };
+                let sum = at(T::one());
+                if sum.is_finite() {
+                    sum
+                } else {
+                    mul(at(down), up)
+                }
+            };
+            dv[i] = combine(i as i64, 1.0);
+            if i < n {
+                v[i + 1] = combine(2 * i as i64 + 1, -1.0);
+            }
+        }
+    }
+    if x < T::zero() {
+        // v_i(-x) = (-1)^i v_i(x).
+        for i in 0..=n {
+            if i % 2 == 1 {
+                v[i] = -v[i];
+            } else {
+                dv[i] = -dv[i];
+            }
+        }
+    }
+    (v, dv)
 }
 
 /// `i_n(x)`, the modified function of the first kind (`i_n^(1)` of the DLMF).

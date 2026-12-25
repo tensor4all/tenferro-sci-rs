@@ -17,12 +17,18 @@ pub(crate) fn gdtrib<T: Real>(a: T, p: T, x: T) -> T {
     if let Some(value) = boundary(a, p, x) {
         return value;
     }
+    let upper = p > k(0.5);
+    let t = if upper { T::one() - p } else { p };
+    shape(a, x, t, upper)
+}
+
+/// The shape `b` with `P(b, a x) = t`, or `Q(b, a x) = t` if `upper`, for
+/// `a > 0`, `x > 0` and `0 < t <= 1/2`.
+pub(crate) fn shape<T: Real>(a: T, x: T, t: T, upper: bool) -> T {
     let y = mul(a, x);
     if y.is_infinite() {
         return T::infinity();
     }
-    let upper = p > k(0.5);
-    let t = if upper { T::one() - p } else { p };
     // Below this the values near the root lose their low words, so both
     // sides are scaled by 2^600.
     let scaled = t < k(1e-280);

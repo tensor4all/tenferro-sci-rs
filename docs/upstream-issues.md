@@ -587,8 +587,11 @@ These are limits of the `f64` path only. The `Df64` path
   platform, i.e. xsref knows xsf disagrees; the exact value
   `atanh(sin(1.5707963267948966))` is 38.02500337382886806180240516117
   (mpmath 1.3.0, 60 digits).
-- **Here:** `f64` is the faithful port, so it returns `inf` (the xsref check is
-  vacuous on those two rows because of the infinite tolerance). `Df64` compares
+- **Here:** `f64` keeps xsf's choice at the `f64` value of pi/2, but returns
+  `-inf`, not `+inf`, for a negative `phi`, since `F` is odd (both types,
+  tensor4all/tenferro-sci-rs#28; `ellipkinc(-2, 1)` is `-inf` against xsf's and
+  SciPy's `+inf`). The xsref check is vacuous on those two rows because of the
+  infinite tolerance. `Df64` compares
   with the double-double pi/2 and returns the finite value, which agrees with
   the exact one to 1.5e-31 (relative); `df64_matches_mpmath_on_xsref_points`
   checks it. The special-value table does not contain this row.
@@ -2064,6 +2067,8 @@ exact binary inputs and that upstream version in the tests and generator.
 | `betainccinv(0.05,0.1,1-2^-52)` | approximately minimum normal | `2.43324828170963e-310` |
 | `betaincinv(2,3,2^-1074)` / `betainccinv(2,3,2^-1074)` | NaN / NaN | finite, independently checked roots |
 | `betaincinv(1e-310,2,1e-310)` / `betainccinv(1e-310,2,1e-310)` | `1.8189894035458565e-12` / approximately minimum normal | zero / `0.15859433956303937` (the latter independently checked by the small-shape limit) |
+| `betaincinv(5,300,1e-212)` / `betainccinv(300,5,1e-212)` | NaN / NaN | `3.4342670901708786e-45` / rounds to 1 |
+| `betaincinv(999,20,1e-290)` / `betainccinv(20,999,1e-290)` | `0.4794602547833691` / `0.5205397452166309` | `0.4731144075777443` / `0.5268855924222557`; the exact binomial sum at SciPy's root is 479578 times the requested probability |
 
 Our kernels avoid factor flushing, clipped inverse seeds and lost complementary
 probabilities; the generic inverse uses logarithmic residuals for subnormal
@@ -2693,7 +2698,8 @@ CPython 3.12. None is reported upstream.
   `F₊(-1) = 1.5311813065580222 + 0.9369253703811312i`; xsf and SciPy give
   `1.5311813065580218 - 0.27786716924252186i`. `F₋(-1)` is the conjugate; xsf gives
   `1.5311813065580218 - 2.7844954438735217i`.
-- **Upstream:** not reported.
+- **Upstream:** reported and open: scipy/xsf#367 (issue) and scipy/xsf#327 (fix; its
+  references are scipy/xsref#26).
 - **Here:** `complex::modified_fresnel_plus` / `_minus` use the correct reflection.
   `tests/complex_misc.rs` checks the four xsref rows with `x < 0` against mpmath
   instead of xsref's value (`known_xsf_disagreement`) and every other row against
@@ -2887,6 +2893,21 @@ CPython 3.12. None is reported upstream.
 - **Upstream:** not reported.
 - **Here:** `struve::struve_h`, `struve::struve_l` and `modstruve` return the limit 0
   (`few_special_functions` 0.2.3; checked in `tests/struve.rs`).
+
+## SciPy 1.16.3: `riccati_jn` and `riccati_yn` return stand-ins, NaN or unset memory
+
+- **Affects:** `scipy.special.riccati_jn` and `scipy.special.riccati_yn`, SciPy 1.16.3.
+- **Evidence:**
+  - `riccati_yn(3, -2.0)` returns `[-1, -1e300, -1e300, -1e300]` and `[0, 1e300, 1e300, 1e300]`,
+    the stand-ins for `x = 0`, for every `x < 0`. The functions are real there,
+    `v_n(-x) = (-1)^n v_n(x)`. `riccati_jn` accepts `x < 0`.
+  - `riccati_yn(3, 1e-99)` returns the same, though `v_1 = -1e99` and `v_2 = -3e198` are finite.
+  - `riccati_jn(3, 1e6)` is NaN except for `u_0'`; `u_0 = sin(1e6)`.
+  - `riccati_jn(3, inf)` returns, from the third entry on, whatever the output buffer held
+    (`np.empty` in `_basic.py`; the values of the previous call were seen).
+- **Upstream:** not reported.
+- **Here:** `riccati_jn` and `riccati_yn` return the values, `±inf` at `x = 0` and on overflow, and
+  NaN at `x = ±inf` (`tests/riccati_bessel.rs`).
 
 ## SciPy 1.16.3: `chndtr`, `ncfdtr`, `nctdtr` are wrong, NaN or capped outside the ordinary range (#98)
 
@@ -3145,3 +3166,177 @@ CPython 3.12. None is reported upstream.
   decrease the model. SciPy's solver was not tested there.
 - **Here:** `trust-exact` solves a finite Hessian with `‖H‖∞` above `2^960` as
   `H / 2^128` with `g / 2^128`, which has the same minimizer.
+
+## SciPy 1.16.3 / xsf: `wright_bessel` and `log_wright_bessel` are wrong or NaN in parts of the domain (#20)
+
+- **Affects:** `scipy.special.wright_bessel` and `log_wright_bessel` in SciPy
+  1.16.3 (commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`), and xsf
+  `include/xsf/wright_bessel.h` at
+  `92888e60c07b78ee6c6709b1d50a4f6079abf43d`, read and ported here.
+- **Evidence** (SciPy's value; the mpmath series at two precisions):
+  - `wright_bessel(135, 0, 0.5)`: `0`; `2.5089e-229`. The series loop stops
+    one term before the last term `a k + b` below the range of `1/Γ`.
+  - `wright_bessel(4.946, 9.55e-241, 1.955e6)`: `3.924711e7`; `3.923960e7`
+    (asymptotic series used too close to its threshold).
+  - `wright_bessel(2.119, 105.8, 2.08e8)`: `inf`; `7.9003e83`.
+    `wright_bessel(4.054, 154.2, 1.631e10)`: `0`; `6.8843e-265` (integral
+    representation with a fitted contour radius).
+  - `wright_bessel(5e-6, 3, 709.782712893384)`: `inf`; `8.9591e307`.
+  - `log_wright_bessel(5, 1, 1e100)`: `-inf`; `7.2835e16` (the position of
+    the largest term does not fit an `int`).
+  - `wright_bessel(1, 100, 1e5)`: NaN; `1.0269e22`. SciPy returns NaN for
+    `a` or `b >= 178.47` and for `0.5 <= a <= 1.8`, `b >= 100`, `x >= 1e5`.
+- **Upstream:** not reported.
+- **Here:** `f64` keeps xsf's branches only where they were measured accurate
+  (the module header of `src/xsf/wright_bessel.rs` and the region predicates
+  there). Elsewhere it sums the defining series from its first term while
+  every term is a normal number, and otherwise, as `Df64` does everywhere,
+  around its largest term. The mapping table states the bound.
+
+## SciPy 1.16.3: CDFLIB parameter inverses return search bounds or wrong numbers (#98)
+
+- **Affects:** `scipy.special.pdtrik`, `bdtrik`, `nbdtrik`, `btdtria`,
+  `btdtrib`, `chdtriv` in SciPy 1.16.3 (commit
+  `b9105ccc2237f57acb1060202cd77f6dd264fb34`, `scipy/special/cdflib.c`).
+- **Evidence** (the true values are rows of
+  `crates/tsci-specials/tests/data/parameter_inverses.csv`, from mpmath):
+
+  | call | SciPy | true |
+  | --- | --- | --- |
+  | `btdtria(1e-300, 2, 0.5)` | `1957.4999999` | `1005.555...` |
+  | `btdtria(0, 2, 0.5)` | `1957.4999999` | `inf` |
+  | `btdtrib(2, 1e-300, 0.5)` | `1e-100` | `5.17739889912...e-300` |
+  | `btdtrib(2, 1, 0.5)` | `1957.4999999` | `inf` |
+  | `chdtriv(1e-300, 1)` | `394.99999998` | `293.4294666...` |
+  | `pdtrik(0.5, 1e300)` | `0` | `1e300` |
+  | `nbdtrik(0.5, 0.5, 0.9999999999999999)` | `1e100` | `0` (`p <= nbdtr(0, n, p)`) |
+  | `nbdtrik(0.5, 10, 0)` | `0` | no solution; the limit is `inf` |
+  | `nbdtrik(0.5, 10, 1)` | `1e100` | `0` |
+
+- **Cause:** CDFLIB searches `[1e-100, 1e100]` (or `[0, n]`), stops at a
+  relative `1e-10`, and compares forward values that underflow to zero.
+- **Upstream:** not reported.
+- **Here:** the roots are computed by `tsci-specials` itself; the parity test
+  compares moderate values only.
+
+## SciPy 1.16.3 / scipy/xsf: `tklmbda` has absolute accuracy only, and `nrdtrimn`, `nrdtrisd` return stand-ins (#98)
+
+- **Sources:** SciPy v1.16.3 (`b9105ccc`): `tklmbda` is xsf `cephes/tukey.h` (submodule
+  `33768a09`); `nrdtrimn` and `nrdtrisd` are CDFLIB `cdfnor` (`special/cdflib.c`,
+  `_cdflib_wrappers.pxd`). References: mpmath 1.3.0
+  (`scripts/gen_tukey_normal_reference.py`, `tests/data/tukey_normal.csv`). Not reported
+  upstream. The rows are named in `tests/tukey_normal.rs`.
+- **`tklmbda`, lower tail:** the bisection stops at the absolute width `1e-14`:
+  `tklmbda(-1e300, -1)` is `7.1e-15`; the value is `1e-300`.
+- **`tklmbda`, small `lmbda`:** for `abs(lmbda) < 1e-4` it is the logistic function,
+  whatever `lmbda` and also outside the support.
+- **`tklmbda`, the support:** the end is the rounded `1/lmbda`: `tklmbda(-1/3, 3)` is `0`;
+  the double `-1/3` lies inside `[-1/3, 1/3]` and the value is `1.85e-17`.
+- **`tklmbda`, infinite `lmbda`:** `tklmbda(1, -inf)` is `0.9999999999999929` (the limit
+  is `1/2`) and `tklmbda(0, inf)` is `0` (the value at `x = 0` is `1/2`).
+- **`nrdtrisd`:** where `x - mn` and `p - 1/2` differ in sign no standard deviation exists,
+  and a negative number is returned (`nrdtrisd(0, 0.025, 1)` is `-0.51`). The quantile at
+  `p = 1/2` is `-6.6e-17` instead of 0, so `nrdtrisd(1, 0.5, 0)` is `-1.5e16`, and SciPy's
+  own test expects `nrdtrisd(0.5, 0.5, 0.5) == 0` where every `std` is a solution.
+- **`tklmbda`, large `abs(lmbda)`:** the powers overflow or underflow: `tklmbda(50, -1e10)`
+  is `0.99999993` (the value is `1/2`).
+- **`tklmbda`, huge `x`:** at a negative `lmbda` and `abs(x)` near `f64::MAX`, `p^lmbda`
+  overflows: `tklmbda(-1e307, -100)` is `8.269e-4` (the value is `8.128e-4`).
+- **`nrdtrimn`, `nrdtrisd`, subnormal `p`:** CDFLIB's quantile is off by `1e-5`:
+  `nrdtrimn(5e-324, 1, 0)` is `38.46698`; the value is `38.46741`.
+- **`nrdtrisd`, next to `p = 1/2`:** the quantile has absolute accuracy only, so the result
+  loses relative accuracy (`nrdtrisd(0, 0.5 - 2^-54, -1)` is `1.37e16`; it is `7.19e15`).
+- **`nrdtrisd`, overflow:** `x - mn` overflows: `nrdtrisd(1e308, 1e-300, -1e308)` is `inf`;
+  it is `5.4e306`.
+- **Here:** `tklmbda` keeps the relative accuracy of the smaller tail; `nrdtrisd` returns
+  NaN where there is no positive solution.
+
+## SciPy 1.16.3: inverses of the non-central distributions return bounds, wrong numbers or hang (#98)
+
+- **Affects:** `chndtrix`, `chndtridf`, `chndtrinc`, `nctdtrit`, `nctdtridf`,
+  `nctdtrinc`, `ncfdtri`, `ncfdtridfd`, `ncfdtridfn` and `ncfdtrinc`
+  (commit `b9105ccc`; CDFLIB, and Boost for `nctdtrit` and `ncfdtri`).
+- **Evidence** (SciPy 1.16.3, values of mpmath 1.3.0 as "true"):
+  - `nctdtrinc(1, 0.6826894921370859, -1e8)` does not return within 60 s.
+  - `chndtrix(4.018228849924829e-294, 6, 100)` is `1.25e-10` (true `1e-90`),
+    `chndtrix(2.7e-311, 2, 4)` is 0, `chndtrix(0.49999999999960104, 3, 1e24)`
+    is `1.000000002e9` (`nc` clamped; true `1e24`), and
+    `chndtrix(1 - 2^-53, 3, 2)` is NaN (true `97.12`).
+  - `chndtridf(10, 1e-300, 1)` is `1957.5` (true `476.15`);
+    `chndtridf(1e-100, 0.044370190241978476, 6)` is `1e300` (true `1e-3`).
+  - `chndtrinc(1, 1, 3.0779592740986415e-301)` is `395` (true `1450`);
+    `chndtrinc(1e16, 3, 0.4999999960105772)` is 0 (true `1e16`).
+  - `ncfdtri(1, 50, 1400, 3.109172628257241e-306)` is `0.012728` (true
+    `0.001`); `ncfdtri(3, 7, 2, 1 - 2^-53)` is `144826` (true `166936`).
+  - `ncfdtridfd(1, 0.43325030165709066, 1, 1)` is `1e100` (true `3`), and
+    `ncfdtridfd(5, 0.6391470579975842, 3, 2)` is `1e-100` (true `10`).
+  - `ncfdtridfn(0.7807860400247291, 100, 0, 1.5)` is `1e100`; there are two
+    roots, near `0.854` and at `3`.
+  - `ncfdtrinc(1, 3, 0.6822701572366968, 2e6)` is `1e4`, the end of the search
+    range (true `1e6`).
+  - Without a solution a search bound is returned, for example `1e100` for
+    `nctdtridf(0.999, 1, 1)` and `0` for `ncfdtrinc(2, 3, 0.999, 1.5)`.
+  - `nctdtrit(3, 1, 0)` is `+inf`; the quantile at `p = 0` is `-inf`.
+- **Cause:** CDFLIB searches fixed ranges, inverts its own forward functions
+  (whose series stop early or clamp `nc`), and signals failures only by a
+  warning next to the bound.
+- **Upstream:** not reported.
+- **Here:** the references of `scripts/gen_noncentral_inverses_reference.py`
+  are mpmath values; SciPy's are recorded next to them.
+
+## SciPy 1.16.3 / scipy/xsf: values next to poles and at the ends of the range (#28)
+
+Found while correcting the last rows of tensor4all/tenferro-sci-rs#28; mpmath
+1.3.0 is the reference. Not reported upstream.
+
+- `digamma(x)` just above a negative integer: `digamma((-1).next_up())` is
+  -5.545e15 in SciPy, -9.007199254740992e15 exactly (`tan(pi r)` with `r` next
+  to -1 loses the distance to the pole). `tsci-specials` folds `r` below
+  -15/16 by one period, and differs from SciPy there.
+- `zeta(x)` next to the trivial zeros: `zeta((-2).next_up())` is -1.098e-17,
+  exactly -6.761e-18.
+- `ellipj(u, m)` with `abs(m) < 1e-9` and a large `m u`: `sn` is -20.4 at
+  `(1e12, 1e-10)`, exactly -0.50111 (the first-order expansion in `m` has a
+  secular term).
+- `ellipkinc(phi, m)` next to an odd multiple of pi/2 with `m` next to 1:
+  5.9e-10 relative at `(pi/2, 1 - 2^-53)`. `ellipkinc(-2, 1)` is `+inf`,
+  exactly `-inf` (odd in `phi`).
+- `digammainv(y)` below about -1.34e154 is NaN; the value is about `-1/y`.
+- `binom(n, k)` with `n - k + 1` next to a negative integer:
+  `binom((20).next_down(), 99)` is 0, exactly -1.0488e-37.
+- `stirling2(223, 73, exact=False)` is `inf`; the value, 1.755e308, is finite.
+- `zeta(s, q)` with `q` negative and large loops `abs(q)` times.
+
+`tsci-specials` returns the correct values in all of these.
+
+## SciPy 1.16.3 / scipy/xsf: `lbeta` of two large arguments and `ellipj` `dn` at large `u` lose digits (#28)
+
+Both are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
+
+- `betaln(a, b)` forms `lgam(a) + (lgam(b) - lgam(a + b))`, which cancels for
+  two large arguments: relative error 6.1e-9 at
+  `(3.671645851096364e289, 2.5558346253026245e295)`, 9.4e-11 at
+  `(1.3055e264, 1.3088e268)`, and still about 2e-13 near `(1e10, 3e13)`.
+  `tsci-specials` uses the Stirling form with the large terms cancelled for
+  `a, b > 1e10`.
+- `ellipj(u, m)` takes `dn = cos(phi) / cos(phi - b)`; for a large amplitude the
+  rounding of `phi - b` destroys it: `dn` is 1.0 at
+  `(14708237752.914776, 2.447907520537601e-07)`, exactly 0.99999988526. Above
+  `abs(phi) = 1000`, `tsci-specials` takes `sqrt(1 - m sn^2)` for `m <= 0.9`.
+
+
+## SciPy 1.16.3 / scipy/xsf: `zeta(s, q)` of negative `q` loses all digits next to a half-integer
+
+Found in tensor4all/tenferro-sci-rs#318; mpmath 1.3.0 is the reference. Not
+reported upstream.
+
+- `zeta(s, q)` adds the terms `(q + k)^-s` one by one. For an odd `s` the terms
+  on the two sides of zero cancel when `q` is near a half-integer:
+  `zeta(31, -177.5)` is 1.3887e-7 (true 1.0227e-69), `zeta(13, -53.5)` is
+  -7.33e-13 (true 1.3525e-22), and `zeta(3, -1023.5)` has a relative error of
+  2e-10.
+- Where the two terms next to zero both overflow the result is `inf - inf`:
+  `zeta(2001, -1000.5)` is NaN (true value about 6e-6005), and so are
+  `zeta(2001, -10.65)` (`+inf`) and `zeta(2001, -0.7)` (`+inf`).
+
+`tsci-specials` pairs the terms about zero there and differs from SciPy.

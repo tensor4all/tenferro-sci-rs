@@ -232,6 +232,23 @@ fn ellie_m_gt1(phi: f64, m: f64) -> f64 {
     }
 }
 
+/// Below this value of `1 - m sin^2 phi` the reduction of `phi` by the `f64`
+/// value of pi/2 is not accurate enough: its error enters `F` divided by
+/// `sqrt(1 - m sin^2 phi)`.
+const ILL_CONDITIONED: f64 = 0.01;
+
+/// `F(phi | m) = 2 j K(m) + F(r | m)` with `r = phi - j pi` in `(-pi/2, pi/2)`,
+/// for `0 < m < 1` and `a = 1 - m` (DLMF 19.2.10, 19.25.5). `sin r` and `cos r`
+/// are those of `phi` up to sign, which `libm` reduces by the exact pi. Not in
+/// xsf, whose `phi - n * (pi/2)` can put `phi` on the wrong side of a quarter
+/// period (`ellipkinc(pi/2, 1 - 2^-53)` with the `f64` value of pi/2).
+fn ellik_near_quarter(phi: f64, m: f64, a: f64) -> f64 {
+    let (s, c) = phi.sin_cos();
+    let (s, c) = if c < 0.0 { (-s, -c) } else { (s, c) };
+    let j = ((phi - s.atan2(c)) / PI).round();
+    2.0 * j * ellpk(a) + s * elliprf(c * c, a + m * c * c, 1.0)
+}
+
 /// F(phi | m), the incomplete elliptic integral of the first kind
 /// (`cephes/ellik.h`, `ellik`).
 pub(crate) fn ellik(mut phi: f64, m: f64) -> f64 {
@@ -256,7 +273,8 @@ pub(crate) fn ellik(mut phi: f64, m: f64) -> f64 {
     let mut a = 1.0 - m;
     if a == 0.0 {
         if phi.abs() >= FRAC_PI_2 {
-            return f64::INFINITY;
+            // Not xsf's `+inf` for both signs: F is odd in phi.
+            return f64::INFINITY.copysign(phi);
         }
         // DLMF 19.6.8, and 4.23.42
         return phi.tan().asinh();
@@ -269,6 +287,12 @@ pub(crate) fn ellik(mut phi: f64, m: f64) -> f64 {
     let mut npio2 = (phi / FRAC_PI_2).floor();
     if (npio2.abs() % 2.0) == 1.0 {
         npio2 += 1.0;
+    }
+    if npio2 != 0.0 && m > 0.0 {
+        let c = phi.cos();
+        if a + m * c * c < ILL_CONDITIONED {
+            return ellik_near_quarter(phi, m, a);
+        }
     }
     let mut k;
     if npio2 != 0.0 {
@@ -556,6 +580,38 @@ pub(crate) fn ellie(phi: f64, m: f64) -> f64 {
     temp
 }
 
+/// Up to here (`2^-25`) the error of xsf's first-order expansion for small
+/// `m`, about `(m u)^2 / 32`, is below `2^-53 / 4`.
+const SMALL_M_PHASE: f64 = 1.0 / (1_u64 << 25) as f64;
+
+/// `(sn, cn, dn, ph)` for `|m| < 1e-9` and any finite `u`. Written from the
+/// q-series of the amplitude (DLMF 22.16.9), `am(u) = v + (m/8) sin 2v + O(m^2)`
+/// with `v = π u / (2 K(m)) = u agm(1, sqrt(1 - m))
+/// = u (1 - m/4 - 5 m^2/64 - 11 m^3/256 - ...)`. The terms of `v` are rotated
+/// out of `sin u` and `cos u` one at a time, so that `v` is not rounded before
+/// it is reduced modulo `2π`.
+fn ellpj_small_m(u: f64, m: f64) -> (f64, f64, f64, f64) {
+    let quarter = 0.25 * m;
+    let first = u * quarter;
+    let first_error = u.mul_add(quarter, -first);
+    let higher = u * (m * m * (5.0 / 64.0 + m * (11.0 / 256.0)));
+    let (mut s, mut c) = u.sin_cos();
+    for d in [first, first_error, higher] {
+        let (sd, cd) = d.sin_cos();
+        (s, c) = (s * cd - c * sd, c * cd + s * sd);
+    }
+    let v = (u - first) - (first_error + higher);
+    let w = quarter * s * c;
+    let (sw, cw) = w.sin_cos();
+    let sn = s * cw + c * sw;
+    let cn = c * cw - s * sw;
+    let dn = 1.0 - 0.5 * m * sn * sn;
+    (sn, cn, dn, v + w)
+}
+
+/// Above this amplitude `dn` comes from `sn`, not from `cos(phi - b)`.
+const LARGE_PHI: f64 = 1000.0;
+
 /// `(sn, cn, dn, ph)` of `u` with parameter `m` (`cephes/ellpj.h`).
 pub(crate) fn ellpj(u: f64, m: f64) -> (f64, f64, f64, f64) {
     // Check for special cases
@@ -563,6 +619,11 @@ pub(crate) fn ellpj(u: f64, m: f64) -> (f64, f64, f64, f64) {
         return (f64::NAN, f64::NAN, f64::NAN, f64::NAN);
     }
     // Handle negative m by transformation (DLMF 22.17)
+    // Not in xsf: the first-order expansion in `m` below has a secular term
+    // `m u / 4` and is wrong once that is not small (`ellipj(1e12, 1e-10)`).
+    if m.abs() < 1.0e-9 && (m * u).abs() > SMALL_M_PHASE && u.is_finite() {
+        return ellpj_small_m(u, m);
+    }
     if m < 0.0 {
         let m1 = -m / (1.0 - m);
         let sqrt_1_minus_m = (1.0 - m).sqrt();
@@ -650,7 +711,9 @@ pub(crate) fn ellpj(u: f64, m: f64) -> (f64, f64, f64, f64) {
         // 1 - m sn^2 = (1 - m) + m cn^2: the left side cancels when m is
         // close to 1 and sn is close to +-1, the right side does not.
         (1.0 - m + m * t * t).sqrt()
-    } else if dnfac.abs() < 0.1 {
+    } else if dnfac.abs() < 0.1 || phi.abs() > LARGE_PHI {
+        // Not in xsf for a large phase: the rounding of `phi - b` there is
+        // large against the quotient below (`dn = 1` at (1.5e10, 2.4e-7)).
         (1.0 - m * sn * sn).sqrt()
     } else {
         t / dnfac

@@ -5,8 +5,8 @@ mod refdata;
 const NAMES: [&str; 4] = ["betainc", "betaincc", "betaincinv", "betainccinv"];
 fn eval<T: Real>(name: &str, a: T, b: T, x: T) -> T {
     match name {
-        "betainc" => betainc(a, b, x),
-        "betaincc" => betaincc(a, b, x),
+        "betainc" | "betainc_huge" | "betainc_switch" => betainc(a, b, x),
+        "betaincc" | "betaincc_huge" | "betaincc_switch" => betaincc(a, b, x),
         "betaincinv" => betaincinv(a, b, x),
         _ => betainccinv(a, b, x),
     }
@@ -16,7 +16,11 @@ fn rows(name: &str) -> Vec<refdata::Row> {
         "betainc" => include_str!("data/betainc.csv"),
         "betaincc" => include_str!("data/betaincc.csv"),
         "betaincinv" => include_str!("data/betaincinv.csv"),
-        _ => include_str!("data/betainccinv.csv"),
+        "betainccinv" => include_str!("data/betainccinv.csv"),
+        "betainc_huge" => include_str!("data/betainc_huge.csv"),
+        "betaincc_huge" => include_str!("data/betaincc_huge.csv"),
+        "betainc_switch" => include_str!("data/betainc_switch.csv"),
+        _ => include_str!("data/betaincc_switch.csv"),
     };
     refdata::parse(text, 3)
 }
@@ -173,6 +177,11 @@ fn inverse_scipy_disagreement(name: &str, r: &refdata::Row) -> bool {
         && (a, b) != (1e300, 1e100))
         || (a, b, p) == (1e60, 1e300, 1e-199)
         || (tails && (a, b) == (2., 1e300))
+        // #321: NaN, and 1.3% off, where the mathematical value is finite.
+        || (name == "betaincinv"
+            && [(5., 300., 1e-212), (999., 20., 1e-290)].contains(&(a, b, p)))
+        || (name == "betainccinv"
+            && [(300., 5., 1e-212), (20., 999., 1e-290)].contains(&(a, b, p)))
 }
 fn inverse_scipy_timeout(r: &refdata::Row) -> bool {
     r.args[0] == r.args[1]
@@ -387,4 +396,108 @@ fn extreme_shape_inverse_regressions() {
             && values[3] == 1.,
         "lower/upper roots for both shape pairs: {values:?}"
     );
+}
+
+/// One shape from 1e60 to 1.7e308, the other from 1e-3 to 1e3, in both orders.
+/// Every row is evaluated, and the failures are counted before the assertion.
+fn large_shapes<T: Real + std::panic::UnwindSafe>(names: [&str; 2], least: usize, tol: f64) {
+    for name in names {
+        let all = rows(name);
+        assert!(all.len() > least);
+        let failed: Vec<String> = all
+            .iter()
+            .filter(|r| std::mem::size_of::<T>() > 8 || r.is_f64())
+            .filter_map(|r| {
+                std::panic::catch_unwind(|| accurate::<T>(name, r, tol))
+                    .err()
+                    .map(|e| match e.downcast_ref::<String>() {
+                        Some(message) => message.clone(),
+                        None => format!("panic on {:?}", r.args),
+                    })
+            })
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "{name}: {} rows fail, first: {:#?}",
+            failed.len(),
+            &failed[..failed.len().min(5)]
+        );
+    }
+}
+
+const HUGE: [&str; 2] = ["betainc_huge", "betaincc_huge"];
+/// Both sides of the switch to the gamma limit: one shape at `2^80`, the other
+/// at 4096, in both orders.
+const SWITCH: [&str; 2] = ["betainc_switch", "betaincc_switch"];
+
+#[test]
+fn f64_huge_shapes() {
+    large_shapes::<f64>(HUGE, 700, 4e-13);
+}
+
+#[test]
+fn f64_gamma_switch() {
+    large_shapes::<f64>(SWITCH, 150, 4e-13);
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_huge_shapes() {
+    large_shapes::<xprec::Df64>(HUGE, 700, 3e-29);
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_gamma_switch() {
+    large_shapes::<xprec::Df64>(SWITCH, 150, 3e-29);
+}
+
+/// Shapes whose sum overflows, with x within the reciprocal of one of them.
+fn overflowing_sum<T: Real>() {
+    for (a, b) in [
+        (1e308, f64::MAX),
+        (f64::MAX, 1e308),
+        (f64::MAX, f64::MAX / 2.),
+        (1e308, 1e308),
+    ] {
+        for x in [f64::from_bits(1), 1e-310, 1e-308] {
+            let [a, b, x] = [a, b, x].map(|v| T::from_dd(v, 0.));
+            assert_eq!(betainc(a, b, x).approx_f64(), 0., "{a:?} {b:?} {x:?}");
+            assert_eq!(betaincc(a, b, x).approx_f64(), 1., "{a:?} {b:?} {x:?}");
+        }
+    }
+}
+
+#[test]
+fn f64_overflowing_sum() {
+    overflowing_sum::<f64>();
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_overflowing_sum() {
+    overflowing_sum::<xprec::Df64>();
+}
+/// `fdtri(2a, 2b, p) = (b/a) w/(1-w)` with `w = betaincinv(a, b, p)`, NaN
+/// before #321. Four times the bound of the inverse covers the quotient.
+#[test]
+fn fdtri_at_small_probabilities() {
+    let mut count = 0;
+    for r in rows("betaincinv").iter().filter(|r| r.is_f64()) {
+        let [a, b, p] = [0, 1, 2].map(|i| r.args[i].0);
+        if !(50. ..=999.).contains(&a) || b > 20. || p >= 1e-30 {
+            continue;
+        }
+        count += 1;
+        let w = r.reference.0;
+        let expected = b / a * (w / (1. - w));
+        let bound = 4. * (4e-13 + 64. * f64::EPSILON * w.ln().abs());
+        let got = tsci_specials::fdtri(2. * a, 2. * b, p);
+        assert!(
+            ((got - expected) / expected).abs() <= bound,
+            "fdtri {:?}: {got:e}, expected {expected:e}",
+            r.args
+        );
+    }
+    assert!(count >= 7, "{count} rows");
 }
