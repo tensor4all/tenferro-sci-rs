@@ -4131,6 +4131,8 @@ pub fn wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
 ///
 /// Where `L` is near zero through cancellation (`Φ` near one), the error is
 /// therefore absolute, of the order of `ε S`.
+/// For `x` of `2^1022` or more, within a factor of four of `f64::MAX`, the
+/// double-double operations overflow inside, and `Df64` has about `f64` accuracy.
 ///
 /// # Examples
 ///
