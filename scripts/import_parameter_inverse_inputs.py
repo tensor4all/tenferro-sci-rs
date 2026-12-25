@@ -12,7 +12,8 @@ each rounded to binary64.
 import hashlib
 from pathlib import Path
 import sys
-import urllib.request
+
+from download import fetch
 
 REVISION = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
 BASE = f"https://raw.githubusercontent.com/scipy/scipy/{REVISION}/scipy/special/tests/data/boost"
@@ -35,7 +36,7 @@ rows = [
     "# scripts/import_parameter_inverse_inputs.py; table columns...\n",
 ]
 for directory, name in TABLES:
-    text = urllib.request.urlopen(f"{BASE}/{directory}/{name}.txt").read()
+    text = fetch(f"{BASE}/{directory}/{name}.txt")
     print(name, len(text.splitlines()), "rows", hashlib.sha256(text).hexdigest())
     rows += [
         " ".join([name] + [repr(float(v)) for v in line.split()]) + "\n"
