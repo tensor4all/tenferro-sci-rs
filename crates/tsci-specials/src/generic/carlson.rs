@@ -174,16 +174,17 @@ pub(super) fn rd_core<T: Real>(x: T, y: T, z: T) -> T {
     let mut fac = T::one();
     for _ in 0..MAX_STEPS {
         let a = (x + y + three * z) / five;
-        let spread = max_of(&[(a - x).abs(), (a - y).abs(), (a - z).abs()]) / a;
+        // `div`: as in `rc_core`.
+        let spread = div(max_of(&[(a - x).abs(), (a - y).abs(), (a - z).abs()]), a);
         if spread < limit {
-            let xx = (a - x) / a;
-            let yy = (a - y) / a;
+            let xx = div(a - x, a);
+            let yy = div(a - y, a);
             let zz = -(xx + yy) / three;
             let e2 = xx * yy - k::<T>(6.0) * zz * zz;
             let e3 = (three * xx * yy - k::<T>(8.0) * zz * zz) * zz;
             let e4 = three * (xx * yy - zz * zz) * zz * zz;
             let e5 = xx * yy * zz * zz * zz;
-            return three * sum + fac * rdj_poly(e2, e3, e4, e5) / a / sqrt(a);
+            return three * sum + div(div(fac * rdj_poly(e2, e3, e4, e5), a), sqrt(a));
         }
         let (sx, sy, sz) = (sqrt(x), sqrt(y), sqrt(z));
         let lam = sx * sy + sy * sz + sz * sx;
