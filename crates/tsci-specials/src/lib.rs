@@ -177,6 +177,11 @@
 //! | `chndtr(x, df, nc)` | [`chndtr`] | `f64` only (#98 asks for `Df64` on request); `5e-13 + 64 ε abs(ln q) + 8 ε κ` relative to the smaller tail `q`, `κ` the condition number, plus `2 ε` above 1/2 and 64 minimum-subnormal units; no `nc` cap (SciPy: `1e9`) |
 //! | `ncfdtr(dfn, dfd, nc, f)` | [`ncfdtr`] | `f64` only; `8e-13 + 128 ε abs(ln q) + 8 ε κ`, otherwise as `chndtr` |
 //! | `nctdtr(df, nc, t)` | [`nctdtr`] | `f64` only; `2e-13 + 64 ε abs(ln q) + 8 ε κ`, otherwise as `chndtr` |
+//! | `pdtrik(p, m)` | [`pdtrik`] | `f64` only; absolute error of `K (2e-13 + 16 ε abs(ln t)) + 16 ε (S + k + 1)`, `ε = 2^-52`, with `K`, `S` the condition numbers of the root in the smaller tail `t` and in the other arguments, plus 4 minimum-subnormal units |
+//! | `bdtrik(y, n, p)`, `nbdtrik(y, n, p)` | [`bdtrik`], [`nbdtrik`] | `f64` only; `K (4e-13 + 64 ε abs(ln t)) + 16 ε (S + k + 1)`, otherwise as `pdtrik`; real `n` |
+//! | `btdtria(p, b, x)`, `btdtrib(a, p, x)` | [`btdtria`], [`btdtrib`] | `f64` only; `K (4e-13 + 64 ε abs(ln t)) + 16 ε (S + u)` in the returned shape `u`, otherwise as `pdtrik` |
+//! | `gdtria(p, b, x)`, `gdtrix(a, b, p)` | [`gdtria`], [`gdtrix`] | `f64` only; `K (2e-13 + 16 ε abs(ln t)) + 32 ε u`, otherwise as `pdtrik` |
+//! | `chdtriv(p, x)` | [`chdtriv`] | `f64` only; the bound of [`gdtrib`] |
 //! | `tklmbda(x, lmbda)` | [`tklmbda`] | `f64` only, no `Df64` version; smaller tail `p` within `8 ε (1 + κ) p` (`ε = 2^-52`, `κ` the condition number) plus 4 minimum-subnormal units, plus `ε` above 1/2; SciPy 1.16.3 has about `1e-14` absolute |
 //! | `nrdtrimn(p, std, x)` | [`nrdtrimn`] | `f64` only, no `Df64` version; a difference, so absolute: `ε (8 std abs(ndtri(p)) + abs(mean))` plus 2 minimum-subnormal units; `±inf` at `p = 0, 1` (SciPy: NaN) |
 //! | `nrdtrisd(mn, p, x)` | [`nrdtrisd`] | `f64` only, no `Df64` version; `8 ε` relative plus 2 minimum-subnormal units; NaN where no positive `std` exists (SciPy: a negative number or 0), `+inf` at `p = 1/2`, 0 at `p = 0, 1` with the matching sign |
@@ -451,6 +456,7 @@ mod kelvin_zeros;
 mod kolmogorov;
 mod legendre_derivatives;
 mod noncentral;
+mod parameter_inverses;
 mod poisson;
 mod powm1;
 mod real;
@@ -489,6 +495,7 @@ pub use gauss_roots::{
     roots_sh_chebyt, roots_sh_chebyu, roots_sh_jacobi, roots_sh_legendre,
 };
 pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
+pub use parameter_inverses::{bdtrik, btdtria, btdtrib, chdtriv, gdtria, gdtrix, nbdtrik, pdtrik};
 mod lmbda;
 pub use kelvin_zeros::{
     bei_zeros, beip_zeros, ber_zeros, berp_zeros, kei_zeros, keip_zeros, kelvin_zeros, ker_zeros,
@@ -4192,6 +4199,14 @@ pub fn gammainccinv<T: Real>(a: T, q: T) -> T {
 /// Series and fractions have a 20,000-iteration cap; the integral compares
 /// 32/64-point Gauss rules with at most five panel subdivisions. Nonconvergence
 /// returns NaN. No heap allocation or native build dependency is used.
+///
+/// With one shape at least `2^80` and the other at most 4096, the gamma limit
+/// `I_x(a, b) = P(a, -(b + (a-1)/2) ln(1-x))` (mirrored for a huge `a`) is
+/// used: its error is far below rounding, and the general formulas would form
+/// `a ln x + a ln b` from two large logarithms. Where `a + b` overflows and x
+/// or `1-x` is within the reciprocal of the other shape, the result is 0 or 1.
+/// With both shapes above 4096 and one of them above about `1e290`, `Df64`
+/// intermediates reach the subnormal range and only about `f64` accuracy is left.
 ///
 /// # Examples
 /// ```

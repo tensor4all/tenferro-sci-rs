@@ -604,7 +604,122 @@ def generate(only, check=False):
                         + "\n"
                     )
     outputs["incomplete_beta_special_values.csv"] = "".join(rows)
+    for label, cases_of in (("huge", huge_cases), ("switch", switch_cases)):
+        if not only or f"betainc_{label}" in only:
+            large = huge_outputs(header, label, cases_of())
+            outputs.update(large)
+            if not check:
+                for name, text in large.items():
+                    (DATA / name).write_text(text)
     return outputs
+
+
+def huge_series(s, big, x, extra):
+    """I_x(s, big) and its complement for a huge second shape, from the exact
+    series of DLMF 8.17.8 (no limit is taken). The precision covers the
+    cancellation in the prefactor (log2 big) and in the complement."""
+    y = big * x
+    if y > 1000 + 10 * s:
+        return mp.mpf(1), mp.mpf(0)
+    bits = int(mp.log(big, 2)) + int(1.5 * y) + extra
+    with mp.workprec(bits):
+        s, big, x = +s, +big, +x
+        front = mp.exp(
+            s * mp.log(x)
+            + big * mp.log1p(-x)
+            - mp.loggamma(s)
+            - mp.loggamma(big)
+            + mp.loggamma(s + big)
+        ) / s
+        term = total = mp.mpf(1)
+        n = 0
+        while True:
+            ratio = (s + big + n) * x / (s + 1 + n)
+            term *= ratio
+            total += term
+            n += 1
+            if ratio < mp.mpf(".5") and term < total * mp.mpf(2) ** -bits:
+                break
+        lower = front * total
+        return lower, 1 - lower
+
+
+def normalized(words):
+    """Two words with hi + lo == hi: a subnormal low word rounded on its own
+    can reach half a unit of the high word."""
+    hi, lo = words
+    total = hi + lo
+    return (total, lo - (total - hi)) if math.isfinite(total) else (hi, lo)
+
+
+def huge_cases():
+    """One shape from 1e60 to 1.7e308, the other from 1e-3 to 1e3."""
+    rows = []
+    for s in (1e-3, 0.3, 1.0 + 2.0**-20, 2.5, 14.64, 150.0, 1000.0):
+        for big in (1e60, 1e100, 1e200, 1e250, 1e300, 1.7e308):
+            spread = 12 * math.sqrt(s) + 30
+            ys = [s * f for f in (1e-30, 1e-3, 0.5, 1.0, 1.7)]
+            ys += [s + spread, s + spread + 300, s + 700]
+            for y in ys:
+                x = y / big
+                if x == 0:
+                    continue
+                rows.append((s, big, x))
+                # The other order needs x next to one: the low word holds it.
+                rows.append((big, s, (1.0, -x)))
+            rows.append((s, big, (ys[3] / big, ys[3] / big * 1e-20)))
+            rows += [(s, big, 0.5), (big, s, 0.5), (big, s, 1 - 2.0**-53)]
+    return rows
+
+
+def switch_cases():
+    """Both sides of the switch to the gamma limit: the huge shape at 2^80 and
+    the other at 4096, including Df64 shapes whose low word alone crosses, in
+    both orders."""
+    huge, small = 2.0**80, 4096.0
+    bigs = [math.nextafter(huge, 0), huge, math.nextafter(huge, math.inf)]
+    bigs += [(huge, -1.0), (huge, 1.0)]
+    smalls = [math.nextafter(small, 0), small, math.nextafter(small, math.inf)]
+    smalls += [(small, -1e-20), (small, 1e-20)]
+    pairs = [(s, big) for s in (0.3, 14.64, small) for big in bigs]
+    pairs += [(s, big) for s in smalls for big in (huge, 1e100)]
+    rows = []
+    for s, big in dict.fromkeys(pairs):
+        value = pair(s)[0]
+        spread = 3 * math.sqrt(value)
+        ys = [max(value - spread, value / 2), value, value + spread]
+        if value < 100:
+            ys.append(value + 30)
+        for y in ys:
+            x = y / pair(big)[0]
+            rows.append((s, big, x))
+            rows.append((big, s, (1.0, -x)))
+    return rows
+
+
+def huge_outputs(header, label, cases):
+    lower = [header, "# columns: a_hi,a_lo,b_hi,b_lo,x_hi,x_lo,ref_hi,ref_lo,scipy\n"]
+    upper = list(lower)
+    for i, arg in enumerate(cases):
+        if i % 100 == 0:
+            print(label, i, "/", len(cases), flush=True)
+        values = []
+        for extra in (300, 700):
+            with mp.workprec(extra + 2200):
+                a, b, x = (actual(v) for v in arg)
+                if a < b:
+                    pq = huge_series(a, b, x, extra)
+                else:
+                    pq = huge_series(b, a, 1 - x, extra)[::-1]
+                values.append(tuple(normalized(dd(v)) for v in pq))
+        assert values[0] == values[1], f"unstable reference: {arg}: {values}"
+        words = [repr(w) for a in arg for w in pair(a)]
+        for rows, value in zip((lower, upper), values[0]):
+            rows.append(",".join([*words, *map(repr, value), ""]) + "\n")
+    return {
+        f"betainc_{label}.csv": "".join(lower),
+        f"betaincc_{label}.csv": "".join(upper),
+    }
 
 
 def inverse_timeout(args):
