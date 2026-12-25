@@ -6,12 +6,15 @@
 //! ln Γ(a+b) - ln Γ(a) is evaluated from the Stirling series directly to
 //! avoid the cancellation of two large logarithms.
 
-use super::gamma::{gamma, gammasgn, lbeta_large, lgamma, lgamma_diff_large, rgamma, STIRLING_MIN};
-use super::{add, div, ln, mul, sinpi};
-use crate::real::{k, Real};
+use super::gamma::{
+    gamma, gammasgn, lbeta_large, lgamma, lgamma_diff_large, ln_abs_sinpi, rgamma, STIRLING_MIN,
+};
+use super::tables::EULER_GAMMA;
+use super::{add, div, ldexp, ln, mul, sinpi};
+use crate::real::{c, k, Real};
 
 /// Γ arguments up to here are evaluated directly.
-const DIRECT_MAX: f64 = 170.0;
+pub(super) const DIRECT_MAX: f64 = 170.0;
 
 /// `Some(n)` when `x` is an integer that fits in `i32`.
 fn as_int<T: Real>(x: T) -> Option<i32> {
@@ -80,7 +83,7 @@ fn lbeta_signed<T: Real>(a: T, b: T) -> (T, T) {
             // a + b is a pole of Γ: B = 0.
             return (T::neg_infinity(), T::one());
         }
-        let l = lgamma(b) - lgamma_diff_large(c, b) + ln(sab.abs()) - ln(sa.abs());
+        let l = lgamma(b) - lgamma_diff_large(c, b) + ln_abs_sinpi(a + b) - ln_abs_sinpi(a);
         return (l, gammasgn(b) * sab.signum() * sa.signum());
     }
     let ab = a + b;
@@ -93,25 +96,111 @@ fn in_direct_range<T: Real>(a: T, b: T) -> bool {
     a.abs() <= m && b.abs() <= m && (a + b).abs() <= m
 }
 
-/// Γ(a) Γ(b) / Γ(a + b), ordered to stay in range. The quotients are formed
-/// by division rather than through 1/Γ(a+b): near the ends of the range that
-/// reciprocal is below 1e-292, where the low word of a double-double is
-/// subnormal and the result loses digits.
-fn gamma_ratio<T: Real>(a: T, b: T) -> T {
-    let ga = gamma(a);
-    let gb = gamma(b);
-    let gab = gamma(a + b);
-    if !gab.is_finite() || gab == T::zero() {
-        // a + b at a pole of Γ (1/Γ = 0) or beyond its range.
-        let y = rgamma(a + b);
-        return mul(mul(ga, y), gb);
+// ---- values as `m 2^e`
+//
+// The direct quotient is formed from factors with a mantissa near 1 and a
+// separate exponent, scaled once at the end: no order of the operations can
+// then overflow or underflow.
+
+/// `x = m 2^e` with `1 <= |m| < 2`, exactly; zero, ∞ and NaN stay, with `e = 0`.
+pub(super) fn frexp<T: Real>(x: T) -> (T, i32) {
+    let h = x.approx_f64();
+    if h == 0.0 || !h.is_finite() {
+        return (x, 0);
     }
-    let (ta, tb) = (div(ga, gab), div(gb, gab));
-    if (ta.abs() - T::one()).abs() > (tb.abs() - T::one()).abs() {
-        mul(tb, ga)
+    let exponent = |v: f64| ((v.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+    let e = match exponent(h) {
+        // Subnormal: read the exponent of the scaled value.
+        -1023 => exponent(h * 2.0_f64.powi(600)) - 600,
+        e => e,
+    };
+    (ldexp(x, -e), e)
+}
+
+/// `x (x + 1) ... (x + n - 1)` as `m 2^e`.
+fn product<T: Real>(x: T, n: i32) -> (T, i32) {
+    let (mut m, mut e) = (T::one(), 0);
+    for j in 0..n {
+        let (f, fe) = frexp(x + k(f64::from(j)));
+        let (next, ne) = frexp(m * f);
+        m = next;
+        e += fe + ne;
+    }
+    (m, e)
+}
+
+/// Below this distance from a pole, the first two terms of the expansion of
+/// Γ are exact to double-double precision.
+pub(super) const NEXT_TO_POLE: f64 = 1e-20;
+
+/// Γ(x) as `m 2^e`, for `|x| <= DIRECT_MAX` and `x` not a pole.
+pub(super) fn gamma_scaled<T: Real>(x: T) -> (T, i32) {
+    let one = T::one();
+    let euler = c::<T>(EULER_GAMMA);
+    if x.abs() < k(NEXT_TO_POLE) {
+        // DLMF 5.7.1: 1/Γ(x) = x (1 + γx) + O(x³). Γ(x) itself may overflow.
+        let (m, e) = frexp(x);
+        return (div(one, m * (one + euler * x)), -e);
+    }
+    let n = x.round();
+    let d = x - n;
+    if x < T::zero() && d.abs() < k(NEXT_TO_POLE) {
+        // Γ(x) = Γ(1 + d) / (x (x+1) ... (x - n)) with x - n = d, which is
+        // exact; Γ(1 + d) = 1 - γd + O(d²).
+        let (p, pe) = product(x, 1 - n.approx_f64() as i32);
+        return (div(one - euler * d, p), -pe);
+    }
+    let g = gamma(x);
+    if x < T::zero() && g != T::zero() && g.abs() < k(1e-280) {
+        // The low word of Γ(x) would be subnormal (x below about -155).
+        let (g, ge) = frexp(gamma(x + k(f64::from(SHIFT))));
+        let (p, pe) = product(x, SHIFT);
+        return (div(g, p), ge - pe);
+    }
+    frexp(g)
+}
+
+/// See [`gamma_scaled`].
+const SHIFT: i32 = 64;
+
+/// B(a, b) = Γ(a) Γ(b) / Γ(a + b) as `m 2^e`, for arguments in the direct range.
+/// `m` is zero where `a + b` is zero or a pole.
+fn gamma_ratio_scaled<T: Real>(a: T, b: T) -> (T, i32) {
+    let (ga, ea) = gamma_scaled(a);
+    let (gb, eb) = gamma_scaled(b);
+    let ab = a + b;
+    if ab == T::zero() || (ab < T::zero() && ab == ab.floor()) {
+        // 1/Γ(a + b) = 0.
+        return (mul(mul(ga, rgamma(ab)), gb), 0);
+    }
+    let (gab, eab) = gamma_scaled(ab);
+    (mul(div(gb, gab), ga), ea + eb - eab)
+}
+
+/// `m 2^e`, keeping the sign of a result that underflows.
+fn unscale<T: Real>(m: T, e: i32) -> T {
+    let v = ldexp(m, e);
+    if v == T::zero() && m < T::zero() {
+        -T::zero()
     } else {
-        mul(ta, gb)
+        v
     }
+}
+
+/// B(a, b) as `m 2^e`: for a caller that inverts it. A value next to the
+/// underflow range has a subnormal low word; its mantissa does not. Outside the
+/// direct range, and for a non-positive integer argument, `e = 0`.
+pub(super) fn beta_scaled<T: Real>(a: T, b: T) -> (T, i32) {
+    let negint = |x: T| x <= T::zero() && x == x.floor();
+    if !a.is_nan() && !b.is_nan() && !negint(a) && !negint(b) && in_direct_range(a, b) {
+        // The order of `head`.
+        return if a.abs() < b.abs() {
+            gamma_ratio_scaled(b, a)
+        } else {
+            gamma_ratio_scaled(a, b)
+        };
+    }
+    (beta(a, b), 0)
 }
 
 pub(crate) fn beta<T: Real>(a: T, b: T) -> T {
@@ -123,18 +212,19 @@ pub(crate) fn beta<T: Real>(a: T, b: T) -> T {
         Head::Go(a, b) => (a, b),
     };
     if in_direct_range(a, b) {
-        return gamma_ratio(a, b);
+        let (m, e) = gamma_ratio_scaled(a, b);
+        return unscale(m, e);
     }
     let (l, sign) = lbeta_signed(a, b);
     if l.is_nan() {
         return l;
     }
-    let e = if l == T::neg_infinity() {
-        T::zero()
-    } else {
-        l.exp()
-    };
-    mul(sign, e)
+    if l == T::neg_infinity() {
+        // a + b at a pole of Γ: B = 0. The sign is not formed there (Γ has
+        // none at a pole), so it must not enter the result.
+        return T::zero();
+    }
+    mul(sign, l.exp())
 }
 
 pub(crate) fn lbeta<T: Real>(a: T, b: T) -> T {
@@ -145,11 +235,15 @@ pub(crate) fn lbeta<T: Real>(a: T, b: T) -> T {
         Head::Done(v) => return v,
         Head::Go(a, b) => (a, b),
     };
-    if in_direct_range(a, b) && b.abs() >= k(1e-300) {
-        // Γ(b) for tiny b would overflow; that case goes through ln Γ.
-        let v = gamma_ratio(a, b);
-        if v.is_finite() && v != T::zero() {
-            return ln(v.abs());
+    if in_direct_range(a, b) {
+        let (m, e) = gamma_ratio_scaled(a, b);
+        if m.is_finite() && m != T::zero() {
+            return if e.abs() < 900 {
+                ln(ldexp(m, e).abs())
+            } else {
+                // The value itself would lose its low word, or leave the range.
+                ln(m.abs()) + k::<T>(f64::from(e)) * T::LN_2()
+            };
         }
     }
     lbeta_signed(a, b).0

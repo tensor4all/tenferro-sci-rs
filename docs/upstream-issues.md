@@ -587,8 +587,11 @@ These are limits of the `f64` path only. The `Df64` path
   platform, i.e. xsref knows xsf disagrees; the exact value
   `atanh(sin(1.5707963267948966))` is 38.02500337382886806180240516117
   (mpmath 1.3.0, 60 digits).
-- **Here:** `f64` is the faithful port, so it returns `inf` (the xsref check is
-  vacuous on those two rows because of the infinite tolerance). `Df64` compares
+- **Here:** `f64` keeps xsf's choice at the `f64` value of pi/2, but returns
+  `-inf`, not `+inf`, for a negative `phi`, since `F` is odd (both types,
+  tensor4all/tenferro-sci-rs#28; `ellipkinc(-2, 1)` is `-inf` against xsf's and
+  SciPy's `+inf`). The xsref check is vacuous on those two rows because of the
+  infinite tolerance. `Df64` compares
   with the double-double pi/2 and returns the finite value, which agrees with
   the exact one to 1.5e-31 (relative); `df64_matches_mpmath_on_xsref_points`
   checks it. The special-value table does not contain this row.
@@ -3219,3 +3222,44 @@ CPython 3.12. None is reported upstream.
   it is `5.4e306`.
 - **Here:** `tklmbda` keeps the relative accuracy of the smaller tail; `nrdtrisd` returns
   NaN where there is no positive solution.
+
+## SciPy 1.16.3 / scipy/xsf: values next to poles and at the ends of the range (#28)
+
+Found while correcting the last rows of tensor4all/tenferro-sci-rs#28; mpmath
+1.3.0 is the reference. Not reported upstream.
+
+- `digamma(x)` just above a negative integer: `digamma((-1).next_up())` is
+  -5.545e15 in SciPy, -9.007199254740992e15 exactly (`tan(pi r)` with `r` next
+  to -1 loses the distance to the pole). `tsci-specials` folds `r` below
+  -15/16 by one period, and differs from SciPy there.
+- `zeta(x)` next to the trivial zeros: `zeta((-2).next_up())` is -1.098e-17,
+  exactly -6.761e-18.
+- `ellipj(u, m)` with `abs(m) < 1e-9` and a large `m u`: `sn` is -20.4 at
+  `(1e12, 1e-10)`, exactly -0.50111 (the first-order expansion in `m` has a
+  secular term).
+- `ellipkinc(phi, m)` next to an odd multiple of pi/2 with `m` next to 1:
+  5.9e-10 relative at `(pi/2, 1 - 2^-53)`. `ellipkinc(-2, 1)` is `+inf`,
+  exactly `-inf` (odd in `phi`).
+- `digammainv(y)` below about -1.34e154 is NaN; the value is about `-1/y`.
+- `binom(n, k)` with `n - k + 1` next to a negative integer:
+  `binom((20).next_down(), 99)` is 0, exactly -1.0488e-37.
+- `stirling2(223, 73, exact=False)` is `inf`; the value, 1.755e308, is finite.
+- `zeta(s, q)` with `q` negative and large loops `abs(q)` times.
+
+`tsci-specials` returns the correct values in all of these.
+
+## SciPy 1.16.3 / scipy/xsf: `lbeta` of two large arguments and `ellipj` `dn` at large `u` lose digits (#28)
+
+Both are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
+
+- `betaln(a, b)` forms `lgam(a) + (lgam(b) - lgam(a + b))`, which cancels for
+  two large arguments: relative error 6.1e-9 at
+  `(3.671645851096364e289, 2.5558346253026245e295)`, 9.4e-11 at
+  `(1.3055e264, 1.3088e268)`, and still about 2e-13 near `(1e10, 3e13)`.
+  `tsci-specials` uses the Stirling form with the large terms cancelled for
+  `a, b > 1e10`.
+- `ellipj(u, m)` takes `dn = cos(phi) / cos(phi - b)`; for a large amplitude the
+  rounding of `phi - b` destroys it: `dn` is 1.0 at
+  `(14708237752.914776, 2.447907520537601e-07)`, exactly 0.99999988526. Above
+  `abs(phi) = 1000`, `tsci-specials` takes `sqrt(1 - m sn^2)` for `m <= 0.9`.
+
