@@ -890,3 +890,135 @@ fn sliced_results_match_a_fixed_numeric_fixture() {
         assert_eq!(sliced.as_slice::<f64>().unwrap(), &expected);
     }
 }
+
+// ------------------------------------------------- the target boundary (#304)
+
+/// Plan `spec` over unit operands under `target`, with `labels` always sliced.
+/// Returns the sliced labels, the slice count and the per-slice largest
+/// intermediate, or `None` for `MemoryTargetUnmet`.
+fn boundary_plan(
+    spec: &str,
+    shapes: &[&[usize]],
+    order: Option<&[(usize, usize)]>,
+    labels: &str,
+    target: f64,
+) -> Option<(String, usize, f64)> {
+    let tensors: Vec<Tensor> = shapes
+        .iter()
+        .map(|shape| {
+            let n = shape.iter().product();
+            Tensor::from_vec_col_major(shape.to_vec(), vec![1.0_f64; n]).unwrap()
+        })
+        .collect();
+    let inputs: Vec<&Tensor> = tensors.iter().collect();
+    let mut options = EinsumOptions::default();
+    if let Some(pairs) = order {
+        options = options.optimize(EinsumOptimize::Path(pairs.to_vec()));
+    }
+    let slicing = SliceOptions::default()
+        .target_log2_elements(target)
+        .labels(labels.chars().map(u32::from));
+    match SlicedEinsumPlan::prepare(&inputs, spec, &options, &slicing) {
+        Ok(plan) => {
+            let report = plan.report();
+            let sliced = report
+                .sliced_labels
+                .iter()
+                .map(|&l| char::from_u32(l).unwrap())
+                .collect();
+            Some((
+                sliced,
+                report.slice_count,
+                report.slice_largest_intermediate_elements,
+            ))
+        }
+        Err(error) => {
+            assert!(matches!(
+                einsum_error(&error),
+                tenferro_einsum::Error::MemoryTargetUnmet { .. }
+            ));
+            None
+        }
+    }
+}
+
+/// `log2(4n) - 2`: for `n` = 7 it rounds one double below `log2(7)`.
+fn computed_target(n: usize) -> f64 {
+    (4.0 * n as f64).log2() - 2.0
+}
+
+#[test]
+fn a_computed_target_can_round_below_the_exact_one() {
+    assert_eq!(computed_target(7), 7_f64.log2().next_down());
+}
+
+#[test]
+fn the_output_alone_is_admitted_at_its_own_target() {
+    for n in [7, 8, 10, 1000] {
+        let plan = |target| boundary_plan("i,i->i", &[&[n], &[n]], None, "", target);
+        let exact = Some((String::new(), 1, n as f64));
+        assert_eq!(plan((n as f64).log2()), exact, "n = {n}");
+        assert_eq!(plan(computed_target(n)), exact, "n = {n}");
+        assert_eq!(plan((n as f64).log2() - 1e-6), None, "n = {n}");
+    }
+}
+
+#[test]
+fn a_tree_with_the_fixed_labels_is_not_sliced_further_at_its_own_target() {
+    // With `j` fixed, the intermediate over `i` holds n elements.
+    let path: &[(usize, usize)] = &[(0, 1), (0, 1)];
+    for n in [7, 8, 10, 1000] {
+        let plan =
+            |target| boundary_plan("ij,j,i->", &[&[n, 4], &[4], &[n]], Some(path), "j", target);
+        let exact = Some(("j".to_string(), 4, n as f64));
+        assert_eq!(plan((n as f64).log2()), exact, "n = {n}");
+        assert_eq!(plan(computed_target(n)), exact, "n = {n}");
+        let below = Some(("ji".to_string(), 4 * n, 1.0));
+        assert_eq!(plan((n as f64).log2() - 1e-6), below, "n = {n}");
+    }
+}
+
+#[test]
+fn a_sliced_tree_is_admitted_at_its_own_target() {
+    // The intermediate over `k` and `i` holds 2n elements; `k` is sliced first.
+    let path: &[(usize, usize)] = &[(0, 1), (0, 1)];
+    for n in [7, 8, 10, 1000] {
+        let shape: &[usize] = &[2, n];
+        let plan =
+            |target| boundary_plan("ki,ki,ki->", &[shape, shape, shape], Some(path), "", target);
+        let exact = Some(("k".to_string(), 2, n as f64));
+        assert_eq!(plan((n as f64).log2()), exact, "n = {n}");
+        let below = Some(("ki".to_string(), 2 * n, 1.0));
+        assert_eq!(plan((n as f64).log2() - 1e-6), below, "n = {n}");
+    }
+    // omeco compares without the tolerance, so a target that rounds below
+    // `log2(7)` makes it slice `i` as well.
+    let shape: &[usize] = &[2, 7];
+    assert_eq!(
+        boundary_plan(
+            "ki,ki,ki->",
+            &[shape, shape, shape],
+            Some(path),
+            "",
+            computed_target(7)
+        ),
+        Some(("ki".to_string(), 14, 1.0))
+    );
+}
+
+#[test]
+fn a_sliced_tree_the_slicer_accepts_passes_the_final_check() {
+    // omeco sums the log2 of the extents. For 5 * 2 * 2 that sum is one double
+    // below log2(20), so at this target it stops after slicing `k`.
+    let target: f64 = [5.0_f64, 2.0, 2.0].iter().map(|e| e.log2()).sum();
+    assert_eq!(target, 20_f64.log2().next_down());
+    let shape: &[usize] = &[2, 5, 2, 2];
+    let plan = boundary_plan(
+        "kiab,kiab,kiab->",
+        &[shape, shape, shape],
+        Some(&[(0, 1), (0, 1)]),
+        "",
+        target,
+    );
+    assert_eq!(plan, Some(("k".to_string(), 2, 20.0)));
+}
