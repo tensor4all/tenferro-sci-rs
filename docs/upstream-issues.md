@@ -3091,3 +3091,25 @@ CPython 3.12. None is reported upstream.
   is used where that one matters, a sum with an
   infinite term is formed again from scaled terms, and `ivp` takes the sign of
   the limit at 0.
+
+## SciPy 1.16.3: `trust-exact` returns a zero step when `‖H‖∞` overflows (#296)
+
+- **Affects:** `scipy.optimize.minimize(method="trust-exact")` in SciPy 1.16.3
+  (commit `b9105ccc2237f57acb1060202cd77f6dd264fb34`), a Hessian with finite
+  entries of which an absolute row sum is above `f64::MAX`.
+- **Evidence:** `f(x) = x·Hx/2 - b·x` from `x0 = 0` with
+  `H = s [[1e308, 9e307], [9e307, 1e308]]` and `b = s (1e300, 0)`. The
+  minimizer, about `(5.263e-8, -4.737e-8)`, does not depend on `s`. At
+  `s = 0.25` SciPy reaches it in one iteration (status 2). At `s = 1` it
+  returns `x = (0, 0)` with `nit = 0`, status 2.
+- **Cause:** in `scipy/optimize/_trustregion_exact.py`, `hess_inf =
+  norm(hess, inf)` is `inf`, so `CLOSE_TO_ZERO = n·eps·hess_inf` is `inf` and
+  every gradient counts as zero.
+- **Upstream:** not reported.
+- **Below that threshold:** intermediates of the subproblem solve still
+  overflow (the squares summed after a failed Cholesky factorization, and
+  `λ·Δ²`). This was observed in this crate's solver before it divided those
+  Hessians too, for `‖H‖∞` from about `2^976`: an error, or a step that does not
+  decrease the model. SciPy's solver was not tested there.
+- **Here:** `trust-exact` solves a finite Hessian with `‖H‖∞` above `2^960` as
+  `H / 2^128` with `g / 2^128`, which has the same minimizer.
