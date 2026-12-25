@@ -264,3 +264,54 @@ fn any_host_vector_type_runs_on_the_callers_context() {
     assert_eq!(state.iterations(), expected.iterations());
     assert!(ops > 0);
 }
+
+#[test]
+fn non_finite_hessian_entries_stop_at_the_start() {
+    let cfg = TrustRegionConfig::scipy_default(2);
+    for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let state = run(&cfg, vec![-1.2, 1.0], rosenbrock, |_| {
+            vec![1e308, bad, bad, 1e308]
+        });
+        assert_eq!(state.termination(), Some(Termination::NonFiniteValue));
+        assert_eq!((state.iterations(), state.hessian_requests()), (0, 0));
+        assert_eq!(state.x(), &[-1.2, 1.0]);
+    }
+}
+
+#[test]
+fn row_sum_overflow_of_a_finite_hessian_still_takes_the_newton_step() {
+    // f(x) = xᵀHx/2 - bᵀx with H = s [[1e308, 9e307], [9e307, 1e308]], b = s (1e300, 0). At
+    // s = 1 the absolute row sums of H overflow, at s = 1/4 they are finite but above 2⁹⁶⁰, at
+    // s = 2⁻¹⁰⁰ they are below it. The minimizer is the same, and s is a power of two, so it is
+    // the same for the rounded entries too.
+    //
+    // Reference: (1e300 d, -1e300 o) / (d² - o²), in exact rational arithmetic on the doubles.
+    let want = [5.263157894736844e-08, -4.73684210526316e-08];
+    // Backward error of a Cholesky solve with n = 2: ‖δx‖/‖x‖ ≤ κ₂(H) n γ₇, with κ₂(H) = 19
+    // and γ₇ ≈ 7 eps/2.
+    let tolerance = 19.0 * 2.0 * 7.0 * f64::EPSILON / 2.0;
+    for s in [1.0, 0.25, 2f64.powi(-100)] {
+        let (d, o, b) = (1e308 * s, 9e307 * s, 1e300 * s);
+        let rep = minimize_trust_exact(
+            |x: &[f64], g: &mut [f64]| {
+                let hx = [d * x[0] + o * x[1], o * x[0] + d * x[1]];
+                g[0] = hx[0] - b;
+                g[1] = hx[1];
+                0.5 * (x[0] * hx[0] + x[1] * hx[1]) - b * x[0]
+            },
+            |_: &[f64], h: &mut [f64]| h.copy_from_slice(&[d, o, o, d]),
+            vec![0.0, 0.0],
+            &TrustRegionConfig::scipy_default(2),
+        );
+        let error = (rep.x[0] - want[0]).hypot(rep.x[1] - want[1]) / want[0].hypot(want[1]);
+        assert!(
+            error <= tolerance,
+            "s = {s}: x = {:?}, error {error:e}",
+            rep.x
+        );
+        // The gradient left by rounding is far above gtol, and negligible for this H: the next
+        // step is zero and predicts no reduction, as in SciPy at s = 1/4.
+        assert_eq!(rep.termination, Termination::BadApproximation, "s = {s}");
+        assert_eq!(rep.iterations, 1, "s = {s}");
+    }
+}

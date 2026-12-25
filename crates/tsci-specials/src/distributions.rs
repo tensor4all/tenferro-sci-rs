@@ -271,7 +271,20 @@ fn f_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
     if x.is_infinite() {
         return if upper { T::zero() } else { T::one() };
     }
+    f_tail(a, b, x, T::zero(), upper)
+}
+
+/// `I_w(a/2 + shift, b/2)` (its complement if `upper`) with `w = ax/(b + ax)`, for finite
+/// `a > 0`, `b > 0`, `x >= 0` and `shift >= 0`: the F distribution (`shift = 0`) and the terms of
+/// its non-central version.
+pub(crate) fn f_tail<T: Real>(a: T, b: T, x: T, shift: T, upper: bool) -> T {
     let (ha, hb) = (half(a), half(b));
+    // The first shape; `w` does not depend on the shift.
+    let pa = if shift == T::zero() {
+        ha
+    } else {
+        add(ha, shift)
+    };
     let ax = mul(a, x);
     // The two tails are I_w(a/2, b/2) and I_{1-w}(b/2, a/2), w = ax/(b + ax).
     let (w, cw) = if ax.is_infinite() {
@@ -294,27 +307,35 @@ fn f_distribution<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
         // ln w = ln a + ln x - ln b - ln(1 + ax/b), with ax/b < 2^-799, and
         // (b/2) w = (ax/2) / (1 + ax/b) = ax/2 to relative 2^-799.
         let ln_w = ln(a) + ln(x) - ln(b) - log1p(div(ax, b));
-        if let Some(v) = small_argument(ln_w, ha, hb, half(ax), upper) {
+        if let Some(v) = small_argument(ln_w, pa, hb, half(ax), upper) {
             return v;
         }
     }
     if x > T::zero() && cw < tiny() {
         // Likewise (a/2) cw = (b/2) / (x (1 + b/(ax))) = b/(2x) to 2^-799.
         let ln_cw = ln(b) - ln(a) - ln(x) - log1p(div(div(b, a), x));
-        if let Some(v) = small_argument(ln_cw, hb, ha, div(half(b), x), !upper) {
+        // pa (1 - w), with 1 - w = b/(ax) to 2^-799.
+        // With a shift this is used only for `pa` above 2^600, where `ha` is as large; `b/a`
+        // itself may underflow there.
+        let y = if shift == T::zero() {
+            div(half(b), x)
+        } else {
+            mul(div(half(b), x), div(pa, ha))
+        };
+        if let Some(v) = small_argument(ln_cw, hb, pa, y, !upper) {
             return v;
         }
     }
     if w <= k(0.5) {
         if upper {
-            crate::betaincc(ha, hb, w)
+            crate::betaincc(pa, hb, w)
         } else {
-            crate::betainc(ha, hb, w)
+            crate::betainc(pa, hb, w)
         }
     } else if upper {
-        crate::betainc(hb, ha, cw)
+        crate::betainc(hb, pa, cw)
     } else {
-        crate::betaincc(hb, ha, cw)
+        crate::betaincc(hb, pa, cw)
     }
 }
 
