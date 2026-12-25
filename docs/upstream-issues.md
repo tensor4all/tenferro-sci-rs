@@ -3219,6 +3219,31 @@ CPython 3.12. None is reported upstream.
 - **Here:** the roots are computed by `tsci-specials` itself; the parity test
   compares moderate values only.
 
+## SciPy 1.16.3: `bdtrin`, `nbdtrin`, `fdtridfd` return search bounds or wrong numbers (#98)
+
+- **Affects:** `scipy.special.bdtrin`, `nbdtrin` and `fdtridfd` (commit `b9105ccc`,
+  `special/cdflib.c`: `cdfbin`, `cdfnbn`, `cdff`).
+- **Evidence** (SciPy 1.16.3, values of mpmath 1.3.0 as "true"; rows of
+  `crates/tsci-specials/tests/data/n_dfd_inverses.csv`):
+
+  | call | SciPy | true |
+  | --- | --- | --- |
+  | `bdtrin(3, 1e-300, 0.5)` | `1957.4999999` | `1023.993445...` |
+  | `bdtrin(0, 0.1, 1e-300)` | NaN | `2.3025850929940455e300` |
+  | `bdtrin(3, 0.9999999999999999, 0.5)` | `2.99999999981823`, below `k` | `3.000000000000004` |
+  | `bdtrin(3, 1, 0.5)` | `2.500000000125`, below `k` | `3` |
+  | `nbdtrin(3, 1e-300, 0.5)` | `1957.4999999` | `1020.993445...` |
+  | `fdtridfd(1, 1e-300, 1)` | `1e-100` | `2.8652600635...e-303` |
+  | `fdtridfd(2.5, 0.06275350738057954, 0.1)` | `1e100` | `0.35976...` (the smaller of two roots) |
+  | `fdtridfd(2, 0.5, 0.5)` | `1e100` | no solution |
+
+- **Cause:** CDFLIB searches `[1e-100, 1e100]` (`[0, 1e100]`), assumes that the
+  distribution function is monotone (in `dfd` it is not for `dfn > 2`), and
+  signals failures only by a warning next to the returned number.
+- **Upstream:** not reported.
+- **Here:** the roots are computed by `tsci-specials` itself; SciPy parity is
+  checked on ordinary arguments only.
+
 ## SciPy 1.16.3 / scipy/xsf: `tklmbda` has absolute accuracy only, and `nrdtrimn`, `nrdtrisd` return stand-ins (#98)
 
 - **Sources:** SciPy v1.16.3 (`b9105ccc`): `tklmbda` is xsf `cephes/tukey.h` (submodule
@@ -3340,28 +3365,3 @@ reported upstream.
   `zeta(2001, -10.65)` (`+inf`) and `zeta(2001, -0.7)` (`+inf`).
 
 `tsci-specials` pairs the terms about zero there and differs from SciPy.
-
-## SciPy 1.16.3: `bdtrin`, `nbdtrin`, `fdtridfd` return search bounds or wrong numbers (#98)
-
-- **Affects:** `scipy.special.bdtrin`, `nbdtrin` and `fdtridfd` (commit `b9105ccc`,
-  `special/cdflib.c`: `cdfbin`, `cdfnbn`, `cdff`).
-- **Evidence** (SciPy 1.16.3, values of mpmath 1.3.0 as "true"; rows of
-  `crates/tsci-specials/tests/data/n_dfd_inverses.csv`):
-
-  | call | SciPy | true |
-  | --- | --- | --- |
-  | `bdtrin(3, 1e-300, 0.5)` | `1957.4999999` | `1023.993445...` |
-  | `bdtrin(0, 0.1, 1e-300)` | NaN | `2.3025850929940455e300` |
-  | `bdtrin(3, 0.9999999999999999, 0.5)` | `2.99999999981823`, below `k` | `3.000000000000004` |
-  | `bdtrin(3, 1, 0.5)` | `2.500000000125`, below `k` | `3` |
-  | `nbdtrin(3, 1e-300, 0.5)` | `1957.4999999` | `1020.993445...` |
-  | `fdtridfd(1, 1e-300, 1)` | `1e-100` | `2.8652600635...e-303` |
-  | `fdtridfd(2.5, 0.06275350738057954, 0.1)` | `1e100` | `0.35976...` (the smaller of two roots) |
-  | `fdtridfd(2, 0.5, 0.5)` | `1e100` | no solution |
-
-- **Cause:** CDFLIB searches `[1e-100, 1e100]` (`[0, 1e100]`), assumes that the
-  distribution function is monotone (in `dfd` it is not for `dfn > 2`), and
-  signals failures only by a warning next to the returned number.
-- **Upstream:** not reported.
-- **Here:** the roots are computed by `tsci-specials` itself; SciPy parity is
-  checked on ordinary arguments only.
