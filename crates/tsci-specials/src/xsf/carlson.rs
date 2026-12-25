@@ -22,10 +22,17 @@
 //! or a wrong value from about 2^±341 (R_J) and 2^±512 (R_G) on, although
 //! the integrals are finite there (tensor4all/tenferro-sci-rs#25). All other
 //! arguments take xsf's path unchanged.
+//!
+//! Further deviations (tensor4all/tenferro-sci-rs#318): where [`elliprd`] is
+//! still NaN, infinite or 0, or its arguments are too far apart to be scaled
+//! together (a term can then underflow in a finite, nonzero value), it is
+//! [`rd_wide`]'s value, and [`elliprg`] takes
+//! the limits of [`rg_extreme`] for extreme arguments of a wide spread where
+//! xsf's value is not within 1e-14 of them.
 
 use core::f64::consts::PI;
 
-use crate::generic::carlson::pv_ill_conditioned;
+use crate::generic::carlson::{pv_ill_conditioned, rd_wide, rg_extreme, unscalable};
 use crate::generic::ldexp;
 
 /// Exit status of the Carlson routines (`ellint_common.hh`). The variants no
@@ -1038,11 +1045,21 @@ pub(crate) fn elliprc(x: f64, y: f64) -> f64 {
 }
 
 pub(crate) fn elliprd(x: f64, y: f64, z: f64) -> f64 {
-    retry_scaled(&[x, y, z], 3, |a| {
+    let r = retry_scaled(&[x, y, z], 3, |a| {
         let mut r = 0.0;
         rd(a[0], a[1], a[2], RERR, &mut r);
         r
-    })
+    });
+    // xsf's domain, without its poles: a subnormal `z`, or subnormal `x` and
+    // `y`, count as zero.
+    let in_domain = [x, y, z].iter().all(|v| v.is_finite() && *v >= 0.0)
+        && !too_small(z)
+        && !(too_small(x) && too_small(y));
+    if !in_domain || (usable(r) && !unscalable(&[x, y, z])) {
+        r
+    } else {
+        rd_wide(x, y, z)
+    }
 }
 
 pub(crate) fn elliprf(x: f64, y: f64, z: f64) -> f64 {
@@ -1194,7 +1211,30 @@ fn pv_condition(x: f64, y: f64, z: f64, p: f64) -> f64 {
     (t[0].abs() + t[1].abs() + t[2].abs()) / (t[0] + t[1] + t[2]).abs()
 }
 
+/// Relative agreement with the limit of [`rg_extreme`] within which
+/// [`elliprg`] keeps xsf's value.
+const LIMIT_AGREE: f64 = 1e-14;
+
 pub(crate) fn elliprg(x: f64, y: f64, z: f64) -> f64 {
+    let r = elliprg_xsf(x, y, z);
+    if !(x >= 0.0 && y >= 0.0 && z >= 0.0 && x.max(y).max(z).is_finite()) {
+        return r;
+    }
+    let mut v = [x, y, z];
+    sort3(&mut v, |a, b| a < b);
+    let r0 = |y, z| {
+        let mut r = 0.0;
+        rg(0.0, y, z, RERR, &mut r);
+        r
+    };
+    match rg_extreme(v, r0) {
+        Some(limit) if !(usable(r) && (r - limit).abs() <= LIMIT_AGREE * limit) => limit,
+        _ => r,
+    }
+}
+
+/// xsf's R_G, with the scaling of [`Scaling`].
+fn elliprg_xsf(x: f64, y: f64, z: f64) -> f64 {
     scaled(
         scaling(&[x, y, z]),
         |j| {

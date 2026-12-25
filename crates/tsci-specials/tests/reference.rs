@@ -289,7 +289,17 @@ fn f64_matches_mpmath_and_scipy() {
                 r.reference
             );
             // digammainv and gen_harmonic are not in SciPy 1.16.3 (no value).
-            if let Some(s) = r.scipy.filter(|_| scipy_comparable(name, &a)) {
+            // SciPy's `betaln(1e10, 1e12)` cancels: it is 3.1e-14 from mpmath
+            // (-56101536032.169689...), the value here 7e-17
+            // (tensor4all/tenferro-sci-rs#318). The mpmath row above applies.
+            // `binom(1e5, 60.5)` goes through the same sum: SciPy is 2e-10 from
+            // mpmath (4.788856784402453e219), the value here 7e-14.
+            let scipy_wrong =
+                (name == "lbeta" && a == [1e10, 1e12]) || (name == "binom" && a == [1e5, 60.5]);
+            if let Some(s) = r
+                .scipy
+                .filter(|_| scipy_comparable(name, &a) && !scipy_wrong)
+            {
                 // Allow the known SciPy discrepancies at E1(1), Ei(-1), and
                 // Ei(40.5). The mpmath comparison above uses its own tolerance.
                 let tol_sp = match name {
