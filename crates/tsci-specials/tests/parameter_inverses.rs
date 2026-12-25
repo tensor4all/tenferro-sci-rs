@@ -125,7 +125,7 @@ const KERNEL_DEFECT_FACTOR: f64 = 2.0;
 fn fraction(got: f64, want: f64, limit: f64) -> f64 {
     if got == want {
         0.0
-    } else if !(got >= 0.0) || !got.is_finite() || !want.is_finite() {
+    } else if got.is_nan() || got < 0.0 || !got.is_finite() || !want.is_finite() {
         f64::INFINITY
     } else {
         (got - want).abs() / limit
@@ -165,8 +165,10 @@ fn matches_mpmath() {
             // Relative to the root, or to the shape `k + 1`.
             let scale = r.u + counts(name);
             count += 1;
-            loose += (r.u.is_finite() && limit > 1e-6 * scale) as u32;
-            meaningless += (r.u.is_finite() && limit > scale) as u32;
+            // Roots that are 0 or infinite are asserted as such, not through a relative bound.
+            let relative = r.u > 0.0 && r.u.is_finite();
+            loose += (relative && limit > 1e-6 * scale) as u32;
+            meaningless += (relative && limit > scale) as u32;
         }
         println!(
             "{name}: {count} rows, {loose} with a bound above 1e-6 relative ({meaningless} above 1); worst {}",
@@ -220,13 +222,15 @@ fn forward(name: &str, a: &[f64], u: f64) -> f64 {
 
 /// The backward error: the forward function at the returned parameter gives the probability back
 /// within twice its own budget plus the change from rounding the parameter. It also covers the
-/// ill-conditioned rows, where the error in the parameter itself says little.
+/// ill-conditioned rows, where the error in the parameter itself says little: there the
+/// probability comes back within 8192 ulps (of the subnormal spacing for a subnormal `p`).
 #[test]
 fn backward_error() {
     let rows = rows();
     let mut failures = Vec::new();
     for name in NAMES {
         let (mut count, mut worst, mut ulps) = (0, (0.0, Vec::new()), 0.0_f64);
+        let (mut loose, mut loose_ulps) = (0, 0.0_f64);
         for r in rows.iter().filter(|r| r.name == name) {
             let got = eval(name, &r.args);
             // Rows without a root by convention or out of range have K = 0; a subnormal parameter
@@ -243,7 +247,14 @@ fn backward_error() {
             let rounding = 16.0 * EPS * (r.s + got + counts(name)) / r.k;
             let allowed = 2.0 * forward_budget(name, t) + rounding;
             count += 1;
-            if !(residual <= allowed) {
+            // The rows whose bound on the parameter is above 1e-6 relative.
+            if bound(r) > 1e-6 * (r.u + counts(name)) {
+                loose += 1;
+                // A subnormal `p` holds few bits: count its own units there.
+                let unit = if t < f64::MIN_POSITIVE { UNIT / t } else { EPS };
+                loose_ulps = loose_ulps.max(residual / unit);
+            }
+            if residual.is_nan() || residual > allowed {
                 failures.push(format!(
                     "{name}{:?} = {got:e}: residual {residual:e}, allowed {allowed:e}",
                     r.args
@@ -258,9 +269,10 @@ fn backward_error() {
             }
         }
         println!(
-            "{name}: {count} rows, worst {:.3} of the allowance at {:?}; {ulps:.0} ulps of p where well conditioned",
+            "{name}: {count} rows, worst {:.3} of the allowance at {:?}; {ulps:.0} ulps of p where well conditioned, {loose_ulps:.0} on the {loose} rows with a bound above 1e-6",
             worst.0, worst.1
         );
+        assert!(loose_ulps < 8192.0, "{name}: {loose_ulps}");
         assert!(count >= 50, "{name}: {count}");
     }
     assert!(
@@ -338,7 +350,8 @@ fn scipy_parity() {
             }
             compared += 1;
             let got = eval(name, &r.args);
-            if !((got - r.scipy).abs() <= 1e-7 * r.u) {
+            let apart = (got - r.scipy).abs();
+            if apart.is_nan() || apart > 1e-7 * r.u {
                 differing.push(format!("{name}{:?}: {got:e}, SciPy {:e}", r.args, r.scipy));
             }
         }
@@ -403,6 +416,9 @@ fn conventions_at_the_ends() {
         ("nbdtrik", vec![0.0, 10.0, 0.0], nan),
         ("nbdtrik", vec![0.5, 0.0, 0.5], nan),
         ("nbdtrik", vec![0.5, inf, 0.5], nan),
+        // The root is near `n / x = 2e631`.
+        ("nbdtrik", vec![0.5, 1e308, 5e-324], inf),
+        ("btdtrib", vec![1e308, 0.5, 5e-324], inf),
         ("btdtria", vec![0.0, 2.0, 0.5], inf),
         ("btdtria", vec![1.0, 2.0, 0.5], 0.0),
         ("btdtria", vec![0.5, 2.0, 0.0], 0.0),
