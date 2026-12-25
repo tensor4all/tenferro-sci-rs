@@ -1,15 +1,16 @@
-//! `betaincinv`, `betainccinv` and `fdtri` at a tiny shape (#319), against
-//! mpmath. References come from
+//! `betaincinv`, `betainccinv` and `fdtri` at a tiny shape (#319), and with both
+//! shapes small including both sides of the switch at 0.25 (#322), against mpmath. References come from
 //! `scripts/gen_incomplete_beta_tiny_shape_reference.py`. The bound is the one
 //! documented for `betaincinv`.
 // `!(error <= bound)` is deliberate: a NaN error must fail.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 use tsci_specials::{betainccinv, betaincinv, fdtri, Real};
 
-const ROWS: &str = include_str!("data/incomplete_beta_tiny_shape.csv");
+const TINY: &str = include_str!("data/incomplete_beta_tiny_shape.csv");
+const SMALL: &str = include_str!("data/incomplete_beta_small_shapes.csv");
 
-fn rows() -> Vec<[f64; 10]> {
-    ROWS.lines()
+fn rows(text: &str) -> Vec<[f64; 10]> {
+    text.lines()
         .filter(|l| !l.starts_with('#'))
         .map(|l| {
             let v: Vec<f64> = l.split(',').map(|s| s.parse().unwrap()).collect();
@@ -33,10 +34,10 @@ fn units<T: Real>(got: T, reference: (f64, f64), complement: (f64, f64), df64: b
     (got - expected).abs().approx_f64() / bound
 }
 
-fn check<T: Real>(df64: bool) {
+fn check<T: Real>(text: &str, at_least: usize, df64: bool) {
     let mut count = 0;
     let mut failed = Vec::new();
-    for r in rows() {
+    for r in rows(text) {
         if !df64 && (r[1] != 0. || r[3] != 0. || r[5] != 0.) {
             continue;
         }
@@ -52,7 +53,7 @@ fn check<T: Real>(df64: bool) {
             }
         }
     }
-    assert!(count > 200, "{count} rows");
+    assert!(count >= at_least, "{count} rows");
     assert!(
         failed.is_empty(),
         "{} of {} failed:\n{}",
@@ -64,13 +65,24 @@ fn check<T: Real>(df64: bool) {
 
 #[test]
 fn f64_inverses() {
-    check::<f64>(false);
+    check::<f64>(TINY, 256, false);
+}
+
+#[test]
+fn f64_inverses_with_small_shapes() {
+    check::<f64>(SMALL, 300, false);
 }
 
 #[cfg(feature = "xprec")]
 #[test]
 fn df64_inverses() {
-    check::<xprec::Df64>(true);
+    check::<xprec::Df64>(TINY, 401, true);
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn df64_inverses_with_small_shapes() {
+    check::<xprec::Df64>(SMALL, 900, true);
 }
 
 /// The comparison rejects a NaN and an error of twice the bound.
@@ -88,7 +100,7 @@ fn the_bound_can_fail() {
 /// the inverse cover the quotient.
 #[test]
 fn fdtri_inherits_the_root() {
-    let r = rows()[0];
+    let r = rows(TINY)[0];
     let expected = (r[0] / r[2]) * (r[8] / r[6]);
     let bound = 4. * (4e-13 + 64. * f64::EPSILON * r[6].ln().abs());
     let got = fdtri(2. * r[2], 2. * r[0], r[4]);
