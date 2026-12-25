@@ -497,9 +497,79 @@ def gen_harmonic_rows():
     row("gen_harmonic", "f64", [2.0**20, 1.0], lambda n, a: mp.harmonic(exact(n)), 4 * EPS)
 
 
+# ---- leftovers found in review
+
+
+def zeta_far_large_s(s, q):
+    """zeta(s, q) for large integer s and q <= -1024: the first terms of each
+    side of the shift decide it (the rest are below 1e-100 relative)."""
+    s, q = int(exact(s)), exact(q)
+    r = q - mp.floor(q)
+    v = 1 - r
+    return mp.fsum((r + i) ** -s + (-1) ** s * (v + i) ** -s for i in range(6))
+
+
+def gen_review_zeta():
+    # Odd s at a half-integer: the two sides cancel exactly.
+    for s, q in [(2001.0, -1024.5), (2001.0, -2000.5), (1000000001.0, -1024.5)]:
+        both("zeta", [s, q], zeta_far_large_s, 1e-14, dps=(90, 130))
+    # Next to it, with powers that overflow. The bound is 2 s eps, the error of
+    # an s-th power.
+    step = 2.0**-42
+    for s in [1031.0, 2001.0]:
+        for q in [-1024.5 - step, -1024.5 + step, -1024.4999999, -1024.5000001]:
+            both("zeta", [s, q], zeta_far_large_s, 2 * s * EPS / 2, toldd=2 * s * 2.0**-105, dps=(90, 130))
+    for q in [(-1024.5, -(2.0**-60)), (-1024.5, 2.0**-60)]:
+        row("zeta", "df64", [1091.0, q], zeta_far_large_s, 2 * 1091 * 2.0**-105, dps=(90, 130))
+    # Even s: all terms are positive.
+    for s in [1020.0, 2000.0]:
+        both("zeta", [s, -1024.5], zeta_far_large_s, 2 * s * EPS / 2, toldd=2 * s * 2.0**-105, dps=(90, 130))
+
+
+def gen_review_digamma():
+    psi = lambda a: mp.digamma(exact(a))
+    gamma = lambda a: mp.gamma(exact(a))
+    points = [-1.5936989600241002e-301, -4.09e-301, -8.84e-301, -1.67e-300, -3.73e-300]
+    b = 2.0**-900
+    points += [1.5936989600241002e-301, 3.73e-300, -down(b), -b, -up(b), down(b), b, up(b), -1e-280, -1e-290, 1e-290]
+    points += [(-b, 2.0**-954), (-b, -(2.0**-954))]
+    for x in points:
+        row("digamma", "df64", [x], psi, 1e-29, dps=(400, 500))
+        row("gamma", "df64", [x], gamma, 1e-29, dps=(400, 500))
+
+
+def gen_review_beta():
+    for n, k in [(-38.49896330867615, 129.0), (-12.74587668207807, 154.0), (-41.21740521990619, 125.0),
+                 (-38.5, 120.0), (-60.25, 101.0), (-12.5, 160.0), (-3.75, 165.0)]:
+        row("binom", "df64", [n, k], binom_gamma, 5e-29, dps=(100, 150), check=binom_exact)
+    value = lambda a, b: mp.gammaprod([exact(a), exact(b)], [exact(a) + exact(b)])
+    for a, b in [(-152.5, 130.0), (-155.5, 130.0), (-157.5, 130.0), (-159.5, 130.0), (-166.5, 130.0),
+                 (130.0, -166.5), (-165.75, 155.0), (-165.25, -2.5), (-158.5, 1.25), (-169.5, 0.75)]:
+        row("beta", "df64", [a, b], value, 5e-29, dps=(100, 150))
+
+
+def gen_review_lbeta():
+    b = 1e10
+    for a, c in [(3.671645851096364e289, 2.5558346253026245e295), (1.3055e264, 1.3088e268), (4.077e271, 1.886e269),
+                 (1e101, 3e105), (2e10, 3e14), (up(b), 3e13), (b, 3e13), (down(b), 3e13), (1e50, 1e50), (5e99, 2e105)]:
+        row("lbeta", "f64", [a, c], lbeta_value, 8 * EPS, dps=(700, 1000))
+
+
+def gen_review_ellipj():
+    f, check = jac("dn")
+    # dn for a large phase. The phase carries |u| eps, which dn sees times m.
+    for u, m in [(14708237752.914776, 2.447907520537601e-07), (-14708237752.914776, 2.447907520537601e-07),
+                 (3e9, 1e-4), (1e8, -1e-3), (123456.75, 1e-6)]:
+        row("ellipj_dn", "f64", [u, m], f, 8 * EPS + abs(m * u) * EPS, dps=(90, 130), check=check)
+    # The switch at a phase of 1000; below it the documented 100 eps.
+    for u in [999.0, down(1000.0), 1000.0, up(1000.0), 1001.0]:
+        row("ellipj_dn", "f64", [u, 2.5e-7], f, 100 * EPS, dps=(90, 130), check=check)
+
+
 def generate():
     for g in (gen_ellipj, gen_ellipkinc, gen_elliprc, gen_gamma, gen_digamma, gen_digammainv,
-              gen_lbeta, gen_binom, gen_poch, gen_stirling2, gen_zeta, gen_harmonic_rows):
+              gen_lbeta, gen_binom, gen_poch, gen_stirling2, gen_zeta, gen_harmonic_rows,
+              gen_review_zeta, gen_review_digamma, gen_review_beta, gen_review_lbeta, gen_review_ellipj):
         g()
         print(f"{g.__name__}: {len(rows)} rows", file=sys.stderr, flush=True)
     if problems:
