@@ -47,7 +47,7 @@ fn floored(value: f64, floor: f64) -> f64 {
 }
 
 /// `(upper, t)`: whether the smaller tail is `1 - p`, and its value.
-fn smaller_tail(p: f64) -> (bool, f64) {
+pub(crate) fn smaller_tail(p: f64) -> (bool, f64) {
     if p > 0.5 {
         (true, 1.0 - p)
     } else {
@@ -62,6 +62,12 @@ fn residual(a: f64, b: f64, x: f64, upper: bool, t: f64) -> f64 {
     } else {
         ratio(a, b, x, upper)
     };
+    ln_over(value, t)
+}
+
+/// `ln(value / t)` for a probability `value` and `t > 0`: `-1e4` at zero, NaN
+/// for NaN.
+pub(crate) fn ln_over(value: f64, t: f64) -> f64 {
     if value.is_nan() {
         value
     } else if value == 0.0 {
@@ -75,7 +81,13 @@ fn residual(a: f64, b: f64, x: f64, upper: bool, t: f64) -> f64 {
 
 /// The zero of an increasing `g` in `[lo, hi]`, searched from `start`: `lo` if
 /// `g(lo) >= 0`, `inf` if `g(hi) < 0`, NaN if `g` is NaN.
-fn increasing_root(g: impl Fn(f64) -> f64, lo: f64, hi: f64, start: f64, atol: f64) -> f64 {
+pub(crate) fn increasing_root(
+    g: impl Fn(f64) -> f64,
+    lo: f64,
+    hi: f64,
+    start: f64,
+    atol: f64,
+) -> f64 {
     let mut x = start;
     let mut value = g(x);
     let up = value < 0.0;

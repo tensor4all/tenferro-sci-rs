@@ -351,6 +351,8 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Check mathematical fixtures and separate SciPy parity
         run: uv run scripts/gen_noncentral_reference.py --check
+      - name: Check the fixtures of the inverses
+        run: uv run scripts/gen_noncentral_inverses_reference.py --check
       - name: Check the imported Boost tables
         run: python3 scripts/import_noncentral_inputs.py --check
 
