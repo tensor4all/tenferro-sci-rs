@@ -141,6 +141,17 @@ fn xsf_skips(name: &str, r: &refdata::XsrefRow) -> bool {
         || (name.starts_with("hyp2f1") && r.desired.is_nan() && strict_polynomial_before_pole(&r.args))
 }
 
+/// The value a row expects here. `ellipkinc(phi, 1)` is odd in `phi`: for
+/// `phi <= -π/2` it is `-∞` where xsf (and xsref) give `+∞`
+/// (`docs/upstream-issues.md`).
+fn corrected(name: &str, r: &refdata::XsrefRow) -> f64 {
+    if name == "ellipkinc" && r.args[1] == 1.0 && r.args[0] < 0.0 && r.desired == f64::INFINITY {
+        -r.desired
+    } else {
+        r.desired
+    }
+}
+
 const NAMES: [&str; 34] = [
     "gamma",
     "lgamma",
@@ -283,7 +294,7 @@ fn f64_matches_xsref() {
                 continue;
             }
             let got = eval::<f64>(name, &r.args);
-            let e = extended_relative_error(got, r.desired);
+            let e = extended_relative_error(got, corrected(name, &r));
             let mut tol = f64_tolerance(name, r.line, r.tol);
             if (name == "hyperu" || name == "hyp2f1") && e > tol {
                 let mp = r.dd.zip(r.dd_scale);
@@ -549,7 +560,7 @@ fn df64_matches_xsref_where_mpmath_is_undefined() {
             }
             let a: Vec<Df64> = r.args.iter().map(|&x| Df64::from(x)).collect();
             let got = eval::<Df64>(name, &a).approx_f64();
-            let e = extended_relative_error(got, r.desired);
+            let e = extended_relative_error(got, corrected(name, &r));
             let tol = adjust_tolerance(r.tol);
             if e.is_nan() || e > tol {
                 fails.push(Failure {

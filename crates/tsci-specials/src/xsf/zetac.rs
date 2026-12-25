@@ -200,7 +200,21 @@ fn zeta_reflection(x: f64) -> f64 {
 
     // Reduce the argument to sine
     let x_shift = x % 4.0;
-    let mut small_term = -SQRT2OPI * (0.5 * core::f64::consts::PI * x_shift).sin();
+    // Not in xsf: next to a zero of the sine, `π x / 2` rounds away the
+    // distance from it (`zeta((-2).next_up())`), so reduce that exactly first.
+    let n = hx.round();
+    let r = hx - n;
+    let sine = if r.abs() < 0.0625 {
+        let s = (core::f64::consts::PI * r).sin();
+        if n % 2.0 == 0.0 {
+            s
+        } else {
+            -s
+        }
+    } else {
+        (0.5 * core::f64::consts::PI * x_shift).sin()
+    };
+    let mut small_term = -SQRT2OPI * sine;
     small_term *= lanczos_sum_expg_scaled(x + 1.0) * zeta(x + 1.0, 1.0);
 
     // Group large terms together to prevent overflow

@@ -10,24 +10,31 @@
 
 use super::gamma::{gamma, lgamma};
 use super::tables::{EULER_MACLAURIN, ZETA_TAYLOR0};
-use super::{mul, power_series, sinpi};
+use super::{add, mul, power_series, sinpi};
 use crate::real::{c, k, Real};
 
 /// `y^-s` for `y != 0`; a negative `y` requires an integer `s`.
 fn pow_neg<T: Real>(y: T, s: T, s_int: Option<i32>) -> T {
+    #[cfg(test)]
+    work::POWERS.with(|n| n.set(n.get() + 1));
     match s_int {
         Some(n) => {
             // For |y| < 1, invert first: y^n would lose the low word to
             // subnormal range long before 1/y^n overflows.
+            // Where the double-double `powi` cannot express the result (it
+            // overflows to NaN, or is below the normal range) use `f64`,
+            // which has all the digits a subnormal number can hold.
+            let coarse = || T::from_dd(y.approx_f64().powf(-f64::from(n)), 0.0);
             if y.abs() < T::one() {
-                return y.recip().powi(n);
+                let r = y.recip().powi(n);
+                return if r.is_finite() { r } else { coarse() };
             }
             let p = y.powi(n);
             if p.is_finite() {
                 p.recip()
             } else if y.abs() > T::one() {
-                // |y|^n overflowed (double-double reports this as NaN).
-                T::zero()
+                // |y|^n overflowed, but |y|^-n may be a subnormal number.
+                coarse()
             } else {
                 T::infinity()
             }
@@ -68,17 +75,144 @@ pub(crate) fn zeta<T: Real>(s: T, q: T) -> T {
             T::infinity()
         };
     }
-    let s_int = (s_is_int && s < k(1e9)).then(|| s.approx_f64() as i32);
+    if q <= k(FAR_NEGATIVE_Q) {
+        return far_negative(s, q);
+    }
+    if s_is_int && s >= k(HUGE_S) && q < T::zero() {
+        return huge_order(s, q);
+    }
+    let s_int = (s_is_int && s < k(HUGE_S)).then(|| s.approx_f64() as i32);
     let first = pow_neg(q, s, s_int);
     if first.is_nan() || first.is_infinite() {
-        // q^-s alone overflows (or is undefined): so does the sum.
-        return first.abs();
+        // q^-s alone overflows (or is undefined): so does the sum, with the
+        // sign of that term.
+        return first;
     }
     // Sum directly up to a = q + N with a >= max(25, s), so that the
     // Euler–Maclaurin tail, whose terms shrink like ((s+2j)/(2πa))², converges
     // fast. For large s the direct terms vanish long before that, and the
     // loop stops early.
     euler_maclaurin(s, q, s.max(k(25.0)), s_int)
+}
+
+/// From here on an integer `s` is not passed to `powi`.
+const HUGE_S: f64 = 1e9;
+
+/// ζ(s, q) for an integer `s >= HUGE_S` and a non-integer `q < 0`. The term
+/// next to zero, at the distance `d <= 1/2`, is at least `2^s` and outweighs
+/// the others, with the sign of `(q + k)^s`. At `d = 1/2` two terms share it:
+/// for an odd `s` they cancel, and all that is left underflows.
+fn huge_order<T: Real>(s: T, q: T) -> T {
+    let d = q - q.round();
+    let odd = (s / k(2.0)).fract() != T::zero();
+    if odd && d.abs() == k(0.5) {
+        T::zero()
+    } else if odd && d < T::zero() {
+        T::neg_infinity()
+    } else {
+        T::infinity()
+    }
+}
+
+/// From here down the direct sum, of length `|q|`, gives way to
+/// [`far_negative`].
+pub(crate) const FAR_NEGATIVE_Q: f64 = -1024.0;
+
+/// ζ(s, q) for an integer `s >= 2` and a non-integer `q <= -1024`, at a cost
+/// independent of `q`. With `N = ceil(-q)`, `r = q + N` in `(0, 1)` and
+/// `v = 1 - r`, the terms with `q + k < 0` are `(-1)^s (v + i)^-s`, `i < N`,
+/// so (DLMF 25.11.1, 25.11.4)
+///
+/// `ζ(s, q) = ζ(s, r) + (-1)^s (ζ(s, v) - ζ(s, 1 - q))`.
+///
+/// Every function on the right has a positive argument and takes a bounded
+/// number of terms. For an odd `s` the difference `ζ(s, r) - ζ(s, v)` cancels
+/// next to `r = 1/2` and is summed term by term ([`difference`]).
+fn far_negative<T: Real>(s: T, q: T) -> T {
+    let r = q - q.floor();
+    let v = T::one() - r;
+    let far = T::one() - q;
+    if (s / k(2.0)).fract() == T::zero() {
+        add(zeta(s, r), add(zeta(s, v), -zeta(s, far)))
+    } else {
+        add(difference(s, r, v), zeta(s, far))
+    }
+}
+
+/// `a^-p - b^-p` for `a, b > 0` with `d = b - a` given exactly, to full
+/// relative accuracy also where `a` and `b` are close.
+fn power_difference<T: Real>(a: T, b: T, d: T, p: T) -> T {
+    let p_int = (p == p.floor() && p < k(1e9)).then(|| p.approx_f64() as i32);
+    // Factor out the larger of the two powers, that of the smaller base.
+    let (base, d, sign) = if d >= T::zero() {
+        (a, d, T::one())
+    } else {
+        (b, -d, -T::one())
+    };
+    if d == T::zero() {
+        // Not the formula below: the power may overflow, and `∞ * 0` is NaN.
+        return T::zero();
+    }
+    let one_minus_ratio = -(-mul(p, (d / base).ln_1p())).exp_m1();
+    let power = pow_neg(base, p, p_int);
+    if power.is_finite() {
+        return mul(sign, mul(power, one_minus_ratio));
+    }
+    // The power overflows although the difference may not: take it in halves.
+    let half = (p * k(0.5)).floor();
+    let half_int = |h: T| p_int.map(|_| h.approx_f64() as i32);
+    let first = pow_neg(base, half, half_int(half));
+    let second = pow_neg(base, p - half, half_int(p - half));
+    mul(sign, mul(mul(one_minus_ratio, first), second))
+}
+
+/// `ζ(s, r) - ζ(s, v)` for `r, v` in `(0, 1)` and `s > 1`: the differences of
+/// the terms, then of the Euler–Maclaurin tails.
+fn difference<T: Real>(s: T, r: T, v: T) -> T {
+    let eps = T::epsilon();
+    let d = v - r;
+    let target = s.max(k(25.0));
+    let sm1 = s - T::one();
+    let (mut a, mut b) = (r, v);
+    let mut sum = T::zero();
+    while a < target {
+        let t = power_difference(a, b, d, s);
+        if !t.is_finite() {
+            // The first difference overflowed: it decides the result.
+            return t;
+        }
+        sum = add(sum, t);
+        a = a + T::one();
+        b = b + T::one();
+        // The remaining differences add up to about |t| a / (s - 1).
+        if t.abs() <= eps * sum.abs() && mul(t.abs(), a) <= eps * sum.abs() * sm1 {
+            return sum;
+        }
+    }
+    let lead = power_difference(a, b, d, sm1) / sm1;
+    sum = sum + lead + power_difference(a, b, d, s) / k(2.0);
+    // (s)_{2j-1} and the exponent s + 2j - 1.
+    let mut rising = s;
+    let mut j = 0.0;
+    for &cf in &EULER_MACLAURIN {
+        let p = s + k(2.0 * j + 1.0);
+        let term = c::<T>(cf) * mul(rising, power_difference(a, b, d, p));
+        sum = sum + term;
+        if term.abs() <= eps * sum.abs() {
+            break;
+        }
+        j += 1.0;
+        rising = rising * (s + k(2.0 * j - 1.0)) * (s + k(2.0 * j));
+    }
+    sum
+}
+
+/// Counts the powers [`zeta`] evaluates, for the work bound.
+#[cfg(test)]
+pub(crate) mod work {
+    std::thread_local! {
+        pub(crate) static POWERS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    }
 }
 
 /// Σ_{k>=0} (q+k)^-s: direct sum while q + k < `target` (stopping early when
@@ -217,4 +351,32 @@ pub(crate) fn zetac<T: Real>(s: T) -> T {
     // `add`, not `-`: for s < about -260 `riemann` returns (±∞, 0) and a raw
     // subtraction makes the error term NaN where the f64 path returns ±∞.
     super::add(riemann(s), -T::one())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn powers<T: Real>(s: f64, q: f64) -> u64 {
+        work::POWERS.with(|n| n.set(0));
+        let v = zeta(k::<T>(s), k::<T>(q));
+        assert!(!v.is_nan(), "zeta({s}, {q})");
+        work::POWERS.with(|n| n.get())
+    }
+
+    /// The number of terms does not grow with `|q|`.
+    #[test]
+    fn far_negative_q_takes_bounded_work() {
+        for s in [2.0, 3.0, 25.0, 1000.0, 1001.0, 1e8] {
+            for q in [-1024.5, -999999.25, -999999999999.5, -4503599627370495.5] {
+                let f = powers::<f64>(s, q);
+                assert!(f <= 600, "zeta({s}, {q}): {f} powers");
+                #[cfg(feature = "xprec")]
+                {
+                    let d = powers::<xprec::Df64>(s, q);
+                    assert!(d <= 600, "Df64 zeta({s}, {q}): {d} powers");
+                }
+            }
+        }
+    }
 }

@@ -432,6 +432,16 @@ jobs:
       - name: Check mathematical references and SciPy parity
         run: uv run scripts/gen_boxcox_reference.py --check
 
+  tsci-specials-audit-28-reference:
+    name: tsci-specials references of the remaining #28 rows (mpmath)
+    if: inputs.tenferro == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check the mathematical references
+        run: uv run scripts/gen_audit_28.py --check
+
   tsci-specials-airy-reference:
     name: tsci-specials real Airy reference data (SciPy 1.16.3)
     if: inputs.tenferro == 'release'
