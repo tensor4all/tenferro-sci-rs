@@ -588,6 +588,11 @@ def gen_review_beta_cancel():
                 a = (-h, 0.0) if h > 3.0 else (h, 0.0)
                 row("beta", "df64", [a, c], value, 5e-29, dps=(400, 450))
             row("lbeta", "df64", [(-h, 0.0), (h, d)], log_value, 5e-29, dps=(400, 450))
+    # binom = 1 / ((n + 1) B) with B next to the underflow range.
+    for n, k in [((-2.0, 2.4452312203720935e-298), -168.21274754377248),
+                 ((-2.0, -2.4452312203720935e-298), -168.21274754377248),
+                 ((-2.0, 1e-295), -164.75), ((-5.0, 1e-292), -160.25)]:
+        row("binom", "df64", [n, k], binom_gamma, 5e-29, dps=(400, 450))
 
 
 def generate():
