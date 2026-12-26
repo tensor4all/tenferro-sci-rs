@@ -48,9 +48,13 @@ nothing is published.
 checks: the commands of each job and the files they read.
 [`select_reference_checks.py`](scripts/ci/select_reference_checks.py) picks a
 check when a changed path is one of its scripts, a module they import, or one of
-its listed `paths`. It picks **all** checks when a workflow, `scripts/ci/**` or a
-shared helper changes, when a file is deleted or renamed, when a path is one it
-does not know, and when the diff cannot be read.
+its listed `paths`. A change of the list itself picks the checks whose entries
+were added or changed; comments and formatting pick nothing. It picks **all**
+checks when a workflow, any other file of `scripts/ci/` or a shared helper
+changes, when a check is removed or renamed, when `run_all`, `no_effect` or
+another top-level key of the list changes (except `unchecked_scripts`), when a
+file is deleted or renamed, when a path is one it does not know, and when the
+diff or the old list cannot be read.
 
 A check that a pull request did not select can still fail: a downloaded table or
 the runner image may change. The daily run finds this, up to a day later, and

@@ -11,7 +11,12 @@
 # `timeout_minutes` is about twice the longest job time measured on ubuntu-24.04
 # (GitHub job times of 2026-12-25 and 2026-12-26), at least 10.
 
+# A change of this file selects the checks whose entries were added or changed, and all
+# checks when an entry was removed or renamed or one of the lists below (other than
+# `unchecked_scripts`) changed; comments and formatting select nothing.
+
 # A change to one of these selects every check: CI configuration and shared tooling.
+# This file is the exception, as said above.
 run_all = [
   ".github/workflows/**",
   "scripts/ci/**",

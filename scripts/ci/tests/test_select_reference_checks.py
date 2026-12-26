@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import io
 import json
 import os
@@ -77,7 +78,7 @@ class SelectionTests(unittest.TestCase):
             ".github/workflows/ci.yml",
             ".github/workflows/runpod-gpu-test.yml",
             "scripts/ci/select_reference_checks.py",
-            "scripts/ci/reference_checks.toml",
+            "scripts/ci/RUNPOD.md",
             "scripts/reference_data.py",
             "scripts/download.py",
         ):
@@ -110,6 +111,86 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(selector.matches("crates/x/src/a/b.rs", ["crates/**/*.rs"]))
         self.assertFalse(selector.matches("crates/x/y/Cargo.toml", ["crates/*/Cargo.toml"]))
         self.assertFalse(selector.matches("axmd", ["**/*.md"]))
+
+
+def edited(edit) -> dict:
+    manifest = copy.deepcopy(MANIFEST)
+    edit(manifest, {check["id"]: check for check in manifest["check"]})
+    return manifest
+
+
+def after_manifest_change(old: dict | None, new: dict = MANIFEST, paths: tuple[str, ...] = ()):
+    changes = modified(selector.MANIFEST, *paths)
+    return [check["id"] for check in selector.select(changes, new, ROOT, old)[0]]
+
+
+class ManifestChangeTests(unittest.TestCase):
+    def test_comments_and_formatting_select_nothing(self) -> None:
+        self.assertEqual(after_manifest_change(copy.deepcopy(MANIFEST)), [])
+
+    def test_an_added_check_is_selected(self) -> None:
+        old = edited(lambda m, c: m["check"].remove(c["krylov"]))
+        self.assertEqual(after_manifest_change(old), ["krylov"])
+
+    def test_a_change_of_any_field_selects_the_check(self) -> None:
+        for field, value in (("name", "x"), ("timeout_minutes", 99), ("commands", ["python3 a.py"]),
+                             ("paths", []), ("new_field", True)):
+            with self.subTest(field=field):
+                old = edited(lambda m, c: c["krylov"].update({field: value}))
+                self.assertEqual(after_manifest_change(old), ["krylov"])
+
+    def test_the_selection_by_paths_is_added(self) -> None:
+        old = edited(lambda m, c: c["krylov"].update(timeout_minutes=99))
+        self.assertEqual(after_manifest_change(old, paths=(f"{DATA}/boxcox.csv",)),
+                         ["tsci-specials-boxcox", "krylov"])
+
+    def test_a_path_dropped_from_an_entry_still_selects_its_check(self) -> None:
+        dropped = f"{DATA}/boxcox.csv"
+        new = edited(lambda m, c: c["tsci-specials-boxcox"].update(paths=[]))
+        self.assertEqual(after_manifest_change(MANIFEST, new, (dropped,)), ["tsci-specials-boxcox"])
+
+    def test_a_removed_or_renamed_check_selects_all(self) -> None:
+        removed = edited(lambda m, c: m["check"].remove(c["krylov"]))
+        renamed = edited(lambda m, c: c["krylov"].update(id="krylov-2"))
+        for new in (removed, renamed):
+            self.assertEqual(after_manifest_change(MANIFEST, new), [c["id"] for c in new["check"]])
+
+    def test_a_changed_top_level_key_selects_all(self) -> None:
+        for key, value in (("run_all", []), ("no_effect", []), ("new_key", 1)):
+            with self.subTest(key=key):
+                old = edited(lambda m, c: m.update({key: value}))
+                self.assertEqual(after_manifest_change(old), ALL)
+
+    def test_unchecked_scripts_may_change_for_scripts_only(self) -> None:
+        old = edited(lambda m, c: m["unchecked_scripts"].pop("scripts/gen_specials_reference.py"))
+        self.assertEqual(after_manifest_change(old), [])
+        new = edited(lambda m, c: m["unchecked_scripts"].update({f"{DATA}/new.csv": "x"}))
+        self.assertEqual(after_manifest_change(MANIFEST, new), ALL)
+
+    def test_a_command_moved_to_unchecked_scripts_selects_its_check(self) -> None:
+        new = edited(lambda m, c: (c["poisson"]["commands"].pop(0),
+                                   m["unchecked_scripts"].update({"scripts/x.py": "moved"})))
+        self.assertEqual(after_manifest_change(MANIFEST, new), ["poisson"])
+
+    def test_duplicate_ids_and_broken_manifests_select_all(self) -> None:
+        duplicate = edited(lambda m, c: m["check"].append(dict(c["krylov"])))
+        self.assertEqual(len(after_manifest_change(MANIFEST, duplicate)), len(ALL) + 1)
+        for old in (None, duplicate, {}, {**MANIFEST, "check": [{}]}, {**MANIFEST, "unchecked_scripts": 1}):
+            with self.subTest(old=type(old)):
+                self.assertEqual(after_manifest_change(old), ALL)
+
+    def test_a_manifest_that_is_new_or_gone_selects_all(self) -> None:
+        for status in ("A", "D", "R"):
+            with self.subTest(status=status):
+                old = None if status == "A" else MANIFEST
+                chosen = selector.select([(status, selector.MANIFEST)], MANIFEST, ROOT, old)[0]
+                self.assertEqual(len(chosen), len(ALL))
+
+    def test_every_other_ci_file_selects_all(self) -> None:
+        for path in tracked():
+            if path.startswith(("scripts/ci/", ".github/workflows/")) and path != selector.MANIFEST:
+                with self.subTest(path=path):
+                    self.assertTrue(selector.runs_all(path, MANIFEST))
 
 
 class ImportTests(unittest.TestCase):
@@ -167,6 +248,31 @@ class GitDiffTests(unittest.TestCase):
         for base in ("", "0" * 40, "1" * 40, "--output=x"):
             with self.subTest(base=base):
                 self.assertIsNone(selector.git_changes(base, self.base, False, self.root))
+                self.assertIsNone(selector.git_old_manifest(base, self.base, False, self.root))
+
+    def write_manifest(self, text: str, message: str) -> str:
+        path = self.root / selector.MANIFEST
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return self.commit(message)
+
+    def test_the_old_manifest_is_read_at_the_comparison_base(self) -> None:
+        fork = self.write_manifest("value = 1\n", "manifest")
+        self.git("checkout", "-q", "-b", "pr")
+        head = self.write_manifest("value = 2\n", "pr")
+        self.git("checkout", "-q", "main")
+        (self.root / "main.txt").write_text("main\n")
+        self.write_manifest("value = 3\n", "main")
+        base = self.git("rev-parse", "main")
+        # A pull request reads it at the merge base, a push at `before`.
+        self.assertEqual(selector.git_old_manifest(base, head, True, self.root), {"value": 1})
+        self.assertEqual(selector.git_old_manifest(base, head, False, self.root), {"value": 3})
+        self.assertEqual(selector.git_old_manifest(fork, head, False, self.root), {"value": 1})
+
+    def test_a_missing_or_unreadable_old_manifest_is_none(self) -> None:
+        self.assertIsNone(selector.git_old_manifest(self.base, self.base, False, self.root))
+        broken = self.write_manifest("not [ toml\n", "broken")
+        self.assertIsNone(selector.git_old_manifest(broken, broken, False, self.root))
 
 
 class CommandLineTests(unittest.TestCase):
@@ -187,6 +293,13 @@ class CommandLineTests(unittest.TestCase):
     def test_an_empty_selection_has_count_zero(self) -> None:
         with mock.patch.object(selector, "git_changes", return_value=[("M", "README.md")]):
             self.assertEqual(self.outputs(["--pull-request"])["count"], "0")
+
+    def test_a_manifest_change_is_compared_with_the_base(self) -> None:
+        old = edited(lambda m, c: c["krylov"].update(timeout_minutes=99))
+        with mock.patch.object(selector, "git_changes", return_value=modified(selector.MANIFEST)), \
+                mock.patch.object(selector, "git_old_manifest", return_value=old) as read:
+            self.assertEqual(self.outputs(["--pull-request", "--base", "a", "--head", "b"])["count"], "1")
+        read.assert_called_once_with("a", "b", True)
 
     def test_the_runner_runs_the_commands_and_stops_at_a_failure(self) -> None:
         done = subprocess.CompletedProcess([], 0)
