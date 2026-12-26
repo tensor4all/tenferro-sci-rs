@@ -12,8 +12,8 @@
 //!
 //! | `scipy.optimize` | `tsci_optimize::root` | Agreement |
 //! |---|---|---|
-//! | `fsolve` | [`fsolve`], [`fsolve_with_jacobian`] | SciPy 1.16.3 `hybrd`/`hybrj` status and analytic `njev` are checked on committed pressure-network and Rosenbrock cases; with `max_nfev: None`, `nfev` includes both wrapper startup calls and kernel evaluations |
-//! | `root(method="hybr")` | [`root`], [`root_with_jacobian`] with [`Method::Hybrid`] | With `max_nfev: None`, `nfev` includes both wrapper startup calls and kernel evaluations; hybrid termination codes and analytic `njev` are checked on committed pressure-network, Rosenbrock, and max-evaluation cases |
+//! | `fsolve` | [`fsolve`], [`fsolve_with_jacobian`] | Runs the same hybrid driver as `root(method="hybr")`, which is compared with SciPy on Rosenbrock cases; the committed `fsolve` cases are pressure-network runs, checked against MINPACK's stop rules and required to end at one of the exact roots; with `max_nfev: None`, `nfev` includes both wrapper startup calls and kernel evaluations |
+//! | `root(method="hybr")` | [`root`], [`root_with_jacobian`] with [`Method::Hybrid`] | With `max_nfev: None`, `nfev` includes both wrapper startup calls and kernel evaluations; hybrid termination codes and analytic `njev` are compared with SciPy on committed Rosenbrock and max-evaluation cases; pressure-network runs are checked against MINPACK's stop rules and must end at one of the exact roots |
 //! | `root(method="lm")` | [`root`], [`root_with_jacobian`] with [`Method::LevenbergMarquardt`] | Reuses the #83 MINPACK LM kernels; with `max_nfev: None`, `nfev` includes this crate's wrapper and leastsq validation calls; analytic `njev` is reported, and overdetermined residuals are supported |
 //!
 //! [`Report::nfev`] and [`Report::function_evaluations`] both count the actual
