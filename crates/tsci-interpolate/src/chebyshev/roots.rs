@@ -18,9 +18,10 @@ impl ChebyshevSeries<f64> {
     /// These are the eigenvalues of [`complex_roots`](Self::complex_roots) that lie, in the variable scaled to `[-1, 1]`, within
     /// `100 eps` of the interval, clipped to it.
     ///
-    /// **A multiple root cannot be relied on.** Rounding splits a double root by about `sqrt(eps)`, either into a complex pair,
-    /// which the filter rejects, or into two real roots. Which one happens can differ between machines. If a function may touch
-    /// zero without crossing it, look at [`complex_roots`](Self::complex_roots).
+    /// **Near a double root the result can be empty or two close values, depending on rounding.** Rounding splits the root by
+    /// about `sqrt(eps)`, either into a complex pair, which the filter rejects, or into two real roots; which one happens can
+    /// differ between machines. [`complex_roots`](Self::complex_roots) returns both in either case. No multiplicity is claimed:
+    /// two values this close may be one double root.
     ///
     /// The cost grows with the cube of the degree; the interval is not subdivided.
     ///
