@@ -249,7 +249,11 @@ pub fn replay(fit: &Fit<'_>, calls: &Calls, outcome: &Outcome<'_>) -> Result<(),
             } else {
                 0
             };
-            if rest.len() <= after {
+            // As many calls are left after an accepted step when the run goes
+            // on to difference a new Jacobian and stops on its gradient.
+            let next_gradient =
+                outcome.status == gradient_code && ftol != Some(true) && xtol != Some(true);
+            if rest.len() <= after && !next_gradient {
                 let reported = [(true, true), (true, false), (false, true)]
                     .into_iter()
                     .any(|(a, b)| {

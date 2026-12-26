@@ -179,15 +179,11 @@ fn quadratic_stationarity_inf(x: &[f64]) -> f64 {
 fn assert_replays(
     id: &str,
     jac: &str,
+    options: &Options,
     calls: &Calls,
     report: &least_squares::Report,
     legacy: bool,
 ) {
-    let options = if legacy {
-        Options::leastsq_default()
-    } else {
-        Options::default()
-    };
     let fit = Fit {
         least_squares: !legacy,
         ftol: options.ftol,
@@ -340,7 +336,14 @@ fn lm_runs_match_scipy_1163_solution_cost_and_counts() {
         );
         let (report, calls) = run(&case);
         if case.id == "quadratic_fd" {
-            assert_replays(&case.id, &case.jac, &calls, &report, false);
+            assert_replays(
+                &case.id,
+                &case.jac,
+                &Options::default(),
+                &calls,
+                &report,
+                false,
+            );
         } else {
             assert_eq!(report.status.code(), case.status, "{}: status", case.id);
         }
@@ -409,6 +412,37 @@ fn lm_runs_match_scipy_1163_solution_cost_and_counts() {
             assert_close(report.optimality, case.optimality, "optimality", &case.id);
         }
     }
+}
+
+/// `least_squares` can leave the noisy fit on its gradient, after differencing
+/// a Jacobian no step follows. A wide `gtol` takes that exit on every CPU.
+#[test]
+fn replay_follows_the_gradient_exit_of_a_differenced_fit() {
+    let options = Options {
+        gtol: 1e-2,
+        ..Options::default()
+    };
+    let calls = RefCell::new(Calls::new());
+    let report = least_squares::least_squares(
+        |x: &[f64]| {
+            let residual = quadratic(x);
+            calls.borrow_mut().push((x.to_vec(), residual.clone()));
+            residual
+        },
+        &[0.0; 3],
+        &options,
+    )
+    .unwrap();
+    assert_eq!(report.status, LeastSquaresStatus::Gtol);
+    let calls = calls.into_inner();
+    assert_replays(
+        "wide gtol",
+        "finite_difference",
+        &options,
+        &calls,
+        &report,
+        false,
+    );
 }
 
 #[test]
@@ -499,7 +533,8 @@ fn legacy_leastsq_matches_scipy_info_and_kernel_evaluation_counts() {
     for case in parse_legacy_cases() {
         let (report, calls) = run_legacy(&case);
         if case.id == "quadratic_fd" || case.id == "quadratic_jac" {
-            assert_replays(&case.id, &case.jac, &calls, &report, true);
+            let options = Options::leastsq_default();
+            assert_replays(&case.id, &case.jac, &options, &calls, &report, true);
         } else {
             assert_eq!(
                 report.status.minpack_info(),
