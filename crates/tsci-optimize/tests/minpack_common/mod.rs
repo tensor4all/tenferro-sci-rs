@@ -61,7 +61,7 @@ fn at_most(value: f64, threshold: f64) -> Option<bool> {
 }
 
 /// MINPACK's `enorm`, in the crate's operation order.
-fn norm(values: impl IntoIterator<Item = f64>) -> f64 {
+pub(crate) fn norm(values: impl IntoIterator<Item = f64>) -> f64 {
     let (mut scale, mut sum) = (0.0f64, 1.0f64);
     for a in values.into_iter().map(f64::abs).filter(|&a| a != 0.0) {
         if scale < a {
@@ -74,16 +74,16 @@ fn norm(values: impl IntoIterator<Item = f64>) -> f64 {
     scale * sum.sqrt()
 }
 
-fn scaled_norm(x: &[f64], d: &[f64]) -> f64 {
+pub(crate) fn scaled_norm(x: &[f64], d: &[f64]) -> f64 {
     norm(x.iter().zip(d).map(|(x, d)| x * d))
 }
 
-fn dot(a: &[f64], b: &[f64]) -> f64 {
+pub(crate) fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
 /// The forward-difference Jacobian at `x`, from the next `x.len()` calls.
-fn differences<'c>(
+pub(crate) fn differences<'c>(
     least_squares: bool,
     x: &[f64],
     f: &[f64],

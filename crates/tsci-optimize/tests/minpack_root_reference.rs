@@ -1,16 +1,21 @@
 //! SciPy 1.16.3 references for `fsolve`, `root(method="hybr")`, and `root(method="lm")`.
 //!
 //! The pinned generator is `scripts/gen_minpack_root_reference.py`. MINPACK
-//! statuses and analytic Jacobian counts are compared exactly except for the
-//! noisy fits that stop on a tolerance boundary (`root_lm_quadratic_fd`,
-//! `root_lm_quadratic_jac`): their runs are checked against MINPACK's stop
-//! rules (`minpack_common`), with no expected status and, for the
-//! finite-difference row, no expected count. Wrapper callback counts use the
-//! measured deltas
-//! in the reference-data README; the pressure-network finite-difference rows
-//! accept the two measured values (colmat 0.34.0 and 0.36.0). Floating-point
+//! statuses, call counts and analytic Jacobian counts are compared exactly
+//! except on rows whose values depend on the last bits of the input:
+//! - `root_lm_quadratic_fd` and `root_lm_quadratic_jac` stop on a tolerance
+//!   boundary; their runs are checked against MINPACK's Levenberg-Marquardt
+//!   stop rules (`minpack_common`), with no expected status and, for the
+//!   finite-difference row, no expected count;
+//! - the four `pressure` rows start from a singular Jacobian; their runs are
+//!   checked against the `hybrd`/`hybrj` stop rules (`minpack_common/hybrid.rs`),
+//!   with no expected status or count.
+//!
+//! Wrapper callback counts follow the reference-data README. Floating-point
 //! outputs use relative tolerance `1e-6` and absolute tolerance `1e-9` at zero.
 
+#[path = "minpack_common/hybrid.rs"]
+mod hybrid;
 mod minpack_common;
 
 use std::cell::RefCell;
@@ -160,6 +165,82 @@ fn assert_replays(case: &Case, calls: &Calls, report: &root::Report) {
     replay(&fit, calls, &outcome).unwrap_or_else(|error| panic!("{}: {error}", case.id));
 }
 
+/// A residual or a column-major Jacobian.
+type System = fn(&[f64]) -> Vec<f64>;
+
+/// Runs the hybrid method, with `jacobian` if given, and records its calls.
+fn record_hybrid(
+    residual: System,
+    jacobian: Option<System>,
+    x0: &[f64],
+    options: &Options,
+    fsolve: bool,
+) -> (root::Report, hybrid::Trace) {
+    let trace = RefCell::new(hybrid::Trace::default());
+    let fun = |x: &[f64]| {
+        let values = residual(x);
+        trace.borrow_mut().calls.push((x.to_vec(), values.clone()));
+        values
+    };
+    let report = if let Some(jacobian) = jacobian {
+        let jac = |x: &[f64]| {
+            let matrix = jacobian(x);
+            let mut trace = trace.borrow_mut();
+            let before = trace.calls.len();
+            trace.jacobians.push((before, x.to_vec(), matrix.clone()));
+            matrix
+        };
+        if fsolve {
+            root::fsolve_with_jacobian(fun, jac, x0, options)
+        } else {
+            root::root_with_jacobian(fun, jac, x0, Method::Hybrid, options)
+        }
+    } else if fsolve {
+        root::fsolve(fun, x0, options)
+    } else {
+        root::root(fun, x0, Method::Hybrid, options)
+    }
+    .unwrap();
+    (report, trace.into_inner())
+}
+
+/// Runs a pressure-network case and records its calls.
+fn run_pressure(case: &Case) -> (root::Report, hybrid::Trace) {
+    let jacobian = match case.jac.as_str() {
+        "fd" => None,
+        "jac" => Some(pressure_network_jac as System),
+        _ => panic!("unknown pressure case: {case:?}"),
+    };
+    let fsolve = case.api == "fsolve";
+    record_hybrid(pressure_network, jacobian, &case.x0, &options(case), fsolve)
+}
+
+/// Checks a hybrid run with `xtol` and otherwise default options against
+/// MINPACK's stop rules (`minpack_common/hybrid.rs`).
+fn replay_hybrid(
+    analytic: bool,
+    xtol: f64,
+    trace: &hybrid::Trace,
+    report: &root::Report,
+) -> Result<usize, String> {
+    let n = report.x.len();
+    let fit = hybrid::Fit {
+        xtol,
+        analytic,
+        startup: 3,
+        maxfev: if analytic { 100 } else { 200 } * (n + 1),
+    };
+    let outcome = hybrid::Outcome {
+        status: report.status.code(),
+        x: &report.x,
+        fun: &report.fun,
+        nfev: report.nfev,
+        njev: report.njev,
+        function_evaluations: report.function_evaluations,
+    };
+    hybrid::replay(&fit, trace, &outcome)
+}
+
 /// The report, and the residual calls of the noisy-fit rows.
 fn run(case: &Case) -> (root::Report, Calls) {
     let options = options(case);
@@ -170,24 +251,6 @@ fn run(case: &Case) -> (root::Report, Calls) {
         residual
     };
     let report = match (case.api.as_str(), case.id.as_str(), case.jac.as_str()) {
-        ("fsolve", "fsolve_pressure_fd", "fd") => {
-            root::fsolve(pressure_network, &case.x0, &options).unwrap()
-        }
-        ("fsolve", "fsolve_pressure_jac", "jac") => {
-            root::fsolve_with_jacobian(pressure_network, pressure_network_jac, &case.x0, &options)
-                .unwrap()
-        }
-        ("root_hybr", "root_hybr_pressure_fd", "fd") => {
-            root::root(pressure_network, &case.x0, Method::Hybrid, &options).unwrap()
-        }
-        ("root_hybr", "root_hybr_pressure_jac", "jac") => root::root_with_jacobian(
-            pressure_network,
-            pressure_network_jac,
-            &case.x0,
-            Method::Hybrid,
-            &options,
-        )
-        .unwrap(),
         ("root_hybr", "root_hybr_rosen_fd", "fd") => {
             root::root(rosenbrock, &case.x0, Method::Hybrid, &options).unwrap()
         }
@@ -237,57 +300,46 @@ fn assert_close(actual: f64, expected: f64, label: &str, id: &str) {
     );
 }
 
-/// Accepted differences of the callback `nfev` from SciPy's.
-///
-/// The pressure-network finite-difference rows start from a Jacobian with a
-/// null direction, so the last bits of the colmat QR decide the first
-/// trust-region trial. `-5` is the count with colmat 0.34.0 (9 trial points);
-/// `+4` is the count with colmat 0.36.0 (14 trial points and one extra
-/// finite-difference Jacobian). Both are accepted because the QR rounding can
-/// differ between CPUs; the fixture README has the trace.
-fn hybrid_nfev_deltas(id: &str) -> &'static [isize] {
-    match id {
-        "fsolve_pressure_fd" | "root_hybr_pressure_fd" => &[-5, 4],
-        _ => &[0],
+/// The status and count checks of the rows other than the pressure network.
+fn assert_row(case: &Case, calls: &Calls, report: &root::Report) {
+    if matches!(
+        case.id.as_str(),
+        "root_lm_quadratic_fd" | "root_lm_quadratic_jac"
+    ) {
+        assert_replays(case, calls, report);
+    } else {
+        assert_eq!(report.status.code(), case.status, "{}: status", case.id);
     }
+    assert_eq!(report.success, case.success, "{}: success", case.id);
+    if case.id == "root_hybr_maxfev" {
+        // Keep the generated CSV as SciPy's raw wrapper reference. Rust's
+        // explicit cap counts callbacks from the public entry point.
+        assert_eq!(report.nfev, 1, "{}: capped callback nfev", case.id);
+    } else if case.id != "root_lm_quadratic_fd" {
+        assert_eq!(report.nfev, case.nfev, "{}: callback nfev", case.id);
+    }
+    assert_eq!(
+        report.function_evaluations, report.nfev,
+        "{}: actual callback calls",
+        case.id
+    );
+    assert_eq!(report.njev, case.njev, "{}: njev", case.id);
 }
 
 #[test]
 fn scipy_root_methods_match_solution_status_and_wrapper_counts() {
     for case in parse_cases() {
-        let (report, calls) = run(&case);
-        let noisy = matches!(
-            case.id.as_str(),
-            "root_lm_quadratic_fd" | "root_lm_quadratic_jac"
-        );
-        if noisy {
-            assert_replays(&case, &calls, &report);
+        let report = if case.id.contains("_pressure_") {
+            let (report, trace) = run_pressure(&case);
+            replay_hybrid(case.jac == "jac", Options::default().xtol, &trace, &report)
+                .unwrap_or_else(|error| panic!("{}: {error}", case.id));
+            assert_eq!(report.success, report.status.code() == 1, "{}", case.id);
+            report
         } else {
-            assert_eq!(report.status.code(), case.status, "{}: status", case.id);
-        }
-        assert_eq!(report.success, case.success, "{}: success", case.id);
-        if case.id == "root_hybr_maxfev" {
-            // Keep the generated CSV as SciPy's raw wrapper reference. Rust's
-            // explicit cap counts callbacks from the public entry point.
-            assert_eq!(report.nfev, 1, "{}: capped callback nfev", case.id);
-        } else if case.id != "root_lm_quadratic_fd" {
-            let accepted: Vec<usize> = hybrid_nfev_deltas(&case.id)
-                .iter()
-                .map(|delta| (case.nfev as isize + delta) as usize)
-                .collect();
-            assert!(
-                accepted.contains(&report.nfev),
-                "{}: callback nfev {} is not one of {accepted:?}",
-                case.id,
-                report.nfev
-            );
-        }
-        assert_eq!(
-            report.function_evaluations, report.nfev,
-            "{}: actual callback calls",
-            case.id
-        );
-        assert_eq!(report.njev, case.njev, "{}: njev", case.id);
+            let (report, calls) = run(&case);
+            assert_row(&case, &calls, &report);
+            report
+        };
 
         for (i, (&actual, &expected)) in report.x.iter().zip(&case.x).enumerate() {
             assert_close(actual, expected, &format!("x[{i}]"), &case.id);
@@ -295,6 +347,72 @@ fn scipy_root_methods_match_solution_status_and_wrapper_counts() {
         for (i, (&actual, &expected)) in report.fun.iter().zip(&case.fun).enumerate() {
             assert_close(actual, expected, &format!("fun[{i}]"), &case.id);
         }
+    }
+}
+
+/// The stop codes 2 to 5, which the pressure rows do not reach.
+#[test]
+fn hybrid_replay_follows_the_other_stop_codes() {
+    let cube: (System, System) = (|x| vec![x[0] * x[0] * x[0]], |x| vec![3.0 * x[0] * x[0]]);
+    let square_plus_one: (System, System) = (|x| vec![x[0] * x[0] + 1.0], |x| vec![2.0 * x[0]]);
+    // No binary64 number squares to exactly 2, so `xtol = 0` is never met.
+    let square_minus_two: (System, System) = (|x| vec![x[0] * x[0] - 2.0], |x| vec![2.0 * x[0]]);
+    let default = Options::default().xtol;
+    for ((residual, jacobian), x0, xtol, status) in [
+        (cube, 1.0, 0.0, 2),
+        (square_minus_two, 1.5, 0.0, 3),
+        (square_plus_one, 0.5, default, 4),
+        (square_plus_one, 1.0, default, 5),
+        // A small start, where the first radius `100 ||D x0||` cuts the step.
+        (square_plus_one, 0.001, default, 5),
+    ] {
+        for jacobian in [None, Some(jacobian)] {
+            let options = Options {
+                xtol,
+                ..Options::default()
+            };
+            let (report, trace) = record_hybrid(residual, jacobian, &[x0], &options, false);
+            let label = format!("x0 {x0}, xtol {xtol}, jac {}", jacobian.is_some());
+            assert_eq!(report.status.code(), status, "{label}");
+            replay_hybrid(jacobian.is_some(), xtol, &trace, &report)
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+        }
+    }
+}
+
+/// The replay rejects a pressure run that stops early or late, or miscounts.
+#[test]
+fn hybrid_replay_rejects_truncated_extended_and_miscounted_runs() {
+    let xtol = Options::default().xtol;
+    let rows = parse_cases();
+    let rows = rows.iter().filter(|case| case.id.contains("_pressure_"));
+    for case in rows {
+        let analytic = case.jac == "jac";
+        let (report, trace) = run_pressure(case);
+        let rejected = |trace: &hybrid::Trace, report: &root::Report, reason: &str| {
+            let error = replay_hybrid(analytic, xtol, trace, report).unwrap_err();
+            assert!(error.contains(reason), "{}: {error}", case.id);
+        };
+
+        let (mut short, mut counts) = (trace.clone(), report.clone());
+        short.calls.pop();
+        counts.nfev -= 1;
+        counts.function_evaluations -= 1;
+        rejected(&short, &counts, "stopped although no test holds");
+
+        let (mut long, mut counts) = (trace.clone(), report.clone());
+        long.calls.extend(trace.calls.last().cloned());
+        counts.nfev += 1;
+        counts.function_evaluations += 1;
+        rejected(&long, &counts, "went on after code");
+
+        let mut counts = report.clone();
+        counts.nfev += 1;
+        rejected(&trace, &counts, "nfev");
+
+        let mut counts = report.clone();
+        counts.njev = Some(counts.njev.map_or(1, |njev| njev + 1));
+        rejected(&trace, &counts, "njev");
     }
 }
 

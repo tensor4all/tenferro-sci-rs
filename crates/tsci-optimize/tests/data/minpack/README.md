@@ -83,21 +83,20 @@ which also validates the residual. For all Rust root APIs,
 `nfev == function_evaluations`. Analytic Jacobian calls are reported
 separately in `njev`.
 
-Hybrid termination codes and analytic `njev` match the SciPy fixtures. The
-measured hybrid `nfev` differences are deliberately scoped to these rows:
+Status, `nfev` and analytic `njev` of the hybrid rows are compared with the
+SciPy fixtures as follows:
 
-| Fixture rows | Rust `nfev` | SciPy `nfev` | Delta |
-| --- | ---: | ---: | ---: |
-| `fsolve_pressure_fd`, `root_hybr_pressure_fd` | 16 (colmat 0.34.0), 25 (colmat 0.36.0) | 21 | -5, +4 |
-| `fsolve_pressure_jac`, `root_hybr_pressure_jac` | 25 | 25 | 0 |
-| `root_hybr_rosen_fd`, `root_hybr_rosen_jac` | 28, 23 | 28, 23 | 0 |
-| `root_hybr_maxfev` | 1 | 4 | -3 |
+| Fixture rows | status, `njev` | `nfev` |
+| --- | --- | --- |
+| the four `pressure` rows | replayed (#331) | replayed (#331) |
+| `root_hybr_rosen_fd`, `root_hybr_rosen_jac` | SciPy's | SciPy's: 28, 23 |
+| `root_hybr_maxfev` | SciPy's | 1 (SciPy 4) |
 
-The pressure-network analytic Jacobian fixture from SciPy's `test_minpack.py`
-has an all-zero pressure block and multiple valid roots. The hybrid update now
+Solutions and residuals of all rows are compared with SciPy's. The
+pressure-network analytic Jacobian fixture from SciPy's `test_minpack.py`
+has an all-zero pressure block and multiple valid roots. The hybrid update
 follows MINPACK's `r1updt`/`r1mpyq` rotation sequence, and Rust selects SciPy's
-`[1, 1, 1, 1]` root with matching status, `nfev`, and `njev`. In the
-finite-difference trace, SciPy 1.16.3 and Rust make the same three startup
+`[1, 1, 1, 1]` root. In the finite-difference trace, SciPy 1.16.3 and Rust make the same three startup
 calls and four perturbation calls. The initial Jacobian has rank three.
 The two zero-coordinate columns are both `[0, 0, 0, 1]` in binary64, and
 `[0, 1, 0, -1]` is a null direction. The final diagonal of the initial
@@ -189,12 +188,13 @@ inputs: each decision follows the documented MINPACK test on slightly
 different numbers. The maintainer decision in #148 was to record the
 differences, not to fix them. The noisy-fit rows are now checked against the
 stop rules themselves (see "The noisy fit after the damped-solve change
-(#307)"). `fsolve_pressure_fd` and `root_hybr_pressure_fd` accept a callback
-`nfev` of 16 or 25.
+(#307)"), and so are the pressure-network rows (see "Pressure-network rows
+(#331)" below).
 
 colmat dispatches SIMD kernels at run time, so a CI runner host can differ from
 the development host. With the current pin, colmat 0.37.0, the pressure-network
-count is still 25 on the hosts checked (#149).
+count of the unperturbed start is 25 on the hosts checked (#149). No count is
+expected on these rows (see "Pressure-network rows (#331)").
 
 ## Legacy finite-difference stop code (#148)
 
@@ -491,3 +491,32 @@ Sorting the rows only above a fixed size ratio, or keeping the unsorted result
 when it satisfies the normal equations componentwise, were tried as ways to
 leave the old runs unchanged. The first did not keep them, and the second
 accepted wrong steps in 15 of 212 reference rows.
+
+## Pressure-network rows (#331)
+
+The call count of the four `pressure` rows of `root.csv` depends on the last
+bits of the input: when the two nonzero start values and the constant 4.0 are
+each moved by up to 4 ulp (729 runs), Rust takes 19 to 27 calls with finite
+differences and 24 to 31 with the zero-block Jacobian, and SciPy 1.16.3 takes
+13 to 38 and 24 to 27. No count or status is therefore expected. The rows
+record the residual and Jacobian calls of the run and pass them to
+`tests/minpack_common/hybrid.rs`, which restates the stop rules of `hybrd.f` and
+`hybrj.f`. The module documentation gives the rules, the two conditions on each
+trial step, the rounding bounds and what is not caught. Solutions and residuals
+are compared with SciPy as before. The same file replays runs that end with
+codes 2 to 5 and checks that a truncated, an extended and a miscounted run are
+rejected.
+
+One-off checks (not committed), with colmat 0.37.0:
+
+- no run rejected: the 729 starts above, 12000 starts moved at random by up to 1
+  or 4 ulp (each with both Jacobians), the runs of those 12000 starts that
+  finish when every residual is also moved by -1 to 1 ulp as a function of the
+  point, and SciPy 1.16.3's own calls for `fsolve` and `root` on the 729 starts
+  (2916 runs);
+- on the 729 starts, 9 of 1458 runs have comparisons that rounding leaves open
+  (2 each); 146 of the 2916 SciPy runs have some (up to 17);
+- defects injected into the solver one at a time were rejected by a committed
+  test, except a ten times larger threshold of code 3. A wrong bound in
+  `|ratio - 1| <= 0.1` is caught only by `minpack_hybrid_stop_scaling.rs`, and a
+  wrong order of the stop codes only by a unit test of the solver.
