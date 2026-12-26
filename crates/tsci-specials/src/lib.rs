@@ -67,7 +67,7 @@
 //! | `zeta(x, q)` | [`zeta`] | 1e-29; for `q < 0` and integer `x`, `(x + 16) ε (abs(zeta) + 2 zeta(x, 1 - q))` (`ε` = `2^-52`, `Df64` `2^-104`) at and near the half-integers, checked against mpmath; see [`zeta`] |
 //! | `zeta(z)`, `riemann_zeta(z)` (complex) | [`complex::riemann_zeta`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `f64` fallback (the `f64` value) |
 //! | `beta(a, b)` | [`beta`] | 1e-29 (`5e-30 · max(1, abs(ln B))` for huge arguments) |
-//! | `betaln(a, b)` | [`lbeta`] | 2e-29 |
+//! | `betaln(a, b)` | [`lbeta`] | `Df64`: `2e-29` (next to a zero, absolute `2e-29 (1 + κ)`, `κ` the condition number of the arguments). `f64`: absolute `16 ε (1 + abs(ln B) + κ)` or `1e-13 abs(ln B)`, `1e-13` where all of `a`, `b`, `a + b` are within ±171.62; see [`lbeta`] |
 //! | `poch(a, m)` | [`poch`] | 1e-29 (grows like `ε m ln a` for `a` beyond 1e10) |
 //! | `lgam1p(x)` | [`lgam1p`] | 1e-29 (relative also next to the zeros `x = 0` and `x = 1`) |
 //! | `binom(n, k)` | [`binom`] | 5e-29 (grows like `ε abs(ln Γ)` for huge arguments: about 1e-22 at `k = 1e9`) |
@@ -730,6 +730,18 @@ pub fn beta<T: Real>(a: T, b: T) -> T {
 ///
 /// Accurate in absolute terms near the zeros of ln|B| (where |B| = 1).
 ///
+/// In `f64`, with `κ = |a ∂ln|B|/∂a| + |b ∂ln|B|/∂b|` the condition number:
+/// where `|a|`, `|b|` or `|a + b|` exceeds 171.62, the quotient of gamma
+/// functions would leave the normal range, or the rounding of `a + b` next to
+/// a pole would cost it more than 1e-13, the error is within
+/// `16 ε (1 + |ln|B|| + κ)`, or, where xsf's sum of three ln Γ is kept because
+/// its terms stay below `32 |ln|B||`, within `1e-13 |ln|B||`. This differs
+/// from SciPy, which loses digits to cancellation when one argument is much
+/// larger than the other (`betaln(1e3, 9e8)` is off by 1.1e-10). Elsewhere it
+/// is xsf's quotient,
+/// within 1e-13 (absolute where `|ln|B|| < 1`); next to a zero of ln|B| with
+/// an argument near 170 it can reach 2e-13.
+///
 /// # Examples
 ///
 /// ```
@@ -748,7 +760,9 @@ pub fn lbeta<T: Real>(a: T, b: T) -> T {
 ///
 /// For a non-negative integer `m` this is the product `a (a+1) ⋯ (a+m-1)`. It
 /// is `0` when `a` is a non-positive integer and `a + m` is not, and `+∞` the
-/// other way round (as xsf).
+/// other way round (as xsf). Where the product of the recurrence or the last
+/// factor leaves the `f64` range although `(a)ₘ` need not (xsf: `+∞`, NaN or
+/// few digits, e.g. `poch(1.09e-114, 177.5)`), the exponent is kept apart.
 ///
 /// # Examples
 ///
@@ -798,6 +812,11 @@ pub fn lgam1p<T: Real>(x: T) -> T {
 /// the `f64` result has a relative error up to about 3e-10, for example
 /// `binom(1e-9, 0.5)`; see `docs/upstream-issues.md`. The `Df64` path is not
 /// affected.
+///
+/// The general `f64` case is `1 / ((n + 1) B(1 + n - k, 1 + k))`. Where [`beta`]
+/// there departs from xsf's, the rounding of `1 + n - k` and `1 + k` is
+/// corrected to first order (next to a pole, with the exact distance from it).
+/// Elsewhere the value is xsf's, rounding included.
 ///
 /// # Examples
 ///
@@ -1139,8 +1158,13 @@ pub fn elliprc<T: Real>(x: T, y: T) -> T {
 ///
 /// Defined for `x, y, z >= 0` with `z > 0` and at most one of `x`, `y` zero.
 /// `+∞` if `z = 0` or if `x = y = 0`; 0 if an argument is infinite; NaN for a
-/// negative argument. The `Df64` result is accurate to 1e-30 while it is above
-/// about 1e-292 (a smaller double-double has a subnormal low word).
+/// negative argument. As in xsf, a subnormal `z`, or subnormal `x` and `y`,
+/// count as zero. Arguments at the ends of the range, or too far apart to be
+/// scaled together, and `f64` values below 4e-292 (where a term of xsf's sum
+/// can be lost to overflow, unlike here) are evaluated with the exponent kept
+/// apart. The `Df64`
+/// result is accurate to 1e-30 while it is above about 1e-292 (a smaller
+/// double-double has a subnormal low word).
 ///
 /// # Examples
 ///
@@ -1194,10 +1218,12 @@ pub fn elliprf<T: Real>(x: T, y: T, z: T) -> T {
 /// (DLMF 19.16.3), symmetric in its arguments.
 ///
 /// Defined for `x, y, z >= 0`; `+∞` if an argument is infinite, NaN for a
-/// negative argument. The `f64` path scales its arguments as [`elliprj`]
-/// does; arguments more than 2^600 apart are not scaled and get xsf's value,
-/// as in SciPy: NaN from a largest argument of about 2^512 on, and possibly a
-/// wrong finite value elsewhere (see `docs/upstream-issues.md`).
+/// negative argument. The `f64` path scales its arguments as [`elliprj`] does.
+/// With an argument beyond 2^±300 and the smallest or the two smallest below
+/// 2^-120 of the next, the limit `R_G(0, y, z)` or `√z / 2` agrees to all
+/// digits and replaces a value that is NaN, out of range or more than 1e-14
+/// from it (SciPy returns NaN or a wrong value for many such arguments, see
+/// `docs/upstream-issues.md`).
 ///
 /// # Examples
 ///

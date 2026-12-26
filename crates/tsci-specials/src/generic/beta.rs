@@ -7,7 +7,8 @@
 //! avoid the cancellation of two large logarithms.
 
 use super::gamma::{
-    gamma, gammasgn, lbeta_large, lgamma, lgamma_diff_large, ln_abs_sinpi, rgamma, STIRLING_MIN,
+    exp_neg, gamma, gammasgn, lbeta_large, lgamma, lgamma_diff_large, ln_abs_sinpi, rgamma,
+    STIRLING_MIN,
 };
 use super::tables::EULER_GAMMA;
 use super::{add, div, ldexp, ln, mul, sinpi};
@@ -224,7 +225,12 @@ pub(crate) fn beta<T: Real>(a: T, b: T) -> T {
         // none at a pole), so it must not enter the result.
         return T::zero();
     }
-    mul(sign, l.exp())
+    let mut value = l.exp();
+    if value == T::zero() {
+        // xprec's `exp` flushes to 0 where the result is still a subnormal.
+        value = exp_neg(l);
+    }
+    mul(sign, value)
 }
 
 pub(crate) fn lbeta<T: Real>(a: T, b: T) -> T {

@@ -20,7 +20,13 @@
 //! The conventions for zeros, infinities and domain errors (including xsf's
 //! treatment of a subnormal argument as zero when deciding between a finite
 //! and an infinite result) are those of `scipy.special.elliprc` and friends.
+//!
+//! No power of four brings arguments that are more than the exponent range
+//! apart into range (tensor4all/tenferro-sci-rs#318). There R_D is evaluated
+//! with the exponent of its terms kept apart ([`rd_wide`]), and R_G by its
+//! limits ([`rg_extreme`]).
 
+use super::beta::frexp;
 use super::ellip::ellipe_core;
 use super::{div, ldexp, mul, sqrt};
 use crate::real::{k, Real};
@@ -57,14 +63,27 @@ fn scale_exponent<T: Real>(args: &[T]) -> i32 {
     if e.abs() < 200 {
         return 0;
     }
-    let j = e / 2;
-    for a in args {
-        let v = a.abs().approx_f64();
-        if v != 0.0 && v.log2() - f64::from(2 * j) < -960.0 {
-            return if e >= 1020 { 2 } else { 0 };
-        }
+    if unscalable(args) {
+        return if e >= 1020 { 2 } else { 0 };
     }
-    j
+    e / 2
+}
+
+/// Whether the largest argument is beyond 2^±200 and the power of four that
+/// brings it to about 1 would push a nonzero argument below 2^-960.
+pub(crate) fn unscalable<T: Real>(args: &[T]) -> bool {
+    let logs = || {
+        args.iter()
+            .map(|a| a.abs().approx_f64())
+            .filter(|&v| v != 0.0 && v.is_finite())
+            .map(f64::log2)
+    };
+    let max = logs().fold(f64::NEG_INFINITY, f64::max);
+    if !max.is_finite() || (max.floor() as i32).abs() < 200 {
+        return false;
+    }
+    let j = max.floor() as i32 / 2;
+    logs().any(|l| l - f64::from(2 * j) < -960.0)
 }
 
 /// Sort three values ascending (NaN-safe: only `<` is used).
@@ -198,6 +217,112 @@ pub(super) fn rd_core<T: Real>(x: T, y: T, z: T) -> T {
     T::nan()
 }
 
+/// `m 2^e` added to the sum `(s, se)` with a separate exponent.
+fn add_scaled<T: Real>(sum: &mut (T, i32), m: T, e: i32) {
+    if sum.0 == T::zero() || e > sum.1 {
+        *sum = (ldexp(sum.0, sum.1 - e) + m, e);
+    } else {
+        sum.0 = sum.0 + ldexp(m, e - sum.1);
+    }
+}
+
+/// 2^1000: from here on [`rd_wide`] moves three such arguments down.
+const TOP: f64 = 1.0715086071862673e301;
+
+/// R_D(x, y, z) at any spread of the arguments, `x, y >= 0` (not both zero)
+/// and `z > 0`: the duplication of [`rd_core`] with the terms of its sum kept
+/// as `m 2^e`, and `λ / 4` formed from the halved roots, so that no sum
+/// overflows. Arguments below 1 are first moved up by a power of four (exact),
+/// R_D being homogeneous of degree -3/2, and arguments all next to the top of
+/// the range are moved down, where their means would round past it.
+pub(crate) fn rd_wide<T: Real>(x: T, y: T, z: T) -> T {
+    let max = max_of(&[x, y, z]);
+    let top = k::<T>(TOP);
+    let k4 = if x >= top && y >= top && z >= top {
+        -2
+    } else {
+        (-(frexp(max).1) / 2).max(0)
+    };
+    let (mut x, mut y, mut z) = (ldexp(x, 2 * k4), ldexp(y, 2 * k4), ldexp(z, 2 * k4));
+    let limit = spread_limit::<T>();
+    let fifth = k::<T>(5.0);
+    let quarter = k::<T>(0.25);
+    let half = k::<T>(0.5);
+    let three = k::<T>(3.0);
+    let mut sum = (T::zero(), 0_i32);
+    // The factor 4^-n of the n-th step, as an exponent.
+    let mut fac = 0_i32;
+    for _ in 0..MAX_STEPS {
+        let a = div(x, fifth) + div(y, fifth) + div(z, fifth) * three;
+        let spread = div(max_of(&[(a - x).abs(), (a - y).abs(), (a - z).abs()]), a);
+        if spread < limit {
+            let xx = div(a - x, a);
+            let yy = div(a - y, a);
+            let zz = -(xx + yy) / three;
+            let e2 = xx * yy - k::<T>(6.0) * zz * zz;
+            let e3 = (three * xx * yy - k::<T>(8.0) * zz * zz) * zz;
+            let e4 = three * (xx * yy - zz * zz) * zz * zz;
+            let e5 = xx * yy * zz * zz * zz;
+            let (am, ae) = frexp(a);
+            let (rm, re) = frexp(sqrt(a));
+            let tail = div(rdj_poly(e2, e3, e4, e5), am * rm);
+            let mut total = (sum.0 * three, sum.1);
+            add_scaled(&mut total, tail, fac - ae - re);
+            return ldexp(total.0, total.1 + 3 * k4);
+        }
+        let (sx, sy, sz) = (sqrt(x), sqrt(y), sqrt(z));
+        let (hx, hy, hz) = (sx * half, sy * half, sz * half);
+        let lam4 = hx * hy + hy * hz + hz * hx; // λ / 4
+        let next_z = z * quarter + lam4;
+        // fac / (√z (z + λ)), with z + λ = 4 next_z.
+        let (rm, re) = frexp(sz);
+        let (zm, ze) = frexp(next_z);
+        add_scaled(&mut sum, div(T::one(), rm * zm), fac - 2 - re - ze);
+        fac -= 2;
+        x = x * quarter + lam4;
+        y = y * quarter + lam4;
+        z = next_z;
+    }
+    T::nan()
+}
+
+/// Exponent beyond which an argument of R_G is extreme: the products of
+/// DLMF 19.21.11 leave the range from about 2^±341 on.
+const RG_EXTREME_BITS: i32 = 300;
+
+/// R_G(0, y, z) and R_G(x, y, z) coincide with a limit to all digits of both
+/// types where the smaller arguments are below this fraction of the larger.
+const RG_NEGLIGIBLE_BITS: i32 = -120;
+
+/// R_G for sorted `0 <= x <= y <= z` (finite) with an argument beyond
+/// 2^±300 and a wide spread, else `None`:
+///
+/// * `y < 2^-120 z`: `√z / 2`, with a relative error `O((y/z) ln(z/y))`;
+/// * `x < 2^-120 y`: R_G(0, y, z), with a relative error `O((x/z) ln(z/x))`,
+///   from `r0(y', z')` at `y, z` moved by the power of four that brings `z`
+///   to about 1 (DLMF 19.16.3: R_G is homogeneous of degree 1/2).
+pub(crate) fn rg_extreme<T: Real>(v: [T; 3], r0: impl Fn(T, T) -> T) -> Option<T> {
+    let [x, y, z] = v;
+    let smallest = if x > T::zero() {
+        x
+    } else if y > T::zero() {
+        y
+    } else {
+        z
+    };
+    if z == T::zero() || (frexp(z).1 <= RG_EXTREME_BITS && frexp(smallest).1 >= -RG_EXTREME_BITS) {
+        return None;
+    }
+    if y < ldexp(z, RG_NEGLIGIBLE_BITS) {
+        return Some(sqrt(z) * k::<T>(0.5));
+    }
+    if x < ldexp(y, RG_NEGLIGIBLE_BITS) {
+        let j = frexp(z).1.div_euclid(2);
+        return Some(ldexp(r0(ldexp(y, -2 * j), ldexp(z, -2 * j)), j));
+    }
+    None
+}
+
 /// R_J(x, y, z, p) for `x, y, z >= 0` (at most one zero) and `p > 0`
 /// (DLMF 19.36.3, with R_C in the duplication sum).
 fn rj_core<T: Real>(x: T, y: T, z: T, p: T) -> T {
@@ -306,9 +431,26 @@ pub(crate) fn elliprd<T: Real>(x: T, y: T, z: T) -> T {
     if is_small(x) && is_small(y) {
         return T::infinity();
     }
-    let j = scale_exponent(&[x, y, z]);
-    let r = rd_core(ldexp(x, -2 * j), ldexp(y, -2 * j), ldexp(z, -2 * j));
-    ldexp(r, -3 * j)
+    // Arguments too far apart to be scaled would lose low words or leave the
+    // range in [`rd_core`].
+    if !unscalable(&[x, y, z]) {
+        let j = scale_exponent(&[x, y, z]);
+        let r = rd_core(ldexp(x, -2 * j), ldexp(y, -2 * j), ldexp(z, -2 * j));
+        // NaN, infinite or 0: a term left the range. Tested before the
+        // final scaling, which may under- or overflow by right.
+        if r.is_finite() && r != T::zero() {
+            return ldexp(r, -3 * j);
+        }
+    }
+    rd_wide(x, y, z)
+}
+
+/// R_G(0, y, z) = (√z / 2) E(1 - y/z) for `0 < y <= z`: homogeneity of
+/// degree 1/2 and E(m) = 2 R_G(0, 1 - m, 1).
+fn rg_zero<T: Real>(y: T, z: T) -> T {
+    let p = y / z;
+    let e = ellipe_core(T::one() - p, p);
+    sqrt(z) * e * k::<T>(0.5)
 }
 
 /// R_G(x, y, z) for `x, y, z >= 0` (finite).
@@ -316,15 +458,14 @@ fn rg_finite<T: Real>(x: T, y: T, z: T) -> T {
     let mut v = [x, y, z];
     sort3(&mut v);
     let (x, y, z) = (v[0], v[1], v[2]);
+    if let Some(r) = rg_extreme(v, rg_zero) {
+        return r;
+    }
     if is_small(x) {
         if is_small(y) {
             return sqrt(z) * k::<T>(0.5);
         }
-        // R_G(0, y, z) = (√z / 2) E(1 - y/z): homogeneity of degree 1/2 and
-        // E(m) = 2 R_G(0, 1 - m, 1).
-        let p = y / z;
-        let e = ellipe_core(T::one() - p, p);
-        return sqrt(z) * e * k::<T>(0.5);
+        return rg_zero(y, z);
     }
     let j = scale_exponent(&[x, y, z]);
     let (xs, ys, zs) = (ldexp(x, -2 * j), ldexp(y, -2 * j), ldexp(z, -2 * j));

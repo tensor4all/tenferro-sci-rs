@@ -245,7 +245,7 @@ pub(crate) fn gamma<T: Real>(x: T) -> T {
 /// `exp(x)` for a negative `x` that may be below the normal range: shift by
 /// exact powers of two so the xprec kernel (which flushes at ln(MAX)) is used
 /// only on `[-600, 0)`.
-fn exp_neg<T: Real>(mut x: T) -> T {
+pub(super) fn exp_neg<T: Real>(mut x: T) -> T {
     if !x.is_finite() || x >= T::zero() {
         return x.exp();
     }
