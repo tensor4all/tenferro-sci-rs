@@ -220,7 +220,7 @@ comparison runs before the verdict. Exit 1 on any exact mismatch, trajectory val
 | diagnostic | `x_scale`, `x_slack`, `x_ratio`, `d_scale`, `dir_ratio_*`, `ratio*`, `h_scale`, `x_ratio_max`, `dir_ratio_max`, `cmp_first_outside`, `cmp_nsearch` (checked: first-outside index on the running platform minus the committed prefix must be at least `PREFIX_MARGIN`), `h_exact`, `p_exact`, `kappa`, `h_ratio`, `p_ratio`, `note` | not compared (the generator re-measures them; it refuses data on which SciPy itself violates the single-step bound) |
 | class runs (`repro = class`) | `w2_l1`, `w2_noisy`, `w2_pert`, `q1_wall_wolfe1`, `nan_region`, `inf_region` | only `id group problem n x0 options termination claim parity repro` (and `status`, `nit`, `rust_nit` for an `outcome` claim): a fallback after an update depends on the summation order of BLAS, and `sin` is libm, so SciPy's counts may differ between platforms. Their rows of the other files are not compared. (Until this change `--check` skipped the `runs.csv` rows of class runs entirely; it now compares these columns.) |
 
-The check is wired into the `tsci-optimize-reference` job of `.github/workflows/checks.yml`.
+The check is wired into the `tsci-optimize` check of `scripts/ci/reference_checks.toml`.
 
 ## Open points
 

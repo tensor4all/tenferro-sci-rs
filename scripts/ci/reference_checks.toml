@@ -1,0 +1,772 @@
+# The reference-data checks of CI. reference-checks.yml runs one job per [[check]]:
+# its `commands`, in order, from the repository root (scripts/ci/run_reference_check.py).
+# ci.yml runs the checks a change can affect (scripts/ci/select_reference_checks.py),
+# reference-nightly.yml runs all of them every day.
+#
+# A check is selected when a changed path is one of its scripts, a module of this
+# repository they import (found automatically), or matches its `paths`: every other
+# file the commands read, such as data tables and Rust sources. `**/` in a glob is any
+# number of directories, `**` anything, `*` stays within one name.
+#
+# `timeout_minutes` is about twice the longest job time measured on ubuntu-24.04
+# (GitHub job times of 2026-12-25 and 2026-12-26), at least 10.
+
+# A change of this file selects the checks whose entries were added or changed, and all
+# checks when an entry was removed or renamed or one of the lists below (other than
+# `unchecked_scripts`) changed; comments and formatting select nothing.
+
+# A change to one of these selects every check: CI configuration and shared tooling.
+# This file is the exception, as said above.
+run_all = [
+  ".github/workflows/**",
+  "scripts/ci/**",
+  "scripts/download.py",
+  "scripts/reference_data.py",
+]
+
+# A change to one of these affects no check unless a check names it in `paths` or
+# imports it. Anything that matches neither this list, `unchecked_scripts` nor a
+# check selects every check. Do not add reference data files here.
+no_effect = [
+  "**/*.md",
+  "**/LICENSE*",
+  ".gitignore",
+  ".github/dependabot.yml",
+  "rustfmt.toml",
+  "Cargo.toml",
+  "Cargo.lock",
+  "crates/*/Cargo.toml",
+  "crates/**/*.rs",
+  "scripts/crate-boundary-allowances.toml",
+]
+
+# Scripts that no reference check runs or imports, with the reason.
+[unchecked_scripts]
+"scripts/assert_tests_ran.py" = "runs on every pull request (checks.yml)"
+"scripts/check-crate-boundaries.py" = "runs on every pull request (checks.yml)"
+"scripts/check_doc_snippets.py" = "runs on every pull request (checks.yml)"
+"scripts/check_package_metadata.py" = "runs on every pull request (checks.yml)"
+"scripts/test-check-crate-boundaries.py" = "runs on every pull request (checks.yml)"
+"scripts/test_reference_data.py" = "runs on every pull request (checks.yml)"
+"scripts/check_integrate_kronrod_host_parity.py" = "runs in macos-nightly.yml"
+"scripts/gen_airy_transition.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_bessel_df64_large_order.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_bessel_ik_df64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_chi_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_ci_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_complex_erf_reference.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_complex_gamma_reference.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_complex_misc_reference.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_exp1_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_expi_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_expint_df64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_expn_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_expn_large_n_df64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_ik_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_jv_binary64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_jv_reference.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_jve_reference.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_jy_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_kn_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_lambertw_kernel_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_lambertw_spence_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_y0_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_y1_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/gen_yn_f64.py" = "has a --check mode that CI has not run; adding it is a change of its own"
+"scripts/convert_faddeeva_tables.py" = "imports or converts an upstream table; no --check mode"
+"scripts/import_bessel_ratio_inputs.py" = "imports or converts an upstream table; no --check mode"
+"scripts/import_chi_square_inputs.py" = "imports or converts an upstream table; no --check mode"
+"scripts/import_distribution_inputs.py" = "imports or converts an upstream table; no --check mode"
+"scripts/import_incomplete_beta_inputs.py" = "imports or converts an upstream table; no --check mode"
+"scripts/import_kolmogorov_inputs.py" = "imports or converts an upstream table; no --check mode"
+"scripts/import_poisson_inputs.py" = "imports or converts an upstream table; no --check mode"
+"scripts/import_xsref.py" = "imports or converts an upstream table; no --check mode"
+"scripts/import_xsref_bessel_ik.py" = "imports or converts an upstream table; no --check mode"
+"crates/tenferro-fft/tests/fft_extension_reference.py" = "generates or prints reference values; no --check mode"
+"crates/tsci-specials/tests/data/gen_hyp2f1_intermediate_range.py" = "generates or prints reference values; no --check mode"
+"scripts/besselpoly_reference.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_amos_reference.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_bessel_findings.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_bessel_findings_2.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_bessel_findings_3.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_carlson_ratchet.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_carlson_scaling.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_complex_bessel_reference.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_complex_expint_hypergeom_reference.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_expint_findings.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_expint_findings_2.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_expint_findings_3.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_finite_values_61.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_incomplete_gamma_coefficients.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_review_regressions.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_specials_defects_reference.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_specials_reference.py" = "generates or prints reference values; no --check mode"
+"scripts/gen_tenferro_special_reference.py" = "generates or prints reference values; no --check mode"
+
+[[check]]
+id = "complex-erf-nonfinite"
+name = "complex erf non-finite reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_complex_erf_nonfinite_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/complex_erf_nonfinite.csv",
+]
+
+[[check]]
+id = "incomplete-beta"
+name = "incomplete beta reference data (SciPy 1.16.3)"
+timeout_minutes = 25
+commands = [
+  "uv run scripts/gen_incomplete_beta_reference.py --check",
+  "uv run scripts/gen_incomplete_beta_quadrature.py --check",
+  "uv run scripts/gen_incomplete_beta_reference.py --self-test",
+]
+paths = [
+  "crates/tsci-specials/src/generic/incomplete_beta_quadrature.rs",
+  "crates/tsci-specials/tests/data/betainc.csv",
+  "crates/tsci-specials/tests/data/betainc_huge.csv",
+  "crates/tsci-specials/tests/data/betainc_switch.csv",
+  "crates/tsci-specials/tests/data/betaincc.csv",
+  "crates/tsci-specials/tests/data/betaincc_huge.csv",
+  "crates/tsci-specials/tests/data/betaincc_switch.csv",
+  "crates/tsci-specials/tests/data/betainccinv.csv",
+  "crates/tsci-specials/tests/data/betaincinv.csv",
+  "crates/tsci-specials/tests/data/incomplete_beta_cases.csv",
+  "crates/tsci-specials/tests/data/incomplete_beta_special_values.csv",
+  "crates/tsci-specials/tests/data/incomplete_beta_xsref_inputs.csv",
+]
+
+[[check]]
+id = "incomplete-beta-tiny-shape"
+name = "incomplete beta inverses at a tiny shape (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_incomplete_beta_tiny_shape_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/incomplete_beta_small_shapes.csv",
+  "crates/tsci-specials/tests/data/incomplete_beta_tiny_shape.csv",
+]
+
+[[check]]
+id = "chi-square"
+name = "chi-square reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_chi_square_reference.py --check",
+  "uv run scripts/gen_chi_square_reference.py --self-test",
+]
+paths = [
+  "crates/tsci-specials/tests/data/chdtr.csv",
+  "crates/tsci-specials/tests/data/chdtrc.csv",
+  "crates/tsci-specials/tests/data/chdtri.csv",
+  "crates/tsci-specials/tests/data/chi_square_cases.csv",
+  "crates/tsci-specials/tests/data/chi_square_special_values.csv",
+  "crates/tsci-specials/tests/data/chi_square_xsref_inputs.csv",
+]
+
+[[check]]
+id = "kolmogorov"
+name = "Kolmogorov/Smirnov reference data (SciPy 1.16.3)"
+timeout_minutes = 20
+commands = [
+  "uv run scripts/gen_kolmogorov_reference.py --check --jobs 4",
+  "uv run scripts/gen_kolmogorov_reference.py --self-test",
+]
+paths = [
+  "crates/tsci-specials/tests/data/kolmogorov_df64.csv",
+  "crates/tsci-specials/tests/data/kolmogorov_kolmogc.csv",
+  "crates/tsci-specials/tests/data/kolmogorov_kolmogci.csv",
+  "crates/tsci-specials/tests/data/kolmogorov_kolmogi.csv",
+  "crates/tsci-specials/tests/data/kolmogorov_kolmogorov.csv",
+  "crates/tsci-specials/tests/data/kolmogorov_kolmogp.csv",
+  "crates/tsci-specials/tests/data/kolmogorov_smirnov.csv",
+  "crates/tsci-specials/tests/data/kolmogorov_smirnovc.csv",
+  "crates/tsci-specials/tests/data/kolmogorov_smirnovci.csv",
+  "crates/tsci-specials/tests/data/kolmogorov_smirnovi.csv",
+  "crates/tsci-specials/tests/data/kolmogorov_smirnovp.csv",
+  "crates/tsci-specials/tests/data/kolmogorov_special_values.csv",
+  "crates/tsci-specials/tests/data/kolmogorov_xsref_inputs.csv",
+]
+
+[[check]]
+id = "student-t"
+name = "Student's t reference data (SciPy 1.16.3)"
+timeout_minutes = 25
+commands = [
+  "uv run scripts/gen_student_t_reference.py --check",
+  "uv run scripts/gen_student_t_reference.py --self-test",
+]
+paths = [
+  "crates/tsci-specials/tests/data/stdtr.csv",
+  "crates/tsci-specials/tests/data/stdtridf.csv",
+  "crates/tsci-specials/tests/data/stdtrit.csv",
+  "crates/tsci-specials/tests/data/student_t_special_values.csv",
+]
+
+[[check]]
+id = "noncentral"
+name = "Non-central distribution reference data (SciPy 1.16.3)"
+timeout_minutes = 40
+commands = [
+  "uv run scripts/gen_noncentral_reference.py --check",
+  "python3 scripts/import_noncentral_inputs.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/noncentral.csv",
+  "crates/tsci-specials/tests/data/noncentral_boost.txt",
+]
+
+[[check]]
+id = "noncentral-inverses"
+name = "Non-central inverse reference data (SciPy 1.16.3)"
+timeout_minutes = 50
+commands = [
+  "uv run scripts/gen_noncentral_inverses_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/noncentral_inverses.csv",
+]
+
+[[check]]
+id = "parameter-inverse"
+name = "Parameter inverse reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_parameter_inverse_reference.py --check",
+  "python3 scripts/import_parameter_inverse_inputs.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/parameter_inverses.csv",
+  "crates/tsci-specials/tests/data/parameter_inverses_boost.txt",
+]
+
+[[check]]
+id = "n-dfd-inverse"
+name = "bdtrin, nbdtrin and fdtridfd reference data (SciPy 1.16.3)"
+timeout_minutes = 15
+commands = [
+  "uv run scripts/gen_n_dfd_inverse_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/n_dfd_inverses.csv",
+]
+
+[[check]]
+id = "tukey-normal"
+name = "tklmbda and nrdtr reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_tukey_normal_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/tukey_normal.csv",
+]
+
+[[check]]
+id = "tsci-specials-convenience"
+name = "tsci-specials convenience references (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_specials_convenience_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/convenience.csv",
+]
+
+[[check]]
+id = "tsci-specials-bessel-derivative"
+name = "tsci-specials Bessel-derivative reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_bessel_derivative_reference.py --check",
+  "uv run scripts/gen_jvp_overflow_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/bessel_derivatives.csv",
+  "crates/tsci-specials/tests/data/bessel_derivatives_real.csv",
+  "crates/tsci-specials/tests/data/jvp_overflow.csv",
+]
+
+[[check]]
+id = "tsci-specials-fdtr-tiny-dof"
+name = "tsci-specials F distribution with tiny degrees of freedom (SciPy 1.16.3)"
+timeout_minutes = 20
+commands = [
+  "uv run scripts/gen_fdtr_tiny_dof_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/fdtr_tiny_dof.csv",
+]
+
+[[check]]
+id = "tsci-specials-yv"
+name = "tsci-specials yv/yve references (Arb, mpmath, SciPy 1.16.3)"
+timeout_minutes = 20
+commands = [
+  "uv run scripts/gen_yv_reference.py --check --part xsref",
+  "uv run scripts/gen_yv_reference.py --check --part cases",
+]
+paths = [
+  "crates/tsci-specials/tests/data/yv/cases.csv",
+  "crates/tsci-specials/tests/data/yv/xsref_cyl_bessel_y.csv",
+  "crates/tsci-specials/tests/data/yv/xsref_cyl_bessel_ye.csv",
+]
+
+[[check]]
+id = "tsci-specials-lmbda"
+name = "tsci-specials lmbda references (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_lmbda_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/lmbda.csv",
+]
+
+[[check]]
+id = "tsci-specials-boxcox"
+name = "tsci-specials Box-Cox reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_boxcox_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/boxcox.csv",
+]
+
+[[check]]
+id = "tsci-specials-wright-bessel"
+name = "tsci-specials Wright function reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_wright_bessel_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/wright_bessel.csv",
+]
+
+[[check]]
+id = "tsci-specials-audit-28"
+name = "tsci-specials references of the remaining"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_audit_28.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/audit_28.csv",
+]
+
+[[check]]
+id = "tsci-specials-zeta-half-integers"
+name = "tsci-specials zeta references near negative half-integers (mpmath)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_zeta_half_integers.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/zeta_half_integers.csv",
+]
+
+[[check]]
+id = "tsci-specials-lbeta-ends"
+name = "tsci-specials references of lbeta and the ends of the range (mpmath)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_lbeta_ends.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/lbeta_ends.csv",
+]
+
+[[check]]
+id = "tsci-specials-airy"
+name = "tsci-specials real Airy reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_airy_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/airy_real.csv",
+]
+
+[[check]]
+id = "extra-specials"
+name = "polygamma and extra-special reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_extra_specials_reference.py --check",
+  "uv run scripts/gen_struve_integrals_reference.py --check",
+  "uv run scripts/gen_struve_integrals_reference.py --self-test",
+  "uv run scripts/gen_bessel_integrals_reference.py --check",
+  "uv run scripts/gen_bessel_integrals_reference.py --self-test",
+]
+paths = [
+  "crates/tsci-specials/src/generic/bessel_integrals/tables.rs",
+  "crates/tsci-specials/tests/data/bernoulli.csv",
+  "crates/tsci-specials/tests/data/bessel_integrals.csv",
+  "crates/tsci-specials/tests/data/bessel_integrals_scipy.csv",
+  "crates/tsci-specials/tests/data/euler.csv",
+  "crates/tsci-specials/tests/data/multigammaln.csv",
+  "crates/tsci-specials/tests/data/polygamma.csv",
+  "crates/tsci-specials/tests/data/struve_integrals.csv",
+  "crates/tsci-specials/tests/data/struve_integrals_scipy.csv",
+  "crates/tsci-specials/tests/data/wrightomega.csv",
+]
+
+[[check]]
+id = "tsci-specials-legendre"
+name = "tsci-specials Legendre and spherical reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_legendre_spherical_reference.py --check",
+  "uv run scripts/gen_spherical_bessel_reference.py --check",
+  "uv run scripts/gen_spherical_bessel_reference.py --self-test",
+  "uv run scripts/gen_riccati_bessel_reference.py --check",
+  "uv run scripts/gen_riccati_bessel_reference.py --self-test",
+]
+paths = [
+  "crates/tsci-specials/tests/data/legendre_spherical.csv",
+  "crates/tsci-specials/tests/data/riccati_bessel.csv",
+  "crates/tsci-specials/tests/data/riccati_bessel_scipy.csv",
+  "crates/tsci-specials/tests/data/spherical_bessel.csv",
+  "crates/tsci-specials/tests/data/spherical_bessel_scipy.csv",
+]
+
+[[check]]
+id = "tsci-specials-bessel-zeros"
+name = "Bessel zeros reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_bessel_zeros_reference.py --check",
+  "uv run scripts/gen_bessel_zeros_reference.py --self-test",
+]
+paths = [
+  "crates/tsci-specials/tests/data/bessel_zeros.csv",
+  "crates/tsci-specials/tests/data/bessel_zeros_modes_scipy.csv",
+  "crates/tsci-specials/tests/data/bessel_zeros_scipy.csv",
+  "crates/tsci-specials/tests/data/bessel_zeros_values.csv",
+]
+
+[[check]]
+id = "tsci-specials-airy-kelvin-zeros"
+name = "Airy and Kelvin zeros reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_airy_kelvin_zeros_reference.py --check",
+  "uv run scripts/gen_airy_kelvin_zeros_reference.py --self-test",
+]
+paths = [
+  "crates/tsci-specials/src/airy_zeros.rs",
+  "crates/tsci-specials/tests/data/airy_zeros.csv",
+  "crates/tsci-specials/tests/data/airy_zeros_scipy.csv",
+  "crates/tsci-specials/tests/data/kelvin_zeros.csv",
+  "crates/tsci-specials/tests/data/kelvin_zeros_scipy.csv",
+]
+
+[[check]]
+id = "tsci-specials-erf-fresnel-zeros"
+name = "erf and Fresnel zeros reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_erf_fresnel_zeros_reference.py --check",
+  "uv run scripts/gen_erf_fresnel_zeros_reference.py --self-test",
+]
+paths = [
+  "crates/tsci-specials/tests/data/erf_fresnel_zeros.csv",
+  "crates/tsci-specials/tests/data/erf_fresnel_zeros_scipy.csv",
+]
+
+[[check]]
+id = "tsci-specials-complex-y-zeros"
+name = "Complex Y zeros reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_complex_y_zeros_reference.py --check",
+  "uv run scripts/gen_complex_y_zeros_reference.py --self-test",
+]
+paths = [
+  "crates/tsci-specials/tests/data/complex_y_zeros.csv",
+  "crates/tsci-specials/tests/data/complex_y_zeros_scipy.csv",
+]
+
+[[check]]
+id = "gauss-roots"
+name = "Gauss quadrature references (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_gauss_roots_reference.py --check",
+  "uv run scripts/gen_gauss_roots_reference.py --self-test",
+]
+paths = [
+  "crates/tsci-specials/tests/data/gauss_roots.csv",
+]
+
+[[check]]
+id = "tsci-integrate-quad"
+name = "tsci-integrate quad reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_integrate_quad_reference.py --check",
+  "uv run scripts/gen_integrate_nquad_reference.py --check",
+]
+paths = [
+  "crates/tsci-integrate/tests/data/quad/fixed_quad.csv",
+  "crates/tsci-integrate/tests/data/quad/newton_cotes.csv",
+  "crates/tsci-integrate/tests/data/quad/nquad.csv",
+  "crates/tsci-integrate/tests/data/quad/quad.csv",
+]
+
+[[check]]
+id = "tsci-integrate-kronrod"
+name = "tsci-integrate Gauss-Kronrod references (mpmath and static rules)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_integrate_kronrod_reference.py --check",
+  "uv run scripts/gen_integrate_kronrod_static_reference.py --check",
+]
+paths = [
+  "crates/tsci-integrate/tests/data/kronrod/cases.csv",
+  "crates/tsci-integrate/tests/data/kronrod/high_order_cases.csv",
+  "crates/tsci-integrate/tests/data/kronrod/static_rules.csv",
+]
+
+# The committed SciPy reference data of crates/tsci-optimize is regenerated with the versions pinned in each script's inline
+# metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12; mpmath 1.3.0 for the L-BFGS and BFGS data) and compared; nothing is written.
+# Counts, termination and metadata compare exactly. Float comparisons use each script's documented calibrated tolerance:
+# line search 1e-12 relative; unbounded L-BFGS and BFGS 1e-6 per component; bounded L-BFGS-B 1e-8 per component scaled by
+# max(1, |a|, |b|); nonlinear CG 1e-8 scaled by max(1, |a|, |b|) on final values and on each run's line-search comparison
+# prefix. The scripts report their comparison result and any out-of-bound components.
+[[check]]
+id = "tsci-optimize"
+name = "tsci-optimize reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_minimize_linesearch_reference.py --check",
+  # The L-BFGS data: counts, termination, messages and options exactly; SciPy's trajectory columns within
+  # SCIPY_REPRO_RTOL = 1e-6 per component relative to max(|a|, |b|, the run's scale), on each run's comparison prefix
+  # (prefixes and caps keep PREFIX_MARGIN = 2 below the smallest first-outside index observed); a "bounds on this
+  # platform" section fails a prefix or cap that no longer holds here.
+  "uv run scripts/gen_minimize_lbfgs_reference.py --check",
+  "uv run scripts/gen_minimize_lbfgsb_reference.py --check",
+  # The BFGS data: counts, termination, messages and options exactly; SciPy's recorded float states (x, f, g, p and the
+  # per-step H_k, s, y, H_k+1, g_k+1, p_k+1) within SCIPY_REPRO_RTOL = 1e-6 per component relative to the run's scale on each
+  # run's comparison prefix (the final scalars of runs.csv against the run's largest |x|, |f|, |g|); the drift past the
+  # prefix is reported, never failing, because the Rust per-step replay compares against the committed states.
+  "uv run scripts/gen_minimize_bfgs_reference.py --check",
+  # Nelder–Mead compares options and counts exactly and recorded points/values at 2e-12 relative to max(1, |a|, |b|).
+  "uv run scripts/gen_minimize_nelder_mead_reference.py --check",
+  # Powell compares status/nit/nallvecs and non-entropy nfev exactly, fun within 1e-8, and
+  # x/direc/allvecs within 1e-6 scaled by max(1, |a|, |b|); entropy_unbounded uses 1e-4 on
+  # x[1:]/direc[:,1:] and 0.4 relative on nfev, and entropy_bounded uses 1e-2 on x[1:], 1e-5
+  # on fun, 0.4 relative on nfev, and skips direc as recorded in tests/data/powell/README.md.
+  "uv run scripts/gen_minimize_powell_reference.py --check",
+  # TNC compares status/return code/message exactly, final x within 2e-3, fun within 1e-8
+  # (numerical-gradient 1e-6), grad within 1e-2, analytic counts exactly, and numerical-gradient
+  # nit/nfev within 25% as recorded in tests/data/tnc/README.md.
+  "uv run scripts/gen_minimize_tnc_reference.py --check",
+  "uv run scripts/gen_minimize_cg_reference.py --check",
+  # The zoom line-search data (scalar_search_wolfe2): ids, options, warnings, reasons, parity classes, call counts, the order and
+  # kind of every request, the zoom state and the None-ness of every column exactly; every other float within one calibrated
+  # constant, SCIPY_REPRO_RTOL = 1e-12 relative (phi' of line runs: max(1e-12 |phi'|, 4 n eps dphi_scale)); the observed maximum
+  # per column is printed. The frozen BFGS inputs (bfgs42_inputs.csv) are read, never regenerated. A run whose request sequence
+  # differs on this platform moves to parity = outcome with the reason in its note; the constant is never loosened.
+  "uv run scripts/gen_minimize_zoom_reference.py --check",
+  "uv run scripts/gen_trust_region_ncg_reference.py --check",
+  "uv run scripts/gen_trust_exact_huge_hessian_reference.py --check",
+  "uv run scripts/gen_dogleg_reference.py --check",
+  "uv run scripts/gen_trust_exact_reference.py --check",
+  "uv run scripts/gen_minimize_newton_cg_reference.py --check",
+  "uv run scripts/gen_minpack_least_squares_reference.py --check",
+  "uv run scripts/gen_minpack_root_reference.py --check",
+  # Status at rank-deficient starts: success flag, residual and root distance by tolerance; no paths or counts.
+  "uv run scripts/gen_minpack_rank_deficient_reference.py --check",
+  "uv run scripts/gen_minpack_hybrid_stop_scaling_reference.py --check",
+  "uv run scripts/gen_minpack_lm_stop_scaling_reference.py --check",
+  "uv run scripts/gen_minpack_lm_damped_solve_reference.py --check",
+  "uv run scripts/gen_minpack_lm_small_radius_reference.py --check",
+  # The trf/dogbox table: status, nfev and njev exact; floats compared at the generator's
+  # SCIPY_REPRO_RTOL = 1e-7, SCIPY_REPRO_ATOL = 1e-12 plus recorded RUNS_EXCEPTIONS; Rust tests state their own tolerances.
+  "uv run scripts/gen_least_squares_trf_reference.py --check",
+  "uv run scripts/gen_curve_fit_reference.py --check",
+  # The scalar root runs use SciPy's smooth APS collection and scalar
+  # Newton tests. Method/status/count/request structure is exact; float
+  # inputs, values and roots are compared at the committed 1e-12 relative
+  # tolerance. The separate mpmath root is checked at two precisions by
+  # the generator itself.
+  "uv run scripts/gen_root_scalar_reference.py --check",
+  # The scalar minimizers and downhill bracketer replay SciPy's
+  # TestOptimizeScalar/TestBracket cases. Request order and status/count
+  # fields are exact; float iterates and results use 1e-12 relative.
+  "uv run scripts/gen_minimize_scalar_reference.py --check",
+  "uv run scripts/gen_approx_derivative_reference.py --check",
+  # linear_sum_assignment: outcome, assignment and row-order total exactly.
+  "uv run scripts/gen_linear_sum_assignment_reference.py --check",
+]
+paths = [
+  "crates/tsci-optimize/tests/data/**",
+]
+
+# The committed SciPy reference data of crates/tsci-interpolate (scipy.interpolate.AAA) is regenerated with the versions pinned in the
+# script's inline metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12) and compared; nothing is written. The inputs, the options and
+# the structure of every outcome (counts, error messages, warnings; for the rounding-level rows only the input, options, status and
+# samples kept) must match exactly, SciPy's float values within 1e-6 relative
+# (1e-9 absolute), except 13 recorded items whose bound is measured across runners (CHECK_EXCEPTIONS, #58), and the weights not at
+# all: they are defined up to a scalar factor.
+[[check]]
+id = "tsci-interpolate"
+name = "tsci-interpolate reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_interpolate_aaa_reference.py --check",
+  "uv run scripts/gen_interpolate_barycentric_reference.py --check",
+  "uv run scripts/gen_interpolate_piecewise_reference.py --check",
+  "uv run scripts/gen_interpolate_cubic_spline_reference.py --check",
+  "uv run scripts/gen_interpolate_bspline_reference.py --check",
+  "uv run scripts/gen_interpolate_smoothing_exact_reference.py --check",
+  "uv run scripts/gen_interpolate_regular_grid_reference.py --check",
+  "uv run scripts/gen_interpolate_chebyshev_reference.py --check",
+]
+paths = [
+  "crates/tsci-interpolate/tests/data/**",
+]
+
+# The committed reference data of crates/tenferro-krylov (dense eigh/solve ground truth and
+# SciPy's eigsh, cg, gmres) is regenerated with the versions pinned in the script's inline
+# metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12) and compared: case rows exactly, dense
+# values within 1e-12 and SciPy's iterative values within 1e-9 of their scale. Nothing is written.
+[[check]]
+id = "krylov"
+name = "tenferro-krylov reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_krylov_reference.py --check",
+]
+paths = [
+  "crates/tenferro-krylov/tests/data/**",
+]
+
+[[check]]
+id = "poisson"
+name = "Poisson reference data"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_poisson_reference.py --self-test",
+  "uv run scripts/gen_poisson_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/pdtr.csv",
+  "crates/tsci-specials/tests/data/pdtrc.csv",
+  "crates/tsci-specials/tests/data/pdtri.csv",
+  "crates/tsci-specials/tests/data/poisson_cases.csv",
+  "crates/tsci-specials/tests/data/poisson_scipy_differences.csv",
+  "crates/tsci-specials/tests/data/poisson_special_values.csv",
+  "crates/tsci-specials/tests/data/poisson_xsref_inputs.csv",
+]
+
+[[check]]
+id = "distribution"
+name = "Binomial, F and gamma distribution reference data"
+timeout_minutes = 45
+commands = [
+  "uv run scripts/gen_distribution_reference.py --self-test",
+  "uv run scripts/gen_distribution_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/bdtr.csv",
+  "crates/tsci-specials/tests/data/bdtrc.csv",
+  "crates/tsci-specials/tests/data/bdtri.csv",
+  "crates/tsci-specials/tests/data/distribution_cases.csv",
+  "crates/tsci-specials/tests/data/distribution_scipy_differences.csv",
+  "crates/tsci-specials/tests/data/distribution_special_values.csv",
+  "crates/tsci-specials/tests/data/distribution_xsref_inputs.csv",
+  "crates/tsci-specials/tests/data/fdtr.csv",
+  "crates/tsci-specials/tests/data/fdtrc.csv",
+  "crates/tsci-specials/tests/data/fdtri.csv",
+  "crates/tsci-specials/tests/data/gdtr.csv",
+  "crates/tsci-specials/tests/data/gdtrc.csv",
+  "crates/tsci-specials/tests/data/nbdtr.csv",
+  "crates/tsci-specials/tests/data/nbdtrc.csv",
+  "crates/tsci-specials/tests/data/nbdtri.csv",
+]
+
+[[check]]
+id = "gdtrib-gdtrib"
+name = "gdtrib reference data (gdtrib.csv)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_gdtrib_reference.py --check --only gdtrib.csv",
+]
+paths = [
+  "crates/tsci-specials/tests/data/gdtrib.csv",
+]
+
+[[check]]
+id = "gdtrib-gdtrib-special-values"
+name = "gdtrib reference data (gdtrib_special_values.csv)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_gdtrib_reference.py --check --only gdtrib_special_values.csv",
+]
+paths = [
+  "crates/tsci-specials/tests/data/gdtrib_special_values.csv",
+]
+
+[[check]]
+id = "gdtrib-gdtrib-xsref"
+name = "gdtrib reference data (gdtrib_xsref.csv)"
+timeout_minutes = 15
+commands = [
+  "uv run scripts/gen_gdtrib_reference.py --check --only gdtrib_xsref.csv",
+]
+paths = [
+  "crates/tsci-specials/tests/data/gdtrib_xsref.csv",
+  "crates/tsci-specials/tests/data/gdtrib_xsref_inputs.csv",
+]
+
+[[check]]
+id = "bessel-ratio"
+name = "Real-order Bessel ratio reference data"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_bessel_ratio_reference.py --self-test",
+  "uv run scripts/gen_bessel_ratio_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/bessel_ratio_cases.csv",
+  "crates/tsci-specials/tests/data/bessel_ratio_scipy_regressions.csv",
+  "crates/tsci-specials/tests/data/bessel_ratio_special_values.csv",
+  "crates/tsci-specials/tests/data/bessel_ratio_xsref_inputs.csv",
+  "crates/tsci-specials/tests/data/iv_ratio.csv",
+  "crates/tsci-specials/tests/data/iv_ratio_c.csv",
+]
+
+[[check]]
+id = "tsci-specials-bessel-ik"
+name = "tsci-specials real-order Bessel I and K reference data"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_bessel_ik_real_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/bessel_iv_kv.csv",
+  "crates/tsci-specials/tests/data/bessel_iv_kv_special.csv",
+]
+
+[[check]]
+id = "tsci-integrate"
+name = "tsci-integrate reference data (SciPy 1.16.3)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_integrate_samples_reference.py --check",
+  "uv run scripts/gen_integrate_tanhsinh_reference.py --check",
+  "uv run crates/tsci-integrate/tests/quad_vec_reference.py --check",
+]
+paths = [
+  "crates/tsci-integrate/tests/data/quad_vec.json",
+  "crates/tsci-integrate/tests/data/samples/cases.csv",
+  "crates/tsci-integrate/tests/data/tanhsinh/nsum.csv",
+  "crates/tsci-integrate/tests/data/tanhsinh/tanhsinh.csv",
+]
