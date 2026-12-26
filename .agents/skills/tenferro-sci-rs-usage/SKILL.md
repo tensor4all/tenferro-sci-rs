@@ -52,6 +52,10 @@ Cargo package names use hyphens; Rust crate identifiers use underscores:
   `PchipInterpolator` and `Akima1DInterpolator` take real samples and
   estimate slopes. Use `AkimaMethod::Makima` for modified Akima. The
   spline wrappers expose the shared `PPoly` representation.
+- `ChebyshevSeries` approximates a function you can call at any point of an
+  interval, with values, derivatives, integral and roots. Use `fit` for an
+  adaptive degree; its tolerance is not an error bound. For given samples at
+  arbitrary points use one of the interpolators above.
 - Grid interpolation uses `f64` axes and `f64` or `Complex<f64>` values. Pass
   the full `values_shape`; the leading dimensions match the axes and trailing
   dimensions are value components. Both the input buffer and returned values

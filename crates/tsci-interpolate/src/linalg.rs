@@ -8,14 +8,14 @@
 use colmat::diag::Diag;
 use colmat::dyn_stack::StackReq;
 use colmat::dyn_stack::{MemBuffer, MemStack};
-use colmat::linalg::evd::{evd_real, evd_scratch, ComputeEigenvectors};
+use colmat::linalg::evd::{evd_real, evd_scratch, BalanceJob, ComputeEigenvectors, EvdParams};
 use colmat::linalg::gevd::{gevd_cplx, gevd_real, gevd_scratch};
 use colmat::linalg::lu::tridiagonal::{solve_in_place, solve_in_place_scratch};
 use colmat::linalg::matmul::matmul;
 use colmat::mat::{Mat, MatMut, MatRef};
 use colmat::reborrow::ReborrowMut;
 use colmat::traits::ComplexField;
-use colmat::{Accum, Par};
+use colmat::{Accum, Auto, Par, Spec};
 use num_complex::Complex;
 
 use crate::scalar::{c64, cdiv};
@@ -91,21 +91,39 @@ pub(crate) struct RealEigenvalues {
     real: Diag<f64>,
     imaginary: Diag<f64>,
     scratch: MemBuffer,
+    params: Spec<EvdParams, f64>,
 }
 
 impl RealEigenvalues {
+    /// A solver without balancing, colmat's default.
     pub(crate) fn new(order: usize) -> Self {
+        Self::with_balancing(order, BalanceJob::None)
+    }
+
+    /// A solver that first permutes and scales the matrix as LAPACK's `geev` does. The error of the eigenvalues is relative
+    /// to the norm of the matrix, so one with entries of very different sizes needs this.
+    pub(crate) fn balanced(order: usize) -> Self {
+        Self::with_balancing(order, BalanceJob::Both)
+    }
+
+    fn with_balancing(order: usize, balance: BalanceJob) -> Self {
+        let params: Spec<EvdParams, f64> = EvdParams {
+            balance,
+            ..<EvdParams as Auto<f64>>::auto()
+        }
+        .into();
         let req = evd_scratch::<f64>(
             order,
             ComputeEigenvectors::No,
             ComputeEigenvectors::No,
             Par::Seq.shape(),
-            Default::default(),
+            params,
         );
         Self {
             real: Diag::zeros(order),
             imaginary: Diag::zeros(order),
             scratch: MemBuffer::new(req),
+            params,
         }
     }
 
@@ -127,7 +145,7 @@ impl RealEigenvalues {
             None,
             Par::Seq,
             MemStack::new(&mut self.scratch),
-            Default::default(),
+            self.params,
         )
         .map_err(|_| LinalgError {
             operation: "eigenvalue problem",
