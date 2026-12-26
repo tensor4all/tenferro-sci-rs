@@ -627,6 +627,7 @@ commands = [
   "uv run scripts/gen_interpolate_bspline_reference.py --check",
   "uv run scripts/gen_interpolate_smoothing_exact_reference.py --check",
   "uv run scripts/gen_interpolate_regular_grid_reference.py --check",
+  "uv run scripts/gen_interpolate_chebyshev_reference.py --check",
 ]
 paths = [
   "crates/tsci-interpolate/tests/data/**",
