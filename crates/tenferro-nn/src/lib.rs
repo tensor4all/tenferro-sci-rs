@@ -76,7 +76,7 @@ use tenferro_runtime::extension::{
     ExtensionLoweringResult, ExtensionOp, ExtensionShapeContext,
 };
 use tenferro_runtime::{DType, StdTensorOp, SymDim, TracedTensor};
-use tenferro_tensor::backend::{ElementwiseFusionInst, ElementwiseFusionOp, ElementwiseFusionPlan};
+use tenferro_tensor::fusible::{FusibleBody, FusibleOp};
 use tenferro_tensor::{AsView, Engine, Tensor};
 
 /// Stable family identifier of [`GeluTanh`] (spec Section 5 format).
@@ -142,21 +142,17 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// use tenferro_runtime::DType;
 /// let body = tenferro_nn::gelu_tanh_body(DType::F64).expect("f64 is supported");
 /// assert_eq!(body.input_count(), 1);
-/// assert_eq!(body.outputs(), &[1]);
+/// assert_eq!(body.output_count(), 1);
 /// assert!(tenferro_nn::gelu_tanh_body(DType::I64).is_none());
 /// ```
-pub fn gelu_tanh_body(dtype: DType) -> Option<ElementwiseFusionPlan> {
-    matches!(dtype, DType::F32 | DType::F64).then(|| {
-        ElementwiseFusionPlan::new(
-            dtype,
-            1,
-            vec![1],
-            vec![ElementwiseFusionInst::new(
-                ElementwiseFusionOp::GeluTanh,
-                vec![0],
-            )],
-        )
-    })
+pub fn gelu_tanh_body(dtype: DType) -> Option<FusibleBody> {
+    if !matches!(dtype, DType::F32 | DType::F64) {
+        return None;
+    }
+    let mut body = FusibleBody::builder(dtype, 1);
+    let x = body.input(0).ok()?;
+    let y = body.apply(FusibleOp::GeluTanh, &[x]).ok()?;
+    body.finish(&[y]).ok()
 }
 
 /// `gelu_tanh` as an [`ExtensionOp`]: one input, one output of the same dtype
@@ -226,7 +222,7 @@ impl ExtensionOp for GeluTanh {
         Ok(vec![(dtype, ctx.input_shape(0)?.to_vec())])
     }
 
-    fn fusible_elementwise_body(&self, dtype: DType) -> Option<ElementwiseFusionPlan> {
+    fn fusible_elementwise_body(&self, dtype: DType) -> Option<FusibleBody> {
         gelu_tanh_body(dtype)
     }
 
