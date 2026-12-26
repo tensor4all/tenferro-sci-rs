@@ -522,7 +522,7 @@ A row therefore passes if `x` agrees with any one of the five roots, all
 components with the same one, within `1e-6` relative or `1e-9` absolute, and
 every residual is within `1e-9` of exact zero (not of SciPy's recorded residual,
 about `1e-11`). Both bounds are the ones used before. The largest residual of
-SciPy's 2916 runs is `8.6e-10`. Rust stays within `1e-9` in 80000 runs from
+SciPy's 2916 runs is `8.6e-10`. Rust stays within `1e-9` in 40000 runs from
 starts moved by up to 4 ulp (largest `9.8e-10`); moved by up to 64 ulp, 147 of
 20000 finite-difference runs exceed it (largest `3.3e-9`).
 
