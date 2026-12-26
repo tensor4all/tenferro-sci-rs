@@ -56,3 +56,25 @@ jobs:
     uses: ./.github/workflows/reference-checks.yml
     with:
       matrix: ${{ needs.select.outputs.matrix }}
+
+  # One result for the pull request's pipeline, and its total time budget
+  # (CONTRIBUTING.md, "CI time budget"). It gates completion; it cancels nothing.
+  gate:
+    name: CI gate
+    needs: [release, select, references]
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # Reads this run's job timings.
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the job results and the time budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+          BUDGET_MINUTES: "45"
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/ci_gate.py
