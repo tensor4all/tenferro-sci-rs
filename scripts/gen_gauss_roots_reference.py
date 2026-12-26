@@ -22,6 +22,7 @@ import io
 import math
 import platform
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -327,7 +328,8 @@ def generate_text() -> str:
         "mpmath mathematical values checked at 256 and 640 bits.\n"
         "# Node tolerances are relative to max(abs(x), 1); weight tolerances are relative to abs(weight).\n"
     )
-    return reference_data.write_csv(DATA, COLUMNS, rows, preamble=preamble)
+    # Render only: --check compares this text with DATA, so only main() may write it.
+    return reference_data.write_csv(None, COLUMNS, rows, preamble=preamble)
 
 
 def _cell_values(cell: str) -> list[float]:
@@ -432,14 +434,79 @@ def comparator_self_test() -> None:
     print("reference-data comparator self-test passed: rejected infinity and a zeroed minimum-subnormal weight")
 
 
-def main() -> int:
+SELF_TEST_ROWS = (
+    Case("roots_legendre", 3, 0.0, 0.0),
+    Case("roots_sh_jacobi", 7, 0.25, 0.125),
+)
+
+
+def check_self_test() -> None:
+    """Prove --check rejects a changed table and never writes it.
+
+    Runs the real --check path on a temporary copy of a few committed rows.
+    """
+    global DATA, cases
+    wanted = {case.row_id for case in SELF_TEST_ROWS}
+    committed = DATA.read_text()
+    preamble = "".join(line for line in committed.splitlines(keepends=True) if line.startswith("#"))
+    rows = [row for row in reference_data.parse_csv(committed)[1] if row["id"] in wanted]
+    if {row["id"] for row in rows} != wanted:
+        raise RuntimeError(f"self-test rows are missing from {DATA}")
+
+    def changed(column: str) -> list[dict[str, str]]:
+        values = _cell_values(rows[-1][column])
+        if column.endswith("_mpmath"):
+            values[-1] = math.nextafter(values[-1], math.inf)  # tolerance 0: one ulp
+        else:
+            values[-1] += 1e-9 * max(abs(values[-1]), 1.0)  # above SCIPY_REPRO_RTOL
+        return [*rows[:-1], {**rows[-1], column: reference_data.vector_cell(values)}]
+
+    # (description, table, whether --check must accept it)
+    variants = [("committed rows", rows, True)]
+    variants += [(f"changed {column}", changed(column), False) for column in COLUMNS[COLUMNS.index("beta") + 1 :]]
+    variants += [
+        ("missing row", rows[:-1], False),
+        ("extra row", [*rows, {**rows[-1], "id": "extra"}], False),
+        ("duplicated row", [*rows, rows[-1]], False),
+    ]
+
+    real_data, real_cases = DATA, cases
+    failures = []
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            DATA = Path(directory) / real_data.name
+            cases = lambda: list(SELF_TEST_ROWS)
+            for description, table, must_pass in variants:
+                reference_data.write_csv(DATA, COLUMNS, table, preamble=preamble)
+                before = DATA.read_bytes()
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    try:
+                        passed = main(["--check"]) == 0
+                    except RuntimeError as error:
+                        if str(error) != "reference CSV case set changed":
+                            raise
+                        passed = False
+                if passed != must_pass:
+                    failures.append(f"--check {'accepted' if passed else 'rejected'} {description}\n{output.getvalue()}")
+                if DATA.read_bytes() != before:
+                    failures.append(f"--check wrote to the reference file ({description})")
+    finally:
+        DATA, cases = real_data, real_cases
+    if failures:
+        raise RuntimeError("--check self-test failed:\n" + "\n".join(failures))
+    print(f"--check self-test passed: {len(variants) - 1} wrong tables rejected, no file written")
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="compare with committed reference data")
-    mode.add_argument("--self-test", action="store_true", help="check that the comparator rejects wrong results")
-    args = parser.parse_args()
+    mode.add_argument("--self-test", action="store_true", help="check that the comparison and --check reject wrong results")
+    args = parser.parse_args(argv)
     if args.self_test:
         comparator_self_test()
+        check_self_test()
         return 0
     text = generate_text()
     if args.check:
