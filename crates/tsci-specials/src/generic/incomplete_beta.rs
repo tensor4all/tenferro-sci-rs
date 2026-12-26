@@ -627,7 +627,7 @@ fn quotient<T: Real>(n: T, d: T) -> T {
     }
 }
 
-/// `1 - r` with `r = q (a+b)/a`, for a shape `a < TINY_SHAPE` and `q <= 1/2`,
+/// `1 - r` with `r = q (a+b)/a`, for a shape `a < SMALL_SHAPE` and `q <= 1/2`,
 /// or `None` where r is above about 16 (it may overflow there).
 ///
 /// Near `r = 1` the difference is formed exactly before one final rounding.
@@ -677,7 +677,7 @@ fn tiny_shape_upper_root<T: Real>(a: T, b: T, q: T) -> Option<T> {
                 return Some(T::zero());
             }
             // 1/b is at most unit/16 here, so nothing cancels.
-            div(T::one(), b) - mul(unit, T::one() + div(a, b))
+            add(div(T::one(), b), -mul(unit, T::one() + div(a, b)))
         }
     };
     if d_over_a.is_infinite() {
@@ -692,8 +692,11 @@ fn tiny_shape_upper_root<T: Real>(a: T, b: T, q: T) -> Option<T> {
     let lead = if d.abs() < k(TINY_SHAPE) {
         d_over_a
     } else {
-        div(log1p(d), a)
+        quotient(log1p(d), a)
     };
+    if lead == T::neg_infinity() {
+        return Some(T::zero());
+    }
     let rhs = lead - c::<T>(EULER_GAMMA) - super::digamma::digamma(T::one() + b);
     if rhs < k(-800.) {
         // S(x) is below rounding here, and exp(-800) is zero.
@@ -791,6 +794,90 @@ fn tiny_shape_lower_root<T: Real>(b: T, a: T, q: T) -> Option<T> {
     None
 }
 
+/// Below this value of both shapes, `inverse` solves [`small_shapes_root`].
+///
+/// The amplification described there falls as the larger shape grows. With the
+/// switch at 0.1, `Df64` roots just above it still reached 1.03 of the
+/// documented bound; from 0.25 on the iteration in `solve` stays below half of it.
+const SMALL_SHAPE: f64 = 0.25;
+
+/// `(x, 1 - x)` with `1 - I_x(a, b) = q <= 1/2`, for two shapes from
+/// `TINY_SHAPE` to `SMALL_SHAPE`.
+///
+/// Over most of the range of x, q is close to `a/(a+b)` there, and a relative
+/// change of q moves x by up to about `1/b` times as much. A solver that
+/// compares q with a computed probability amplifies the rounding error of that
+/// probability alike. DLMF 8.17.7 with `a B(a,b) = (a+b)/b G`,
+/// `G = Gamma(1+a) Gamma(1+b)/Gamma(1+a+b)`, gives for the two ends
+///
+/// `x^a (1 + a S(a,b,x)) = (1-q) (a+b)/b G`,
+/// `(1-x)^b (1 + b S(b,a,1-x)) = q (a+b)/a G`.
+///
+/// Their right-hand sides follow from the exact `1 - q (a+b)/a`, and the
+/// logarithms are solved, so no probability is compared.
+fn small_shapes_root<T: Real>(a: T, b: T, q: T) -> Option<(T, T)> {
+    let defect = one_minus_ratio(a, b, q);
+    // (1-q)(a+b)/b - 1. Without a defect, q (a+b)/a > 16 and nothing cancels.
+    let shapes = div(a, b);
+    let d = match defect {
+        Some(t) => mul(shapes, t),
+        None => shapes - q - mul(q, shapes),
+    };
+    if let Some(x) = logarithmic_root(a, b, log1p(d)) {
+        return Some((x, T::one() - x));
+    }
+    let t = defect?;
+    let log = if t < k(0.5) {
+        log1p(-t)
+    } else {
+        ln(mul(div(q, a), a + b))
+    };
+    logarithmic_root(b, a, log).map(|y| (T::one() - y, y))
+}
+
+/// The root `x <= 1/2` of `x^s (1 + s S(x)) = exp(log) G` for `s, t < 1`, with
+/// `S(x) = sum_{n>=1} (1-t)_n x^n / (n! (s+n))` and G as in
+/// [`small_shapes_root`], or `None` where the root is beyond 1/2.
+fn logarithmic_root<T: Real>(s: T, t: T, log: T) -> Option<T> {
+    // ln G, formed so that it stays proportional to s.
+    let ln_g = lgam1p(s) - gamma_difference(T::one() + t, s);
+    let rhs = div(log + ln_g, s);
+    if rhs < k(-800.) {
+        return Some(T::zero());
+    }
+    // 1 + s S is a positive sum of exponentials in ln x, so its logarithm is
+    // convex, and Newton's method is monotone from the right of the root.
+    let cap = -ln(k::<T>(2.));
+    let mut u = rhs.min(cap);
+    for _ in 0..64 {
+        let x = exp(u);
+        let mut product = T::one();
+        let mut sum = T::zero();
+        for j in 1..=MAXITER {
+            let n = k::<T>(j as f64);
+            product = product * ((n - t) * x / n);
+            let term = product / (s + n);
+            sum = sum + term;
+            if term <= T::epsilon() * sum {
+                break;
+            }
+        }
+        let growth = s * sum;
+        let step = (u + div(log1p(growth), s) - rhs)
+            * (T::one() + growth)
+            * exp((T::one() - t) * log1p(-x));
+        u = u - step;
+        if u > cap + k(1e-3) {
+            return None;
+        }
+        // The next error is of the order of step^2.
+        if step * step <= k::<T>(0.25) * T::epsilon() {
+            return Some(exp(u));
+        }
+    }
+    None
+}
+
 /// Keep both complementary probabilities: reflecting a tiny q must not form
 /// 1-(1-q) after it has already rounded to one in f64.
 fn solve<T: Real>(a: T, b: T, p: T, q: T, may_reflect: bool) -> T {
@@ -809,6 +896,17 @@ fn solve<T: Real>(a: T, b: T, p: T, q: T, may_reflect: bool) -> T {
     }
     let upper = q < p;
     if may_reflect {
+        let below_small = |v: T| v < k(SMALL_SHAPE) && v >= k(TINY_SHAPE);
+        if below_small(a) && below_small(b) {
+            let root = if upper {
+                small_shapes_root(a, b, q)
+            } else {
+                small_shapes_root(b, a, p).map(|(x, y)| (y, x))
+            };
+            if let Some((x, _)) = root {
+                return x;
+            }
+        }
         // Before the comparison at 1/2: its rounding error picks the wrong half
         // where a small change of q moves the root across the whole interval.
         if upper {

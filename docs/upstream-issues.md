@@ -3365,3 +3365,29 @@ reported upstream.
   `zeta(2001, -10.65)` (`+inf`) and `zeta(2001, -0.7)` (`+inf`).
 
 `tsci-specials` pairs the terms about zero there and differs from SciPy.
+
+## SciPy 1.16.3 / scipy/xsf: `betaln`, `poch`, `elliprd` and `elliprg` at large arguments and at the ends of the range (#318)
+
+All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
+
+- `betaln(a, b)` and `beta` form `lgam(a) + (lgam(b) - lgam(a + b))` beyond
+  `a + b = 171.62`, which also cancels when only one argument is large:
+  relative error 1.1e-10 at `(1e3, 9e8)`, 9.1e-11 at `(1e5, 5e10)`, 3.1e-14
+  at `(1e10, 1e12)` (a named exception of `tests/reference.rs`).
+  `betaln(1.65e-230, -171.5)` is `inf` (529.09): `rgamma(a + b)` overflows.
+  `binom(1e5, 60.5)` goes through the same sum and is off by 2e-10 (a named
+  exception of `tests/reference.rs`).
+- `poch(a, m)` multiplies the recurrence product and `exp(lgam(a+m) - lgam(a))`
+  separately: `poch(1.09e-114, 177.5)` is `inf` (2.868e207) and
+  `poch(1.2184e-320, 102.5)` is 0.
+- `elliprd(1e308, 1e308, 0.5)` is NaN (4.243e-308):
+  `x + y + 3 z` overflows, and no power of four brings the arguments into range.
+- `elliprg(0.5, 1e308, 1e308)` is NaN (7.854e153): the products of the second
+  identity of DLMF 19.21.11 leave the range. So is
+  `elliprg(1.78e-245, 2.71e-104, 2.85e-306)` (8.231e-53; a named exception of
+  `tests/carlson_ratchet.rs`).
+- `elliprd` near the bottom of the range: a denominator of a term overflows and
+  the term is lost, so `elliprd(1.7353601671540928e204, 1.1867112840602662e75,
+  2.9024141320487017e205)` is 2.03e-308 (3.576e-308).
+
+`tsci-specials` returns the values; see `tests/lbeta_ends.rs`.

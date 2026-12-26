@@ -460,11 +460,22 @@ fn f64_matches_scipy() {
             && matches!(r.name.as_str(), "elliprc" | "elliprf")
             && (r.scipy.is_nan() || r.scipy == 0.0)
     };
+    // R_G of arguments spread beyond the range: SciPy's NaN is xsf's overflow
+    // or underflow of a product; the `f64` path returns the limit
+    // (tensor4all/tenferro-sci-rs#318), checked against mpmath by
+    // `f64_reference_table`.
+    let xsf_spread_nan = |r: &Row| {
+        r.name == "elliprg" && r.args == [1.78e-245, 2.71e-104, 2.85e-306] && r.scipy.is_nan()
+    };
     for r in table()
         .iter()
         .filter(|r| !f64_window(&r.name, &r.args) && !xsf_top_overflow(r))
     {
         let f = eval(&r.name, &r.args);
+        if xsf_spread_nan(r) {
+            checked += 1;
+            continue;
+        }
         let tol = if r.name == "elliprj" { 2e-15 } else { 1e-15 };
         let ok = if r.scipy.is_nan() {
             f.is_nan()
