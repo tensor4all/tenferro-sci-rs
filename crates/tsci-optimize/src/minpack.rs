@@ -12,7 +12,7 @@
 
 use colmat::linalg::jacobi::JacobiRotation;
 use colmat::linalg::matmul::matmul;
-use colmat::linalg::solvers::SolveLstsq;
+use colmat::linalg::solvers::{ColPivQr, SolveLstsq};
 use colmat::mat::{Mat, MatMut, MatRef};
 use colmat::prelude::ReborrowMut;
 use colmat::{Accum, Par};
@@ -702,9 +702,68 @@ struct LmStep {
     damping: f64,
 }
 
+/// The damped linear least-squares problem `min ||[R; D] y - [qtf; 0]||` with
+/// `D = diag(damping_rows)`, everything in the pivoted variable order.
+///
+/// The damping may be many orders larger or smaller than `R`. Householder QR
+/// keeps the small rows only with column pivoting and the rows in decreasing
+/// order of size (Cox and Higham, 1998); with large damping rows below `R` it
+/// rounds `R` away (#307).
+struct DampedSolve {
+    y: Vec<f64>,
+    qr: ColPivQr<f64>,
+}
+
+impl DampedSolve {
+    fn new(r: MatRef<'_, f64>, damping_rows: &[f64], qtf: &[f64]) -> Self {
+        let n = damping_rows.len();
+        // Rows below `n` are the damping rows. Size is the largest entry; rows of
+        // equal size keep `R` first.
+        let size: Vec<f64> = (0..n)
+            .map(|i| (i..n).fold(0.0, |max, j| f64::max(max, r[(i, j)].abs())))
+            .chain(damping_rows.iter().map(|d| d.abs()))
+            .collect();
+        let mut order: Vec<usize> = (0..2 * n).collect();
+        order.sort_by(|&a, &b| size[b].total_cmp(&size[a]));
+
+        let mut augmented = Mat::<f64>::zeros(2 * n, n);
+        let mut rhs = vec![0.0; 2 * n];
+        for (row, &source) in order.iter().enumerate() {
+            if source < n {
+                for j in source..n {
+                    augmented[(row, j)] = r[(source, j)];
+                }
+                rhs[row] = qtf[source];
+            } else {
+                augmented[(row, source - n)] = damping_rows[source - n];
+            }
+        }
+        let qr = augmented.col_piv_qr(Par::Seq);
+        let mut rhs_matrix = MatMut::from_column_major_slice_mut(&mut rhs, 2 * n, 1);
+        qr.solve_lstsq_in_place(&mut rhs_matrix, Par::Seq);
+        // `SolveLstsq` applies the inverse pivot internally, so the leading rows are
+        // already in the column order of the augmented matrix.
+        rhs.truncate(n);
+        Self { y: rhs, qr }
+    }
+
+    /// `sqrt(cᵀ (RᵀR + D²)⁻¹ c)`, the norm in MINPACK's Newton correction of `par`.
+    fn inverse_norm(&self, c: &[f64]) -> f64 {
+        // The pivoted factor has SᵀS = Pᵀ (RᵀR + D²) P, so solve Sᵀ w = Pᵀ c.
+        let mut w: Vec<f64> = self.qr.P().arrays().0.iter().map(|&j| c[j]).collect();
+        let n = w.len();
+        let mut w_matrix = MatMut::from_column_major_slice_mut(&mut w, n, 1);
+        self.qr
+            .thin_R()
+            .transpose()
+            .solve_lower_triangular_in_place(&mut w_matrix, Par::Seq);
+        norm2(&w)
+    }
+}
+
 /// MINPACK's `lmpar` bracket, acceptance test and Newton correction. The QR factors and each
 /// damped least-squares solve use colmat; the `qrsolv`-equivalent damping factor is the upper
-/// triangle from a colmat QR of `[R; sqrt(par) D P]`.
+/// triangle of [`DampedSolve`]'s pivoted QR of `[R; sqrt(par) D P]`.
 fn lmpar_step(
     factor: &LmFactor,
     diag: &[f64],
@@ -780,23 +839,11 @@ fn lmpar_step(
             par = (f64::MIN_POSITIVE).max(paru * 0.001);
         }
         let sqrt_par = par.sqrt();
-        let mut augmented = Mat::<f64>::zeros(2 * n, n);
-        for j in 0..n {
-            for i in 0..n {
-                augmented[(i, j)] = r[(i, j)];
-            }
-            augmented[(n + j, j)] = sqrt_par * diag[perm[j]];
-        }
-        let mut rhs = vec![0.0; 2 * n];
-        rhs[..n].copy_from_slice(&factor.qtf);
-        let damped_qr = augmented.col_piv_qr(Par::Seq);
-        let mut rhs_matrix = MatMut::from_column_major_slice_mut(&mut rhs, 2 * n, 1);
-        damped_qr.solve_lstsq_in_place(&mut rhs_matrix, Par::Seq);
-        // `SolveLstsq` applies the inverse pivot internally, so rows are already in
-        // the augmented matrix's original (MINPACK pivoted-Jacobian) variable order.
+        let damping_rows: Vec<f64> = (0..n).map(|j| sqrt_par * diag[perm[j]]).collect();
+        let damped = DampedSolve::new(r.as_ref(), &damping_rows, &factor.qtf);
         let mut gn_damped = vec![0.0; n];
         for j in 0..n {
-            gn_damped[perm[j]] = rhs[j];
+            gn_damped[perm[j]] = damped.y[j];
         }
         best_p = gn_damped.iter().map(|&x| -x).collect();
         for i in 0..n {
@@ -812,18 +859,12 @@ fn lmpar_step(
             });
         }
 
-        // A QR of the augmented factor gives S such that SᵀS=RᵀR+par*D².
-        let s_qr = augmented.qr(Par::Seq);
         let mut correction = vec![0.0; n];
         for j in 0..n {
             let original = perm[j];
             correction[j] = diag[original] * dx[original] / new_dxnorm;
         }
-        let mut correction_matrix = MatMut::from_column_major_slice_mut(&mut correction, n, 1);
-        s_qr.thin_R()
-            .transpose()
-            .solve_lower_triangular_in_place(&mut correction_matrix, Par::Seq);
-        let temp_norm = norm2(&correction);
+        let temp_norm = damped.inverse_norm(&correction);
         if temp_norm == 0.0 {
             return Ok(LmStep {
                 p: best_p,
@@ -1537,6 +1578,9 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod damped_solve_tests;
 
 #[cfg(test)]
 mod tests {

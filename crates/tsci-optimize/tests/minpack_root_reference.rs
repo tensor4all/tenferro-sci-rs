@@ -2,12 +2,20 @@
 //!
 //! The pinned generator is `scripts/gen_minpack_root_reference.py`. MINPACK
 //! statuses and analytic Jacobian counts are compared exactly except for the
-//! noisy-fit LM stop-code boundaries (`root_lm_quadratic_fd`,
-//! `root_lm_quadratic_jac`). Wrapper callback counts use the measured deltas
+//! noisy fits that stop on a tolerance boundary (`root_lm_quadratic_fd`,
+//! `root_lm_quadratic_jac`): their runs are checked against MINPACK's stop
+//! rules (`minpack_common`), with no expected status and, for the
+//! finite-difference row, no expected count. Wrapper callback counts use the
+//! measured deltas
 //! in the reference-data README; the pressure-network finite-difference rows
 //! accept the two measured values (colmat 0.34.0 and 0.36.0). Floating-point
 //! outputs use relative tolerance `1e-6` and absolute tolerance `1e-9` at zero.
 
+mod minpack_common;
+
+use std::cell::RefCell;
+
+use minpack_common::{replay, Calls, Fit, Outcome};
 use tsci_optimize::root::{self, Method, Options};
 
 const DATA: &str = include_str!("data/minpack/root.csv");
@@ -131,9 +139,37 @@ fn options(case: &Case) -> Options {
     }
 }
 
-fn run(case: &Case) -> root::Report {
+/// Checks a noisy-fit run against MINPACK's stop rules (`minpack_common`).
+fn assert_replays(case: &Case, calls: &Calls, report: &root::Report) {
+    // `root(method="lm")` runs with `leastsq`'s tolerances.
+    let tolerances = tsci_optimize::least_squares::Options::leastsq_default();
+    let fit = Fit {
+        least_squares: false,
+        ftol: tolerances.ftol,
+        xtol: tolerances.xtol,
+        gtol: tolerances.gtol,
+        jacobian: (case.jac == "jac").then_some(&quadratic_jac),
+        startup: 3,
+    };
+    let outcome = Outcome {
+        status: report.status.code(),
+        x: &report.x,
+        nfev: report.nfev,
+        function_evaluations: report.function_evaluations,
+    };
+    replay(&fit, calls, &outcome).unwrap_or_else(|error| panic!("{}: {error}", case.id));
+}
+
+/// The report, and the residual calls of the noisy-fit rows.
+fn run(case: &Case) -> (root::Report, Calls) {
     let options = options(case);
-    match (case.api.as_str(), case.id.as_str(), case.jac.as_str()) {
+    let calls = RefCell::new(Calls::new());
+    let recorded = |x: &[f64]| {
+        let residual = quadratic(x);
+        calls.borrow_mut().push((x.to_vec(), residual.clone()));
+        residual
+    };
+    let report = match (case.api.as_str(), case.id.as_str(), case.jac.as_str()) {
         ("fsolve", "fsolve_pressure_fd", "fd") => {
             root::fsolve(pressure_network, &case.x0, &options).unwrap()
         }
@@ -177,10 +213,10 @@ fn run(case: &Case) -> root::Report {
         )
         .unwrap(),
         ("root_lm", "root_lm_quadratic_fd", "fd") => {
-            root::root(quadratic, &case.x0, Method::LevenbergMarquardt, &options).unwrap()
+            root::root(recorded, &case.x0, Method::LevenbergMarquardt, &options).unwrap()
         }
         ("root_lm", "root_lm_quadratic_jac", "jac") => root::root_with_jacobian(
-            quadratic,
+            recorded,
             quadratic_jac,
             &case.x0,
             Method::LevenbergMarquardt,
@@ -188,7 +224,8 @@ fn run(case: &Case) -> root::Report {
         )
         .unwrap(),
         _ => panic!("unknown generated root case: {case:?}"),
-    }
+    };
+    (report, calls.into_inner())
 }
 
 fn assert_close(actual: f64, expected: f64, label: &str, id: &str) {
@@ -215,44 +252,25 @@ fn hybrid_nfev_deltas(id: &str) -> &'static [isize] {
     }
 }
 
-fn expected_status_matches(case: &Case, status: i32) -> bool {
-    status == case.status
-        // MINPACK's finite-difference root LM path can reach both ftol and
-        // xtol (3, colmat 0.34.0) or xtol only (2, colmat 0.36.0) where
-        // SciPy reports only ftol. This is the same run as the legacy
-        // `quadratic_fd` row: its last trial sits on both thresholds, and the
-        // code follows rounding noise on SciPy's side too (#148, fixture README).
-        || matches!(
-            (case.id.as_str(), case.status, status),
-            ("root_lm_quadratic_fd", 1, 2 | 3)
-        )
-        // The analytic-Jacobian noisy fit converges to rounding noise: the
-        // last trial's actual reduction is about 1e-13 in either sign, and
-        // its sign decides between xtol only (2, colmat 0.34.0) and ftol and
-        // xtol (3, colmat 0.36.0). See the fixture README.
-        || matches!(
-            (case.id.as_str(), case.status, status),
-            ("root_lm_quadratic_jac", 2, 3)
-        )
-}
-
 #[test]
 fn scipy_root_methods_match_solution_status_and_wrapper_counts() {
     for case in parse_cases() {
-        let report = run(&case);
-        assert!(
-            expected_status_matches(&case, report.status.code()),
-            "{}: Rust status {} vs SciPy {}",
-            case.id,
-            report.status.code(),
-            case.status
+        let (report, calls) = run(&case);
+        let noisy = matches!(
+            case.id.as_str(),
+            "root_lm_quadratic_fd" | "root_lm_quadratic_jac"
         );
+        if noisy {
+            assert_replays(&case, &calls, &report);
+        } else {
+            assert_eq!(report.status.code(), case.status, "{}: status", case.id);
+        }
         assert_eq!(report.success, case.success, "{}: success", case.id);
         if case.id == "root_hybr_maxfev" {
             // Keep the generated CSV as SciPy's raw wrapper reference. Rust's
             // explicit cap counts callbacks from the public entry point.
             assert_eq!(report.nfev, 1, "{}: capped callback nfev", case.id);
-        } else {
+        } else if case.id != "root_lm_quadratic_fd" {
             let accepted: Vec<usize> = hybrid_nfev_deltas(&case.id)
                 .iter()
                 .map(|delta| (case.nfev as isize + delta) as usize)
