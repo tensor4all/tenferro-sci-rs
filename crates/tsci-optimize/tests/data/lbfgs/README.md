@@ -7,7 +7,7 @@ SciPy 1.16.3 runs of `scipy.optimize.minimize(method="L-BFGS-B", bounds=None)`, 
 Tracking issue: tensor4all/tenferro-sci-rs#40.
 
 Produced on macOS arm64, Python 3.12, SciPy 1.16.3, NumPy 2.3.5, mpmath 1.3.0 (Accelerate BLAS, Apple libm); the
-versions and the date are in the `#` header lines of every file. The CI platform (ubuntu-24.04, OpenBLAS) runs `--check` in the `tsci-optimize-reference` job; its first run found the
+versions and the date are in the `#` header lines of every file. The CI platform (ubuntu-24.04, OpenBLAS) runs `--check` in the `tsci-optimize` reference check; its first run found the
 platform dependence described below.
 
 ## The protocol: what exactly was called

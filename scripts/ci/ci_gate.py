@@ -7,9 +7,14 @@ Environment (set by the `gate` job of `.github/workflows/ci.yml`): `NEEDS` is
 
 The budget covers the time from the first job start to the last job end of one
 attempt. A re-run of failed jobs keeps the other jobs' old times, so such an
-attempt is not measured: the latest attempt in which every job ran is (attempt 1
-if no later one re-ran all jobs). A re-run is therefore not charged for the hours
-between attempts, and re-running only the gate cannot pass an exceeded budget.
+attempt is not measured as a whole: the latest attempt in which every job ran is
+(attempt 1 if no later one re-ran all jobs), and the jobs that did run in the
+current attempt must fit the budget by themselves. A re-run is therefore not
+charged for the hours between attempts, and re-running only the gate cannot pass
+an exceeded budget.
+
+The job listing also holds the check runs that other workflows create on the same
+commit through the API (`CI GPU gate`). They are not measured (`is_foreign`).
 
 Standard library only.
 """
@@ -48,28 +53,53 @@ def parse_time(text: str) -> datetime:
     return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
+def is_foreign(job: dict) -> bool:
+    """Whether a listed entry is a check run made through the API, not a job of this run.
+
+    Such an entry has no runner, no `runs-on` labels, no steps, and a page under
+    `/runs/` where a job's page is under `.../job/`. All four must be seen: an entry
+    that lacks a field or differs in one counts as a job, so that no job of ours is
+    dropped. (A job of ours that never got a runner keeps its labels and job page.)
+    """
+    return (
+        "runner_id" in job
+        and job["runner_id"] is None
+        and job.get("labels") == []
+        and job.get("steps") == []
+        and "/job/" not in (job.get("html_url") or "/job/")
+    )
+
+
 def measured_jobs(jobs: list[dict]) -> list[dict]:
-    """The jobs that ran to an end, without the gate itself."""
+    """The jobs that ran to an end, without the gate itself and foreign check runs."""
     return [
         job
         for job in jobs
         if job["name"] != GATE_JOB
+        and not is_foreign(job)
         and job.get("conclusion") not in (None, "skipped")
         and job.get("started_at")
         and job.get("completed_at")
     ]
 
 
-def judged_attempt(attempt: int, fetch: Callable[[int], tuple[str, list[dict]]]) -> tuple[int, list[dict]]:
-    """The latest attempt in which every job ran, and its jobs.
+def judged_attempt(
+    attempt: int, fetch: Callable[[int], tuple[str, list[dict]]]
+) -> tuple[int, list[dict], list[dict]]:
+    """The latest attempt in which every job ran, its jobs, and the current attempt's own.
 
-    `fetch(n)` returns attempt `n`'s start time and its job list.
+    `fetch(n)` returns attempt `n`'s start time and its job list. The last value holds
+    the jobs that ran in attempt `attempt` itself, when that is not the judged one.
     """
+    own: list[dict] = []
     for number in range(attempt, 0, -1):
         started, jobs = fetch(number)
         jobs = measured_jobs(jobs)
-        if number == 1 or (jobs and all(parse_time(job["started_at"]) >= parse_time(started) for job in jobs)):
-            return number, jobs
+        ran = [job for job in jobs if parse_time(job["started_at"]) >= parse_time(started)]
+        if number == 1 or (jobs and len(ran) == len(jobs)):
+            return number, jobs, own if number != attempt else []
+        if number == attempt:
+            own = ran
     raise ValueError(f"no attempt to measure: {attempt}")
 
 
@@ -102,22 +132,24 @@ def main() -> int:
     budget = float(os.environ["BUDGET_MINUTES"])
     run = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     try:
-        number, jobs = judged_attempt(
-            int(os.environ["GITHUB_RUN_ATTEMPT"]), lambda n: fetch_attempt(run, n)
-        )
-        span, lines = span_report(jobs)
+        attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+        number, jobs, own = judged_attempt(attempt, lambda n: fetch_attempt(run, n))
+        spans = [(number, *span_report(jobs))]
+        if own:
+            spans.append((attempt, *span_report(own)))
     except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as error:
         errors.append(
             f"the time budget could not be verified ({type(error).__name__}); re-run once the API is back"
         )
     else:
-        print(f"pipeline span {span:.1f} min of {budget:g} min (attempt {number})")
-        print("\n".join(lines))
-        if span > budget:
-            errors.append(
-                f"the pipeline took {span:.1f} min, above its {budget:g} min total budget "
-                "(CONTRIBUTING.md, \"CI time budget\")"
-            )
+        for measured, span, lines in spans:
+            print(f"pipeline span {span:.1f} min of {budget:g} min (attempt {measured})")
+            print("\n".join(lines))
+            if span > budget:
+                errors.append(
+                    f"the pipeline took {span:.1f} min in attempt {measured}, above its {budget:g} min total budget "
+                    "(CONTRIBUTING.md, \"CI time budget\")"
+                )
     for error in errors:
         print(f"::error::{error}")
     return 1 if errors else 0

@@ -19,6 +19,7 @@ import ci_gate as gate  # noqa: E402
 from tests.workflow_text import job  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ci_run_jobs.json"
 
 
 def needs(release="success", select="success", references="success", count="3"):
@@ -66,14 +67,31 @@ class BudgetTests(unittest.TestCase):
         first = [a_job("a", "01:00", "01:50"), a_job("b", "01:00", "01:05", "failure")]
         second = [a_job("a", "01:00", "01:50"), a_job("b", "04:00", "04:05")]
         table = {1: ("2026-01-01T01:00:00Z", first), 2: ("2026-01-01T04:00:00Z", second)}
-        number, jobs = gate.judged_attempt(2, self.attempts(table))
+        number, jobs, own = gate.judged_attempt(2, self.attempts(table))
         self.assertEqual((number, gate.span_report(jobs)[0]), (1, 50))
+        self.assertEqual([job["name"] for job in own], ["b"])
 
     def test_a_rerun_of_only_the_gate_keeps_the_first_measurement(self) -> None:
         first = [a_job("a", "01:00", "01:50"), a_job(gate.GATE_JOB, "01:50", "01:51", "failure")]
         second = [a_job("a", "01:00", "01:50"), a_job(gate.GATE_JOB, "04:00", "04:01")]
         table = {1: ("2026-01-01T01:00:00Z", first), 2: ("2026-01-01T04:00:00Z", second)}
-        self.assertEqual(gate.judged_attempt(2, self.attempts(table))[0], 1)
+        self.assertEqual(gate.judged_attempt(2, self.attempts(table))[::2], (1, []))
+
+    def test_the_jobs_of_a_partial_rerun_must_fit_the_budget_by_themselves(self) -> None:
+        first = [a_job("a", "01:00", "01:10"), a_job("b", "01:00", "01:05", "failure")]
+        env = {"NEEDS": json.dumps(needs()), "BUDGET_MINUTES": "45", "GITHUB_REPOSITORY": "o/r",
+               "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "2"}
+        for end, status in (("04:45", 0), ("04:46", 1)):
+            with self.subTest(end=end):
+                table = {1: ("2026-01-01T01:00:00Z", first),
+                         2: ("2026-01-01T04:00:00Z", [first[0], a_job("b", "04:00", end)])}
+                output = io.StringIO()
+                with mock.patch.dict(os.environ, env), redirect_stdout(output), mock.patch.object(
+                    gate, "fetch_attempt", side_effect=lambda run, n: table[n]
+                ):
+                    self.assertEqual(gate.main(), status)
+                self.assertIn("(attempt 1)", output.getvalue())
+                self.assertIn("(attempt 2)", output.getvalue())
 
     def test_a_rerun_of_all_jobs_is_measured(self) -> None:
         table = {2: ("2026-01-01T04:00:00Z", [a_job("a", "04:00", "04:20")])}
@@ -105,6 +123,44 @@ class BudgetTests(unittest.TestCase):
             gate, "gh_api", side_effect=subprocess.CalledProcessError(1, "gh")
         ):
             self.assertEqual(gate.main(), 1)
+
+
+class ForeignCheckRunTests(unittest.TestCase):
+    """With entries of the job listing of run 51921272145, attempt 1 (PR #334), trimmed."""
+
+    def setUp(self) -> None:
+        self.jobs = json.loads(FIXTURE.read_text(encoding="utf-8"))["jobs"]
+        self.gpu = [job for job in self.jobs if job["name"] == "CI GPU gate"]
+        self.msrv = next(job for job in self.jobs if job["name"] == "release / msrv")
+
+    def test_the_gpu_gate_entries_are_not_jobs(self) -> None:
+        self.assertEqual(len(self.gpu), 2)
+        self.assertEqual([job["name"] for job in self.jobs if gate.is_foreign(job)], ["CI GPU gate"] * 2)
+        self.assertNotIn("CI GPU gate", [job["name"] for job in gate.measured_jobs(self.jobs)])
+
+    def test_a_late_foreign_entry_does_not_stretch_the_span(self) -> None:
+        span = gate.span_report(gate.measured_jobs(self.jobs))[0]
+        late = dict(self.gpu[0], name="any other check", completed_at="2026-12-26T23:00:00Z")
+        self.assertEqual(gate.span_report(gate.measured_jobs(self.jobs + [late]))[0], span)
+
+    def test_an_earlier_attempts_entry_does_not_hide_a_full_rerun(self) -> None:
+        rerun = dict(self.msrv, started_at="2026-12-26T12:00:00Z", completed_at="2026-12-26T12:02:00Z")
+        table = {2: ("2026-12-26T11:59:00Z", [rerun, self.gpu[0]])}
+        self.assertEqual(gate.judged_attempt(2, lambda n: table[n])[0], 2)
+
+    def test_a_job_is_counted_unless_every_mark_is_present(self) -> None:
+        entry = self.gpu[0]
+        for field, value in (("runner_id", 0), ("runner_id", 7), ("labels", ["ubuntu-24.04"]),
+                             ("steps", [{}]), ("html_url", "https://github.com/o/r/actions/runs/1/job/2")):
+            with self.subTest(field=field, value=value):
+                self.assertFalse(gate.is_foreign(dict(entry, **{field: value})))
+        for field in ("runner_id", "labels", "steps", "html_url"):
+            with self.subTest(missing=field):
+                self.assertFalse(gate.is_foreign({k: v for k, v in entry.items() if k != field}))
+
+    def test_a_job_that_never_got_a_runner_is_counted(self) -> None:
+        cancelled = dict(self.msrv, conclusion="cancelled", runner_id=None, steps=[])
+        self.assertEqual(gate.measured_jobs([cancelled]), [cancelled])
 
 
 class WorkflowTests(unittest.TestCase):

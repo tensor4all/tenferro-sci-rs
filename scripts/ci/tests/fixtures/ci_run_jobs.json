@@ -1,0 +1,95 @@
+{
+ "jobs": [
+  {
+   "name": "release / msrv",
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T08:22:59Z",
+   "started_at": "2026-12-26T08:23:02Z",
+   "completed_at": "2026-12-26T08:25:00Z",
+   "html_url": "https://github.com/tensor4all/tenferro-sci-rs/actions/runs/51921272145/job/160528821357",
+   "runner_id": 1000255723,
+   "runner_name": "GitHub Actions 1000255723",
+   "labels": [
+    "ubuntu-24.04"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "name": "CI GPU gate",
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T08:23:38Z",
+   "started_at": "2026-12-26T08:23:38Z",
+   "completed_at": "2026-12-26T08:23:38Z",
+   "html_url": "https://github.com/tensor4all/tenferro-sci-rs/runs/160529048390",
+   "runner_id": null,
+   "runner_name": null,
+   "labels": [],
+   "steps": []
+  },
+  {
+   "name": "CI GPU gate",
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T08:42:17Z",
+   "started_at": "2026-12-26T08:42:17Z",
+   "completed_at": "2026-12-26T08:42:17Z",
+   "html_url": "https://github.com/tensor4all/tenferro-sci-rs/runs/160535495700",
+   "runner_id": null,
+   "runner_name": null,
+   "labels": [],
+   "steps": []
+  },
+  {
+   "name": "Select reference checks",
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T08:22:59Z",
+   "started_at": "2026-12-26T08:23:01Z",
+   "completed_at": "2026-12-26T08:23:09Z",
+   "html_url": "https://github.com/tensor4all/tenferro-sci-rs/actions/runs/51921272145/job/160528820861",
+   "runner_id": 1000255719,
+   "runner_name": "GitHub Actions 1000255719",
+   "labels": [
+    "ubuntu-24.04"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    }
+   ]
+  },
+  {
+   "name": "CI gate",
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T08:41:45Z",
+   "started_at": "2026-12-26T08:41:48Z",
+   "completed_at": "2026-12-26T08:41:55Z",
+   "html_url": "https://github.com/tensor4all/tenferro-sci-rs/actions/runs/51921272145/job/160535313478",
+   "runner_id": 1000255972,
+   "runner_name": "GitHub Actions 1000255972",
+   "labels": [
+    "ubuntu-24.04"
+   ],
+   "steps": [
+    {
+     "name": "Set up job",
+     "conclusion": "success"
+    }
+   ]
+  }
+ ]
+}

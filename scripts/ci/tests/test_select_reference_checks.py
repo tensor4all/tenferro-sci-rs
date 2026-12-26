@@ -304,12 +304,55 @@ class CommandLineTests(unittest.TestCase):
     def test_the_runner_runs_the_commands_and_stops_at_a_failure(self) -> None:
         done = subprocess.CompletedProcess([], 0)
         failed = subprocess.CompletedProcess([], 2)
-        with mock.patch.object(subprocess, "run", side_effect=[failed, done]) as run, redirect_stdout(io.StringIO()):
+        unchanged = mock.patch.object(run_reference_check, "tracked_changes", return_value=b"")
+        with unchanged, mock.patch.object(subprocess, "run", side_effect=[failed, done]) as run, \
+                redirect_stdout(io.StringIO()):
             self.assertEqual(run_reference_check.main(["chi-square"]), 1)
         self.assertEqual(run.call_count, 1)
-        with mock.patch.object(subprocess, "run", return_value=done) as run, redirect_stdout(io.StringIO()):
+        with unchanged, mock.patch.object(subprocess, "run", return_value=done) as run, \
+                redirect_stdout(io.StringIO()):
             self.assertEqual(run_reference_check.main(["chi-square"]), 0)
         self.assertEqual([" ".join(c.args[0]) for c in run.call_args_list], CHECKS["chi-square"]["commands"])
+
+
+class RunnerGuardTests(unittest.TestCase):
+    """The runner in a temporary repository, with real commands and git."""
+
+    setUp = GitDiffTests.setUp
+    git = GitDiffTests.git
+    commit = GitDiffTests.commit
+
+    def run_commands(self, *scripts: str) -> tuple[int, str]:
+        commands = []
+        for number, body in enumerate(scripts):
+            (self.root / f"c{number}.py").write_text(body)
+            commands.append(f"python3 c{number}.py")
+        manifest = {"check": [{"id": "x", "commands": commands}]}
+        with tempfile.TemporaryFile("w+") as output:
+            with mock.patch.object(run_reference_check, "ROOT", self.root), mock.patch.object(
+                run_reference_check, "load_manifest", return_value=manifest
+            ), redirect_stdout(output):
+                status = run_reference_check.main(["x"])
+            output.seek(0)
+            return status, output.read()
+
+    def test_reading_and_untracked_files_pass(self) -> None:
+        status, _ = self.run_commands("open('old.txt').read()", "open('new.txt', 'w').write('x')")
+        self.assertEqual(status, 0)
+
+    def test_a_command_that_writes_a_tracked_file_fails_and_names_it(self) -> None:
+        for body in ("open('old.txt', 'w').write('other')", "import os; os.remove('old.txt')"):
+            with self.subTest(body=body):
+                self.git("checkout", "-q", "--", "old.txt")
+                status, output = self.run_commands(body, "open('ran', 'w')")
+                self.assertEqual(status, 1)
+                self.assertIn("old.txt", output)
+                self.assertFalse((self.root / "ran").exists())
+
+    def test_a_write_to_an_already_modified_file_fails(self) -> None:
+        (self.root / "old.txt").write_text("edited before the run")
+        self.assertEqual(self.run_commands("pass")[0], 0)
+        self.assertEqual(self.run_commands("open('old.txt', 'w').write('again')")[0], 1)
 
 
 def tracked() -> list[str]:

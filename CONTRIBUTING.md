@@ -67,6 +67,9 @@ on the branch:
 gh workflow run reference-nightly.yml --ref <branch>
 ```
 
+A check only reads the committed files. The job fails when one of its commands
+changes a tracked file.
+
 To add a check:
 
 1. Add a `[[check]]` to `reference_checks.toml` with its commands, a
@@ -87,8 +90,9 @@ A pull request's `CI` run has one total budget of **45 minutes**, from its first
 job start to its last job end, checked by the job `CI gate`
 ([`ci_gate.py`](scripts/ci/ci_gate.py)). The gate fails when a job failed or was
 cancelled, or when the run is over the budget; it cancels nothing. A re-run of
-only some jobs is judged on the last attempt in which every job ran. The budget
-covers `ci.yml`, not the GPU workflows. There are no per-test limits; the job
+only some jobs is judged on the last attempt in which every job ran, and the jobs
+it did run must fit the budget by themselves. The budget covers `ci.yml`, not the
+GPU workflows or the checks they publish on the commit. There are no per-test limits; the job
 timeouts only stop hangs.
 
 When the budget is exceeded, split or speed up the slow check. Raising the
