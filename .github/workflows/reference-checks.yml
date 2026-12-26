@@ -1,0 +1,35 @@
+name: reference checks
+
+# Reusable job run by ci.yml (the checks a change can affect) and
+# reference-nightly.yml (all of them). The checks, their commands and their
+# inputs are listed in scripts/ci/reference_checks.toml; the matrix comes from
+# scripts/ci/select_reference_checks.py. One runner per check.
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        description: "Job matrix printed by select_reference_checks.py; must not be empty."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+      # setup-uv publishes no floating major tag any more, hence the exact version.
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Run the check
+        env:
+          CHECK_ID: ${{ matrix.id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/run_reference_check.py "$CHECK_ID"
