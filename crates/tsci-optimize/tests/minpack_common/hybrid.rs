@@ -177,6 +177,16 @@ fn scaled_frobenius(b: &[f64], d: &[f64]) -> f64 {
     norm(columns.flat_map(|(c, d)| c.iter().map(move |v| v / d)))
 }
 
+/// The rounding error of the model norm at a step of scaled length `length`,
+/// with the symbols of the module documentation.
+fn model_error(eb: f64, bnorm: f64, ep: f64, fnorm: f64, round: f64, length: f64) -> f64 {
+    if eb.is_infinite() {
+        // `inf * (length + ep)` is NaN when both are zero.
+        return f64::INFINITY;
+    }
+    eb * (length + ep) + bnorm * ep + round * (fnorm + bnorm * length)
+}
+
 /// Checks a run against the stop rules; see the module documentation. Returns
 /// the number of comparisons that rounding left open.
 pub fn replay(fit: &Fit, trace: &Trace, outcome: &Outcome<'_>) -> Result<usize, String> {
@@ -268,8 +278,7 @@ fn follow(
             }
             let model = sum(&f, &product(&b, &p));
             let model_norm = norm(model.iter().copied());
-            let error =
-                |length: f64| eb * (length + ep) + bnorm * ep + round * (fnorm + bnorm * length);
+            let error = |length: f64| model_error(eb, bnorm, ep, fnorm, round, length);
             // The Cauchy point, in the scaled variables `D p`.
             let gradient: Vec<f64> = b.chunks(n).zip(&d).map(|(c, d)| dot(c, &f) / d).collect();
             let gnorm = norm(gradient.iter().copied());
@@ -310,10 +319,10 @@ fn follow(
                     hi: round,
                 }
             };
-            let model_error = error(pnorm);
+            let uncertainty = error(pnorm);
             let prered = Range {
-                lo: reduction(model_norm + model_error).max(0.0),
-                hi: reduction((model_norm - model_error).max(0.0)).max(0.0),
+                lo: reduction(model_norm + uncertainty).max(0.0),
+                hi: reduction((model_norm - uncertainty).max(0.0)).max(0.0),
             };
             let mut ratio = if prered.hi == 0.0 {
                 Range { lo: 0.0, hi: 0.0 }
@@ -440,5 +449,17 @@ fn follow(
             eb = if n == 1 { 0.0 } else { eb } + lost + round * bnorm;
             jeval = false;
         }
+    }
+}
+
+/// An unknown `B` (`eb` infinite) must leave the model norm unbounded, also at
+/// a zero step from the origin, where `length` and `ep` are both zero. A trace
+/// that gets there needs a lost step, an accepted step to the origin and a zero
+/// step, so the bound is checked directly.
+#[test]
+fn unknown_b_leaves_the_model_unbounded() {
+    for length in [0.0, 1.0] {
+        let error = model_error(f64::INFINITY, 1.0, 0.0, 1.0, f64::EPSILON, length);
+        assert_eq!(error, f64::INFINITY, "length {length}");
     }
 }
