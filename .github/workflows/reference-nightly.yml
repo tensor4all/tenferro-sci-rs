@@ -1,0 +1,71 @@
+name: Reference nightly
+
+# Recomputes all reference data once a day. A pull request runs only the checks
+# its changed paths can affect (ci.yml); this run finds what that selection
+# cannot see, such as a runner image or a download that changed. Dispatch it on
+# a branch to run every check before merging.
+
+on:
+  schedule:
+    # 16:23 UTC = 01:23 JST; off the :00/:30 herd and ahead of the other
+    # nightlies (macOS 19:53 here; upstream main 18:30).
+    - cron: "23 16 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: reference-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    name: List all reference checks
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: select
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/select_reference_checks.py --all
+
+  references:
+    needs: select
+    uses: ./.github/workflows/reference-checks.yml
+    with:
+      matrix: ${{ needs.select.outputs.matrix }}
+
+  # A separate job, so a run that dies before its last step still reports. One
+  # rolling issue: an open one gets a comment. Manual dispatches report in the
+  # run only.
+  report:
+    name: Report a failing night
+    needs: [select, references]
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          label=reference-nightly
+          gh label create "$label" --color B60205 \
+            --description "The scheduled reference-data run is failing" 2>/dev/null || true
+          printf -v body '%s\n\n%s\n\n%s\n' \
+            "The scheduled reference-data run failed on \`${GITHUB_SHA:0:8}\`: ${RUN_URL}" \
+            "A pull request runs only the checks its changes can affect; dispatch \`reference-nightly.yml\` on a fix branch to run all of them." \
+            "Posted automatically by the \`reference-nightly.yml\` workflow; not written by a person or an AI model."
+          number=$(gh issue list --label "$label" --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --label "$label" --title "Scheduled reference-data run is failing" --body "$body"
+          fi
