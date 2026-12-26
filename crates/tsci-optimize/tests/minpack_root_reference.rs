@@ -9,7 +9,9 @@
 //!   finite-difference row, no expected count;
 //! - the four `pressure` rows start from a singular Jacobian; their runs are
 //!   checked against the `hybrd`/`hybrj` stop rules (`minpack_common/hybrid.rs`),
-//!   with no expected status or count.
+//!   with no expected status or count. Which root they reach depends on the
+//!   same bits, so `x` must agree with any one of the equations' exact roots
+//!   (`PRESSURE_ROOTS`) and the residual with zero.
 //!
 //! Wrapper callback counts follow the reference-data README. Floating-point
 //! outputs use relative tolerance `1e-6` and absolute tolerance `1e-9` at zero.
@@ -291,13 +293,60 @@ fn run(case: &Case) -> (root::Report, Calls) {
     (report, calls.into_inner())
 }
 
-fn assert_close(actual: f64, expected: f64, label: &str, id: &str) {
+/// The error of `actual` and the largest one accepted.
+fn error_and_bound(actual: f64, expected: f64) -> (f64, f64) {
     let error = (actual - expected).abs();
     let bound = ZERO_ATOL.max(FLOAT_RTOL * actual.abs().max(expected.abs()));
+    (error, bound)
+}
+
+fn assert_close(actual: f64, expected: f64, label: &str, id: &str) {
+    let (error, bound) = error_and_bound(actual, expected);
     assert!(
         error <= bound,
         "{id}: {label} {actual:.17e} vs SciPy {expected:.17e}, error {error:.3e} > {bound:.3e}"
     );
+}
+
+/// Every real root of `pressure_network`. The first three equations give
+/// `|x_i| = c` for all `i`. With `k` of the four signs negative the last gives
+/// `(4 - 2k) c = 4`, and `c >= 0` leaves `k = 0` with `c = 1` and `k = 1` with
+/// `c = 2`.
+const PRESSURE_ROOTS: [[f64; 4]; 5] = [
+    [1.0, 1.0, 1.0, 1.0],
+    [-2.0, 2.0, 2.0, 2.0],
+    [2.0, -2.0, 2.0, 2.0],
+    [2.0, 2.0, -2.0, 2.0],
+    [2.0, 2.0, 2.0, -2.0],
+];
+
+/// Whether all components of `x` agree with the same pressure-network root.
+fn agrees_with_a_pressure_root(x: &[f64]) -> bool {
+    PRESSURE_ROOTS.iter().any(|root| {
+        x.len() == root.len()
+            && x.iter().zip(root).all(|(&actual, &expected)| {
+                let (error, bound) = error_and_bound(actual, expected);
+                error <= bound
+            })
+    })
+}
+
+/// Runs a pressure-network case and checks the run against MINPACK's stop rules
+/// and its result against the exact roots.
+fn check_pressure(case: &Case) {
+    let (report, trace) = run_pressure(case);
+    let id = format!("{} from {:?}", case.id, case.x0);
+    replay_hybrid(case.jac == "jac", Options::default().xtol, &trace, &report)
+        .unwrap_or_else(|error| panic!("{id}: {error}"));
+    assert_eq!(report.success, report.status.code() == 1, "{id}: success");
+    assert!(
+        agrees_with_a_pressure_root(&report.x),
+        "{id}: x {:?} is not a root",
+        report.x
+    );
+    for (i, &actual) in report.fun.iter().enumerate() {
+        assert_close(actual, 0.0, &format!("fun[{i}]"), &id);
+    }
 }
 
 /// The status and count checks of the rows other than the pressure network.
@@ -329,17 +378,12 @@ fn assert_row(case: &Case, calls: &Calls, report: &root::Report) {
 #[test]
 fn scipy_root_methods_match_solution_status_and_wrapper_counts() {
     for case in parse_cases() {
-        let report = if case.id.contains("_pressure_") {
-            let (report, trace) = run_pressure(&case);
-            replay_hybrid(case.jac == "jac", Options::default().xtol, &trace, &report)
-                .unwrap_or_else(|error| panic!("{}: {error}", case.id));
-            assert_eq!(report.success, report.status.code() == 1, "{}", case.id);
-            report
-        } else {
-            let (report, calls) = run(&case);
-            assert_row(&case, &calls, &report);
-            report
-        };
+        if case.id.contains("_pressure_") {
+            check_pressure(&case);
+            continue;
+        }
+        let (report, calls) = run(&case);
+        assert_row(&case, &calls, &report);
 
         for (i, (&actual, &expected)) in report.x.iter().zip(&case.x).enumerate() {
             assert_close(actual, expected, &format!("x[{i}]"), &case.id);
@@ -347,6 +391,47 @@ fn scipy_root_methods_match_solution_status_and_wrapper_counts() {
         for (i, (&actual, &expected)) in report.fun.iter().zip(&case.fun).enumerate() {
             assert_close(actual, expected, &format!("fun[{i}]"), &case.id);
         }
+    }
+}
+
+/// The pressure rows from starts moved by a few ulps, which change the path and
+/// with it the root and the call count. With colmat 0.37.0 on the development
+/// host both kinds of root occur here with both Jacobians; neither the root nor
+/// the count of a start is expected.
+#[test]
+fn hybrid_pressure_rows_hold_from_neighbouring_starts() {
+    let moved = |ulps: i64| f64::from_bits(2.0f64.to_bits().wrapping_add_signed(ulps));
+    for mut case in parse_cases() {
+        if !case.id.contains("_pressure_") {
+            continue;
+        }
+        for (i, j) in [(1, 0), (1, -1), (-4, 0), (-4, 1), (-2, -2), (1, 4)] {
+            case.x0 = vec![moved(i), 0.0, moved(j), 0.0];
+            check_pressure(&case);
+        }
+    }
+}
+
+/// The root check accepts SciPy's rows and every exact root, and nothing else.
+#[test]
+fn pressure_root_check_accepts_only_exact_roots() {
+    for case in parse_cases() {
+        if case.id.contains("_pressure_") {
+            assert!(agrees_with_a_pressure_root(&case.x), "{}", case.id);
+        }
+    }
+    for root in PRESSURE_ROOTS {
+        assert_eq!(pressure_network(&root), [0.0; 4], "{root:?}");
+        assert!(agrees_with_a_pressure_root(&root), "{root:?}");
+    }
+    for x in [
+        [2.0, 2.0, -2.0, -2.0],
+        [1.0, 1.0, 1.0, 1.00001],
+        // Components of two different roots.
+        [1.0, 1.0, 1.0, -2.0],
+        [2.0, 2.0, 2.0, 1.0],
+    ] {
+        assert!(!agrees_with_a_pressure_root(&x), "{x:?}");
     }
 }
 

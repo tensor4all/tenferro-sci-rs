@@ -86,17 +86,18 @@ separately in `njev`.
 Status, `nfev` and analytic `njev` of the hybrid rows are compared with the
 SciPy fixtures as follows:
 
-| Fixture rows | status, `njev` | `nfev` |
-| --- | --- | --- |
-| the four `pressure` rows | replayed (#331) | replayed (#331) |
-| `root_hybr_rosen_fd`, `root_hybr_rosen_jac` | SciPy's | SciPy's: 28, 23 |
-| `root_hybr_maxfev` | SciPy's | 1 (SciPy 4) |
+| Fixture rows | status, `njev` | `nfev` | solution and residual |
+| --- | --- | --- | --- |
+| the four `pressure` rows | replayed (#331) | replayed (#331) | any exact root, zero (#331) |
+| `root_hybr_rosen_fd`, `root_hybr_rosen_jac` | SciPy's | SciPy's: 28, 23 | SciPy's |
+| `root_hybr_maxfev` | SciPy's | 1 (SciPy 4) | SciPy's |
 
-Solutions and residuals of all rows are compared with SciPy's. The
-pressure-network analytic Jacobian fixture from SciPy's `test_minpack.py`
+The pressure-network analytic Jacobian fixture from SciPy's `test_minpack.py`
 has an all-zero pressure block and multiple valid roots. The hybrid update
-follows MINPACK's `r1updt`/`r1mpyq` rotation sequence, and Rust selects SciPy's
-`[1, 1, 1, 1]` root. In the finite-difference trace, SciPy 1.16.3 and Rust make the same three startup
+follows MINPACK's `r1updt`/`r1mpyq` rotation sequence. From `[2, 0, 2, 0]`
+itself Rust and SciPy both reach `[1, 1, 1, 1]` on the development host; from
+starts a few ulps away either can reach another root. In the finite-difference
+trace, SciPy 1.16.3 and Rust make the same three startup
 calls and four perturbation calls. The initial Jacobian has rank three.
 The two zero-coordinate columns are both `[0, 0, 0, 1]` in binary64, and
 `[0, 1, 0, -1]` is a null direction. The final diagonal of the initial
@@ -502,14 +503,38 @@ differences and 24 to 31 with the zero-block Jacobian, and SciPy 1.16.3 takes
 record the residual and Jacobian calls of the run and pass them to
 `tests/minpack_common/hybrid.rs`, which restates the stop rules of `hybrd.f` and
 `hybrj.f`. The module documentation gives the rules, the two conditions on each
-trial step, the rounding bounds and what is not caught. Solutions and residuals
-are compared with SciPy as before. The same file replays runs that end with
-codes 2 to 5 and checks that a truncated, an extended and a miscounted run are
-rejected.
+trial step, the rounding bounds and what is not caught.
+
+The root reached depends on the same bits. The first three equations give
+`|x_i| = c`, and with `k` negative components the last gives `(4 - 2k) c = 4`,
+so the real roots are `(1, 1, 1, 1)` and the four permutations of
+`(2, 2, 2, -2)`. Runs per root on the 729 starts, for `fsolve` and
+`root(method="hybr")` alike:
+
+| Jacobian | library | `(1,1,1,1)` | `(2,2,2,-2)` | `(2,-2,2,2)` |
+| --- | --- | ---: | ---: | ---: |
+| finite differences | Rust | 702 | 27 | 0 |
+| finite differences | SciPy 1.16.3 | 620 | 65 | 44 |
+| zero block | Rust | 405 | 324 | 0 |
+| zero block | SciPy 1.16.3 | 369 | 360 | 0 |
+
+A row therefore passes if `x` agrees with any one of the five roots, all
+components with the same one, within `1e-6` relative or `1e-9` absolute, and
+every residual is within `1e-9` of exact zero (not of SciPy's recorded residual,
+about `1e-11`). Both bounds are the ones used before. The largest residual of
+SciPy's 2916 runs is `8.6e-10`. Rust stays within `1e-9` in 80000 runs from
+starts moved by up to 4 ulp (largest `9.8e-10`); moved by up to 64 ulp, 147 of
+20000 finite-difference runs exceed it (largest `3.3e-9`).
+
+The four rows also run from six fixed starts near `[2, 0, 2, 0]` that reach both
+kinds of root on the development host, without expecting which. The same file
+replays runs that end with codes 2 to 5, checks that a truncated, an extended
+and a miscounted run are rejected, and that the root check rejects other
+vectors.
 
 One-off checks (not committed), with colmat 0.37.0:
 
-- no run rejected: the 729 starts above, 12000 starts moved at random by up to 1
+- no run rejected by the replay: the 729 starts above, 12000 starts moved at random by up to 1
   or 4 ulp (each with both Jacobians), the runs of those 12000 starts that
   finish when every residual is also moved by -1 to 1 ulp as a function of the
   point, and SciPy 1.16.3's own calls for `fsolve` and `root` on the 729 starts
