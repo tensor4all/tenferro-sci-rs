@@ -55,7 +55,6 @@
 //! use tenferro_tensor::{DotGeneralConfig, Tensor, TensorRead};
 //!
 //! let mut engine = CpuEngine::serial();
-//! let cx: &mut Context = &mut engine;
 //!
 //! // A = [[2, -1, 0], [-1, 2, -1], [0, -1, 2]], eigenvalues 2 - √2, 2, 2 + √2.
 //! let a = Tensor::from_vec_col_major(vec![3, 3], vec![2.0, -1.0, 0.0, -1.0, 2.0, -1.0, 0.0, -1.0, 2.0])?;
@@ -71,10 +70,11 @@
 //! };
 //!
 //! let x0 = TensorVec::new(Tensor::from_vec_col_major(vec![3], vec![1.0, 1.0, 0.5])?)?;
-//! let basis = TensorBasis::with_capacity(cx, &x0, 3)?;
-//! let mut ws = Workspace::new(cx, basis, &x0)?;
+//! let basis = TensorBasis::with_capacity(&x0, 3, &mut engine)?;
+//! let mut ws = Workspace::new(basis, &x0, &mut engine)?;
+//! let alg = Lanczos::new(3, 10, 1e-12);
 //! let (vals, _vecs, info) =
-//!     eigsolve(cx, &mut op, &x0, 2, Which::SmallestReal, &Lanczos::new(3, 10, 1e-12), &mut ws)?;
+//!     eigsolve(&mut op, &x0, 2, Which::SmallestReal, &alg, &mut ws, &mut engine)?;
 //! assert!(info.converged >= 2);
 //! assert!((vals[0] - (2.0 - 2.0_f64.sqrt())).abs() < 1e-12);
 //! assert!((vals[1] - 2.0).abs() < 1e-12);

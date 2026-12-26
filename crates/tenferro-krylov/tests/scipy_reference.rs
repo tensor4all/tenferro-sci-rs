@@ -72,11 +72,11 @@ fn run_eigen<S: TestScalar, B: Basis<TensorVec<S>>>(
     x0: &TensorVec<S>,
     basis: B,
 ) -> EigenRun<S> {
-    let mut ws = Workspace::new(cx, basis, x0).unwrap();
+    let mut ws = Workspace::new(basis, x0, cx).unwrap();
     let alg = Lanczos::new(c.krylovdim, c.maxiter, c.tol);
     let mut op = dense_map::<S>(a);
     let (values, vectors, info) =
-        eigsolve(cx, &mut op, x0, c.howmany, which(&c.which), &alg, &mut ws).unwrap();
+        eigsolve(&mut op, x0, c.howmany, which(&c.which), &alg, &mut ws, cx).unwrap();
     EigenRun {
         values,
         vectors,
@@ -88,9 +88,9 @@ fn run_eigen<S: TestScalar, B: Basis<TensorVec<S>>>(
 fn check_eigen<S: TestScalar>(cx: &mut Context, c: &Case, ref_: &Values) {
     let a = tensor(vec![c.n, c.n], matrix::<S>(&c.generator, c.n, c.seed_a));
     let x0 = tvec(vector::<S>(c.n, c.seed_b));
-    let tb = TensorBasis::with_capacity(cx, &x0, c.krylovdim).unwrap();
+    let tb = TensorBasis::with_capacity(&x0, c.krylovdim, cx).unwrap();
     let with_tensor = run_eigen(cx, c, &a, &x0, tb);
-    let vb = VecBasis::with_capacity(cx, &x0, c.krylovdim).unwrap();
+    let vb = VecBasis::with_capacity(&x0, c.krylovdim, cx).unwrap();
     let with_vec = run_eigen(cx, c, &a, &x0, vb);
     println!(
         "{}: converged {} / {} (numops {}; VecBasis converged {}, numops {})",
@@ -188,12 +188,11 @@ fn run_solve<S: TestScalar, B: Basis<TensorVec<S>>>(
     basis: B,
 ) -> SolveRun<S> {
     let x0 = b.similar(cx).unwrap();
-    let mut ws = Workspace::new(cx, basis, b).unwrap();
+    let mut ws = Workspace::new(basis, b, cx).unwrap();
     let mut op = dense_map::<S>(a);
     let (a0, a1) = (S::from_c(c.a0), S::from_c(c.a1));
     let (x, info) = match c.kind.as_str() {
         "cg" => linsolve(
-            cx,
             &mut op,
             b,
             &x0,
@@ -201,9 +200,9 @@ fn run_solve<S: TestScalar, B: Basis<TensorVec<S>>>(
             a0,
             a1,
             &mut ws,
+            cx,
         ),
         "gmres" => linsolve(
-            cx,
             &mut op,
             b,
             &x0,
@@ -211,6 +210,7 @@ fn run_solve<S: TestScalar, B: Basis<TensorVec<S>>>(
             a0,
             a1,
             &mut ws,
+            cx,
         ),
         other => panic!("unknown solver {other}"),
     }
@@ -230,9 +230,9 @@ fn check_solve<S: TestScalar>(cx: &mut Context, c: &Case, ref_: &Values) {
     let a = tensor(vec![c.n, c.n], a_host.clone());
     let b = tvec(vector::<S>(c.n, c.seed_b));
     let cap = c.krylovdim.max(1);
-    let tb = TensorBasis::with_capacity(cx, &b, cap).unwrap();
+    let tb = TensorBasis::with_capacity(&b, cap, cx).unwrap();
     let with_tensor = run_solve(cx, c, &a, &b, tb);
-    let vb = VecBasis::with_capacity(cx, &b, cap).unwrap();
+    let vb = VecBasis::with_capacity(&b, cap, cx).unwrap();
     let with_vec = run_solve(cx, c, &a, &b, vb);
     println!(
         "{}: converged {} normres {:.3e} (VecBasis converged {} normres {:.3e})",

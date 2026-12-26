@@ -10,7 +10,7 @@ repository = "https://github.com/tensor4all/tenferro-sci-rs"
 
 [workspace.dependencies]
 # Dense linear algebra for the `tsci-*` crates. 0.37.0 is the first release line with the banded QR
-# (`make_lsq_spline(method="qr")`, #94); krylov 0.4.0 still pins colmat =0.34.0, so the lockfile holds both until
+# (`make_lsq_spline(method="qr")`, #94); krylov 0.5.0 still pins colmat =0.34.0, so the lockfile holds both until
 # krylov moves.
 colmat = { version = "0.37.0", default-features = false, features = ["std"] }
 
@@ -38,7 +38,7 @@ tropical-gemm = { version = "0.2", default-features = false }
 # Exact pin: the families it provides are re-exported by `tsci-specials`.
 few_special_functions = "=0.2.3"
 # Exact pin: re-exported by `tenferro-krylov`, so a user needs one dependency (#105).
-krylov = "=0.4.0"
+krylov = "=0.5.0"
 # The public complex scalar of `tsci-interpolate`; the same type as `colmat::c64`, which colmat already requires (0.4.x).
 num-complex = { version = "0.4.6", default-features = false, features = ["std"] }
 num-traits = "0.2.19"
