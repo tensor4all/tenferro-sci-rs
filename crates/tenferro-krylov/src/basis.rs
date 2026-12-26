@@ -46,7 +46,7 @@ use crate::{Context, Error, KrylovScalar, TensorVec};
 /// let x = TensorVec::<f64>::new(Tensor::from_vec_col_major(vec![3], vec![1.0, 0.0, 0.0])?)?;
 /// let y = TensorVec::<f64>::new(Tensor::from_vec_col_major(vec![3], vec![0.0, 2.0, 0.0])?)?;
 ///
-/// let mut basis = TensorBasis::with_capacity(cx, &x, 4)?;
+/// let mut basis = TensorBasis::with_capacity(&x, 4, cx)?;
 /// basis.push(cx, &x, 1.0)?;
 /// basis.push(cx, &y, 0.5)?; // stores y/2
 /// assert_eq!(basis.len(), 2);
@@ -70,7 +70,7 @@ impl<S: KrylovScalar> TensorBasis<S> {
     /// vectors, allocated (zero-filled) on the engine.
     ///
     /// Inside a [`Workspace`](krylov::Workspace) the solver needs two more
-    /// vectors: `Workspace::new(cx, basis, &x0)` allocates them.
+    /// vectors: `Workspace::new(basis, &x0, cx)` allocates them.
     ///
     /// # Errors
     ///
@@ -86,15 +86,15 @@ impl<S: KrylovScalar> TensorBasis<S> {
     ///
     /// let mut engine = CpuEngine::serial();
     /// let x = TensorVec::<f64>::new(Tensor::from_vec_col_major(vec![2, 2], vec![0.0; 4])?)?;
-    /// let basis = TensorBasis::with_capacity(&mut engine, &x, 5)?;
+    /// let basis = TensorBasis::with_capacity(&x, 5, &mut engine)?;
     /// assert_eq!(basis.storage().shape(), &[2, 2, 5]);
     /// assert_eq!((basis.len(), basis.capacity()), (0, 5));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn with_capacity(
-        cx: &mut Context,
         x: &TensorVec<S>,
         capacity: usize,
+        cx: &mut Context,
     ) -> Result<Self, Error> {
         let vector_shape = x.shape().to_vec();
         let mut shape = vector_shape.clone();
@@ -120,7 +120,7 @@ impl<S: KrylovScalar> TensorBasis<S> {
     ///
     /// let mut engine = CpuEngine::serial();
     /// let x = TensorVec::<f64>::new(Tensor::from_vec_col_major(vec![3], vec![0.0; 3])?)?;
-    /// let basis = TensorBasis::with_capacity(&mut engine, &x, 2)?;
+    /// let basis = TensorBasis::with_capacity(&x, 2, &mut engine)?;
     /// assert_eq!(basis.storage().shape(), &[3, 2]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -139,7 +139,7 @@ impl<S: KrylovScalar> TensorBasis<S> {
     ///
     /// let mut engine = CpuEngine::serial();
     /// let x = TensorVec::<f64>::new(Tensor::from_vec_col_major(vec![3], vec![0.0; 3])?)?;
-    /// let basis = TensorBasis::with_capacity(&mut engine, &x, 2)?;
+    /// let basis = TensorBasis::with_capacity(&x, 2, &mut engine)?;
     /// assert_eq!(basis.vector_shape(), &[3]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
