@@ -106,12 +106,16 @@ HERMITE_SWITCH_CASES = (
 )
 
 # Bound for the committed SciPy parity columns when the generator runs on a
-# different SciPy 1.16.3 build. Node comparisons use max(|x|, 1); weights use
-# their own magnitude. This is intentionally much tighter than the generic
+# different host or SciPy 1.16.3 build. Node comparisons use max(|x|, 1); weights
+# use their own magnitude. This is intentionally much tighter than the generic
 # 1e-6 cross-LAPACK allowance used for ill-conditioned generalized eigenvalues.
-# On the calibration host, baseline OpenBLAS dispatch and forced Haswell
-# dispatch produced identical values across all 162 cases; 1e-12 leaves margin
-# for other CPUs and SciPy builds while keeping weights relative to themselves.
+# Largest --check differences from the committed data, all 162 rows (#333;
+# earlier figures here were a fresh run compared with itself):
+# - AMD Ryzen 9 6900HX, OpenBLAS cores Katmai (OPENBLAS_CORETYPE=Prescott),
+#   Nehalem, Sandybridge and Haswell: 0 in every column.
+# - CI runner, Intel Xeon 6975P-C (PR #335): nodes 1.088e-14, weights
+#   1.138e-13, mu 0, so 1e-12 is about 92 and 8.8 times these. That log does
+#   not name the OpenBLAS core or the rows.
 SCIPY_REPRO_RTOL = 1e-12
 MPMATH_AGREEMENT = mp.mpf(2) ** -150
 
