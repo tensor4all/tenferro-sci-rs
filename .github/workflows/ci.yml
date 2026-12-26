@@ -6,8 +6,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# A newer push to a pull request replaces the running one. Every push to main
+# gets a group of its own: its reference checks are selected from that push
+# alone (before..after), so cancelling it would lose them.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -18,3 +21,38 @@ jobs:
     uses: ./.github/workflows/checks.yml
     with:
       tenferro: release
+
+  select:
+    name: Select reference checks
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      count: ${{ steps.select.outputs.count }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Pull request: merge base..head. Push to main: before..after. A manual
+      # dispatch, and any diff that git cannot produce, selects every check.
+      - id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request) args=(--pull-request --base "$PR_BASE" --head "$PR_HEAD") ;;
+            push) args=(--push --base "$PUSH_BEFORE" --head "$PUSH_AFTER") ;;
+            *) args=(--all) ;;
+          esac
+          python3 scripts/ci/select_reference_checks.py "${args[@]}"
+
+  references:
+    needs: select
+    if: needs.select.outputs.count != '0'
+    uses: ./.github/workflows/reference-checks.yml
+    with:
+      matrix: ${{ needs.select.outputs.matrix }}
