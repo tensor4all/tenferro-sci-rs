@@ -33,6 +33,8 @@ accuracy from parity with SciPy 1.16.3; passing one does not imply the other.
   table (`crates/tsci-interpolate/src/lib.rs`); the cases are in
   `tests/regular_grid_spline.rs`. The mapping table and the README state the
   tolerance and flat row-major output contract.
+  `ChebyshevSeries` has no SciPy counterpart; it is checked against mpmath
+  within the bounds of `tests/data/chebyshev/README.md`.
 - **`tsci-integrate`:** sample integration fixtures replay 78 SciPy 1.16.3
   cases (`1e-14` absolute + `1e-13` relative) and compare exact polynomial and
   smooth-function integrals against two-precision mpmath values within stated

@@ -44,6 +44,13 @@ with `linear`, `nearest`, degree-one `slinear`, the tensor-product `cubic` and
 Linear interpolation blends sparse grid corners directly; spline coefficients
 come from `colmat`'s banded LU, one axis at a time.
 
+`ChebyshevSeries` approximates a smooth function on an interval `[a, b]`, for real, complex or batched values. `fit` doubles
+the grid of Chebyshev points until the coefficients have decayed (chebfun's rule) and cuts the tail; `interpolate` and
+`from_values` use a fixed degree. The series gives values, derivatives, the antiderivative, the integral and, for real
+series, the roots in the interval. Three limits to know: the tolerance is not an error bound, a peak narrower than the grid
+can be missed (raise `min_degree`), and `real_roots` may return a double root as nothing or as two close roots, depending on
+rounding (`complex_roots` always shows both). SciPy has no counterpart.
+
 See the [SciPy mapping table](https://docs.rs/tsci-interpolate/latest/tsci_interpolate/#scipy-mapping)
 for the function mapping and documented accuracy bounds. The piecewise fixtures
 are checked against SciPy 1.16.3 by `scripts/gen_interpolate_piecewise_reference.py`.
