@@ -24,19 +24,19 @@ callback evaluates `a * (x * x)`, matching the generator's square-first
 `least_squares` matches SciPy's status 1 and `nfev=7`; with colmat 0.36.0 it
 reports status 4 at the same `nfev=7` (see "colmat 0.36.0" below). Its
 recomputed finite-difference `optimality` differs by less than `1e-7` absolute. The delivered fit's analytic-Jacobian
-stationarity residual is checked below `1e-5`.
+stationarity residual is checked below `1e-5`. Which status and count the
+noisy fits end with is not compared any more (see the #307 section below).
 
-The remaining status boundary is the legacy finite-difference path: with
+The status boundary recorded before #307 is the legacy finite-difference path: with
 colmat 0.34.0 Rust `leastsq` reports MINPACK info 3 (ftol+xtol), and with
 colmat 0.36.0 info 2 (xtol only), while SciPy reports ier 1 (ftol only), at the
 same `nfev=25`. `root(method="lm")` has the same finite-difference boundary
 (status 3 with 0.34.0, 2 with 0.36.0). Its analytic-Jacobian noisy quadratic
 matches SciPy status 2 with colmat 0.34.0 and reports 3 with 0.36.0. The LM core uses colmat QR and least-squares solves in place of MINPACK's
 packed `qrfac`/`qrsolv`, so the finite-difference path can reach the same stop
-boundary differently. This status difference is retained explicitly rather
-than relabelled; the trace on both sides is in "Legacy finite-difference stop
-code (#148)" below. Other
-floating-point columns use relative tolerance `1e-7` with absolute tolerance
+boundary differently. The trace on both sides is in "Legacy finite-difference stop code (#148)"
+below.
+Other floating-point columns use relative tolerance `1e-7` with absolute tolerance
 `1e-12` for zero values; noisy finite-difference residuals use `1e-6` relative
 tolerance, except `fun[2]` of legacy `leastsq` `quadratic_fd` (see "The noisy
 fit after the damped-solve change (#307)").
@@ -186,24 +186,15 @@ tolerances stated above (margins measured on 0.36.0):
 
 In none of these rows does a stop test evaluate differently on the same
 inputs: each decision follows the documented MINPACK test on slightly
-different numbers. The differences are therefore recorded as exceptions, not
-fixed (the maintainer decision in #148). The tests accept exactly these
-outcomes and nothing else, by row id:
+different numbers. The maintainer decision in #148 was to record the
+differences, not to fix them. The noisy-fit rows are now checked against the
+stop rules themselves (see "The noisy fit after the damped-solve change
+(#307)"). `fsolve_pressure_fd` and `root_hybr_pressure_fd` accept a callback
+`nfev` of 16 or 25.
 
-- `least_squares(method="lm")` `quadratic_fd`: status 1 or 4 (and 2 since #307,
-  below);
-- legacy `leastsq` `quadratic_fd`: info 1, 2 or 3 (the three successful
-  terminations; the earlier exception was 1 or 3);
-- `root_lm_quadratic_fd`: status 1 (SciPy), 2 or 3; `root_lm_quadratic_jac`:
-  status 2 (SciPy) or 3;
-- `fsolve_pressure_fd`, `root_hybr_pressure_fd`: callback `nfev` 16 or 25.
-
-Both the colmat 0.34.0 and the 0.36.0 outcomes are accepted. The workspace
-pinned 0.36.0 then, but colmat dispatches SIMD kernels at run time and its 0.35.0
-notes say some results change their last bits only on some CPUs, so a CI
-runner host could land on either side. This was checked on one host only. With
-the current pin, colmat 0.37.0, the pressure-network count is still 25 (#149). No
-solution, residual, cost or optimality tolerance was changed.
+colmat dispatches SIMD kernels at run time, so a CI runner host can differ from
+the development host. With the current pin, colmat 0.37.0, the pressure-network
+count is still 25 on the hosts checked (#149).
 
 ## Legacy finite-difference stop code (#148)
 
@@ -274,9 +265,8 @@ single `y` value was tried for each of the 40 points, in both directions (80
 runs). SciPy's kernel returned info 1 in 32 runs, 2 in 11 and 3 in 37. Rust
 returned 1 in 16, 2 in 38 and 3 in 26. Both reported `nfev` 25 or 29. The two
 codes agree in 23 of the 80 runs. Two independent draws with these
-frequencies would agree in about 24. The tests therefore accept info 1, 2 or 3
-for these two rows. The solution, residual and evaluation-count checks were not
-changed by #148.
+frequencies would agree in about 24. No code is therefore expected on these
+rows (see the #307 section below).
 
 ## Rank-deficient starts (#149)
 
@@ -461,32 +451,43 @@ and `maxfev=2` returns the first damped step, which matches SciPy 1.16.3 within
 
 ## The noisy fit after the damped-solve change (#307)
 
-The new row order changes the last bits of every damped step. `quadratic_fd`
-ends on its stop thresholds with a finite-difference Jacobian, so it moved past
-three checks. Lingrui decided on 2026-12-26 to widen exactly these, for this
-row only:
+`quadratic_fd` ends on its stop thresholds with a finite-difference Jacobian,
+and `quadratic_jac` ends at rounding noise. On such a fit the status, and for
+`quadratic_fd` the number of calls, depend on the CPU's vector width and on the
+last bit of the data.
 
-| check | before | now | observed |
-| --- | --- | --- | --- |
-| `least_squares` status | 1 or 4 | 1, 2 or 4 | 2 (ftol) on one host |
-| `leastsq` `nfev`, and the callback count, which must equal it | 25 | 25 or 29 | 29 on a GitHub runner |
-| `leastsq` `fun[2]`, relative | `1e-6` | `2e-6` | `1.06e-6` on one host |
+The cause on the CPU side is measured. colmat applies the reflectors of a small
+QR by accumulating each column in one vector register: four lanes without
+AVX-512, eight with it, when `pulp/x86-v4` is enabled, as `--workspace` builds
+enable it. Only the order of the partial sums differs, both results are within
+ordinary Householder rounding, and the first difference is the thin `Q` of the
+first Jacobian. The finite-difference Jacobian amplifies it: its error in the
+last full Gauss-Newton step puts the actual reduction of the following trial
+anywhere between about `1e-9` and `2.5e-8`, around `ftol = 1.49012e-8`.
 
-SciPy 1.16.3 itself is not stable at this level. With each datum moved by at
-most one ulp (a one-off run of 2000, not committed), `least_squares` returned
-status 1, 2, 3 and 4 in 420, 861, 40 and 679 runs, `leastsq` took 29 calls in
-313 runs and 25 in the others, and `leastsq` `fun[2]` changed by up to
-`1.84e-6` relative (`2.03e-6` in a second set of 1500 runs). `fun[2]` is about
-`-4.4e-4`, what is left after two numbers of about 300 cancel. One more step
-costs four calls: a trial point and three for the Jacobian. No other row,
-component, tolerance or status changed.
+SciPy 1.16.3 and the solver before the #307 change vary alike when the data
+move by a few ulps. No status list or count is therefore expected on these
+rows. Lingrui decided on 2026-12-26 to replace the lists by a replay of
+MINPACK's stop rules on the points the solver evaluated
+(`tests/minpack_common/mod.rs`, whose documentation names what it does not
+catch). It covers:
 
-Two ways of keeping the row as it was were tried and rejected:
+| row | status | `nfev` |
+| --- | --- | --- |
+| `leastsq` `quadratic_fd` | replayed | replayed |
+| `leastsq` `quadratic_jac` | replayed | exact |
+| `least_squares` `quadratic_fd` | replayed | replayed |
+| `root_lm_quadratic_fd` | replayed | replayed |
+| `root_lm_quadratic_jac` | replayed | exact |
 
-- Sorting the rows only if a later row is more than 10 times larger than an
-  earlier one (a limit fixed before the run) keeps the references, but the nine
-  three-variable solves of this fit have ratios of 73 to 419, so the row still
-  failed.
-- Keeping the unsorted result if it satisfies the normal equations
-  componentwise keeps this row, but accepted wrong steps in 15 of 212 reference
-  rows, up to `1e9` times their tolerance.
+Solutions, residuals, costs and optimality are compared with SciPy as before.
+One bound is wider since this change: `leastsq` `fun[2]` of `quadratic_fd` is
+compared within `2e-6` relative instead of `1e-6`. `fun[2]` is about `-4.4e-4`,
+what is left after two numbers of about 300 cancel; it differs from SciPy by
+`1.06e-6` on one host, and SciPy itself changes it by up to `2.03e-6` when the
+data move by at most one ulp.
+
+Sorting the rows only above a fixed size ratio, or keeping the unsorted result
+when it satisfies the normal equations componentwise, were tried as ways to
+leave the old runs unchanged. The first did not keep them, and the second
+accepted wrong steps in 15 of 212 reference rows.

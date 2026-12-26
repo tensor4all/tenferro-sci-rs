@@ -25,13 +25,13 @@
 //!
 //! | `scipy.optimize` | `tsci_optimize::least_squares` | Agreement |
 //! |---|---|---|
-//! | `least_squares(method="lm")` | [`least_squares`], [`least_squares_with_jacobian`] with [`Method::LevenbergMarquardt`] | SciPy 1.16.3 solutions, costs, statuses, and default wrapper `nfev` match on committed Rosenbrock, linear, and noisy quadratic cases, except that the noisy finite-difference quadratic stops with status 4 (ftol and xtol) where SciPy reports 1 (gtol) with colmat 0.36.0; its final finite-difference optimality has the measured rounding difference below |
+//! | `least_squares(method="lm")` | [`least_squares`], [`least_squares_with_jacobian`] with [`Method::LevenbergMarquardt`] | SciPy 1.16.3 solutions and costs match on committed Rosenbrock, linear, and noisy quadratic cases; statuses and default wrapper `nfev` match too, except on the noisy finite-difference quadratic, which stops on its thresholds (below); its final finite-difference optimality has the measured rounding difference below |
 //! | `least_squares(method="trf")` (`_lsq/trf.py`, `_lsq/common.py`) | [`least_squares`], [`least_squares_with_jacobian`] with [`Method::TrustRegionReflective`] | Recorded SciPy 1.16.3 `trf` runs with and without bounds, every built-in loss, default/array/`"jac"` `x_scale`, and analytic and 2-point Jacobians match `status`, `nfev`, and `njev` exactly, and `x`, `cost`, `fun`, `optimality` within the tolerances in `tests/data/least_squares_trf/README.md` |
 //! | `least_squares(method="dogbox")` (`_lsq/dogbox.py`, `_lsq/common.py`) | [`least_squares`], [`least_squares_with_jacobian`] with [`Method::Dogbox`] | The same recorded cases for `dogbox`, including the `rcond=-1` dense least-squares cut-off; `dogbox.rs` clips and snaps a bound hit to `lb`/`ub` before evaluating the trial residual rather than after acceptance (~1 ulp divergence from SciPy) |
 //! | `loss="linear" \| "soft_l1" \| "huber" \| "cauchy" \| "arctan"`, `f_scale` | [`Loss`], [`Options::loss`], [`Options::f_scale`] | SciPy's loss formulas and residual/Jacobian scaling are checked against recorded SciPy runs and closed-form cost/gradient values; a callable loss is out of scope |
 //! | `bounds` | [`Bounds`], [`Options::bounds`] | Validated coordinatewise bounds reusing [`crate::finite_diff::Bounds`]; non-NaN endpoints (infinities allowed), strict lower < upper, and an initial point inside the bounds are required for `trf`/`dogbox`; `lm` rejects finite bounds |
 //! | `x_scale` (array or `"jac"`) | [`XScale`], [`Options::x_scale`] | `Default`, `Jacobian` (`"jac"`), and `Fixed(Vec<f64>)`; SciPy's per-method default is kept (`lm`: Jacobian/MINPACK scaling, `trf`/`dogbox`: 1.0) |
-//! | `leastsq` | [`leastsq`], [`leastsq_with_jacobian`] | Same MINPACK solver and residual/Jacobian conventions; `nfev` includes finite-difference residual probes as in SciPy's legacy wrapper; the noisy finite-difference quadratic reports xtol (info 2) with colmat 0.36.0 and ftol+xtol (info 3) with 0.34.0 where SciPy reports ftol (ier 1) |
+//! | `leastsq` | [`leastsq`], [`leastsq_with_jacobian`] | Same MINPACK solver and residual/Jacobian conventions; `nfev` includes finite-difference residual probes as in SciPy's legacy wrapper; on the noisy quadratic the exit code, and with finite differences the count, can differ from SciPy's (below) |
 //!
 //! MINPACK's original packed `qrfac`/`qrsolv` work arrays are replaced by
 //! `colmat::Mat::col_piv_qr` and its least-squares solve. This changes rounding
@@ -39,23 +39,18 @@
 //! the reference-data README in `tests/data/minpack` records the traces for the
 //! rows that moved between colmat 0.34.0 and 0.36.0. The damped step orders
 //! the rows of `[R; sqrt(par) D P]` by decreasing size before the pivoted QR, so
-//! that it stays accurate when the damping and `R` differ by many orders. This
-//! changes the last bits of damped steps: the noisy finite-difference quadratic
-//! can now stop on ftol alone (status 2) in `least_squares`, and take 29 calls
-//! instead of 25 in `leastsq`, depending on the host. The noisy quadratic
-//! callback evaluates `a * (x * x)`, matching the square-first arithmetic in
-//! SciPy's fixture generator. With the same callback arithmetic, the default
-//! modern `least_squares` counts match SciPy, and so does its status with
-//! colmat 0.34.0; with 0.36.0 it stops one Jacobian earlier on ftol and xtol
-//! (status 4, see the table above). Its final finite-difference `optimality`
-//! can differ by less than `1e-7`. Legacy finite-difference `leastsq` still
-//! stops on xtol alone (info 2) or on ftol and xtol (info 3) where SciPy
-//! reaches ftol only (ier 1). The analytic-Jacobian root LM fixture converges
-//! to rounding noise, and the sign of its last actual reduction decides
-//! between xtol only (SciPy's status 2, also colmat 0.34.0) and ftol and xtol
-//! (3, colmat 0.36.0). The returned quadratic parameters are checked with the
-//! analytic stationarity residual. MINPACK's required notice is in
-//! `LICENSE-NOTICE-minpack`, alongside SciPy's
+//! that it stays accurate when the damping and `R` differ by many orders.
+//!
+//! A fit that ends on a stop threshold, such as the noisy finite-difference
+//! quadratic, or at rounding noise, such as the same fit with an analytic
+//! Jacobian, has no fixed exit status or call count: they depend on the CPU's
+//! vector width, through the order of colmat's partial sums, and on the last bit
+//! of the data, as SciPy's own do. The tests check such runs against MINPACK's
+//! stop rules and their results against SciPy's within tolerances. The noisy
+//! quadratic callback evaluates `a * (x * x)`, matching the square-first
+//! arithmetic in SciPy's fixture generator, and its final finite-difference
+//! `optimality` can differ from SciPy's by less than `1e-7`. MINPACK's required
+//! notice is in `LICENSE-NOTICE-minpack`, alongside SciPy's
 //! `LICENSE-BSD-3-Clause-scipy` text.
 //!
 //! Migration from the pre-`trf` API: [`Options::x_scale`] is now an [`XScale`]
