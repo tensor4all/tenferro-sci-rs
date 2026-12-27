@@ -1,16 +1,18 @@
-// `GeluTanh::lower_to_standard_ops` (tensor4all/tenferro-rs#3183, D6 of
-// tensor4all/tenferro-rs#3181): the extension lowers to primitive standard ops
-// in the op order of the core `GeluTanh` lowering, and `tenferro-xla` lowers a
-// traced `gelu_tanh` extension node through it.
+// The NN extensions lower to primitive standard ops (tensor4all/tenferro-rs#3183,
+// D6 of tensor4all/tenferro-rs#3181). Exercise the traced nodes through
+// `tenferro-xla` as well as checking the standard graphs.
 //
 // Every assertion is exact on fixed inputs: the op sequence, the constant
 // bytes, the broadcast shapes, the StableHLO op sequence and the values of an
 // in-test evaluation of the lowered graph.
 
+mod common;
+
+use common::{evaluate, lowered};
 use computegraph::graph::{Graph, GraphBuilder};
 use computegraph::types::{ValueKey, ValueRef};
 use tenferro_cpu::CpuEngine;
-use tenferro_nn::{gelu_tanh, GeluTanh, NnOps};
+use tenferro_nn::{gelu_tanh, silu, GeluTanh, NnOps};
 use tenferro_runtime::extension::{ExtensionOp, ExtensionStandardLowering, SymDim};
 use tenferro_runtime::{
     DType, DimExpr, GraphCompiler, StdTensorOp, Tensor, TensorInputKey, TraceContext,
@@ -18,25 +20,6 @@ use tenferro_runtime::{
 
 const CUBIC: f64 = 0.044_715;
 const SQRT_2_OVER_PI: f64 = std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts::FRAC_1_SQRT_2;
-
-/// Lower `GeluTanh` for one input of `dtype` and `shape` into a built graph.
-fn lowered(dtype: DType, shape: &[usize]) -> Graph<StdTensorOp> {
-    let mut builder = GraphBuilder::<StdTensorOp>::new();
-    let x = builder.add_input(TensorInputKey::User { id: 0 });
-    let shape: Vec<SymDim> = shape.iter().copied().map(SymDim::from).collect();
-    let outcome = GeluTanh
-        .lower_to_standard_ops(&mut builder, &[ValueRef::Local(x)], &[dtype], &[&shape])
-        .expect("gelu_tanh lowers");
-    let ExtensionStandardLowering::Lowered(outputs) = outcome else {
-        panic!("gelu_tanh lowering is supported for a static shape");
-    };
-    assert_eq!(outputs.len(), 1);
-    let ValueRef::Local(output) = outputs[0] else {
-        panic!("gelu_tanh lowering returned an external output");
-    };
-    builder.set_outputs(vec![output]);
-    builder.build()
-}
 
 /// The op names of `graph` in emission order, with constants and broadcast
 /// targets spelled out.
@@ -74,85 +57,11 @@ fn op_names(graph: &Graph<StdTensorOp>) -> Vec<String> {
         .collect()
 }
 
-/// Evaluate `graph` elementwise on `x` (every value has the input's shape or
-/// is a scalar constant), rounding each op to `T` like a kernel of that dtype.
-fn evaluate<T>(graph: &Graph<StdTensorOp>, x: &[T]) -> Vec<T>
-where
-    T: Copy + std::ops::Add<Output = T> + std::ops::Mul<Output = T> + Tanh + FromLe,
-{
-    let mut values: Vec<Option<Vec<T>>> = vec![None; graph.values().len()];
-    values[graph.inputs()[0]] = Some(x.to_vec());
-    let read = |values: &Vec<Option<Vec<T>>>, input: &ValueRef<StdTensorOp>| -> Vec<T> {
-        let ValueRef::Local(id) = input else {
-            panic!("external input")
-        };
-        values[*id].clone().expect("operand evaluated before use")
-    };
-    for node in graph.operations() {
-        let out = match &node.operation {
-            StdTensorOp::Constant { bytes, .. } => vec![T::from_le(bytes)],
-            StdTensorOp::BroadcastInDim { .. } => vec![read(&values, &node.inputs[0])[0]; x.len()],
-            StdTensorOp::Tanh => read(&values, &node.inputs[0])
-                .into_iter()
-                .map(Tanh::tanh)
-                .collect(),
-            op @ (StdTensorOp::Mul | StdTensorOp::Add) => {
-                let lhs = read(&values, &node.inputs[0]);
-                let rhs = read(&values, &node.inputs[1]);
-                assert_eq!(lhs.len(), rhs.len(), "binary operands share one shape");
-                lhs.into_iter()
-                    .zip(rhs)
-                    .map(|(a, b)| {
-                        if matches!(op, StdTensorOp::Mul) {
-                            a * b
-                        } else {
-                            a + b
-                        }
-                    })
-                    .collect()
-            }
-            other => panic!("unexpected op {other:?}"),
-        };
-        values[node.outputs[0]] = Some(out);
-    }
-    values[graph.outputs()[0]]
-        .clone()
-        .expect("output evaluated")
-}
-
-trait Tanh {
-    fn tanh(self) -> Self;
-}
-impl Tanh for f64 {
-    fn tanh(self) -> Self {
-        f64::tanh(self)
-    }
-}
-impl Tanh for f32 {
-    fn tanh(self) -> Self {
-        f32::tanh(self)
-    }
-}
-
-trait FromLe {
-    fn from_le(bytes: &[u8]) -> Self;
-}
-impl FromLe for f64 {
-    fn from_le(bytes: &[u8]) -> Self {
-        f64::from_le_bytes(bytes.try_into().unwrap())
-    }
-}
-impl FromLe for f32 {
-    fn from_le(bytes: &[u8]) -> Self {
-        f32::from_le_bytes(bytes.try_into().unwrap())
-    }
-}
-
 const X: [f64; 8] = [-3.0, -1.0, -0.5, 0.0, 0.25, 1.0, 2.0, 5.0];
 
 #[test]
 fn gelu_tanh_lowers_to_primitive_ops_in_core_order() {
-    let graph = lowered(DType::F64, &[2, 4]);
+    let graph = lowered(&GeluTanh, DType::F64, &[2, 4]);
     let expected: Vec<String> = [
         "Mul".to_string(),
         "Mul".into(),
@@ -178,14 +87,14 @@ fn gelu_tanh_lowers_to_primitive_ops_in_core_order() {
 
 #[test]
 fn gelu_tanh_lowering_of_a_scalar_emits_no_broadcast() {
-    let names = op_names(&lowered(DType::F64, &[]));
+    let names = op_names(&lowered(&GeluTanh, DType::F64, &[]));
     assert_eq!(names.len(), 13);
     assert!(names.iter().all(|name| !name.starts_with("BroadcastInDim")));
 }
 
 #[test]
 fn gelu_tanh_lowering_rounds_f32_constants_once() {
-    let graph = lowered(DType::F32, &[3]);
+    let graph = lowered(&GeluTanh, DType::F32, &[3]);
     let constants: Vec<Vec<u8>> = graph
         .operations()
         .iter()
@@ -246,7 +155,7 @@ fn gelu_tanh_lowering_rejects_bad_metadata_and_defers_symbolic_shapes() {
 /// and agrees with the extension's own kernel.
 #[test]
 fn lowered_gelu_tanh_values_match_the_formula_exactly() {
-    let graph = lowered(DType::F64, &[X.len()]);
+    let graph = lowered(&GeluTanh, DType::F64, &[X.len()]);
     let got = evaluate(&graph, &X);
     let formula: Vec<f64> = X
         .iter()
@@ -266,7 +175,7 @@ fn lowered_gelu_tanh_values_match_the_formula_exactly() {
         );
     }
 
-    let graph = lowered(DType::F32, &[X.len()]);
+    let graph = lowered(&GeluTanh, DType::F32, &[X.len()]);
     let x32: Vec<f32> = X.iter().map(|&x| x as f32).collect();
     let got = evaluate(&graph, &x32);
     let (c, k) = (CUBIC as f32, SQRT_2_OVER_PI as f32);
@@ -297,12 +206,47 @@ fn stablehlo_ops(module: &str) -> Vec<String> {
 fn stablehlo_of(
     build: impl FnOnce(&tenferro_runtime::TracedTensor) -> tenferro_runtime::TracedTensor,
 ) -> Vec<String> {
+    stablehlo_for(DType::F64, &[4, 8], build)
+}
+
+fn stablehlo_for(
+    dtype: DType,
+    shape: &[usize],
+    build: impl FnOnce(&tenferro_runtime::TracedTensor) -> tenferro_runtime::TracedTensor,
+) -> Vec<String> {
     let trace = TraceContext::new();
-    let x = trace.input_concrete_shape(DType::F64, &[4, 8]).unwrap();
+    let x = trace.input_concrete_shape(dtype, shape).unwrap();
     let y = build(&x);
     let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
     let module = tenferro_xla::lower_compiled_to_stablehlo(&program).unwrap();
     stablehlo_ops(module.as_str())
+}
+
+#[test]
+fn xla_lowers_the_silu_extension_through_standard_ops() {
+    for dtype in [DType::F32, DType::F64] {
+        for shape in [&[4, 8][..], &[]] {
+            let ops = stablehlo_for(dtype, shape, |x| silu(x).unwrap());
+            // Two bounded exponentials share one zero. Only non-scalars
+            // need to broadcast that zero to the input shape.
+            let mut expected = vec!["negate", "constant"];
+            if !shape.is_empty() {
+                expected.push("broadcast_in_dim");
+            }
+            expected.extend([
+                "maximum",
+                "negate",
+                "exponential",
+                "maximum",
+                "negate",
+                "exponential",
+                "add",
+                "divide",
+                "multiply",
+            ]);
+            assert_eq!(ops, expected, "{dtype:?} {shape:?}");
+        }
+    }
 }
 
 /// The unfused kernel count of a module: every StableHLO op except
@@ -362,7 +306,7 @@ fn xla_lowers_a_chain_of_gelu_tanh_extensions() {
 
 #[test]
 fn lowered_graph_reads_only_the_extension_input() {
-    let graph = lowered(DType::F64, &[2]);
+    let graph = lowered(&GeluTanh, DType::F64, &[2]);
     assert_eq!(graph.inputs().len(), 1);
     let key = &graph.values()[graph.inputs()[0]].key;
     assert!(matches!(
