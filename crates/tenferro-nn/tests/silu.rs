@@ -1,10 +1,16 @@
-//! Tests for `tenferro_nn::Silu`: direct `F64`/`F32`, fused `silu(neg(x))`
-//! above and below the fusion threshold, eager weighted VJP, traced JVP and
+//! Tests for `tenferro_nn::Silu`: direct `F64`/`F32`, planned `silu(neg(x))`
+//! regions above and below the fusion threshold, eager weighted VJP, traced JVP and
 //! second derivative (including overflow-prone tails), unsupported dtypes, and
 //! primitive standard-op lowering.
 
-use computegraph::graph::{Graph, GraphBuilder};
+mod common;
+
+use std::sync::Arc;
+
+use common::{evaluate, lowered};
+use computegraph::graph::GraphBuilder;
 use computegraph::types::ValueRef;
+use tenferro_ad::semantic_extension::SemanticExtensionRuleSet;
 use tenferro_ad::{AdContext, EagerRuntime};
 use tenferro_cpu::CpuEngine;
 use tenferro_nn::{semantic_ad_rules, silu, EagerNnOps, NnOps, Silu, TracedNnOps, SILU_FAMILY_ID};
@@ -23,44 +29,59 @@ fn silu_ref(x: f64) -> f64 {
     }
 }
 
+// Use a single exponential and the symmetry of the logistic density,
+// independently of the two Maximum nodes emitted by the AD rule.
+fn sigmoid_and_slope(x: f64) -> (f64, f64) {
+    let e = (-x.abs()).exp();
+    let denom = 1.0 + e;
+    let s = if x < 0.0 { e / denom } else { 1.0 / denom };
+    (s, e / (denom * denom))
+}
+
 fn silu_grad_ref(x: f64) -> f64 {
-    let a = (-(-x).max(0.0)).exp();
-    let b = (-x.max(0.0)).exp();
-    let d = a + b;
-    let s = a / d;
-    let c = b / d;
-    s + x * (s * c)
+    let (s, slope) = sigmoid_and_slope(x);
+    s + x * slope
 }
 
 fn silu_hess_ref(x: f64) -> f64 {
-    let a = (-(-x).max(0.0)).exp();
-    let b = (-x.max(0.0)).exp();
-    let d = a + b;
-    let s = a / d;
-    let c = b / d;
-    2.0 * s * c + x * (s * c) * (c - s)
+    let (s, slope) = sigmoid_and_slope(x);
+    slope * (2.0 + x * (1.0 - 2.0 * s))
 }
 
-fn build_silu_runtime(engine: &CpuEngine) -> Runtime {
-    let engine_id = tenferro_cpu::runtime_engine_id().unwrap();
+fn build_silu_runtime(
+    engine: &CpuEngine,
+    module: Arc<dyn tenferro_runtime::ExtensionModule>,
+) -> Runtime {
     let mut builder = Runtime::builder();
     builder
         .register_engine(tenferro_cpu::runtime_engine_registration(engine).unwrap())
         .unwrap();
-    builder
-        .install_extension_module(
-            tenferro_nn::silu_runtime::extension_module::<CpuEngine>(engine_id).unwrap(),
-        )
-        .unwrap();
+    builder.install_extension_module(module).unwrap();
     builder.build().unwrap()
 }
 
-fn run_single_f64(
+fn silu_runtime(engine: &CpuEngine) -> Runtime {
+    let id = tenferro_cpu::runtime_engine_id().unwrap();
+    build_silu_runtime(
+        engine,
+        tenferro_nn::silu_runtime::extension_module::<CpuEngine>(id).unwrap(),
+    )
+}
+
+fn ad_context(rules: SemanticExtensionRuleSet) -> AdContext {
+    AdContext::builder()
+        .with_semantic_extension_rules(rules)
+        .unwrap()
+        .build()
+        .unwrap()
+}
+
+fn run_single(
     runtime: &Runtime,
     eng: &mut CpuEngine,
     prog: &tenferro_runtime::CompiledGraph,
     input: &Tensor,
-) -> Vec<f64> {
+) -> Tensor {
     let reads = [TensorRead::from_tensor(input)];
     let prepared = runtime.prepare(prog, &reads, &[eng.target()]).unwrap();
     runtime
@@ -69,9 +90,6 @@ fn run_single_f64(
         .remove(0)
         .into_tensor(eng)
         .unwrap()
-        .as_slice::<f64>()
-        .unwrap()
-        .to_vec()
 }
 
 #[test]
@@ -101,16 +119,66 @@ fn silu_direct_f64_and_f32_match_formula_including_tails() {
         );
     }
 
-    // Unsupported dtype must error loudly.
+    let integers = Tensor::from_vec_col_major(vec![2], vec![1_i64, 2]).unwrap();
+    assert!(matches!(
+        integers.silu(&mut eng),
+        Err(tenferro_tensor::Error::UnsupportedDType {
+            dtype: DType::I64,
+            ..
+        })
+    ));
     let trace = TraceContext::new();
     let xi = trace.input_concrete_shape(DType::I64, &[2]).unwrap();
-    assert!(silu(&xi).is_err());
+    let tenferro_nn::Error::Runtime(err) = silu(&xi).unwrap_err() else {
+        panic!("expected a runtime dtype error")
+    };
+    assert_eq!(
+        err.kind(),
+        tenferro_tensor::ErrorKind::Unsupported,
+        "{err:?}"
+    );
+}
+
+// Only the region test installs this module, so other tests cannot
+// contribute to its call count.
+mod counted_runtime {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tenferro_nn::{Silu, SILU_FAMILY_ID};
+    use tenferro_runtime::extension::{define_extension_runtime, execute_fusible_body};
+    use tenferro_runtime::{ExtensionExecutionContext, Tensor, TensorRead};
+    use tenferro_tensor::Engine;
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn calls() -> usize {
+        CALLS.load(Ordering::Relaxed)
+    }
+
+    fn counted_silu<B: Engine + ?Sized>(
+        op: &Silu,
+        inputs: &[TensorRead<'_>],
+        context: &mut ExtensionExecutionContext<'_, B>,
+    ) -> tenferro_tensor::Result<Vec<Tensor>> {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        execute_fusible_body(op, inputs, context.backend_mut())
+    }
+
+    define_extension_runtime! {
+        runtime = CountedSiluRuntime,
+        family_id = SILU_FAMILY_ID,
+        op_type = Silu,
+        execute_reads = counted_silu,
+    }
 }
 
 #[test]
-fn silu_fuses_with_adjacent_neg_above_and_below_floor() {
+fn silu_splices_into_neg_region_above_and_below_fusion_floor() {
     let mut eng = CpuEngine::serial();
-    let runtime = build_silu_runtime(&eng);
+    let id = tenferro_cpu::runtime_engine_id().unwrap();
+    let runtime = build_silu_runtime(
+        &eng,
+        counted_runtime::extension_module::<CpuEngine>(id).unwrap(),
+    );
 
     for n in [32 * 1024_usize, 1000_usize] {
         let data: Vec<f64> = (0..n)
@@ -125,7 +193,32 @@ fn silu_fuses_with_adjacent_neg_above_and_below_floor() {
         let y = silu(&x.neg().unwrap()).unwrap();
         let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
 
-        let got = run_single_f64(&runtime, &mut eng, &program, &input);
+        let reads = [TensorRead::from_tensor(&input)];
+        let prepared = runtime.prepare(&program, &reads, &[eng.target()]).unwrap();
+        assert_eq!(
+            prepared.elementwise_region_summary(),
+            (1, 2),
+            "neg and silu, n={n}"
+        );
+        let before = counted_runtime::calls();
+        let output = runtime
+            .run(&mut [&mut eng], &prepared, &reads)
+            .unwrap()
+            .remove(0)
+            .into_tensor(&mut eng)
+            .unwrap();
+        let calls = counted_runtime::calls() - before;
+        // The CPU executor in tenferro 0.19 declines regions with SiLU
+        // even above the size floor. A fused run must skip the kernel.
+        let (fused, fallback) = prepared.elementwise_region_execution_counts();
+        eprintln!("n={n} fused={fused} fallback={fallback} silu_kernel_calls={calls}");
+        match (fused, fallback) {
+            (1, 0) => assert_eq!(calls, 0, "fused region, n={n}"),
+            (0, 1) => assert_eq!(calls, 1, "per-op fallback, n={n}"),
+            other => panic!("expected one executed region, got {other:?} for n={n}"),
+        }
+        let got = output.as_slice::<f64>().unwrap();
+        assert_eq!(got.len(), n);
         let standalone = neg_input.silu(&mut eng).unwrap();
         for (&a, &b) in got.iter().zip(standalone.as_slice::<f64>().unwrap()) {
             assert_eq!(a.to_bits(), b.to_bits(), "mismatch for n={n}");
@@ -135,21 +228,12 @@ fn silu_fuses_with_adjacent_neg_above_and_below_floor() {
 
 #[test]
 fn silu_ad_vjp_jvp_and_second_derivative_are_stable_on_tails() {
-    let rules = semantic_ad_rules().unwrap();
-    assert!(rules.lookup_linearize(SILU_FAMILY_ID).is_some());
-    assert!(rules.lookup_linear_transpose(SILU_FAMILY_ID).is_some());
-    assert!(rules.lookup_primal_vjp(SILU_FAMILY_ID).is_some());
-
-    let ad = AdContext::builder()
-        .with_semantic_extension_rules(rules)
-        .unwrap()
-        .build()
-        .unwrap();
+    let ad = ad_context(semantic_ad_rules().unwrap());
     let rt = EagerRuntime::with_ad_context(&ad).unwrap();
     let mut eng = CpuEngine::serial();
-    let runtime = build_silu_runtime(&eng);
+    let runtime = silu_runtime(&eng);
 
-    // Weighted eager VJP (non-unit cotangent weights) + finite differences.
+    // Weighted eager VJP against the analytical derivative.
     let xs = [-710.0_f64, -50.0, -3.0, -1.0, 0.0, 1.0, 3.0, 37.0, 710.0];
     let ws = [1.0_f64, 1.0, -1.5, 0.75, 2.0, -0.5, 1.25, 1.0, -1.0];
     let x = rt
@@ -204,18 +288,20 @@ fn silu_ad_vjp_jvp_and_second_derivative_are_stable_on_tails() {
     let d2 = ad.jvp(&d1, &tx, &ones).unwrap();
 
     let input = Tensor::from_vec_col_major(vec![xs.len()], xs.to_vec()).unwrap();
-    let jvp_out = run_single_f64(
+    let jvp_out = run_single(
         &runtime,
         &mut eng,
         &GraphCompiler::new().compile(&[&dy], &[&tx]).unwrap(),
         &input,
     );
-    let hess_out = run_single_f64(
+    let hess_out = run_single(
         &runtime,
         &mut eng,
         &GraphCompiler::new().compile(&[&d2], &[&tx]).unwrap(),
         &input,
     );
+    let jvp_out = jvp_out.as_slice::<f64>().unwrap();
+    let hess_out = hess_out.as_slice::<f64>().unwrap();
     for (i, (&xv, &dxv)) in xs.iter().zip(&dxs).enumerate() {
         let want_dy = silu_grad_ref(xv) * dxv;
         assert!(jvp_out[i].is_finite(), "non-finite JVP at x={xv}");
@@ -236,150 +322,151 @@ fn silu_ad_vjp_jvp_and_second_derivative_are_stable_on_tails() {
             hess_out[i]
         );
     }
-    assert!(Silu.fusible_elementwise_body(DType::F64).is_some());
-}
-
-fn eval_lowered_f64(graph: &Graph<StdTensorOp>, x: &[f64]) -> Vec<f64> {
-    let mut values: Vec<Option<Vec<f64>>> = vec![None; graph.values().len()];
-    values[graph.inputs()[0]] = Some(x.to_vec());
-    let read = |values: &[Option<Vec<f64>>], input: &ValueRef<StdTensorOp>| -> Vec<f64> {
-        let ValueRef::Local(id) = input else {
-            panic!("external input")
-        };
-        values[*id].clone().expect("operand evaluated before use")
-    };
-    for node in graph.operations() {
-        let out = match &node.operation {
-            StdTensorOp::Constant { dtype, bytes } => {
-                assert_eq!(*dtype, DType::F64);
-                vec![f64::from_le_bytes(bytes.as_slice().try_into().unwrap())]
-            }
-            StdTensorOp::BroadcastInDim { shape, dims } => {
-                assert!(dims.is_empty());
-                assert_eq!(shape.len(), 1);
-                vec![read(&values, &node.inputs[0])[0]; x.len()]
-            }
-            StdTensorOp::Neg => read(&values, &node.inputs[0])
-                .into_iter()
-                .map(|v| -v)
-                .collect(),
-            StdTensorOp::Exp => read(&values, &node.inputs[0])
-                .into_iter()
-                .map(f64::exp)
-                .collect(),
-            StdTensorOp::Maximum => {
-                let a = read(&values, &node.inputs[0]);
-                let b = read(&values, &node.inputs[1]);
-                assert_eq!(a.len(), b.len());
-                a.into_iter().zip(b).map(|(u, v)| u.max(v)).collect()
-            }
-            StdTensorOp::Add => {
-                let a = read(&values, &node.inputs[0]);
-                let b = read(&values, &node.inputs[1]);
-                assert_eq!(a.len(), b.len());
-                a.into_iter().zip(b).map(|(u, v)| u + v).collect()
-            }
-            StdTensorOp::Div => {
-                let a = read(&values, &node.inputs[0]);
-                let b = read(&values, &node.inputs[1]);
-                assert_eq!(a.len(), b.len());
-                a.into_iter().zip(b).map(|(u, v)| u / v).collect()
-            }
-            StdTensorOp::Mul => {
-                let a = read(&values, &node.inputs[0]);
-                let b = read(&values, &node.inputs[1]);
-                assert_eq!(a.len(), b.len());
-                a.into_iter().zip(b).map(|(u, v)| u * v).collect()
-            }
-            other => panic!("unexpected op in silu lowering: {other:?}"),
-        };
-        values[node.outputs[0]] = Some(out);
-    }
-    values[graph.outputs()[0]].clone().unwrap()
-}
-
-fn eval_lowered_f32(graph: &Graph<StdTensorOp>, x: &[f32]) -> Vec<f32> {
-    let mut values: Vec<Option<Vec<f32>>> = vec![None; graph.values().len()];
-    values[graph.inputs()[0]] = Some(x.to_vec());
-    let read = |values: &[Option<Vec<f32>>], input: &ValueRef<StdTensorOp>| -> Vec<f32> {
-        let ValueRef::Local(id) = input else {
-            panic!("external input")
-        };
-        values[*id].clone().expect("operand evaluated before use")
-    };
-    for node in graph.operations() {
-        let out = match &node.operation {
-            StdTensorOp::Constant { dtype, bytes } => {
-                assert_eq!(*dtype, DType::F32);
-                vec![f32::from_le_bytes(bytes.as_slice().try_into().unwrap())]
-            }
-            StdTensorOp::BroadcastInDim { shape, dims } => {
-                assert!(dims.is_empty());
-                assert_eq!(shape.len(), 1);
-                vec![read(&values, &node.inputs[0])[0]; x.len()]
-            }
-            StdTensorOp::Neg => read(&values, &node.inputs[0])
-                .into_iter()
-                .map(|v| -v)
-                .collect(),
-            StdTensorOp::Exp => read(&values, &node.inputs[0])
-                .into_iter()
-                .map(f32::exp)
-                .collect(),
-            StdTensorOp::Maximum => {
-                let a = read(&values, &node.inputs[0]);
-                let b = read(&values, &node.inputs[1]);
-                assert_eq!(a.len(), b.len());
-                a.into_iter().zip(b).map(|(u, v)| u.max(v)).collect()
-            }
-            StdTensorOp::Add => {
-                let a = read(&values, &node.inputs[0]);
-                let b = read(&values, &node.inputs[1]);
-                assert_eq!(a.len(), b.len());
-                a.into_iter().zip(b).map(|(u, v)| u + v).collect()
-            }
-            StdTensorOp::Div => {
-                let a = read(&values, &node.inputs[0]);
-                let b = read(&values, &node.inputs[1]);
-                assert_eq!(a.len(), b.len());
-                a.into_iter().zip(b).map(|(u, v)| u / v).collect()
-            }
-            StdTensorOp::Mul => {
-                let a = read(&values, &node.inputs[0]);
-                let b = read(&values, &node.inputs[1]);
-                assert_eq!(a.len(), b.len());
-                a.into_iter().zip(b).map(|(u, v)| u * v).collect()
-            }
-            other => panic!("unexpected op in silu lowering: {other:?}"),
-        };
-        values[node.outputs[0]] = Some(out);
-    }
-    values[graph.outputs()[0]].clone().unwrap()
 }
 
 #[test]
-fn silu_lowers_to_stable_primitive_standard_ops_and_rejects_invalid_inputs() {
+fn silu_symbolic_f32_transpose_matches_primal_vjp_and_reference() {
+    let rules = semantic_ad_rules().unwrap();
+    let transpose = rules.lookup_linear_transpose(SILU_FAMILY_ID).unwrap();
+    let vjp = rules.lookup_primal_vjp(SILU_FAMILY_ID).unwrap();
+    for mask in [transpose.residual_mask(), vjp.residual_mask()] {
+        assert!(mask.declares_input(0));
+        assert!(!mask.declares_input(1));
+        assert!(!mask.declares_output(0));
+    }
+    let fallback = SemanticExtensionRuleSet::new()
+        .with_linearize(rules.lookup_linearize(SILU_FAMILY_ID).unwrap())
+        .unwrap()
+        .with_linear_transpose(transpose)
+        .unwrap();
+    let mut engine = CpuEngine::serial();
+    let runtime = silu_runtime(&engine);
+    let xs = [-89.0_f32, -3.0, -1.0, 0.0, 1.0, 3.0, 37.0, 89.0];
+    let input = Tensor::from_vec_col_major(vec![xs.len()], xs.to_vec()).unwrap();
+    let [direct, transposed] = [rules, fallback].map(|registry| {
+        let ad = ad_context(registry);
+        let trace = TraceContext::new();
+        let x = trace.input_symbolic_shape(DType::F32, 1).unwrap();
+        let loss = silu(&x).unwrap().reduce_sum(None).unwrap();
+        let grad = ad.grad(&loss, &x).unwrap();
+        let prog = GraphCompiler::new().compile(&[&grad], &[&x]).unwrap();
+        run_single(&runtime, &mut engine, &prog, &input)
+    });
+    let values = direct.as_slice::<f32>().unwrap();
+    assert_eq!(values, transposed.as_slice::<f32>().unwrap());
+    assert_eq!(values.len(), xs.len());
+    for (&x, &got) in xs.iter().zip(values) {
+        let want = silu_grad_ref(f64::from(x));
+        assert!(
+            (f64::from(got) - want).abs() <= 2e-6 * want.abs().max(1e-38),
+            "f32 gradient x={x}: {got} vs {want}"
+        );
+    }
+}
+
+#[test]
+fn silu_ad_truncates_bounded_axes_and_rejects_unknown_extents() {
+    use tenferro_ad::semantic_extension::{SemanticAdError, SemanticAdRuleRole};
+    use tenferro_ad::semantic_transform::SemanticAdTransformError;
+    use tenferro_runtime::program::{
+        CoreSemanticOp, ProgramInputSpec, ProgramValueMetadata, SemanticOpRef,
+        SemanticProgramBuilder,
+    };
+    use tenferro_runtime::{DimExpr, ShapeExtent};
+
+    let ad = ad_context(semantic_ad_rules().unwrap());
+    let build = |extent| {
+        let mut builder = SemanticProgramBuilder::new();
+        let meta = ProgramValueMetadata::from_extents(DType::F64, [extent]);
+        let x = builder
+            .input(ProgramInputSpec::from_metadata(meta))
+            .unwrap();
+        let y = builder.add_extension(Arc::new(Silu), &[x]).unwrap()[0];
+        builder.finish(&[y]).unwrap()
+    };
+    let bounded = build(ShapeExtent::UpperBound(DimExpr::Const(8)));
+    let vjp = ad.vjp_program(&bounded, &[true], &[true]).unwrap();
+    assert!(vjp.frozen().program.operations().any(|op| matches!(
+        op.op(),
+        SemanticOpRef::Core(CoreSemanticOp::DynamicTruncate { axis: 0 })
+    )));
+    let unknown = build(ShapeExtent::Unknown);
+    let err = ad.vjp_program(&unknown, &[true], &[true]).unwrap_err();
+    assert!(
+        matches!(&err,
+            SemanticAdTransformError::Extension(SemanticAdError::Unsupported {
+                family_id: SILU_FAMILY_ID,
+                role: SemanticAdRuleRole::PrimalVjp,
+                message,
+            }) if message.contains("unknown")
+        ),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn silu_eager_respects_recording_mode_runtime_and_dtype() {
+    let mut engine = CpuEngine::serial();
+    let ad = ad_context(semantic_ad_rules().unwrap());
+    let rt = EagerRuntime::with_ad_context(&ad).unwrap();
+    let xs = [-2.0_f64, 0.0, 1.5];
+    let tensor = || Tensor::from_vec_col_major(vec![xs.len()], xs.to_vec()).unwrap();
+    let tracked = rt.variable_from(tensor()).unwrap();
+    {
+        let _guard = rt.no_grad();
+        let y = rt
+            .with_eager_session(&mut engine, |s| EagerNnOps::silu(s, &tracked))
+            .unwrap();
+        assert!(!y.tracks_grad());
+    }
+    let constant = rt.constant_from(tensor()).unwrap();
+    let grad = {
+        let _guard = rt.capture_trace();
+        rt.with_eager_session(&mut engine, |s| {
+            let y = EagerNnOps::silu(s, &constant)?;
+            let loss = s.reduce_sum(&y, None)?;
+            let grad = s.grad(&loss, &constant)?;
+            s.duplicate_value(&grad)
+        })
+        .unwrap()
+    };
+    for (&x, &got) in xs.iter().zip(grad.as_slice::<f64>().unwrap()) {
+        let want = silu_grad_ref(x);
+        assert!(
+            (got - want).abs() <= 1e-14,
+            "captured gradient x={x}: {got} vs {want}"
+        );
+    }
+    let foreign = EagerRuntime::new()
+        .unwrap()
+        .constant_from(tensor())
+        .unwrap();
+    let err = rt
+        .with_eager_session(&mut engine, |s| EagerNnOps::silu(s, &foreign))
+        .unwrap_err();
+    assert!(
+        matches!(err, tenferro_ad::Error::ContextMismatch { .. }),
+        "{err:?}"
+    );
+    let integers = rt
+        .constant_from(Tensor::from_vec_col_major(vec![1], vec![1_i64]).unwrap())
+        .unwrap();
+    let err = rt
+        .with_eager_session(&mut engine, |s| EagerNnOps::silu(s, &integers))
+        .unwrap_err();
+    assert_eq!(
+        err.kind(),
+        tenferro_tensor::ErrorKind::Unsupported,
+        "{err:?}"
+    );
+}
+
+#[test]
+fn silu_lowering_matches_formula_including_tails() {
     // F64 static shape including negative tail.
     let xs = [-710.0_f64, -4.0, -1.0, 0.0, 1.5, 37.0, 710.0];
-    let mut builder = GraphBuilder::<StdTensorOp>::new();
-    let x = builder.add_input(TensorInputKey::User { id: 0 });
-    let shape = vec![SymDim::from(xs.len())];
-    let ExtensionStandardLowering::Lowered(outputs) = Silu
-        .lower_to_standard_ops(
-            &mut builder,
-            &[ValueRef::Local(x)],
-            &[DType::F64],
-            &[&shape],
-        )
-        .expect("f64 silu lowers")
-    else {
-        panic!("expected Lowered");
-    };
-    let ValueRef::Local(out_id) = outputs[0] else {
-        panic!("external output");
-    };
-    builder.set_outputs(vec![out_id]);
-    let got = eval_lowered_f64(&builder.build(), &xs);
+    let graph = lowered(&Silu, DType::F64, &[xs.len()]);
+    let got = evaluate(&graph, &xs);
     for (&xv, &yv) in xs.iter().zip(&got) {
         let want = silu_ref(xv);
         assert!(yv.is_finite());
@@ -388,20 +475,8 @@ fn silu_lowers_to_stable_primitive_standard_ops_and_rejects_invalid_inputs() {
 
     // F32 static shape including x = -89 negative tail (no underflow to -0).
     let xs32 = [-89.0_f32, -4.0, 0.0, 1.5, 37.0, 89.0];
-    let mut b32 = GraphBuilder::<StdTensorOp>::new();
-    let x32 = b32.add_input(TensorInputKey::User { id: 0 });
-    let s32 = vec![SymDim::from(xs32.len())];
-    let ExtensionStandardLowering::Lowered(o32) = Silu
-        .lower_to_standard_ops(&mut b32, &[ValueRef::Local(x32)], &[DType::F32], &[&s32])
-        .expect("f32 silu lowers")
-    else {
-        panic!("expected Lowered");
-    };
-    let ValueRef::Local(out32) = o32[0] else {
-        panic!("external output");
-    };
-    b32.set_outputs(vec![out32]);
-    let got32 = eval_lowered_f32(&b32.build(), &xs32);
+    let graph32 = lowered(&Silu, DType::F32, &[xs32.len()]);
+    let got32 = evaluate(&graph32, &xs32);
     for (&xv, &yv) in xs32.iter().zip(&got32) {
         let want = silu_ref(xv as f64);
         assert!(
@@ -411,7 +486,15 @@ fn silu_lowers_to_stable_primitive_standard_ops_and_rejects_invalid_inputs() {
         assert!(((yv as f64) - want).abs() <= 1e-6 * want.abs().max(1e-38));
     }
 
-    // Symbolic shape -> Unsupported; invalid dtype / arity -> Err.
+    let scalar = lowered(&Silu, DType::F32, &[]);
+    let value = evaluate(&scalar, &[1.0_f32])[0];
+    assert!((f64::from(value) - silu_ref(1.0)).abs() <= 1e-7);
+    assert!(evaluate(&scalar, &[f32::NAN])[0].is_nan());
+}
+
+#[test]
+fn silu_lowering_rejects_bad_metadata_and_defers_symbolic_shapes() {
+    let shape = [SymDim::from(2_usize)];
     let mut b_sym = GraphBuilder::<StdTensorOp>::new();
     let x_sym = b_sym.add_input(TensorInputKey::User { id: 0 });
     let sym = vec![SymDim::tensor_axis(0, 0)];
@@ -429,10 +512,10 @@ fn silu_lowers_to_stable_primitive_standard_ops_and_rejects_invalid_inputs() {
             &mut b_sym,
             &[ValueRef::Local(x_sym)],
             &[DType::I64],
-            &[&s32]
+            &[&shape]
         )
         .is_err());
     assert!(Silu
-        .lower_to_standard_ops(&mut b_sym, &[], &[DType::F64], &[&s32])
+        .lower_to_standard_ops(&mut b_sym, &[], &[DType::F64], &[&shape])
         .is_err());
 }

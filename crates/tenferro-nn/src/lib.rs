@@ -20,7 +20,9 @@
 //!   native planner may fold the op into an adjacent elementwise region
 //!   instead of dispatching it as its own command.
 //!
-//! The two results are therefore bit-identical.
+//! The CPU backend in tenferro 0.19 executes regions containing these
+//! activations per operation. The standalone and planned paths use the same
+//! kernel. To execute both traced activations, install both runtime modules.
 //!
 //! [`semantic_ad_rules`] registers the semantic AD rules for both [`GeluTanh`]
 //! and [`Silu`]: each saves only the primal input `x` and emits the derivative
@@ -38,22 +40,27 @@
 //! let engine_id = tenferro_cpu::runtime_engine_id()?;
 //! let mut builder = Runtime::builder();
 //! builder.register_engine(tenferro_cpu::runtime_engine_registration(&engine)?)?;
-//! builder.install_extension_module(tenferro_nn::runtime::extension_module::<CpuEngine>(engine_id)?)?;
+//! builder.install_extension_module(tenferro_nn::runtime::extension_module::<CpuEngine>(engine_id.clone())?)?;
+//! builder.install_extension_module(tenferro_nn::silu_runtime::extension_module::<CpuEngine>(engine_id)?)?;
 //! let runtime = builder.build()?;
 //!
 //! let trace = TraceContext::new();
 //! let x = trace.input_concrete_shape(DType::F64, &[3])?;
 //! let y = tenferro_nn::gelu_tanh(&x)?;
-//! let program = GraphCompiler::new().compile(&[&y], &[&x])?;
+//! let z = tenferro_nn::silu(&x)?;
+//! let program = GraphCompiler::new().compile(&[&y, &z], &[&x])?;
 //!
 //! let mut engine = engine;
 //! let input = Tensor::from_vec_col_major(vec![3], vec![-1.0_f64, 0.0, 1.0])?;
 //! let reads = [TensorRead::from_tensor(&input)];
 //! let prepared = runtime.prepare(&program, &reads, &[engine.target()])?;
-//! let out = runtime.run(&mut [&mut engine], &prepared, &reads)?.remove(0).into_tensor(&mut engine)?;
-//! let values = out.as_slice::<f64>()?;
+//! let mut outputs = runtime.run(&mut [&mut engine], &prepared, &reads)?;
+//! let gelu = outputs.remove(0).into_tensor(&mut engine)?;
+//! let silu = outputs.remove(0).into_tensor(&mut engine)?;
+//! let values = gelu.as_slice::<f64>()?;
 //! assert_eq!(values[1], 0.0);
 //! assert!((values[2] - 0.8411919906082768).abs() < 1e-15);
+//! assert!((silu.as_slice::<f64>()?[2] - 0.7310585786300049).abs() < 1e-15);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -380,16 +387,7 @@ impl ExtensionOp for Silu {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn silu(x: &TracedTensor) -> Result<TracedTensor> {
-    let mut outputs = tenferro_runtime::extension::apply(Arc::clone(&SILU_OP), &[x])?;
-    let actual = outputs.len();
-    match (outputs.pop(), actual) {
-        (Some(y), 1) => Ok(y),
-        _ => Err(Error::OutputCount {
-            op: SILU,
-            expected: 1,
-            actual,
-        }),
-    }
+    trace_activation(x, &SILU_OP, SILU)
 }
 
 /// Trace `gelu_tanh(x) = 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`.
@@ -413,12 +411,20 @@ pub fn silu(x: &TracedTensor) -> Result<TracedTensor> {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn gelu_tanh(x: &TracedTensor) -> Result<TracedTensor> {
-    let mut outputs = tenferro_runtime::extension::apply(Arc::clone(&GELU_TANH_OP), &[x])?;
+    trace_activation(x, &GELU_TANH_OP, GELU_TANH)
+}
+
+fn trace_activation(
+    x: &TracedTensor,
+    op: &Arc<dyn ExtensionOp>,
+    name: &'static str,
+) -> Result<TracedTensor> {
+    let mut outputs = tenferro_runtime::extension::apply(Arc::clone(op), &[x])?;
     let actual = outputs.len();
     match (outputs.pop(), actual) {
         (Some(y), 1) => Ok(y),
         _ => Err(Error::OutputCount {
-            op: GELU_TANH,
+            op: name,
             expected: 1,
             actual,
         }),
@@ -428,9 +434,8 @@ pub fn gelu_tanh(x: &TracedTensor) -> Result<TracedTensor> {
 /// Concrete (direct) neural-network operations on tensors.
 ///
 /// Implemented for every [`AsView`] type (`Tensor`, `TensorRead`,
-/// `TypedTensor`, views). Evaluates [`GeluTanh`] through the same
-/// [`gelu_tanh_body`] constructor that the trace planner splices, so the
-/// direct and traced paths are bit-identical.
+/// `TypedTensor`, views). Direct and traced execution use the same
+/// [`gelu_tanh_body`] and [`silu_body`] constructors for [`GeluTanh`] and [`Silu`].
 ///
 /// # Examples
 ///
@@ -650,114 +655,91 @@ pub trait EagerNnOps {
     fn silu(&mut self, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor>;
 }
 
-fn missing_extension_module(error: &tenferro_ad::Error) -> bool {
-    error.to_string().contains("missing extension module")
-}
+fn eager_activation(
+    session: &mut EagerSession<'_>,
+    input: &EagerTensor,
+    op: &Arc<dyn ExtensionOp>,
+    name: &'static str,
+    module: impl FnOnce(
+        tenferro_runtime::EngineId,
+    ) -> std::result::Result<
+        Arc<dyn tenferro_runtime::ExtensionModule>,
+        tenferro_runtime::RuntimeConfigError,
+    >,
+) -> tenferro_ad::Result<EagerTensor> {
+    use tenferro_ad::extension::{
+        apply_eager, apply_eager_with_targeted_extension_in_session, EagerExtensionBackendKind,
+    };
+    use tenferro_runtime::ErrorPhase;
 
-fn eager_extension_module(
-    target: tenferro_ad::extension::EagerExtensionTarget,
-) -> tenferro_runtime::Result<Arc<dyn tenferro_runtime::ExtensionModule>> {
-    match target.backend_kind() {
-        tenferro_ad::extension::EagerExtensionBackendKind::Cpu => {
-            runtime::extension_module::<CpuEngine>(target.into_engine_id()).map_err(|source| {
-                tenferro_runtime::Error::runtime_state_source(
-                    GELU_TANH,
-                    tenferro_runtime::ErrorPhase::Execution,
-                    source,
-                )
-            })
-        }
-        other => Err(tenferro_runtime::Error::unsupported(
-            GELU_TANH,
-            tenferro_runtime::ErrorPhase::Execution,
-            format!("tenferro-nn eager execution does not yet support backend {other:?}"),
-        )),
-    }
-}
-
-fn eager_silu_extension_module(
-    target: tenferro_ad::extension::EagerExtensionTarget,
-) -> tenferro_runtime::Result<Arc<dyn tenferro_runtime::ExtensionModule>> {
-    match target.backend_kind() {
-        tenferro_ad::extension::EagerExtensionBackendKind::Cpu => {
-            silu_runtime::extension_module::<CpuEngine>(target.into_engine_id()).map_err(|source| {
-                tenferro_runtime::Error::runtime_state_source(
-                    SILU,
-                    tenferro_runtime::ErrorPhase::Execution,
-                    source,
-                )
-            })
-        }
-        other => Err(tenferro_runtime::Error::unsupported(
-            SILU,
-            tenferro_runtime::ErrorPhase::Execution,
-            format!("tenferro-nn eager execution does not yet support backend {other:?}"),
+    // Validate session ownership before apply_eager uses the input's runtime.
+    // On a cache hit, avoid rebuilding the module and validating two snapshots.
+    let _ = session.detach(input)?;
+    let mut outputs = match apply_eager(session.engine(), Arc::clone(op), &[input]) {
+        Ok(outputs) => outputs,
+        Err(tenferro_ad::Error::TensorRuntime(tenferro_tensor::Error::Validation {
+            op: "extension",
+            source:
+                tenferro_tensor::ValidationError::InvalidArgument {
+                    argument: "extension_module",
+                    ..
+                },
+        })) => apply_eager_with_targeted_extension_in_session(
+            session,
+            Arc::clone(op),
+            &[input],
+            |target| match target.backend_kind() {
+                EagerExtensionBackendKind::Cpu => {
+                    module(target.into_engine_id()).map_err(|source| {
+                        tenferro_runtime::Error::runtime_state_source(
+                            name,
+                            ErrorPhase::Execution,
+                            source,
+                        )
+                    })
+                }
+                other => Err(tenferro_runtime::Error::unsupported(
+                    name,
+                    ErrorPhase::Execution,
+                    format!("tenferro-nn eager execution does not yet support backend {other:?}"),
+                )),
+            },
+        )?,
+        Err(error) => return Err(error),
+    };
+    match (outputs.pop(), outputs.len()) {
+        (Some(output), 0) => Ok(output),
+        _ => Err(tenferro_ad::Error::runtime_state(
+            name,
+            ErrorPhase::Execution,
+            "activation extension declares exactly one output",
         )),
     }
 }
 
 impl EagerNnOps for EagerSession<'_> {
     fn gelu_tanh(&mut self, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor> {
-        // Validate that `input` belongs to this session's runtime before
-        // taking the fast `apply_eager` path (which avoids per-call module
-        // construction and double snapshot validation once installed).
-        let _ = self.detach(input)?;
-        let mut outputs = match tenferro_ad::extension::apply_eager(
-            self.engine(),
-            Arc::clone(&GELU_TANH_OP),
-            &[input],
-        ) {
-            Ok(outputs) => outputs,
-            Err(error) if missing_extension_module(&error) => {
-                tenferro_ad::extension::apply_eager_with_targeted_extension_in_session(
-                    self,
-                    Arc::clone(&GELU_TANH_OP),
-                    &[input],
-                    eager_extension_module,
-                )?
-            }
-            Err(error) => return Err(error),
-        };
-        match (outputs.pop(), outputs.len()) {
-            (Some(output), 0) => Ok(output),
-            _ => Err(tenferro_ad::Error::runtime_state(
-                GELU_TANH,
-                tenferro_runtime::ErrorPhase::Execution,
-                "gelu_tanh extension declares exactly one output",
-            )),
-        }
+        eager_activation(
+            self,
+            input,
+            &GELU_TANH_OP,
+            GELU_TANH,
+            runtime::extension_module::<CpuEngine>,
+        )
     }
 
     fn silu(&mut self, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor> {
-        let _ = self.detach(input)?;
-        let mut outputs = match tenferro_ad::extension::apply_eager(
-            self.engine(),
-            Arc::clone(&SILU_OP),
-            &[input],
-        ) {
-            Ok(outputs) => outputs,
-            Err(error) if missing_extension_module(&error) => {
-                tenferro_ad::extension::apply_eager_with_targeted_extension_in_session(
-                    self,
-                    Arc::clone(&SILU_OP),
-                    &[input],
-                    eager_silu_extension_module,
-                )?
-            }
-            Err(error) => return Err(error),
-        };
-        match (outputs.pop(), outputs.len()) {
-            (Some(output), 0) => Ok(output),
-            _ => Err(tenferro_ad::Error::runtime_state(
-                SILU,
-                tenferro_runtime::ErrorPhase::Execution,
-                "silu extension declares exactly one output",
-            )),
-        }
+        eager_activation(
+            self,
+            input,
+            &SILU_OP,
+            SILU,
+            silu_runtime::extension_module::<CpuEngine>,
+        )
     }
 }
 
-/// Extension runtime of the ops in this crate.
+/// Extension runtime for [`GeluTanh`].
 ///
 /// The standalone kernel of [`GeluTanh`] forwards to
 /// `tenferro_runtime::extension::execute_fusible_body`, so it evaluates
@@ -771,7 +753,7 @@ pub mod runtime {
 
     use super::{GeluTanh, GELU_TANH_FAMILY_ID};
 
-    // `define_extension_runtime!` invokes `borrowed_engine_supported::<B>(&self.op)`.
+    // INVARIANT: define_extension_runtime! supplies B for every engine.
     #[allow(clippy::extra_unused_type_parameters)]
     fn borrowed_engine_supported<B: Engine + 'static>(_op: &GeluTanh) -> bool {
         true
@@ -809,6 +791,7 @@ pub mod silu_runtime {
 
     use super::{Silu, SILU_FAMILY_ID};
 
+    // INVARIANT: define_extension_runtime! supplies B for every engine.
     #[allow(clippy::extra_unused_type_parameters)]
     fn borrowed_engine_supported<B: Engine + 'static>(_op: &Silu) -> bool {
         true

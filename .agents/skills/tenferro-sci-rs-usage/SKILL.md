@@ -25,7 +25,7 @@ For detailed package boundaries and numerical contracts, read
   real FFTs, DCT/DST, DHT), `tenferro-einsum` (Einstein summation, contraction
   planning, slicing, AD), `tenferro-ext-tropical` (tropical semiring einsum and
   AD), `tenferro-special` (elementwise special functions with AD),
-  `tenferro-krylov` (Lanczos/CG/GMRES), and `tenferro-nn` (`gelu_tanh`).
+  `tenferro-krylov` (Lanczos/CG/GMRES), and `tenferro-nn` (`gelu_tanh` and the unreleased `silu`).
   The remaining SciPy-module wrappers (`tenferro-optimize`, `tenferro-integrate`,
   `tenferro-interpolate`) are planned.
 
