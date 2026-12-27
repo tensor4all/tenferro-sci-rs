@@ -1,9 +1,8 @@
 //! Special-function extension operations for tenferro.
 //!
 //! This crate wraps the real scalar kernels of [`tsci_specials`] as
-//! elementwise tenferro [`ExtensionOp`]s, on concrete, traced and eager
-//! tensors, with semantic autodiff rules in [`semantic_ad_rules`]. It depends on tenferro
-//! only through the released public crates.
+//! elementwise tenferro [`ExtensionOp`]s on concrete and traced tensors.
+//! It depends on tenferro only through the released public crates.
 //!
 //! The five operations are [`lgamma`](SpecialOp::Lgamma),
 //! [`digamma`](SpecialOp::Digamma),
@@ -19,6 +18,14 @@
 //! `polygamma(n, x)` for `n >= 2` follows the signed-infinity convention
 //! documented on [`tsci_specials::polygamma`]. `i0e` and `i1e` are the scaled
 //! Bessel functions (`0` at `±∞`, NaN at NaN); `i0e` has a cusp at `0`.
+//!
+//! # Cargo features
+//!
+//! The default features enable the full CPU kernel set and `autodiff`, which
+//! exposes `EagerSpecialOps` and `semantic_ad_rules`. For forward-only CPU
+//! evaluation, disable this crate's default features. The CPU backend
+//! requires a dtype feature to build. Enable `dtype-f64` on your
+//! `tenferro-cpu` dependency for `F64` inputs.
 //!
 //! Autodiff rules:
 //!
@@ -38,11 +45,11 @@
 //!
 //! | `scipy.special` | tenferro-special | Domain and accuracy |
 //! | --- | --- | --- |
-//! | `gammaln(x)` | [`SpecialOps::lgamma`], [`TracedSpecialOps::lgamma`], [`EagerSpecialOps::lgamma`] | `ln\|Γ(x)\|`; `+∞` at `±0` and negative integers, `-∞` at `-∞`, NaN at NaN. `f64` checked at `1e-15` absolute near zeros and relative otherwise; `f32` at `1.2e-7` relative + `1e-7` absolute. |
-//! | `digamma(x)`, `psi(x)` | [`SpecialOps::digamma`], [`TracedSpecialOps::digamma`], [`EagerSpecialOps::digamma`] | `∓∞` at `±0`, NaN at negative integers and `-∞`, `+∞` at `+∞`. `f64` checked at `2e-15` relative + `1e-15` absolute; `f32` as above. |
-//! | `polygamma(n, x)`, integer `n >= 0` | [`SpecialOps::polygamma`], [`TracedSpecialOps::polygamma`], [`EagerSpecialOps::polygamma`] | `n = 0` is digamma, `n = 1` is trigamma; `n >= 2` uses the signed-infinity pole convention and `+∞` signed-zero convention of [`tsci_specials::polygamma`]. `f64` checked at `5e-13` relative + `1e-15` absolute; negative non-integers use the shifted Hurwitz-zeta identity. `f32` as above. |
-//! | `i0e(x)` | [`SpecialOps::i0e`], [`TracedSpecialOps::i0e`], [`EagerSpecialOps::i0e`] | Even, `1` at `0`, `0` at `±∞`, NaN at NaN. `f64` checked at `1e-15` relative + `1e-15` absolute; `f32` as above. |
-//! | `i1e(x)` | [`SpecialOps::i1e`], [`TracedSpecialOps::i1e`], [`EagerSpecialOps::i1e`] | Odd away from zero; `+0` at both `±0` (the f64 kernel convention preserved by f32), `0` at `+∞`, `-0` at `-∞`, NaN at NaN. `f64` checked at `1e-15` relative + `1e-15` absolute; `f32` as above. |
+//! | `gammaln(x)` | [`SpecialOps::lgamma`], [`TracedSpecialOps::lgamma`], `EagerSpecialOps::lgamma` | `ln\|Γ(x)\|`; `+∞` at `±0` and negative integers, `-∞` at `-∞`, NaN at NaN. `f64` checked at `1e-15` absolute near zeros and relative otherwise; `f32` at `1.2e-7` relative + `1e-7` absolute. |
+//! | `digamma(x)`, `psi(x)` | [`SpecialOps::digamma`], [`TracedSpecialOps::digamma`], `EagerSpecialOps::digamma` | `∓∞` at `±0`, NaN at negative integers and `-∞`, `+∞` at `+∞`. `f64` checked at `2e-15` relative + `1e-15` absolute; `f32` as above. |
+//! | `polygamma(n, x)`, integer `n >= 0` | [`SpecialOps::polygamma`], [`TracedSpecialOps::polygamma`], `EagerSpecialOps::polygamma` | `n = 0` is digamma, `n = 1` is trigamma; `n >= 2` uses the signed-infinity pole convention and `+∞` signed-zero convention of [`tsci_specials::polygamma`]. `f64` checked at `5e-13` relative + `1e-15` absolute; negative non-integers use the shifted Hurwitz-zeta identity. `f32` as above. |
+//! | `i0e(x)` | [`SpecialOps::i0e`], [`TracedSpecialOps::i0e`], `EagerSpecialOps::i0e` | Even, `1` at `0`, `0` at `±∞`, NaN at NaN. `f64` checked at `1e-15` relative + `1e-15` absolute; `f32` as above. |
+//! | `i1e(x)` | [`SpecialOps::i1e`], [`TracedSpecialOps::i1e`], `EagerSpecialOps::i1e` | Odd away from zero; `+0` at both `±0` (the f64 kernel convention preserved by f32), `0` at `+∞`, `-0` at `-∞`, NaN at NaN. `f64` checked at `1e-15` relative + `1e-15` absolute; `f32` as above. |
 //!
 //! # Examples
 //!
@@ -62,15 +69,19 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+#[cfg(feature = "autodiff")]
 mod ad;
 
+#[cfg(feature = "autodiff")]
 pub use ad::semantic_ad_rules;
 
 use std::any::Any;
 use std::hash::Hasher;
 use std::sync::Arc;
 
+#[cfg(feature = "autodiff")]
 use tenferro_ad::{EagerSession, EagerTensor};
+#[cfg(feature = "autodiff")]
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::extension::{
     ExtensionAliasDeclaration, ExtensionEffectDeclaration, ExtensionOp, ExtensionShapeContext,
@@ -90,6 +101,7 @@ use tenferro_tensor::{AsView, Engine, Tensor, TensorRead};
 /// ```
 pub const SPECIAL_EXTENSION_FAMILY_ID: &str = "tenferro-special.specials.v1";
 
+#[cfg(feature = "autodiff")]
 const OP_NAME: &str = "tenferro-special";
 
 /// One elementwise special function in the `tenferro-special` extension family.
@@ -257,10 +269,12 @@ fn apply_traced(op: SpecialOp, input: &TracedTensor) -> tenferro_runtime::Result
     }
 }
 
+#[cfg(feature = "autodiff")]
 fn missing_extension_module(error: &tenferro_ad::Error) -> bool {
     error.to_string().contains("missing extension module")
 }
 
+#[cfg(feature = "autodiff")]
 fn apply_eager_in_session(
     session: &mut EagerSession<'_>,
     op: SpecialOp,
@@ -602,6 +616,7 @@ impl TracedSpecialOps for TracedTensor {
 /// assert_eq!(y.value()?.as_slice::<f64>()?, &[0.0]);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+#[cfg(feature = "autodiff")]
 pub trait EagerSpecialOps {
     /// `ln|Γ(x)|`, elementwise.
     ///
@@ -711,6 +726,7 @@ pub trait EagerSpecialOps {
     fn i1e(&mut self, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor>;
 }
 
+#[cfg(feature = "autodiff")]
 impl EagerSpecialOps for EagerSession<'_> {
     fn lgamma(&mut self, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor> {
         apply_eager_in_session(self, SpecialOp::Lgamma, input)
