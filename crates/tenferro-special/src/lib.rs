@@ -23,8 +23,9 @@
 //!
 //! The default features enable the full CPU kernel set and `autodiff`, which
 //! exposes `EagerSpecialOps` and `semantic_ad_rules`. For forward-only CPU
-//! evaluation, disable this crate's default features and enable `dtype-f64`
-//! on your `tenferro-cpu` dependency for `F64` inputs.
+//! evaluation, disable this crate's default features. The CPU backend
+//! requires a dtype feature to build. Enable `dtype-f64` on your
+//! `tenferro-cpu` dependency for `F64` inputs.
 //!
 //! Autodiff rules:
 //!

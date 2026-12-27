@@ -2,42 +2,34 @@
 
 `tenferro-nn` and `tenferro-special` enable `autodiff` and the full CPU kernel
 set by default. To use the concrete or traced forward APIs independently of
-`tenferro-ad`, set `default-features = false` on the adapter dependency and
-enable `dtype-f64` on `tenferro-cpu` for `F64` tensors. The eager extension
-traits and `semantic_ad_rules` are available with `autodiff`.
+`tenferro-ad`, set `default-features = false` on the adapter dependency. The
+released CPU backend requires a dtype feature to build in this configuration.
+Enable `dtype-f64` on `tenferro-cpu` for `F64` tensors.
 
-The [NN consumer](../../crates/forward-only-nn/Cargo.toml) and the
-[special-functions consumer](../../crates/forward-only-special/Cargo.toml)
-have separate Cargo workspaces. Each explicitly enables only the
-`dtype-f64` CPU feature. The consumer's default feature restores
-the adapter's defaults. Both builds run the same assertions, with absolute
-error below `1e-15` against the GELU tanh formula or the known values
-`ln Γ(1/2) = ln(π)/2` and `ln Γ(1) = 0`.
+The eager extension traits and `semantic_ad_rules` require `autodiff`. If
+your application already disables the adapter's default features and uses
+those APIs, add `features = ["autodiff"]` to the adapter dependency and select
+the CPU dtype features your application needs.
 
-Run from the repository root in Bash.
+Run the standalone checks from the repository root with Python 3.11 or newer.
 
 ```bash
-(
-    set -eu
-    for crate in nn special; do
-        manifest="crates/forward-only-$crate/Cargo.toml"
-        tree=$(cargo tree --manifest-path "$manifest" --no-default-features --edges normal --prefix none)
-        if grep '^tenferro-ad ' <<< "$tree"; then
-            echo "$crate: unexpected tenferro-ad dependency" >&2
-            exit 1
-        fi
-        echo "$crate: tenferro-ad absent from the forward-only normal dependency tree"
-        tree=$(cargo tree --manifest-path "$manifest" --edges normal --prefix none)
-        grep '^tenferro-ad ' <<< "$tree"
-
-        cargo run --manifest-path "$manifest" --no-default-features
-        cargo run --manifest-path "$manifest"
-    done
-)
+python3 scripts/ci/check_forward_only.py
 ```
 
-Run the existing adapter suites with their default features.
+The script generates a separate Cargo workspace for each consumer using the
+tenferro versions from the root manifest. It checks each normal dependency
+tree and runs the same CPU f64 program with and without the adapter defaults.
+The [NN consumer](../../crates/tenferro-nn/tests/fixtures/forward_only.rs)
+checks the GELU tanh formula. The
+[special-functions consumer](../../crates/tenferro-special/tests/fixtures/forward_only.rs)
+checks `lgamma` against `ln Γ(1/2) = ln(π)/2` and `ln Γ(1) = 0`. Both
+programs use an absolute tolerance of `1e-15`.
+
+Run the adapter test suites in both configurations.
 
 ```bash
-cargo test -p tenferro-nn -p tenferro-special
+cargo test --profile ci --locked -p tenferro-nn -p tenferro-special
+cargo test --profile ci --locked -p tenferro-nn -p tenferro-special \
+  --no-default-features --features tenferro-cpu/dtype-f64
 ```

@@ -64,6 +64,16 @@ jobs:
         if: steps.ws.outputs.present == 'true'
         run: cargo test --profile ci $LOCKED --workspace
 
+      - name: Check standalone forward-only CPU consumers
+        if: steps.ws.outputs.present == 'true' && inputs.tenferro == 'release'
+        run: python3 scripts/ci/check_forward_only.py
+
+      - name: Test adapters with forward-only CPU f64
+        if: steps.ws.outputs.present == 'true' && inputs.tenferro == 'release'
+        run: >-
+          cargo test --profile ci $LOCKED -p tenferro-nn -p tenferro-special
+          --no-default-features --features tenferro-cpu/dtype-f64
+
       # Migrated tenferro extension crates keep `autodiff` and `tropical-gemm` opt-in.
       # Test and clippy them explicitly so AD rules, eager sessions, and optional tropical GEMM stay green.
       - name: cargo clippy migrated extensions (autodiff, tropical-gemm)

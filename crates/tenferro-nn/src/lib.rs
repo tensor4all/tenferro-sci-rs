@@ -29,8 +29,9 @@
 //! The default features enable the full CPU kernel set and `autodiff`, which
 //! exposes `EagerNnOps` and `semantic_ad_rules`. The AD rules for [`GeluTanh`]
 //! and [`Silu`] save the primal input `x` and emit derivatives over core ops.
-//! For forward-only CPU evaluation, disable this crate's default features
-//! and enable `dtype-f64` on your `tenferro-cpu` dependency for `F64` inputs.
+//! For forward-only CPU evaluation, disable this crate's default features.
+//! The CPU backend requires a dtype feature to build. Enable `dtype-f64` on
+//! your `tenferro-cpu` dependency for `F64` inputs.
 //!
 //! # Examples
 //!
