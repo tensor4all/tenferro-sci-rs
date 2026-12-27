@@ -241,9 +241,10 @@ fn workspace<'a, 'e, S: KrylovScalar>(
     Workspace::new(SolveBasis(basis), x, cx)
 }
 
-/// The number of elements, which bounds the dimension of any Krylov space.
+/// The number of elements, which bounds the dimension of any Krylov space. At
+/// least 1: krylov rejects a Krylov dimension of 0, also for an empty tensor.
 fn dimension<S: KrylovScalar>(x: &SolveVec<'_, '_, S>) -> usize {
-    x.vec.shape().iter().product()
+    x.vec.shape().iter().product::<usize>().max(1)
 }
 
 fn eigsolve<'a, 'e, S: KrylovScalar>(

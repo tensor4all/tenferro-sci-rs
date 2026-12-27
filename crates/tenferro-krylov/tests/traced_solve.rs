@@ -613,6 +613,25 @@ fn strided_inputs_are_packed_for_the_operator() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn an_empty_right_hand_side_has_an_empty_solution() -> TestResult {
+    let mut host = Host::serial();
+    let trace = TraceContext::new();
+    let theta = trace.from_vec_col_major(vec![0], Vec::<f64>::new())?;
+    let b = trace.from_vec_col_major(vec![0], Vec::<f64>::new())?;
+    for algorithm in [
+        LinearAlgorithm::from(Cg::new(10, 1e-12)),
+        Gmres::new(10, 10, 1e-12).into(),
+    ] {
+        let options = LinsolveOptions::default().algorithm(algorithm);
+        let (x, info) = trace.linsolve_with(&diagonal(), &[&theta], &b, &options)?;
+        let out = host.run(&[&x, &info.converged])?;
+        assert_eq!(out[0].shape(), &[0]);
+        assert_eq!(integer(&out[1]), 1);
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------------------------
