@@ -1,0 +1,484 @@
+# function,v,x,reason: inputs where SciPy 1.16.3 is wrong (parity only); each passes the mathematical check against mpmath. See docs/upstream-issues.md
+iv,0.0,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+kv,0.0,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.0,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,0.0,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+kv,0.0,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.0,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.0,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.0,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.0,700.0,AMOS range: leading exponent beyond 690
+kv,0.0,713.0,xsf shortcut kv = 0 for x > 710 (1 + abs(v))
+ive,0.0,1e+300,AMOS loses precision or gives up above 32767
+kve,0.0,1e+300,AMOS loses precision or gives up above 32767
+iv,0.5,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,0.5,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.5,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.5,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,0.5,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,0.5,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.5,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.5,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,0.5,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,0.5,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.5,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.5,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.5,700.0,AMOS range: leading exponent beyond 690
+kv,0.5,713.0,AMOS range: leading exponent beyond 690
+ive,0.5,1e+300,AMOS loses precision or gives up above 32767
+kve,0.5,1e+300,AMOS loses precision or gives up above 32767
+iv,-0.5,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-0.5,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,-0.5,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,-0.5,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-0.5,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-0.5,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,-0.5,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,-0.5,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-0.5,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,-0.5,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,-0.5,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,-0.5,700.0,AMOS range: leading exponent beyond 690
+kv,-0.5,713.0,AMOS range: leading exponent beyond 690
+ive,-0.5,1e+300,AMOS loses precision or gives up above 32767
+kve,-0.5,1e+300,AMOS loses precision or gives up above 32767
+iv,1.0,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,1.0,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,1.0,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,1.0,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,1.0,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,1.0,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,1.0,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,1.0,1e-205,SciPy iv returns 0 for a representable value
+kv,1.0,700.0,AMOS range: leading exponent beyond 690
+kv,1.0,713.0,AMOS range: leading exponent beyond 690
+ive,1.0,1e+300,AMOS loses precision or gives up above 32767
+kve,1.0,1e+300,AMOS loses precision or gives up above 32767
+iv,-1.0,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,-1.0,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-1.0,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-1.0,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-1.0,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,-1.0,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,-1.0,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-1.0,1e-205,SciPy iv returns 0 for a representable value
+kv,-1.0,700.0,AMOS range: leading exponent beyond 690
+kv,-1.0,713.0,AMOS range: leading exponent beyond 690
+ive,-1.0,1e+300,AMOS loses precision or gives up above 32767
+kve,-1.0,1e+300,AMOS loses precision or gives up above 32767
+iv,1.5,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,1.5,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,1.5,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,1.5,1e-205,SciPy iv returns 0 for a representable value
+ive,1.5,1e-205,AMOS range: leading exponent beyond 690
+kv,1.5,1e-205,AMOS range: leading exponent beyond 690
+kve,1.5,1e-205,AMOS range: leading exponent beyond 690
+kv,1.5,700.0,AMOS range: leading exponent beyond 690
+kv,1.5,713.0,AMOS range: leading exponent beyond 690
+ive,1.5,1e+300,AMOS loses precision or gives up above 32767
+kve,1.5,1e+300,AMOS loses precision or gives up above 32767
+iv,-1.5,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-1.5,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-1.5,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-1.5,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-1.5,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-1.5,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-1.5,1e-205,AMOS range: leading exponent beyond 690
+kv,-1.5,1e-205,AMOS range: leading exponent beyond 690
+kve,-1.5,1e-205,AMOS range: leading exponent beyond 690
+kv,-1.5,700.0,AMOS range: leading exponent beyond 690
+kv,-1.5,713.0,AMOS range: leading exponent beyond 690
+ive,-1.5,1e+300,AMOS loses precision or gives up above 32767
+kve,-1.5,1e+300,AMOS loses precision or gives up above 32767
+iv,2.0,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,2.0,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,2.0,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+kv,2.0,700.0,AMOS range: leading exponent beyond 690
+kv,2.0,713.0,AMOS range: leading exponent beyond 690
+ive,2.0,1e+300,AMOS loses precision or gives up above 32767
+kve,2.0,1e+300,AMOS loses precision or gives up above 32767
+iv,-2.0,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,-2.0,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,-2.0,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+kv,-2.0,700.0,AMOS range: leading exponent beyond 690
+kv,-2.0,713.0,AMOS range: leading exponent beyond 690
+ive,-2.0,1e+300,AMOS loses precision or gives up above 32767
+kve,-2.0,1e+300,AMOS loses precision or gives up above 32767
+iv,2.5,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,2.5,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,2.5,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+kv,2.5,700.0,AMOS range: leading exponent beyond 690
+kv,2.5,713.0,AMOS range: leading exponent beyond 690
+ive,2.5,1e+300,AMOS loses precision or gives up above 32767
+kve,2.5,1e+300,AMOS loses precision or gives up above 32767
+iv,-2.5,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-2.5,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-2.5,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-2.5,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-2.5,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-2.5,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-2.5,1e-205,AMOS range: leading exponent beyond 690
+kv,-2.5,700.0,AMOS range: leading exponent beyond 690
+kv,-2.5,713.0,AMOS range: leading exponent beyond 690
+ive,-2.5,1e+300,AMOS loses precision or gives up above 32767
+kve,-2.5,1e+300,AMOS loses precision or gives up above 32767
+iv,3.7,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,3.7,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,3.7,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+kv,3.7,700.0,AMOS range: leading exponent beyond 690
+kv,3.7,713.0,AMOS range: leading exponent beyond 690
+ive,3.7,1e+300,AMOS loses precision or gives up above 32767
+kve,3.7,1e+300,AMOS loses precision or gives up above 32767
+iv,-3.7,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-3.7,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-3.7,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-3.7,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-3.7,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-3.7,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-3.7,1e-205,AMOS range: leading exponent beyond 690
+kv,-3.7,700.0,AMOS range: leading exponent beyond 690
+kv,-3.7,713.0,AMOS range: leading exponent beyond 690
+ive,-3.7,1e+300,AMOS loses precision or gives up above 32767
+kve,-3.7,1e+300,AMOS loses precision or gives up above 32767
+iv,10.25,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,10.25,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,10.25,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+kv,10.25,700.0,AMOS range: leading exponent beyond 690
+kv,10.25,713.0,AMOS range: leading exponent beyond 690
+ive,10.25,1e+300,AMOS loses precision or gives up above 32767
+kve,10.25,1e+300,AMOS loses precision or gives up above 32767
+iv,-10.25,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-10.25,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-10.25,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-10.25,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-10.25,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-10.25,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-10.25,1e-205,AMOS range: leading exponent beyond 690
+ive,-10.25,1e-50,AMOS range: leading exponent beyond 690
+kv,-10.25,700.0,AMOS range: leading exponent beyond 690
+kv,-10.25,713.0,AMOS range: leading exponent beyond 690
+ive,-10.25,1e+300,AMOS loses precision or gives up above 32767
+kve,-10.25,1e+300,AMOS loses precision or gives up above 32767
+iv,30.0,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,30.0,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,30.0,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+kv,30.0,700.0,AMOS range: leading exponent beyond 690
+kv,30.0,713.0,AMOS range: leading exponent beyond 690
+ive,30.0,1e+300,AMOS loses precision or gives up above 32767
+kve,30.0,1e+300,AMOS loses precision or gives up above 32767
+iv,-30.0,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,-30.0,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,-30.0,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+kv,-30.0,700.0,AMOS range: leading exponent beyond 690
+kv,-30.0,713.0,AMOS range: leading exponent beyond 690
+ive,-30.0,1e+300,AMOS loses precision or gives up above 32767
+kve,-30.0,1e+300,AMOS loses precision or gives up above 32767
+iv,49.9,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,49.9,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,49.9,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+kv,49.9,700.0,AMOS range: leading exponent beyond 690
+kv,49.9,713.0,AMOS range: leading exponent beyond 690
+ive,49.9,1e+300,AMOS loses precision or gives up above 32767
+kve,49.9,1e+300,AMOS loses precision or gives up above 32767
+iv,50.0,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,50.0,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,50.0,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+kv,50.0,700.0,AMOS range: leading exponent beyond 690
+kv,50.0,713.0,AMOS range: leading exponent beyond 690
+ive,50.0,1e+300,AMOS loses precision or gives up above 32767
+kve,50.0,1e+300,AMOS loses precision or gives up above 32767
+kv,50.5,700.0,AMOS range: leading exponent beyond 690
+iv,50.5,713.0,SciPy iv returns inf for a finite value
+kv,50.5,713.0,AMOS range: leading exponent beyond 690
+iv,50.5,1e+300,Cephes iv: overflow inside the uniform expansion
+ive,50.5,1e+300,AMOS loses precision or gives up above 32767
+kve,50.5,1e+300,AMOS loses precision or gives up above 32767
+ive,-50.5,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-50.5,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-50.5,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-50.5,1e-205,AMOS range: leading exponent beyond 690
+ive,-50.5,1e-50,AMOS range: leading exponent beyond 690
+ive,-50.5,1e-10,AMOS range: leading exponent beyond 690
+kv,-50.5,700.0,AMOS range: leading exponent beyond 690
+iv,-50.5,713.0,SciPy iv returns inf for a finite value
+kv,-50.5,713.0,AMOS range: leading exponent beyond 690
+iv,-50.5,1e+300,Cephes iv: overflow inside the uniform expansion
+ive,-50.5,1e+300,AMOS loses precision or gives up above 32767
+kve,-50.5,1e+300,AMOS loses precision or gives up above 32767
+ive,-60.5,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-60.5,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-60.5,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-60.5,1e-205,AMOS range: leading exponent beyond 690
+ive,-60.5,1e-50,AMOS range: leading exponent beyond 690
+ive,-60.5,1e-10,AMOS range: leading exponent beyond 690
+iv,-60.5,713.0,SciPy iv returns inf for a finite value
+kv,-60.5,713.0,AMOS range: leading exponent beyond 690
+iv,-60.5,1e+300,Cephes iv: overflow inside the uniform expansion
+ive,-60.5,1e+300,AMOS loses precision or gives up above 32767
+kve,-60.5,1e+300,AMOS loses precision or gives up above 32767
+kv,100.0,713.0,AMOS range: leading exponent beyond 690
+iv,100.0,1e+300,Cephes iv: overflow inside the uniform expansion
+ive,100.0,1e+300,AMOS loses precision or gives up above 32767
+kve,100.0,1e+300,AMOS loses precision or gives up above 32767
+kv,100.5,713.0,AMOS range: leading exponent beyond 690
+iv,100.5,1e+300,Cephes iv: overflow inside the uniform expansion
+ive,100.5,1e+300,AMOS loses precision or gives up above 32767
+kve,100.5,1e+300,AMOS loses precision or gives up above 32767
+kv,101.0,713.0,AMOS range: leading exponent beyond 690
+iv,101.0,1e+300,Cephes iv: overflow inside the uniform expansion
+ive,101.0,1e+300,AMOS loses precision or gives up above 32767
+kve,101.0,1e+300,AMOS loses precision or gives up above 32767
+ive,-101.5,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-101.5,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-101.5,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-101.5,1e-205,AMOS range: leading exponent beyond 690
+ive,-101.5,1e-50,AMOS range: leading exponent beyond 690
+ive,-101.5,1e-10,AMOS range: leading exponent beyond 690
+ive,-101.5,0.001,AMOS range: leading exponent beyond 690
+kv,-101.5,713.0,AMOS range: leading exponent beyond 690
+iv,-101.5,1e+300,Cephes iv: overflow inside the uniform expansion
+ive,-101.5,1e+300,AMOS loses precision or gives up above 32767
+kve,-101.5,1e+300,AMOS loses precision or gives up above 32767
+ive,171.5,1.9999999999999998,AMOS range: leading exponent beyond 690
+kv,171.5,1.9999999999999998,AMOS range: leading exponent beyond 690
+ive,171.5,2.0,AMOS range: leading exponent beyond 690
+kv,171.5,2.0,AMOS range: leading exponent beyond 690
+ive,171.5,2.0000000000000004,AMOS range: leading exponent beyond 690
+kv,171.5,2.0000000000000004,AMOS range: leading exponent beyond 690
+iv,171.5,1e+300,Cephes iv: overflow inside the uniform expansion
+ive,171.5,1e+300,AMOS loses precision or gives up above 32767
+kve,171.5,1e+300,AMOS loses precision or gives up above 32767
+iv,230.0,1e+300,Cephes iv: overflow inside the uniform expansion
+ive,230.0,1e+300,AMOS loses precision or gives up above 32767
+kve,230.0,1e+300,AMOS loses precision or gives up above 32767
+ive,-230.5,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-230.5,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-230.5,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-230.5,1e-205,AMOS range: leading exponent beyond 690
+ive,-230.5,1e-50,AMOS range: leading exponent beyond 690
+ive,-230.5,1e-10,AMOS range: leading exponent beyond 690
+ive,-230.5,0.001,AMOS range: leading exponent beyond 690
+ive,-230.5,0.5,AMOS range: leading exponent beyond 690
+ive,-230.5,1.0,AMOS range: leading exponent beyond 690
+ive,-230.5,1.9999999999999998,AMOS range: leading exponent beyond 690
+ive,-230.5,2.0,AMOS range: leading exponent beyond 690
+ive,-230.5,2.0000000000000004,AMOS range: leading exponent beyond 690
+ive,-230.5,5.0,AMOS range: leading exponent beyond 690
+iv,-230.5,1e+300,Cephes iv: overflow inside the uniform expansion
+ive,-230.5,1e+300,AMOS loses precision or gives up above 32767
+kve,-230.5,1e+300,AMOS loses precision or gives up above 32767
+iv,999.75,1e+300,Cephes iv: overflow inside the uniform expansion
+ive,999.75,1e+300,AMOS loses precision or gives up above 32767
+kve,999.75,1e+300,AMOS loses precision or gives up above 32767
+iv,1000.5,1e+300,Cephes iv: overflow inside the uniform expansion
+ive,1000.5,1e+300,AMOS loses precision or gives up above 32767
+kve,1000.5,1e+300,AMOS loses precision or gives up above 32767
+iv,1.0000000009313226,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,1.0000000009313226,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,1.0000000009313226,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,1.0000000009313226,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,1.0000000009313226,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,1.0000000009313226,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,1.0000000009313226,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,1.0000000009313226,1e-205,SciPy iv returns 0 for a representable value
+kv,1.0000000009313226,700.0,AMOS range: leading exponent beyond 690
+kv,1.0000000009313226,713.0,AMOS range: leading exponent beyond 690
+ive,1.0000000009313226,1e+300,AMOS loses precision or gives up above 32767
+kve,1.0000000009313226,1e+300,AMOS loses precision or gives up above 32767
+iv,-2.0000000000009095,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-2.0000000000009095,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-2.0000000000009095,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-2.0000000000009095,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-2.0000000000009095,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-2.0000000000009095,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-2.0000000000009095,1e-205,AMOS range: leading exponent beyond 690
+kv,-2.0000000000009095,700.0,AMOS range: leading exponent beyond 690
+kv,-2.0000000000009095,713.0,AMOS range: leading exponent beyond 690
+ive,-2.0000000000009095,1e+300,AMOS loses precision or gives up above 32767
+kve,-2.0000000000009095,1e+300,AMOS loses precision or gives up above 32767
+iv,0.5000000000000284,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,0.5000000000000284,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.5000000000000284,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.5000000000000284,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,0.5000000000000284,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,0.5000000000000284,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.5000000000000284,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.5000000000000284,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,0.5000000000000284,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,0.5000000000000284,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.5000000000000284,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.5000000000000284,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.5000000000000284,700.0,AMOS range: leading exponent beyond 690
+kv,0.5000000000000284,713.0,AMOS range: leading exponent beyond 690
+ive,0.5000000000000284,1e+300,AMOS loses precision or gives up above 32767
+kve,0.5000000000000284,1e+300,AMOS loses precision or gives up above 32767
+iv,-2.999999999999943,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-2.999999999999943,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-2.999999999999943,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-2.999999999999943,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-2.999999999999943,2.2250738585072014e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-2.999999999999943,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-2.999999999999943,1e-205,AMOS range: leading exponent beyond 690
+kv,-2.999999999999943,700.0,AMOS range: leading exponent beyond 690
+kv,-2.999999999999943,713.0,AMOS range: leading exponent beyond 690
+ive,-2.999999999999943,1e+300,AMOS loses precision or gives up above 32767
+kve,-2.999999999999943,1e+300,AMOS loses precision or gives up above 32767
+iv,1e-300,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,1e-300,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,1e-300,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,1e-300,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,1e-300,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,1e-300,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,1e-300,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,1e-300,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,1e-300,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,1e-300,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,1e-300,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,1e-300,700.0,AMOS range: leading exponent beyond 690
+kv,1e-300,713.0,xsf shortcut kv = 0 for x > 710 (1 + abs(v))
+ive,1e-300,1e+300,AMOS loses precision or gives up above 32767
+kve,1e-300,1e+300,AMOS loses precision or gives up above 32767
+iv,-1e-20,5e-324,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-1e-20,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,-1e-20,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,-1e-20,5e-324,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-1e-20,1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-1e-20,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,-1e-20,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,-1e-20,1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-1e-20,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,-1e-20,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,-1e-20,2.2250738585072014e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,-1e-20,700.0,AMOS range: leading exponent beyond 690
+kv,-1e-20,713.0,xsf shortcut kv = 0 for x > 710 (1 + abs(v))
+ive,-1e-20,1e+300,AMOS loses precision or gives up above 32767
+kve,-1e-20,1e+300,AMOS loses precision or gives up above 32767
+kv,37.5,703.125,AMOS range: leading exponent beyond 690
+ive,-1000.5,662.7434193,ive K term lost: exp(-2x) underflows
+kve,10000.0,100000000.0,AMOS loses precision or gives up above 32767
+ive,-10000.5,6627.434193,AMOS range: leading exponent beyond 690
+ive,-10000.5,6927.434193,AMOS range: leading exponent beyond 690
+ive,-10000.5,10000.0,AMOS range: leading exponent beyond 690
+kve,-10000.5,100000000.0,AMOS loses precision or gives up above 32767
+ive,100000.0,10000000000.0,AMOS loses precision or gives up above 32767
+kve,100000.0,10000000000.0,AMOS loses precision or gives up above 32767
+ive,-100000.5,66274.34193000001,AMOS loses precision or gives up above 32767
+ive,-100000.5,66574.34193000001,AMOS loses precision or gives up above 32767
+ive,-100000.5,100000.0,AMOS loses precision or gives up above 32767
+ive,-100000.5,10000000000.0,AMOS loses precision or gives up above 32767
+kve,-100000.5,10000000000.0,AMOS loses precision or gives up above 32767
+ive,1000000.0,1000000000000.0,AMOS loses precision or gives up above 32767
+kve,1000000.0,1000000000000.0,AMOS loses precision or gives up above 32767
+ive,-1000000.5,662743.4193000001,AMOS loses precision or gives up above 32767
+ive,-1000000.5,663043.4193000001,AMOS loses precision or gives up above 32767
+ive,-1000000.5,1000000.0,AMOS loses precision or gives up above 32767
+ive,-1000000.5,1000000000000.0,AMOS loses precision or gives up above 32767
+kve,-1000000.5,1000000000000.0,AMOS loses precision or gives up above 32767
+iv,0.0,-1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,1.0,-1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,1.0,-1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,-1.0,-1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-1.0,-1e-310,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,2.0,-1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,7.0,-1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+iv,-8.0,-1e-310,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,-55.995036052827174,2.5763897487767474e-07,AMOS range: leading exponent beyond 690
+ive,-56.488228858524835,7.06744308575119e-06,AMOS range: leading exponent beyond 690
+ive,54.28778375429991,5.2578954900300525e-05,AMOS range: leading exponent beyond 690
+ive,-54.086123357206844,3.5130035152757137e-06,AMOS range: leading exponent beyond 690
+ive,356.9018332424903,39.26488730277046,AMOS range: leading exponent beyond 690
+kv,0.0,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.0,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,0.3,2.2250738585072011e-305,SciPy iv returns 0 for a representable value
+ive,0.3,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.3,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.3,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,0.3,2.2250738585072014e-305,SciPy iv returns 0 for a representable value
+iv,0.3,3.337610787760802e-305,SciPy iv returns 0 for a representable value
+ive,-0.3,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,-0.3,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,-0.3,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,1.0,2.2250738585072011e-305,SciPy iv returns 0 for a representable value
+ive,1.0,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,1.0,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,1.0,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,1.0,2.2250738585072014e-305,SciPy iv returns 0 for a representable value
+ive,1.0,2.2250738585072014e-305,AMOS range: leading exponent beyond 690
+iv,1.0,3.337610787760802e-305,SciPy iv returns 0 for a representable value
+ive,1.0,3.337610787760802e-305,AMOS range: leading exponent beyond 690
+ive,-1.5,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-1.5,2.2250738585072014e-305,AMOS range: leading exponent beyond 690
+ive,-1.5,3.337610787760802e-305,AMOS range: leading exponent beyond 690
+ive,-10.25,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-10.25,2.2250738585072014e-305,AMOS range: leading exponent beyond 690
+ive,-10.25,3.337610787760802e-305,AMOS range: leading exponent beyond 690
+ive,-101.5,2.2250738585072011e-305,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-101.5,2.2250738585072014e-305,AMOS range: leading exponent beyond 690
+ive,-101.5,3.337610787760802e-305,AMOS range: leading exponent beyond 690
+ive,32766.5,100000000.0,AMOS loses precision or gives up above 32767
+kve,32766.5,100000000.0,AMOS loses precision or gives up above 32767
+ive,32767.5,100000000.0,AMOS loses precision or gives up above 32767
+kve,32767.5,100000000.0,AMOS loses precision or gives up above 32767
+ive,-32766.5,1.0,AMOS range: leading exponent beyond 690
+ive,-32766.5,20000.0,AMOS range: leading exponent beyond 690
+ive,-32766.5,32000.0,AMOS range: leading exponent beyond 690
+ive,-32766.5,100000000.0,AMOS loses precision or gives up above 32767
+kve,-32766.5,100000000.0,AMOS loses precision or gives up above 32767
+ive,-32767.5,1.0,AMOS loses precision or gives up above 32767
+ive,-32767.5,20000.0,AMOS loses precision or gives up above 32767
+ive,-32767.5,32000.0,AMOS loses precision or gives up above 32767
+ive,-32767.5,100000000.0,AMOS loses precision or gives up above 32767
+kve,-32767.5,100000000.0,AMOS loses precision or gives up above 32767
+iv,3.7,2.78538205461516e-81,SciPy iv returns 0 for a representable value
+iv,3.7,2.7853876253848397e-81,SciPy iv returns 0 for a representable value
+iv,30.0,2.26507846491927e-09,SciPy iv returns 0 for a representable value
+iv,30.0,2.26508299508073e-09,SciPy iv returns 0 for a representable value
+ive,-700.5,189.026553973257,AMOS range: leading exponent beyond 690
+ive,-700.5,189.026932026743,AMOS range: leading exponent beyond 690
+ive,-2000.5,983.090502908514,AMOS range: leading exponent beyond 690
+ive,-2000.5,983.0924690914859,AMOS range: leading exponent beyond 690
+ive,-2000.5,1743.8776561206,AMOS range: leading exponent beyond 690
+ive,-2000.5,1743.8811438793998,AMOS range: leading exponent beyond 690
+ive,50.0,9e+149,AMOS loses precision or gives up above 32767
+kve,50.0,9e+149,AMOS loses precision or gives up above 32767
+ive,50.0,1.1e+150,AMOS loses precision or gives up above 32767
+kve,50.0,1.1e+150,AMOS loses precision or gives up above 32767
+ive,50.5,9e+149,AMOS loses precision or gives up above 32767
+kve,50.5,9e+149,AMOS loses precision or gives up above 32767
+ive,50.5,1.1e+150,AMOS loses precision or gives up above 32767
+kve,50.5,1.1e+150,AMOS loses precision or gives up above 32767
+ive,100.0,9e+149,AMOS loses precision or gives up above 32767
+kve,100.0,9e+149,AMOS loses precision or gives up above 32767
+ive,100.0,1.1e+150,AMOS loses precision or gives up above 32767
+kve,100.0,1.1e+150,AMOS loses precision or gives up above 32767
+ive,1000.5,9e+149,AMOS loses precision or gives up above 32767
+kve,1000.5,9e+149,AMOS loses precision or gives up above 32767
+ive,1000.5,1.1e+150,AMOS loses precision or gives up above 32767
+kve,1000.5,1.1e+150,AMOS loses precision or gives up above 32767
+ive,-600.5,400.0,ive K term lost: exp(-2x) underflows
+ive,-620.5,400.0,ive K term lost: exp(-2x) underflows
+ive,-1000.5,353.999,AMOS range: leading exponent beyond 690
+kv,-1000.5,353.999,AMOS range: leading exponent beyond 690
+ive,-1000.5,354.001,AMOS range: leading exponent beyond 690
+kv,-1000.5,354.001,AMOS range: leading exponent beyond 690
+ive,-1000.5,400.0,AMOS range: leading exponent beyond 690
+iv,0.5,4.4501477170144023e-308,SciPy iv at a subnormal x (NaN or 0 or inf)
+ive,0.5,4.4501477170144023e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.5,4.4501477170144023e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.5,4.4501477170144023e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+iv,0.5,4.450147717014403e-308,SciPy iv returns 0 for a representable value
+ive,0.5,4.450147717014403e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,0.5,4.450147717014403e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,0.5,4.450147717014403e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-0.5,4.4501477170144023e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,-0.5,4.4501477170144023e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,-0.5,4.4501477170144023e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,-0.5,4.450147717014403e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,-0.5,4.450147717014403e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,-0.5,4.450147717014403e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,1e-300,4.4501477170144023e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,1e-300,4.4501477170144023e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,1e-300,4.4501477170144023e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+ive,1e-300,4.450147717014403e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kv,1e-300,4.450147717014403e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE
+kve,1e-300,4.450147717014403e-308,AMOS rejects abs(x) < 1000 MIN_POSITIVE

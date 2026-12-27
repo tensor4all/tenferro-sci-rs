@@ -3,6 +3,7 @@ name: checks
 # Reusable job run by ci.yml (released tenferro) and upstream-main.yml
 # (tenferro-rs main branch). Every step skips while the repository has no
 # root Cargo.toml; the first PR that adds a crate makes them run.
+# The reference-data checks are not here: see reference-checks.yml.
 on:
   workflow_call:
     inputs:
@@ -203,23 +204,19 @@ jobs:
           set -o pipefail
           cargo metadata --locked --format-version 1 --no-deps | python3 scripts/check_package_metadata.py
 
-      # `tsci-interpolate` depends on `tsci-optimize`, which is not on crates.io. cargo resolves such a dependency
-      # from the packages of the same `cargo package` call, but only if their manifests allow publishing. The
-      # committed `publish = false` stays the guard against publishing; only this checkout drops it (hence
-      # `--allow-dirty` below), and nothing here uploads.
-      - name: Allow packaging of inter-dependent cores in this checkout
-        run: sed -i '/^publish = false$/d' crates/*/Cargo.toml
-
-      - name: cargo package workspace without verification
-        run: cargo package --locked --allow-dirty --workspace --no-verify
-
-      # One call, so that tsci-interpolate resolves tsci-optimize and tenferro-ext-tropical resolves
-      # tenferro-einsum from the packages of the same call.
-      - name: Verify the core and migrated extension packages
-        run: >-
-          cargo package --locked --allow-dirty
-          -p tsci-specials -p tsci-optimize -p tsci-interpolate -p tsci-integrate
-          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
+      # Package together so Cargo can resolve inter-dependent crates from the same invocation.
+      - name: Verify all publishable workspace packages
+        shell: bash
+        env:
+          CARGO_BUILD_JOBS: 4
+        run: |
+          packages=$(cargo metadata --locked --format-version 1 --no-deps |
+            jq -er '.packages[] | select(.publish != []) | .name')
+          args=()
+          while IFS= read -r package; do
+            args+=(-p "$package")
+          done <<< "$packages"
+          cargo package --locked "${args[@]}"
 
       - name: List packaged files and record archive sizes
         shell: bash
@@ -229,7 +226,7 @@ jobs:
           for package in tsci-specials tsci-optimize tsci-interpolate tsci-integrate; do
             echo "## $package packaged files"
             files="target/package/${package}-files.txt"
-            cargo package --locked --allow-dirty -p "$package" --list | tee "$files"
+            cargo package --locked -p "$package" --list | tee "$files"
             case "$package" in
               tsci-specials)
                 if grep -q '^tests/' "$files"; then
@@ -284,272 +281,6 @@ jobs:
       - name: Require that every suite ran tests
         run: python3 scripts/assert_tests_ran.py test.log crates/tsci-specials/tests
 
-  incomplete-beta-reference:
-    name: incomplete beta reference data (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check mathematical fixtures and SciPy parity
-        run: uv run scripts/gen_incomplete_beta_reference.py --check
-      - name: Check independently generated quadrature constants
-        run: uv run scripts/gen_incomplete_beta_quadrature.py --check
-      - name: Check the oracle against positive binomial sums
-        run: uv run scripts/gen_incomplete_beta_reference.py --self-test
-
-  chi-square-reference:
-    name: chi-square reference data (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check mathematical fixtures and separate SciPy parity
-        run: uv run scripts/gen_chi_square_reference.py --check
-      - name: Check the oracle against independent integral and Poisson identities
-        run: uv run scripts/gen_chi_square_reference.py --self-test
-
-  kolmogorov-reference:
-    name: Kolmogorov/Smirnov reference data (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check mathematical fixtures and separate SciPy parity
-        run: uv run scripts/gen_kolmogorov_reference.py --check
-      - name: Check the oracle against closed forms, both theta series and the full sum
-        run: uv run scripts/gen_kolmogorov_reference.py --self-test
-
-  student-t-reference:
-    name: Student's t reference data (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check mathematical fixtures and separate SciPy parity
-        run: uv run scripts/gen_student_t_reference.py --check
-      - name: Check the oracle against closed forms at df = 1, 2, 4
-        run: uv run scripts/gen_student_t_reference.py --self-test
-
-  tsci-specials-convenience-reference:
-    name: tsci-specials convenience references (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check the mathematical fixtures and SciPy parity
-        run: uv run scripts/gen_specials_convenience_reference.py --check
-
-  extra-specials-reference:
-    name: polygamma and extra-special reference data (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check mathematical references and separate SciPy parity
-        run: uv run scripts/gen_extra_specials_reference.py --check
-
-  tsci-specials-legendre-reference:
-    name: tsci-specials Legendre and spherical reference data (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check mpmath values and SciPy all/single parity
-        run: uv run scripts/gen_legendre_spherical_reference.py --check
-
-  gauss-roots-reference:
-    name: Gauss quadrature references (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check mpmath roots, exact moments and separate SciPy parity
-        run: uv run scripts/gen_gauss_roots_reference.py --check
-      - name: Verify the comparison helper rejects wrong values
-        run: uv run scripts/gen_gauss_roots_reference.py --self-test
-
-  tsci-integrate-quad-reference:
-    name: tsci-integrate quad reference data (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check quad, fixed_quad and newton_cotes references (SciPy parity and mpmath truth)
-        run: uv run scripts/gen_integrate_quad_reference.py --check
-      - name: Check nquad, dblquad and tplquad references (SciPy parity per level and mpmath truth)
-        run: uv run scripts/gen_integrate_nquad_reference.py --check
-
-  tsci-integrate-kronrod-reference:
-    name: tsci-integrate Gauss-Kronrod references (mpmath and static rules)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check the mpmath references (two precisions, exactness) and SciPy Gauss parity
-        run: uv run scripts/gen_integrate_kronrod_reference.py --check
-      - name: Check the imported QUADPACK and tensor4all-rs static rules against mpmath
-        run: uv run scripts/gen_integrate_kronrod_static_reference.py --check
-
-  tsci-integrate-kronrod-host-output:
-    name: Gauss-Kronrod host snapshot (${{ matrix.os }})
-    if: inputs.tenferro == 'release'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: kronrod-host-${{ matrix.os }}
-      - name: Record host and Rust version
-        run: |
-          uname -a > host.txt
-          rustc --version >> host.txt
-      - name: Generate the selected rules
-        run: cargo run --locked -p tsci-integrate --example kronrod_host_snapshot > snapshot.csv
-      - uses: actions/upload-artifact@v7
-        with:
-          name: kronrod-host-${{ matrix.os }}
-          path: |
-            host.txt
-            snapshot.csv
-          if-no-files-found: error
-
-  tsci-integrate-kronrod-host-parity:
-    name: Gauss-Kronrod cross-host parity
-    if: inputs.tenferro == 'release'
-    needs: tsci-integrate-kronrod-host-output
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: kronrod-host-*
-          path: host-results
-          merge-multiple: false
-      - name: Compare host outputs and report measured spread
-        run: >-
-          python3 scripts/check_integrate_kronrod_host_parity.py
-          host-results/kronrod-host-ubuntu-24.04/snapshot.csv
-          host-results/kronrod-host-macos-latest/snapshot.csv
-          host-results/kronrod-host-ubuntu-24.04/host.txt
-          host-results/kronrod-host-macos-latest/host.txt
-
-  # The committed SciPy reference data of crates/tsci-optimize is regenerated with the versions pinned in each script's inline
-  # metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12; mpmath 1.3.0 for the L-BFGS and BFGS data) and compared; nothing is written.
-  # Counts, termination and metadata compare exactly. Float comparisons use each script's documented calibrated tolerance:
-  # line search 1e-12 relative; unbounded L-BFGS and BFGS 1e-6 per component; bounded L-BFGS-B 1e-8 per component scaled by
-  # max(1, |a|, |b|); nonlinear CG 1e-8 scaled by max(1, |a|, |b|) on final values and on each run's line-search comparison
-  # prefix. The scripts report their comparison result and any out-of-bound components.
-  # setup-uv publishes no floating major tag any more, hence the exact version.
-  tsci-optimize-reference:
-    name: tsci-optimize reference data (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: astral-sh/setup-uv@v10.4.0
-
-      - name: Compare the regenerated line-search data with the committed CSVs
-        run: uv run scripts/gen_minimize_linesearch_reference.py --check
-
-      # The L-BFGS data: counts, termination, messages and options exactly; SciPy's trajectory columns within
-      # SCIPY_REPRO_RTOL = 1e-6 per component relative to max(|a|, |b|, the run's scale), on each run's comparison prefix
-      # (prefixes and caps keep PREFIX_MARGIN = 2 below the smallest first-outside index observed); a "bounds on this
-      # platform" section fails a prefix or cap that no longer holds here.
-      - name: Compare the regenerated L-BFGS data with the committed CSVs
-        run: uv run scripts/gen_minimize_lbfgs_reference.py --check
-
-      - name: Compare the regenerated bounded L-BFGS-B data with the committed CSVs
-        run: uv run scripts/gen_minimize_lbfgsb_reference.py --check
-
-      # The BFGS data: counts, termination, messages and options exactly; SciPy's recorded float states (x, f, g, p and the
-      # per-step H_k, s, y, H_k+1, g_k+1, p_k+1) within SCIPY_REPRO_RTOL = 1e-6 per component relative to the run's scale on each
-      # run's comparison prefix (the final scalars of runs.csv against the run's largest |x|, |f|, |g|); the drift past the
-      # prefix is reported, never failing, because the Rust per-step replay compares against the committed states.
-      - name: Compare the regenerated BFGS data with the committed CSVs
-        run: uv run scripts/gen_minimize_bfgs_reference.py --check
-
-      # Nelder–Mead compares options and counts exactly and recorded points/values at 2e-12 relative to max(1, |a|, |b|).
-      - name: Compare the regenerated Nelder–Mead data with the committed CSVs
-        run: uv run scripts/gen_minimize_nelder_mead_reference.py --check
-
-      # Powell compares status/nit/nallvecs and non-entropy nfev exactly, fun within 1e-8, and
-      # x/direc/allvecs within 1e-6 scaled by max(1, |a|, |b|); entropy_unbounded uses 1e-4 on
-      # x[1:]/direc[:,1:] and 0.4 relative on nfev, and entropy_bounded uses 1e-2 on x[1:], 1e-5
-      # on fun, 0.4 relative on nfev, and skips direc as recorded in tests/data/powell/README.md.
-      - name: Compare the regenerated Powell data with the committed CSVs
-        run: uv run scripts/gen_minimize_powell_reference.py --check
-
-      # TNC compares status/return code/message exactly, final x within 2e-3, fun within 1e-8
-      # (numerical-gradient 1e-6), grad within 1e-2, analytic counts exactly, and numerical-gradient
-      # nit/nfev within 25% as recorded in tests/data/tnc/README.md.
-      - name: Compare the regenerated TNC data with the committed CSVs
-        run: uv run scripts/gen_minimize_tnc_reference.py --check
-
-      - name: Compare the regenerated CG data with the committed CSVs
-        run: uv run scripts/gen_minimize_cg_reference.py --check
-
-      # The zoom line-search data (scalar_search_wolfe2): ids, options, warnings, reasons, parity classes, call counts, the order and
-      # kind of every request, the zoom state and the None-ness of every column exactly; every other float within one calibrated
-      # constant, SCIPY_REPRO_RTOL = 1e-12 relative (phi' of line runs: max(1e-12 |phi'|, 4 n eps dphi_scale)); the observed maximum
-      # per column is printed. The frozen BFGS inputs (bfgs42_inputs.csv) are read, never regenerated. A run whose request sequence
-      # differs on this platform moves to parity = outcome with the reason in its note; the constant is never loosened.
-      - name: Compare the regenerated zoom line-search data with the committed CSVs
-        run: uv run scripts/gen_minimize_zoom_reference.py --check
-
-      - name: Compare the regenerated Newton-CG data with the committed CSVs
-        run: uv run scripts/gen_minimize_newton_cg_reference.py --check
-
-      - name: Compare the regenerated MINPACK least-squares data with the committed CSVs
-        run: uv run scripts/gen_minpack_least_squares_reference.py --check
-
-      - name: Compare the regenerated MINPACK root data with the committed CSVs
-        run: uv run scripts/gen_minpack_root_reference.py --check
-
-      # The trf/dogbox table: status, nfev and njev exact; floats compared at the generator's
-      # SCIPY_REPRO_RTOL = 1e-7, SCIPY_REPRO_ATOL = 1e-12 plus recorded RUNS_EXCEPTIONS; Rust tests state their own tolerances.
-      - name: Compare the regenerated trf/dogbox least-squares data with the committed CSVs
-        run: uv run scripts/gen_least_squares_trf_reference.py --check
-
-      - name: Compare the regenerated curve_fit data with the committed CSVs
-        run: uv run scripts/gen_curve_fit_reference.py --check
-
-      # The scalar root runs use SciPy's smooth APS collection and scalar
-      # Newton tests. Method/status/count/request structure is exact; float
-      # inputs, values and roots are compared at the committed 1e-12 relative
-      # tolerance. The separate mpmath root is checked at two precisions by
-      # the generator itself.
-      - name: Compare the regenerated scalar-root data with the committed CSVs
-        run: uv run scripts/gen_root_scalar_reference.py --check
-
-      # The scalar minimizers and downhill bracketer replay SciPy's
-      # TestOptimizeScalar/TestBracket cases. Request order and status/count
-      # fields are exact; float iterates and results use 1e-12 relative.
-      - name: Compare the regenerated scalar-minimization data with the committed CSVs
-        run: uv run scripts/gen_minimize_scalar_reference.py --check
-
-      - name: Compare the regenerated finite-difference data with the committed CSVs
-        run: uv run scripts/gen_approx_derivative_reference.py --check
-
-      # linear_sum_assignment: outcome, assignment and row-order total exactly.
-      - name: Compare the regenerated linear_sum_assignment data with the committed CSV
-        run: uv run scripts/gen_linear_sum_assignment_reference.py --check
-
   # tsci-optimize must stay pure Rust at build time (REPOSITORY_RULES: no C, C++ or Fortran build dependency). colmat is pinned with
   # default-features = false because its default `npy` feature pulls npyz -> ... -> psm -> cc; Cargo unions features across the workspace, and
   # `cargo tree -p tsci-optimize` does not see a sibling crate's features, so the tree is taken with --workspace: any member that enables colmat's defaults
@@ -585,42 +316,6 @@ jobs:
       - name: Test the shared reference-data helpers
         run: uv run scripts/test_reference_data.py
 
-  # The committed SciPy reference data of crates/tsci-interpolate (scipy.interpolate.AAA) is regenerated with the versions pinned in the
-  # script's inline metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12) and compared; nothing is written. The inputs, the options and
-  # the structure of every outcome (counts, error messages, warnings; for the rounding-level rows only the input, options, status and
-  # samples kept) must match exactly, SciPy's float values within 1e-6 relative
-  # (1e-9 absolute), except 13 recorded items whose bound is measured across runners (CHECK_EXCEPTIONS, #58), and the weights not at
-  # all: they are defined up to a scalar factor.
-  tsci-interpolate-reference:
-    name: tsci-interpolate reference data (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: astral-sh/setup-uv@v10.4.0
-
-      - name: Compare the regenerated AAA data with the committed CSV
-        run: uv run scripts/gen_interpolate_aaa_reference.py --check
-
-      - name: Compare regenerated barycentric interpolation data with the committed CSV
-        run: uv run scripts/gen_interpolate_barycentric_reference.py --check
-
-      - name: Compare the piecewise interpolation data with SciPy 1.16.3
-        run: uv run scripts/gen_interpolate_piecewise_reference.py --check
-
-      - name: Compare the CubicSpline reference data with SciPy 1.16.3
-        run: uv run scripts/gen_interpolate_cubic_spline_reference.py --check
-
-      - name: Compare the BSpline and make_interp_spline reference data with SciPy 1.16.3
-        run: uv run scripts/gen_interpolate_bspline_reference.py --check
-
-      - name: Recompute the high-precision make_smoothing_spline references
-        run: uv run scripts/gen_interpolate_smoothing_exact_reference.py --check
-
-      - name: Compare regular-grid interpolation references with SciPy and mpmath
-        run: uv run scripts/gen_interpolate_regular_grid_reference.py --check
-
   # tsci-interpolate must stay pure Rust at build time, like tsci-optimize (REPOSITORY_RULES: no C, C++ or Fortran build dependency); its only
   # linear algebra is colmat, pinned with default-features = false. Fail if a native-build crate is in its tree.
   tsci-interpolate-pure-rust:
@@ -639,22 +334,6 @@ jobs:
             echo "::error::a native-build crate is in tsci-interpolate's dependency tree (see the lines above)"; exit 1
           fi
           echo "no native-build crate among $(sort -u tree.txt | wc -l) unique packages"
-
-  # The committed reference data of crates/tenferro-krylov (dense eigh/solve ground truth and
-  # SciPy's eigsh, cg, gmres) is regenerated with the versions pinned in the script's inline
-  # metadata (SciPy 1.16.3, NumPy 2.3.5, Python 3.12) and compared: case rows exactly, dense
-  # values within 1e-12 and SciPy's iterative values within 1e-9 of their scale. Nothing is written.
-  krylov-reference:
-    name: tenferro-krylov reference data (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: astral-sh/setup-uv@v10.4.0
-
-      - name: Compare the regenerated eigsh/cg/gmres data with the committed CSVs
-        run: uv run scripts/gen_krylov_reference.py --check
 
   msrv:
     name: msrv
@@ -681,56 +360,6 @@ jobs:
       - name: cargo build at the MSRV
         if: steps.msrv.outputs.version != ''
         run: cargo build --profile ci --locked --workspace
-
-  poisson-reference:
-    name: Poisson reference data
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check independent Poisson oracle
-        run: uv run scripts/gen_poisson_reference.py --self-test
-      - name: Regenerate Poisson mathematical and parity data
-        run: uv run scripts/gen_poisson_reference.py --check
-
-  distribution-reference:
-    name: Binomial, F and gamma distribution reference data
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check the reductions against finite sums and closed forms
-        run: uv run scripts/gen_distribution_reference.py --self-test
-      - name: Regenerate distribution mathematical and parity data
-        run: uv run scripts/gen_distribution_reference.py --check
-
-  bessel-ratio-reference:
-    name: Real-order Bessel ratio reference data
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Check independent Bessel-ratio oracles
-        run: uv run scripts/gen_bessel_ratio_reference.py --self-test
-      - name: Regenerate Bessel-ratio references
-        run: uv run scripts/gen_bessel_ratio_reference.py --check
-
-  tsci-integrate-reference:
-    name: tsci-integrate reference data (SciPy 1.16.3)
-    if: inputs.tenferro == 'release'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-      - name: Compare sample integration reference data with SciPy 1.16.3 and mpmath
-        run: uv run scripts/gen_integrate_samples_reference.py --check
-      - name: Compare regenerated tanhsinh and nsum references with SciPy 1.16.3 and mpmath
-        run: uv run scripts/gen_integrate_tanhsinh_reference.py --check
-      - name: quad_vec --check
-        run: uv run crates/tsci-integrate/tests/quad_vec_reference.py --check
 
   tsci-integrate-pure-rust:
     name: tsci-integrate has no native build dependency

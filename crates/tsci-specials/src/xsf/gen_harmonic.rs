@@ -32,24 +32,46 @@ fn sum_or_em(n: f64, a: f64) -> f64 {
     }
 }
 
+/// Sums of more terms than this are compensated (Neumaier); xsf's plain loop
+/// loses up to half a unit per term (`gen_harmonic(2^20, -2)`: 6.5e-13). Up to
+/// here the result is xsf's.
+const PLAIN_MAX: f64 = 128.0;
+
 /// `Σ_{i=m}^{n} i^-a` for `1 <= m <= n` and finite `a`, summed from the
 /// smaller terms to the larger.
 fn sum_powers(m: f64, n: f64, a: f64) -> f64 {
-    let mut sum = 0.0;
+    let compensate = n - m >= PLAIN_MAX;
+    let (mut sum, mut lost) = (0.0_f64, 0.0);
+    let mut add = |term: f64| {
+        let next = sum + term;
+        if compensate {
+            lost += if sum.abs() >= term.abs() {
+                (sum - next) + term
+            } else {
+                (term - next) + sum
+            };
+        }
+        sum = next;
+    };
     if a >= 0.0 {
         let mut i = n;
         while i >= m {
-            sum += i.powf(-a);
+            add(i.powf(-a));
             i -= 1.0;
         }
     } else {
         let mut i = m;
         while i <= n {
-            sum += i.powf(-a);
+            add(i.powf(-a));
             i += 1.0;
         }
     }
-    sum
+    // An overflowed sum has a NaN correction.
+    if sum.is_finite() {
+        sum + lost
+    } else {
+        sum
+    }
 }
 
 pub(crate) fn gen_harmonic(n: f64, a: f64) -> f64 {

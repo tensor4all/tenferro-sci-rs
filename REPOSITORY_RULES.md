@@ -37,8 +37,17 @@ Where this file and the code disagree, the code wins and this file is fixed.
 - One Cargo workspace. The first PR that adds a crate also adds the root
   `Cargo.toml`, with `[workspace.dependencies]` for every shared dependency and
   `rust-version` matching tenferro-rs.
-- Every crate in the workspace carries the same version and is published in the
-  same release. A release bumps all of them.
+- Every crate in a repository carries the same version and is published in the
+  same release; a release bumps all of them, including crates whose source did
+  not change.
+- For the next breaking release, `tenferro-rs` skips `0.18` and moves to
+  `0.19.0`, and `tenferro-sci-rs` aligns to `0.19.0` as well. From `0.19`
+  onward, matching `0.x` minor versions indicate that `tenferro-rs` and
+  `tenferro-sci-rs` work together.
+- Accordingly, `tenferro-sci-rs` publishes each `0.x` release only after the
+  corresponding `tenferro` release is published.
+- Whether to version `cbrng` and `tenferro-tensor-core` independently will be
+  decided when planning `1.0`; keep them unchanged for now.
 - tenferro crates are pinned once, in `[workspace.dependencies]`, to released
   versions. No git or path dependency on tenferro-rs in a committed manifest.
   A change that needs an unreleased tenferro API waits on its branch until that

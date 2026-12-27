@@ -1,6 +1,6 @@
 //! The families re-exported from `few_special_functions`, one mpmath value
 //! each. The values come from the reference tables of `few_special_functions`
-//! 0.2.2 (`tests/reference/*.tsv`, mpmath 1.3.0 at 50 digits), rounded to the
+//! 0.2.3 (`tests/reference/*.tsv`, mpmath 1.3.0 at 50 digits), rounded to the
 //! nearest `f64`. Each family is validated in full there; these cases check
 //! that every re-export resolves to the pinned implementation.
 

@@ -104,10 +104,11 @@ pub(crate) fn stirling2_temme(n: f64, k: f64) -> f64 {
     let f1 = num / denom;
 
     let v = a.exp() * k.powf(n - k) * binom(n, k) * (f - f1 / k);
-    if v.is_nan() || v < 0.0 {
-        // Deviation from xsf: the product of the factors is `0 * ∞` (NaN) when
-        // they over- or underflow separately, and a negative value is never right
-        // (S(n, k) >= 1). Take it in logarithms instead.
+    if !(v.is_finite() && v > 0.0) || a.exp() < f64::MIN_POSITIVE {
+        // Deviation from xsf: the factors can over- or underflow separately
+        // although the value does not (`0 * ∞` is NaN, `S(223, 73)` came out
+        // `+∞`, and a subnormal `e^a` has few digits), and a negative value is
+        // never right (S(n, k) >= 1). Take the product in logarithms instead.
         let lbinom = lgam_sgn(n + 1.0).0 - lgam_sgn(k + 1.0).0 - lgam_sgn(n - k + 1.0).0;
         let l = a + (n - k) * k.ln() + lbinom + (f - f1 / k).ln();
         return l.exp();

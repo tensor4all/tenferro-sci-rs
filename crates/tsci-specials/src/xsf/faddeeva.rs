@@ -42,9 +42,25 @@ impl C64 {
     }
 
     /// `exp(z) = e^re (cos im + i sin im)`.
+    /// `std::exp` of a complex number, which upstream calls: C99 Annex G
+    /// results for zero, infinite and NaN parts (glibc `cexp`, as in the SciPy
+    /// Linux builds). `r * cos(im)` alone gives `0 * NaN` at `exp(-inf ± i inf)`.
     fn exp(self) -> Self {
-        let e = self.re.exp();
-        Self::new(e * self.im.cos(), e * self.im.sin())
+        let Self { re, im } = self;
+        if im == 0.0 {
+            return Self::new(re.exp(), im);
+        }
+        if !im.is_finite() {
+            return if re == f64::INFINITY {
+                Self::new(re, f64::NAN)
+            } else if re == f64::NEG_INFINITY {
+                Self::new(0.0, 0.0_f64.copysign(im))
+            } else {
+                Self::new(f64::NAN, f64::NAN)
+            };
+        }
+        let r = re.exp();
+        Self::new(r * im.cos(), r * im.sin())
     }
 
     fn scale(self, s: f64) -> Self {
@@ -3565,18 +3581,11 @@ pub(crate) fn voigt_profile(x: f64, sigma: f64, gamma: f64) -> f64 {
     w.re / sigma / SQRT_2PI
 }
 
-/// Complex `exp(re + i im)` matching `xsf::cxx::exp` (avoids `inf * 0 = NaN`
-/// on the real axis when `im == 0`).
+/// Upstream's `xsf::cxx::exp` of `re + i im` (see [`C64::exp`]).
 #[inline]
 fn cexp_f64(re: f64, im: f64) -> Complex<f64> {
-    if re.is_nan() || im.is_nan() {
-        return Complex::new(f64::NAN, f64::NAN);
-    }
-    if im == 0.0 {
-        return Complex::new(re.exp(), 0.0_f64.copysign(im));
-    }
-    let r = re.exp();
-    Complex::new(r * im.cos(), r * im.sin())
+    let e = C64::new(re, im).exp();
+    Complex::new(e.re, e.im)
 }
 
 /// Evaluate `exp(re) * ((cos(im) + i sin(im)) * w_val)` without spurious

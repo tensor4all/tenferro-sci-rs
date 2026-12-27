@@ -1,0 +1,9 @@
+# imported from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d tables/scipy_special_tests/it2i0k0/*_d-d_d.parquet
+# by scripts/import_xsref.py on 2026-12-24; xsref is BSD-3-Clause.
+# dd_hi,dd_lo: mpmath 1.3.0 at >= 256 bits at the same inputs (empty: pole or outside the domain); python 3.12.16, scipy 1.16.3 (inverse seeds only).
+# columns: a0,desired,fallback,tol_clang-darwin-aarch64,tol_gcc-linux-x86_64,tol_other,dd_hi,dd_lo
+-10.0,nan,1,0.0,0.0,7.105427357601002e-15,,
+1.0,0.2085182909001295,1,0.0,0.0,7.105427357601002e-15,0.2085182909001295,-1.0096295627360452e-18
+0.1,3.3309450354686683,1,0.0,0.0,7.105427357601002e-15,3.3309450354686687,-1.2046066285975288e-16
+-1.0,nan,1,0.0,0.0,7.105427357601002e-15,,
+10.0,1.562928193088453e-06,1,3.640533855851886e-10,0.0,1.1649708338726035e-08,1.5629281430764054e-06,8.007573284566997e-23

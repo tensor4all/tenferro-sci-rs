@@ -35,6 +35,11 @@ pub(crate) fn digammainv<T: Real>(y: T) -> T {
     if !guess.is_finite() || guess <= 0.0 {
         return T::from_dd(guess, 0.0);
     }
+    if xsf::zeta::zeta(2.0, guess).is_infinite() {
+        // As the f64 kernel: x = -1/(y + γ - ζ(2) x + ...), and γ / |y| is
+        // below 1e-154 here.
+        return div(-T::one(), y);
+    }
     let mut x = k::<T>(guess);
     for _ in 0..6 {
         let step = if x < k(1e-100) {

@@ -24,21 +24,22 @@ callback evaluates `a * (x * x)`, matching the generator's square-first
 `least_squares` matches SciPy's status 1 and `nfev=7`; with colmat 0.36.0 it
 reports status 4 at the same `nfev=7` (see "colmat 0.36.0" below). Its
 recomputed finite-difference `optimality` differs by less than `1e-7` absolute. The delivered fit's analytic-Jacobian
-stationarity residual is checked below `1e-5`.
+stationarity residual is checked below `1e-5`. Which status and count the
+noisy fits end with is not compared any more (see the #307 section below).
 
-The remaining status boundary is the legacy finite-difference path: with
+The status boundary recorded before #307 is the legacy finite-difference path: with
 colmat 0.34.0 Rust `leastsq` reports MINPACK info 3 (ftol+xtol), and with
 colmat 0.36.0 info 2 (xtol only), while SciPy reports ier 1 (ftol only), at the
 same `nfev=25`. `root(method="lm")` has the same finite-difference boundary
 (status 3 with 0.34.0, 2 with 0.36.0). Its analytic-Jacobian noisy quadratic
 matches SciPy status 2 with colmat 0.34.0 and reports 3 with 0.36.0. The LM core uses colmat QR and least-squares solves in place of MINPACK's
 packed `qrfac`/`qrsolv`, so the finite-difference path can reach the same stop
-boundary differently. This status difference is retained explicitly rather
-than relabelled; the trace on both sides is in "Legacy finite-difference stop
-code (#148)" below. Other
-floating-point columns use relative tolerance `1e-7` with absolute tolerance
+boundary differently. The trace on both sides is in "Legacy finite-difference stop code (#148)"
+below.
+Other floating-point columns use relative tolerance `1e-7` with absolute tolerance
 `1e-12` for zero values; noisy finite-difference residuals use `1e-6` relative
-tolerance.
+tolerance, except `fun[2]` of legacy `leastsq` `quadratic_fd` (see "The noisy
+fit after the damped-solve change (#307)").
 
 The generator `--check` compares SciPy's regenerated floats within `1e-7`
 relative. It has one recorded exception, for the `optimality` of
@@ -82,21 +83,21 @@ which also validates the residual. For all Rust root APIs,
 `nfev == function_evaluations`. Analytic Jacobian calls are reported
 separately in `njev`.
 
-Hybrid termination codes and analytic `njev` match the SciPy fixtures. The
-measured hybrid `nfev` differences are deliberately scoped to these rows:
+Status, `nfev` and analytic `njev` of the hybrid rows are compared with the
+SciPy fixtures as follows:
 
-| Fixture rows | Rust `nfev` | SciPy `nfev` | Delta |
-| --- | ---: | ---: | ---: |
-| `fsolve_pressure_fd`, `root_hybr_pressure_fd` | 16 (colmat 0.34.0), 25 (colmat 0.36.0) | 21 | -5, +4 |
-| `fsolve_pressure_jac`, `root_hybr_pressure_jac` | 25 | 25 | 0 |
-| `root_hybr_rosen_fd`, `root_hybr_rosen_jac` | 28, 23 | 28, 23 | 0 |
-| `root_hybr_maxfev` | 1 | 4 | -3 |
+| Fixture rows | status, `njev` | `nfev` | solution and residual |
+| --- | --- | --- | --- |
+| the four `pressure` rows | replayed (#331) | replayed (#331) | any exact root, zero (#331) |
+| `root_hybr_rosen_fd`, `root_hybr_rosen_jac` | SciPy's | SciPy's: 28, 23 | SciPy's |
+| `root_hybr_maxfev` | SciPy's | 1 (SciPy 4) | SciPy's |
 
 The pressure-network analytic Jacobian fixture from SciPy's `test_minpack.py`
-has an all-zero pressure block and multiple valid roots. The hybrid update now
-follows MINPACK's `r1updt`/`r1mpyq` rotation sequence, and Rust selects SciPy's
-`[1, 1, 1, 1]` root with matching status, `nfev`, and `njev`. In the
-finite-difference trace, SciPy 1.16.3 and Rust make the same three startup
+has an all-zero pressure block and multiple valid roots. The hybrid update
+follows MINPACK's `r1updt`/`r1mpyq` rotation sequence. From `[2, 0, 2, 0]`
+itself Rust and SciPy both reach `[1, 1, 1, 1]` on the development host; from
+starts a few ulps away either can reach another root. In the finite-difference
+trace, SciPy 1.16.3 and Rust make the same three startup
 calls and four perturbation calls. The initial Jacobian has rank three.
 The two zero-coordinate columns are both `[0, 0, 0, 1]` in binary64, and
 `[0, 1, 0, -1]` is a null direction. The final diagonal of the initial
@@ -185,22 +186,16 @@ tolerances stated above (margins measured on 0.36.0):
 
 In none of these rows does a stop test evaluate differently on the same
 inputs: each decision follows the documented MINPACK test on slightly
-different numbers. The differences are therefore recorded as exceptions, not
-fixed (the maintainer decision in #148). The tests accept exactly these
-outcomes and nothing else, by row id:
+different numbers. The maintainer decision in #148 was to record the
+differences, not to fix them. The noisy-fit rows are now checked against the
+stop rules themselves (see "The noisy fit after the damped-solve change
+(#307)"), and so are the pressure-network rows (see "Pressure-network rows
+(#331)" below).
 
-- `least_squares(method="lm")` `quadratic_fd`: status 1 or 4;
-- legacy `leastsq` `quadratic_fd`: info 1, 2 or 3 (the three successful
-  terminations; the earlier exception was 1 or 3);
-- `root_lm_quadratic_fd`: status 1 (SciPy), 2 or 3; `root_lm_quadratic_jac`:
-  status 2 (SciPy) or 3;
-- `fsolve_pressure_fd`, `root_hybr_pressure_fd`: callback `nfev` 16 or 25.
-
-Both the colmat 0.34.0 and the 0.36.0 outcomes are accepted. The workspace
-pins 0.36.0, but colmat dispatches SIMD kernels at run time and its 0.35.0
-notes say some results change their last bits only on some CPUs, so a CI
-runner host could land on either side. This was checked on one host only. No
-solution, residual, cost or optimality tolerance was changed.
+colmat dispatches SIMD kernels at run time, so a CI runner host can differ from
+the development host. With the current pin, colmat 0.37.0, the pressure-network
+count of the unperturbed start is 25 on the hosts checked (#149). No count is
+expected on these rows (see "Pressure-network rows (#331)").
 
 ## Legacy finite-difference stop code (#148)
 
@@ -271,6 +266,282 @@ single `y` value was tried for each of the 40 points, in both directions (80
 runs). SciPy's kernel returned info 1 in 32 runs, 2 in 11 and 3 in 37. Rust
 returned 1 in 16, 2 in 38 and 3 in 26. Both reported `nfev` 25 or 29. The two
 codes agree in 23 of the 80 runs. Two independent draws with these
-frequencies would agree in about 24. The tests therefore accept info 1, 2 or 3
-for these two rows. The solution, residual and evaluation-count checks are
-unchanged.
+frequencies would agree in about 24. No code is therefore expected on these
+rows (see the #307 section below).
+
+## Rank-deficient starts (#149)
+
+`rank_deficient.csv` comes from `scripts/gen_minpack_rank_deficient_reference.py`
+(SciPy 1.16.3, NumPy 2.3.5, Python 3.12). It records `root(method="hybr")` from
+82 starts in four systems (the pressure network with its true Jacobian, a circle
+and a line, a product and a sum, and the three elementary symmetric functions),
+each with a finite-difference and an analytic Jacobian: 164 runs. The starts are
+rank deficient, within `1e-1` down to `1e-14` of rank deficient, or of full rank.
+`tests/minpack_rank_deficient.rs` runs the same rows. Both require a residual
+2-norm of at most `1e-6`, a max-norm distance to a root of at most `1e-6` and,
+except on the six rows below, convergence. Rust also checks the callback counts
+and at most `50 (n + 1)` residual calls. Paths, roots and counts are not
+compared with SciPy.
+
+### First divergence from `[2, 0, 2, 0]`
+
+Compared with SciPy's C MINPACK, compiled with prints (not committed), and
+colmat 0.37.0. The finite-difference Jacobians agree and have rank three. In the
+QR factors the leading entries differ by units in the last place, and the two
+quantities that belong to the null direction are pure rounding:
+
+| | SciPy 1.16.3 | Rust |
+| --- | ---: | ---: |
+| `R[3,3]` | `5.23e-17` | `-2.44e-17` |
+| `(Qᵀf)[3]` | `2.22e-16` | `-2.22e-16` |
+| null component of the Newton step (their quotient) | `4.25` | `9.10` |
+| first trial `x[1]`, `x[3]` | `6.247`, `-4.247` | `11.096`, `-9.096` |
+
+The dogleg code follows MINPACK, including the replacement of an exactly zero
+diagonal entry of `R` by `eps` times the largest entry of its column. Neither
+pivot here is exactly zero, so neither side replaces it.
+
+### Why no safeguard
+
+Over the 164 committed rows, SciPy converged in all and Rust in 163 (row `053`
+stops with status 5 at the root); total residual calls were 3009 and 3067. A
+one-off run (not committed) repeated every row 40 times with each nonzero
+coordinate of `x0` changed by a random factor `1 + k 2^-52`, `|k| <= 8`:
+
+| 6560 runs | SciPy 1.16.3 | Rust |
+| --- | ---: | ---: |
+| status 1 | 6553 | 6549 |
+| status 5, at a root | 7 | 11 |
+| not at a root | 0 | 0 |
+| mean residual calls | 18.56 | 18.55 |
+| 95th percentile / maximum | 38 / 43 | 38 / 46 |
+
+On `[2, 0, 2, 0]` itself, SciPy took 13 to 25 calls (25 in 21 of 40 runs) and
+Rust 19 to 25. So 21 against 25 is one draw from overlapping distributions.
+
+Single rows can still differ. From `[0.5, 0.5]` in the product system (rows
+`094`, `095`) SciPy needs 6 and 4 calls and Rust 19 and 15: MINPACK's QR happens
+to leave `R[1,1]` and `(Qᵀf)[1]` exactly zero, so its replacement rule gives a
+zero null step, while colmat leaves `-7.9e-17`. Under the jitter above SciPy
+takes 9 to 18 and 6 to 15 calls there.
+
+### Status 5 at a root
+
+Rows `003`, `046`, `047`, `053`, `054` and `055` (pressure network) can end with
+status 5 although residual and root meet the tolerances, in SciPy, in Rust or in
+both, as the last bits change. The residual is then not exactly zero and the
+trust region does not reach `xtol` before ten slow iterations. The tests accept
+status 5 on these rows only.
+
+### Residual bound
+
+The solver's stop test, `delta <= xtol * ||D x||` with `xtol = 1.49e-8`, bounds
+the scaled step, not the residual. An error of that size in the scaled norm
+allows, to first order, a residual of `||J D^-1||_2 * xtol * ||D x||`. `D` holds
+the largest column norms met on the way. With each run's own `D` and `x`, over
+the committed starts and changes of up to `64 * 2^-52` relative, this is at most:
+
+| pressure | circle | product | symmetric |
+| ---: | ---: | ---: | ---: |
+| `6.3e-7` | `1.4e-7` | `7.4e-8` | `8.7e-7` |
+
+The bound `1e-6` is the largest of these, rounded up. It is an estimate, not a
+theorem. The distance bound to a root is `1e-6` as well.
+
+The first version of this test used `1e-8`, chosen without a derivation. SciPy
+exceeds that too: `root(method="hybr")` reports success with residual `4.7e-8`
+from `[3.9999999993365343, 0, 0, 0]` with the analytic Jacobian. Over 32400
+perturbed and random starts of the pressure network (one-off, not committed), 85
+SciPy runs and 91 Rust runs reported success above `1e-8`; the largest residuals
+were `2.8e-8` and `6.7e-8`.
+
+Next to `[4, 0, 0, 0]` with the zeros kept exact (rows `010`, `011`), the rates do
+differ: 25 of 2000 Rust runs and no SciPy run were above `1e-8`. With
+MINPACK's order of floating-point operations and the control flow unchanged, Rust
+gives SciPy's results there, so the difference is rounding.
+
+## Scaling update and stop-code priority (#279)
+
+`hybrid_stop_scaling.csv` comes from
+`scripts/gen_minpack_hybrid_stop_scaling_reference.py` (SciPy 1.16.3, NumPy
+2.3.5, Python 3.12). `tests/minpack_hybrid_stop_scaling.rs` runs the rows. With
+`h = x1^2` for `x1 > 0`, else `0`:
+
+- `path`: `x0^3 + x0 - 1 + 1e-3 h = 0`, `1e-3 (h - 0.75 + x0) = 0`. The system
+  has a root. For `x1 <= 0` the second column is zero, and elsewhere its norm is
+  below one. A scale raised to 1 there changes the trust region by orders of
+  magnitude: before the fix these starts ended with status 5 instead of 1.
+- `no_root`: the same with `1e-3 (h - 0.25) + 1e-3 x0` as second equation, which
+  has no root. Before the fix these two starts reported convergence. Only status
+  and success are compared.
+- `stop`: one unknown without a real root, with `max_nfev` set to the evaluation
+  at which status 4 or 5 fires, so that code 2 holds as well.
+
+### Point tolerance
+
+The `path` and `stop` rows compare the status, the call count and every
+evaluation point, each component within `1e-6 max(1, |SciPy value|)`. The bound
+was fixed before the corrected code ran. Where `x1 > 0` the Jacobian with scaled
+columns is well conditioned (condition number about 3), so rounding in the QR
+factors and solves moves a point by a few units in the last place. A
+finite-difference Jacobian amplifies this by about `eps / h`, `1e-8` relative,
+and its small coupling entry `2e-3 x1` can carry an error near `1e-5` that
+enters the step multiplied by `1e-3`. Both are well below `1e-6`, and the
+differences of the uncorrected code are above `0.4`. It is an estimate, not a
+theorem.
+
+## Levenberg-Marquardt scaling, first radius and stop-code order (#289)
+
+`lm_stop_scaling.csv` comes from
+`scripts/gen_minpack_lm_stop_scaling_reference.py` (SciPy 1.16.3, NumPy 2.3.5,
+Python 3.12). `tests/minpack_lm_stop_scaling.rs` runs the rows: `leastsq`,
+`root(method="lm")` and `least_squares(method="lm")`, all with analytic
+Jacobians. Status, call count, final point and every solver evaluation point
+are compared, each component within `1e-6 max(1, |SciPy value|)`, the bound of
+the hybrid rows above.
+
+- `scale`: the rooted `path` system of the previous section from
+  `[0.14, 0.58]`. Its second column becomes zero with a norm below one before.
+  Before the fix the scale was raised to 1: status 2 and 7 calls with
+  `leastsq` and `root`, against 3 and 8. The `least_squares` row agreed before
+  and after.
+- `radius`: `atan(4.69 x0) + 1.4 x1`, `atan(4.69 x1) - 1.4 x0^2 + 0.3`, `0.5`
+  in three variables. The third is unused, so `lmpar` has no lower bound for
+  the damping and a retry after the rejected first step can be shorter than
+  the radius. MINPACK then shrinks the radius to the step; before the fix only
+  the first trial did, and the runs took 10 calls against 8. With a full-rank
+  first Jacobian a random search found no such retry.
+- `stop`: all tolerances zero, without a limit and with `maxfev = 2`, the
+  evaluation where status 6, 7 or 8 fires. Before the fix the capped runs
+  reported 5. Each system is chosen so that the first rejected step decides,
+  far from every threshold (`eps = 2.2e-16`):
+
+  | status | system, start, factor | deciding quantity | the others |
+  | --- | --- | --- | --- |
+  | 6 | `x0 - 1`, `1e9`; 2; 100 | actual reduction 0, predicted `1e-18`, ratio 0 | `delta = 0.5`, cosine `1e-9` |
+  | 7 | `x0 - 1.000001`; 1; `1e-17` | `delta = 5e-18`, `xnorm = 1` | predicted reduction `2e-11`, cosine 1 |
+  | 8 | `x0 - 1`, `1e18`; 2; 100 | cosine `1e-18` | 8 overrides 6 and 7 |
+
+  The values are those of SciPy 1.16.3's `__minpack.c`, compiled with a print
+  before the convergence tests, and of this crate with a temporary print (neither
+  committed). A one-ulp change of `x0` in either direction changes neither.
+
+`least_squares` rejects tolerances below machine epsilon, so status 6 to 8
+cannot occur there: whenever their tests hold, `ftol`, `xtol` or `gtol` has
+already stopped the run.
+
+## Damped solve (#307)
+
+`lm_damped_solve.txt` holds exact solutions of the damped problem
+`min ||[R; D] y - [b; 0]||` and of `sqrt(c' (R'R + D^2)^-1 c)`, the two
+quantities the loop takes from its QR factorization. `R` and `D` differ by up to
+32 orders, in both directions, with rank-deficient `R` and zero entries of `D`.
+The generator `scripts/gen_minpack_lm_damped_solve_reference.py` states the
+row-wise error bound the tolerances come from. The test is
+`src/minpack/damped_solve_tests.rs`.
+
+The solve orders the rows by their largest entry and factors with column
+pivoting (Cox and Higham). Neither part of a fixed block order is enough: `R`
+first loses `R` under a large damping, and damping rows first fails the same
+references where a small damping sits above `R`.
+
+`lm_small_radius.csv` (`scripts/gen_minpack_lm_small_radius_reference.py`) is
+the public case: `leastsq` from zero with `factor` `1e-6`, `1e-10` and `1e-14`
+and `maxfev=2` returns the first damped step, which matches SciPy 1.16.3 within
+`128 eps` of its largest component.
+
+## The noisy fit after the damped-solve change (#307)
+
+`quadratic_fd` ends on its stop thresholds with a finite-difference Jacobian,
+and `quadratic_jac` ends at rounding noise. On such a fit the status, and for
+`quadratic_fd` the number of calls, depend on the CPU's vector width and on the
+last bit of the data.
+
+The cause on the CPU side is measured. colmat applies the reflectors of a small
+QR by accumulating each column in one vector register: four lanes without
+AVX-512, eight with it, when `pulp/x86-v4` is enabled, as `--workspace` builds
+enable it. Only the order of the partial sums differs, both results are within
+ordinary Householder rounding, and the first difference is the thin `Q` of the
+first Jacobian. The finite-difference Jacobian amplifies it: its error in the
+last full Gauss-Newton step puts the actual reduction of the following trial
+anywhere between about `1e-9` and `2.5e-8`, around `ftol = 1.49012e-8`.
+
+SciPy 1.16.3 and the solver before the #307 change vary alike when the data
+move by a few ulps. No status list or count is therefore expected on these
+rows. Lingrui decided on 2026-12-26 to replace the lists by a replay of
+MINPACK's stop rules on the points the solver evaluated
+(`tests/minpack_common/mod.rs`, whose documentation names what it does not
+catch). It covers:
+
+| row | status | `nfev` |
+| --- | --- | --- |
+| `leastsq` `quadratic_fd` | replayed | replayed |
+| `leastsq` `quadratic_jac` | replayed | exact |
+| `least_squares` `quadratic_fd` | replayed | replayed |
+| `root_lm_quadratic_fd` | replayed | replayed |
+| `root_lm_quadratic_jac` | replayed | exact |
+
+Solutions, residuals, costs and optimality are compared with SciPy as before.
+One bound is wider since this change: `leastsq` `fun[2]` of `quadratic_fd` is
+compared within `2e-6` relative instead of `1e-6`. `fun[2]` is about `-4.4e-4`,
+what is left after two numbers of about 300 cancel; it differs from SciPy by
+`1.06e-6` on one host, and SciPy itself changes it by up to `2.03e-6` when the
+data move by at most one ulp.
+
+Sorting the rows only above a fixed size ratio, or keeping the unsorted result
+when it satisfies the normal equations componentwise, were tried as ways to
+leave the old runs unchanged. The first did not keep them, and the second
+accepted wrong steps in 15 of 212 reference rows.
+
+## Pressure-network rows (#331)
+
+The call count of the four `pressure` rows of `root.csv` depends on the last
+bits of the input: when the two nonzero start values and the constant 4.0 are
+each moved by up to 4 ulp (729 runs), Rust takes 19 to 27 calls with finite
+differences and 24 to 31 with the zero-block Jacobian, and SciPy 1.16.3 takes
+13 to 38 and 24 to 27. No count or status is therefore expected. The rows
+record the residual and Jacobian calls of the run and pass them to
+`tests/minpack_common/hybrid.rs`, which restates the stop rules of `hybrd.f` and
+`hybrj.f`. The module documentation gives the rules, the two conditions on each
+trial step, the rounding bounds and what is not caught.
+
+The root reached depends on the same bits. The first three equations give
+`|x_i| = c`, and with `k` negative components the last gives `(4 - 2k) c = 4`,
+so the real roots are `(1, 1, 1, 1)` and the four permutations of
+`(2, 2, 2, -2)`. Runs per root on the 729 starts, for `fsolve` and
+`root(method="hybr")` alike:
+
+| Jacobian | library | `(1,1,1,1)` | `(2,2,2,-2)` | `(2,-2,2,2)` |
+| --- | --- | ---: | ---: | ---: |
+| finite differences | Rust | 702 | 27 | 0 |
+| finite differences | SciPy 1.16.3 | 620 | 65 | 44 |
+| zero block | Rust | 405 | 324 | 0 |
+| zero block | SciPy 1.16.3 | 369 | 360 | 0 |
+
+A row therefore passes if `x` agrees with any one of the five roots, all
+components with the same one, within `1e-6` relative or `1e-9` absolute, and
+every residual is within `1e-9` of exact zero (not of SciPy's recorded residual,
+about `1e-11`). Both bounds are the ones used before. The largest residual of
+SciPy's 2916 runs is `8.6e-10`. Rust stays within `1e-9` in 40000 runs from
+starts moved by up to 4 ulp (largest `9.8e-10`); moved by up to 64 ulp, 147 of
+20000 finite-difference runs exceed it (largest `3.3e-9`).
+
+The four rows also run from six fixed starts near `[2, 0, 2, 0]` that reach both
+kinds of root on the development host, without expecting which. The same file
+replays runs that end with codes 2 to 5, checks that a truncated, an extended
+and a miscounted run are rejected, and that the root check rejects other
+vectors.
+
+One-off checks (not committed), with colmat 0.37.0:
+
+- no run rejected by the replay: the 729 starts above, 12000 starts moved at random by up to 1
+  or 4 ulp (each with both Jacobians), the runs of those 12000 starts that
+  finish when every residual is also moved by -1 to 1 ulp as a function of the
+  point, and SciPy 1.16.3's own calls for `fsolve` and `root` on the 729 starts
+  (2916 runs);
+- on the 729 starts, 9 of 1458 runs have comparisons that rounding leaves open
+  (2 each); 146 of the 2916 SciPy runs have some (up to 17);
+- defects injected into the solver one at a time were rejected by a committed
+  test, except a ten times larger threshold of code 3. A wrong bound in
+  `|ratio - 1| <= 0.1` is caught only by `minpack_hybrid_stop_scaling.rs`, and a
+  wrong order of the stop codes only by a unit test of the solver.

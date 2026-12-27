@@ -91,6 +91,11 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     That path only ever lowers what runs: a closed PR yields no `pr_number`,
 #     no policy, and no RunPod. No PR at that head, several PRs at that head,
 #     or any error still fails closed.
+#   * A `workflow_run` whose PR head or base moved after the triggering CI run
+#     is stale: the newer CI run owns the PR's GPU gate. `authorize` reports a
+#     notice and succeeds with `run_gpu=false` and empty `pr_number` /
+#     `target_head_sha`, so the paid workflow skips and `ci-gpu-gate` publishes
+#     nothing; a stale run never provisions a pod or publishes a check.
 #   * NEVER add `pull_request_target` to this workflow: that would combine base
 #     repository secrets with PR-controlled refs.
 #   * Top-level permissions must stay read-only. In particular, never add
@@ -341,6 +346,21 @@ jobs:
             fi
           }
 
+          # A workflow_run triggered for a PR head/base that has since moved is
+          # stale: the newer CI run owns the PR's GPU gate. Authorize nothing
+          # (no pr_number, no target_head_sha, run_gpu=false) and succeed, so
+          # the paid workflow skips (empty PR_NUMBER) and ci-gpu-gate publishes
+          # nothing instead of leaving a red RunPod check on main.
+          skip_stale_run() {
+            local reason="$1"
+            echo "::notice::${reason}; skipping this stale workflow_run (no RunPod launch, no CI GPU gate publication)."
+            {
+              echo "run_gpu=false"
+              echo "reason=${reason}"
+            } >> "${GITHUB_OUTPUT}"
+            exit 0
+          }
+
           classify_pr_paths() {
             local pr_number="$1"
             local base_sha="${2:-}"
@@ -477,21 +497,19 @@ jobs:
               echo "PR #${pr_number} is a fork PR (${pr_head_repo} -> ${GITHUB_REPOSITORY}); checking org membership."
             fi
 
-            if [ -n "${trigger_head_sha}" ] && [ "${pr_head_sha}" != "${trigger_head_sha}" ]; then
-              echo "::error::PR #${pr_number} head changed after the triggering CI run (${trigger_head_sha} -> ${pr_head_sha}); refusing to launch RunPod."
-              exit 1
-            fi
-            if [ -n "${trigger_base_sha}" ] && [ "${pr_base_sha}" != "${trigger_base_sha}" ]; then
-              echo "::error::PR #${pr_number} base changed after the triggering CI run (${trigger_base_sha} -> ${pr_base_sha}); refusing to launch RunPod."
-              exit 1
-            fi
-
             if [ "${fork_pr}" = true ]; then
               check_fork_member "${pr_author}" "Fork PR author"
               check_fork_member "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"
             else
               check_pr_trust "${pr_author}" "PR author"
               check_pr_trust "${WORKFLOW_RUN_ACTOR}" "Source workflow actor"
+            fi
+
+            if [ -n "${trigger_head_sha}" ] && [ "${pr_head_sha}" != "${trigger_head_sha}" ]; then
+              skip_stale_run "PR #${pr_number} head changed after the triggering CI run (${trigger_head_sha} -> ${pr_head_sha})"
+            fi
+            if [ -n "${trigger_base_sha}" ] && [ "${pr_base_sha}" != "${trigger_base_sha}" ]; then
+              skip_stale_run "PR #${pr_number} base changed after the triggering CI run (${trigger_base_sha} -> ${pr_base_sha})"
             fi
 
             # A CI run that completes after the PR was merged or closed does not
@@ -532,12 +550,10 @@ jobs:
             refreshed_head_sha="$(jq -r '.head.sha' <<<"${refreshed_pr_json}")"
             refreshed_base_sha="$(jq -r '.base.sha' <<<"${refreshed_pr_json}")"
             if [ -n "${trigger_head_sha}" ] && [ "${refreshed_head_sha}" != "${trigger_head_sha}" ]; then
-              echo "::error::PR #${pr_number} head changed while resolving the merge SHA (${trigger_head_sha} -> ${refreshed_head_sha}); refusing to launch RunPod."
-              exit 1
+              skip_stale_run "PR #${pr_number} head changed while resolving the merge SHA (${trigger_head_sha} -> ${refreshed_head_sha})"
             fi
             if [ -n "${trigger_base_sha}" ] && [ "${refreshed_base_sha}" != "${trigger_base_sha}" ]; then
-              echo "::error::PR #${pr_number} base changed while resolving the merge SHA (${trigger_base_sha} -> ${refreshed_base_sha}); refusing to launch RunPod."
-              exit 1
+              skip_stale_run "PR #${pr_number} base changed while resolving the merge SHA (${trigger_base_sha} -> ${refreshed_base_sha})"
             fi
 
             if [ "${fork_pr}" = true ]; then

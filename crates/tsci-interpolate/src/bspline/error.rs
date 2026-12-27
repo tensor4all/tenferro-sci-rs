@@ -110,6 +110,12 @@ pub enum BSplineError {
         /// Index of the first abscissa smaller than its predecessor.
         index: usize,
     },
+    /// The abscissae of a least-squares fit by QR decrease (SciPy: "Expect x to be a 1D non-decreasing sequence.").
+    #[error("x must be non-decreasing: x[{index}] < x[{}]", index - 1)]
+    XDecreasing {
+        /// Index of the first abscissa smaller than its predecessor.
+        index: usize,
+    },
     /// An interpolating spline needs at least two points.
     #[error("an interpolating spline needs at least two points, got {len}")]
     TooFewPoints {
@@ -188,6 +194,15 @@ pub enum BSplineError {
     NotPositiveDefinite {
         /// Zero-based elimination step of the first non-positive pivot.
         index: usize,
+    },
+    /// The matrix `W A` of a least-squares fit by QR is rank deficient: the knots and weighted data violate the
+    /// Schoenberg-Whitney conditions, exactly or to the extent that the solve leaves the `f64` range. SciPy does not
+    /// report this: it returns NaN, infinities or arbitrary coefficients (and raises `ValueError` only for fewer points
+    /// than coefficients).
+    #[error("the least-squares problem is rank deficient at coefficient {column}; the knots and the data violate the Schoenberg-Whitney conditions, or the solve left the f64 range")]
+    RankDeficient {
+        /// Zero-based coefficient (column of the collocation matrix) at which the failure was found.
+        column: usize,
     },
     /// A smoothing-spline weight is not positive (SciPy: "Invalid vector of weights").
     #[error("weights must be positive: w[{index}] <= 0")]

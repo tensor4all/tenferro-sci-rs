@@ -334,11 +334,7 @@ pub fn error<T: Real>(got: T, reference: (f64, f64), floor: f64) -> f64 {
         return if ok { 0.0 } else { f64::INFINITY };
     }
     if reference.0.abs() < f64::MIN_POSITIVE {
-        return if got.abs().approx_f64() <= f64::MIN_POSITIVE {
-            0.0
-        } else {
-            f64::INFINITY
-        };
+        return subnormal_error(got, reference, floor);
     }
     if !got.is_finite() {
         return f64::INFINITY;
@@ -352,6 +348,38 @@ pub fn error<T: Real>(got: T, reference: (f64, f64), floor: f64) -> f64 {
     }
     let denom = r.abs().max(T::from_dd(floor, 0.0));
     (diff / denom).approx_f64()
+}
+
+/// Units of `2^-1074` a result may differ from a subnormal or zero reference
+/// before the row's relative tolerance applies.
+pub const SUBNORMAL_UNITS: f64 = 4.0;
+
+/// [`error`] for a zero or subnormal reference: the difference beyond
+/// [`SUBNORMAL_UNITS`] units of `2^-1074`, relative to `max(|ref|, floor)`, so
+/// that a row accepts `4 units + tol |ref|`. A zero where the reference is two
+/// units or more (and above the floor), and a nonzero result of the opposite
+/// sign, are rejected.
+fn subnormal_error<T: Real>(got: T, reference: (f64, f64), floor: f64) -> f64 {
+    if !got.is_finite() {
+        return f64::INFINITY;
+    }
+    let unit = f64::from_bits(1);
+    let (r, g) = (reference.0, got.approx_f64());
+    let lost = g == 0.0 && r.abs() >= 2.0 * unit && floor <= r.abs();
+    let flipped = g != 0.0 && r != 0.0 && g.is_sign_negative() != r.is_sign_negative();
+    if lost || (flipped && floor <= r.abs()) {
+        return f64::INFINITY;
+    }
+    let diff = (got - T::from_dd(reference.0, reference.1))
+        .abs()
+        .approx_f64();
+    let excess = diff - SUBNORMAL_UNITS * unit;
+    if excess <= 0.0 {
+        0.0
+    } else {
+        // Infinite for a zero reference without a floor.
+        excess / r.abs().max(floor)
+    }
 }
 
 /// Size of the absolute error that the phase of `sn`, `cn` and `dn` allows:
@@ -406,7 +434,8 @@ pub struct XsrefRow {
     pub tol_darwin: f64,
     /// mpmath value as a double-double pair, if defined.
     pub dd: Option<(f64, f64)>,
-    /// `|f| + Σ |p ∂f/∂p|` (the hypergeometric tables only), the a priori error scale.
+    /// The a priori error scale: `|f| + Σ |p ∂f/∂p|` (hypergeometric tables), or that over
+    /// `|f|` (`iv`, `ive`, `kv`, `kve`).
     pub dd_scale: Option<f64>,
     /// 1-based line in the CSV file.
     pub line: usize,
@@ -471,6 +500,9 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         "cbrt" => (include_str!("../tests/data/xsref/cbrt.csv"), 1),
         "expm1" => (include_str!("../tests/data/xsref/expm1.csv"), 1),
         "log1p" => (include_str!("../tests/data/xsref/log1p.csv"), 1),
+        // Wright's generalized Bessel function (#20).
+        "wright_bessel" => (include_str!("../tests/data/xsref/wright_bessel.csv"), 3),
+        "log_wright_bessel" => (include_str!("../tests/data/xsref/log_wright_bessel.csv"), 3),
         // Exponential and trigonometric integrals (#10).
         "exp1" => (include_str!("../tests/data/xsref/exp1.csv"), 1),
         "expi" => (include_str!("../tests/data/xsref/expi.csv"), 1),
@@ -511,6 +543,12 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         "k1e" => (include_str!("../tests/data/xsref/k1e.csv"), 1),
         "ber" => (include_str!("../tests/data/xsref/ber.csv"), 1),
         "besselpoly" => (include_str!("../tests/data/xsref/besselpoly.csv"), 3),
+        // Integrals of the Struve functions (#13).
+        "itstruve0" => (include_str!("../tests/data/xsref/itstruve0.csv"), 1),
+        "it2struve0" => (include_str!("../tests/data/xsref/it2struve0.csv"), 1),
+        "itmodstruve0" => (include_str!("../tests/data/xsref/itmodstruve0.csv"), 1),
+        "struve_h" => (include_str!("../tests/data/xsref/struve_h.csv"), 2),
+        "struve_l" => (include_str!("../tests/data/xsref/struve_l.csv"), 2),
         "bei" => (include_str!("../tests/data/xsref/bei.csv"), 1),
         "ker" => (include_str!("../tests/data/xsref/ker.csv"), 1),
         "kei" => (include_str!("../tests/data/xsref/kei.csv"), 1),
@@ -523,6 +561,24 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         "hyp2f1" => (include_str!("../tests/data/xsref/hyp2f1.csv"), 4),
         "hyp2f1_cancel" => (include_str!("../tests/data/xsref/hyp2f1_cancel.csv"), 4),
         "hyperu" => (include_str!("../tests/data/xsref/hyperu.csv"), 3),
+        // Real-order modified Bessel functions (#13): `scripts/import_xsref_bessel_ik.py`;
+        // `iv` is a sample (see its CSV header).
+        "iv" => (include_str!("../tests/data/xsref/iv.csv"), 2),
+        "ive" => (include_str!("../tests/data/xsref/ive.csv"), 2),
+        "kv" => (include_str!("../tests/data/xsref/kv.csv"), 2),
+        "kve" => (include_str!("../tests/data/xsref/kve.csv"), 2),
+        "it1j0y0_j" => (include_str!("../tests/data/xsref/it1j0y0_j.csv"), 1),
+        "it1j0y0_y" => (include_str!("../tests/data/xsref/it1j0y0_y.csv"), 1),
+        "it2j0y0_j" => (include_str!("../tests/data/xsref/it2j0y0_j.csv"), 1),
+        "it2j0y0_y" => (include_str!("../tests/data/xsref/it2j0y0_y.csv"), 1),
+        "it1i0k0_i" => (include_str!("../tests/data/xsref/it1i0k0_i.csv"), 1),
+        "it1i0k0_k" => (include_str!("../tests/data/xsref/it1i0k0_k.csv"), 1),
+        "it2i0k0_i" => (include_str!("../tests/data/xsref/it2i0k0_i.csv"), 1),
+        "it2i0k0_k" => (include_str!("../tests/data/xsref/it2i0k0_k.csv"), 1),
+        "itairy_apt" => (include_str!("../tests/data/xsref/itairy_apt.csv"), 1),
+        "itairy_bpt" => (include_str!("../tests/data/xsref/itairy_bpt.csv"), 1),
+        "itairy_ant" => (include_str!("../tests/data/xsref/itairy_ant.csv"), 1),
+        "itairy_bnt" => (include_str!("../tests/data/xsref/itairy_bnt.csv"), 1),
         _ => panic!("no xsref table for {name}"),
     };
     text.lines()
@@ -530,7 +586,7 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         .filter(|(_, l)| !l.starts_with('#') && !l.trim().is_empty())
         .map(|(i, l)| {
             let f: Vec<&str> = l.split(',').collect();
-            // The hypergeometric tables carry one more column, `dd_scale`.
+            // The hypergeometric and real-order Bessel tables carry one more column, `dd_scale`.
             assert!(
                 f.len() == nargs + 7 || f.len() == nargs + 8,
                 "line {}: {l}",
@@ -1025,12 +1081,12 @@ pub fn error_complex<T: Real>(
     }
     let scale = r_re.0.abs().max(r_im.0.abs());
     if scale < f64::MIN_POSITIVE {
-        let g_scale = got.re.abs().approx_f64().max(got.im.abs().approx_f64());
-        return if g_scale <= f64::MIN_POSITIVE {
-            0.0
-        } else {
-            f64::INFINITY
-        };
+        // Each component in units of 2^-1074, with its sign.
+        return subnormal_error(got.re, r_re, floor.max(scale)).max(subnormal_error(
+            got.im,
+            r_im,
+            floor.max(scale),
+        ));
     }
     if !got.re.is_finite() || !got.im.is_finite() {
         return f64::INFINITY;

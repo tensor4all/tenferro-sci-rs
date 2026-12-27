@@ -5,8 +5,9 @@ natural and prescribed derivative conditions at either end, and periodic, for re
 collocation systems are solved by `colmat`'s banded LU (and its dense LU for the periodic corrections), and validated against
 recorded SciPy 1.16.3 runs.
 
-Add `make_lsq_spline` (weighted least squares on given knots, real or complex batched ordinates, `LsqMethod::NormalEquations`
-only: SciPy's default `qr` waits for a banded QR in `colmat`; the enum is non-exhaustive) and `make_smoothing_spline` with
+Add `make_lsq_spline` (weighted least squares on given knots, real or complex batched ordinates, by
+`LsqMethod::NormalEquations`, the default, or by `LsqMethod::Qr`, SciPy's default, through `colmat`'s banded QR; `Qr` accepts
+repeated abscissae and reports a rank-deficient fit as an error; the enum is non-exhaustive) and `make_smoothing_spline` with
 `smoothing_spline_gcv_lambda` (the penalized cubic smoothing spline, for a given `lam` or the generalized cross-validation
 choice by `tsci-optimize`'s bounded minimizer). `tsci-interpolate` now depends on `tsci-optimize`. Both are validated
 against recorded SciPy 1.16.3 runs, and `make_smoothing_spline` also against high-precision solutions: it solves a different

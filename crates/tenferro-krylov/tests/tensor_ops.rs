@@ -122,8 +122,8 @@ fn two_bases<S: TestScalar>(
 ) -> (TensorBasis<S>, VecBasis<TensorVec<S>>) {
     let len: usize = shape.iter().product();
     let zero = tv(shape, vec![S::from_c(c(0.0, 0.0)); len]);
-    let mut tb = TensorBasis::with_capacity(cx, &zero, capacity).unwrap();
-    let mut vb = VecBasis::with_capacity(cx, &zero, capacity).unwrap();
+    let mut tb = TensorBasis::with_capacity(&zero, capacity, cx).unwrap();
+    let mut vb = VecBasis::with_capacity(&zero, capacity, cx).unwrap();
     for (data, a) in vectors {
         let v = tv(shape, data.clone());
         tb.push(cx, &v, *a).unwrap();
@@ -267,7 +267,7 @@ fn basis_contract_violations_are_errors() {
     let mut engine = CpuEngine::serial();
     let cx: &mut Context = &mut engine;
     let x = tv::<f64>(&[2], vec![1.0, 0.0]);
-    let mut basis = TensorBasis::with_capacity(cx, &x, 1).unwrap();
+    let mut basis = TensorBasis::with_capacity(&x, 1, cx).unwrap();
     basis.push(cx, &x, 1.0).unwrap();
     assert!(matches!(basis.push(cx, &x, 1.0), Err(Error::Basis(_))));
     let wrong = tv::<f64>(&[3], vec![0.0; 3]);
@@ -327,13 +327,12 @@ fn gmres_identity_at_small_scale_converges_to_a_solution_within_the_tolerance() 
     let cx: &mut Context = &mut engine;
     let b = tv::<f64>(&[1], vec![1e-200]);
     let x0 = b.similar(cx).unwrap();
-    let basis = VecBasis::with_capacity(cx, &b, 2).unwrap();
-    let mut ws = Workspace::new(cx, basis, &b).unwrap();
+    let basis = VecBasis::with_capacity(&b, 2, cx).unwrap();
+    let mut ws = Workspace::new(basis, &b, cx).unwrap();
     let mut identity =
         |cx: &mut Context, x: &TensorVec<f64>, y: &mut TensorVec<f64>| y.copy_from(cx, x);
     let tol = 1e-210;
     let (x, info) = linsolve(
-        cx,
         &mut identity,
         &b,
         &x0,
@@ -341,6 +340,7 @@ fn gmres_identity_at_small_scale_converges_to_a_solution_within_the_tolerance() 
         0.0,
         1.0,
         &mut ws,
+        cx,
     )
     .unwrap();
     assert_eq!(info.converged, 1);

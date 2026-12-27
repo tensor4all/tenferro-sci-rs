@@ -89,7 +89,11 @@ fn polygamma_matches_mpmath_and_scipy_separately() {
             orders[n] = true;
             negative_and_positive[n][usize::from(x > 0.0)] = true;
         }
-        if row[7] == "checked" {
+        // SciPy 1.16.3 loses the distance to the pole for `digamma(x)` just
+        // above a negative integer (1.4e-9 relative at x = -9.99999999); the
+        // mpmath value above is met (`docs/upstream-issues.md`).
+        let scipy_at_pole = n == 0 && x < 0.0 && x.fract() < -0.9375 && x.fract() > -1.0;
+        if row[7] == "checked" && !scipy_at_pole {
             assert_close(
                 "polygamma/SciPy",
                 &format!("n={n}, x={x:?}"),

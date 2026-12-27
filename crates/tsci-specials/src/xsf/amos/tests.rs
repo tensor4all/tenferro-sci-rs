@@ -8,7 +8,12 @@ use core::f64::consts::PI;
 
 use num_complex::Complex;
 
-use super::{airy, besh, besi, besj, besk, besy, biry};
+use super::helpers::asyi;
+use super::uniform::{uni1, uni2, unik};
+use super::{airy, besh, besi, besj, besk, besy, biry, C64};
+use crate::refdata::extended_relative_error_complex;
+
+type Uni = fn(C64, f64, i32, i32, &mut [C64], &mut i32, &mut i32, f64, f64, f64, f64);
 
 fn assert_complex_rel(label: &str, got: Complex<f64>, exp: Complex<f64>, rtol: f64) {
     let scale = exp.norm().max(1e-300);
@@ -588,4 +593,128 @@ fn c64_ln_unit_circle_and_boundary() {
     let l22 = C64::new(2.0, 2.0).ln();
     assert_eq!(l22.re.to_bits(), 2.0_f64.hypot(2.0).ln().to_bits());
     assert_eq!(l22.im.to_bits(), 2.0_f64.atan2(2.0).to_bits());
+}
+
+// The cases of xsf's `tests/xsf_tests/test_amos.cpp` at
+// scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d (BSD-3-Clause, see
+// `LICENSE-BSD-3-Clause-xsf`), with upstream's inputs and tolerances. The
+// overflow-guard cases hand the routine a sub-slice between two sentinels:
+// here an overrun would panic on the slice bound instead of writing past it.
+
+const SENTINEL: Complex<f64> = Complex::new(12345.67, 98765.43);
+
+#[track_caller]
+fn assert_xsf_rel(label: &str, got: Complex<f64>, exp: Complex<f64>, rtol: f64) {
+    let rel = extended_relative_error_complex(got, exp);
+    assert!(
+        rel <= rtol,
+        "{label}: got={got:?}, exp={exp:?}, rel={rel:.3e} > rtol={rtol:.3e}"
+    );
+}
+
+/// "amos besj vectorized" (gh-138, gh-145) and "amos besi vectorized"
+/// (gh-158): a sequence agrees with the orders computed one at a time.
+#[test]
+fn xsf_vectorized_orders_match_single_orders() {
+    type Routine = fn(Complex<f64>, f64, i32, &mut [Complex<f64>]) -> (i32, i32);
+    for (name, f, z, n, rtol) in [
+        ("besj", besj as Routine, Complex::new(70.0, -0.7), 15, 5e-13),
+        ("besj", besj, Complex::new(-50.0, -50.0), 1000, 5e-13),
+        ("besi", besi, Complex::new(0.0, -15.0), 10, 1e-15),
+    ] {
+        let mut cy = vec![Complex::new(0.0, 0.0); n];
+        assert_eq!(f(z, 0.0, 1, &mut cy).1, 0, "{name}({z}) sequence");
+        for (i, &value) in cy.iter().enumerate() {
+            let mut single = [Complex::new(0.0, 0.0)];
+            assert_eq!(f(z, i as f64, 1, &mut single).1, 0, "{name}({z}) order {i}");
+            assert_xsf_rel(&format!("{name}({z}) order {i}"), value, single[0], rtol);
+        }
+    }
+}
+
+/// "amos seri buffer overflow gh-92" and "amos buni buffer overflow gh-93".
+#[test]
+fn xsf_besh_stays_inside_its_output() {
+    for (z, n) in [
+        (Complex::new(14.0, -3.0), 260),
+        (Complex::new(90.0, -3.0), 30),
+    ] {
+        let mut cy = vec![SENTINEL; n + 2];
+        besh(z, 1.0, 1, 1, &mut cy[1..=n]);
+        assert_eq!((cy[0], cy[n + 1]), (SENTINEL, SENTINEL), "besh({z}, n={n})");
+    }
+}
+
+/// "amos asyi buffer overflow gh-158".
+#[test]
+fn xsf_asyi_stays_inside_its_output() {
+    let n = 5;
+    let mut y = vec![C64::from(SENTINEL); n + 1];
+    let nz = asyi(
+        C64::new(700.0, 10.0),
+        0.0,
+        1,
+        n as i32,
+        &mut y[..n],
+        24.6,
+        2.220446049250313e-16,
+        700.0,
+        664.0,
+    );
+    assert_eq!(nz, 0);
+    assert_eq!(y[n], C64::from(SENTINEL));
+}
+
+/// "amos uni1, uni2 and unik early returns", with the constants of `zbesi`.
+// Upstream keeps these digits.
+#[allow(clippy::excessive_precision, clippy::approx_constant)]
+#[test]
+fn xsf_uni1_uni2_unik_early_returns() {
+    let tol: f64 = 2.220446049250313e-16;
+    let r1m5: f64 = 0.30102999566398120;
+    let elim = 2.303 * (1021.0 * r1m5 - 3.0);
+    let alim = elim + (-2.303 * r1m5 * 52.0).max(-41.45);
+    let fnul = 10.0 + 6.0 * ((r1m5 * 52.0).min(18.0) - 3.0);
+
+    for (name, f, z) in [
+        ("uni2", uni2 as Uni, C64::new(1.0, 30.0)),
+        ("uni1", uni1, C64::new(30.0, 1.0)),
+    ] {
+        let mut y = [C64::ZERO; 2];
+        let (mut nz, mut nlast) = (-1, -1);
+        f(
+            z, 1000.0, 1, 2, &mut y, &mut nz, &mut nlast, fnul, tol, elim, alim,
+        );
+        assert_eq!(nz, 2, "{name} on all-underflow");
+    }
+
+    let mut init = 0;
+    let zero = C64::ZERO;
+    let (mut phi, mut zeta1, mut zeta2, mut total) = (zero, zero, zero, zero);
+    let mut cwrk = [zero; 16];
+    unik(
+        C64::new(1e-305, 1e-305),
+        1000.0,
+        1,
+        0,
+        tol,
+        &mut init,
+        &mut phi,
+        &mut zeta1,
+        &mut zeta2,
+        &mut total,
+        &mut cwrk,
+    );
+    assert_eq!(init, 0);
+    assert_eq!(phi, C64::new(1.0, 0.0));
+}
+
+/// "amos besi loss of significance for Re z < 0": `ierr == 3` on that path.
+#[test]
+fn xsf_besi_loss_of_significance_left_half_plane() {
+    let z = Complex::new(-95381.943943023245, 4346.9032242895491);
+    let mut cy = [Complex::new(0.0, 0.0)];
+    assert_eq!(besi(z, 0.0, 2, &mut cy).1, 3);
+    let exp = Complex::new(0.0006042135459882409, 0.0011409675073574123);
+    assert_xsf_rel("besi(0, z)", cy[0], exp, 5e-14);
 }

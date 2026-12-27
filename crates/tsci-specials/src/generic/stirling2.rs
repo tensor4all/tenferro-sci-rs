@@ -62,7 +62,14 @@ pub(crate) fn near_diagonal<T: Real>(n: T, j: usize) -> T {
         // before the result does.
         let mut c = T::one();
         for t in 0..2 * j {
-            c = div(mul(c, m - k::<T>(t as f64)), k::<T>((t + 1) as f64));
+            let (top, bottom) = (m - k::<T>(t as f64), k::<T>((t + 1) as f64));
+            let product = mul(c, top);
+            // Next to the overflow of the result, divide first.
+            c = if product.is_finite() {
+                div(product, bottom)
+            } else {
+                mul(div(c, bottom), top)
+            };
         }
         sum = add(sum, mul(ei, c));
     }
@@ -118,12 +125,25 @@ pub(crate) fn stirling2<T: Real>(n: T, kk: T) -> T {
             k::<T>(2.0_f64.powi(n.approx_f64() as i32 - 1)) - T::one() // an exact power of two
         };
     }
+    // In both closed forms the division comes first only where the product
+    // overflows although the result need not.
     if kk == n - T::one() {
-        return div(mul(n, n - T::one()), k(2.0));
+        let p = mul(n, n - T::one());
+        return if p.is_finite() {
+            div(p, k(2.0))
+        } else {
+            mul(mul(n, k(0.5)), n - T::one())
+        };
     }
     if kk == n - k(2.0) {
         let p = mul(mul(n, n - T::one()), n - k(2.0));
-        return div(mul(p, k::<T>(3.0) * n - k(5.0)), k(24.0));
+        let factor = k::<T>(3.0) * n - k(5.0);
+        let product = mul(p, factor);
+        return if product.is_finite() {
+            div(product, k(24.0))
+        } else {
+            mul(div(p, k(24.0)), factor)
+        };
     }
     let rows = (n - kk).approx_f64(); // rows of the triangle to advance
     let width = (kk - T::one()).approx_f64(); // inner loop length

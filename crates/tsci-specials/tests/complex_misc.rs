@@ -22,6 +22,8 @@
 //!   and supplementing the thin 5-row xsref Kelvin/modified Fresnel tables on `x < 0`.
 //! * The remaining tests check special values, conventions, identities and the
 //!   comparator itself.
+//! * `xsf_*`: complex cases of xsf's `test_expm1.cpp`, `test_fresnel.cpp`,
+//!   `test_kelvin.cpp`, `test_riemann_zeta.cpp` and `test_trig.cpp`.
 
 #[path = "../src/refdata.rs"]
 mod refdata;
@@ -746,4 +748,176 @@ fn comparator_rejects_bad_results() {
         .expect("an x < 0 row");
     let dd = bad.dd.expect("mpmath value");
     assert!(error_complex(bad.desired, dd, 0.0) > 0.1);
+}
+
+// Complex regression cases of xsf's `tests/xsf_tests/` at
+// scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d (BSD-3-Clause, see
+// `LICENSE-BSD-3-Clause-xsf`). Inputs, expected values and tolerances are
+// upstream's. `Df64` results are rounded to `f64` for the comparison.
+
+fn round<T: Real>(z: Complex<T>) -> Complex<f64> {
+    Complex::new(z.re.approx_f64(), z.im.approx_f64())
+}
+
+#[track_caller]
+fn rel_le(label: &str, got: f64, desired: f64, rtol: f64) {
+    let e = refdata::extended_relative_error(got, desired);
+    assert!(
+        e <= rtol,
+        "{label}: got={got:e}, desired={desired:e}, err={e:e}, rtol={rtol:e}"
+    );
+}
+
+#[track_caller]
+fn rel_le_complex(label: &str, got: Complex<f64>, desired: Complex<f64>, rtol: f64) {
+    let e = refdata::extended_relative_error_complex(got, desired);
+    assert!(
+        e <= rtol,
+        "{label}: got={got}, desired={desired}, err={e:e}, rtol={rtol:e}"
+    );
+}
+
+/// `test_expm1.cpp`, "expm1 complex where exp(Re(z)) overflows": infinities and
+/// zeros exactly, with their signs.
+// Upstream keeps these digits.
+#[allow(clippy::approx_constant)]
+#[test]
+fn xsf_expm1_where_exp_overflows() {
+    fn run<T: Real>() {
+        let inf = f64::INFINITY;
+        for (zr, zi, re, im) in [
+            (709.9, 1e-300, inf, 202140205.6119564),
+            (800.0, 1e-200, inf, 2.7263745721125666e+147),
+            (709.9, 1.5707963267948966, 1.2377517789083512e+292, inf),
+            (1420.0, -5e-324, inf, -2.4657495327684952e+293),
+            (710.0, 0.0, inf, 0.0),
+            (710.0, -0.0, inf, -0.0),
+        ] {
+            let out = round(complex::expm1(c::<T>(zr, zi)));
+            for (o, d) in [(out.re, re), (out.im, im)] {
+                if d.is_infinite() || d == 0.0 {
+                    assert!(
+                        o.to_bits() == d.to_bits(),
+                        "expm1({zr:e}, {zi:e}) = {out}, desired ({re:e}, {im:e})"
+                    );
+                } else {
+                    rel_le(&format!("expm1({zr:e}, {zi:e})"), o, d, 5e-15);
+                }
+            }
+        }
+    }
+    for_both!(run);
+}
+
+/// `test_fresnel.cpp`, "modified_fresnel_plus/minus K large x" (gh-453).
+#[test]
+fn xsf_modified_fresnel_k_large_x() {
+    fn run<T: Real>() {
+        for (x, re, im) in [
+            (1e4, 1.9947114119807202e-05, 1.9947113920336063e-05),
+            (1e9, 1.9947114020071633e-10, 1.9947114020071633e-10),
+            (1e200, 1.9947114020071636e-201, 1.9947114020071636e-201),
+        ] {
+            let (_, kp) = complex::modified_fresnel_plus(T::from_dd(x, 0.0));
+            let (_, km) = complex::modified_fresnel_minus(T::from_dd(x, 0.0));
+            rel_le_complex("K+", round(kp), Complex::new(re, im), 1e-15);
+            rel_le_complex("K-", round(km), Complex::new(re, -im), 1e-15);
+        }
+    }
+    for_both!(run);
+}
+
+/// `test_riemann_zeta.cpp`, "riemann_zeta complex z near 0"; each component is
+/// checked separately.
+#[test]
+fn xsf_riemann_zeta_near_zero() {
+    fn run<T: Real>() {
+        for (z, re, im) in [
+            ((1e-6, -2e-6), -0.5000009189355237, 1.8378810791202557e-06),
+            ((1e-5, 1e-5), -0.50000918938533, -9.189585969693889e-06),
+            ((-1e-3, 3e-3), -0.4990730620890677, -0.002750778612088271),
+        ] {
+            let out = round(complex::riemann_zeta(c::<T>(z.0, z.1)));
+            rel_le(&format!("Re zeta{z:?}"), out.re, re, 5e-15);
+            rel_le(&format!("Im zeta{z:?}"), out.im, im, 5e-15);
+        }
+    }
+    for_both!(run);
+}
+
+/// `test_trig.cpp`, "sinpi and cospi complex large imaginary part".
+// Upstream keeps these digits.
+#[allow(clippy::excessive_precision)]
+#[test]
+fn xsf_sinpi_cospi_large_imaginary_part() {
+    fn run<T: Real>() {
+        let a = 3.41298689670248524e+306;
+        let w = round(complex::sinpi(c::<T>(0.25, -225.0)));
+        rel_le_complex("sinpi(0.25 - 225i)", w, Complex::new(a, -a), 1e-12);
+        let w = round(complex::cospi(c::<T>(0.25, 225.0)));
+        rel_le_complex("cospi(0.25 + 225i)", w, Complex::new(a, -a), 1e-12);
+    }
+    for_both!(run);
+}
+
+/// `test_trig.cpp`, "cospi complex imaginary part overflow sign".
+#[test]
+fn xsf_cospi_overflow_sign() {
+    fn run<T: Real>() {
+        let inf = f64::INFINITY;
+        for (x, re, im) in [(0.25, inf, -inf), (0.5, 0.0, -inf), (0.0, inf, 0.0)] {
+            let w = round(complex::cospi(c::<T>(x, 1000.0)));
+            assert!(w.re == re && w.im == im, "cospi({x} + 1000i) = {w}");
+        }
+    }
+    for_both!(run);
+}
+
+/// `test_trig.cpp`, "sinpi and cospi complex non-finite real part and huge
+/// imaginary part" (gh-469).
+#[test]
+fn xsf_sinpi_cospi_non_finite_real_part() {
+    fn run<T: Real>() {
+        for (x, y) in [(f64::NAN, 1000.0), (f64::INFINITY, -1000.0)] {
+            let s = complex::sinpi(c::<T>(x, y));
+            let co = complex::cospi(c::<T>(x, y));
+            assert!(s.re.is_nan() && s.im.is_nan(), "sinpi({x}, {y}) = {s:?}");
+            assert!(co.re.is_nan() && co.im.is_nan(), "cospi({x}, {y}) = {co:?}");
+        }
+    }
+    for_both!(run);
+}
+
+/// `test_trig.cpp`, "sinpi and cospi complex subnormal real part and large
+/// imaginary part" (gh-469).
+#[test]
+fn xsf_sinpi_cospi_subnormal_real_part() {
+    fn run<T: Real>() {
+        let desired = 8.465694494121489e-15;
+        let z = c::<T>(5.6e-322, 225.0);
+        let s = round(complex::sinpi(z)).re;
+        let co = round(complex::cospi(z)).im;
+        rel_le("Re sinpi", s, desired, 1e-6);
+        rel_le("Im cospi", co, -desired, 1e-6);
+    }
+    for_both!(run);
+}
+
+/// `test_kelvin.cpp`, "kelvin wronskian", through the complex-valued entry
+/// point: `|x (Be Kep - Bep Ke) + 1| <= 1e-9` (`kelvin.rs` checks the same
+/// identity through `ber`, `bei`, ...).
+#[test]
+fn xsf_kelvin_wronskian() {
+    fn run<T: Real>() {
+        for x in [
+            0.001, 0.01, 0.1, 0.5, 1.0, 2.0, 3.0, 5.0, 7.0, 9.0, 9.5, 9.9, 10.0, 10.1, 10.5, 11.0,
+            15.0, 20.0, 30.0, 50.0,
+        ] {
+            let (be, ke, bep, kep) = complex::kelvin(T::from_dd(x, 0.0));
+            let w = (be * kep - bep * ke) * c::<T>(x, 0.0) + c::<T>(1.0, 0.0);
+            let residual = round(w).norm();
+            assert!(residual <= 1e-9, "Wronskian at {x}: residual {residual:e}");
+        }
+    }
+    for_both!(run);
 }

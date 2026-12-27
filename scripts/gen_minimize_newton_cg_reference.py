@@ -343,6 +343,43 @@ def render(rows, headers, extra_header=""):
     )
 
 
+# The starts and tolerance of SciPy's scipy/optimize/tests/test_trustregion.py:
+# easy_guess (2, 2), hard_guess (-1.2, 1), the optimum (1, 1), and tol=1e-8.
+# (hard_guess without tol is the "rosenbrock" run of runs.csv.)
+SCIPY_CASES = (
+    ("rosenbrock_easy", [2.0, 2.0], None),
+    ("rosenbrock_easy_tol", [2.0, 2.0], 1e-8),
+    ("rosenbrock_hard_tol", [-1.2, 1.0], 1e-8),
+    ("rosenbrock_optimum_tol", [1.0, 1.0], 1e-8),
+)
+
+
+def scipy_case_rows():
+    """Run Newton-CG as SciPy's test does: its defaults, and ``tol`` for xtol."""
+    fun, grad, hess, hessp = rosenbrock()[:4]
+    rows = []
+    for name, x0, tol in SCIPY_CASES:
+        for variant, kwargs in (("hessp", {"hessp": hessp}), ("hess", {"hess": hess})):
+            res = so.minimize(fun, np.array(x0), jac=grad, method="Newton-CG",
+                              tol=tol, **kwargs)
+            rows.append({
+                "id": f"{name}_{variant}",
+                "problem": "rosenbrock",
+                "variant": variant,
+                "x0": vec(x0),
+                "x": vec(res.x),
+                "fun": fl(res.fun),
+                "jac": vec(res.jac),
+                "success": str(bool(res.success)).lower(),
+                "status": int(res.status),
+                "nit": int(res.nit),
+                "nfev": int(res.nfev),
+                "njev": int(res.njev),
+                "nhev": int(res.nhev),
+            })
+    return rows
+
+
 def generate():
     if scipy.__version__ != "1.16.3" or np.__version__ != "2.3.5":
         raise RuntimeError(
@@ -393,6 +430,12 @@ def generate():
     header = ("# method=Newton-CG xtol=1e-5 c1=1e-4 c2=0.9 "
               "maxiter=200*n line_search=wolfe1_then_wolfe2\n")
     return {
+        "scipy_cases.csv": render(
+            scipy_case_rows(),
+            ["id", "problem", "variant", "x0", "x", "fun", "jac",
+             "success", "status", "nit", "nfev", "njev", "nhev"],
+            "# method=Newton-CG SciPy defaults; tol=1e-8 where the id has _tol\n",
+        ),
         "runs.csv": render(
             runs,
             ["id", "problem", "variant", "x0", "x", "fun", "jac",
@@ -458,11 +501,16 @@ def _rows(text: str) -> list[dict[str, str]]:
 
 
 def _run_key(name: str, row: dict[str, str]) -> str:
-    return row["id"] if name == "runs.csv" else row["run"]
+    return row["id"] if "id" in row else row["run"]
 
 
 def _is_fd(name: str, row: dict[str, str]) -> bool:
     return row["variant"] == "fd"
+
+
+NUMERIC_COLUMNS["scipy_cases.csv"] = NUMERIC_COLUMNS["runs.csv"]
+EXACT_COLUMNS["scipy_cases.csv"] = EXACT_COLUMNS["runs.csv"]
+SCIPY_REPRO_RTOL["scipy_cases.csv"] = SCIPY_REPRO_RTOL["runs.csv"]
 
 
 def check(committed: dict[str, str], regenerated: dict[str, str]) -> bool:

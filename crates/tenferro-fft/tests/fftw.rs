@@ -1229,3 +1229,31 @@ fn batched_contiguous_c2c_matches_per_transform_across_alignments_norms_and_rema
         }
     }
 }
+
+/// A threaded plan batches scaled lanes up to the same chunk size as unscaled
+/// ones (#260): 12 lanes of length 2048 are one batch of 8 and 4 single lanes,
+/// two plans. A single-threaded scaled transform runs lane by lane, one plan.
+#[test]
+fn scaled_contiguous_c2c_batches_long_lanes_only_with_threaded_plans() {
+    let shape = [2048usize, 12];
+    let data: Vec<Complex64> = (0..shape[0] * shape[1])
+        .map(|i| Complex64::new((i % 23) as f64 - 11.0, (i % 19) as f64 / 8.0))
+        .collect();
+    let x = Tensor::from_vec_col_major(shape, data).unwrap();
+    let options = FftOptions::default().axis(0).norm(FftNorm::Ortho);
+    let reference = FftExecutor::default()
+        .fft_with(&x, &options, &mut CpuEngine::serial())
+        .unwrap();
+    for (threads, plans) in [(1, 1), (2, 2)] {
+        let threads = NonZeroUsize::new(threads).unwrap();
+        let Some(provider) = load(FftwPlanning::Estimate, threads) else {
+            return;
+        };
+        let mut engine = CpuEngine::serial();
+        provider.install(&mut engine);
+        let mut executor = FftExecutor::default();
+        let y = executor.fft_with(&x, &options, &mut engine).unwrap();
+        assert_close(&y, &reference, 1e-12, &format!("{threads} FFTW thread(s)"));
+        assert_eq!(executor.cache_stats().entries, plans, "{threads} thread(s)");
+    }
+}

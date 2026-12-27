@@ -5,6 +5,7 @@ use super::elementary::{cospi, sinpi};
 use super::{add, div, div_tiny, ldexp, ln, mul, sqrt};
 use crate::real::{c, k, Real};
 mod binary64;
+pub(crate) mod second_kind;
 // INVARIANT: independently generated two-word coefficients retain their digits.
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod tables;
@@ -19,7 +20,7 @@ pub(super) fn exp<T: Real>(x: T) -> T {
         x.exp()
     }
 }
-fn gamma_parts<T: Real>(mu: T) -> (T, T) {
+pub(super) fn gamma_parts<T: Real>(mu: T) -> (T, T) {
     let z = mu * mu;
     let mut even = T::zero();
     let mut odd = T::zero();
@@ -31,7 +32,7 @@ fn gamma_parts<T: Real>(mu: T) -> (T, T) {
     }
     (even, odd)
 }
-fn sinc<T: Real>(z: T) -> T {
+pub(super) fn sinc<T: Real>(z: T) -> T {
     let zz = -z * z;
     let mut t = T::one();
     let mut s = t;
@@ -44,7 +45,7 @@ fn sinc<T: Real>(z: T) -> T {
     }
     s
 }
-fn sinhc<T: Real>(z: T) -> T {
+pub(super) fn sinhc<T: Real>(z: T) -> T {
     if z.abs() > k(0.5) {
         return div(z.sinh(), z);
     }
@@ -71,6 +72,35 @@ fn y_initial<T: Real>(mu: T, l: T) -> T {
     let d = div(T::one(), T::PI() * sinc(T::PI() * mu));
     k::<T>(2.) * d * (l * sinhc(w) * e + w.cosh() * o)
         - (T::FRAC_PI_2() * mu).tan() * exp(w) * (e + mu * o)
+}
+/// `J_{v+shift}(x)` for an integer `shift`, a term of the derivative sum.
+///
+/// Next to a negative integer `J` is very sensitive to the order, and `v +
+/// shift` can round: `1e-17 - 1` is `-1`, and `J_{-1}` differs from
+/// `J_{-1+1e-17}` in the first digit at `x = 1e-8`. In that case (a negative
+/// order, `v` within `1/256` of an integer, an inexact sum) the reflection
+/// DLMF 10.4.7 is evaluated with `cos πv` and `sin πv` of the unrounded `v`;
+/// the positive-order `J` and `Y` in it are insensitive to the rounding.
+/// Everywhere else this is `jv(v + shift, x)`.
+pub(crate) fn jv_shifted<T: Real>(v: T, shift: i32, x: T) -> T {
+    let m = k::<T>(f64::from(shift));
+    let order = v + m;
+    let near_integer = v != v.floor() && (v - v.round()).abs() < k(1. / 256.);
+    if !near_integer || order >= T::zero() || order - m == v || !x.is_finite() {
+        return jv(order, x);
+    }
+    if x < T::zero() {
+        return T::nan();
+    }
+    let parity = if shift % 2 == 0 { T::one() } else { -T::one() };
+    let cos = parity * cospi(v);
+    let sin = -parity * sinpi(v);
+    if x == T::zero() {
+        return T::infinity().copysign(sin);
+    }
+    let a = -order;
+    let (_, sin_y) = positive(a, x, true, sin);
+    add(cos * jv(a, x), -sin_y)
 }
 fn small_j<T: Real>(v: T, x: T) -> T {
     if v == T::one() && x < k(1e-100) {
@@ -366,6 +396,12 @@ fn positive<T: Real>(v: T, x: T, need_y: bool, weight: T) -> (T, T) {
     };
     (j, out)
 }
+
+/// [`binary64::yv`], the two-word `Y_v(x)` in `f64` for large arguments.
+pub(crate) fn yv_binary64(v: f64, x: f64) -> f64 {
+    binary64::yv(v, x)
+}
+
 pub(crate) fn jv<T: Real>(v: T, x: T) -> T {
     if v.is_nan() || x.is_nan() || x.is_infinite() {
         return T::nan();

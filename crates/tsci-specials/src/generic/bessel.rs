@@ -60,11 +60,16 @@
 //! module (xprec returns NaN where a double-double product overflows).
 
 mod debye;
-pub(super) use debye::debye_j_amplitude;
+pub(super) use debye::{debye_j_amplitude, ik_debye, Modified};
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod ik_tables;
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod large_order;
+
+/// `(Bi(t), Bi'(t))` in two words at the node `t = -30 + j/4`, `j <= 240`.
+pub(super) fn airy_bi_node(j: usize) -> ((f64, f64), (f64, f64)) {
+    large_order::AIRY_BI[j]
+}
 
 use super::reduce::reduce_2pi;
 use super::tables::EULER_GAMMA;
@@ -777,9 +782,28 @@ fn log2_scaled<T: Real>(v: T, e: i64, x: T) -> f64 {
     v.approx_f64().log2() + e as f64 - x.approx_f64() * core::f64::consts::LOG2_E
 }
 
+/// `x - q ln 2` (`LN2_PIECES`) for an integer `q` below `2^53`.
+pub(super) fn minus_ln2_multiple<T: Real>(x: T, q: f64) -> T {
+    let mut r = x;
+    match T::STRATEGY {
+        crate::Strategy::Adaptive => {
+            for p in LN2_PIECES {
+                r = r - k::<T>(q) * k::<T>(p);
+            }
+        }
+        // One rounding: the product of two `f64` is not one, and its error would grow with `x`.
+        crate::Strategy::F64Kernels => {
+            for p in LN2_PIECES {
+                r = k::<T>(-q).mul_add(k(p), r);
+            }
+        }
+    }
+    r
+}
+
 /// `v 2^e exp(-x)` for a positive `v`: `x = q ln 2 + r` with `abs(r) <= ln 2 / 2`
 /// (`LN2_PIECES`), so the result is `(v exp(-r)) 2^(e - q)`.
-fn unscale_exp<T: Real>(v: T, e: i64, x: T) -> T {
+pub(super) fn unscale_exp<T: Real>(v: T, e: i64, x: T) -> T {
     let est = log2_scaled(v, e, x);
     if est < -1080.0 {
         return T::zero();
@@ -789,10 +813,7 @@ fn unscale_exp<T: Real>(v: T, e: i64, x: T) -> T {
     }
     // Here q < e + 1100 + log2(v) < 2^53.
     let q = (x.approx_f64() * core::f64::consts::LOG2_E).round();
-    let mut r = x;
-    for p in LN2_PIECES {
-        r = r - k::<T>(q) * k::<T>(p);
-    }
+    let r = minus_ln2_multiple(x, q);
     let shift = e - q as i64;
     let p = mul(v, (-r).exp());
     if p.is_infinite() {

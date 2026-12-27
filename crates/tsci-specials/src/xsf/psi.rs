@@ -12,7 +12,7 @@
 
 use super::consts::SCIPY_EULER;
 use super::polevl::polevl;
-use super::zeta::zeta;
+use super::zeta::cephes_sum;
 
 const PSI_A: [f64; 7] = [
     8.33333333333333333333E-2,
@@ -83,6 +83,10 @@ pub(crate) fn psi(mut x: f64) -> f64 {
         if r == 0.0 {
             return f64::NAN;
         }
+        // Not in xsf: tan has period π, and `r - round(r)` is exact, while
+        // `tan(πr)` next to r = -1 loses the distance from the pole.
+        // Only next to the pole, so that other values stay xsf's.
+        let r = if r < -0.9375 { r + 1.0 } else { r };
         y = -core::f64::consts::PI / (core::f64::consts::PI * r).tan();
         x = 1.0 - x;
     }
@@ -122,7 +126,7 @@ fn digamma_zeta_series(z: f64, root: f64, rootval: f64) -> f64 {
     let z = z - root;
     for n in 1..100 {
         coeff *= -z;
-        let term = coeff * zeta(f64::from(n + 1), root);
+        let term = coeff * cephes_sum(f64::from(n + 1), root);
         res += term;
         if term.abs() < f64::EPSILON * res.abs() {
             break;

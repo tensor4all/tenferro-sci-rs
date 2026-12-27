@@ -425,6 +425,7 @@ impl Fftw {
 
     /// Returns `true` when `ptr` has FFTW SIMD alignment class 0 for scalar
     /// precision `T` and the loaded library supports alignment-aware planning.
+    #[cfg(test)]
     pub(crate) fn is_aligned<T: crate::cache::CachedFftPlanScalar>(
         &self,
         ptr: *const Complex<T>,
@@ -769,8 +770,16 @@ impl Api {
     }
 }
 
+/// The FFTW plans of one [`PlanKey`].
 pub(crate) struct LanePlan<T> {
+    /// Planned with `FFTW_UNALIGNED` for complex transforms, R2C, C2R and
+    /// R2R/DHT alike, so it runs on any buffer.
     handle: NonNull<c_void>,
+    /// Second plan of an alignment-aware complex entry, planned without
+    /// `FFTW_UNALIGNED` on a class-0 buffer. Both are made together, so a buffer
+    /// of either class needs no planning once the entry exists. `None` when the
+    /// key does not ask for it or no class-0 planning buffer could be had.
+    aligned: Option<NonNull<c_void>>,
     runtime: Arc<Runtime>,
     key: PlanKey,
     scalar: PhantomData<T>,
@@ -821,15 +830,18 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
         //   whenever `FFTW_UNALIGNED` is omitted; violating this is UB and can
         //   fault on aligned SIMD loads/stores.
         // - We therefore omit `FFTW_UNALIGNED` only when planning on a private
-        //   `fftw_malloc` buffer (verified class 0) for caller buffers verified
-        //   to satisfy `fftw_alignment_of == 0`. For arbitrary slices (`Complex`
-        //   only guarantees 4/8-byte alignment in Rust, offset views, or odd
-        //   sub-slice starts), we keep `FFTW_UNALIGNED`.
+        //   `fftw_malloc` buffer (verified class 0), and execute that plan only
+        //   on caller buffers verified to satisfy `fftw_alignment_of == 0`. For
+        //   arbitrary slices (`Complex` only guarantees 4/8-byte alignment in
+        //   Rust, offset views, or odd sub-slice starts), we execute a second
+        //   plan made with `FFTW_UNALIGNED`.
+        // - A caller's later buffer need not have the class of the one that
+        //   warmed the cache (a wider FFTW SIMD modulus makes `Vec`s differ), so
+        //   an alignment-aware entry makes both plans at once.
         let effort = match runtime.planning {
             FftwPlanning::Estimate => FFTW_ESTIMATE,
             FftwPlanning::Measure => FFTW_MEASURE,
         };
-        let mut use_aligned = aligned && complex;
         let complex_elems = if complex {
             howmany
                 .checked_sub(1)
@@ -839,38 +851,21 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
         } else {
             0
         };
-        let aligned_buf = if use_aligned {
-            if let Some(align) = api.align {
+        let aligned_buf = match api.align {
+            Some(align) if aligned && complex => {
                 let bytes = complex_elems
                     .checked_mul(std::mem::size_of::<Complex<T>>())
                     .ok_or(FftwError::Length(complex_elems))?;
                 let buf = FftwBuffer::alloc_zeroed(align, bytes)
                     .ok_or(FftwError::Plan { operation, len })?;
                 // SAFETY: `buf.ptr` is owned by `buf`.
-                if unsafe { (align.alignment_of)(buf.ptr.as_ptr()) == 0 } {
-                    Some(buf)
-                } else {
-                    use_aligned = false;
-                    None
-                }
-            } else {
-                use_aligned = false;
-                None
+                let class_zero = unsafe { (align.alignment_of)(buf.ptr.as_ptr()) == 0 };
+                class_zero.then_some(buf)
             }
-        } else {
-            None
-        };
-        let flags = if use_aligned {
-            effort
-        } else {
-            FFTW_UNALIGNED | effort
+            _ => None,
         };
         let spectrum_len = if complex {
-            if aligned_buf.is_some() {
-                0
-            } else {
-                complex_elems
-            }
+            complex_elems
         } else if r2r {
             0
         } else {
@@ -882,11 +877,9 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
         } else {
             vec![T::zero(); len]
         };
-        let s = aligned_buf
-            .as_ref()
-            .map_or_else(|| spectrum.as_mut_ptr().cast(), |buf| buf.ptr.as_ptr());
+        let s: *mut c_void = spectrum.as_mut_ptr().cast();
         let r = real.as_mut_ptr().cast();
-        let raw = {
+        let (raw, raw_aligned) = {
             let _planner = planner();
             // The count is process-wide, so it is set together with the plan
             // creation under tenferro's lock. FFTW's own lock covers each call,
@@ -910,7 +903,7 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
             // disjoint input and output.
             // Planning may overwrite these private allocations. FFTW's lock, or
             // tenferro's without it, serializes the call with other planning.
-            unsafe {
+            let create = |s: *mut c_void, flags: c_uint| unsafe {
                 match operation {
                     FftOperation::C2cForward | FftOperation::C2cInverse => {
                         let sign = if operation == FftOperation::C2cForward {
@@ -943,21 +936,48 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
                     FftOperation::R2r(kind) => (api.r2r)(n, r, r, fftw_r2r_kind(kind), flags),
                     FftOperation::Dht => (api.r2r)(n, r, r, FFTW_DHT, flags),
                 }
-            }
+            };
+            (
+                create(s, FFTW_UNALIGNED | effort),
+                aligned_buf
+                    .as_ref()
+                    .map(|buf| create(buf.ptr.as_ptr(), effort)),
+            )
         };
-        Ok(Self {
-            handle: NonNull::new(raw).ok_or(FftwError::Plan { operation, len })?,
+        // Owned from here on, so the error return below destroys what was made.
+        let aligned = raw_aligned.and_then(NonNull::new);
+        let Some(handle) = NonNull::new(raw) else {
+            if let Some(plan) = aligned {
+                let _planner = planner();
+                // SAFETY: `plan` was just created and has no other owner.
+                unsafe { (api.destroy)(plan.as_ptr()) };
+            }
+            return Err(FftwError::Plan { operation, len });
+        };
+        let plan = Self {
+            handle,
+            aligned,
             runtime,
-            key: PlanKey {
-                aligned: use_aligned,
-                ..key
-            },
+            key,
             scalar: PhantomData,
-        })
+        };
+        if raw_aligned.is_some() && plan.aligned.is_none() {
+            return Err(FftwError::Plan { operation, len });
+        }
+        Ok(plan)
     }
 
-    pub(crate) fn is_aligned(&self, ptr: *const Complex<T>) -> bool {
+    fn is_aligned(&self, ptr: *const Complex<T>) -> bool {
         self.runtime.api::<T>().is_aligned(ptr.cast())
+    }
+
+    /// The plan to run on `values`: the alignment-aware one for a class-0
+    /// buffer when the entry has it, and the `FFTW_UNALIGNED` one otherwise.
+    fn complex_handle(&self, values: *const Complex<T>) -> NonNull<c_void> {
+        match self.aligned {
+            Some(aligned) if self.is_aligned(values) => aligned,
+            _ => self.handle,
+        }
     }
 
     fn required_complex_len(&self) -> usize {
@@ -971,16 +991,11 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
         ));
         assert_eq!(self.key.howmany, 1);
         assert_eq!(values.len(), self.key.len);
-        if self.key.aligned {
-            assert!(
-                self.is_aligned(values.as_ptr()),
-                "aligned FFTW 1D plan executed on unaligned buffer"
-            );
-        }
+        let handle = self.complex_handle(values.as_ptr());
         let p = values.as_mut_ptr().cast();
         // SAFETY: validated in-place array of the plan's exact length, precision,
-        // and alignment class (when planned without `FFTW_UNALIGNED`).
-        unsafe { (self.runtime.api::<T>().execute_complex)(self.handle.as_ptr(), p, p) };
+        // and alignment class (`complex_handle` picks the plan made for it).
+        unsafe { (self.runtime.api::<T>().execute_complex)(handle.as_ptr(), p, p) };
     }
 
     pub(crate) fn complex_many(&self, values: &mut [Complex<T>]) {
@@ -989,17 +1004,12 @@ impl<T: crate::cache::CachedFftPlanScalar> LanePlan<T> {
             FftOperation::C2cForward | FftOperation::C2cInverse
         ));
         assert!(values.len() >= self.required_complex_len());
-        if self.key.aligned {
-            assert!(
-                self.is_aligned(values.as_ptr()),
-                "aligned FFTW batched plan executed on unaligned buffer"
-            );
-        }
+        let handle = self.complex_handle(values.as_ptr());
         let p = values.as_mut_ptr().cast();
         // SAFETY: validated in-place contiguous/strided batch buffer covering
         // `(howmany - 1) * batch_stride + len` elements of precision `T`, and
-        // matching the plan's alignment class when planned without `FFTW_UNALIGNED`.
-        unsafe { (self.runtime.api::<T>().execute_complex)(self.handle.as_ptr(), p, p) };
+        // matching the alignment class of the plan `complex_handle` picked.
+        unsafe { (self.runtime.api::<T>().execute_complex)(handle.as_ptr(), p, p) };
     }
 
     pub(crate) fn real(&self, real: &mut [T], spectrum: &mut [Complex<T>]) {
@@ -1058,10 +1068,15 @@ fn fftw_r2r_kind(kind: R2rKind) -> c_int {
 impl<T> Drop for LanePlan<T> {
     fn drop(&mut self) {
         let _planner = planner();
-        // SAFETY: this plan is uniquely owned at destruction and the library is
-        // still loaded. tenferro's planner lock and FFTW's, when installed,
+        // SAFETY: these plans are uniquely owned at destruction and the library
+        // is still loaded. tenferro's planner lock and FFTW's, when installed,
         // serialize destruction with planning.
-        unsafe { (self.runtime.api::<T>().destroy)(self.handle.as_ptr()) };
+        unsafe {
+            (self.runtime.api::<T>().destroy)(self.handle.as_ptr());
+            if let Some(aligned) = self.aligned {
+                (self.runtime.api::<T>().destroy)(aligned.as_ptr());
+            }
+        }
     }
 }
 
@@ -1088,6 +1103,59 @@ mod tests {
                 None
             }
             Err(error) => panic!("{error}"),
+        }
+    }
+
+    unsafe extern "C" fn never_class_zero(_: *mut c_void) -> c_int {
+        8
+    }
+
+    // No FFTW build is known to return a non-zero class from `fftw_malloc`, so
+    // the fallback is reached by replacing `fftw_alignment_of`.
+    #[test]
+    fn entry_without_a_class_zero_planning_buffer_is_found_again() {
+        let Some(provider) = load_provider(FftwPlanning::Estimate, 1) else {
+            return;
+        };
+        let directory = std::env::var_os("TENFERRO_TEST_FFTW_DIR");
+        let api = |prefix, stem| {
+            let mut api =
+                Api::load(prefix, stem, directory.as_deref().map(Path::new), false).unwrap();
+            api.align.as_mut().unwrap().alignment_of = never_class_zero;
+            Arc::new(api)
+        };
+        let provider = Fftw(Arc::new(Runtime {
+            f64: api("fftw", "fftw3"),
+            f32: api("fftwf", "fftw3f"),
+            planning: provider.planning(),
+            threads: provider.threads(),
+        }));
+        let mut store = ExtensionCacheStore::with_limits(ExtensionCacheLimits::new(
+            NonZeroUsize::new(4).unwrap(),
+        ));
+        let mut plan = || {
+            provider
+                .plan_many::<f64>(&mut store, 8, 3, 8, FftOperation::C2cForward, false, true)
+                .unwrap()
+        };
+        let first = plan();
+        assert!(first.aligned.is_none());
+        let second = plan();
+        assert!(Arc::ptr_eq(&first, &second), "the entry was planned again");
+        let stats = store.stats(ExtensionCacheSelector::All);
+        assert_eq!((stats.entries, stats.hits, stats.misses), (1, 1, 1));
+
+        // The only plan runs on any buffer: three unit impulses.
+        let mut values = vec![Complex64::new(0.0, 0.0); 24];
+        for lane in values.as_chunks_mut::<8>().0 {
+            lane[0] = Complex64::new(1.0, 0.0);
+        }
+        first.complex_many(&mut values);
+        for value in values {
+            assert!(
+                (value - Complex64::new(1.0, 0.0)).norm() <= 1e-15,
+                "{value}"
+            );
         }
     }
 

@@ -42,8 +42,18 @@ type Res<T> = tenferro_tensor::Result<T>;
 
 const OP: &str = "SlicedEinsumPlan";
 
-/// Tolerance on log2 element counts when comparing against the target, so a
-/// target of exactly `log2(n)` admits an intermediate of `n` elements.
+/// Tolerance on log2 element counts when comparing against the target.
+///
+/// An element count is an integer, but the target is a caller's `f64`
+/// logarithm that may carry rounding: `log2(28) - 2` is one double below
+/// `log2(7)` and still means 7 elements. omeco also sums the log2 of the
+/// extents where the planner takes the log2 of their product, and the two can
+/// differ by rounding, so a plan the slicer accepts needs this margin here.
+/// Turning the target into a count does not help: `2^log2(10)` is already
+/// below 10.
+///
+/// The cost is that from about 1.44e9 elements (2^30.4) a target admits a few
+/// more than its exact count, a relative excess of at most about 7e-10.
 const LOG2_TOLERANCE: f64 = 1e-9;
 
 /// How a [`SlicedEinsumPlan`] chooses its sliced labels.
@@ -55,6 +65,11 @@ const LOG2_TOLERANCE: f64 = 1e-9;
 /// dtype, and because it is what the slicer optimizes; for a byte budget `b`
 /// and element size `s`, use `(b / s).log2()`. The operands themselves are
 /// caller-owned and not counted.
+///
+/// A target computed as `log2(n)`, also one that arithmetic has rounded
+/// (`log2(28) - 2` for 7), admits `n` elements: the planner allows 1e-9 in
+/// log2 and slices, or refuses, an intermediate above that. omeco's slicer,
+/// when it has to run, has no such allowance and may slice further.
 ///
 /// With neither a target nor labels the plan has one slice and runs the
 /// network unsliced.

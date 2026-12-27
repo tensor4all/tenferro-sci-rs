@@ -385,7 +385,7 @@ fn loggamma_taylor(mut z: f64) -> f64 {
 }
 
 /// Real `loggamma` of `xsf/loggamma.h`: NaN for `x < 0`.
-fn loggamma(x: f64) -> f64 {
+pub(crate) fn loggamma(x: f64) -> f64 {
     if x < 0.0 {
         return f64::NAN;
     }

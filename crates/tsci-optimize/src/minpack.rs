@@ -12,7 +12,7 @@
 
 use colmat::linalg::jacobi::JacobiRotation;
 use colmat::linalg::matmul::matmul;
-use colmat::linalg::solvers::SolveLstsq;
+use colmat::linalg::solvers::{ColPivQr, SolveLstsq};
 use colmat::mat::{Mat, MatMut, MatRef};
 use colmat::prelude::ReborrowMut;
 use colmat::{Accum, Par};
@@ -213,12 +213,9 @@ where
             if matches!(options.x_scale, XScale::Default | XScale::Jacobian)
                 && minpack_diag.is_none()
             {
+                // Only the initial scale replaces a zero norm by one (below).
                 for j in 0..n {
-                    scale[j] = scale[j].max(if column_norms[j] == 0.0 {
-                        1.0
-                    } else {
-                        column_norms[j]
-                    });
+                    scale[j] = scale[j].max(column_norms[j]);
                 }
             }
         } else {
@@ -288,7 +285,8 @@ where
             damping = step.damping;
             let p = step.p;
             let pnorm = scaled_norm(&p, diag);
-            if total_jacobians == 1 && nfev == 1 {
+            // MINPACK's `iter == 1`: every trial before the first accepted step.
+            if total_jacobians == 1 {
                 delta = delta.min(pnorm);
             }
 
@@ -373,14 +371,13 @@ where
             };
             let precision_status =
                 precision_limited_status(actred, prered, ratio, delta, xnorm, gnorm);
-            let status = step_status.or_else(|| {
-                if options.max_nfev.is_some() && function_evaluations >= max_nfev {
-                    Some(LeastSquaresStatus::MaxNfev)
-                } else {
-                    precision_status
-                        .or_else(|| (count >= max_nfev).then_some(LeastSquaresStatus::MaxNfev))
-                }
-            });
+            // `lmdif`/`lmder` set code 5 first and let 6, 7 and 8 override it.
+            // An explicit limit also counts finite-difference probes.
+            let budget_spent =
+                count >= max_nfev || options.max_nfev.is_some() && function_evaluations >= max_nfev;
+            let status = step_status
+                .or(precision_status)
+                .or_else(|| budget_spent.then_some(LeastSquaresStatus::MaxNfev));
             if let Some(status) = status {
                 let (final_optimality, final_jac) = if accepted && matches!(api, Api::LeastSquares)
                 {
@@ -705,9 +702,68 @@ struct LmStep {
     damping: f64,
 }
 
+/// The damped linear least-squares problem `min ||[R; D] y - [qtf; 0]||` with
+/// `D = diag(damping_rows)`, everything in the pivoted variable order.
+///
+/// The damping may be many orders larger or smaller than `R`. Householder QR
+/// keeps the small rows only with column pivoting and the rows in decreasing
+/// order of size (Cox and Higham, 1998); with large damping rows below `R` it
+/// rounds `R` away (#307).
+struct DampedSolve {
+    y: Vec<f64>,
+    qr: ColPivQr<f64>,
+}
+
+impl DampedSolve {
+    fn new(r: MatRef<'_, f64>, damping_rows: &[f64], qtf: &[f64]) -> Self {
+        let n = damping_rows.len();
+        // Rows below `n` are the damping rows. Size is the largest entry; rows of
+        // equal size keep `R` first.
+        let size: Vec<f64> = (0..n)
+            .map(|i| (i..n).fold(0.0, |max, j| f64::max(max, r[(i, j)].abs())))
+            .chain(damping_rows.iter().map(|d| d.abs()))
+            .collect();
+        let mut order: Vec<usize> = (0..2 * n).collect();
+        order.sort_by(|&a, &b| size[b].total_cmp(&size[a]));
+
+        let mut augmented = Mat::<f64>::zeros(2 * n, n);
+        let mut rhs = vec![0.0; 2 * n];
+        for (row, &source) in order.iter().enumerate() {
+            if source < n {
+                for j in source..n {
+                    augmented[(row, j)] = r[(source, j)];
+                }
+                rhs[row] = qtf[source];
+            } else {
+                augmented[(row, source - n)] = damping_rows[source - n];
+            }
+        }
+        let qr = augmented.col_piv_qr(Par::Seq);
+        let mut rhs_matrix = MatMut::from_column_major_slice_mut(&mut rhs, 2 * n, 1);
+        qr.solve_lstsq_in_place(&mut rhs_matrix, Par::Seq);
+        // `SolveLstsq` applies the inverse pivot internally, so the leading rows are
+        // already in the column order of the augmented matrix.
+        rhs.truncate(n);
+        Self { y: rhs, qr }
+    }
+
+    /// `sqrt(cᵀ (RᵀR + D²)⁻¹ c)`, the norm in MINPACK's Newton correction of `par`.
+    fn inverse_norm(&self, c: &[f64]) -> f64 {
+        // The pivoted factor has SᵀS = Pᵀ (RᵀR + D²) P, so solve Sᵀ w = Pᵀ c.
+        let mut w: Vec<f64> = self.qr.P().arrays().0.iter().map(|&j| c[j]).collect();
+        let n = w.len();
+        let mut w_matrix = MatMut::from_column_major_slice_mut(&mut w, n, 1);
+        self.qr
+            .thin_R()
+            .transpose()
+            .solve_lower_triangular_in_place(&mut w_matrix, Par::Seq);
+        norm2(&w)
+    }
+}
+
 /// MINPACK's `lmpar` bracket, acceptance test and Newton correction. The QR factors and each
 /// damped least-squares solve use colmat; the `qrsolv`-equivalent damping factor is the upper
-/// triangle from a colmat QR of `[R; sqrt(par) D P]`.
+/// triangle of [`DampedSolve`]'s pivoted QR of `[R; sqrt(par) D P]`.
 fn lmpar_step(
     factor: &LmFactor,
     diag: &[f64],
@@ -783,23 +839,11 @@ fn lmpar_step(
             par = (f64::MIN_POSITIVE).max(paru * 0.001);
         }
         let sqrt_par = par.sqrt();
-        let mut augmented = Mat::<f64>::zeros(2 * n, n);
-        for j in 0..n {
-            for i in 0..n {
-                augmented[(i, j)] = r[(i, j)];
-            }
-            augmented[(n + j, j)] = sqrt_par * diag[perm[j]];
-        }
-        let mut rhs = vec![0.0; 2 * n];
-        rhs[..n].copy_from_slice(&factor.qtf);
-        let damped_qr = augmented.col_piv_qr(Par::Seq);
-        let mut rhs_matrix = MatMut::from_column_major_slice_mut(&mut rhs, 2 * n, 1);
-        damped_qr.solve_lstsq_in_place(&mut rhs_matrix, Par::Seq);
-        // `SolveLstsq` applies the inverse pivot internally, so rows are already in
-        // the augmented matrix's original (MINPACK pivoted-Jacobian) variable order.
+        let damping_rows: Vec<f64> = (0..n).map(|j| sqrt_par * diag[perm[j]]).collect();
+        let damped = DampedSolve::new(r.as_ref(), &damping_rows, &factor.qtf);
         let mut gn_damped = vec![0.0; n];
         for j in 0..n {
-            gn_damped[perm[j]] = rhs[j];
+            gn_damped[perm[j]] = damped.y[j];
         }
         best_p = gn_damped.iter().map(|&x| -x).collect();
         for i in 0..n {
@@ -815,18 +859,12 @@ fn lmpar_step(
             });
         }
 
-        // A QR of the augmented factor gives S such that SᵀS=RᵀR+par*D².
-        let s_qr = augmented.qr(Par::Seq);
         let mut correction = vec![0.0; n];
         for j in 0..n {
             let original = perm[j];
             correction[j] = diag[original] * dx[original] / new_dxnorm;
         }
-        let mut correction_matrix = MatMut::from_column_major_slice_mut(&mut correction, n, 1);
-        s_qr.thin_R()
-            .transpose()
-            .solve_lower_triangular_in_place(&mut correction_matrix, Par::Seq);
-        let temp_norm = norm2(&correction);
+        let temp_norm = damped.inverse_norm(&correction);
         if temp_norm == 0.0 {
             return Ok(LmStep {
                 p: best_p,
@@ -1009,13 +1047,12 @@ fn factor_hybrid_jacobian(jac: &[f64], n: usize, residual: &[f64]) -> HybridFact
 
 /// MINPACK's `r1updt` update for the lower-triangular transpose of R.
 ///
-/// The returned work vector, together with the mutated `v`, encodes the two
+/// The work vector `w`, together with the mutated `v`, encodes the two
 /// Givens-rotation families consumed by `r1mpyq`. The lower-triangular matrix
 /// is represented in-place as the upper triangle of R, matching MINPACK's
 /// packed transpose without allocating a second matrix.
-fn minpack_r1updt(r: &mut Mat<f64>, u: &[f64], v: &mut [f64]) -> Vec<f64> {
+fn minpack_r1updt(r: &mut Mat<f64>, u: &[f64], v: &mut [f64], w: &mut [f64]) {
     let n = r.nrows();
-    let mut w = vec![0.0; n];
     let last = n - 1;
     w[last] = r[(last, last)];
 
@@ -1085,7 +1122,6 @@ fn minpack_r1updt(r: &mut Mat<f64>, u: &[f64], v: &mut [f64]) -> Vec<f64> {
     }
 
     r[(last, last)] = w[last];
-    w
 }
 
 fn minpack_rotation(encoded: f64) -> JacobiRotation<f64> {
@@ -1145,13 +1181,14 @@ fn update_hybrid_factor(
     r1_u: &[f64],
     r1_v: &mut [f64],
     accepted_qtf: Option<&[f64]>,
+    rotations: &mut [f64],
 ) {
-    let rotations = minpack_r1updt(&mut factor.r, r1_u, r1_v);
+    minpack_r1updt(&mut factor.r, r1_u, r1_v, rotations);
     if let Some(qtf) = accepted_qtf {
         factor.qtf.copy_from_slice(qtf);
     }
-    minpack_r1mpyq_matrix(&mut factor.q, r1_v, &rotations);
-    minpack_r1mpyq_vector(&mut factor.qtf, r1_v, &rotations);
+    minpack_r1mpyq_matrix(&mut factor.q, r1_v, rotations);
+    minpack_r1mpyq_vector(&mut factor.qtf, r1_v, rotations);
 }
 
 fn matref_vecmul(a: MatRef<'_, f64>, x: &[f64]) -> Vec<f64> {
@@ -1232,6 +1269,33 @@ fn dogleg(factor: &HybridFactor, diag: &[f64], delta: f64) -> Vec<f64> {
     gn
 }
 
+/// The `hybrd`/`hybrj` stop tests after a trial step; several can hold at once.
+struct HybridStopTests {
+    converged: bool,
+    max_evaluations: bool,
+    xtol_too_small: bool,
+    slow_jacobian: bool,
+    slow_iteration: bool,
+}
+
+fn hybrid_stop_info(tests: &HybridStopTests) -> Option<HybridInfo> {
+    // MINPACK returns on convergence (1) before the other tests. It then assigns
+    // `info` in increasing order, so the highest code that holds wins.
+    if tests.converged {
+        Some(HybridInfo::Converged)
+    } else if tests.slow_iteration {
+        Some(HybridInfo::SlowIterationProgress)
+    } else if tests.slow_jacobian {
+        Some(HybridInfo::SlowJacobianProgress)
+    } else if tests.xtol_too_small {
+        Some(HybridInfo::XtolTooSmall)
+    } else if tests.max_evaluations {
+        Some(HybridInfo::MaxEvaluations)
+    } else {
+        None
+    }
+}
+
 /// MINPACK's `hybrd`/`hybrj` Powell hybrid driver, with colmat QR refreshes and
 /// Broyden rank-one Jacobian updates between refreshes.
 pub(crate) fn hybrid<F>(
@@ -1306,6 +1370,14 @@ where
         });
     }
 
+    // Step and rank-one update buffers, reused by every iteration.
+    let mut candidate = vec![0.0; n];
+    let mut predicted = vec![0.0; n];
+    let mut projected_new = vec![0.0; n];
+    let mut r1_u = vec![0.0; n];
+    let mut r1_v = vec![0.0; n];
+    let mut rotations = vec![0.0; n];
+
     loop {
         let jac = if let Some(jac_fn) = jac_fun.as_deref_mut() {
             njev += 1;
@@ -1359,9 +1431,11 @@ where
                 delta = options.factor;
             }
         }
+        // A zero column counts as one only when `diag` is initialised above;
+        // the later updates use the plain norm, as MINPACK does.
         if options.diag.is_none() {
             for (d, &colnorm) in diag.iter_mut().zip(&factor.column_norms) {
-                *d = d.max(if colnorm == 0.0 { 1.0 } else { colnorm });
+                *d = d.max(colnorm);
             }
         }
 
@@ -1380,12 +1454,13 @@ where
                     function_evaluations,
                 });
             }
-            let direction = dogleg(&factor, diag, delta);
-            let p: Vec<_> = direction.iter().map(|v| -v).collect();
+            let mut p = dogleg(&factor, diag, delta);
+            for v in &mut p {
+                *v = -*v;
+            }
             let pnorm = scaled_norm(&p, diag);
-            let mut candidate = x.clone();
             for j in 0..n {
-                candidate[j] += p[j];
+                candidate[j] = x[j] + p[j];
             }
             if iter == 1 {
                 delta = delta.min(pnorm);
@@ -1399,8 +1474,17 @@ where
             } else {
                 -1.0
             };
-            let rp = matref_vecmul(factor.r.as_ref(), &p);
-            let predicted: Vec<_> = factor.qtf.iter().zip(rp).map(|(f, jp)| f + jp).collect();
+            matmul(
+                MatMut::from_column_major_slice_mut(&mut predicted, n, 1),
+                Accum::Replace,
+                factor.r.as_ref(),
+                MatRef::from_column_major_slice(&p, n, 1),
+                1.0,
+                Par::Seq,
+            );
+            for (jp, f) in predicted.iter_mut().zip(&factor.qtf) {
+                *jp += f;
+            }
             let predicted_norm = norm2(&predicted);
             let prered = if predicted_norm < fnorm {
                 1.0 - (predicted_norm / fnorm).powi(2)
@@ -1426,8 +1510,8 @@ where
 
             let accepted = ratio >= 1e-4;
             if accepted {
-                x = candidate;
-                residual = new_residual.clone();
+                x.copy_from_slice(&candidate);
+                residual.copy_from_slice(&new_residual);
                 fnorm = new_norm;
                 xnorm = scaled_norm(&x, diag);
                 iter += 1;
@@ -1444,19 +1528,13 @@ where
                 nslow2 = 0;
             }
 
-            let info = if delta <= options.xtol * xnorm || fnorm == 0.0 {
-                Some(HybridInfo::Converged)
-            } else if nfev >= max_nfev {
-                Some(HybridInfo::MaxEvaluations)
-            } else if 0.1 * (0.1 * delta).max(pnorm) <= EPS * xnorm {
-                Some(HybridInfo::XtolTooSmall)
-            } else if nslow2 == 5 {
-                Some(HybridInfo::SlowJacobianProgress)
-            } else if nslow1 == 10 {
-                Some(HybridInfo::SlowIterationProgress)
-            } else {
-                None
-            };
+            let info = hybrid_stop_info(&HybridStopTests {
+                converged: delta <= options.xtol * xnorm || fnorm == 0.0,
+                max_evaluations: nfev >= max_nfev,
+                xtol_too_small: 0.1 * (0.1 * delta).max(pnorm) <= EPS * xnorm,
+                slow_jacobian: nslow2 == 5,
+                slow_iteration: nslow1 == 10,
+            });
             if let Some(info) = info {
                 return Ok(HybridReport {
                     x,
@@ -1482,7 +1560,6 @@ where
             // same r1updt/r1mpyq rotation order is significant for singular
             // Jacobians, where a different valid QR factor can select a
             // different trust-region step.
-            let mut projected_new = vec![0.0; n];
             matmul(
                 MatMut::from_column_major_slice_mut(&mut projected_new, n, 1),
                 Accum::Replace,
@@ -1491,18 +1568,19 @@ where
                 1.0,
                 Par::Seq,
             );
-            let r1_u: Vec<_> = (0..n)
-                .map(|j| diag[j] * ((diag[j] * p[j]) / pnorm))
-                .collect();
-            let mut r1_v: Vec<_> = (0..n)
-                .map(|j| (projected_new[j] - predicted[j]) / pnorm)
-                .collect();
+            for j in 0..n {
+                r1_u[j] = diag[j] * ((diag[j] * p[j]) / pnorm);
+                r1_v[j] = (projected_new[j] - predicted[j]) / pnorm;
+            }
             let accepted_qtf = accepted.then_some(projected_new.as_slice());
-            update_hybrid_factor(&mut factor, &r1_u, &mut r1_v, accepted_qtf);
+            update_hybrid_factor(&mut factor, &r1_u, &mut r1_v, accepted_qtf, &mut rotations);
             jeval = false;
         }
     }
 }
+
+#[cfg(test)]
+mod damped_solve_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1535,7 +1613,7 @@ mod tests {
             1.0,
             Par::Seq,
         );
-        update_hybrid_factor(&mut factor, &v, &mut projected_u, None);
+        update_hybrid_factor(&mut factor, &v, &mut projected_u, None, &mut vec![0.0; n]);
 
         let mut reconstructed = vec![0.0; n * n];
         matmul(
@@ -1618,6 +1696,38 @@ mod tests {
         let expected_legacy = (legacy_probe * legacy_probe - f0[0]) / legacy_h;
         assert_eq!(legacy_jac[0], expected_legacy);
         assert_eq!(legacy_calls, 1);
+    }
+
+    #[test]
+    fn hybrid_stop_info_uses_minpack_sequential_priority() {
+        use HybridInfo::*;
+        let order = [
+            MaxEvaluations,
+            XtolTooSmall,
+            SlowJacobianProgress,
+            SlowIterationProgress,
+        ];
+        // Every combination of the five tests: convergence returns at once, and
+        // otherwise the last MINPACK assignment (code 5 over 4 over 3 over 2) wins.
+        for mask in 0..32u32 {
+            let holds = |bit: u32| mask & (1 << bit) != 0;
+            let tests = HybridStopTests {
+                converged: holds(0),
+                max_evaluations: holds(1),
+                xtol_too_small: holds(2),
+                slow_jacobian: holds(3),
+                slow_iteration: holds(4),
+            };
+            let expected = if holds(0) {
+                Some(Converged)
+            } else {
+                (1..5)
+                    .rev()
+                    .find(|&bit| holds(bit))
+                    .map(|bit| order[bit as usize - 1])
+            };
+            assert_eq!(hybrid_stop_info(&tests), expected, "mask {mask:05b}");
+        }
     }
 
     #[test]

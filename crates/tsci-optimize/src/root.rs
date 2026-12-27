@@ -12,8 +12,8 @@
 //!
 //! | `scipy.optimize` | `tsci_optimize::root` | Agreement |
 //! |---|---|---|
-//! | `fsolve` | [`fsolve`], [`fsolve_with_jacobian`] | SciPy 1.16.3 `hybrd`/`hybrj` status and analytic `njev` are checked on committed pressure-network and Rosenbrock cases; with `max_nfev: None`, `nfev` includes both wrapper startup calls and kernel evaluations |
-//! | `root(method="hybr")` | [`root`], [`root_with_jacobian`] with [`Method::Hybrid`] | With `max_nfev: None`, `nfev` includes both wrapper startup calls and kernel evaluations; hybrid termination codes and analytic `njev` are checked on committed pressure-network, Rosenbrock, and max-evaluation cases |
+//! | `fsolve` | [`fsolve`], [`fsolve_with_jacobian`] | Runs the same hybrid driver as `root(method="hybr")`, which is compared with SciPy on Rosenbrock cases; the committed `fsolve` cases are pressure-network runs, checked against MINPACK's stop rules and required to end at one of the exact roots; with `max_nfev: None`, `nfev` includes both wrapper startup calls and kernel evaluations |
+//! | `root(method="hybr")` | [`root`], [`root_with_jacobian`] with [`Method::Hybrid`] | With `max_nfev: None`, `nfev` includes both wrapper startup calls and kernel evaluations; hybrid termination codes and analytic `njev` are compared with SciPy on committed Rosenbrock and max-evaluation cases; pressure-network runs are checked against MINPACK's stop rules and must end at one of the exact roots |
 //! | `root(method="lm")` | [`root`], [`root_with_jacobian`] with [`Method::LevenbergMarquardt`] | Reuses the #83 MINPACK LM kernels; with `max_nfev: None`, `nfev` includes this crate's wrapper and leastsq validation calls; analytic `njev` is reported, and overdetermined residuals are supported |
 //!
 //! [`Report::nfev`] and [`Report::function_evaluations`] both count the actual
@@ -24,6 +24,23 @@
 //! analytic callback has a zero pressure block; it is kept
 //! as published in `test_minpack.py` to check the hybrid method's rank-deficient
 //! recovery and Broyden updates.
+//!
+//! Several hybrid stop tests can hold after the same trial step. As in MINPACK,
+//! convergence (code 1) is tested first; otherwise the highest code wins
+//! (5 over 4 over 3 over 2). A run that reaches `max_nfev` can therefore report
+//! a slow-progress status. The callback limit holds either way.
+//!
+//! The Levenberg–Marquardt method follows MINPACK's order too: codes 1 to 3
+//! first, then 8 over 7 over 6 over 5. A run that reaches `max_nfev` can
+//! therefore report that a tolerance is too small. Codes 6 to 8 need `ftol`,
+//! `xtol` or `gtol` below machine epsilon.
+//!
+//! When the Jacobian at `x0` is singular, rounding in its QR factors decides
+//! the first step. The path, the root reached and `nfev` can then differ from
+//! SciPy's, and change with a one-ulp change of `x0` in either library. When
+//! the residual at a root does not round to exactly zero, the method can also
+//! report [`Status::SlowIterationProgress`] there; check `fun` as well as
+//! `success`.
 //!
 //! MINPACK's notice is in `LICENSE-NOTICE-minpack`, alongside SciPy's
 //! `LICENSE-BSD-3-Clause-scipy` text.
@@ -136,6 +153,7 @@ pub enum Status {
     /// The hybrid iterates converged (`hybr` code 1).
     Converged,
     /// The maximum number of residual evaluations was reached (`hybr` code 2).
+    /// Codes 3 to 5 take precedence when they hold at the same evaluation.
     MaxEvaluations,
     /// `xtol` is too small for further progress (`hybr` code 3).
     XtolTooSmall,

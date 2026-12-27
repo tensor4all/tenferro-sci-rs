@@ -44,6 +44,9 @@ from pathlib import Path
 import mpmath as mp
 from incomplete_gamma_reference import gamma_ratio, gamma_inverse, record_cases
 import besselpoly_reference
+import gen_struve_integrals_reference as struve_reference
+import gen_bessel_integrals_reference as bessel_integrals_reference
+import gen_wright_bessel_reference as wright_reference
 import pyarrow.parquet as pq
 
 BASE_PREC = 256
@@ -1061,7 +1064,9 @@ def _hyperu_poly(m, b, x):
 # The hyperu table has 250,814 rows and 225,170 of them carry a nonzero tolerance (xsf's own
 # rounding error, at most 45 eps for all but 4,251 rows). Committing the rows needs a deterministic
 # subset: SUBSET_RULE is written to the CSV header and is what `select_rows` implements.
-SCALE_TABLES = ("hyp2f1", "hyp2f1_cancel", "hyperu")  # these tables carry the dd_scale column (see hyp_scale)
+# These tables carry the dd_scale column: see hyp_scale, and for Wright's function the size of the parts of
+# the logarithm of the largest term (gen_wright_bessel_reference.size_of).
+SCALE_TABLES = ("hyp2f1", "hyp2f1_cancel", "hyperu", "wright_bessel", "log_wright_bessel")
 HYPERU_STRIDE = 40
 HYPERU_TOL_THRESHOLD = 1e-14
 SUBSET_RULE = {
@@ -1093,8 +1098,22 @@ GROUPS = {
 }
 
 
+def _wright_ref(log):
+    def ref(a, b, x):
+        a, b, x = float(a), float(b), float(x)
+        if not all(math.isfinite(v) and v >= 0 for v in (a, b, x)):
+            return None
+        ln = wright_reference.ln_phi((a, 0.0, b, 0.0, x, 0.0), 60)
+        return ln if log else (mp.mpf(0) if ln == -mp.inf else mp.exp(ln))
+
+    ref.__name__ = f"ref_{'log_' if log else ''}wright_bessel"
+    return ref
+
+
 # (crate name, xsref name, signature, reference, output column)
 FUNCS = [
+    ("wright_bessel", "wright_bessel", "d_d_d-d", _wright_ref(False), 0),
+    ("log_wright_bessel", "log_wright_bessel", "d_d_d-d", _wright_ref(True), 0),
     ("gamma", "gamma", "d-d", ref_gamma, 0),
     ("lgamma", "gammaln", "d-d", ref_lgamma, 0),
     ("rgamma", "rgamma", "d-d", ref_rgamma, 0),
@@ -1226,6 +1245,82 @@ def ref_besselpoly(a, lam, nu):
 
 
 FUNCS += [("besselpoly", "besselpoly", "d_d_d-d", ref_besselpoly, 0)]
+
+FUNCS += [
+    (name, name, "d-d", lambda x, name=name: struve_reference.reference(name, x), 0)
+    for name in struve_reference.FUNCTIONS
+]
+# The integrals of the Bessel functions of order 0 and of the Airy functions (#13): xsref's
+# tables it1j0y0, it2j0y0, it1i0k0, it2i0k0 (two outputs) and itairy (four), one file per output.
+for _first, (_table, _sig, _outputs) in zip((0, 2, 4, 6, 8), (
+    ("it1j0y0", "d-d_d", "jy"),
+    ("it2j0y0", "d-d_d", "jy"),
+    ("it1i0k0", "d-d_d", "ik"),
+    ("it2i0k0", "d-d_d", "ik"),
+    ("itairy", "d-d_d_d_d", ("apt", "bpt", "ant", "bnt")),
+)):
+    for _col, _output in enumerate(_outputs):
+        FUNCS.append((
+            f"{_table}_{_output}", _table, _sig,
+            lambda x, n=_first + _col: bessel_integrals_reference.reference(x)[n], _col,
+        ))
+
+
+def _struve_ref(sign):
+    """H_v (sign = -1) or L_v (sign = 1) by direct summation of the power series, DLMF 11.2.1-2.
+
+    The terms relative to the first one are summed in fixed point with a running bound of the
+    rounding error; the number of bits grows until the bound is small enough next to the sum."""
+
+    def ref(v, x):
+        if x < 0:
+            if v != mp.floor(v):
+                return None  # complex
+            return (-1) ** (int(v) + 1) * ref(v, -x)
+        # Where v + 3/2 is a non-positive integer, the terms before `first` vanish.
+        first = int(-v - 0.5) if v <= -1.5 and v + 1.5 == mp.floor(v + 1.5) else 0
+        if x == 0:
+            # The limit for x -> 0+.
+            if v == -1:
+                return 2 / mp.pi
+            return mp.mpf(0) if v > -1 or first else mp.inf * mp.sign(mp.gamma(v + 1.5))
+        # term[k + 1] / term[k] = sign (x/2)^2 / ((k + v + 3/2) (k + 3/2)) = num / ((a + k c) (2k + 3))
+        shift = Fraction(float(v)) + Fraction(3, 2)
+        square = sign * Fraction(float(x)) ** 2 / 2
+        num, c = square.numerator * shift.denominator, square.denominator * shift.denominator
+        a = square.denominator * shift.numerator
+        bits = mp.mp.prec + 64 + (int(3 * x) if sign < 0 else 0)
+        while True:
+            k = first
+            term = total = 1 << bits
+            error = total_error = 0
+            while True:
+                den = (a + k * c) * (2 * k + 3)
+                term = term * num // den
+                error = error * abs(num) // abs(den) + 2
+                total += term
+                total_error += error
+                k += 1
+                # From here on the terms fall by more than a factor of 2 each.
+                if a + k * c > 0 and (a + k * c) * (2 * k + 3) > 2 * abs(num) and abs(term) <= error:
+                    break
+            total_error += 2 * abs(term) + 4 * error
+            if abs(total) >> (mp.mp.prec - 32) > total_error:
+                break
+            bits *= 2
+        scale = sign**first * (x / 2) ** (2 * first + v + 1)
+        return mp.ldexp(mp.mpf(total), -bits) * scale * mp.rgamma(shift_mpf(shift) + first) * mp.rgamma(first + mp.mpf(3) / 2)
+
+    def shift_mpf(shift):
+        return mp.mpf(shift.numerator) / shift.denominator
+
+    return ref
+
+
+FUNCS += [
+    ("struve_h", "struve_h", "d_d-d", _struve_ref(-1), 0),
+    ("struve_l", "struve_l", "d_d-d", _struve_ref(1), 0),
+]
 
 
 def write_full_hyperu(xsref: Path, path: Path):
@@ -1778,6 +1873,104 @@ def import_amos_tables(xsref: Path, commit: str, only: list[str] | None = None):
         print(name, len(inp))
 
 
+# The real airy table holds 211,311 rows (airye: 6, all committed); of airy,
+# commit every fallback row, every row with a non-finite argument and every
+# AIRY_STRIDE-th row.
+AIRY_STRIDE = 100
+AIRY_OUTS = ["ai", "aip", "bi", "bip"]
+
+
+def read_real_airy(xsref: Path, name: str):
+    d = xsref / "src" / "xsref" / "tables" / "scipy_special_tests" / name
+    sig = "d-d_d_d_d"
+    inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+    out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+    tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+    return sig, inp, out, tols
+
+
+def real_airy_cells(x, o, tols, i) -> list[str]:
+    cells = [fmt(x)] + [fmt(o[f"out{k}"]) for k in range(4)] + [str(int(o["fallback"]))]
+    return cells + [fmt(t[i][f"err{k}"]) for t in tols for k in range(4)]
+
+
+def import_real_airy_tables(xsref: Path, commit: str, only: list[str] | None = None):
+    """The real `airy` and `airye` tables (d-d_d_d_d): four outputs per argument."""
+    for name in ("airy", "airye"):
+        if only and name not in only:
+            continue
+        sig, inp, out, tols = read_real_airy(xsref, name)
+        keep = [
+            i
+            for i, r in enumerate(inp)
+            if len(inp) <= 1000
+            or out[i]["fallback"]
+            or not math.isfinite(r["in0"])
+            or i % AIRY_STRIDE == 0
+        ]
+        note = (
+            f" (all {len(inp)} rows)"
+            if len(keep) == len(inp)
+            else f" (subset of the {len(inp):,} rows: every row with fallback set or a non-finite argument and every"
+            f" {AIRY_STRIDE}th row (0-based index % {AIRY_STRIDE} == 0); {len(keep)} rows)"
+        )
+        lines = [
+            f"# imported from scipy/xsref {commit} tables/scipy_special_tests/{name}/*_{sig}.parquet{note}\n",
+            f"# by scripts/import_xsref.py on {datetime.date.today().isoformat()}; xsref is BSD-3-Clause.\n",
+            f"# dd_*: mpmath {mp.__version__} at two agreeing precisions at the same argument (empty: non-finite argument, or eAi of a negative one).\n",
+            "# columns: x,"
+            + ",".join(AIRY_OUTS)
+            + ",fallback,"
+            + ",".join(f"tol_{p}_{k}" for p in PLATFORMS for k in AIRY_OUTS)
+            + ","
+            + ",".join(f"dd_{k}_hi,dd_{k}_lo" for k in AIRY_OUTS)
+            + "\n",
+        ]
+        for n, i in enumerate(keep):
+            x = inp[i]["in0"]
+            if n % 500 == 0:
+                print(name, n, "/", len(keep), flush=True)
+            cells = real_airy_cells(x, out[i], tols, i)
+            for k in range(4):
+                if not math.isfinite(x) or (name == "airye" and x < 0 and k < 2):
+                    cells += ["", ""]
+                    continue
+                cells += [fmt(c) for c in dd(real_airy_reference(x, k, name == "airye"))]
+            lines.append(",".join(cells) + "\n")
+        (OUT / f"{name}.csv").write_text("".join(lines))
+        print(name, len(keep))
+
+
+def write_full_airy(xsref: Path, out_dir: Path):
+    """Every row of the real airy tables, without mpmath columns, for a local
+    run of `f64_matches_xsref` with `XSREF_AIRY_FULL_DIR`; not committed."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("airy", "airye"):
+        _, inp, out, tols = read_real_airy(xsref, name)
+        with (out_dir / f"{name}.csv").open("w") as f:
+            for i, r in enumerate(inp):
+                f.write(",".join(real_airy_cells(r["in0"], out[i], tols, i) + [""] * 8) + "\n")
+        print(name, len(inp))
+
+
+def real_airy_reference(x: float, k: int, scaled: bool):
+    """Component `k` of (Ai, Ai', Bi, Bi'), scaled as `airye` for `x >= 0`."""
+    extra = max(0, math.frexp(x)[1]) * 3 // 2
+    values = []
+    for prec in (300 + extra, 700 + extra):
+        with mp.workprec(prec):
+            z = mp.mpf(x)
+            v = (mp.airyai if k < 2 else mp.airybi)(z, k % 2)
+            if scaled and x >= 0:
+                zeta = 2 * z * mp.sqrt(z) / 3
+                v *= mp.exp(zeta if k < 2 else -zeta)
+            values.append(v)
+    with mp.workprec(700 + extra):
+        a, b = values
+        assert abs(a - b) <= abs(b) * mp.mpf(2) ** -140, (x, k, scaled)
+    return values[1]
+
+
 def main(xsref: Path, only: list[str] | None = None):
     commit = subprocess.run(
         ["git", "-C", str(xsref), "rev-parse", "HEAD"],
@@ -1793,6 +1986,7 @@ def main(xsref: Path, only: list[str] | None = None):
     import_complex_tables(xsref, commit, only)
     import_complex_multi_tables(xsref, commit, only)
     import_amos_tables(xsref, commit, only)
+    import_real_airy_tables(xsref, commit, only)
     for name, xname, sig, ref, col in FUNCS:
         if only and name not in only:
             continue
@@ -1854,7 +2048,9 @@ def main(xsref: Path, only: list[str] | None = None):
                 if v is not None and not isinstance(v, mp.mpc):
                     ddv = tuple(fmt(c) for c in dd(v))
                     if name in SCALE_TABLES:
-                        scale_cell = ["%.6e" % hyp_scale(ref, [mp.mpf(a) for a in args], v)]
+                        scale = (wright_reference.size_of(*args) if name.endswith("wright_bessel")
+                                 else hyp_scale(ref, [mp.mpf(a) for a in args], v))
+                        scale_cell = ["%.6e" % scale]
             cells = [fmt(a) for a in args] + [fmt(o[f"out{col}"]), str(int(o["fallback"]))]
             cells += [fmt(t[i][f"err{col}"]) for t in tols] + list(ddv)
             if name in SCALE_TABLES:
@@ -1867,6 +2063,9 @@ def main(xsref: Path, only: list[str] | None = None):
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
+    if sys.argv[1] == "--full-airy":
+        write_full_airy(Path(sys.argv[2]), Path(sys.argv[3]))
+        raise SystemExit(0)
     if sys.argv[1] == "--full-hyperu":
         write_full_hyperu(Path(sys.argv[3]), Path(sys.argv[2]))
         raise SystemExit(0)

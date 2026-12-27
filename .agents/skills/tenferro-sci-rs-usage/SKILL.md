@@ -52,16 +52,24 @@ Cargo package names use hyphens; Rust crate identifiers use underscores:
   `PchipInterpolator` and `Akima1DInterpolator` take real samples and
   estimate slopes. Use `AkimaMethod::Makima` for modified Akima. The
   spline wrappers expose the shared `PPoly` representation.
+- `ChebyshevSeries` approximates a function you can call at any point of an
+  interval, with values, derivatives, integral and roots. Use `fit` for an
+  adaptive degree; its tolerance is not an error bound. For given samples at
+  arbitrary points use one of the interpolators above.
 - Grid interpolation uses `f64` axes and `f64` or `Complex<f64>` values. Pass
   the full `values_shape`; the leading dimensions match the axes and trailing
   dimensions are value components. Both the input buffer and returned values
   use flat row-major (C-order) layout. Queries are one coordinate slice per
   point, and `component_shape()` reports the trailing output dimensions.
-- Grid methods are typed as `Linear`, `Nearest`, or `Slinear`. `Slinear`
-  requires at least two finite knots per axis. `bounds_error = true` returns a
+- Grid methods are typed as `Linear`, `Nearest`, `Slinear`, `Cubic`,
+  `Quintic`, `Pchip`, `CubicLegacy` or `QuinticLegacy`. `Slinear` requires at
+  least two finite knots per axis, the cubic and PCHIP methods four, the quintic
+  ones six; `Pchip` takes real values only. Prefer `Cubic`/`Quintic` over the
+  legacy forms (same function, far cheaper to evaluate). `evaluate_derivative`
+  exists for `Slinear`, `Cubic` and `Quintic`. `bounds_error = true` returns a
   typed error before using `fill_value`; `Some(NaN)` fills out-of-bounds
-  points, while `None` extrapolates for linear methods and extends to the
-  nearest endpoint for `Nearest`.
+  points, while `None` extrapolates, or extends to the nearest endpoint for
+  `Nearest`.
 - `Aaa::fit` reports non-convergence as `AaaError::NotConverged`; use
   `Aaa::fit_best_effort` only when the caller can inspect and accept a
   non-converged report.

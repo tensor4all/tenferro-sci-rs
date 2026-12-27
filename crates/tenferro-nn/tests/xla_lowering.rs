@@ -1,7 +1,6 @@
-// `GeluTanh::lower_to_standard_ops` (tensor4all/tenferro-rs#3183, D6 of
-// tensor4all/tenferro-rs#3181): the extension lowers to primitive standard ops
-// in the op order of the core `GeluTanh` lowering, and `tenferro-xla` lowers a
-// traced `gelu_tanh` extension node through it.
+// The NN extensions lower to primitive standard ops (tensor4all/tenferro-rs#3183,
+// D6 of tensor4all/tenferro-rs#3181). Exercise the traced nodes through
+// `tenferro-xla` as well as checking the standard graphs.
 //
 // Every assertion is exact on fixed inputs: the op sequence, the constant
 // bytes, the broadcast shapes, the StableHLO op sequence and the values of an
@@ -10,7 +9,7 @@
 use computegraph::graph::{Graph, GraphBuilder};
 use computegraph::types::{ValueKey, ValueRef};
 use tenferro_cpu::CpuEngine;
-use tenferro_nn::{gelu_tanh, GeluTanh, NnOps};
+use tenferro_nn::{gelu_tanh, silu, GeluTanh, NnOps};
 use tenferro_runtime::extension::{ExtensionOp, ExtensionStandardLowering, SymDim};
 use tenferro_runtime::{
     DType, DimExpr, GraphCompiler, StdTensorOp, Tensor, TensorInputKey, TraceContext,
@@ -297,12 +296,47 @@ fn stablehlo_ops(module: &str) -> Vec<String> {
 fn stablehlo_of(
     build: impl FnOnce(&tenferro_runtime::TracedTensor) -> tenferro_runtime::TracedTensor,
 ) -> Vec<String> {
+    stablehlo_for(DType::F64, &[4, 8], build)
+}
+
+fn stablehlo_for(
+    dtype: DType,
+    shape: &[usize],
+    build: impl FnOnce(&tenferro_runtime::TracedTensor) -> tenferro_runtime::TracedTensor,
+) -> Vec<String> {
     let trace = TraceContext::new();
-    let x = trace.input_concrete_shape(DType::F64, &[4, 8]).unwrap();
+    let x = trace.input_concrete_shape(dtype, shape).unwrap();
     let y = build(&x);
     let program = GraphCompiler::new().compile(&[&y], &[&x]).unwrap();
     let module = tenferro_xla::lower_compiled_to_stablehlo(&program).unwrap();
     stablehlo_ops(module.as_str())
+}
+
+#[test]
+fn xla_lowers_the_silu_extension_through_standard_ops() {
+    for dtype in [DType::F32, DType::F64] {
+        for shape in [&[4, 8][..], &[]] {
+            let ops = stablehlo_for(dtype, shape, |x| silu(x).unwrap());
+            // Two bounded exponentials share one zero. Only non-scalars
+            // need to broadcast that zero to the input shape.
+            let mut expected = vec!["negate", "constant"];
+            if !shape.is_empty() {
+                expected.push("broadcast_in_dim");
+            }
+            expected.extend([
+                "maximum",
+                "negate",
+                "exponential",
+                "maximum",
+                "negate",
+                "exponential",
+                "add",
+                "divide",
+                "multiply",
+            ]);
+            assert_eq!(ops, expected, "{dtype:?} {shape:?}");
+        }
+    }
 }
 
 /// The unfused kernel count of a module: every StableHLO op except

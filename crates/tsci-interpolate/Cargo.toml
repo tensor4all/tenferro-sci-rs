@@ -1,6 +1,6 @@
 [package]
 name = "tsci-interpolate"
-description = "Rational approximation, piecewise polynomials, and regular-grid interpolation in pure Rust"
+description = "Rational and Chebyshev approximation, piecewise polynomials, and regular-grid interpolation in pure Rust"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -3,8 +3,10 @@
 //! implementation; Ai uses independently generated two-word starting nodes.
 use crate::real::{c, k, Real};
 // INVARIANT: generated two-word coefficients retain their source precision.
+mod real;
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod tables;
+pub(crate) use real::{decaying, real_airy};
 
 pub(crate) fn step<T: Real>(t0: f64, h: T, c0: T, c1: T) -> (T, T) {
     let scale = c0.approx_f64().abs() + c1.approx_f64().abs() * 0.2;

@@ -59,7 +59,10 @@ pub const fn fft_plan_cache_selector() -> ExtensionCacheSelector {
 /// Typed inputs and compact views share this guarantee through inline metadata
 /// rank 8; adapters above rank 8 may allocate shape/stride metadata. Changing
 /// options, shape, dtype or placement creates a distinct schedule. Clearing the
-/// cache or evicting part of the working set requires warming it again.
+/// cache or evicting part of the working set requires warming it again. Where
+/// the buffers lie does not matter: an FFTW entry for a contiguous
+/// complex-to-complex transform plans for both FFTW alignment classes when it is
+/// first used.
 ///
 /// The CPU backend stores RustFFT plans in the private `rustfft-plans`
 /// namespace. Its retained-byte estimate includes the exact plan key and the

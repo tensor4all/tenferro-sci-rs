@@ -334,7 +334,9 @@ fn real_exp_scaled<T: Real>(x: T) -> (T, i32) {
         }
         (r.exp(), e)
     } else {
-        if xf > 800.0 {
+        // Above `ln(MAX) - ln(min subnormal)` (about 1454) no factor can bring
+        // the product `exp(x) * s` back into range.
+        if xf > 1500.0 {
             return (T::infinity(), 0);
         }
         let mut r = x;

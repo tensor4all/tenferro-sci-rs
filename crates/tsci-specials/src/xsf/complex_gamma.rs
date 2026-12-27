@@ -25,7 +25,7 @@ use num_complex::Complex;
 
 use super::consts::MAXGAM;
 use super::gamma::{gamma as real_gamma, rgamma as real_rgamma};
-use super::zeta::zeta as real_zeta;
+use super::zeta::cephes_sum as real_zeta;
 use super::{cospi as real_cospi, sinpi as real_sinpi};
 
 const LOGGAMMA_SMALLX: f64 = 7.0;

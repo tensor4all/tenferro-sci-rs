@@ -14,7 +14,7 @@
 //! double-double epsilon. The special values follow xsf's `gen_harmonic`.
 
 use super::tables::ZETA_M1;
-use super::{add, div, ln, mul};
+use super::{add, div, exp_sat, ln, mul};
 use crate::real::{c, k, Real};
 
 /// `i^-a` for a positive `i`: an integer power when `a` is an integer, else
@@ -41,12 +41,10 @@ fn pow_neg<T: Real>(i: T, a: T) -> T {
     // `mul`: for |a| near f64::MAX the product overflows, and a raw `*` would give a
     // NaN low word, so `l` would be neither large nor small and `exp` would return NaN.
     let l = -mul(a, ln(i));
-    if l.approx_f64() > 709.7 {
-        T::infinity()
-    } else if l.approx_f64() < -745.0 {
+    if l.approx_f64() < -745.0 {
         T::zero()
     } else {
-        l.exp()
+        exp_sat(l)
     }
 }
 

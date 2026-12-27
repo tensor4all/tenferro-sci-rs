@@ -7,7 +7,8 @@
 Usage: uv run scripts/import_distribution_inputs.py /path/to/xsref
 Derived from scipy/xsref c5fde949accb98bcad515b19af1cd64bed8cb19d,
 BSD-3-Clause; see crates/tsci-specials/LICENSE-BSD-3-Clause-xsref.
-xsref has no tables for bdtrc, bdtri, fdtrc, fdtri, gdtr*, nbdtr*.
+xsref has no tables for bdtrc, bdtri, fdtrc, fdtri, nbdtr*; gdtr and gdtrc
+tables are not imported here; gdtrib goes to gdtrib_xsref_inputs.csv.
 The separate generator recomputes mathematical truth at every input.
 """
 
@@ -45,3 +46,28 @@ for name, sig in (("bdtr", "d_p_d-d"), ("fdtr", "d_d_d-d")):
     print(name, len(inputs), "inputs")
 target = Path(__file__).resolve().parents[1] / "crates/tsci-specials/tests/data"
 (target / "distribution_xsref_inputs.csv").write_text("".join(rows))
+
+# gdtrib has its own file: its suite and references are separate.
+path = root / "src/xsref/tables/scipy_special_tests/gdtrib"
+inputs, outputs, gcc, darwin = (
+    pq.read_table(path / f"{stem}.parquet").to_pylist()
+    for stem in (
+        "In_d_d_d-d",
+        "Out_d_d_d-d",
+        "Err_d_d_d-d_gcc-linux-x86_64",
+        "Err_d_d_d-d_clang-darwin-aarch64",
+    )
+)
+assert len(inputs) == len(outputs) == len(gcc) == len(darwin)
+rows = [
+    f"# scipy/xsref {revision}; BSD-3-Clause; all binary64 inputs.\n",
+    "# scripts/import_distribution_inputs.py; tables/scipy_special_tests/gdtrib.\n",
+    "# source_row,a,p,x,desired,fallback,tol_gcc,tol_darwin\n",
+]
+for i, (args, out, linux, mac) in enumerate(zip(inputs, outputs, gcc, darwin)):
+    rows.append(
+        f"{i},{args['in0']!r},{args['in1']!r},{args['in2']!r},{out['out0']!r},"
+        f"{int(out['fallback'])},{linux['err0']!r},{mac['err0']!r}\n"
+    )
+print("gdtrib", len(inputs), "inputs")
+(target / "gdtrib_xsref_inputs.csv").write_text("".join(rows))

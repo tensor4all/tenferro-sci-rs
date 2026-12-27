@@ -6,9 +6,13 @@
 //! operation is the caller's tenferro engine, [`Context`] (`dyn Engine`). A
 //! linear map is a plain closure over the tensors,
 //! `FnMut(&mut Context, &TensorVec<S>, &mut TensorVec<S>) -> Result<(), Error>`,
-//! which krylov accepts as a [`krylov::LinearMap`]. This is the forward path
-//! only: there is no autodiff rule, and a solve is not recorded as a traced
-//! operation (tenferro-sci-rs#3).
+//! which krylov accepts as a [`krylov::LinearMap`]. This is the lightest path.
+//!
+//! For a solve inside a traced program, [`KrylovOperator::record`] records an
+//! operator `A(θ)·x`, written with tenferro traced operations, once for all
+//! sizes, and [`TracedKrylovOps`] adds an eigensolve or a linear solve of it to
+//! a trace. Traced solves run on the CPU engine. They have no autodiff rule
+//! yet, and there is no eager entry (tenferro-sci-rs#3).
 //!
 //! The scalar type `S` is `f64` or `Complex64` ([`KrylovScalar`]). Tested on
 //! the CPU engine.
@@ -22,15 +26,17 @@
 //!
 //! | SciPy | `tenferro-krylov` |
 //! | --- | --- |
-//! | `scipy.sparse.linalg.eigsh` (Hermitian; `which` = `LM`, `LA`, `SA`) | [`eigsolve`] with [`Lanczos`], [`Which::LargestMagnitude`], [`Which::LargestReal`], [`Which::SmallestReal`] |
-//! | `scipy.sparse.linalg.cg` (Hermitian positive definite `a₀ + a₁A`) | [`linsolve`] with [`Cg`] |
-//! | `scipy.sparse.linalg.gmres` | [`linsolve`] with [`Gmres`] |
-//! | `scipy.sparse.linalg.LinearOperator` | a closure implementing [`LinearMap`] |
+//! | `scipy.sparse.linalg.eigsh` (Hermitian; `which` = `LM`, `LA`, `SA`) | [`eigsolve`] or [`TracedKrylovOps::eigsolve`] with [`Lanczos`], [`Which::LargestMagnitude`], [`Which::LargestReal`], [`Which::SmallestReal`] |
+//! | `scipy.sparse.linalg.cg` (Hermitian positive definite `a₀ + a₁A`) | [`linsolve`], [`TracedKrylovOps::linsolve_with`] or [`TracedKrylovOps::shifted_linsolve_with`] with [`Cg`] |
+//! | `scipy.sparse.linalg.gmres` | the same with [`Gmres`] |
+//! | `scipy.sparse.linalg.LinearOperator` | a closure implementing [`LinearMap`], or [`KrylovOperator::record`] |
 //!
 //! Differences in the interface: krylov's tolerances are absolute residual
 //! norms (SciPy's `cg`/`gmres` use `rtol·‖b‖`), and non-convergence is reported
 //! in [`ConvergenceInfo::converged`] / [`LinsolveInfo::converged`] instead of
-//! SciPy's `info` code or `ArpackNoConvergence`.
+//! SciPy's `info` code or `ArpackNoConvergence`. A traced solve fails with
+//! [`Error::NotConverged`], or returns the last iterate with
+//! [`Unconverged::Return`].
 //!
 //! # Not validated here
 //!
@@ -51,7 +57,6 @@
 //! use tenferro_tensor::{DotGeneralConfig, Tensor, TensorRead};
 //!
 //! let mut engine = CpuEngine::serial();
-//! let cx: &mut Context = &mut engine;
 //!
 //! // A = [[2, -1, 0], [-1, 2, -1], [0, -1, 2]], eigenvalues 2 - √2, 2, 2 + √2.
 //! let a = Tensor::from_vec_col_major(vec![3, 3], vec![2.0, -1.0, 0.0, -1.0, 2.0, -1.0, 0.0, -1.0, 2.0])?;
@@ -67,10 +72,11 @@
 //! };
 //!
 //! let x0 = TensorVec::new(Tensor::from_vec_col_major(vec![3], vec![1.0, 1.0, 0.5])?)?;
-//! let basis = TensorBasis::with_capacity(cx, &x0, 3)?;
-//! let mut ws = Workspace::new(cx, basis, &x0)?;
+//! let basis = TensorBasis::with_capacity(&x0, 3, &mut engine)?;
+//! let mut ws = Workspace::new(basis, &x0, &mut engine)?;
+//! let alg = Lanczos::new(3, 10, 1e-12);
 //! let (vals, _vecs, info) =
-//!     eigsolve(cx, &mut op, &x0, 2, Which::SmallestReal, &Lanczos::new(3, 10, 1e-12), &mut ws)?;
+//!     eigsolve(&mut op, &x0, 2, Which::SmallestReal, &alg, &mut ws, &mut engine)?;
 //! assert!(info.converged >= 2);
 //! assert!((vals[0] - (2.0 - 2.0_f64.sqrt())).abs() < 1e-12);
 //! assert!((vals[1] - 2.0).abs() < 1e-12);
@@ -79,7 +85,12 @@
 
 mod basis;
 mod error;
+mod execute;
+mod operator;
+mod ops;
+mod options;
 mod scalar;
+mod traced;
 mod vector;
 
 pub use basis::TensorBasis;
@@ -103,8 +114,16 @@ pub use basis::TensorBasis;
 /// # let _ = cx;
 /// ```
 pub type Context = dyn tenferro_tensor::Engine;
-pub use error::Error;
+
+/// An engine borrowed for any lifetime. `Context` is the `'static` case.
+pub(crate) type DynEngine<'e> = dyn tenferro_tensor::Engine + 'e;
+
+pub use error::{Error, OperatorValue};
+pub use operator::KrylovOperator;
+pub use ops::{extension_module, KRYLOV_EXTENSION_FAMILY_ID};
+pub use options::{EigsolveOptions, LinearAlgorithm, LinsolveOptions, Unconverged};
 pub use scalar::KrylovScalar;
+pub use traced::{TracedKrylovOps, TracedSolveInfo};
 pub use vector::TensorVec;
 
 pub use krylov;

@@ -1,8 +1,13 @@
 //! Complex Bessel, Hankel and Airy wrappers; documented in the `complex`
 //! module (`# Bessel, Hankel and Airy functions`).
+//!
+//! The derivatives follow `scipy/special/_basic.py` of SciPy v1.16.3 (commit
+//! b9105ccc2237f57acb1060202cd77f6dd264fb34, BSD-3-Clause-scipy) through
+//! `diff_formula` of `bessel_real.rs`.
 
 use num_complex::Complex;
 
+use crate::bessel_real::diff_formula;
 use crate::real::Real;
 use crate::xsf::bessel_complex as xb;
 
@@ -270,6 +275,214 @@ pub fn hankel2<T: Real>(v: T, z: Complex<T>) -> Complex<T> {
 pub fn hankel2e<T: Real>(v: T, z: Complex<T>) -> Complex<T> {
     let (v, z) = order_and_z(v, z);
     from_c64(xb::cyl_hankel_e(2, v, z))
+}
+
+/// The weighted sum of DLMF 10.6.7 / 10.29.5 over the `f64` kernel `l`, or
+/// NaN beyond the largest derivative order.
+fn derivative(
+    v: f64,
+    z: Complex<f64>,
+    n: u32,
+    alternate: bool,
+    l: impl Fn(f64, Complex<f64>) -> Complex<f64>,
+) -> Complex<f64> {
+    diff_formula(v, n, alternate, |order, _| l(order, z), |term, w| term * w)
+        .unwrap_or(Complex::new(f64::NAN, f64::NAN))
+}
+
+/// The `n`-th derivative `d^n J_v(z) / dz^n` with respect to the argument,
+/// `scipy.special.jvp(v, z, n)` for complex `z`.
+///
+/// `n = 0` is [`jv`]`(v, z)`. The value is the finite sum (DLMF 10.6.7)
+/// `2^-n Σ_i (-1)^i C(n, i) J_{v-n+2i}(z)` of `n + 1` calls of [`jv`], so the
+/// work is linear in `n`; `n > 1023` gives `(NaN, NaN)` (SciPy raises
+/// `OverflowError`).
+///
+/// **`Df64`** uses the same `f64` fallback as [`jv`]: the order and argument
+/// are rounded to `f64`, the sum is formed in `f64`, and its accuracy is the
+/// `f64` accuracy.
+///
+/// # Accuracy and special values
+///
+/// The error is bounded by the errors of the terms weighted by `C(n, i)/2^n`,
+/// so it is absolute, relative to the size of the terms: relative accuracy is
+/// lost next to a zero of the derivative and next to the turning point
+/// `z ≈ abs(v)` (for `I_v`, `z ≈ ±i abs(v)`) of a large order (see
+/// [`crate::jvp`] for figures). On the
+/// test grid (`tests/bessel_derivatives.rs`) every error, in norm, is within
+///
+/// `Σ_i w_i (128 ε C_i E_i + 4 * 2^-1074) + (n + 3) ε Σ_i w_i abs(J_{v_i})`,
+///
+/// with `ε = 2^-52`, `w_i = C(n, i) 2^-n`, `v_i = v - n + 2i` the order of the
+/// term and `C_i = 1 + abs(v_i) + abs(z) + abs(ln abs(J_{v_i}))`. The first sum
+/// is the propagated error of the terms, the second the rounding of the
+/// weighted sum. `E_i` is `abs(J_{v_i})`; for a negative non-integer `v_i` it
+/// is at least the sum of the absolute reflection terms (DLMF 10.4.7), and
+/// where `abs(z) >= abs(v_i)` at least `exp(abs(Im z)) / sqrt(abs(z))`.
+///
+/// The other derivatives of this module are checked against the same
+/// expression with their own function in place of `J`. `E_i` of `Y` follows
+/// that of `J`, with the reflection terms of `Y`. `E_i` of `I` has the
+/// reflection terms of `I` (DLMF 10.27.2) and the envelope
+/// `exp(abs(Re z)) / sqrt(abs(z))`. For `K`, `H^(1)` and `H^(2)`, `E_i` is the
+/// absolute value of the term.
+///
+/// NaN input, `abs(z)` or `abs(v)` beyond the AMOS range and infinite `z` give
+/// NaN, as for [`jv`]. A term that overflowed to an infinity propagates, and
+/// infinities of opposite signs give NaN (at `z = 0` with non-integer `v`, for
+/// example). On the branch cut the side is that of the terms.
+///
+/// The order of a term, `v - n + 2i`, is rounded to `f64` as in SciPy. For a
+/// non-integer `v` within a few units of rounding of an integer (`v = 1e-17`)
+/// a term of negative order can then be inaccurate at small `abs(z)`; the
+/// real [`crate::jvp`] avoids this.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::{jvp, jv};
+///
+/// let z = Complex::new(1.0_f64, 2.0);
+/// // DLMF 10.6.7 for n = 1
+/// let want = (jv(0.5, z) - jv(2.5, z)) * 0.5;
+/// assert!((jvp(1.5, z, 1) - want).norm() <= 1e-14 * want.norm());
+/// assert_eq!(jvp(1.5, z, 0), jv(1.5, z));
+/// ```
+pub fn jvp<T: Real>(v: T, z: Complex<T>, n: u32) -> Complex<T> {
+    let (v, z) = order_and_z(v, z);
+    from_c64(derivative(v, z, n, true, xb::cyl_bessel_j))
+}
+
+/// The `n`-th derivative `d^n Y_v(z) / dz^n` with respect to the argument,
+/// `scipy.special.yvp(v, z, n)`, by the finite sum of DLMF 10.6.7; `n = 0` is
+/// [`yv`]`(v, z)`.
+///
+/// See [`jvp`] for `n`, the accuracy and the `Df64` fallback, and
+/// [`yv`] for the values of the terms.
+///
+/// Because of the infinities of `Y_v(0)`, `yvp(v, 0, 1)` is `+∞` in the real
+/// part where SciPy returns `nan+nanj`, and higher orders can be NaN.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::{yvp, yv};
+///
+/// let z = Complex::new(1.0_f64, 2.0);
+/// // DLMF 10.6.7 for n = 1
+/// let want = (yv(0.5, z) - yv(2.5, z)) * 0.5;
+/// assert!((yvp(1.5, z, 1) - want).norm() <= 1e-14 * want.norm());
+/// assert_eq!(yvp(1.5, z, 0), yv(1.5, z));
+/// ```
+pub fn yvp<T: Real>(v: T, z: Complex<T>, n: u32) -> Complex<T> {
+    let (v, z) = order_and_z(v, z);
+    from_c64(derivative(v, z, n, true, xb::cyl_bessel_y))
+}
+
+/// The `n`-th derivative `d^n I_v(z) / dz^n` with respect to the argument,
+/// `scipy.special.ivp(v, z, n)`, by the finite sum of DLMF 10.29.5; `n = 0` is
+/// [`iv`]`(v, z)`.
+///
+/// See [`jvp`] for `n`, the accuracy and the `Df64` fallback, and
+/// [`iv`] for the values of the terms.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::{ivp, iv};
+///
+/// let z = Complex::new(1.0_f64, 2.0);
+/// // DLMF 10.29.5 for n = 1
+/// let want = (iv(0.5, z) + iv(2.5, z)) * 0.5;
+/// assert!((ivp(1.5, z, 1) - want).norm() <= 1e-14 * want.norm());
+/// assert_eq!(ivp(1.5, z, 0), iv(1.5, z));
+/// ```
+pub fn ivp<T: Real>(v: T, z: Complex<T>, n: u32) -> Complex<T> {
+    let (v, z) = order_and_z(v, z);
+    from_c64(derivative(v, z, n, false, xb::cyl_bessel_i))
+}
+
+/// The `n`-th derivative `d^n K_v(z) / dz^n` with respect to the argument,
+/// `scipy.special.kvp(v, z, n)`, by the finite sum of DLMF 10.29.5; `n = 0` is
+/// [`kv`]`(v, z)`.
+///
+/// See [`jvp`] for `n`, the accuracy and the `Df64` fallback, and
+/// [`kv`] for the values of the terms.
+///
+/// The sum carries the factor `(-1)^n`. At `z = 0` the result is
+/// `(NaN, NaN)`, as for [`kv`].
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::{kvp, kv};
+///
+/// let z = Complex::new(1.0_f64, 2.0);
+/// // DLMF 10.29.5 for n = 1
+/// let want = (-kv(0.5, z) - kv(2.5, z)) * 0.5;
+/// assert!((kvp(1.5, z, 1) - want).norm() <= 1e-14 * want.norm());
+/// assert_eq!(kvp(1.5, z, 0), kv(1.5, z));
+/// ```
+pub fn kvp<T: Real>(v: T, z: Complex<T>, n: u32) -> Complex<T> {
+    let (v, z) = order_and_z(v, z);
+    let sum = derivative(v, z, n, false, xb::cyl_bessel_k);
+    from_c64(if n % 2 == 1 { -sum } else { sum })
+}
+
+/// The `n`-th derivative `d^n H^(1)_v(z) / dz^n` with respect to the argument,
+/// `scipy.special.h1vp(v, z, n)`, by the finite sum of DLMF 10.6.7; `n = 0` is
+/// [`hankel1`]`(v, z)`.
+///
+/// See [`jvp`] for `n`, the accuracy and the `Df64` fallback, and
+/// [`hankel1`] for the values of the terms.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::{h1vp, hankel1};
+///
+/// let z = Complex::new(1.0_f64, 2.0);
+/// // DLMF 10.6.7 for n = 1
+/// let want = (hankel1(0.5, z) - hankel1(2.5, z)) * 0.5;
+/// assert!((h1vp(1.5, z, 1) - want).norm() <= 1e-14 * want.norm());
+/// assert_eq!(h1vp(1.5, z, 0), hankel1(1.5, z));
+/// ```
+pub fn h1vp<T: Real>(v: T, z: Complex<T>, n: u32) -> Complex<T> {
+    let (v, z) = order_and_z(v, z);
+    from_c64(derivative(v, z, n, true, |order, z| {
+        xb::cyl_hankel(1, order, z)
+    }))
+}
+
+/// The `n`-th derivative `d^n H^(2)_v(z) / dz^n` with respect to the argument,
+/// `scipy.special.h2vp(v, z, n)`, by the finite sum of DLMF 10.6.7; `n = 0` is
+/// [`hankel2`]`(v, z)`.
+///
+/// See [`jvp`] for `n`, the accuracy and the `Df64` fallback, and
+/// [`hankel2`] for the values of the terms.
+///
+/// # Examples
+///
+/// ```
+/// use num_complex::Complex;
+/// use tsci_specials::complex::{h2vp, hankel2};
+///
+/// let z = Complex::new(1.0_f64, 2.0);
+/// // DLMF 10.6.7 for n = 1
+/// let want = (hankel2(0.5, z) - hankel2(2.5, z)) * 0.5;
+/// assert!((h2vp(1.5, z, 1) - want).norm() <= 1e-14 * want.norm());
+/// assert_eq!(h2vp(1.5, z, 0), hankel2(1.5, z));
+/// ```
+pub fn h2vp<T: Real>(v: T, z: Complex<T>, n: u32) -> Complex<T> {
+    let (v, z) = order_and_z(v, z);
+    from_c64(derivative(v, z, n, true, |order, z| {
+        xb::cyl_hankel(2, order, z)
+    }))
 }
 
 /// Airy functions of a complex argument (DLMF 9.2), returned as

@@ -1,9 +1,9 @@
 # /// script
 # requires-python = ">=3.12,<3.13"
-# dependencies = ["scipy==1.16.3", "numpy==2.3.5"]
+# dependencies = ["scipy==1.16.3", "numpy==2.3.5", "mpmath==1.3.0"]
 # ///
 """Generate and check the SciPy fixtures for `scipy.interpolate.BSpline`, `make_interp_spline`,
-`make_lsq_spline` (`method="norm-eq"`) and `make_smoothing_spline`.
+`make_lsq_spline` (`method="norm-eq"` and `method="qr"`) and `make_smoothing_spline`.
 
 Run from the repository root:
 
@@ -17,7 +17,7 @@ SciPy target: v1.16.3, commit b9105ccc2237f57acb1060202cd77f6dd264fb34,
 `_deBoor_D`, `_find_interval`, `_coloc_matrix`, `data_matrix`), plus `_fitpack_impl.py`
 (`splder`, `splantider`).
 
-Four files are written under `crates/tsci-interpolate/tests/data/bspline/`:
+Five files are written under `crates/tsci-interpolate/tests/data/bspline/`:
 
 * `spline.csv`: one row per operation on a `BSpline` (`eval`, `derivative`,
   `antiderivative`, `integrate`, `design_matrix`, `basis_element`) or per construction
@@ -28,6 +28,14 @@ Four files are written under `crates/tsci-interpolate/tests/data/bspline/`:
   and values of the result, the 1-norm condition number of the collocation system
   (`cond1`, computed with numpy from SciPy's own basis evaluation) and, for error rows,
   SciPy's message and the Rust error variant.
+
+* `lsq_qr.csv`: one row per `make_lsq_spline(..., method="qr")` call: the cases of `lsq.csv` plus repeated abscissae,
+  ill-conditioned fits and rank-deficient problems. Besides SciPy's coefficients and values each result row holds the
+  least-squares solution computed with mpmath (50 and 80 digits, which must agree) and the scales of the Rust test's
+  perturbation bound for a QR solve: the 2-norm condition number `cond2` and smallest singular value `smin` of `W A`,
+  and per batch entry `||W y||_2` (`bnorm`) and the residual `||W (y - A c)||_2` (`rnorm`). `gain` marks the fits on
+  which the test requires QR to be at least 100 times more accurate than the normal equations. On a rank-deficient
+  problem `scipy_error` records what SciPy does (an exception, or `no error raised`).
 
 * `lsq.csv`: one row per `make_lsq_spline(x, y, t, k, w, method="norm-eq")` call: inputs, SciPy's
   coefficients and values, and the scales of the Rust test's bound for the normal-equations solve: the 1-norm
@@ -63,6 +71,7 @@ import sys
 import warnings
 from pathlib import Path
 
+import mpmath as mp
 import numpy as np
 import scipy
 import scipy.linalg
@@ -74,9 +83,11 @@ DATA_DIR = ROOT / "crates" / "tsci-interpolate" / "tests" / "data" / "bspline"
 SPLINE = DATA_DIR / "spline.csv"
 INTERP = DATA_DIR / "interp.csv"
 LSQ = DATA_DIR / "lsq.csv"
+LSQ_QR = DATA_DIR / "lsq_qr.csv"
 SMOOTHING = DATA_DIR / "smoothing.csv"
 SCIPY_VERSION = "1.16.3"
 NUMPY_VERSION = "2.3.5"
+MPMATH_VERSION = "1.3.0"
 SCIPY_COMMIT = "b9105ccc2237f57acb1060202cd77f6dd264fb34"
 SEED = 20261213
 
@@ -733,13 +744,13 @@ def make_lsq_row(*, cid, x, y, t, k=3, w=None, query=None, error_kind=None, not_
     return row
 
 
-def build_lsq_rows() -> list[dict]:
+def build_lsq_rows(make=make_lsq_row) -> list[dict]:
     rows: list[dict] = []
     rng = np.random.default_rng(SEED + 2)
 
     def add(**kw):
         try:
-            rows.append(make_lsq_row(**kw))
+            rows.append(make(**kw))
         except Exception as exc:
             raise SystemExit(f"{kw['cid']}: {type(exc).__name__}: {exc}")
 
@@ -847,6 +858,249 @@ def build_lsq_rows() -> list[dict]:
     add(cid="err_more_coefficients_than_points", x=np.linspace(0.0, 1.0, 6), y=np.arange(6.0),
         t=clamped_knots(0.0, 1.0, np.linspace(0.1, 0.9, 6), 3), error_kind="NotPositiveDefinite")
     add(cid="err_all_weights_zero", x=ok_x, y=ok_y, t=ok_t, w=np.zeros(12), error_kind="NotPositiveDefinite")
+    return rows
+
+
+# ------------------------------------------------------ make_lsq_spline(method="qr")
+
+
+LSQ_QR_HEADER = [
+    "id", "status", "method", "k", "x", "batch_shape", "y_re", "y_im", "t", "w", "out_c_re", "out_c_im",
+    "exact_c_re", "exact_c_im", "query", "nu_max", "eval_re", "eval_im", "cond2", "smin", "bnorm", "rnorm", "gain",
+    "scipy_error", "rust_error",
+]
+LSQ_QR_NUMERIC = ["out_c_re", "out_c_im", "exact_c_re", "exact_c_im", "eval_re", "eval_im", "cond2", "smin", "bnorm", "rnorm"]
+MP_DPS = (50, 80)
+
+
+def mp_basis_row(t, k, x, n):
+    """Row `x` of the collocation matrix in mpmath: the Cox-de Boor recursion on the interval SciPy uses
+    (the last `ell` in `k..n` with `t[ell] <= x`)."""
+    ell = max(i for i in range(k, n) if t[i] <= x)
+    tm = [mp.mpf(float(v)) for v in t]
+    xm = mp.mpf(float(x))
+    h = [mp.mpf(1)]
+    for j in range(1, k + 1):
+        new = [mp.mpf(0)] * (j + 1)
+        for r in range(1, j + 1):
+            xb, xa = tm[ell + r], tm[ell + r - j]
+            if xb == xa:
+                continue
+            f = h[r - 1] / (xb - xa)
+            new[r - 1] += f * (xb - xm)
+            new[r] = f * (xm - xa)
+        h = new
+    return ell - k, h
+
+
+def mp_lsq(x, t, k, w, columns, dps):
+    """The weighted least-squares coefficients of every real right-hand side in `columns`, and the residual norms,
+    by a banded Cholesky factorization of the normal equations at `dps` digits."""
+    with mp.workdps(dps):
+        n = len(t) - k - 1
+        rows = []
+        for xi, wi in zip(x, w, strict=True):
+            first, values = mp_basis_row(t, k, xi, n)
+            rows.append((first, [mp.mpf(float(wi)) * v for v in values], mp.mpf(float(wi))))
+        band = [[mp.mpf(0)] * (k + 1) for _ in range(n)]  # band[i][d] = N[i, i - d]
+        for first, a, _ in rows:
+            for r in range(k + 1):
+                for q in range(r + 1):
+                    band[first + r][r - q] += a[r] * a[q]
+        low = [[mp.mpf(0)] * (k + 1) for _ in range(n)]
+        for i in range(n):
+            for j in range(max(0, i - k), i + 1):
+                acc = band[i][i - j] - mp.fsum(low[i][i - m] * low[j][j - m] for m in range(max(0, i - k), j))
+                low[i][i - j] = mp.sqrt(acc) if i == j else acc / low[j][0]
+        out, residuals = [], []
+        for column in columns:
+            b = [wi * mp.mpf(float(v)) for (_, _, wi), v in zip(rows, column, strict=True)]
+            rhs = [mp.mpf(0)] * n
+            for (first, a, _), bi in zip(rows, b, strict=True):
+                for r in range(k + 1):
+                    rhs[first + r] += a[r] * bi
+            z = [mp.mpf(0)] * n
+            for i in range(n):
+                z[i] = (rhs[i] - mp.fsum(low[i][i - m] * z[m] for m in range(max(0, i - k), i))) / low[i][0]
+            c = [mp.mpf(0)] * n
+            for i in range(n - 1, -1, -1):
+                c[i] = (z[i] - mp.fsum(low[m][m - i] * c[m] for m in range(i + 1, min(n, i + k + 1)))) / low[i][0]
+            res = [bi - mp.fsum(a[r] * c[first + r] for r in range(k + 1)) for (first, a, _), bi in zip(rows, b, strict=True)]
+            out.append(c)
+            residuals.append(mp.sqrt(mp.fsum(v * v for v in res)))
+        return out, residuals
+
+
+def reference_solution(cid, x, t, k, w, columns):
+    low, _ = mp_lsq(x, t, k, w, columns, MP_DPS[0])
+    high, residuals = mp_lsq(x, t, k, w, columns, MP_DPS[1])
+    with mp.workdps(MP_DPS[1]):
+        for a, b in zip(low, high, strict=True):
+            scale = max(abs(v) for v in b)
+            if any(abs(p - q) > mp.mpf("1e-24") * scale for p, q in zip(a, b)):
+                raise AssertionError(f"{cid}: mpmath solutions at {MP_DPS} digits disagree")
+    return np.array([[float(v) for v in c] for c in high]).T, np.array([float(v) for v in residuals])
+
+
+def make_lsq_qr_row(*, cid, x, y, t, k=3, w=None, query=None, error_kind=None, not_run=None, gain=False):
+    """One `make_lsq_spline(..., method="qr")` call.
+
+    `error_kind` is the Rust variant; `RankDeficient` rows record whatever SciPy does. `not_run` is ignored: the `qr`
+    path of SciPy raises where the `norm-eq` path writes out of bounds (`data_matrix` checks the interval).
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y)
+    t = np.asarray(t, dtype=float)
+    w = None if w is None else np.asarray(w, dtype=float)
+    row = {key: "" for key in LSQ_QR_HEADER}
+    row.update(id=cid, method="qr", k=str(k), x=cells(x), batch_shape=";".join(str(s) for s in y.shape[1:]),
+               t=cells(t), w=cells(w) if w is not None else "")
+    row["y_re"], row["y_im"] = pair(y)
+
+    def call():
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            return make_lsq_spline(x, y, t, k, w=w, method="qr")
+
+    if error_kind is not None:
+        row["status"] = "error"
+        row["rust_error"] = error_kind
+        if error_kind == "RankDeficient":
+            n = len(t) - k - 1
+            weighted = (np.ones(len(x)) if w is None else w)[:, None] * BSpline(t, np.eye(n), k, extrapolate=True)(x)
+            if np.linalg.matrix_rank(weighted) >= n:
+                raise AssertionError(f"{cid}: the matrix has full rank")
+        try:
+            call()
+        except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
+            row["scipy_error"] = clean(f"{type(exc).__name__}: {exc}")
+            return row
+        if error_kind != "RankDeficient":
+            raise AssertionError(f"{cid}: SciPy did not raise")
+        row["scipy_error"] = "no error raised"
+        return row
+    spl = call()
+    n = len(t) - k - 1
+    row["status"] = "ok"
+    row["out_c_re"], row["out_c_im"] = pair(spl.c)
+    if query is None:
+        qs = np.concatenate([x, 0.5 * (x[:-1] + x[1:]), [t[k] - 0.2 * (t[n] - t[k]), t[n] + 0.3 * (t[n] - t[k])]])
+    else:
+        qs = np.asarray(query, dtype=float)
+    nu_max = min(k, 2)
+    row["query"] = cells(qs)
+    row["nu_max"] = str(nu_max)
+    row["eval_re"], row["eval_im"] = pair(np.concatenate([np.ravel(spl(qs, nu)) for nu in range(nu_max + 1)]))
+    weights = np.ones(len(x)) if w is None else w
+    ym = y.reshape(len(x), -1)
+    parts = [ym.real] + ([ym.imag] if np.iscomplexobj(y) else [])
+    columns = [part[:, e] for part in parts for e in range(ym.shape[1])]
+    exact, residual = reference_solution(cid, x, t, k, weights, columns)
+    batch = ym.shape[1]
+    if np.iscomplexobj(y):
+        exact = exact[:, :batch] + 1j * exact[:, batch:]
+        residual = np.hypot(residual[:batch], residual[batch:])
+    row["exact_c_re"], row["exact_c_im"] = pair(exact)
+    singular = np.linalg.svd(weights[:, None] * BSpline(t, np.eye(n), k, extrapolate=True)(x), compute_uv=False)
+    row["cond2"] = repr(float(singular[0] / singular[-1]))
+    row["smin"] = repr(float(singular[-1]))
+    row["bnorm"] = cells(np.linalg.norm(weights[:, None] * ym, axis=0))
+    row["rnorm"] = cells(residual)
+    row["gain"] = "1" if gain else ""
+    return row
+
+
+def build_lsq_qr_rows() -> list[dict]:
+    cases: list[dict] = []
+    build_lsq_rows(lambda **kw: cases.append(kw))
+    # where `qr` differs from the normal equations on the same input
+    changed = {
+        "err_x_duplicate": None,
+        "err_x_decreasing": "XDecreasing",
+        "err_no_data_in_support": "RankDeficient",
+        "err_more_coefficients_than_points": "RankDeficient",
+        "err_all_weights_zero": "RankDeficient",
+    }
+    for case in cases:
+        if case["cid"] in changed:
+            case["error_kind"] = changed[case["cid"]]
+
+    rng = np.random.default_rng(SEED + 4)
+
+    def add(**kw):
+        cases.append(kw)
+
+    def f(x):
+        return np.sin(2.0 * x) + 0.3 * x
+
+    # repeated abscissae, which only `qr` accepts, with different ordinates at equal points
+    base = np.concatenate([[0.0], np.sort(3.0 * rng.random(28)), [3.0]])
+    xr = np.sort(np.concatenate([base, base[::3], base[5:9], base[5:9], [0.0, 3.0]]))
+    for k in range(0, 6):
+        t = clamped_knots(0.0, 3.0, [0.9, 1.4, 2.1], k)
+        add(cid=f"repeated_x_k{k}", x=xr, y=f(xr) + 0.05 * rng.standard_normal(len(xr)), t=t, k=k)
+        add(cid=f"repeated_x_weighted_k{k}", x=xr, y=f(xr) + 0.05 * rng.standard_normal(len(xr)), t=t, k=k,
+            w=0.5 + rng.random(len(xr)))
+    yr = np.stack([f(xr), np.cos(xr)], axis=1) + 0.05 * rng.standard_normal((len(xr), 2))
+    t3 = clamped_knots(0.0, 3.0, [0.9, 1.4, 2.1], 3)
+    add(cid="repeated_x_complex_batch_k3", x=xr, y=yr + 1j * yr[:, ::-1] ** 2, t=t3, k=3, w=0.5 + rng.random(len(xr)))
+    # as few distinct abscissae as coefficients
+    add(cid="repeated_x_square_k3", x=np.repeat(np.linspace(0.0, 1.0, 7), 3), y=rng.standard_normal(21),
+        t=clamped_knots(0.0, 1.0, [0.25, 0.5, 0.75], 3), k=3)
+
+    # ill-conditioned fits: all data in a short piece of one knot interval, so the basis functions are nearly
+    # dependent on it (no column scaling removes this). The ordinates are those of a spline, up to rounding.
+    def ill(cid, k, width, *, w=None, batch=False, imag=False, gain=True):
+        x = np.linspace(0.5 - width / 2, 0.5 + width / 2, 20)
+        t = clamped_knots(0.0, 1.0, [], k)
+        basis = BSpline(t, np.eye(k + 1), k)(x)
+        c = np.cos(1.3 * np.arange(k + 1))
+        y = basis @ c
+        if batch:
+            y = np.stack([y, basis @ np.sin(0.7 * np.arange(k + 1) + 1.0)], axis=1)
+        if imag:
+            y = y + 1j * (basis @ c[::-1])
+        add(cid=cid, x=x, y=y, t=t, k=k, w=w, gain=gain, query=np.linspace(0.0, 1.0, 11))
+
+    ill("ill_k2_1e-3", 2, 1e-3)
+    ill("ill_k3_3e-2", 3, 3e-2)
+    ill("ill_k3_1e-2", 3, 1e-2)
+    ill("ill_k5_1e-1", 5, 1e-1)
+    ill("ill_weighted_k3_1e-2", 3, 1e-2, w=0.5 + rng.random(20))
+    ill("ill_batch_k3_1e-2", 3, 1e-2, batch=True)
+    ill("ill_complex_k3_1e-2", 3, 1e-2, imag=True)
+    # beyond what the normal equations can do at all
+    ill("ill_k3_1e-3", 3, 1e-3, gain=False)
+    ill("ill_k5_2e-2", 5, 2e-2, gain=False)
+
+    # errors special to `qr`: the order of the checks, and rank deficiency
+    ok_x = np.linspace(0.0, 3.0, 12)
+    ok_t = clamped_knots(0.0, 3.0, [1.0, 2.0], 3)
+    add(cid="err_one_step_back", x=ok_x[[0, 1, 2, 4, 3, 5, 6, 7, 8, 9, 10, 11]], y=f(ok_x), t=ok_t,
+        error_kind="XDecreasing")
+    add(cid="err_w_length_before_order", x=ok_x[::-1], y=f(ok_x), t=ok_t, w=np.ones(11), error_kind="SampleLength")
+    # no point in the first knot interval: the first columns of the matrix are zero
+    add(cid="err_first_interval_empty", x=np.linspace(2.0, 3.0, 12), y=np.arange(12.0), t=ok_t,
+        error_kind="RankDeficient")
+    # every column is nonzero, but there are fewer distinct abscissae than coefficients
+    add(cid="err_one_distinct_x", x=[0.5, 0.5, 0.5], y=[1.0, 2.0, 3.0], t=[0.0, 0.0, 1.0, 1.0], k=1,
+        error_kind="RankDeficient")
+    add(cid="err_five_distinct_x_for_eight", x=np.repeat(np.linspace(0.0, 1.0, 5), 4), y=np.arange(20.0),
+        t=clamped_knots(0.0, 1.0, [0.2, 0.4, 0.6, 0.8], 3), k=3, error_kind="RankDeficient")
+    # enough distinct abscissae in total, but two basis functions share a single one
+    add(cid="err_two_columns_one_point", x=[0.1, 0.2, 0.3, 0.4, 2.5], y=[1.0, 2.0, 0.0, 1.0, 3.0],
+        t=[0.0, 0.0, 1.0, 2.0, 3.0, 3.0], k=1, error_kind="RankDeficient")
+    w_hole = np.where((ok_x > 0.9) & (ok_x < 2.1), 0.0, 1.0)
+    # the support of one basis function, [1.1, 1.9], lies where all weights are zero
+    add(cid="err_zero_weights_leave_too_few", x=ok_x, y=f(ok_x), t=clamped_knots(0.0, 3.0, [1.1, 1.3, 1.5, 1.7, 1.9], 3),
+        w=w_hole, error_kind="RankDeficient")
+
+    rows = []
+    for case in cases:
+        try:
+            rows.append(make_lsq_qr_row(**case))
+        except Exception as exc:
+            raise SystemExit(f"{case['cid']}: {type(exc).__name__}: {exc}")
     return rows
 
 
@@ -1305,6 +1559,37 @@ def check_file(path, header, numeric, generated, drift_for=drift):
     return len(new_rows)
 
 
+def qr_drift(column: str):
+    """Comparators of `lsq_qr.csv`: results move within the perturbation bound of the QR solve (see the Rust test)."""
+    base = drift(column)
+
+    def compare(old, new):
+        if old["status"] != "ok" or old[column] == new[column]:
+            return base(old, new)
+        cond, smin = float(old["cond2"]), float(old["smin"])
+        left, right = vals(old[column]), vals(new[column])
+        if len(left) != len(right):
+            return math.inf
+        bnorm, rnorm = np.array(vals(old["bnorm"])), np.array(vals(old["rnorm"]))
+        if column in ("cond2", "smin", "bnorm"):
+            return worst_ratio(left, right, solve_rtol(cond) * np.abs(left)) * DRIFT_RTOL
+        if column == "rnorm":
+            return worst_ratio(left, right, DRIFT_RTOL * bnorm) * DRIFT_RTOL
+        batch = len(bnorm)
+        c = np.abs(np.array(vals(old["exact_c_re"])))
+        if old["exact_c_im"]:
+            c = np.hypot(c, np.array(vals(old["exact_c_im"])))
+        cnorm = np.linalg.norm(c.reshape(-1, batch), axis=0)
+        atol = DRIFT_K * EPS * (cond * cnorm + (bnorm + cond * rnorm) / smin)
+        if column.startswith("eval"):
+            sums = basis_abs_sums(old, "t")
+            allowed = np.outer(sums, atol).ravel()
+        else:
+            allowed = np.tile(atol, len(left) // batch)
+        return worst_ratio(left, right, allowed) * DRIFT_RTOL
+    return compare
+
+
 def unique_ids(rows):
     """spline.csv has several rows per spline: make the `id` column unique by suffixing a counter."""
     seen: dict[str, int] = {}
@@ -1320,13 +1605,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="compare generated reference values without writing")
     args = parser.parse_args()
-    if scipy.__version__ != SCIPY_VERSION or np.__version__ != NUMPY_VERSION:
+    if scipy.__version__ != SCIPY_VERSION or np.__version__ != NUMPY_VERSION or mp.__version__ != MPMATH_VERSION:
         raise SystemExit(
             f"requires SciPy {SCIPY_VERSION} and NumPy {NUMPY_VERSION}; got {scipy.__version__} and {np.__version__}"
         )
     spline_rows = unique_ids(build_spline_rows())
     interp_rows = build_interp_rows()
     lsq_rows = build_lsq_rows()
+    lsq_qr_rows = build_lsq_qr_rows()
     smoothing_rows = build_smoothing_rows()
     spline_text = render(
         spline_rows, SPLINE_HEADER, "SciPy BSpline reference fixtures",
@@ -1337,6 +1623,9 @@ def main() -> int:
     lsq_text = render(
         lsq_rows, LSQ_HEADER, "SciPy make_lsq_spline (norm-eq) reference fixtures",
         "scipy/interpolate/_bsplines.py (make_lsq_spline), src/__fitpack.cc (norm_eq_lsq)")
+    lsq_qr_text = render(
+        lsq_qr_rows, LSQ_QR_HEADER, "SciPy and mpmath make_lsq_spline (qr) reference fixtures",
+        "scipy/interpolate/_bsplines.py (make_lsq_spline, _lsq_solve_qr), src/__fitpack.cc (data_matrix, qr_reduce, fpback)")
     smoothing_text = render(
         smoothing_rows, SMOOTH_HEADER, "SciPy make_smoothing_spline reference fixtures",
         "scipy/interpolate/_bsplines.py (make_smoothing_spline, _compute_optimal_gcv_parameter, _coeff_of_divided_diff)")
@@ -1344,18 +1633,20 @@ def main() -> int:
         a = check_file(SPLINE, SPLINE_HEADER, SPLINE_NUMERIC, spline_text)
         b = check_file(INTERP, INTERP_HEADER, INTERP_NUMERIC, interp_text, drift_for=solve_drift("out_t"))
         c = check_file(LSQ, LSQ_HEADER, LSQ_NUMERIC, lsq_text, drift_for=solve_drift("t"))
+        e = check_file(LSQ_QR, LSQ_QR_HEADER, LSQ_QR_NUMERIC, lsq_qr_text, drift_for=qr_drift)
         d = check_file(SMOOTHING, SMOOTH_HEADER, SMOOTH_NUMERIC, smoothing_text, drift_for=smoothing_drift)
         print(f"SciPy {scipy.__version__}, NumPy {np.__version__}, Python {platform.python_version()}")
-        print(f"OK: {a} BSpline rows, {b} make_interp_spline rows, {c} make_lsq_spline rows and {d} "
-              f"make_smoothing_spline rows; inputs and errors agree, SciPy outputs within the drift tolerances")
+        print(f"OK: {a} BSpline rows, {b} make_interp_spline rows, {c} norm-eq and {e} qr make_lsq_spline "
+              f"rows and {d} make_smoothing_spline rows; inputs and errors agree, SciPy outputs within the drift tolerances")
         return 0
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     SPLINE.write_text(spline_text)
     INTERP.write_text(interp_text)
     LSQ.write_text(lsq_text)
+    LSQ_QR.write_text(lsq_qr_text)
     SMOOTHING.write_text(smoothing_text)
     print(f"wrote {len(spline_rows)} rows to {SPLINE.relative_to(ROOT)}, {len(interp_rows)} to {INTERP.relative_to(ROOT)}, "
-          f"{len(lsq_rows)} to {LSQ.relative_to(ROOT)} and {len(smoothing_rows)} to {SMOOTHING.relative_to(ROOT)}")
+          f"{len(lsq_rows)} to {LSQ.relative_to(ROOT)}, {len(lsq_qr_rows)} to {LSQ_QR.relative_to(ROOT)} and {len(smoothing_rows)} to {SMOOTHING.relative_to(ROOT)}")
     return 0
 
 

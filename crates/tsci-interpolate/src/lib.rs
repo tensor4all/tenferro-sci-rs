@@ -4,6 +4,7 @@
 //! interpolants share [`BarycentricRational`].
 //! Local piecewise-polynomial interpolation uses [`PPoly`], [`CubicHermiteSpline`], [`CubicSpline`], [`PchipInterpolator`] and
 //! [`Akima1DInterpolator`]. Rectilinear-grid interpolation uses [`RegularGridInterpolator`] and [`interpn`].
+//! [`ChebyshevSeries`] approximates a function that can be evaluated anywhere on an interval, at a degree chosen from its samples.
 //!
 //! The crate is an independent core: it depends on no tenferro crate, takes plain slices (`&[f64]` or `&[Complex<f64>]`) and
 //! returns `Vec`s. The planned `tenferro-interpolate` layer adds tensor, autodiff and device integration. The linear algebra (the SVD that
@@ -65,6 +66,10 @@
 //! | `RegularGridInterpolator(points, values, method, bounds_error, fill_value)` | [`RegularGridInterpolator::new`], [`GridInterpolationOptions`], [`GridInterpolationMethod`] | Linear and slinear agree with SciPy and independent mpmath references within `2e-13` relative to `max(1, abs(reference))`; nearest agrees exactly on the recorded grid and midpoint cases |
 //! | `RegularGridInterpolator.__call__(xi)` | [`RegularGridInterpolator::evaluate`] | Same values and boundary behavior on the 13 recorded 1-D to 4-D cases; this API returns a flat point-major row-major buffer |
 //! | `interpn(points, values, xi, method, bounds_error, fill_value)` | [`interpn`] | Same contract and case-specific tolerances as `RegularGridInterpolator::evaluate` |
+//! | `RegularGridInterpolator(..., method="cubic")`, `"quintic"` | [`GridInterpolationMethod::Cubic`], [`GridInterpolationMethod::Quintic`] | SciPy solves the collocation system with `gcrotmk` (`atol=1e-6`, default `rtol=1e-5`); here it is solved exactly, one axis at a time, so results differ from SciPy's **default** by its solver error, up to `\|A^-T w\|_2 max(1e-6, 1e-5 \|values\|_2)` per value. Against mpmath within the componentwise backward-error bound `B = 16 eps N sum \|c\| prod_d (\|A_d\|^T \|A_d^-T w_d\|)`, and against SciPy with `solver=spsolve` within `2 B` (1-D to 4-D, uneven and ratio-100 spacing, descending axes, complex and batched values, extrapolation) |
+//! | `method="cubic_legacy"`, `"quintic_legacy"` | [`GridInterpolationMethod::CubicLegacy`], [`GridInterpolationMethod::QuinticLegacy`] | Axis by axis as in SciPy; within `B` of mpmath, `2 B` of SciPy and `2 B` of `cubic` / `quintic` |
+//! | `method="pchip"` | [`GridInterpolationMethod::Pchip`] | Axis by axis as in SciPy, real values only; within `16 eps G max\|y\|` of mpmath, `G` the growth of the Hermite pieces at the query, and twice that of SciPy |
+//! | `RegularGridInterpolator.__call__(xi, nu=nu)` | [`RegularGridInterpolator::evaluate_derivative`] | `slinear`, `cubic` and `quintic`, orders through `k + 1`, within the bounds above with the derivative basis |
 //! | `BSpline(t, c, k, extrapolate)`, `BSpline.construct_fast` | [`BSpline::new`] | Validation and error kinds equal on the 6 recorded failures; knots and coefficients stored bit for bit (extra coefficient rows are dropped) |
 //! | `BSpline.__call__(x, nu, extrapolate)` | [`BSpline::eval`], [`BSpline::eval_derivative`], [`BSpline::eval_with`] | Bitwise equal to SciPy on every recorded row (values and derivatives through `nu = k`, the three extrapolation modes, real, complex and batched); the bound is `16 eps` times the absolute-value de Boor sum |
 //! | `BSpline.derivative(nu)`, `.antiderivative(nu)` | [`BSpline::derivative`], [`BSpline::antiderivative`] | Knots and coefficients bitwise equal on the recorded rows (219 rows), the 13 non-differentiable cases rejected with [`BSplineError::NotDifferentiable`] |
@@ -72,16 +77,33 @@
 //! | `BSpline.design_matrix(x, t, k, extrapolate)` | [`DesignMatrix::new`], [`DesignMatrix::to_csr`], [`DesignMatrix::to_dense`] | The CSR arrays equal SciPy's on 107 recorded rows; the packed form is the primary representation |
 //! | `BSpline.basis_element(t, extrapolate)` | [`BSpline::basis_element`] | Knots and coefficients bitwise equal on 18 recorded rows |
 //! | `make_interp_spline(x, y, k, t, bc_type, axis, check_finite)` | [`make_interp_spline`], [`InterpBc`], [`SplineEnd`] | Not-a-knot, user knots, clamped, natural, prescribed derivatives and periodic, degrees 0 to 5, real or complex batched `y`: coefficients within `16 eps cond_1(A) \|c\|_1`, values within the same times the absolute basis sum, knots bitwise equal, on 167 recorded runs (worst measured: 0.028 of the bound) |
-//! | `make_lsq_spline(x, y, t, k, w, axis, check_finite, method)` | [`make_lsq_spline`], [`LsqMethod`] | `method="norm-eq"` only (SciPy's default `"qr"` waits for a banded QR in colmat): coefficients and values within `16 eps (cond_1(N) \|c\|_1 + \|N^-1\|_1 \|A^T W^2 \|y\| \|_1)` of the banded normal equations `N = A^T W^2 A`, degrees 0 to 5, weighted, real or complex batched `y`, `cond_1(N)` up to `5e12`, on 42 recorded fits (worst measured: 0.018 of the bound); the 17 recorded error cases give the same error kind |
+//! | `make_lsq_spline(x, y, t, k, w, axis, check_finite, method)` | [`make_lsq_spline`], [`LsqMethod`] | `method="norm-eq"` (the default here) and `method="qr"` (SciPy's default). `norm-eq`: coefficients and values within `16 eps (cond_1(N) \|c\|_1 + \|N^-1\|_1 \|A^T W^2 \|y\| \|_1)` of the banded normal equations `N = A^T W^2 A`, degrees 0 to 5, weighted, real or complex batched `y`, `cond_1(N)` up to `5e12`, on 42 recorded fits (worst measured: 0.018 of the bound); the 17 recorded error cases give the same error kind. `qr`: coefficients within `16 eps (cond_2(A) \|c\|_2 + (\|b\|_2 + cond_2(A) \|r\|_2) / sigma_min(A))` of 80-digit mpmath solutions (`A = W B` with `B` the collocation matrix, `b = W y`, `r = b - A c`), and within twice that of SciPy (values: times the basis sum), degrees 0 to 5, weighted, repeated `x`, real or complex batched `y`, `cond_2(A)` up to `8.3e9`, on 66 recorded fits (worst measured: 0.064 of the bound); the 23 recorded error cases include 8 rank-deficient problems that are errors here |
 //! | `make_smoothing_spline(x, y, w, lam, axis)` | [`make_smoothing_spline`], [`smoothing_spline_gcv_lambda`] | Fixed `lam`: coefficients within `64 (n eps + s)`, relative to the largest one, of high-precision solutions on 118 recorded cases, with `s` the recorded change under an input change of one unit in the last place (largest relative error `2.2e-12`), for any size of `lam`; agreement with SciPy within the rounding error of SciPy's system, `16 eps cond_1(M) \|c\|_1` times the norm of the map to the B-spline basis, `M = X + lam W^-1 E`. GCV `lam`: 15 fits against the minimizer of the exact criterion, and 11 recorded SciPy fits (5 of them batched) within Brent's tolerance plus the width where SciPy's own criterion varies by less than its rounding noise. Real `y` only; 10 recorded error cases give the same error kind, and 3 fits on which SciPy's GCV search fails succeed |
+//! | no counterpart in SciPy | [`ChebyshevSeries`], [`ChebyshevConfig`], [`ChebyshevReport`], [`chebyshev_lobatto_points`], [`chebyshev_lobatto_weights`] | See below |
 //!
+//! # Chebyshev approximation
+//!
+//! SciPy has the Chebyshev polynomials and quadrature rules but no Chebyshev approximation of a function. [`ChebyshevSeries`]
+//! follows chebfun instead: the stopping rule, the points, the derivative and integral, and the colleague matrix. NumPy has
+//! some of the operations at a fixed degree:
+//!
+//! | `numpy.polynomial.chebyshev` | `tsci-interpolate` | Agreement |
+//! |---|---|---|
+//! | `chebval` | [`ChebyshevSeries::eval`] | Within `8 eps sum (k + 1) \|c_k\|`; a point outside the interval is an error here |
+//! | `chebder`, `chebint(lbnd=a)` | [`ChebyshevSeries::derivative`], [`ChebyshevSeries::antiderivative`] | Coefficients within `16 eps sum (k + 1) \|c_k\|` (first derivative) and `8 eps sum \|c_k\|` (integral) |
+//! | `chebinterpolate(f, n)` | [`ChebyshevSeries::interpolate`] | Up to aliasing: NumPy samples at the points of the first kind, this crate at those of the second kind |
+//! | `chebroots` | [`ChebyshevSeries::complex_roots`], [`ChebyshevSeries::real_roots`] | Not compared; checked against mpmath roots |
+//!
+//! Values, derivatives, integrals and coefficients are checked against mpmath on ten functions within bounds computed from
+//! the degree, the size of the coefficients and the rounding of the samples (`tests/data/chebyshev/README.md`).
 //!
 //! # How a caller learns that the fit did not converge
 //!
 //! SciPy emits a `RuntimeWarning` and returns the fit. Here [`Aaa::fit`] returns [`AaaError::NotConverged`] (carrying
 //! `max_terms`, the last `max |f - r|` and the tolerance); [`Aaa::fit_best_effort`] returns the fit, and
 //! [`Aaa::report`]`().converged` is `false`. [`AaaReport`] also holds the number of iterations, the last error, the
-//! tolerance and the number of Froissart doublets removed (SciPy: "N Froissart doublets detected"). Every other warning-free
+//! tolerance and the number of Froissart doublets removed (SciPy: "N Froissart doublets detected"). [`ChebyshevSeries::fit`]
+//! and [`ChebyshevSeries::fit_best_effort`] split the same way. Every other warning-free
 //! failure SciPy has is an [`AaaError`] too.
 //!
 //! # Deliberate differences
@@ -104,6 +126,13 @@
 //! - Degree-one `slinear` is computed by the same multilinear corner blend as `linear`, without a spline solve. It requires
 //!   at least two finite knots on each axis. `linear` and `nearest` also accept singleton axes and strictly monotone axes
 //!   containing infinities; NaN knots are rejected.
+//! - `cubic` and `quintic` are solved exactly (above), so `solver` and `solver_args` do not exist, and the method is fixed
+//!   at construction (SciPy can also change it per call). `slinear_legacy` and `splinef2d` are not provided.
+//! - A NaN coordinate gives NaN with every spline method, and so does an infinite one that `fill_value` does not replace.
+//!   SciPy 1.16.3 raises `ValueError` for `pchip` and the legacy methods in two or more dimensions, and its `cubic` and
+//!   `quintic` values at an infinite coordinate depend on the data. An overflowing intermediate value of an axis-by-axis
+//!   method is [`GridInterpolationError::NonFiniteIntermediate`] (SciPy: `ValueError`), and derivative orders from `k + 2`
+//!   give zero (SciPy aborts the process).
 //! - AAA and the barycentric interpolators use one scalar type for nodes and values. Use `Complex<f64>` for both when
 //!   values are complex.
 //! - SciPy's `y` must be one-dimensional for `AAA`. The Floater-Hormann and polynomial interpolators accept trailing batch
@@ -130,12 +159,13 @@
 //! - SciPy's `c` may carry extra trailing rows (FITPACK padding); [`BSpline::new`] keeps only the first `n`. `BSpline.tck`,
 //!   `.extrapolate` as a bare bool or `"periodic"` string, `.axis`, `.insert_knot`, `.from_power_basis` and
 //!   `.integrate_antiderivative` are not provided.
-//! - [`make_lsq_spline`] has `method="norm-eq"` only ([`LsqMethod::NormalEquations`]); SciPy's default `"qr"` needs a
-//!   banded QR (`qr_reduce`, `fpback`) that colmat does not provide, and neither a Givens loop nor a dense QR is substituted.
-//!   The enum is non-exhaustive so `Qr` can be added later. The normal equations are assembled one knot interval at a time
-//!   with colmat products (SciPy adds one point at a time) and factored by colmat's banded Cholesky, so coefficients
-//!   agree to the rounding bound above and not bitwise. Every point must lie in `t[k] ..= t[n]` for every `k`: SciPy tests
-//!   `x[-1] > t[-k]` (and nothing for `k = 0`) and then corrupts the heap; fewer than `2 k + 2` knots are an error.
+//! - [`make_lsq_spline`] takes the method as an argument, and [`LsqMethod::default`] is the normal equations, where SciPy's
+//!   default is `"qr"`. The normal equations are assembled one knot interval at a time with colmat products (SciPy adds one
+//!   point at a time) and factored by colmat's banded Cholesky; `qr` uses colmat's banded QR (adapted from SciPy's
+//!   `qr_reduce` and `fpback`). Coefficients agree to the rounding bounds above and not bitwise. A rank-deficient `qr`
+//!   problem is [`BSplineError::RankDeficient`], where SciPy returns NaN, infinities or arbitrary coefficients without an
+//!   error. Every point must lie in `t[k] ..= t[n]` for every `k`: SciPy tests `x[-1] > t[-k]` (and nothing for `k = 0`),
+//!   and its `norm-eq` code then corrupts the heap; fewer than `2 k + 2` knots are an error.
 //! - [`make_smoothing_spline`] takes real ordinates (SciPy discards an imaginary part with a `ComplexWarning`) and a scalar
 //!   `lam` (SciPy also accepts one per batch entry; the GCV choice is per batch entry here too and available as
 //!   [`smoothing_spline_gcv_lambda`]). The fit and the GCV criterion do not use SciPy's pentadiagonal system, which loses
@@ -157,6 +187,7 @@ extern crate self as tsci_interpolate;
 mod aaa;
 mod barycentric;
 mod bspline;
+mod chebyshev;
 mod extrapolation;
 mod floater_hormann;
 mod interpolation;
@@ -171,6 +202,10 @@ pub use barycentric::{BarycentricError, BarycentricRational};
 pub use bspline::{
     make_interp_spline, make_lsq_spline, make_smoothing_spline, smoothing_spline_gcv_lambda,
     BSpline, BSplineError, DesignMatrix, InterpBc, LsqMethod, SplineEnd,
+};
+pub use chebyshev::{
+    chebyshev_lobatto_points, chebyshev_lobatto_weights, ChebyshevConfig, ChebyshevError,
+    ChebyshevReport, ChebyshevSeries,
 };
 pub use floater_hormann::FloaterHormannInterpolator;
 pub use interpolation::InterpolationError;

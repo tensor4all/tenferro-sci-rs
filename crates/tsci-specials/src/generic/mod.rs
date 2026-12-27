@@ -12,10 +12,13 @@
 pub(crate) mod agm;
 pub(crate) mod airy;
 pub(crate) mod bessel;
+pub(crate) mod bessel_ik;
+pub(crate) mod bessel_integrals;
 pub(crate) mod bessel_jv;
 pub(crate) mod besselpoly;
 pub(crate) mod beta;
 pub(crate) mod binom;
+pub(crate) mod boxcox;
 pub(crate) mod carlson;
 pub(crate) mod digamma;
 pub(crate) mod digammainv;
@@ -30,6 +33,7 @@ pub(crate) mod hyp1f1;
 pub(crate) mod hyp2f1;
 pub(crate) mod hyperu;
 pub(crate) mod kelvin;
+pub(crate) mod kolmogorov;
 pub(crate) mod lambertw;
 pub(crate) mod legendre;
 pub(crate) mod lgam1p;
@@ -38,11 +42,14 @@ mod phase;
 pub(crate) mod poch;
 pub(crate) mod reduce;
 pub(crate) mod spence;
+pub(crate) mod spherical_bessel;
 pub(crate) mod stirling2;
+pub(crate) mod struve_integrals;
 #[rustfmt::skip]
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 pub(crate) mod tables;
 pub(crate) mod trigamma;
+pub(crate) mod wright_bessel;
 pub(crate) mod zeta;
 
 use crate::real::{k, Real};
@@ -72,6 +79,19 @@ fn reduce_half<T: Real>(x: T) -> (T, bool) {
     let n = x.round();
     let r = x - n;
     (r, (n / k::<T>(2.0)).fract() != T::zero())
+}
+
+/// `e^l`, `+∞` above `ln(f64::MAX)`. The double-double `exp` overflows before
+/// that bound, so next to it the value is formed as `2^512 e^(l - 512 ln 2)`.
+pub(crate) fn exp_sat<T: Real>(l: T) -> T {
+    let h = l.approx_f64();
+    if h > crate::xsf::consts::MAXLOG {
+        T::infinity()
+    } else if h > 709.7 {
+        ldexp((l - k::<T>(512.0) * T::LN_2()).exp(), 512)
+    } else {
+        l.exp()
+    }
 }
 
 /// `a * b` that follows IEEE rules for infinite operands and overflow.
@@ -187,6 +207,7 @@ pub(crate) fn power_series<T: Real>(coef: &[(f64, f64)], z: T, init: T) -> T {
     sum
 }
 
+pub(crate) mod gdtrib;
 pub(crate) mod incomplete_gamma;
 #[rustfmt::skip]
 pub(crate) mod incomplete_gamma_coefficients;

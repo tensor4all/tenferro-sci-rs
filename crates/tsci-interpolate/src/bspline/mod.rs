@@ -7,7 +7,7 @@
 //! - `scipy/interpolate/_bsplines.py`: `BSpline` (`__init__`, `basis_element`, `design_matrix`, `__call__`, `derivative`,
 //!   `antiderivative`, `integrate`), `make_interp_spline`, `_not_a_knot`, `_augknt`, `_periodic_knots`,
 //!   `_make_periodic_spline`, `_make_interp_per_full_matr`, `_woodbury_algorithm`, `_handle_lhs_derivatives`;
-//! - `scipy/interpolate/_bsplines.py` also: `make_lsq_spline` (`method="norm-eq"`), `make_smoothing_spline`,
+//! - `scipy/interpolate/_bsplines.py` also: `make_lsq_spline`, `_lsq_solve_qr`, `make_smoothing_spline`,
 //!   `_compute_optimal_gcv_parameter`, `_coeff_of_divided_diff` (in `lsq.rs` and `smoothing.rs`, which name their own sources);
 //! - `scipy/interpolate/src/__fitpack.cc`: `_deBoor_D`, `_find_interval`, `_evaluate_spline`, `_coloc_matrix`, `data_matrix`,
 //!   `norm_eq_lsq`;
@@ -27,7 +27,7 @@
 mod design;
 mod error;
 mod interp;
-mod kernel;
+pub(crate) mod kernel;
 mod lsq;
 mod periodic;
 mod smoothing;

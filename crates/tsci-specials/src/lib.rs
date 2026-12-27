@@ -58,15 +58,16 @@
 //! | `bdtr(k,n,p)`, `bdtrc(k,n,p)` | [`bdtr`], [`bdtrc`] | Those of [`betaincc`]/[`betainc`] at `p`; exact `i64` trials, real counts are floored |
 //! | `bdtri(k,n,y)` | [`bdtri`] | Those of [`betainccinv`] |
 //! | `nbdtr(k,n,p)`, `nbdtrc(k,n,p)`, `nbdtri(k,n,y)` | [`nbdtr`], [`nbdtrc`], [`nbdtri`] | Those of [`betainc`], [`betaincc`], [`betaincinv`]; exact `i64` counts |
-//! | `fdtr(a,b,x)`, `fdtrc(a,b,x)` | [`fdtr`], [`fdtrc`] | [`betainc`]'s bound plus `16 ε κ`, `κ = x f(x)/F(x)` the condition number of rounding `ax/(b+ax)` |
-//! | `fdtri(a,b,y)` | [`fdtri`] | [`betaincinv`]'s bound, plus 8 ε relative |
+//! | `fdtr(a,b,x)`, `fdtrc(a,b,x)` | [`fdtr`], [`fdtrc`] | [`betainc`]'s bound plus `16 ε κ`, `κ = x f(x)/F(x)` the condition number of rounding `ax/(b+ax)`; where `a` or `b` is below `2^-900` (subnormal values included) `4 ε (1 + abs(ln v)) v` plus 4 minimum-subnormal units (`ε` = `2^-52`, `Df64` `2^-104`) |
+//! | `fdtri(a,b,y)` | [`fdtri`] | [`betaincinv`]'s bound, plus 8 ε relative; where `w` or `1 - w` is below `2^-120` (divided by the other shape above one), or `a` or `b` is below `2^-900`, within `64 ε (1 + abs(ln x))^2 x`, or `4 ε κ x` if larger (`κ = abs(d ln x / d ln y)`), plus 4 minimum-subnormal units, and 0, `b/a` or `+inf` with both below `2^-120` |
 //! | `gdtr(a,b,x)`, `gdtrc(a,b,x)` | [`gdtr`], [`gdtrc`] | [`gammainc`]'s bound plus `8 ε κ`, `κ = y p(y)/P(b,y)` at `y = a x` |
+//! | `gdtrib(a,p,x)` | [`gdtrib`] | Relative error in `b` of `K (B + C abs(ln t)) + C S + 8 ε` (`Df64`: `64 ε`), `K`, `S` the condition numbers of the root in the smaller tail `t` and in `a x`, `B`, `C` those of [`gammainc`]; see [`gdtrib`] |
 //! | `digamma(x)`, `psi(x)`, `polygamma(0, x)` | [`digamma`] | 1e-29 for `Df64`; `f64` mpmath tolerance `5e-13` on the other references and `6e-9` within `2e-8` of a negative integer pole; SciPy parity `3e-12` |
 //! | `digamma(z)`, `psi(z)` (complex) | [`complex::digamma`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: 1e-29 (condition-limited near negative real zeros below `-1`) |
-//! | `zeta(x, q)` | [`zeta`] | 1e-29 |
+//! | `zeta(x, q)` | [`zeta`] | 1e-29; for `q < 0` and integer `x`, `(x + 16) ε (abs(zeta) + 2 zeta(x, 1 - q))` (`ε` = `2^-52`, `Df64` `2^-104`) at and near the half-integers, checked against mpmath; see [`zeta`] |
 //! | `zeta(z)`, `riemann_zeta(z)` (complex) | [`complex::riemann_zeta`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `f64` fallback (the `f64` value) |
 //! | `beta(a, b)` | [`beta`] | 1e-29 (`5e-30 · max(1, abs(ln B))` for huge arguments) |
-//! | `betaln(a, b)` | [`lbeta`] | 2e-29 |
+//! | `betaln(a, b)` | [`lbeta`] | `Df64`: `2e-29` (next to a zero, absolute `2e-29 (1 + κ)`, `κ` the condition number of the arguments). `f64`: absolute `16 ε (1 + abs(ln B) + κ)` or `1e-13 abs(ln B)`, `1e-13` where all of `a`, `b`, `a + b` are within ±171.62; see [`lbeta`] |
 //! | `poch(a, m)` | [`poch`] | 1e-29 (grows like `ε m ln a` for `a` beyond 1e10) |
 //! | `lgam1p(x)` | [`lgam1p`] | 1e-29 (relative also next to the zeros `x = 0` and `x = 1`) |
 //! | `binom(n, k)` | [`binom`] | 5e-29 (grows like `ε abs(ln Γ)` for huge arguments: about 1e-22 at `k = 1e9`) |
@@ -133,6 +134,12 @@
 //! | `tandg(x)` | [`tandg`] | 1e-30 |
 //! | `cotdg(x)` | [`cotdg`] | 1e-30 |
 //! | `radian(d, m, s)` | [`radian`] | 1e-30 |
+//! | `boxcox(x, lmbda)` | [`boxcox`] | relative, `ε` = `f64` epsilon or `2^-106`, `z = lmbda ln x`: `f64` `ε (4 + 3 max(z, 0))`; `Df64` `4e-30 + 16 ε max(z, 0)`; both plus `2e-323` absolute |
+//! | `boxcox1p(x, lmbda)` | [`boxcox1p`] | as `boxcox`, `z = lmbda ln(1 + x)` |
+//! | `inv_boxcox(y, lmbda)` | [`inv_boxcox`] | relative, `w = ln(1 + lmbda y)/lmbda`: `f64` `ε (4 + 5 abs(w))`; `Df64` `4e-30 + 16 ε abs(w)`; both plus `2e-323` absolute |
+//! | `inv_boxcox1p(y, lmbda)` | [`inv_boxcox1p`] | as `inv_boxcox` with `max(w, 0)` for `abs(w)` |
+//! | `wright_bessel(a, b, x)` | [`wright_bessel`] | relative, `S` the size of the parts of the logarithm of the largest term: `f64` `2e-11 + 4 ε S` (`ε = 2^-52`); `Df64` `ε (64 + 4 S)` (`ε = 2^-106`); plus four minimum-subnormal units |
+//! | `log_wright_bessel(a, b, x)` | [`log_wright_bessel`] | absolute, `L = ln Φ`: `f64` `2e-11 abs(L) + 4 ε S`; `Df64` `ε (64 abs(L) + 4 S)` |
 //! | `exp2(x)` | [`exp2`] | 1e-30 |
 //! | `exp10(x)` | [`exp10`] | 1e-30 |
 //! | `cbrt(x)` | [`cbrt`] | 1e-30 |
@@ -163,19 +170,35 @@
 //! | `berp(x)`, `beip(x)` | [`berp`], [`beip`] | `8 ε (1 + abs(x))` of `abs(ber' x + i bei' x)`; `f64`: xsf's, down to 5e-10 next to `abs(x) = 10` |
 //! | `kerp(x)`, `keip(x)` | [`kerp`], [`keip`] | `8 ε (1 + x)` of `abs(ker' x + i kei' x)`, excluding underflow-limited precision (see [`ber`]); `f64`: xsf's, down to 5e-10 next to `x = 10` |
 //! | `kelvin(x)` (the four complex values) | [`complex::kelvin`] | `f64`: xsref `d-cd_cd_cd_cd`, and against mpmath at xsf's accuracy (5e-10 next to `abs(x) = 10`); `Df64`: the real functions above |
-//! | `modified_fresnel_plus(x)`, `modified_fresnel_minus(x)` | [`complex::modified_fresnel_plus`], [`complex::modified_fresnel_minus`] | `f64`: xsref `d-cd_cd` except xsf's wrong `Im F±(x)` for `x < 0` (corrected here, see `docs/upstream-issues.md`); against mpmath within `2e-13` relative on `abs(x) <= 20` (measured `1.06e-13` at `x = 5.5` for both `F±` and `K±` from xsf's 12-term asymptotic switch, `1.57e-14` at `x = 2.48`, `8.28e-15` at `x = 5.41`, `5.89e-15` / `5.71e-15` at `x = -5.5`), plus `4 ε (abs(x) + x^2)` (`ε = 2^-53`) for `F±(x > 0)`, `4 ε abs(x)` for `F±(x < 0)`, and `4 ε x^2` for `K±(x < 0)` (`K±(x >= 10)` stays within `8 ε`); `Df64`: `f64` fallback (same values and accuracy) |
+//! | `modfresnelp(x)`, `modfresnelm(x)` | [`complex::modified_fresnel_plus`], [`complex::modified_fresnel_minus`] | `f64`: xsref `d-cd_cd` except xsf's wrong `Im F±(x)` for `x < 0` (corrected here, see `docs/upstream-issues.md`); against mpmath within `2e-13` relative on `abs(x) <= 20` (measured `1.06e-13` at `x = 5.5` for both `F±` and `K±` from xsf's 12-term asymptotic switch, `1.57e-14` at `x = 2.48`, `8.28e-15` at `x = 5.41`, `5.89e-15` / `5.71e-15` at `x = -5.5`), plus `4 ε (abs(x) + x^2)` (`ε = 2^-53`) for `F±(x > 0)`, `4 ε abs(x)` for `F±(x < 0)`, and `4 ε x^2` for `K±(x < 0)` (`K±(x >= 10)` stays within `8 ε`); `Df64`: `f64` fallback (same values and accuracy) |
 //! | `owens_t(h, a)` | [`owens_t`] | `f64` only, 1e-14 (9.7e-15 measured); no `Df64` version |
 //! | `voigt_profile(x, σ, γ)` | [`voigt_profile`] | `f64` only, 5e-14 (1.1e-14 measured); no `Df64` version |
 //! | `stdtr(df, t)` | [`stdtr`] | `f64` only, `1e-12 + 64 ε abs(ln p)` relative to the smaller tail `p` (`ε = 2^-52`), plus 4 minimum-subnormal units; no `Df64` version |
 //! | `stdtrit(df, p)` | [`stdtrit`] | `f64` only, `1e-12 (1 + κ)` relative, `κ` the quantile's condition number; `±∞` at `p = 0, 1` (SciPy: NaN); no `Df64` version |
 //! | `stdtridf(p, t)` | [`stdtridf`] | `f64` only, backward error `1e-12` of the smaller tail and forward `1e-12 (1 + κ)`; NaN where no `df` solves it (SciPy: CDFLIB's search bounds); no `Df64` version |
-//! | `kolmogorov(x)`, `_kolmogc(x)` | [`kolmogorov`], [`kolmogc`] | `f64` only, `2 ε (4 + abs(ln p)) p` (`ε = 2^-52`); `kolmogc` is 0 for `x <= π/√5968` (true value below 1e-317); no `Df64` version |
-//! | `_kolmogp(x)` | [`kolmogp`] | `f64` only, as `kolmogorov` for the value; `-0` while `exp(-π²/(8x²))` underflows (`x < 0.04069`, true value below 1e-317); no `Df64` version |
-//! | `kolmogi(p)`, `_kolmogci(p)` | [`kolmogi`], [`kolmogci`] | `f64` only, `8 ε` relative; no `Df64` version |
-//! | `smirnov(n, d)` | [`smirnov`] | `f64` only, `2 ε (4 + abs(ln p)) p` for `n <= 10^6`; above, xsf's approximation `exp(-(6nd+1)²/(18n))` (not to `f64` precision); `n` is an `i64` (SciPy: NaN above `2^31 - 1`); no `Df64` version |
-//! | `_smirnovc(n, d)` | [`smirnovc`] | `f64` only, as `smirnov`, plus an absolute `32 ε` where `n d > 1` (formed as `1 - smirnov` there); no `Df64` version |
-//! | `_smirnovp(n, d)` | [`smirnovp`] | `f64` only, as `smirnov`, plus an absolute `4 n ε smirnov(n, d)` where `n d > 1`; at `d = 1/n`, where it jumps by 1, the mean of the one-sided limits; no `Df64` version |
-//! | `smirnovi(n, p)`, `_smirnovci(n, p)` | [`smirnovi`], [`smirnovci`] | `f64` only, `8 ε` relative; no `Df64` version |
+//! | `chndtr(x, df, nc)` | [`chndtr`] | `f64` only (#98 asks for `Df64` on request); `5e-13 + 64 ε abs(ln q) + 8 ε κ` relative to the smaller tail `q`, `κ` the condition number, plus `2 ε` above 1/2 and 64 minimum-subnormal units; no `nc` cap (SciPy: `1e9`) |
+//! | `ncfdtr(dfn, dfd, nc, f)` | [`ncfdtr`] | `f64` only; `8e-13 + 128 ε abs(ln q) + 8 ε κ`, otherwise as `chndtr` |
+//! | `nctdtr(df, nc, t)` | [`nctdtr`] | `f64` only; `2e-13 + 64 ε abs(ln q) + 8 ε κ`, otherwise as `chndtr` |
+//! | `chndtrix(p, df, nc)`, `chndtridf(x, p, nc)`, `chndtrinc(x, df, p)` | [`chndtrix`], [`chndtridf`], [`chndtrinc`] | `f64` only; `abs(F(θ) - p) <= t (5e-13 + 64 ε abs(ln t)) + 8 ε abs(x ∂F/∂x)` plus 64 minimum-subnormal units in the smaller tail `t`, θ widened by `4 ε` and 4 units; no search limits (SciPy: bounds such as `nc <= 1e9`), NaN without a solution (`chndtrix` at `df = 0`: zero for `p` up to the mass at zero) |
+//! | `nctdtrit(df, nc, p)`, `nctdtridf(p, nc, t)`, `nctdtrinc(df, p, t)` | [`nctdtrit`], [`nctdtridf`], [`nctdtrinc`] | `f64` only; as above with `2e-13 + 64 ε abs(ln t)` and the sum over `t` and `nc`; `nctdtridf` returns the smallest root, close roots can be passed over; no search limits (SciPy: `abs(nc) <= 1e6`) |
+//! | `ncfdtri(dfn, dfd, nc, p)`, `ncfdtridfd(dfn, p, nc, f)`, `ncfdtridfn(p, dfd, nc, f)`, `ncfdtrinc(dfn, dfd, p, f)` | [`ncfdtri`], [`ncfdtridfd`], [`ncfdtridfn`], [`ncfdtrinc`] | `f64` only; as above with `8e-13 + 128 ε abs(ln t)`; the inverses in `dfd` and `dfn` return the smallest root, close roots can be passed over; no search limits (SciPy: `nc <= 1e4`, degrees of freedom in `1e±100`) |
+//! | `pdtrik(p, m)` | [`pdtrik`] | `f64` only; absolute error of `K (2e-13 + 16 ε abs(ln t)) + 16 ε (S + k + 1)`, `ε = 2^-52`, with `K`, `S` the condition numbers of the root in the smaller tail `t` and in the other arguments, plus 4 minimum-subnormal units |
+//! | `bdtrik(y, n, p)`, `nbdtrik(y, n, p)` | [`bdtrik`], [`nbdtrik`] | `f64` only; `K (4e-13 + 64 ε abs(ln t)) + 16 ε (S + k + 1)`, otherwise as `pdtrik`; real `n` |
+//! | `bdtrin(k, y, p)`, `nbdtrin(k, y, p)` | [`bdtrin`], [`nbdtrin`] | `f64` only; `abs(F(θ) - y) <= t (4e-13 + 64 ε abs(ln t)) + 8 ε R + 64 · 2^-1074`, `t = min(y, 1 - y)`, `R` the change of `F` per relative rounding of `p` and `k + 1`, θ widened by `4 ε` and 4 units; real `k` and `n`; no search limits (SciPy: `n <= 1e100`), NaN without a solution |
+//! | `fdtridfd(dfn, p, x)` | [`fdtridfd`] | `f64` only; as above with `t = min(p, 1 - p)` and `16 ε abs(x ∂F/∂x)`; the smallest root; no search limits (SciPy: `dfd` in `1e±100`), NaN without a solution |
+//! | `btdtria(p, b, x)`, `btdtrib(a, p, x)` | [`btdtria`], [`btdtrib`] | `f64` only; `K (4e-13 + 64 ε abs(ln t)) + 16 ε (S + u)` in the returned shape `u`, otherwise as `pdtrik` |
+//! | `gdtria(p, b, x)`, `gdtrix(a, b, p)` | [`gdtria`], [`gdtrix`] | `f64` only; `K (2e-13 + 16 ε abs(ln t)) + 32 ε u`, otherwise as `pdtrik` |
+//! | `chdtriv(p, x)` | [`chdtriv`] | `f64` only; the bound of [`gdtrib`] |
+//! | `tklmbda(x, lmbda)` | [`tklmbda`] | `f64` only, no `Df64` version; smaller tail `p` within `8 ε (1 + κ) p` (`ε = 2^-52`, `κ` the condition number) plus 4 minimum-subnormal units, plus `ε` above 1/2; SciPy 1.16.3 has about `1e-14` absolute |
+//! | `nrdtrimn(p, std, x)` | [`nrdtrimn`] | `f64` only, no `Df64` version; a difference, so absolute: `ε (8 std abs(ndtri(p)) + abs(mean))` plus 2 minimum-subnormal units; `±inf` at `p = 0, 1` (SciPy: NaN) |
+//! | `nrdtrisd(mn, p, x)` | [`nrdtrisd`] | `f64` only, no `Df64` version; `8 ε` relative plus 2 minimum-subnormal units; NaN where no positive `std` exists (SciPy: a negative number or 0), `+inf` at `p = 1/2`, 0 at `p = 0, 1` with the matching sign |
+//! | `kolmogorov(x)`, `_kolmogc(x)` | [`kolmogorov`], [`kolmogc`] | `f64`: `2 ε (4 + abs(ln p)) p` (`ε = 2^-52`); `kolmogc` is 0 for `x <= π/√5968` (true value below 1e-317). `Df64`: `64 u (4 + abs(ln p)) p` (`u = 2^-106`), plus 4 minimum-subnormal units |
+//! | `_kolmogp(x)` | [`kolmogp`] | `f64`: as `kolmogorov` for the value; `-0` while `exp(-π²/(8x²))` underflows (`x < 0.04069`, true value below 1e-317). `Df64`: as `kolmogorov` |
+//! | `kolmogi(p)`, `_kolmogci(p)` | [`kolmogi`], [`kolmogci`] | `f64`: `8 ε` relative. `Df64`: `64 u (1 + κ)` relative, `κ = (4 + abs(ln q)) q / abs(x f'(x))` with `q = min(p, 1 - p)` and `f'` the density |
+//! | `smirnov(n, d)` | [`smirnov`] | `f64`: `2 ε (4 + abs(ln p)) p` for `n <= 10^6`; above, xsf's approximation `exp(-(6nd+1)²/(18n))` (not to `f64` precision). `Df64`: `64 u (4 + abs(ln p)) p` for every `n`, plus 4 minimum-subnormal units. `n` is an `i64` (SciPy: NaN above `2^31 - 1`) |
+//! | `_smirnovc(n, d)` | [`smirnovc`] | `f64`: as `smirnov`, plus an absolute `32 ε` where `n d > 1` (formed as `1 - smirnov` there). `Df64`: as `smirnov` |
+//! | `_smirnovp(n, d)` | [`smirnovp`] | `f64`: as `smirnov`, plus an absolute `4 n ε smirnov(n, d)` where `n d > 1`. `Df64`: as `smirnov`. At `d = 1/n`, where it jumps by 1, the mean of the one-sided limits |
+//! | `smirnovi(n, p)`, `_smirnovci(n, p)` | [`smirnovi`], [`smirnovci`] | `f64`: `8 ε` relative. `Df64`: `64 u (1 + κ)` relative, as for `kolmogi` |
 //! | `eval_jacobi(n, α, β, x)`, integer `n` | [`eval_jacobi_int`] | 1e-28 away from zeros, in general `(n + 1) ε` times the largest term of the recurrence over the result (`α + β` not a negative integer below `-1`; NaN there) |
 //! | `eval_sh_jacobi(n, p, q, x)`, integer `n` | [`eval_sh_jacobi_int`] | 1e-28 |
 //! | `eval_gegenbauer(n, α, x)`, integer `n` | [`eval_gegenbauer_int`] | 1e-28 |
@@ -203,13 +226,23 @@
 //! | `lqn(n, x)` | [`lqn`] | 2e-29 for `Q_n`; the derivative loses a factor `1/abs(1 - x^2)`; at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `lqmn(m, n, x)` | [`lqmn`] | 2e-29, with a factor `1/abs(1 - x^2)^m` (`m + 1` for the derivative); at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `jve(v,x)` (`cyl_bessel_je`) | [`jve`] | Real-input scale is one; shares [`jv`] domain, accuracy and zero signs |
+//! | `iv(v, x)` (`cyl_bessel_i`) | [`iv`] | `f64`: port of xsf's Cephes `iv`; beyond the range of the ports of these four functions the `Df64` algorithm in `f64`, where SciPy is `inf`, 0, NaN or inaccurate (see [`iv`]); `Df64`: own arithmetic. `256 eps cond abs(f)`, `cond = (abs(f) + abs(x df/dx) + abs(v df/dv))/abs(f)`, `eps` = `2^-52` (`f64`) or `2^-104` (`Df64`) (`tests/bessel_iv_kv.rs`) |
+//! | `ive(v, x)` (`cyl_bessel_ie`) | [`ive`] | `f64`: AMOS within its range, else as [`iv`]; keeps the `K` term SciPy loses at a negative non-integer `v` and `x > 354`. Bound of [`iv`] |
+//! | `kv(v, x)`, `kve(v, x)` (`cyl_bessel_k`, `cyl_bessel_ke`) | [`kv`], [`kve`] | `f64`: AMOS within its range, else as [`iv`]; `Df64`: own arithmetic. Bound of [`iv`] |
+//! | `lmbda(v, x)` | [`lmbda`] | Both arrays; f64 and Df64; even in `x`, so negative `x` is accepted; bound in [`lmbda`] |
 //! | `jv(v,x)` (`cyl_bessel_j`) | [`jv`] | Real inputs, f64 and Df64; condition-aware reference-grid bound and zero conventions in [`jv`] |
+//! | `jvp(v, x, n)` | [`jvp`] | Real inputs, f64 and Df64; the bounds of [`jv`] for the `n + 1` terms of DLMF 10.6.7, absolute where they cancel (see [`jvp`]), also where a term overflows; 0 at infinite `v`; `n <= 1023` |
+//! | `jvp`, `yvp`, `ivp`, `kvp`, `h1vp`, `h2vp` (complex `z`) | [`complex::jvp`], [`complex::yvp`], [`complex::ivp`], [`complex::kvp`], [`complex::h1vp`], [`complex::h2vp`] | `f64` sum of the AMOS values (DLMF 10.6.7, 10.29.5), bound in [`complex::jvp`]; `Df64`: documented `f64` fallback; `n <= 1023` |
+//! | `yvp(v, x, n)` (real `x`) | [`yvp`] | Real inputs, f64 and Df64; the bounds of [`yv`] for the `n + 1` terms of DLMF 10.6.7, absolute where they cancel (see [`yvp`]); finite where only a term overflows; `n <= 1023` |
+//! | `ivp(v, x, n)`, `kvp(v, x, n)` (real `x`) | [`ivp`], [`kvp`] | Real inputs, f64 and Df64; the bounds of [`iv`] and [`kv`] for the `n + 1` terms of DLMF 10.29.5; finite where only a term overflows; signed limits of `ivp` at 0; `n <= 1023` |
+//! | `yv(v,x)`, `yve(v,x)` (`cyl_bessel_y`, `cyl_bessel_ye`) | [`yv`], [`yve`] | Real inputs, against Arb/mpmath with `M` the envelope of [`yv`]: `f64` `64 2^-52 (1 + abs(v) + x + abs(ln M)) M` (AMOS as xsf inside its range, the crate's own algorithm in `f64` outside); `Df64` `128 2^-106 (1 + min(abs(v), 16384) + abs(ln M)) M`, in its own arithmetic; SciPy's domain and special values, with the deviations listed in [`yv`] and [`yve`] |
 //! | `jv(v, z)`, `jve(v, z)` (complex) | [`complex::jv`], [`complex::jve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `yv(v, z)`, `yve(v, z)` (complex) | [`complex::yv`], [`complex::yve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `iv(v, z)`, `ive(v, z)` (complex) | [`complex::iv`], [`complex::ive`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `kv(v, z)`, `kve(v, z)` (complex) | [`complex::kv`], [`complex::kve`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `hankel1(v, z)`, `hankel1e(v, z)` (complex) | [`complex::hankel1`], [`complex::hankel1e`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `hankel2(v, z)`, `hankel2e(v, z)` (complex) | [`complex::hankel2`], [`complex::hankel2e`] | `f64`: xsref `d_cd-cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
+//! | `airy(x)`, `airye(x)` (real) | [`airy`], [`airye`] | `(Ai, Ai', Bi, Bi')`, f64 and Df64; `u = 2^-52` / `2^-104`; `x >= 0` relative, `x < 0` absolute in units of the modulus: `airy` f64 `128 u` (`x < 0`), `(256 + 4 x^1.5) u`; `airye` f64 `(256 + 4 abs(x)^1.5) u` (`x < 0`), `256 u`; Df64 `64 u` (`x < 0`), `(64 + 8 x^1.5) u`, `airye` `64 u` for `x > 30`. f64 NaN for negative `x` where xsf has no result; corrected above `x = 103` (see [`airy`]) |
 //! | `airy(z)`, `airye(z)` (complex) | [`complex::airy`], [`complex::airye`] | `f64`: xsref `cd-cd_cd_cd_cd` (`gcc-linux-x86_64`) via AMOS; `Df64`: documented `f64` fallback |
 //! | `j0(x)`, `j1(x)` (`cyl_bessel_j0`, `cyl_bessel_j1`) | [`j0`], [`j1`] | `Df64`: 2e-29 for `abs(x)` up to 1e308; `f64`: on the Arb audit grid, at most 3.14/3.96 ulp of `max(abs(J), M)`, `M = sqrt(J^2 + Y^2)`, and at most 1.2/1.5 relative ulp around the first 11/10 zeros below `11 π`; absolute at larger zeros (see [`j0`]) |
 //! | `y0(x)`, `y1(x)` | [`y0`], [`y1`] | `Df64`: 2e-29 (absolute next to the zeros, as `j0`); `f64`: on the Arb audit grid, at most 2.96/3.23 ulp of `max(abs(Y), M)`, and at most 1.2/1.8 relative ulp around the first 11 zeros below `11 π`; absolute at larger zeros |
@@ -217,11 +250,28 @@
 //! | `k0(x)`, `k1(x)`, `k0e(x)`, `k1e(x)` | [`k0`], [`k1`], [`k0e`], [`k1e`] | 1e-30 (measured within `6 2^-106`, 7.4e-32, against Arb; results below 1e-292 have a subnormal low word: `f64` accuracy there) |
 //! | `kn(n, x)` | [`kn`] | `(3.5 abs(n) + 40) 2^-106`, about `4.3e-32 abs(n) + 4.9e-31` (linear cost below `abs(n) = 1000`, then constant-work Debye; results below about 1e-292 have a subnormal low word); `f64` is xsf's series for `x <= 2`, `abs(n) <= 31`, a stable recurrence for `x > 2`, within `abs(n)/2 + 4` ulp, and Debye's expansion for `abs(n) >= 32`, within 4 ulp at a cost independent of `n` (`docs/upstream-issues.md`) |
 //! | `yn(n, x)` | [`yn`] | `Df64`: `(4 abs(n) + 128) 2^-106`, about `4.9e-32 abs(n) + 1.6e-30`, times the modulus `M_n(x) = sqrt(J_n(x)^2 + Y_n(x)^2)` for `abs(n) >= 2`: relative for `x <= n` (`M_n` within 16 % of `abs(Y_n)` there), absolute in units of the amplitude `M_n >= sqrt(2/(π x))` next to the zeros (see [`yn`]); linear below `abs(n) = 1000`, bounded transition recurrence up to `abs(n) < 16384`, then constant-work Debye/Airy; `f64`: at most 66 ULP of `M_n` on 9,637 Arb points for `2 <= n <= 1000` (xsf: 98), no sign or class failures, and no per-order maximum above xsf's (see [`yn`]); `n = 0`, `±1` as `y0`, `y1` |
+//! | `struve(v, x)`, `modstruve(v, x)` | [`struve::struve_h`], [`modstruve`] | `f64` only, from `few_special_functions`: `1e-12` relative on the xsref tables; 0 at `x = 0` for `v = -3/2, -5/2, ...`, where SciPy gives `inf` (`docs/upstream-issues.md`) |
+//! | `itstruve0(x)`, `itmodstruve0(x)` | [`itstruve0`], [`itmodstruve0`] | `16 ε` relative, `ε = 2^-52` (`f64`) or `2^-104` (`Df64`); SciPy 1.16.3's `itstruve0` is wrong for `abs(x) > 30` (`docs/upstream-issues.md`) |
+//! | `it2struve0(x)` | [`it2struve0`] | `16 ε` absolute, relative for `x > 40` (`f64`) or `x > 80` (`Df64`), `ε` as above; SciPy keeps about 7 digits for `x > 24` |
+//! | `itj0y0(x)`, `it2j0y0(x)` | [`itj0y0`], [`it2j0y0`] | `16 ε` relative, `ε = 2^-52` (`f64`) or `2^-104` (`Df64`); the integrals of `Y_0`, relative to the larger of the value and the envelope from `x = 1/4` on; SciPy 1.16.3 is far less accurate in places (`docs/upstream-issues.md`) |
+//! | `iti0k0(x)`, `it2i0k0(x)` | [`iti0k0`], [`it2i0k0`] | `16 ε` relative, `ε` as above; SciPy 1.16.3 is far less accurate in places |
+//! | `itairy(x)` | [`itairy`] | `16 ε` relative, `ε` as above; `∫Bi(-t)`, relative to the larger of the value and the envelope from `abs(x) = 1/4` on; accurate for every finite `x`, where SciPy 1.16.3 keeps about 8 digits and returns NaN for large `x` |
 //! | `hyp2f1(a, b, c, x)` | [`hyp2f1`] | **`Df64`**, a priori (independent of the measured result): `C 2^-104 (scale + (m + 1/dist) abs(f))`, `C = 256`, `scale = abs(f) + sum abs(p df/dp)` over the arguments that are not exact integers (the condition number times `abs(f)`, `tests/data`), `m` the length of the recurrence (the most negative of `a`, `b`, `c - a`, `c - b`) and `dist` the distance of `c - a - b` (`1/2 < x < 1`) or `b - a` (`x < -1`) from an integer where it is not zero (the two terms of DLMF 15.8.4 and 15.8.2 carry `1/sin(π dist)` and cancel); relative `5e-24` where the series cancels by up to `1e8` (`c` a negative non-integer with `x < 0`, or `a`/`b` a non-integer below `-1` with `x < 1`) and where a recurrence or the integration below gives the value (they keep 78 of 104 bits; on the random points of the mid-size benchmark two values of 18,690 exceed it, by 2 and 13 times, with condition numbers 0.12 and 54). Algorithms: DLMF 15.2.1 for `x <= 1/2` and, above, where it cancels by at most 16 up to `x = 0.9` (all parameters positive up to `x = 0.92`, or `c - a - b` within 0.1 of an integer up to `x = 0.99`), 15.8.4 and the logarithmic case 15.8.10 otherwise, Euler 15.8.1 for a negative integer `c - a - b`, Pfaff 15.8.1 for `x < 0` (the form with positive parameters), the polynomial recurrence in the degree (15.5.11) for `a` or `b` a non-positive integer (`c > 0` or degree above `abs(c)`; accepted where its own forward error bound stays within the bits it may lose, else 15.8.7, Pfaff or the series with their cancellation checks; for `c - b = -n` with `n` below the degree Euler 15.8.1 first, `(1 - x)^(m - n)` times a polynomial of degree `n`, where the wanted solution is minimal), the same recurrence in a negative non-integer `a` or `b`, also in Euler's form 15.8.1 (`negative_parameter_recurrence`, accepted only where the errors of its two start values are amplified by less than the bits it may lose and a second run from a neighbouring start agrees: past `a = c` the wanted solution can turn minimal, which the first measure does not see), the Gauss series in `x`, in Euler's form or in Pfaff's `x/(x-1)` with the term on its own binary exponent where the others fail (`direct_series`: a large negative `c` passes the terms far beyond the range of the type), the relation in `c` (15.5.18) run down from a large positive `c` for a negative non-integer `c` (`c_recurrence`, with the same two checks), and last the hypergeometric equation (15.10.1) integrated in Taylor steps from a point near 0 where the series does not cancel (`ode`, accepted where the amplification of its errors, estimated with the transfer matrix of the solutions and the Wronskian 15.10.3, stays within the bits it may lose; at most 8,000 steps), 15.8.7 and Chu-Vandermonde at `x = 1`; for a negative integer `c` and `a` or `b` a non-positive integer that ends the series at or before its pole, the terminated sum (#158): `(1 - x)^m` as a product where the other parameter is `c` (15.4.6), else the sum in `x` or the same polynomial in `1 - x` (15.8.7, valid there since `(c)_m != 0`), whichever has the smaller sum of absolute terms (a degree above 20,000: the `f64` kernel). **Declared `Df64` fallbacks (the `f64` kernel, tested bit for bit):** `a` and `b` both non-integers below `-5` with `x < 0` where the recurrence in `a` amplifies errors by more than `2^48` (or its second run disagrees) (the tests accept the kernel's value or the recurrence's value within `1e-16`; with a growth of `2^26` to `2^48` the recurrence keeps `1e-23` to `1e-16`, better than the kernel's `1e-12` there; the three rows of the data with `a`, `b` near `-24` and `x` near `-2` lose `2^39` to `2^58`), a series that cancels by more than `1e8`, more than 20,000 series terms, an integer `c - a - b` above 2,000, `x > 1` other than `(1 - x)^(-n)` (NaN and `±∞` as xsf), `c = 0` with `a = 0` or `b = 0`, non-finite arguments, and the large-parameter points where no algorithm passes its check (below). **`f64`:** for `0 < abs(c) < 0.25` with `x < 1` and `a, b != c`, Gauss's contiguous relation `F(a, b; c; x) = F(a, b; c + 1; x) + (a b x / (c (c + 1))) F(a + 1, b + 1; c + 2; x)` in scaled arithmetic (with `tiny_c` first for `abs(c) < 2^-1000`), avoiding the loss of low bits of `c` in `c + n` recurrences (#139; xsf is 2.1% off at `hyp2f1(0.25, 0.75, 1e-14, 0.5)`); for `max(abs(a), abs(b), abs(c)) > 20` the adaptive algorithms evaluated in `f64` (xsf's Cephes kernel returns NaN, an infinity or a grossly wrong value on 8% of random points with parameters up to `1e3`; the adaptive algorithms on 0.25%, `Df64` on 0.18%: the points where none of them passes its check and the kernel's value is returned, in every range of `x` but `0.9 < x < 1`, most often `1/2 < x < 0.9` with large `a` and `b` of opposite signs and `-1 < x < -1/2` with `a` and `b` of the same sign: the remaining region of #15, measured by the mid-size benchmark). Below: xsf's `cephes::hyp2f1` with the `a priori` bound `64 2^-52 (scale + m abs(f))`; where xsf is wrong it is routed to the adaptive algorithms (evaluated in `f64`): `0.9 < x < 1` (xsf is wrong there beyond the conditioning: 212 for 8.56 and `∞` for 8.7 at `x = 1 - 2^-53` with `c - a - b` within 0.05 of an integer, 29% at `hyp2f1(-0.0258, -0.0357, -0.00556, 1 - 1.4e-15)` where `64 2^-52 (1 + κ)` is 16%, `2e-8` at `hyp2f1(-16.6, 11.7, -0.048, 1 - 2.1e-4)` with `κ = 94`; the `near-one` rows of the data), `0 < abs(c) < 2^-1000` with `x < 1` (the limit in `c` of the adaptive code: xsf's series returned `1` for `hyp2f1(1e-162, 1e-162, 1e-323, 0.5) = 1.07`), a non-finite value, and a NaN for a polynomial that ends before the pole of `c` (`hyp2f1(10, -1, -10, -1) = 0`); for a negative integer `c` and a polynomial that ends at or before its pole, the terminated sum in two words instead of xsf (#158: xsf's value is often not that sum and not symmetric in `a` and `b`, `2^-10` for `hyp2f1(-10, 10, -10, -1) = 60172`); for `a` and `b` non-integers below `-5` with `x < 0` (the oscillating region: xsf is wrong by up to 48% at `hyp2f1(-30.5, -5.5, 40.5, -1.25)` and `1e-10` elsewhere) the adaptive recurrence is used when it amplifies errors by less than `2^16` and its second run agrees, else xsf's value (tolerance `1e-9 scale`). Whatever the algorithm, these regions have relative tolerances: `1/2 < x < 1` with `c - a - b` near an integer (`2^-52/dist`, at most `1e-6`), `x < -1` with `b - a` near an integer (`2^-52/dist`, at most `1e-6`, `1e-7` at an integer), and `0.9 < x < 1` (`1e-12`); on the xsref rows `f64` passes xsf's criterion or `64 2^-52 (1 + κ)` with `κ` the condition number (central differences) |
 //! | `hyp1f1(a, b, x)` | [`hyp1f1`] | **`Df64`**, a priori: `C 2^-104 (scale + m abs(f))`, `C = 256`, `m = -a` for `x >= 0` and `-(b - a)` for `x < 0` where negative (the recurrence length). Algorithms: Kummer's transformation 13.2.39 for `x < 0`; the asymptotic expansion 13.7.2 for `abs(x) >= 20` where the first sum reaches `ε` (and, for `x < 0`, the second sum's truncation error times `e^(-abs(x))` is below `ε abs(f)`); for a small-degree non-positive integer `a` (or a polynomial ending before a pole of `b`) the Laguerre recurrence in the degree (18.9.1); for large negative `a` (after Kummer's transformation) Tricomi's convergent Bessel-function expansion in `J_{b-1+n}(2 sqrt(κ X))` with `κ = b/2 - a` (DLMF 13.8.12, `tricomi_bessel`, #138), avoiding O(abs(a)) recurrences; otherwise the series with the term on its own binary exponent (`series_sc`, with early certified overflow for huge positive `a` in `kummer`) where it cancels by at most 16, else, checked against the series wherever the series' own error bound is below `1e-2`: for `b > 0`, `a < 0`, `x >= b` the recurrence in `a` and then jointly in `a` and `b` and in `b` (13.3.1, 13.3.4, 13.3.2; the design of Boost 1.92's `hypergeometric_1F1_backwards_recursion_on_b_for_negative_a`), for `x >= 10` the differential equation integrated forwards in Taylor steps from `x0 = 5` (stable: `M` grows like `e^x`), else the recurrence in `a` downwards from `a0` in `(0, 1)` (13.3.1; `downward_recurrence`); for `b < 0` and `a > 0` the Wronskian with `M(a+n, b+n)` by Miller's algorithm (13.2.33, 13.3.3), else the recurrence in `b` downwards from `b0` in `(0, 1]` (13.3.2). **Declared `Df64` fallbacks:** a pole of `b` before the series terminates, non-finite arguments, and where neither the large-`x` expansion, Tricomi's Bessel expansion, the series (20,000 terms) nor a recurrence/ODE applies (`abs(x)` beyond 709 without an applicable expansion, a cancelling series whose expansions and recurrences all fail their checks). **`f64`:** the adaptive algorithms evaluated in `f64`, with the same a priori bound for `C 2^-52`; xsf's `chgm` only for the declared fallbacks and non-finite arguments (it is grossly wrong on 10% of random points with parameters up to `1e3`: NaN at `hyp1f1(100000.5, 1.5, -3)`, the wrong sign at `hyp1f1(50.5, 10.25, -20)`) |
 //! | `hyperu(a, b, x)` | [`hyperu`] | **`Df64`**, a priori: `C 2^-104 (scale + m abs(f))`, `C = 256`, `m` the larger of `-a` and `-(a - b + 1)` where negative. Algorithms: the polynomials `a = -m` and `a - b + 1 = -m` (13.2.7, 13.2.40) by the Laguerre recurrence (`U(-m, b, x) = (-1)^m (b)_m M(-m, b, x)`) up to 20,000; the asymptotic expansion 13.7.3 for `x >= 40` where it reaches `ε`; where Miller's algorithm applies cheaply (a start index up to 4,096), the Wronskian `W{M, U} = -Γ(b)/Γ(a) x^(-b) e^x` (13.2.34) with `U(a+1, b)/U(a, b)` from the recurrence in `a` (13.3.7) run backwards (in the form `(a, b)` or `(a - b + 1, 2 - b)` of 13.2.40 where the two roots of its characteristic equation do not exchange roles between `a` and infinity, `miller_valid`); the Kummer series 13.2.42 (non-integer `b`, with `M` from `hyp1f1`) or the logarithmic series 13.2.9 (integer `b`) where their cancellation is below 64 (exactly zero where both parts lie below the subnormal range); the Wronskian with a longer recurrence (up to 8,192); and, where it is not, the differential equation `x u'' + (b - x) u' - a u = 0` integrated downwards in Taylor steps (at most 8 long) from the expansion at `x0` in `80, 160, ..., 5120` (U dominates going down where `x` is large against `abs(a)`; for a negative `a` with `x` below about `4 abs(a)` the solutions oscillate, #155), with its error estimated from the transfer matrices of the steps, and the recurrence in `a` (13.3.7) downwards from the first `a + n > 0` where the Wronskian applies, also for `(a - b + 1, 2 - b)`, with the same estimate: the one with the smaller estimate, accepted up to `2^24 eps` (`f64`: `2^20 eps`); for `abs(a) < 1e-3` the origin series with a cancellation up to `1e9`; where nothing else applies the non-integer `b` series with a cancellation up to `1e6`. **Declared `Df64` fallbacks:** where none of these applies (an integer `b` whose logarithmic series cancels by more than 64 with `x` too small for the Wronskian, a non-integer `b` series cancelling by more than `1e6`), integer `abs(b)` above 200, `abs(a)` or `abs(a - b + 1)` so large that the expansion does not start by `x0 = 5120`, non-finite arguments, `x = 0` with `b` other than the xsf conventions, `x < 0` (NaN). **`f64`:** the adaptive algorithms evaluated in `f64`, with the same a priori bound for `C 2^-52` (and on the xsref rows xsf's criterion or `64 2^-52 (1 + κ)`, `κ` by central differences, near a zero of `U`); xsf's wrapper only for `x <= 0`, non-finite arguments and the declared fallbacks (`chgu` is wrong or non-finite on 2.5% of random points with parameters up to `1e3`, `chgu` and `chgubi` take 110 to 270 us per call on average over each range of `x` there); the full xsref hyperu table (250,639 rows) passes |
 //! | `hyp0f1(v, x)` | [`hyp0f1`] | Poles (`v` a non-positive integer, `-inf`) and NaN give NaN, `x = 0` gives 1, `v = +inf` with finite `x` gives 1, `x = ±inf` NaN (as xsf). **`Df64`**, a priori: `C 2^-104 scale`, `C = 256`, `scale = abs(f) + sum abs(p df/dp)` over the arguments (the error scale of `tests/hypergeometric.rs`; an integer `x` counts, `sqrt(abs(x))` is rounded; absolute next to a zero); there is no region with a larger tolerance. The measured worst error is 12 `2^-104 scale` for `x < 0` and 2.7 for `x > 0`. Algorithms for `x < 0`, written independently from DLMF: (1) the series 16.2.1 (terms `x / ((v + k)(k + 1))`, at most 4096) where `abs(x) <= 2 (abs(v) + 1)`, or for `v < 0` where `4 abs(x) <= (abs(v) + 1)^2`, accepted when the sum of the absolute values of its terms is at most 64 times the sum, or `abs(v) <= 1`; (2) for `v > 100` outside it, `Γ(ν+1) t^(-ν) J_ν(2t)`, `ν = v - 1`, `t = sqrt(-x)`, with the exponents combined analytically (Stirling 5.11.1 for `Γ`): for `2t < ν` Debye's expansion 10.19.3, `0F1 = s^(-1/2) exp(ν g(s) + S(ν)) Σ U_k(1/s)/ν^k` with `s = sqrt(1 - (2t/ν)^2)` and `g(s) = s - 1 - ln((1 + s)/2) = -w - ln(1 - w/2)`, `w = (2t/ν)^2/(1 + s)` (`ν g = -t^2/ν` for small `2t/ν`; no cancellation; representable where `J_ν(2t)` underflows), taken when the sum's terms fall below `ε/8` within the 26 tabulated ones (`ν s^3` above about 37 to 56 for `f64`, 80 to 230 for `Df64`); otherwise (`2t >= ν`, or next to the turning point) `sqrt(2πν) exp(ν (ln(ν/t) - 1) + S(ν)) J_ν(2t)` with the real-order `jv` and the exponent as a scaled number; (3) elsewhere (`abs(v) <= 100`, and `v < -100` outside the series) the relation 10.16.9 `Γ(v) t^(1-v) J_(v-1)(2t)` with the prefactor `exp(ln abs(Γ(v)) + (1 - v) ln t)` as a scaled number. **For `x > 0`:** the series for `v > 0` (all terms positive) and, for `v < 0`, where it cancels by at most 64 or `v >= -1`; otherwise, with `μ = 1 - v`, `t = sqrt(x)`, the connection formula 10.27.2 in the form `2 t^μ K_μ(2t)/Γ(μ) + Γ(v) t^μ I_μ(2t)`: Debye's expansions 10.41.3 and 10.41.4 for `μ > 100`, else `I_μ` by its series and `K_μ` from `hyperu` (13.6.10) at two orders below 2 and the recurrence 10.29.1 (at most 99 steps). **Work per call:** at most 4096 terms, or 26 Debye terms (two sums for `x > 0`), or one `jv`, or two `hyperu` and the recurrence (`x < 0`: a release build: at most 2 ms in either type over 3000 random points, `abs(v) <= 500` or `abs(v) <= 1e4`). **Declared limits (NaN):** `x = ±inf`, and for `x < 0` `J_(v-1)(2t)` overflowing (a negative order below about -170 with a series that cancels by more than 64). Underflow gives `±0` and overflow `±inf`, with the sign. **`f64`:** for `x > 0` the algorithms above in `f64` (measured worst 7.5 `2^-52 scale`); for `x < 0` xsf's wrapper (the Taylor cut `abs(x) < 1e-6 (1 + abs(v))` and `pow(t, 1 - v) gamma(v) J_(v-1)(2t)`) with these deviations: **the series is tried first** (the real-order `jv` of this crate loses relative accuracy for a small `v`, a negative order next to -1 multiplied by `gamma(v) ~ 1/v`, which xsf's product inherits; and the series is cheaper where it does not cancel), the Taylor cut is kept only where its next term is below `eps/4`, and the product is formed only where its three factors and their product are within `e^650` (elsewhere the algorithms above in `f64`: `v > 171.6`, `v < -170.6`). The `f64` bound is `C 2^-52 scale`, `C = 64`, measured worst 4 `2^-52 scale` for `x < 0`. xsf is NaN, infinite or grossly wrong at `hyp0f1(200, -1)` (NaN), `hyp0f1(171.7, -5)` (inf), `hyp0f1(171.5, -1e4)` (`-0` for `-6.3e-35`), `hyp0f1(-200.5, -3)` (NaN), `hyp0f1(1e300, -1e300)` (NaN for 0.368), the Taylor cut next to the pole at `v = -2 + 4.4e-16` (0.5% off) and `hyp0f1(1e-300, -1e-300)` (`x * x` underflows: 0 for `5e-301`); see `docs/upstream-issues.md` |
 //! | `besselpoly(a, lmb, nu)` | [`besselpoly`] | `128 ε (1 + a)` (`f64`: `ε = 2^-52`, xsf's algorithm: the Neumann series for `1.5 <= a < 500`, the power series elsewhere, with the adaptive algorithms where the power series cancels); for `λ < -1` or a non-integer `ν < -1` at `a >= 1.5` the value is checked: within `64 ε 2^20` (`f64`) or `64 ε 2^24` (`Df64`), else NaN; NaN for `a < 0` (as xsf) and beyond the work limits in [`besselpoly`] |
+//! | `jn_zeros(n, nt)`, `jnp_zeros(n, nt)`, `yn_zeros(n, nt)`, `ynp_zeros(n, nt)`, `jnyn_zeros(n, nt)` | [`jn_zeros`], [`jnp_zeros`], [`yn_zeros`], [`ynp_zeros`], [`jnyn_zeros`] | `f64` only; `2 ε` relative (`ε = 2^-52`), checked against mpmath for `abs(n) <= 16383`, the largest order; SciPy parity `1e-12` relative |
+//! | `y0_zeros(nt)`, `y1_zeros(nt)`, `y1p_zeros(nt)` | [`y0_zeros`], [`y1_zeros`], [`y1p_zeros`] | `f64` only, the real zeros (`complex=False`); zeros as above, function values `16 ε` relative; SciPy's `y0_zeros` returns `Y_0'` with the wrong sign (`docs/upstream-issues.md`) |
+//! | `y0_zeros`, `y1_zeros`, `y1p_zeros` (`complex=True`) | [`y0_complex_zeros`], [`y1_complex_zeros`], [`y1p_complex_zeros`] | `f64` only; `32 ε + 2 ε abs(Re z)` in the real part, `32 ε` in the imaginary part (`ε = 2^-52`), values `64 ε` relative, checked against mpmath up to `n = 100000`; SciPy parity `1e-10` relative; SciPy's `y0_zeros` returns `Y_0'` with the wrong sign |
+//! | `jnjnp_zeros(nt)` | [`jnjnp_zeros`] | `f64` only; accuracy as for `jn_zeros`; no limit of 1200 zeros |
+//! | `spherical_jn(n, x)`, `spherical_yn(n, x)` (real `x`, `derivative`) | [`spherical_jn`], [`spherical_jn_derivative`], [`spherical_yn`], [`spherical_yn_derivative`] | `(8 + min(n, 16384)) ε M`, `ε = 2^-52` (`f64`) or `2^-104` (`Df64`), `M` the size of the value for `x <= n + 1/2` and `sqrt(j_n^2 + y_n^2)` beyond (absolute next to the zeros); work independent of `n` from 16,384; SciPy parity 1e-12 |
+//! | `spherical_in(n, x)`, `spherical_kn(n, x)` (real `x`, `derivative`) | [`spherical_in`], [`spherical_in_derivative`], [`spherical_kn`], [`spherical_kn_derivative`] | `(8 + n) ε` relative up to `n = 1000`, `8 ε` beyond, `ε` as above; work independent of `n` from 1000; SciPy parity 1e-12 |
+//! | `riccati_jn(n, x)`, `riccati_yn(n, x)` | [`riccati_jn`], [`riccati_yn`] | `(8 + i) ε M` for each order `i <= n`, `ε` and `M` as for `spherical_jn` (`M` of `x j_i`, `x y_i`); defined for `x < 0` and with infinities where SciPy has `±1e300`; SciPy parity 1e-12 |
+//! | `ai_zeros(nt)`, `bi_zeros(nt)` | [`ai_zeros`], [`bi_zeros`] | `f64` only; zeros and function values `4 ε` relative (`ε = 2^-52`), checked against mpmath through the 20000th; SciPy parity `1e-10` relative |
+//! | `ber_zeros(nt)`, `bei_zeros`, `ker_zeros`, `kei_zeros`, `berp_zeros`, `beip_zeros`, `kerp_zeros`, `keip_zeros`, `kelvin_zeros` | [`ber_zeros`], [`bei_zeros`], [`ker_zeros`], [`kei_zeros`], [`berp_zeros`], [`beip_zeros`], [`kerp_zeros`], [`keip_zeros`], [`kelvin_zeros`] | `f64` only; `8 ε` relative, checked against mpmath through the 5000th; SciPy parity `1e-10` relative |
+//! | `erf_zeros(nt)` | [`erf_zeros`] | `f64` only, no `Df64` version; `1e-13 / (2 abs(z)) + 4 ε abs(z)` (`ε = 2^-52`) in modulus, checked against mpmath up to `n = 100000`; SciPy parity `1e-8` relative |
+//! | `fresnel_zeros(nt)`, `fresnelc_zeros(nt)`, `fresnels_zeros(nt)` | [`fresnel_zeros`], [`fresnelc_zeros`], [`fresnels_zeros`] | `f64` only, no `Df64` version; each component `2e-13 / (π abs(z))` plus `4 ε` of itself, checked against mpmath up to `n = 100000`; SciPy parity `1e-8` relative |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
 //!
@@ -240,8 +290,8 @@
 //! The work and the limits of each function are in its documentation; the limits of the `f64`
 //! kernels (xsf's, with its overflow and cancellation) are in `docs/upstream-issues.md`. The
 //! scalar Legendre entrypoints remain value-only; the `_all` entrypoints return derivatives through
-//! second order. Not provided: complex-argument Legendre overloads, the older `sph_harm` spelling,
-//! or the Kelvin zeros (`ber_zeros`, ...). SciPy's `kelvin` (the four complex Kelvin values at
+//! second order. Not provided: complex-argument Legendre overloads or the older `sph_harm` spelling.
+//! SciPy's `kelvin` (the four complex Kelvin values at
 //! once) is [`complex::kelvin`].
 //! The Kelvin functions cost a fixed number of terms in
 //! `f64` (at most 60 per series, 18 asymptotic terms); in `Df64` at most 20 series terms, 75
@@ -292,7 +342,7 @@
 //! [`voigt`], [`parabolic_cylinder`], [`struve`], [`jahnke_emden`] and [`mathieu`]
 //! are re-exported from
 //! [`few_special_functions`](https://crates.io/crates/few_special_functions)
-//! 0.2.2, pinned exactly in the workspace manifest. They take `f64` (some also
+//! 0.2.3, pinned exactly in the workspace manifest. They take `f64` (some also
 //! `Complex64` from `num-complex` 0.4) and have no `Df64` form. Domain errors
 //! give NaN, as above. Each function that iterates also has a `*_checked` form
 //! that returns [`SpecialError`] when an iteration reaches its cap; the plain
@@ -321,6 +371,7 @@
 //! | [`parabolic_cylinder`] | `U`, `V`, `D_ν` and derivatives | 176, 54 | 1.8e-13 |
 //! | [`parabolic_cylinder`] | `W` and its derivative | 48 | 4.6e-11 |
 //! | [`struve`] | `H_ν(x)`, `L_ν(x)` of real order | 162, 150 | 3.7e-13 (6.6e-14 for \|ν\| ≤ 50) |
+//! | [`struve`] | the same for `100 < \|ν\| ≤ 10000` | 50, 50 | 1.4e-11 |
 //! | [`jahnke_emden`] | `Λ_ν(x)` and its derivative | 124 | 1.4e-13 |
 //! | [`mathieu`] | `a_m(q)`, `b_m(q)` (error / max(\|a\|, m², \|q\|)) | 936 | 6.7e-16 |
 //! | [`mathieu`] | `ce_m`, `se_m` (error / max(\|value\|, 1)) and derivatives | 936 | 9.5e-15, 2.4e-14 |
@@ -328,8 +379,13 @@
 //! The [`mathieu`] functions take `x` in radians; SciPy's `mathieu_cem` and
 //! `mathieu_sem` take degrees.
 //!
+//! SciPy's `struve(v, x)` is [`struve::struve_h`] and its `modstruve(v, x)` is
+//! [`struve::struve_l`], also exported as [`modstruve`].
+//!
 //! `tests/few_special_functions.rs` checks one mpmath value per family through
-//! these re-exports.
+//! these re-exports, and `tests/struve.rs` checks xsref's `struve_h` and
+//! `struve_l` tables (1,149 rows, `f64` only) to `1e-12` relative; measured
+//! maxima 7.6e-13 and 1.8e-13.
 //!
 //! # Validation
 //!
@@ -383,29 +439,52 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod airy_real;
+pub use airy_real::{airy, airye};
+mod airy_zeros;
+mod bessel_ik_range;
 mod bessel_real;
-pub use bessel_real::{besselpoly, jv, jve};
+pub use bessel_real::{besselpoly, iv, ive, ivp, jv, jve, jvp, kv, kve, kvp, yv, yve, yvp};
 
+mod bessel_complex_zeros;
+mod bessel_integrals;
 mod bessel_ratio;
+mod bessel_y_range;
+mod bessel_zeros;
 mod chi_square;
 pub mod complex;
 mod convenience;
 mod distributions;
+mod erf_zeros;
 mod extra_specials;
 mod gauss_roots;
 mod generic;
+mod kelvin_zeros;
 mod kolmogorov;
 mod legendre_derivatives;
+mod noncentral;
+mod noncentral_inverses;
+mod parameter_inverses;
 mod poisson;
 mod powm1;
 mod real;
+mod spherical_bessel;
+mod struve_integrals;
 mod student_t;
+mod tukey_normal;
 mod wrightomega;
 // Coefficients keep upstream's digits, so later xsf changes can be diffed.
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod xsf;
 
+pub use airy_zeros::{ai_zeros, bi_zeros};
+pub use bessel_complex_zeros::{y0_complex_zeros, y1_complex_zeros, y1p_complex_zeros};
+pub use bessel_integrals::{it2i0k0, it2j0y0, itairy, iti0k0, itj0y0};
 pub use bessel_ratio::{iv_ratio, iv_ratio_c};
+pub use bessel_zeros::{
+    jn_zeros, jnjnp_zeros, jnp_zeros, jnyn_zeros, y0_zeros, y1_zeros, y1p_zeros, yn_zeros,
+    ynp_zeros, BesselModeZero, BesselZerosError,
+};
 pub use chi_square::{chdtr, chdtrc, chdtri};
 pub use convenience::{
     comb, comb_exact, diric, entr, factorial, factorial2, factorial2_exact, factorial_exact,
@@ -414,8 +493,9 @@ pub use convenience::{
     ConvenienceError,
 };
 pub use distributions::{
-    bdtr, bdtrc, bdtri, fdtr, fdtrc, fdtri, gdtr, gdtrc, nbdtr, nbdtrc, nbdtri,
+    bdtr, bdtrc, bdtri, fdtr, fdtrc, fdtri, gdtr, gdtrc, gdtrib, nbdtr, nbdtrc, nbdtri,
 };
+pub use erf_zeros::{erf_zeros, fresnel_zeros, fresnelc_zeros, fresnels_zeros, ErfZerosError};
 pub use extra_specials::{bernoulli, euler, multigammaln, polygamma, SpecialFunctionError};
 pub use gauss_roots::{
     roots_chebyc, roots_chebys, roots_chebyt, roots_chebyu, roots_gegenbauer, roots_genlaguerre,
@@ -423,6 +503,14 @@ pub use gauss_roots::{
     roots_sh_chebyt, roots_sh_chebyu, roots_sh_jacobi, roots_sh_legendre,
 };
 pub use gauss_roots::{GaussRule, GaussRuleError, GaussRuleErrorKind};
+pub use parameter_inverses::{
+    bdtrik, bdtrin, btdtria, btdtrib, chdtriv, fdtridfd, gdtria, gdtrix, nbdtrik, nbdtrin, pdtrik,
+};
+mod lmbda;
+pub use kelvin_zeros::{
+    bei_zeros, beip_zeros, ber_zeros, berp_zeros, kei_zeros, keip_zeros, kelvin_zeros, ker_zeros,
+    kerp_zeros,
+};
 pub use kolmogorov::{
     kolmogc, kolmogci, kolmogi, kolmogorov, kolmogp, smirnov, smirnovc, smirnovci, smirnovi,
     smirnovp,
@@ -431,16 +519,42 @@ pub use legendre_derivatives::{
     assoc_laguerre, assoc_legendre_p_all, legendre_p_all, sph_harm_y, sph_harm_y_all,
     sph_legendre_p_all, LegendreAllError,
 };
+pub use lmbda::{lmbda, LmbdaError};
+pub use noncentral::{chndtr, ncfdtr, nctdtr};
+pub use noncentral_inverses::{
+    chndtridf, chndtrinc, chndtrix, ncfdtri, ncfdtridfd, ncfdtridfn, ncfdtrinc, nctdtridf,
+    nctdtrinc, nctdtrit,
+};
 pub use poisson::{pdtr, pdtrc, pdtri};
 pub use powm1::powm1;
 pub use real::{Real, Strategy};
+pub use spherical_bessel::{
+    riccati_jn, riccati_yn, spherical_in, spherical_in_derivative, spherical_jn,
+    spherical_jn_derivative, spherical_kn, spherical_kn_derivative, spherical_yn,
+    spherical_yn_derivative,
+};
+pub use struve_integrals::{it2struve0, itmodstruve0, itstruve0};
 pub use student_t::{stdtr, stdtridf, stdtrit};
+pub use tukey_normal::{nrdtrimn, nrdtrisd, tklmbda};
 pub use wrightomega::wrightomega;
 
 pub use few_special_functions::{
     bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
     mathieu, parabolic_cylinder, struve, voigt, whittaker, SpecialError,
 };
+
+/// The modified Struve function `L_v(x)` of real order (`scipy.special.modstruve`,
+/// DLMF 11.2.2): [`struve::struve_l`] under SciPy's name, `f64` only.
+///
+/// ```
+/// use tsci_specials::modstruve;
+/// // L_{1/2}(x) = sqrt(2/(πx)) (cosh x − 1), DLMF 11.4.7.
+/// let x = 2.0_f64;
+/// let want = (2.0 / (core::f64::consts::PI * x)).sqrt() * (x.cosh() - 1.0);
+/// assert!((modstruve(0.5, x) - want).abs() <= 1e-14 * want);
+/// ```
+#[doc(inline)]
+pub use few_special_functions::struve::struve_l as modstruve;
 
 /// Γ(x), the gamma function (DLMF 5.2.1).
 ///
@@ -551,6 +665,24 @@ pub fn digamma<T: Real>(x: T) -> T {
 /// `s < 1` gives NaN, `q` a non-positive integer gives `+∞`, and `q < 0`
 /// requires an integer `s` (NaN otherwise).
 ///
+/// # Accuracy for negative `q`
+///
+/// For an odd `s` the terms `(q + k)^-s` on the two sides of zero cancel when
+/// `q` is near a half-integer. Within `min(1/8, 1/(2 s))` of one, and for
+/// `q <= -1024`, the terms are summed in pairs about zero, and the error is at
+/// most about
+///
+/// `(s + 16) ε (|ζ(s, q)| + 2 ζ(s, 1 - q))`,
+///
+/// `ε = 2^-52` (`f64`) or `2^-104` (`Df64`). That is a relative bound except
+/// next to the zero of `ζ(s, q)` in `q`, which lies just above each
+/// negative half-integer (`ζ(s, q)` decreases from `+∞` to `-∞`
+/// between two negative integers): there the value is as small as the distance
+/// of `q` from the zero makes it, and only the absolute part
+/// `2 (s + 16) ε ζ(s, 1 - q)` holds. A value below the range of the type is 0.
+/// The bound is checked against mpmath on committed inputs with `s` up to
+/// 2001.
+///
 /// # Examples
 ///
 /// ```
@@ -559,6 +691,10 @@ pub fn digamma<T: Real>(x: T) -> T {
 /// // ζ(2) = π²/6
 /// let pi = core::f64::consts::PI;
 /// assert!((zeta(2.0_f64, 1.0) - pi * pi / 6.0).abs() < 1e-15);
+///
+/// // The terms on both sides of zero cancel: what is left is ζ(31, 178.5).
+/// let v: f64 = zeta(31.0, -177.5);
+/// assert!((v / 1.0226987351670745e-69 - 1.0).abs() < 1e-14);
 /// ```
 pub fn zeta<T: Real>(s: T, q: T) -> T {
     match T::STRATEGY {
@@ -594,6 +730,18 @@ pub fn beta<T: Real>(a: T, b: T) -> T {
 ///
 /// Accurate in absolute terms near the zeros of ln|B| (where |B| = 1).
 ///
+/// In `f64`, with `κ = |a ∂ln|B|/∂a| + |b ∂ln|B|/∂b|` the condition number:
+/// where `|a|`, `|b|` or `|a + b|` exceeds 171.62, the quotient of gamma
+/// functions would leave the normal range, or the rounding of `a + b` next to
+/// a pole would cost it more than 1e-13, the error is within
+/// `16 ε (1 + |ln|B|| + κ)`, or, where xsf's sum of three ln Γ is kept because
+/// its terms stay below `32 |ln|B||`, within `1e-13 |ln|B||`. This differs
+/// from SciPy, which loses digits to cancellation when one argument is much
+/// larger than the other (`betaln(1e3, 9e8)` is off by 1.1e-10). Elsewhere it
+/// is xsf's quotient,
+/// within 1e-13 (absolute where `|ln|B|| < 1`); next to a zero of ln|B| with
+/// an argument near 170 it can reach 2e-13.
+///
 /// # Examples
 ///
 /// ```
@@ -612,7 +760,9 @@ pub fn lbeta<T: Real>(a: T, b: T) -> T {
 ///
 /// For a non-negative integer `m` this is the product `a (a+1) ⋯ (a+m-1)`. It
 /// is `0` when `a` is a non-positive integer and `a + m` is not, and `+∞` the
-/// other way round (as xsf).
+/// other way round (as xsf). Where the product of the recurrence or the last
+/// factor leaves the `f64` range although `(a)ₘ` need not (xsf: `+∞`, NaN or
+/// few digits, e.g. `poch(1.09e-114, 177.5)`), the exponent is kept apart.
 ///
 /// # Examples
 ///
@@ -662,6 +812,11 @@ pub fn lgam1p<T: Real>(x: T) -> T {
 /// the `f64` result has a relative error up to about 3e-10, for example
 /// `binom(1e-9, 0.5)`; see `docs/upstream-issues.md`. The `Df64` path is not
 /// affected.
+///
+/// The general `f64` case is `1 / ((n + 1) B(1 + n - k, 1 + k))`. Where [`beta`]
+/// there departs from xsf's, the rounding of `1 + n - k` and `1 + k` is
+/// corrected to first order (next to a pole, with the exact distance from it).
+/// Elsewhere the value is xsf's, rounding included.
 ///
 /// # Examples
 ///
@@ -727,11 +882,10 @@ pub fn trigamma<T: Real>(x: T) -> T {
 ///
 /// `0` for `y = -∞`; `+∞` for `y` above ln(`f64::MAX`) ≈ 709.78 and `y = +∞`.
 ///
-/// For `y` below about -1.3e154 the root is below 7.5e-155, where ψ'
-/// overflows. There the `f64` kernel (xsf's Newton iteration) returns NaN
-/// unless its starting point is already exact, for example at `y = -1e300`.
-/// The `Df64` path starts from the `f64` value, so it is NaN at the same
-/// points. Where it is finite, it holds 1e-30 down to `y = -1e290`. Below
+/// For `y` below about -1.34e154 the root is below 7.5e-155, where ψ'
+/// overflows and xsf's and SciPy's Newton iteration returns NaN. Both types
+/// return `-1/y` there, which differs from the root by less than 1e-154
+/// relative. `Df64` holds 1e-30 down to `y = -1e290`. Below
 /// that the root is under 1e-290, where the low word of a double-double is
 /// subnormal, and the accuracy falls towards that of `f64` at the bottom of the
 /// normal range.
@@ -895,7 +1049,8 @@ pub fn ellipe<T: Real>(m: T) -> T {
 /// integrand is real on the whole path), where it is `sin φ R_F(cos²φ, 1 − m sin²φ, 1)`
 /// (`ellipkinc(1e-300, 1e300) = 1e-300`; xsf and SciPy return NaN for every
 /// `m > 1`), and NaN beyond; `ellipkinc(±∞, m) = ±∞` and `ellipkinc(φ, -∞) = 0`. For
-/// `m = 1` the integral is `asinh(tan φ)`, and `+∞` for `|φ| >= π/2`. Each type
+/// `m = 1` the integral is `asinh(tan φ)`, and `±∞` with the sign of `φ` for
+/// `|φ| >= π/2` (xsf and SciPy give `+∞` for both signs). Each type
 /// compares with its own value of π/2: the `f64` value 1.5707963267948966 is
 /// 6.1e-17 below π/2, so `ellipkinc(1.5707963267948966_f64, 1.0)` is `+∞` as in
 /// xsf, while the same number as a double-double gives the exact
@@ -1003,8 +1158,13 @@ pub fn elliprc<T: Real>(x: T, y: T) -> T {
 ///
 /// Defined for `x, y, z >= 0` with `z > 0` and at most one of `x`, `y` zero.
 /// `+∞` if `z = 0` or if `x = y = 0`; 0 if an argument is infinite; NaN for a
-/// negative argument. The `Df64` result is accurate to 1e-30 while it is above
-/// about 1e-292 (a smaller double-double has a subnormal low word).
+/// negative argument. As in xsf, a subnormal `z`, or subnormal `x` and `y`,
+/// count as zero. Arguments at the ends of the range, or too far apart to be
+/// scaled together, and `f64` values below 4e-292 (where a term of xsf's sum
+/// can be lost to overflow, unlike here) are evaluated with the exponent kept
+/// apart. The `Df64`
+/// result is accurate to 1e-30 while it is above about 1e-292 (a smaller
+/// double-double has a subnormal low word).
 ///
 /// # Examples
 ///
@@ -1058,10 +1218,12 @@ pub fn elliprf<T: Real>(x: T, y: T, z: T) -> T {
 /// (DLMF 19.16.3), symmetric in its arguments.
 ///
 /// Defined for `x, y, z >= 0`; `+∞` if an argument is infinite, NaN for a
-/// negative argument. The `f64` path scales its arguments as [`elliprj`]
-/// does; arguments more than 2^600 apart are not scaled and get xsf's value,
-/// as in SciPy: NaN from a largest argument of about 2^512 on, and possibly a
-/// wrong finite value elsewhere (see `docs/upstream-issues.md`).
+/// negative argument. The `f64` path scales its arguments as [`elliprj`] does.
+/// With an argument beyond 2^±300 and the smallest or the two smallest below
+/// 2^-120 of the next, the limit `R_G(0, y, z)` or `√z / 2` agrees to all
+/// digits and replaces a value that is NaN, out of range or more than 1e-14
+/// from it (SciPy returns NaN or a wrong value for many such arguments, see
+/// `docs/upstream-issues.md`).
 ///
 /// # Examples
 ///
@@ -1772,6 +1934,112 @@ pub fn exp10<T: Real>(x: T) -> T {
     match T::STRATEGY {
         Strategy::F64Kernels => k64(10.0_f64.powf(x.approx_f64())),
         Strategy::Adaptive => generic::elementary::exp10(x),
+    }
+}
+
+/// The Box-Cox transform `(x^lmbda - 1)/lmbda`, `ln x` for `lmbda = 0`
+/// (`scipy.special.boxcox`).
+///
+/// NaN for `x < 0` and for NaN arguments. At `x = 0` (either sign) the result
+/// is `-1/lmbda` for `lmbda > 0` and `-∞` otherwise. Infinite `lmbda` gives
+/// SciPy's values (NaN for `x >= 1` with `+∞`, and for `x < 1` with `-∞`).
+/// For `f64` and `abs(lmbda) < 1e-19` the result is `ln x`, except at `x = 0`
+/// and `x = +∞`, where SciPy returns an infinity also where `-1/lmbda` is the
+/// value. The accuracy of both types is in the
+/// [crate documentation](crate#scipy-mapping).
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::boxcox;
+///
+/// assert!((boxcox(3.0_f64, 2.0) - 4.0).abs() < 1e-14);
+/// assert_eq!(boxcox(1.0_f64, 0.0), 0.0);
+/// assert_eq!(boxcox(0.0_f64, 2.0), -0.5);
+/// assert_eq!(boxcox(0.0_f64, -2.0), f64::NEG_INFINITY);
+/// assert!(boxcox(-1.0_f64, 2.0).is_nan());
+/// ```
+pub fn boxcox<T: Real>(x: T, lmbda: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::boxcox::boxcox(x.approx_f64(), lmbda.approx_f64())),
+        Strategy::Adaptive => generic::boxcox::boxcox(x, lmbda),
+    }
+}
+
+/// The Box-Cox transform of `1 + x`, `((1 + x)^lmbda - 1)/lmbda`, `ln(1 + x)`
+/// for `lmbda = 0` (`scipy.special.boxcox1p`), accurate for small `x`.
+///
+/// NaN for `x < -1`; at `x = -1` as [`boxcox`] at 0. `boxcox1p(-0, lmbda)`
+/// is `-0`. Accuracy and other special values as for [`boxcox`].
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::boxcox1p;
+///
+/// assert_eq!(boxcox1p(1e-300_f64, 2.0), 1e-300);
+/// assert_eq!(boxcox1p(-1.0_f64, 4.0), -0.25);
+/// assert!(boxcox1p(-2.0_f64, 1.0).is_nan());
+/// ```
+pub fn boxcox1p<T: Real>(x: T, lmbda: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::boxcox::boxcox1p(x.approx_f64(), lmbda.approx_f64())),
+        Strategy::Adaptive => generic::boxcox::boxcox1p(x, lmbda),
+    }
+}
+
+/// The inverse of [`boxcox`], `(1 + lmbda y)^(1/lmbda)`, `e^y` for
+/// `lmbda = 0` (`scipy.special.inv_boxcox`).
+///
+/// NaN where `1 + lmbda y < 0` (outside the range of the transform) and for
+/// NaN arguments. At `1 + lmbda y = 0` the result is 0 for `lmbda > 0` and
+/// `+∞` for `lmbda < 0`; the same is returned where `1 + lmbda y < 0` but the
+/// product `lmbda y` rounds to -1 in the scalar type (`y = -1/lmbda`
+/// rounded). Where `1 + lmbda y > 0` although the product rounds to -1, the
+/// (small or large) value is returned; SciPy returns the edge value there.
+/// Infinite arguments give SciPy's values.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::inv_boxcox;
+///
+/// assert!((inv_boxcox(4.0_f64, 2.0) - 3.0).abs() < 1e-15);
+/// assert_eq!(inv_boxcox(-0.5_f64, 2.0), 0.0);
+/// assert!(inv_boxcox(-1.0_f64, 2.0).is_nan());
+/// // -1/3 rounded to f64 lies inside the range: 1 + 3 y = 2^-54.
+/// let x = inv_boxcox(-1.0_f64 / 3.0, 3.0);
+/// assert!((x - 3.815e-6).abs() < 1e-9);
+/// ```
+pub fn inv_boxcox<T: Real>(y: T, lmbda: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::boxcox::inv_boxcox(y.approx_f64(), lmbda.approx_f64())),
+        Strategy::Adaptive => generic::boxcox::inv_boxcox(y, lmbda),
+    }
+}
+
+/// The inverse of [`boxcox1p`], `(1 + lmbda y)^(1/lmbda) - 1`, `e^y - 1` for
+/// `lmbda = 0` (`scipy.special.inv_boxcox1p`), accurate for small results.
+///
+/// The domain and the edge of the range are those of [`inv_boxcox`], with the
+/// values -1 and `+∞` there. `inv_boxcox1p(-0, lmbda)` is `-0`.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::inv_boxcox1p;
+///
+/// assert_eq!(inv_boxcox1p(1e-300_f64, 2.0), 1e-300);
+/// assert_eq!(inv_boxcox1p(-0.5_f64, 2.0), -1.0);
+/// assert!(inv_boxcox1p(-1.0_f64, 2.0).is_nan());
+/// ```
+pub fn inv_boxcox1p<T: Real>(y: T, lmbda: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::boxcox::inv_boxcox1p(
+            y.approx_f64(),
+            lmbda.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::boxcox::inv_boxcox1p(y, lmbda),
     }
 }
 
@@ -3860,6 +4128,99 @@ pub fn hyp0f1<T: Real>(v: T, x: T) -> T {
     }
 }
 
+/// Wright's generalized Bessel function
+/// `Φ(a, b; x) = Σ_{k>=0} x^k / (k! Γ(ak + b))` for `a, b, x >= 0`
+/// (DLMF 10.46.1; `scipy.special.wright_bessel`).
+///
+/// NaN for a negative argument or a NaN, and for an infinite `a` or `b`;
+/// `+∞` at `x = +∞` and on overflow; `1/Γ(b)` at `x = 0`, `e^x/Γ(b)` at
+/// `a = 0` (both zero at `b = 0`). A signed zero counts as zero. Unlike
+/// SciPy, which returns NaN for `a` or `b` of 178.47 and above and for some
+/// large `b` and `x`, every finite `a`, `b`, `x` in the domain has a value.
+///
+/// # Accuracy
+///
+/// Let `k*` be the index of the largest term and
+/// `S = abs(k* ln x) + abs(ln Γ(k* + 1)) + abs(ln Γ(a k* + b))` the size of
+/// the parts of its logarithm (`S = x + abs(ln Γ(b))` for `a = 0`). The
+/// relative error is at most
+///
+/// * `f64`: `2e-11 + 4 ε S` (`ε = 2^-52`);
+/// * `Df64`: `ε (64 + 4 S)` (`ε = 2^-106`);
+///
+/// plus an absolute error of four minimum-subnormal units. `S` is small for
+/// small arguments (below 1500 whenever `a`, `b <= 100` and the result is
+/// finite), and grows with `b`.
+///
+/// For `f64` the branches of xsf are used where they reach this bound; its
+/// integral representation and the other parts of its regions, where it is
+/// wrong by many orders of magnitude, are replaced by the same series as for
+/// `Df64` (see `docs/upstream-issues.md`).
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::wright_bessel;
+///
+/// // Φ(0, 1; x) = e^x, and Φ(1, 1; x) = I_0(2 √x).
+/// assert!((wright_bessel(0.0_f64, 1.0, 1.0) - std::f64::consts::E).abs() < 1e-14);
+/// assert!((wright_bessel(1.0_f64, 1.0, 1.0) - 2.279585302336067).abs() < 1e-14);
+/// assert!(wright_bessel(-1.0_f64, 1.0, 1.0).is_nan());
+/// ```
+pub fn wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::wright_bessel::wright_bessel(
+            a.approx_f64(),
+            b.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::wright_bessel::wright_bessel(a, b, x),
+    }
+}
+
+/// `ln Φ(a, b; x)`, the logarithm of [`wright_bessel`]
+/// (`scipy.special.log_wright_bessel`), also where `Φ` overflows or
+/// underflows.
+///
+/// NaN as [`wright_bessel`]; `+∞` at `x = +∞`; `-∞` where `Φ = 0`
+/// (`b = 0` with `a = 0` or `x = 0`), and where `ln Φ` is below the range.
+/// (`ln Γ` overflows above about `2.556e305`. From there on, `ln Φ` is `-∞`
+/// for a huge `b`, and for `b = 0` with a huge `a`, unless a huge `x`
+/// compensates, as in `x - ln Γ(b)` at `a = 0`.)
+///
+/// # Accuracy
+///
+/// With `S` and `ε` as for [`wright_bessel`] and `L = ln Φ`, the absolute
+/// error is at most
+///
+/// * `f64`: `2e-11 abs(L) + 4 ε S`;
+/// * `Df64`: `ε (64 abs(L) + 4 S)`.
+///
+/// Where `L` is near zero through cancellation (`Φ` near one), the error is
+/// therefore absolute, of the order of `ε S`.
+/// For `x` of `2^1022` or more, within a factor of four of `f64::MAX`, the
+/// double-double operations overflow inside, and `Df64` has about `f64` accuracy.
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::{log_wright_bessel, wright_bessel};
+///
+/// assert_eq!(log_wright_bessel(0.0_f64, 1.0, 1000.0), 1000.0);
+/// assert_eq!(wright_bessel(1.0_f64, 1.0, 1e6), f64::INFINITY);
+/// assert!((log_wright_bessel(1.0_f64, 1.0, 1e6) - 1995.2807).abs() < 1e-3);
+/// ```
+pub fn log_wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
+    match T::STRATEGY {
+        Strategy::F64Kernels => k64(xsf::wright_bessel::log_wright_bessel(
+            a.approx_f64(),
+            b.approx_f64(),
+            x.approx_f64(),
+        )),
+        Strategy::Adaptive => generic::wright_bessel::log_wright_bessel(a, b, x),
+    }
+}
+
 #[inline]
 fn k64<T: Real>(x: f64) -> T {
     T::from_dd(x, 0.0)
@@ -3994,6 +4355,14 @@ pub fn gammainccinv<T: Real>(a: T, q: T) -> T {
 /// 32/64-point Gauss rules with at most five panel subdivisions. Nonconvergence
 /// returns NaN. No heap allocation or native build dependency is used.
 ///
+/// With one shape at least `2^80` and the other at most 4096, the gamma limit
+/// `I_x(a, b) = P(a, -(b + (a-1)/2) ln(1-x))` (mirrored for a huge `a`) is
+/// used: its error is far below rounding, and the general formulas would form
+/// `a ln x + a ln b` from two large logarithms. Where `a + b` overflows and x
+/// or `1-x` is within the reciprocal of the other shape, the result is 0 or 1.
+/// With both shapes above 4096 and one of them above about `1e290`, `Df64`
+/// intermediates reach the subnormal range and only about `f64` accuracy is left.
+///
 /// # Examples
 /// ```
 /// assert!((tsci_specials::betainc(2.0_f64, 4.0, 0.25) - 0.3671875).abs() < 1e-14);
@@ -4025,7 +4394,10 @@ pub fn betaincc<T: Real>(a: T, b: T, x: T) -> T {
 /// Gamma concentration bounds enclose large-shape quantiles; geometric
 /// bisection spans tiny roots without walking linearly from one. The solve
 /// has a 192-step cap and returns NaN on unresolved nonconvergence. A bracket
-/// narrower than the scalar resolution returns its rounded midpoint. The tested error
+/// narrower than the scalar resolution returns its rounded midpoint. With a shape
+/// below `1e-35` the root comes from the small-shape limit of the series instead,
+/// solved in the logarithm of the distance from the nearer endpoint, and with both
+/// shapes below 0.25 from the same series without the limit. The tested error
 /// bound is relative to the distance from the nearer endpoint: `4e-13 +
 /// 64*f64::EPSILON*abs(ln(distance))` for f64, or `3e-29 +
 /// 64*2^-106*abs(ln(distance))` for Df64, plus four minimum-subnormal units and two ulps of the stored last word.

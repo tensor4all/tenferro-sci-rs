@@ -36,7 +36,8 @@
 
 use super::agm::agm_positive;
 use super::carlson::{elliprd, elliprf, rd_core};
-use super::{add, div, mul, sqrt};
+use super::reduce::reduce_2pi;
+use super::{add, div, ldexp, mul, sqrt};
 use crate::real::{k, Real};
 
 /// K(m) for `p = 1 - m` finite and positive.
@@ -193,7 +194,7 @@ pub(crate) fn ellipkinc<T: Real>(phi: T, m: T) -> T {
     }
     let p = T::one() - m;
     if p == T::zero() && phi.abs() >= T::FRAC_PI_2() {
-        return T::infinity();
+        return T::infinity().copysign(phi);
     }
     if phi.abs() > reduction_limit::<T>() {
         return mul(div(phi, T::FRAC_PI_2()), ellipk(m));
@@ -242,6 +243,11 @@ pub(crate) fn ellipeinc<T: Real>(phi: T, m: T) -> T {
 /// parameter `1 - m` down to the smallest normal number needs about a dozen.
 const LEVELS: usize = 40;
 
+/// Phases `φ_N` from here on are reduced modulo `2π` here: `sin` and `cos` of
+/// `xprec::Df64` take the wrong sector beyond about `3.4e9` and panic beyond
+/// about `9.6e14` (`docs/upstream-issues.md`).
+const LARGE_PHASE: f64 = (1_u64 << 30) as f64;
+
 /// `(sn, cn, dn, ph)` for `0 <= m < 1`, `p = 1 - m`, finite nonzero `u`.
 fn ellipj_core<T: Real>(u: T, m: T, p: T) -> (T, T, T, T) {
     let eps = T::epsilon();
@@ -273,10 +279,19 @@ fn ellipj_core<T: Real>(u: T, m: T, p: T) -> (T, T, T, T) {
         return nan;
     }
     let quarter_pi = T::FRAC_PI_4();
+    // For a large phase the amplitudes are carried as
+    // `φ_n = φ_N 2^(n-N) + d_n`: the first term is an exact scaling of `φ_N`
+    // and is reduced modulo 2π exactly before each sine, and `d_n` follows the
+    // same recurrence, `d_{n-1} = (d_n + θ_n)/2`.
+    let large = phi.abs() >= k::<T>(LARGE_PHASE);
+    let base = phi;
+    let mut rest = T::zero();
+    let reduced = |n: usize, rest: T| reduce_2pi(ldexp(base, n as i32 - levels as i32)) + rest;
     for n in (1..=levels).rev() {
         let r = c[n] / a[n];
-        let s = phi.sin();
-        let half = phi * k::<T>(0.5);
+        let angle = if large { reduced(n, rest) } else { phi };
+        let s = angle.sin();
+        let half = angle * k::<T>(0.5);
         let sm = (half - quarter_pi).sin();
         let sp = (half + quarter_pi).sin();
         let one_minus_r = g_prev[n] / a[n];
@@ -284,11 +299,20 @@ fn ellipj_core<T: Real>(u: T, m: T, p: T) -> (T, T, T, T) {
         let q_minus = one_minus_r + r * two * sm * sm;
         let q_plus = one_minus_r + r * two * sp * sp;
         let theta = (r * s).atan2((q_minus * q_plus).sqrt());
-        phi = (phi + theta) * k::<T>(0.5);
+        if large {
+            rest = (rest + theta) * k::<T>(0.5);
+        } else {
+            phi = (phi + theta) * k::<T>(0.5);
+        }
     }
-    let (sn, cn) = phi.sin_cos();
+    let ((sn, cn), ph) = if large {
+        let ph = ldexp(base, -(levels as i32)) + rest;
+        (reduced(0, rest).sin_cos(), ph)
+    } else {
+        (phi.sin_cos(), phi)
+    };
     let dn = (p + m * cn * cn).sqrt();
-    (sn, cn, dn, phi)
+    (sn, cn, dn, ph)
 }
 
 /// `(sn, cn, dn, ph)` for `m = 1`.
