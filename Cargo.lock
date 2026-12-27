@@ -198,9 +198,9 @@ dependencies = [
 
 [[package]]
 name = "colmat"
-version = "0.37.0"
+version = "0.37.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab37946e336534e5a399dd6936f01ed59bd82b0ec8e63a0c91bb0d6b4aaf4a8d"
+checksum = "d9ee99c851ebcc0628604fcdb54a2697ec07c6ad6ad2fb84405a6800da6af101"
 dependencies = [
  "bytemuck",
  "colmat-traits 0.26.0",
@@ -1756,7 +1756,7 @@ version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "881ab941070203dcdf57ca227b90074b9da8b2df1ec36759918a7485d28e3a10"
 dependencies = [
- "colmat 0.37.0",
+ "colmat 0.37.1",
  "num-complex",
  "num-traits",
  "pulp",
@@ -1777,7 +1777,7 @@ version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "996acd98d3ed1b41b9777a13633e707fd5bbb00cd79a6a48b190a7ccccc164c0"
 dependencies = [
- "colmat 0.37.0",
+ "colmat 0.37.1",
  "t4a-cost",
  "thiserror 1.0.69",
  "threadteam",
@@ -1828,7 +1828,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "583abc6f5bbf3498543f312d180f611ca29185ef9c9337bb7510628981d991fa"
 dependencies = [
  "cbrng",
- "colmat 0.37.0",
+ "colmat 0.37.1",
  "cpueinsum",
  "elem-simd-math",
  "libm",
@@ -2268,7 +2268,7 @@ dependencies = [
 name = "tsci-integrate"
 version = "0.18.0"
 dependencies = [
- "colmat 0.37.0",
+ "colmat 0.37.1",
  "num-complex",
  "thiserror 2.0.21",
 ]
@@ -2277,7 +2277,7 @@ dependencies = [
 name = "tsci-interpolate"
 version = "0.18.0"
 dependencies = [
- "colmat 0.37.0",
+ "colmat 0.37.1",
  "num-complex",
  "thiserror 2.0.21",
  "tsci-optimize",
@@ -2288,7 +2288,7 @@ dependencies = [
 name = "tsci-optimize"
 version = "0.18.0"
 dependencies = [
- "colmat 0.37.0",
+ "colmat 0.37.1",
  "num-complex",
  "thiserror 2.0.21",
 ]
@@ -2298,7 +2298,7 @@ name = "tsci-specials"
 version = "0.18.0"
 dependencies = [
  "astro-float-num",
- "colmat 0.37.0",
+ "colmat 0.37.1",
  "few_special_functions",
  "num-complex",
  "num-traits",
