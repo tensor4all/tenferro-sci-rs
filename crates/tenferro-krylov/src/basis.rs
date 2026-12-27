@@ -2,14 +2,14 @@
 
 use std::marker::PhantomData;
 
-use krylov::{Basis, MatRef, Vector};
+use krylov::{Basis, MatRef};
 use tenferro_tensor::{
     DotGeneralAccumulation, DotGeneralConfig, StridedSliceSpec, Tensor, TensorRead, TensorWrite,
     TypedTensorWrite,
 };
 
 use crate::vector::host_values;
-use crate::{Context, Error, KrylovScalar, TensorVec};
+use crate::{Context, DynEngine, Error, KrylovScalar, TensorVec};
 
 /// A krylov [`Basis`] of [`TensorVec`]s stored as one tensor of shape
 /// `[vector shape..., capacity]`, the basis vectors being its columns along
@@ -96,6 +96,15 @@ impl<S: KrylovScalar> TensorBasis<S> {
         capacity: usize,
         cx: &mut Context,
     ) -> Result<Self, Error> {
+        Self::with_capacity_on(x, capacity, cx)
+    }
+
+    /// [`TensorBasis::with_capacity`] on any engine borrow.
+    pub(crate) fn with_capacity_on(
+        x: &TensorVec<S>,
+        capacity: usize,
+        cx: &mut DynEngine<'_>,
+    ) -> Result<Self, Error> {
         let vector_shape = x.shape().to_vec();
         let mut shape = vector_shape.clone();
         shape.push(capacity);
@@ -126,6 +135,11 @@ impl<S: KrylovScalar> TensorBasis<S> {
     /// ```
     pub fn storage(&self) -> &Tensor {
         &self.storage
+    }
+
+    /// Returns the storage tensor.
+    pub(crate) fn into_storage(self) -> Tensor {
+        self.storage
     }
 
     /// The shape of one basis vector.
@@ -210,7 +224,7 @@ impl<S: KrylovScalar> TensorBasis<S> {
     }
 
     /// Uploads a short host coefficient vector or matrix to the engine.
-    fn upload(cx: &mut Context, shape: Vec<usize>, data: Vec<S>) -> Result<Tensor, Error> {
+    fn upload(cx: &mut DynEngine<'_>, shape: Vec<usize>, data: Vec<S>) -> Result<Tensor, Error> {
         let host = Tensor::from_vec_col_major(shape, data)?;
         Ok(cx.upload_host_tensor(TensorRead::from_tensor(&host))?)
     }
@@ -236,16 +250,14 @@ fn config(lhs: &[usize], rhs: &[usize]) -> DotGeneralConfig {
     }
 }
 
-impl<S: KrylovScalar> Basis<TensorVec<S>> for TensorBasis<S> {
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    fn capacity(&self) -> usize {
-        self.storage.shape().last().copied().unwrap_or(0)
-    }
-
-    fn push(&mut self, cx: &mut Context, v: &TensorVec<S>, a: S) -> Result<(), Error> {
+/// The basis operations on any engine borrow, as for [`TensorVec`].
+impl<S: KrylovScalar> TensorBasis<S> {
+    pub(crate) fn push_on(
+        &mut self,
+        cx: &mut DynEngine<'_>,
+        v: &TensorVec<S>,
+        a: S,
+    ) -> Result<(), Error> {
         self.check_shape(v)?;
         let j = self.len;
         if j >= self.capacity() {
@@ -259,11 +271,12 @@ impl<S: KrylovScalar> Basis<TensorVec<S>> for TensorBasis<S> {
         Ok(())
     }
 
-    fn truncate(&mut self, len: usize) {
-        self.len = self.len.min(len);
-    }
-
-    fn project(&self, cx: &mut Context, x: &TensorVec<S>, out: &mut [S]) -> Result<(), Error> {
+    pub(crate) fn project_on(
+        &self,
+        cx: &mut DynEngine<'_>,
+        x: &TensorVec<S>,
+        out: &mut [S],
+    ) -> Result<(), Error> {
         self.check_shape(x)?;
         if out.len() != self.len {
             return Err(Error::Basis("project: out.len() != len()"));
@@ -290,9 +303,9 @@ impl<S: KrylovScalar> Basis<TensorVec<S>> for TensorBasis<S> {
         Ok(())
     }
 
-    fn combine_into(
+    pub(crate) fn combine_into_on(
         &self,
-        cx: &mut Context,
+        cx: &mut DynEngine<'_>,
         c: &[S],
         y: &mut TensorVec<S>,
         a: S,
@@ -308,9 +321,9 @@ impl<S: KrylovScalar> Basis<TensorVec<S>> for TensorBasis<S> {
                 let zero = cx.fill_scalar(&self.vector_shape, S::zero().contraction_scalar())?;
                 cx.copy_read_into(TensorRead::from_tensor(&zero), y.write())?;
             } else if !b.is_one() {
-                let mut scaled = y.similar(cx)?;
-                scaled.axpby(cx, b, y, S::zero())?;
-                y.copy_from(cx, &scaled)?;
+                let mut scaled = y.similar_on(cx)?;
+                scaled.axpby_on(cx, b, y, S::zero())?;
+                y.copy_from_on(cx, &scaled)?;
             }
             return Ok(());
         }
@@ -331,7 +344,12 @@ impl<S: KrylovScalar> Basis<TensorVec<S>> for TensorBasis<S> {
         Ok(())
     }
 
-    fn rotate(&mut self, cx: &mut Context, q: MatRef<'_, S>, keep: usize) -> Result<(), Error> {
+    pub(crate) fn rotate_on(
+        &mut self,
+        cx: &mut DynEngine<'_>,
+        q: MatRef<'_, S>,
+        keep: usize,
+    ) -> Result<(), Error> {
         let m = self.len;
         if q.nrows() != m || keep > q.ncols() || keep > m {
             return Err(Error::Basis("rotate: q is not len() × (>= keep)"));
@@ -358,7 +376,12 @@ impl<S: KrylovScalar> Basis<TensorVec<S>> for TensorBasis<S> {
         Ok(())
     }
 
-    fn inner_at(&self, cx: &mut Context, i: usize, x: &TensorVec<S>) -> Result<S, Error> {
+    pub(crate) fn inner_at_on(
+        &self,
+        cx: &mut DynEngine<'_>,
+        i: usize,
+        x: &TensorVec<S>,
+    ) -> Result<S, Error> {
         self.check_shape(x)?;
         if i >= self.len {
             return Err(Error::Basis("inner_at: index past len()"));
@@ -367,7 +390,13 @@ impl<S: KrylovScalar> Basis<TensorVec<S>> for TensorBasis<S> {
         crate::vector::host_scalar(cx, &dot)
     }
 
-    fn axpy_at(&self, cx: &mut Context, i: usize, a: S, y: &mut TensorVec<S>) -> Result<(), Error> {
+    pub(crate) fn axpy_at_on(
+        &self,
+        cx: &mut DynEngine<'_>,
+        i: usize,
+        a: S,
+        y: &mut TensorVec<S>,
+    ) -> Result<(), Error> {
         self.check_shape(y)?;
         if i >= self.len {
             return Err(Error::Basis("axpy_at: index past len()"));
@@ -379,5 +408,50 @@ impl<S: KrylovScalar> Basis<TensorVec<S>> for TensorBasis<S> {
             y.write(),
         )?;
         Ok(())
+    }
+}
+
+impl<S: KrylovScalar> Basis<TensorVec<S>> for TensorBasis<S> {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn capacity(&self) -> usize {
+        self.storage.shape().last().copied().unwrap_or(0)
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.len = self.len.min(len);
+    }
+
+    fn push(&mut self, cx: &mut Context, v: &TensorVec<S>, a: S) -> Result<(), Error> {
+        self.push_on(cx, v, a)
+    }
+
+    fn project(&self, cx: &mut Context, x: &TensorVec<S>, out: &mut [S]) -> Result<(), Error> {
+        self.project_on(cx, x, out)
+    }
+
+    fn combine_into(
+        &self,
+        cx: &mut Context,
+        c: &[S],
+        y: &mut TensorVec<S>,
+        a: S,
+        b: S,
+    ) -> Result<(), Error> {
+        self.combine_into_on(cx, c, y, a, b)
+    }
+
+    fn rotate(&mut self, cx: &mut Context, q: MatRef<'_, S>, keep: usize) -> Result<(), Error> {
+        self.rotate_on(cx, q, keep)
+    }
+
+    fn inner_at(&self, cx: &mut Context, i: usize, x: &TensorVec<S>) -> Result<S, Error> {
+        self.inner_at_on(cx, i, x)
+    }
+
+    fn axpy_at(&self, cx: &mut Context, i: usize, a: S, y: &mut TensorVec<S>) -> Result<(), Error> {
+        self.axpy_at_on(cx, i, a, y)
     }
 }
