@@ -28,6 +28,7 @@ The figure is maintained with the design document in tensor4all-meta
 | --- | --- |
 | 0.17 | 0.16 |
 | 0.18 | 0.17 |
+| 0.19 | 0.19 |
 
 0.18.0 is published on crates.io (compatible with `tenferro` 0.17).
 

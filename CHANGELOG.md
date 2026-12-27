@@ -14,6 +14,7 @@ All library crates of this workspace are released at 0.19.0 (`tenferro-gpu-smoke
 ### Breaking changes
 
 - `tsci-specials`: the Kolmogorov/Smirnov functions (`kolmogorov`, `kolmogc`, `kolmogp`, `kolmogi`, `kolmogci`, `smirnov`, `smirnovc`, `smirnovp`, `smirnovi`, `smirnovci`) are now generic over `Real` instead of taking `f64`; `f64` results are unchanged (#14).
+- `tenferro-nn`: `gelu_tanh_body` now returns `Option<tenferro_tensor::fusible::FusibleBody>` built with the public `FusibleBody::builder`, following tenferro 0.19's `ExtensionOp::fusible_elementwise_body` signature (#343).
 - `tenferro-krylov`: krylov 0.5.0 instead of 0.4.0. The execution context is now the last argument of every re-exported solver, of `Workspace::new` and `Workspace::with_capacity`, of `VecBasis::with_capacity`, and of this crate's `TensorBasis::with_capacity`. Migration: `eigsolve(cx, &mut op, ...)` becomes `eigsolve(&mut op, ..., cx)`; a concrete engine can be passed directly (`&mut engine`). The methods of `Vector`, `Basis` and `LinearMap` keep the context right after the receiver (#338).
 
 ### Added
@@ -27,7 +28,7 @@ All library crates of this workspace are released at 0.19.0 (`tenferro-gpu-smoke
 - `tsci-specials`: `modstruve(v, x)`, SciPy's name for `struve::struve_l`, in `f64` (#102).
 - `tsci-specials`: the Riccati–Bessel functions `riccati_jn` and `riccati_yn` with their derivatives, in `f64` and `Df64` (#102).
 - `tsci-specials`: `gdtrib(a, p, x)` in `f64` and `Df64` (#14).
-- `tsci-specials`: Kolmogorov's limiting distribution `kolmogorov`, its complement `kolmogc`, derivative `kolmogp` and inverses `kolmogi` and `kolmogci`, and the one-sided Smirnov distribution `smirnov(n, d)` with `smirnovc`, `smirnovp`, `smirnovi` and `smirnovci`, in `f64` and `Df64`. `f64` is ported from xsf's `cephes/kolmogorov.h`; `Df64` is written from the mathematics in double-double arithmetic (#14).
+- `tsci-specials`: `Df64` versions of Kolmogorov's limiting distribution `kolmogorov`, its complement `kolmogc`, derivative `kolmogp` and inverses `kolmogi` and `kolmogci`, and the one-sided Smirnov distribution `smirnov(n, d)` with `smirnovc`, `smirnovp`, `smirnovi` and `smirnovci`, written from the mathematics in double-double arithmetic (#14).
 - `tsci-specials`: `wright_bessel` and `log_wright_bessel` in `f64` and `Df64` (#20).
 - `tsci-specials`: the parameter inverses `pdtrik`, `bdtrik`, `nbdtrik`, `btdtria`, `btdtrib`, `gdtria`, `gdtrix` and `chdtriv`, in `f64` only (#98).
 - `tsci-specials`: the non-central distribution functions `chndtr`, `ncfdtr` and `nctdtr`, and their inverses `chndtrix`, `chndtridf`, `chndtrinc`, `nctdtrit`, `nctdtridf`, `nctdtrinc`, `ncfdtri`, `ncfdtridfd`, `ncfdtridfn` and `ncfdtrinc`, in `f64` only (#98).
@@ -41,6 +42,7 @@ All library crates of this workspace are released at 0.19.0 (`tenferro-gpu-smoke
 - `tsci-optimize`: trust-region minimization methods `trust-ncg`, `dogleg` and `trust-exact` (#197).
 - `tsci-interpolate`: `ChebyshevSeries`, a Chebyshev approximation with an adaptive degree after chebfun or a fixed degree, with evaluation, derivative, antiderivative, definite integral, real and complex roots, plus `chebyshev_lobatto_points` and `chebyshev_lobatto_weights` (#309).
 - `tenferro-krylov`: `KrylovOperator::record`, which records a linear operator `A(θ)·x` written with tenferro traced operations once, with symbolic shapes, and `KrylovOperator::check_inputs` (#3).
+- `tenferro-krylov`: `TracedKrylovOps` with `eigsolve` (Hermitian Lanczos), `linsolve` and `shifted_linsolve` (CG, GMRES), which record a solve of a `KrylovOperator` as one operation of a traced program, for `F64` and `C64` on CPU engines. A solve that does not converge fails with `Error::NotConverged`, or returns the last iterate with `Unconverged::Return`. The runtime needs `tenferro_krylov::extension_module`. There are no derivatives and no eager entry yet (#3).
 
 ### Changed
 
@@ -58,6 +60,7 @@ All library crates of this workspace are released at 0.19.0 (`tenferro-gpu-smoke
 - `tsci-specials`: `lbeta` and `beta` for `f64` with `a + b` beyond 171.62, `binom` where `beta` changes, `poch` where the recurrence product leaves the range, `elliprd`/`elliprg` with extreme arguments, and `Df64` subnormal `beta` (#318).
 - `tsci-specials`: `zeta(s, q)` for odd `s` at or near a negative half-integer, for `q < 0` and a large integer `s`, and `zeta(inf, q)` for `q` below about `-2^31`, in `f64` and `Df64` (#318).
 - `tsci-specials`: `betaincinv` and `betainccinv` no longer return NaN at a shape below `1e-35`, at ordinary shapes for small probabilities, or fail their documented bound with both shapes below 0.25; `fdtri` inherits the fixes (#319, #321, #322).
+- `tsci-specials`: `betainc` and `betaincc`, and the functions built on them, keep their accuracy where one shape is huge (at least `2^80`) and the other at most 4096; they were off by several times the documented bound from shapes near `1e100` up. Where `a + b` overflows and `x` is next to an end, they return 0 or 1 instead of NaN (#98).
 - `tsci-specials`: `jvp` edge cases for `f64` and `Df64`, including infinite derivative terms, infinite order for `Df64`, and `fdtr`/`fdtrc`/`fdtri` at tiny or subnormal degrees of freedom; `Df64` `smirnovp` just above a jump `m/n` (#297, #99, #14).
 - `tsci-optimize`: `trust-exact` no longer overflows in the Gershgorin bounds when a Hessian diagonal entry is larger in magnitude than `f64::MAX / 2` (#197).
 
