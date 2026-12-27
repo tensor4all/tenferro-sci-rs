@@ -1,6 +1,7 @@
 //! The error of every [`TensorVec`](crate::TensorVec),
 //! [`TensorBasis`](crate::TensorBasis) and
-//! [`KrylovOperator`](crate::KrylovOperator) operation.
+//! [`KrylovOperator`](crate::KrylovOperator) operation, and of the traced
+//! solves.
 
 use std::fmt;
 
@@ -36,10 +37,13 @@ impl fmt::Display for OperatorValue {
     }
 }
 
-/// Failure of a tensor vector, basis or operator operation.
+/// Failure of a tensor vector, basis or operator operation, or of a solve
+/// recorded with [`TracedKrylovOps`](crate::TracedKrylovOps).
 ///
-/// krylov wraps it as [`krylov::Error::Vector`]; non-convergence is not an
-/// error and is reported through krylov's convergence information.
+/// The re-exported krylov solvers wrap it as [`krylov::Error::Vector`]; for
+/// them non-convergence is not an error and is reported through krylov's
+/// convergence information. A traced solve returns
+/// [`NotConverged`](Self::NotConverged) unless told otherwise.
 ///
 /// # Examples
 ///
@@ -127,4 +131,35 @@ pub enum Error {
         /// The shape of the output.
         actual: Vec<usize>,
     },
+    /// A traced solve did not reach its tolerance.
+    #[error(
+        "Krylov solve did not converge: {converged} of {requested} results after {iterations} \
+         iterations, largest residual norm {residual_norm:e}, tolerance {tolerance:e}"
+    )]
+    NotConverged {
+        /// The number of converged results.
+        converged: usize,
+        /// The number of requested results: `howmany`, or 1 for a linear solve.
+        requested: usize,
+        /// The largest residual norm of the requested results.
+        residual_norm: f64,
+        /// The absolute residual tolerance.
+        tolerance: f64,
+        /// The number of iterations, counted as in
+        /// [`TracedSolveInfo::iterations`](crate::TracedSolveInfo::iterations).
+        iterations: usize,
+    },
+    /// The start vector of an eigensolve lies in an invariant subspace with
+    /// fewer dimensions than the number of requested eigenpairs.
+    #[error("found {found} eigenpairs in the Krylov space of the start vector, not {requested}")]
+    TooFewEigenpairs {
+        /// The number of requested eigenpairs.
+        requested: usize,
+        /// The number of eigenpairs of the Krylov space.
+        found: usize,
+    },
+    /// krylov rejected the arguments of a traced solve, or its iteration broke
+    /// down.
+    #[error(transparent)]
+    Solver(Box<krylov::Error<Error>>),
 }

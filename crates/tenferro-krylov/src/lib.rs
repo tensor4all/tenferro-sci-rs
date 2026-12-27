@@ -6,13 +6,13 @@
 //! operation is the caller's tenferro engine, [`Context`] (`dyn Engine`). A
 //! linear map is a plain closure over the tensors,
 //! `FnMut(&mut Context, &TensorVec<S>, &mut TensorVec<S>) -> Result<(), Error>`,
-//! which krylov accepts as a [`krylov::LinearMap`]. Solves are the forward path
-//! only: there is no autodiff rule, and a solve is not recorded as a traced
-//! operation (tenferro-sci-rs#3).
+//! which krylov accepts as a [`krylov::LinearMap`]. This is the lightest path.
 //!
-//! [`KrylovOperator::record`] records an operator `A(θ)·x`, written with
-//! tenferro traced operations, once for all sizes. It is the first part of
-//! differentiable solves; no solver takes a recorded operator yet.
+//! For a solve inside a traced program, [`KrylovOperator::record`] records an
+//! operator `A(θ)·x`, written with tenferro traced operations, once for all
+//! sizes, and [`TracedKrylovOps`] adds an eigensolve or a linear solve of it to
+//! a trace. Traced solves run on the CPU engine. They have no autodiff rule
+//! yet, and there is no eager entry (tenferro-sci-rs#3).
 //!
 //! The scalar type `S` is `f64` or `Complex64` ([`KrylovScalar`]). Tested on
 //! the CPU engine.
@@ -26,15 +26,17 @@
 //!
 //! | SciPy | `tenferro-krylov` |
 //! | --- | --- |
-//! | `scipy.sparse.linalg.eigsh` (Hermitian; `which` = `LM`, `LA`, `SA`) | [`eigsolve`] with [`Lanczos`], [`Which::LargestMagnitude`], [`Which::LargestReal`], [`Which::SmallestReal`] |
-//! | `scipy.sparse.linalg.cg` (Hermitian positive definite `a₀ + a₁A`) | [`linsolve`] with [`Cg`] |
-//! | `scipy.sparse.linalg.gmres` | [`linsolve`] with [`Gmres`] |
-//! | `scipy.sparse.linalg.LinearOperator` | a closure implementing [`LinearMap`] |
+//! | `scipy.sparse.linalg.eigsh` (Hermitian; `which` = `LM`, `LA`, `SA`) | [`eigsolve`] or [`TracedKrylovOps::eigsolve`] with [`Lanczos`], [`Which::LargestMagnitude`], [`Which::LargestReal`], [`Which::SmallestReal`] |
+//! | `scipy.sparse.linalg.cg` (Hermitian positive definite `a₀ + a₁A`) | [`linsolve`], [`TracedKrylovOps::linsolve_with`] or [`TracedKrylovOps::shifted_linsolve_with`] with [`Cg`] |
+//! | `scipy.sparse.linalg.gmres` | the same with [`Gmres`] |
+//! | `scipy.sparse.linalg.LinearOperator` | a closure implementing [`LinearMap`], or [`KrylovOperator::record`] |
 //!
 //! Differences in the interface: krylov's tolerances are absolute residual
 //! norms (SciPy's `cg`/`gmres` use `rtol·‖b‖`), and non-convergence is reported
 //! in [`ConvergenceInfo::converged`] / [`LinsolveInfo::converged`] instead of
-//! SciPy's `info` code or `ArpackNoConvergence`.
+//! SciPy's `info` code or `ArpackNoConvergence`. A traced solve fails with
+//! [`Error::NotConverged`], or returns the last iterate with
+//! [`Unconverged::Return`].
 //!
 //! # Not validated here
 //!
@@ -83,8 +85,12 @@
 
 mod basis;
 mod error;
+mod execute;
 mod operator;
+mod ops;
+mod options;
 mod scalar;
+mod traced;
 mod vector;
 
 pub use basis::TensorBasis;
@@ -108,9 +114,16 @@ pub use basis::TensorBasis;
 /// # let _ = cx;
 /// ```
 pub type Context = dyn tenferro_tensor::Engine;
+
+/// An engine borrowed for any lifetime. `Context` is the `'static` case.
+pub(crate) type DynEngine<'e> = dyn tenferro_tensor::Engine + 'e;
+
 pub use error::{Error, OperatorValue};
 pub use operator::KrylovOperator;
+pub use ops::{extension_module, KRYLOV_EXTENSION_FAMILY_ID};
+pub use options::{EigsolveOptions, LinearAlgorithm, LinsolveOptions, Unconverged};
 pub use scalar::KrylovScalar;
+pub use traced::{TracedKrylovOps, TracedSolveInfo};
 pub use vector::TensorVec;
 
 pub use krylov;

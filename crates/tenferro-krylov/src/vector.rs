@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use krylov::Vector;
 use tenferro_tensor::{Tensor, TensorRead, TensorScalar, TensorWrite};
 
-use crate::{Context, Error, KrylovScalar};
+use crate::{Context, DynEngine, Error, KrylovScalar};
 
 /// A tenferro [`Tensor`] of scalar type `S`, used as one vector of a krylov
 /// solver.
@@ -176,7 +176,7 @@ impl<S: KrylovScalar> TensorVec<S> {
 
 /// Reads the elements of a session result on the host.
 pub(crate) fn host_values<S: KrylovScalar>(
-    cx: &mut Context,
+    cx: &mut DynEngine<'_>,
     tensor: &Tensor,
 ) -> Result<Vec<S>, Error> {
     let host = cx.download_to_host(TensorRead::from_tensor(tensor))?;
@@ -184,7 +184,10 @@ pub(crate) fn host_values<S: KrylovScalar>(
 }
 
 /// Reads the single element of a rank-0 session result on the host.
-pub(crate) fn host_scalar<T: TensorScalar>(cx: &mut Context, tensor: &Tensor) -> Result<T, Error> {
+pub(crate) fn host_scalar<T: TensorScalar>(
+    cx: &mut DynEngine<'_>,
+    tensor: &Tensor,
+) -> Result<T, Error> {
     let host = cx.download_to_host(TensorRead::from_tensor(tensor))?;
     host.as_slice::<T>()?
         .first()
@@ -196,7 +199,7 @@ impl<S: KrylovScalar> TensorVec<S> {
     /// `‖x‖₂` as `m·‖x/m‖₂` with `m = maxᵢ|xᵢ|`, so that no square leaves the
     /// range of `f64` while the result does fit. Slow path of `norm`: besides
     /// the plain reduction it takes `abs`, a maximum, and a scaled copy.
-    fn scaled_norm(&self, cx: &mut Context) -> Result<f64, Error> {
+    fn scaled_norm(&self, cx: &mut DynEngine<'_>) -> Result<f64, Error> {
         let abs = cx.abs_read(self.read())?;
         let axes: Vec<usize> = (0..self.shape().len()).collect();
         let max = cx.reduce_max_read(TensorRead::from_tensor(&abs), &axes)?;
@@ -219,27 +222,26 @@ impl<S: KrylovScalar> TensorVec<S> {
     }
 }
 
-impl<S: KrylovScalar> Vector for TensorVec<S> {
-    type Scalar = S;
-    type Error = Error;
-    type Context = Context;
-
-    fn similar(&self, cx: &mut Context) -> Result<Self, Error> {
+/// The vector operations on any engine borrow. krylov's `Context` is one fixed
+/// type, but a solve inside an extension operation reaches its engine through
+/// another context (`crate::execute`), so both `Vector` impls call these.
+impl<S: KrylovScalar> TensorVec<S> {
+    pub(crate) fn similar_on(&self, cx: &mut DynEngine<'_>) -> Result<Self, Error> {
         let zero = cx.fill_scalar(self.shape(), S::zero().contraction_scalar())?;
         Self::new(zero)
     }
 
-    fn copy_from(&mut self, cx: &mut Context, x: &Self) -> Result<(), Error> {
+    pub(crate) fn copy_from_on(&mut self, cx: &mut DynEngine<'_>, x: &Self) -> Result<(), Error> {
         cx.copy_read_into(x.read(), self.write())?;
         Ok(())
     }
 
-    fn inner(&self, cx: &mut Context, y: &Self) -> Result<S, Error> {
+    pub(crate) fn inner_on(&self, cx: &mut DynEngine<'_>, y: &Self) -> Result<S, Error> {
         let dot = cx.vdot_read(self.read(), y.read())?;
         host_scalar(cx, &dot)
     }
 
-    fn norm(&self, cx: &mut Context) -> Result<f64, Error> {
+    pub(crate) fn norm_on(&self, cx: &mut DynEngine<'_>) -> Result<f64, Error> {
         if self.tensor.shape().iter().product::<usize>() == 0 {
             return Ok(0.0);
         }
@@ -254,7 +256,13 @@ impl<S: KrylovScalar> Vector for TensorVec<S> {
         self.scaled_norm(cx)
     }
 
-    fn axpby(&mut self, cx: &mut Context, a: S, x: &Self, b: S) -> Result<(), Error> {
+    pub(crate) fn axpby_on(
+        &mut self,
+        cx: &mut DynEngine<'_>,
+        a: S,
+        x: &Self,
+        b: S,
+    ) -> Result<(), Error> {
         if b.is_zero() {
             // krylov's contract: overwrite without reading `self` (BLAS beta = 0).
             cx.scale_read_into(a.contraction_scalar(), x.read(), self.write())?;
@@ -267,5 +275,31 @@ impl<S: KrylovScalar> Vector for TensorVec<S> {
             )?;
         }
         Ok(())
+    }
+}
+
+impl<S: KrylovScalar> Vector for TensorVec<S> {
+    type Scalar = S;
+    type Error = Error;
+    type Context = Context;
+
+    fn similar(&self, cx: &mut Context) -> Result<Self, Error> {
+        self.similar_on(cx)
+    }
+
+    fn copy_from(&mut self, cx: &mut Context, x: &Self) -> Result<(), Error> {
+        self.copy_from_on(cx, x)
+    }
+
+    fn inner(&self, cx: &mut Context, y: &Self) -> Result<S, Error> {
+        self.inner_on(cx, y)
+    }
+
+    fn norm(&self, cx: &mut Context) -> Result<f64, Error> {
+        self.norm_on(cx)
+    }
+
+    fn axpby(&mut self, cx: &mut Context, a: S, x: &Self, b: S) -> Result<(), Error> {
+        self.axpby_on(cx, a, x, b)
     }
 }

@@ -22,9 +22,9 @@ const CHECK_OP: &str = "KrylovOperator::check_inputs";
 /// tensors the closure captured; its single output is `A(θ)·x`, with the dtype
 /// and the shape of `x`.
 ///
-/// The solvers of this crate do not take a recorded operator yet
-/// (tenferro-sci-rs#3): for a solve, pass a closure over concrete tensors as
-/// the [`LinearMap`](crate::LinearMap).
+/// [`TracedKrylovOps`](crate::TracedKrylovOps) solves with a recorded operator
+/// as part of a traced program. The re-exported krylov solvers take a closure
+/// over concrete tensors instead, as the [`LinearMap`](crate::LinearMap).
 ///
 /// # Examples
 ///
@@ -219,26 +219,12 @@ impl KrylovOperator {
         x: TensorRead<'_>,
         parameters: &[TensorRead<'_>],
     ) -> Result<(), Error> {
-        if parameters.len() != self.parameter_ranks.len() {
-            return Err(Error::OperatorParameterCount {
-                expected: self.parameter_ranks.len(),
-                actual: parameters.len(),
-            });
-        }
         let x_shape = x.shape();
-        check_value(
-            OperatorValue::X,
-            (self.dtype, self.x_rank),
-            (x.dtype(), x_shape.len()),
-        )?;
-        for (index, (parameter, &rank)) in parameters.iter().zip(&self.parameter_ranks).enumerate()
-        {
-            check_value(
-                OperatorValue::Parameter(index),
-                (self.dtype, rank),
-                (parameter.dtype(), parameter.shape().len()),
-            )?;
-        }
+        let parameter_meta: Vec<_> = parameters
+            .iter()
+            .map(|parameter| (parameter.dtype(), parameter.shape().len()))
+            .collect();
+        self.check_metadata((x.dtype(), x_shape.len()), &parameter_meta)?;
 
         // Extents are expressions in the shapes of the program inputs: `x`, parameters, captures.
         let shapes: Vec<&[usize]> = std::iter::once(x_shape)
@@ -263,6 +249,36 @@ impl KrylovOperator {
                 expected: x_shape.to_vec(),
                 actual,
             });
+        }
+        Ok(())
+    }
+
+    /// The dtype of `x`, the parameters and the output.
+    pub(crate) fn dtype(&self) -> DType {
+        self.dtype
+    }
+
+    /// The part of [`check_inputs`](Self::check_inputs) that needs no extents:
+    /// the `(dtype, rank)` of `x` and of each parameter.
+    pub(crate) fn check_metadata(
+        &self,
+        x: (DType, usize),
+        parameters: &[(DType, usize)],
+    ) -> Result<(), Error> {
+        if parameters.len() != self.parameter_ranks.len() {
+            return Err(Error::OperatorParameterCount {
+                expected: self.parameter_ranks.len(),
+                actual: parameters.len(),
+            });
+        }
+        check_value(OperatorValue::X, (self.dtype, self.x_rank), x)?;
+        for (index, (&parameter, &rank)) in parameters.iter().zip(&self.parameter_ranks).enumerate()
+        {
+            check_value(
+                OperatorValue::Parameter(index),
+                (self.dtype, rank),
+                parameter,
+            )?;
         }
         Ok(())
     }
