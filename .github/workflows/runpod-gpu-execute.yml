@@ -162,8 +162,16 @@ jobs:
           # Job-level `if`s in a called workflow do not see the caller's inputs
           # (measured: a labelled PR still provisioned while its caller job was
           # skipped, and a skipped caller never passes `with:`), so the decision
-          # is computed here and applied to the paid steps. Missing information
-          # defaults to running the paid path, which keeps validation fail-safe.
+          # is computed here and applied to the paid steps. An empty PR_NUMBER is
+          # the parent's stale-run skip (manual dispatch always passes 0); any
+          # other missing information defaults to running the paid path, which
+          # keeps validation fail-safe.
+          if [ -z "${PR_NUMBER}" ]; then
+            echo "run_paid_path=false" >> "${GITHUB_OUTPUT}"
+            echo "decision=skip" >> "${GITHUB_OUTPUT}"
+            echo "No authorized PR (stale workflow_run): skipping every paid step."
+            exit 0
+          fi
           if [ "${PR_NUMBER}" = "0" ]; then
             echo "run_paid_path=true" >> "${GITHUB_OUTPUT}"
             echo "decision=run" >> "${GITHUB_OUTPUT}"
