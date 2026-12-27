@@ -9,9 +9,21 @@ license = "MIT OR Apache-2.0"
 keywords = ["special-functions", "gamma", "bessel", "tensor", "autodiff"]
 categories = ["mathematics", "science"]
 
+[features]
+default = ["autodiff", "tenferro-cpu/full", "tenferro-ad?/full"]
+autodiff = ["dep:tenferro-ad", "tenferro-ad/autodiff"]
+
 [dependencies]
-tenferro-ad = { workspace = true, default-features = true }
-tenferro-cpu = { workspace = true, default-features = true }
+tenferro-ad = { workspace = true, optional = true }
+tenferro-cpu.workspace = true
 tenferro-runtime.workspace = true
 tenferro-tensor.workspace = true
 tsci-specials.workspace = true
+
+[[test]]
+name = "ad"
+required-features = ["autodiff"]
+
+[[test]]
+name = "ops"
+required-features = ["autodiff"]

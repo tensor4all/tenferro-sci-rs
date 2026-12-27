@@ -7,8 +7,8 @@
 //!
 //! The ops are [`gelu_tanh`] (`0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`)
 //! and [`silu`] (`x * sigmoid(x)`), exposed across the direct concrete
-//! ([`NnOps`]), traced ([`TracedNnOps`] / [`gelu_tanh`] / [`silu`]), and eager
-//! ([`EagerNnOps`]) layers as single semantic nodes ([`GeluTanh`], [`Silu`]).
+//! ([`NnOps`]) and traced ([`TracedNnOps`] / [`gelu_tanh`] / [`silu`])
+//! layers as single semantic nodes ([`GeluTanh`], [`Silu`]).
 //! Each op's body is built by one constructor ([`gelu_tanh_body`],
 //! [`silu_body`]), which serves both paths:
 //!
@@ -24,9 +24,13 @@
 //! activations per operation. The standalone and planned paths use the same
 //! kernel. To execute both traced activations, install both runtime modules.
 //!
-//! [`semantic_ad_rules`] registers the semantic AD rules for both [`GeluTanh`]
-//! and [`Silu`]: each saves only the primal input `x` and emits the derivative
-//! over core semantic ops.
+//! # Cargo features
+//!
+//! The default features enable the full CPU kernel set and `autodiff`, which
+//! exposes `EagerNnOps` and `semantic_ad_rules`. The AD rules for [`GeluTanh`]
+//! and [`Silu`] save the primal input `x` and emit derivatives over core ops.
+//! For forward-only CPU evaluation, disable this crate's default features
+//! and enable `dtype-f64` on your `tenferro-cpu` dependency for `F64` inputs.
 //!
 //! # Examples
 //!
@@ -66,8 +70,10 @@
 
 #![deny(missing_docs)]
 
+#[cfg(feature = "autodiff")]
 mod ad;
 mod lowering;
+#[cfg(feature = "autodiff")]
 pub use ad::semantic_ad_rules;
 
 use std::any::Any;
@@ -76,7 +82,9 @@ use std::sync::{Arc, LazyLock};
 
 use computegraph::graph::GraphBuilder;
 use computegraph::types::ValueRef;
+#[cfg(feature = "autodiff")]
 use tenferro_ad::{EagerSession, EagerTensor};
+#[cfg(feature = "autodiff")]
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::extension::{
     execute_fusible_body, ExtensionAliasDeclaration, ExtensionEffectDeclaration,
@@ -607,6 +615,7 @@ impl TracedNnOps for TracedTensor {
 /// assert_eq!(y.value()?.as_slice::<f64>()?[0], 0.0);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+#[cfg(feature = "autodiff")]
 pub trait EagerNnOps {
     /// Elementwise GELU tanh approximation inside an eager session.
     ///
@@ -655,6 +664,7 @@ pub trait EagerNnOps {
     fn silu(&mut self, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor>;
 }
 
+#[cfg(feature = "autodiff")]
 fn eager_activation(
     session: &mut EagerSession<'_>,
     input: &EagerTensor,
@@ -717,6 +727,7 @@ fn eager_activation(
     }
 }
 
+#[cfg(feature = "autodiff")]
 impl EagerNnOps for EagerSession<'_> {
     fn gelu_tanh(&mut self, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor> {
         eager_activation(

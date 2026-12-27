@@ -1,3 +1,6 @@
 target/
 **/*.rs.bk
 __pycache__/
+
+# Standalone consumer fixtures resolve their own dependency graphs.
+/crates/forward-only-*/Cargo.lock
