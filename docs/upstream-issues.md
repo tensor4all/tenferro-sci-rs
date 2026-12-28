@@ -943,13 +943,28 @@ These are limits of the `f64` path only. The `Df64` path
 
 ## scipy/xsf: `lqn` loses accuracy for large `n` just above `abs(x) = 1`
 
-- **Affects:** xsf `31177fd9` (`lqn`): for `1 < abs(x) <= 1.021` it takes the forward
-  recurrence, whose error grows like `exp(2 n acosh abs(x))`.
+- **Affects:** xsf `31177fd9` (`lqn`) and SciPy 1.16.3: for `1 < abs(x) <= 1.021` it takes the
+  forward recurrence, whose error grows like `exp(2 n acosh abs(x))`.
 - **Evidence** (mpmath 1.3.0): `lqn(80, 1.021)` derivative `Q_80'` has a relative error
   of 1.9e-8 (`-8.659303999403373e-6` against `-8.660096298438902e-6`).
 - **Upstream:** not reported.
-- **Here:** the port is unchanged; the test tolerance grows like that factor.
-  `Df64` takes the backward recurrence when `n acosh abs(x) > 2`.
+- **Here:** a deliberate deviation of the `f64` path: Miller's backward recurrence when
+  `n acosh abs(x) > 0.5`, the algorithm `Df64` takes above 2.
+
+## scipy/xsf: `lqn` returns 0 or wrong values for low degrees when `Q_n` underflows
+
+- **Affects:** xsf `31177fd9` (`include/xsf/cpu/legendre.h`, `lqn`, real argument, `abs(x) > 1.021`) and
+  SciPy 1.16.3.
+- **Evidence** (mpmath 1.3.0; `crates/tsci-specials/tests/data/lqn_range.csv`): `lqn(600, 2.5)` gives `Q_0 = 0`
+  (true `0.42364893019360181`), `lqn(200, 20)` gives `Q_0 = 0.0498535` (true `0.0500417`).
+- **Cause:** the backward recurrence starts from `Q_n` and `Q_(n-1)`, whose prefactor
+  `prod_j j / ((2j + 1) x)` is not scaled. Once it underflows both starting values are 0, or
+  subnormal with few digits, and every lower degree inherits that.
+- **Upstream:** not reported.
+- **Here:** a deliberate deviation of the `f64` path (tensor4all/tenferro-sci-rs#351): the backward
+  recurrence carries a binary exponent and is normalized by `Q_0 = atanh(1/x)`. `Df64` already did.
+  From `abs(x) = 2^500` on, where xsf's `lqmn` returns NaN (`lqmn(2, 2, 1e200)`) because the recurrence and
+  `x^2` overflow, `f64` `lqmn` takes the code of `Df64`, which scales `x`.
 
 ## scipy/xsf: `pmv` loses its digits next to a zero of an integer-degree function
 
@@ -974,15 +989,20 @@ These are limits of the `f64` path only. The `Df64` path
   (true `14.807967691314438`); `eval_chebyt(12.3, -0.9)` is `-0.10705593185349507`
   (true `-0.10703157601721262`); `eval_chebyc(20.2, -1.8)` is `923217.27698217402` (true `-1.1757693567334924`);
   `eval_laguerre(60.25, 10)` is `-21.757075325080386` (true `-8.579814496933425`). Only the Jacobi value was compared with SciPy 1.16.3 (`13.25`).
-- **Cause:** not investigated further. The failures are at `z = (1 - x)/2 > 0.9` with `abs(n) > 5`
-  (the transformations for `x` near 1 of `hyt2f1`, including the digamma expansion for an integer
-  `c - a - b`, which is `-beta` for the Jacobi polynomial), and the power series of `chgm` for large `n` and `x`
-  (cancellation of terms up to 1e17).
-- **Upstream:** not reported.
-- **Here:** the `f64` path is the port; `real_limit` in `tests/orthogonal.rs` lists the rows
-  excluded from the comparison with mpmath (they are the regimes above), and the other rows of
-  the 13 real-degree files agree to 1e-9. `Df64` takes the recurrence for a non-negative
-  integer-valued degree, so it is exact there; any other degree has `f64` accuracy.
+  At degree 86.25, `eval_genlaguerre(86.25, 0.5, 30.25)` is `3.2426e20` (true `207798`); for `x > 1`,
+  `eval_legendre(171.75, 14.125)` is NaN (true `5.65866e247`). An integer-valued degree passed as a `double`
+  takes the same kernels: `eval_laguerre(60.0, 30.0)` is `4.7094e12` (true `1.7151e5`).
+- **Cause:** the terms of the series grow to about `exp(2 sqrt(abs(a b) z))` for a degree `-a`, while the
+  polynomial stays of the order of 1, so the lost digits grow linearly with the degree. For `z > 0.9`,
+  `hyt2f1` in addition subtracts the two parts of a connection formula.
+- **Upstream:** not reported. scipy/xsf#463 (`hyp2f1` for float degrees) and scipy/xsf#365 (`hyp1f1` for
+  negative `a`) are related.
+- **Here:** a deliberate deviation of both types (tensor4all/tenferro-sci-rs#349). A non-negative integer-valued
+  degree takes the integer-degree function. Any other degree takes the trigonometric form (Chebyshev), or the series
+  near the origin and then Taylor steps along the differential equation (`src/generic/regular_solution.rs`).
+  The xsf kernels remain for non-finite arguments, `x <= -1` (`x < -1` for Chebyshev), poles of the
+  normalization, and the Jacobi polynomials of an integer-valued degree with `alpha` or `beta` below -0.999 in
+  `f64` (tensor4all/tenferro-sci-rs#350). `tests/orthogonal_real_degree.rs` checks it.
 
 ## scipy/xsf: `legendre_p(n < 0, z)` returns `z`, and `assoc_legendre_p(n < 0, ...)` returns `0`
 

@@ -39,8 +39,7 @@ const INT_NAMES: [&str; 15] = [
     "eval_hermitenorm",
 ];
 
-/// Names of the real-degree rows (no scale): f64 values; `Df64` evaluates the
-/// f64 kernel for a non-integer degree.
+/// Names of the real-degree rows (no scale): f64 arguments.
 const REAL_NAMES: [&str; 13] = [
     "eval_jacobi",
     "eval_sh_jacobi",
@@ -291,9 +290,9 @@ fn integer_degree_df64_matches_mpmath() {
     }
 }
 
-/// Tolerances of the real-degree rows `(name, f64 vs mpmath, f64 vs SciPy)`: the
-/// Cephes hypergeometric series loses a few digits for large degrees (its own
-/// header gives a peak relative error of 1.2e-11).
+/// Tolerances of the real-degree rows `(name, f64 vs mpmath, f64 vs SciPy)`. SciPy sums the
+/// hypergeometric series, which loses a few digits for large degrees. The bounds of this
+/// crate's evaluation, at larger degrees too, are in `orthogonal_real_degree.rs`.
 const REAL_TOL: [(&str, f64, f64); 13] = [
     ("eval_jacobi", 1e-9, 1e-9),
     ("eval_sh_jacobi", 1e-9, 1e-9),
@@ -310,8 +309,9 @@ const REAL_TOL: [(&str, f64, f64); 13] = [
     ("eval_genlaguerre", 1e-9, 1e-9),
 ];
 
-/// A documented accuracy limit of xsf's hypergeometric kernels at this
-/// real-degree row (`docs/upstream-issues.md`); `None` where they are accurate.
+/// A documented accuracy limit of SciPy's hypergeometric kernels at this real-degree row
+/// (`docs/upstream-issues.md`), where the parity column is not compared; `None` where they are
+/// accurate. It does not exempt a row from the comparison with mpmath.
 ///
 /// * `2F1(a, b; c; z)` at `z = (1 - x)/2 > 0.9` with `abs(n) > 5` (relative errors
 ///   from 1e-8 to O(1), up to 1e6 absolute for `n = 20.2`), and for the Jacobi
@@ -319,7 +319,7 @@ const REAL_TOL: [(&str, f64, f64); 13] = [
 ///   expansion branch; 9% at `n = 1.3`, `alpha = 5`, `beta = 3`, `x = -0.9`).
 /// * `1F1(-n; c; x)` summed as a power series with cancellation, for `n > 15`
 ///   and `x > 5`.
-fn real_limit(name: &str, a: &[f64]) -> Option<&'static str> {
+fn scipy_real_limit(name: &str, a: &[f64]) -> Option<&'static str> {
     let n = a[0].abs();
     let x = *a.last().expect("argument");
     let z = match name {
@@ -356,10 +356,6 @@ fn real_degree_f64_matches_mpmath_and_scipy() {
         let mut checked = 0;
         for r in all.iter().filter(|r| r.is_f64()) {
             let a: Vec<f64> = r.args_as();
-            if real_limit(name, &a).is_some() {
-                continue;
-            }
-            checked += 1;
             let got = eval(name, &a);
             let e = error(got, r.reference, real_floor(&a, tol_mp));
             assert!(
@@ -369,7 +365,9 @@ fn real_degree_f64_matches_mpmath_and_scipy() {
                 r.reference
             );
             let near_minus_one = name == "eval_genlaguerre" && (a[1] + 1.0).abs() < 1e-6;
-            if let Some(s) = r.scipy.filter(|s| s.is_finite() && !near_minus_one) {
+            let comparable = !near_minus_one && scipy_real_limit(name, &a).is_none();
+            if let Some(s) = r.scipy.filter(|s| s.is_finite() && comparable) {
+                checked += 1;
                 let e = error(got, (s, 0.0), real_floor(&a, tol_sp));
                 assert!(
                     e <= tol_sp,
@@ -379,40 +377,28 @@ fn real_degree_f64_matches_mpmath_and_scipy() {
             }
         }
         assert!(
-            checked * 10 > all.len() * 8,
-            "{name}: {checked} of {} rows checked",
+            checked * 10 > all.len() * 7,
+            "{name}: {checked} of {} rows compared with SciPy",
             all.len()
         );
     }
 }
 
-/// `Df64` evaluates the f64 kernel for a non-integer degree, so its accuracy
-/// there is that of `f64`.
+/// `Df64` has its own accuracy for every degree.
 #[cfg(feature = "xprec")]
 #[test]
-fn real_degree_df64_is_as_accurate_as_the_f64_kernel() {
-    for (name, tol_mp, _) in REAL_TOL {
+fn real_degree_df64_matches_mpmath() {
+    let tol = 1e-27;
+    for (name, _, _) in REAL_TOL {
         for r in rows(name).iter().filter(|r| r.is_f64()) {
-            let af: Vec<f64> = r.args_as();
-            // An integer-valued degree takes the double-double recurrence, which is
-            // accurate to double-double (checked below); a limit of the f64 kernel
-            // applies only to the other degrees.
-            let integral = af[0] >= 0.0 && af[0] == af[0].floor();
-            if !integral && real_limit(name, &af).is_some() {
-                continue;
-            }
             let a: Vec<Df64> = r.args_as();
             let got = eval(name, &a);
-            let tol = if integral { 1e-27 } else { tol_mp };
-            let floor = if integral {
-                1e-29 * (af[0] + 1.0) / tol
-            } else {
-                real_floor(&af, tol)
-            };
+            let floor = 1e-29 * (r.args[0].0.abs() + 1.0) / tol;
             let e = error(got, r.reference, floor);
             assert!(
                 e <= tol,
-                "{name}{af:?} (line {}): got {got:?}, mpmath {:?}, err {e:e}",
+                "{name}{:?} (line {}): got {got:?}, mpmath {:?}, err {e:e}",
+                r.args,
                 r.line,
                 r.reference
             );
@@ -562,13 +548,16 @@ fn q_row(name: &str, r: &Row) -> (f64, f64, f64, f64) {
     (m, n, x.0 + x.1, one_minus_x2.abs())
 }
 
-/// The relative tolerance of an `f64` second-kind row. xsf's forward recurrence for
-/// `1 < abs(x) <= 1.021` grows the error like `exp(2 n acosh abs(x))`, and its backward
-/// recurrence of `lqmn` starts `km = (40 + m + n) floor(-1 - 1.8 ln(abs(x) - 1))`
+/// The relative tolerance of an `f64` second-kind row: 1e-12 for `lqn` with `abs(x) > 1`. For
+/// `lqmn` with `1 < abs(x) <= 1.021` the error may grow like that of a forward recurrence,
+/// `exp(2 n acosh abs(x))`, and its backward recurrence starts `km = (40 + m + n) floor(-1 - 1.8 ln(abs(x) - 1))`
 /// terms above the order for `abs(x) <= 1.1`, leaving `exp(-2 km acosh abs(x))`.
 fn q_f64_tolerance(name: &str, r: &Row) -> f64 {
     let (m, n, x, _) = q_row(name, r);
     let ax = x.abs();
+    if name.starts_with("lqn") && ax > 1.0 {
+        return 1e-12;
+    }
     let acosh = if ax > 1.0 {
         (ax + (ax * ax - 1.0).sqrt()).ln()
     } else {

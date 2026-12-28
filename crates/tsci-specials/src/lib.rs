@@ -212,7 +212,7 @@
 //! | `roots_hermite(n)`, `roots_hermitenorm(n)` | [`roots_hermite`], [`roots_hermitenorm`] | `f64` only; same checked mpmath and SciPy tolerances as the Legendre roots, including `n = 150, 151, 257` around the asymptotic switch |
 //! | `roots_gegenbauer(n, α)` | [`roots_gegenbauer`] | `f64` only; same checked mpmath and SciPy tolerances as the Legendre roots |
 //! | `roots_chebyt`, `roots_chebyu`, `roots_chebyc`, `roots_chebys`, `roots_sh_chebyt`, `roots_sh_chebyu` | [`roots_chebyt`], [`roots_chebyu`], [`roots_chebyc`], [`roots_chebys`], [`roots_sh_chebyt`], [`roots_sh_chebyu`] | `f64` only; same checked mpmath and SciPy tolerances as the Legendre roots |
-//! | the same twelve functions with a real `n` | [`eval_jacobi`], [`eval_sh_jacobi`], [`eval_gegenbauer`], [`eval_chebyt`], [`eval_chebyu`], [`eval_chebyc`], [`eval_chebys`], [`eval_sh_chebyt`], [`eval_sh_chebyu`], [`eval_legendre`], [`eval_sh_legendre`], [`eval_laguerre`], [`eval_genlaguerre`] | as the integer-degree row for a non-negative integer-valued `n`; **`f64` accuracy for any other `n`** (`Df64` evaluates the `f64` kernel) |
+//! | the same twelve functions with a real `n` | [`eval_jacobi`], [`eval_sh_jacobi`], [`eval_gegenbauer`], [`eval_chebyt`], [`eval_chebyu`], [`eval_chebyc`], [`eval_chebys`], [`eval_sh_chebyt`], [`eval_sh_chebyu`], [`eval_legendre`], [`eval_sh_legendre`], [`eval_laguerre`], [`eval_genlaguerre`] | as the integer-degree row for a non-negative integer-valued `n`; for any other `n` an error of at most `64 ε (abs(f) + κ)` in both types, `κ` being the condition number (see the functions) |
 //! | `pmv(m, v, x)` (`lpmv`) | [`pmv`] | 1e-28 for an integer `v`; **the accuracy of xsf's `lpmv` for a non-integer `v`** (about 3e-13 on the xsref points, worse next to zeros by the condition number: 9e-12 at `pmv(-6, 39.5642498749246, -0.43842672603356236)`) |
 //! | `legendre_p(n, z)` | [`legendre_p`] | 2e-29 |
 //! | `assoc_legendre_p(n, m, z)` (`branch_cut` 2 and 3, `norm`) | [`assoc_legendre_p`], [`assoc_legendre_p_norm`] | 1e-29 |
@@ -2624,26 +2624,32 @@ fn dispatch_int<T: Real, const N: usize>(
     }
 }
 
-/// Dispatch of a real-degree kernel; `args[0]` is the degree. `f64`: xsf's
-/// hypergeometric kernel. `Df64`: the integer-degree recurrence for a
-/// non-negative integer-valued degree, otherwise the `f64` kernel.
+/// Whether xsf's `f64` recurrence for the Jacobi polynomials is inaccurate at these parameters: it
+/// divides by `α + 1` and is unstable for `α` or `β` below `-1` (tensor4all/tenferro-sci-rs#350).
+/// The real-degree functions keep the hypergeometric kernel for an integer degree there.
+fn f64_recurrence_limit<T: Real>(alpha: T, beta: T) -> bool {
+    T::STRATEGY == Strategy::F64Kernels && alpha.min(beta) < k64(-0.999)
+}
+
+/// Dispatch of a real-degree polynomial; `args[0]` is the degree. A non-negative integer-valued
+/// degree takes the integer-degree function (where `integer` is `None`, xsf's kernel), any other
+/// degree takes `real` where that treats the arguments. What remains (non-finite arguments and
+/// those outside the domain of `real`) takes xsf's hypergeometric kernel, for its special values.
 fn dispatch_real<T: Real, const N: usize>(
     args: [T; N],
     kernel: impl Fn([f64; N]) -> f64,
-    adaptive: impl FnOnce([T; N], i64) -> T,
+    integer: impl FnOnce([T; N], i64) -> Option<T>,
+    real: impl FnOnce([T; N]) -> Option<T>,
 ) -> T {
     let a64 = args.map(Real::approx_f64);
-    match T::STRATEGY {
-        Strategy::F64Kernels => k64(kernel(a64)),
-        Strategy::Adaptive => {
-            let n = args[0];
-            let integral = n >= T::zero() && n == n.floor() && a64[0] < 9.007_199_254_740_992e15;
-            if !integral || a64.iter().any(|a| !a.is_finite()) {
-                return k64(kernel(a64));
-            }
-            adaptive(args, a64[0] as i64)
-        }
+    if a64.iter().any(|a| !a.is_finite()) {
+        return k64(kernel(a64));
     }
+    let n = args[0];
+    if n >= T::zero() && n == n.floor() && a64[0] < 9.007_199_254_740_992e15 {
+        return integer(args, a64[0] as i64).unwrap_or_else(|| k64(kernel(a64)));
+    }
+    real(args).unwrap_or_else(|| k64(kernel(a64)))
 }
 
 /// The Jacobi polynomial `P_n^(α,β)(x)` of integer degree `n` (DLMF 18.3), from the recurrence of
@@ -3043,13 +3049,18 @@ pub fn eval_hermitenorm<T: Real>(n: i64, x: T) -> T {
 /// The Jacobi polynomial `P_n^(α,β)(x)` of real degree `n`, as the hypergeometric function `C(n +
 /// α, n) 2F1(-n, n + α + β + 1; α + 1; (1 - x)/2)`.
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
+/// A non-negative integer-valued `n` is [`eval_jacobi_int`]. For any other `n` both types sum the
+/// series only where it does not cancel, and continue it to `x` along its differential equation.
+/// The error is at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the arguments `p` is
+/// the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`). The work is proportional to the
+/// degree; beyond about `2^20` steps (a degree of about a million) the result is NaN.
 ///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_jacobi_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// At `x = -1` the result is the finite value for `β < 0` and an infinity with the sign of the values
+/// next to it for `β >= 0`. At a negative integer `n` it is 0 unless `α` is an integer too.
+///
+/// `f64` with `α` or `β` below -0.999 takes xsf's hypergeometric kernel for an integer-valued `n`: the
+/// recurrence is inaccurate there (tensor4all/tenferro-sci-rs#350).
+/// For `x > 1` the term `abs(f)` in the bound counts `1 + ln x` times.
 ///
 /// # Examples
 ///
@@ -3061,19 +3072,30 @@ pub fn eval_jacobi<T: Real>(n: T, alpha: T, beta: T, x: T) -> T {
     dispatch_real(
         [n, alpha, beta, x],
         |a| xsf::orthogonal_eval::eval_jacobi(a[0], a[1], a[2], a[3]),
-        |a, n| generic::orthogonal::jacobi(n, a[1], a[2], a[3]),
+        |a, n| (!f64_recurrence_limit(a[1], a[2])).then(|| eval_jacobi_int(n, a[1], a[2], a[3])),
+        |a| {
+            generic::orthogonal_real::jacobi(
+                a[0],
+                a[1],
+                a[2],
+                generic::orthogonal_real::halves(a[3]),
+            )
+        },
     )
 }
 
 /// The shifted Jacobi polynomial `G_n(p, q, x)` of real degree `n` (see [`eval_sh_jacobi_int`]).
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
+/// A non-negative integer-valued `n` is [`eval_sh_jacobi_int`]. For any other `n` both types sum
+/// the series only where it does not cancel, and continue it to `x` along its differential
+/// equation. The error is at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the
+/// arguments `p` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`). The work is
+/// proportional to the degree; beyond about `2^20` steps (a degree of about a million) the result
+/// is NaN.
 ///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_sh_jacobi_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// As for [`eval_jacobi`], `f64` with `p - q` or `q - 1` below -0.999 takes xsf's hypergeometric
+/// kernel for an integer-valued `n`.
+/// For `x > 1` the term `abs(f)` in the bound counts `1 + ln x` times.
 ///
 /// # Examples
 ///
@@ -3085,20 +3107,26 @@ pub fn eval_sh_jacobi<T: Real>(n: T, p: T, q: T, x: T) -> T {
     dispatch_real(
         [n, p, q, x],
         |a| xsf::orthogonal_eval::eval_sh_jacobi(a[0], a[1], a[2], a[3]),
-        |a, n| generic::orthogonal::sh_jacobi(n, a[1], a[2], a[3]),
+        |a, n| {
+            (!f64_recurrence_limit(a[1] - a[2], a[2] - T::one()))
+                .then(|| eval_sh_jacobi_int(n, a[1], a[2], a[3]))
+        },
+        |a| generic::orthogonal_real::sh_jacobi(a[0], a[1], a[2], (T::one() - a[3], a[3])),
     )
 }
 
-/// The Gegenbauer polynomial `C_n^(α)(x)` of real degree `n`; xsf takes the integer-degree
-/// recurrence for an integer-valued `n` below `1e10`.
+/// The Gegenbauer polynomial `C_n^(α)(x)` of real degree `n`.
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
+/// A non-negative integer-valued `n` is [`eval_gegenbauer_int`]. For any other `n` both types sum
+/// the series only where it does not cancel, and continue it to `x` along its differential
+/// equation. The error is at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the
+/// arguments `p` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`). The work is
+/// proportional to the degree; beyond about `2^20` steps (a degree of about a million) the result
+/// is NaN.
 ///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_gegenbauer_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// At `x = -1` the result is the finite value for `α < 1/2` and an infinity with the sign of the
+/// values next to it for `α >= 1/2`.
+/// For `x > 1` the term `abs(f)` in the bound counts `1 + ln x` times.
 ///
 /// # Examples
 ///
@@ -3110,20 +3138,20 @@ pub fn eval_gegenbauer<T: Real>(n: T, alpha: T, x: T) -> T {
     dispatch_real(
         [n, alpha, x],
         |a| xsf::orthogonal_eval::eval_gegenbauer(a[0], a[1], a[2]),
-        |a, n| generic::orthogonal::gegenbauer(n, a[1], a[2]),
+        |a, n| Some(eval_gegenbauer_int(n, a[1], a[2])),
+        |a| {
+            generic::orthogonal_real::gegenbauer(a[0], a[1], generic::orthogonal_real::halves(a[2]))
+        },
     )
 }
 
 /// The Chebyshev function `T_n(x) = 2F1(-n, n; 1/2; (1 - x)/2)` of real degree `n`; `T_n(cos t) =
 /// cos(n t)`.
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
-///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_chebyt_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// A non-negative integer-valued `n` is [`eval_chebyt_int`]. For any other `n` both types evaluate
+/// the trigonometric form (hyperbolic for an argument above 1), whose error is that of rounding
+/// `n` and `x`: at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the arguments `p` is
+/// the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`).
 ///
 /// # Examples
 ///
@@ -3136,19 +3164,17 @@ pub fn eval_chebyt<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_chebyt(a[0], a[1]),
-        |a, n| generic::orthogonal::chebyt(n, a[1]),
+        |a, n| Some(eval_chebyt_int(n, a[1])),
+        |a| generic::orthogonal_real::chebyt(a[0], generic::orthogonal_real::halves(a[1])),
     )
 }
 
 /// The Chebyshev function `U_n(x) = (n + 1) 2F1(-n, n + 2; 3/2; (1 - x)/2)` of real degree `n`.
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
-///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_chebyu_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// A non-negative integer-valued `n` is [`eval_chebyu_int`]. For any other `n` both types evaluate
+/// the trigonometric form (hyperbolic for an argument above 1), whose error is that of rounding
+/// `n` and `x`: at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the arguments `p` is
+/// the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`).
 ///
 /// # Examples
 ///
@@ -3160,19 +3186,17 @@ pub fn eval_chebyu<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_chebyu(a[0], a[1]),
-        |a, n| generic::orthogonal::chebyu(n, a[1]),
+        |a, n| Some(eval_chebyu_int(n, a[1])),
+        |a| generic::orthogonal_real::chebyu(a[0], generic::orthogonal_real::halves(a[1])),
     )
 }
 
 /// `C_n(x) = 2 T_n(x/2)` of real degree `n`.
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
-///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_chebyc_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// A non-negative integer-valued `n` is [`eval_chebyc_int`]. For any other `n` both types evaluate
+/// the trigonometric form (hyperbolic for an argument above 1), whose error is that of rounding
+/// `n` and `x`: at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the arguments `p` is
+/// the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`).
 ///
 /// # Examples
 ///
@@ -3184,19 +3208,23 @@ pub fn eval_chebyc<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_chebyc(a[0], a[1]),
-        |a, n| generic::orthogonal::chebyc(n, a[1]),
+        |a, n| Some(eval_chebyc_int(n, a[1])),
+        |a| {
+            generic::orthogonal_real::chebyt(
+                a[0],
+                generic::orthogonal_real::halves(a[1] / real::k(2.0)),
+            )
+            .map(|t| generic::add(t, t))
+        },
     )
 }
 
 /// `S_n(x) = U_n(x/2)` of real degree `n`.
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
-///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_chebys_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// A non-negative integer-valued `n` is [`eval_chebys_int`]. For any other `n` both types evaluate
+/// the trigonometric form (hyperbolic for an argument above 1), whose error is that of rounding
+/// `n` and `x`: at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the arguments `p` is
+/// the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`).
 ///
 /// # Examples
 ///
@@ -3208,19 +3236,22 @@ pub fn eval_chebys<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_chebys(a[0], a[1]),
-        |a, n| generic::orthogonal::chebys(n, a[1]),
+        |a, n| Some(eval_chebys_int(n, a[1])),
+        |a| {
+            generic::orthogonal_real::chebyu(
+                a[0],
+                generic::orthogonal_real::halves(a[1] / real::k(2.0)),
+            )
+        },
     )
 }
 
 /// `T*_n(x) = T_n(2x - 1)` of real degree `n`.
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
-///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_sh_chebyt_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// A non-negative integer-valued `n` is [`eval_sh_chebyt_int`]. For any other `n` both types
+/// evaluate the trigonometric form (hyperbolic for an argument above 1), whose error is that of
+/// rounding `n` and `x`: at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the
+/// arguments `p` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`).
 ///
 /// # Examples
 ///
@@ -3232,19 +3263,17 @@ pub fn eval_sh_chebyt<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_sh_chebyt(a[0], a[1]),
-        |a, n| generic::orthogonal::sh_chebyt(n, a[1]),
+        |a, n| Some(eval_sh_chebyt_int(n, a[1])),
+        |a| generic::orthogonal_real::chebyt(a[0], (T::one() - a[1], a[1])),
     )
 }
 
 /// `U*_n(x) = U_n(2x - 1)` of real degree `n`.
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
-///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_sh_chebyu_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// A non-negative integer-valued `n` is [`eval_sh_chebyu_int`]. For any other `n` both types
+/// evaluate the trigonometric form (hyperbolic for an argument above 1), whose error is that of
+/// rounding `n` and `x`: at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the
+/// arguments `p` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`).
 ///
 /// # Examples
 ///
@@ -3256,19 +3285,20 @@ pub fn eval_sh_chebyu<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_sh_chebyu(a[0], a[1]),
-        |a, n| generic::orthogonal::sh_chebyu(n, a[1]),
+        |a, n| Some(eval_sh_chebyu_int(n, a[1])),
+        |a| generic::orthogonal_real::chebyu(a[0], (T::one() - a[1], a[1])),
     )
 }
 
 /// The Legendre function `P_n(x) = 2F1(-n, n + 1; 1; (1 - x)/2)` of real degree `n`.
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
-///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_legendre_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// A non-negative integer-valued `n` is [`eval_legendre_int`]. For any other `n` both types sum
+/// the series only where it does not cancel, and continue it to `x` along its differential
+/// equation. The error is at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the
+/// arguments `p` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`). The work is
+/// proportional to the degree; beyond about `2^20` steps (a degree of about a million) the result
+/// is NaN.
+/// For `x > 1` the term `abs(f)` in this bound counts `1 + ln x` times.
 ///
 /// # Examples
 ///
@@ -3280,19 +3310,20 @@ pub fn eval_legendre<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_legendre(a[0], a[1]),
-        |a, n| generic::orthogonal::legendre(n, a[1]),
+        |a, n| Some(eval_legendre_int(n, a[1])),
+        |a| generic::orthogonal_real::legendre(a[0], generic::orthogonal_real::halves(a[1])),
     )
 }
 
 /// `P*_n(x) = P_n(2x - 1)` of real degree `n`.
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
-///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_sh_legendre_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// A non-negative integer-valued `n` is [`eval_sh_legendre_int`]. For any other `n` both types sum
+/// the series only where it does not cancel, and continue it to `x` along its differential
+/// equation. The error is at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the
+/// arguments `p` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`). The work is
+/// proportional to the degree; beyond about `2^20` steps (a degree of about a million) the result
+/// is NaN.
+/// For `x > 1` the term `abs(f)` in this bound counts `1 + ln x` times.
 ///
 /// # Examples
 ///
@@ -3304,19 +3335,22 @@ pub fn eval_sh_legendre<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_sh_legendre(a[0], a[1]),
-        |a, n| generic::orthogonal::sh_legendre(n, a[1]),
+        |a, n| Some(eval_sh_legendre_int(n, a[1])),
+        |a| generic::orthogonal_real::legendre(a[0], (T::one() - a[1], a[1])),
     )
 }
 
 /// The Laguerre function `L_n(x) = 1F1(-n; 1; x)` of real degree `n`.
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
+/// A non-negative integer-valued `n` is [`eval_laguerre_int`]. For any other `n` both types sum
+/// the series only where it does not cancel, and continue it to `x` along its differential
+/// equation. The error is at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the
+/// arguments `p` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`). The work is
+/// proportional to the number of oscillations; beyond about `2^20` steps (a degree of about a
+/// million) the result is NaN.
 ///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_laguerre_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// For `x < 0` the steps have a length of at most 2, unless `-x > 2 (abs(n) + 40)^2`, where
+/// an asymptotic series replaces them; the result is NaN for `-x > 2^21` below that bound.
 ///
 /// # Examples
 ///
@@ -3328,20 +3362,23 @@ pub fn eval_laguerre<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_genlaguerre(a[0], 0.0, a[1]),
-        |a, n| generic::orthogonal::genlaguerre(n, T::zero(), a[1]),
+        |a, n| Some(eval_laguerre_int(n, a[1])),
+        |a| generic::orthogonal_real::genlaguerre(a[0], T::zero(), a[1]),
     )
 }
 
 /// The generalized Laguerre function `L_n^(α)(x) = C(n + α, n) 1F1(-n; α + 1; x)` of real degree
 /// `n`, NaN for `α <= -1`.
 ///
-/// `f64` is xsf's hypergeometric series (`hyp2f1` of Cephes, `hyp1f1` of Zhang and Jin), which
-/// loses digits for large degrees (its own header gives a peak relative error of 1.2e-11) and is
-/// limited by cancellation near the zeros.
+/// A non-negative integer-valued `n` is [`eval_genlaguerre_int`]. For any other `n` both types sum
+/// the series only where it does not cancel, and continue it to `x` along its differential
+/// equation. The error is at most `64 ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the
+/// arguments `p` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`). The work is
+/// proportional to the number of oscillations; beyond about `2^20` steps (a degree of about a
+/// million) the result is NaN.
 ///
-/// `Df64` evaluates the integer-degree recurrence (see [`eval_genlaguerre_int`]) for a non-negative
-/// integer-valued `n`, and the `f64` kernel for any other degree, with the accuracy of that
-/// kernel (not a fixed bound: it is worse near zeros and for large degrees).
+/// For `x < 0` the steps have a length of at most 2, unless `-x > 2 (abs(n) + abs(α) + 40)^2`, where
+/// an asymptotic series replaces them; the result is NaN for `-x > 2^21` below that bound.
 ///
 /// # Examples
 ///
@@ -3353,7 +3390,8 @@ pub fn eval_genlaguerre<T: Real>(n: T, alpha: T, x: T) -> T {
     dispatch_real(
         [n, alpha, x],
         |a| xsf::orthogonal_eval::eval_genlaguerre(a[0], a[1], a[2]),
-        |a, n| generic::orthogonal::genlaguerre(n, a[1], a[2]),
+        |a, n| Some(eval_genlaguerre_int(n, a[1], a[2])),
+        |a| generic::orthogonal_real::genlaguerre(a[0], a[1], a[2]),
     )
 }
 
@@ -3552,11 +3590,13 @@ pub fn sph_legendre_p<T: Real>(n: i32, m: i32, theta: T) -> T {
 /// every entry (`docs/upstream-issues.md`). The derivative is `Q_k' = k (Q_(k-1) - x Q_k) / (1 -
 /// x^2)`, whose relative error grows like `eps / abs(1 - x^2)` next to `abs(x) = 1`.
 ///
-/// `f64` is xsf's: the forward recurrence for `abs(x) <= 1.021`, otherwise the series of
-/// DLMF 14.3.7 for `Q_(n-1)` and `Q_n` followed by the backward recurrence. `Df64`
-/// takes the forward recurrence for `abs(x) < 1` and for `n acosh abs(x) <= 2` (the error
-/// grows like `exp(2 n acosh abs(x))`), and Miller's backward recurrence otherwise
-/// (the work is about `n + 40 / acosh abs(x)`, at most `21 n`).
+/// Both types take the forward recurrence for `abs(x) < 1` (xsf's in `f64`). For `abs(x) > 1`
+/// they take it while `n acosh abs(x)` is small (its error grows like `exp(2 n acosh abs(x))`;
+/// the limit is 0.5 in `f64` and 2 in `Df64`), and otherwise Miller's backward recurrence with
+/// a separate binary exponent, so that an entry is accurate whether or not `Q_n` underflows. The
+/// work is at most about `40 n`. xsf returns 0 or wrong values for the low degrees there once
+/// `Q_n` underflows (`docs/upstream-issues.md`). For `abs(x) > 1` and `n <= 1000` the `f64`
+/// values and derivatives agree with mpmath to 1e-12.
 ///
 /// # Examples
 ///
