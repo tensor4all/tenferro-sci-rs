@@ -17,7 +17,7 @@
 //!   to `f64` must satisfy xsf's criterion against SciPy's value, i.e. the
 //!   double-double path returns the same special values as SciPy.
 //!
-//! On macOS, the three rows in `APPLE_LIBM_ALLOWANCES` are checked against a
+//! On macOS, the row in `APPLE_LIBM_ALLOWANCES` is checked against a
 //! per-row allowance instead of `adjust_tolerance(tol)` (see
 //! `docs/upstream-issues.md`, "Apple libm").
 //!
@@ -242,12 +242,9 @@ impl Report {
 /// `docs/upstream-issues.md` ("Apple libm"). On macOS these rows are checked
 /// against the listed allowance, the observed error rounded up; every other row,
 /// and every row on other platforms, keeps the `gcc-linux-x86_64` bound.
-const APPLE_LIBM_ALLOWANCES: [(&str, usize, f64); 3] = [
+const APPLE_LIBM_ALLOWANCES: [(&str, usize, f64); 1] = [
     // binom(458.139..., 56.000...): one ulp of `ln`; observed 4.3956e-13.
     ("binom", 2030, 4.4e-13),
-    // pmv(±5, -11.3, -0.557): `lpmv0`'s digamma expansion; observed 2.54e-15, 2.53e-15.
-    ("pmv", 587, 2.6e-15),
-    ("pmv", 1412, 2.6e-15),
 ];
 
 /// The `f64` tolerance of one xsref row: xsf's criterion on the
@@ -300,18 +297,27 @@ fn f64_matches_xsref() {
                 continue;
             }
             let got = eval::<f64>(name, &r.args);
-            let e = extended_relative_error(got, corrected(name, &r));
+            let mut e = extended_relative_error(got, corrected(name, &r));
             let mut tol = f64_tolerance(name, r.line, r.tol);
             if (name == "hyperu" || name == "hyp2f1") && e > tol {
                 let mp = r.dd.zip(r.dd_scale);
                 tol = tol.max(condition_tolerance(name, &r.args, r.desired, mp));
+            }
+            // `pmv` of a negative order or a non-integer degree is not xsf's kernel, whose errors
+            // `desired` contains (`docs/upstream-issues.md`): compared with mpmath.
+            let own_pmv = name == "pmv" && (r.args[0] < 0.0 || r.args[1] != r.args[1].floor());
+            let mut desired = r.desired;
+            if let (true, Some(dd)) = (own_pmv && e > tol, r.dd) {
+                desired = dd.0;
+                e = extended_relative_error(got, desired);
+                tol = condition_tolerance(name, &r.args, desired, None);
             }
             if e.is_nan() || e > tol {
                 fails.push(Failure {
                     line: r.line,
                     args: r.args.clone(),
                     got,
-                    desired: r.desired,
+                    desired,
                     error: e,
                     tol,
                 });
@@ -398,10 +404,8 @@ fn dd_tolerance(name: &str, args: &[f64]) -> f64 {
         "exp1" | "expi" | "scaled_exp1" | "expn" | "expn_p" | "sici_ci" => 1e-29,
         "exprel" | "spence" | "sici_si" | "shichi_shi" | "shichi_chi" | "lambertw" => 1e-30,
         // pmv. An integer degree is evaluated by the double-double recurrence
-        // (worst measured 1.2e-29); a non-integer degree by the f64 kernel, whose
-        // series stops at 1e-14 (worst measured 9.6e-14).
-        "pmv" if args[1] == args[1].floor() => 1e-28,
-        "pmv" => 3e-13,
+        // (worst measured 1.2e-29), any other degree along the differential equation.
+        "pmv" => 1e-28,
         // Integer-order Bessel functions (#12). Worst measured over the xsref points: j0
         // 1.1e-30, j1 2.8e-30, y0 3.5e-32, y1 3.6e-32 (with the absolute allowance of
         // `bessel_scale` next to their zeros), i and k at most 4.2e-32.

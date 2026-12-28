@@ -467,7 +467,7 @@ These are limits of the `f64` path only. The `Df64` path
   xsf's own error in the `clang-darwin-aarch64` column, and 7.2× the
   `gcc-linux-x86_64` bound (4 · 1.523e-14). It is the only `binom` row that
   exceeds that bound on macOS; the two `pmv` rows in the Apple libm `pmv` entry
-  below are the others.
+  below were the others.
 - **Upstream:** not reported (not a bug: C does not require `log` to be
   correctly rounded).
 - **Here:** the gcc-linux-x86_64 tolerances are asserted on every platform, as
@@ -870,10 +870,8 @@ These are limits of the `f64` path only. The `Df64` path
   `clang++ -ffp-contract=off` gives the port's value bit for bit on all 1625 rows
   (and with FMA contraction a third value, inside xsref's `clang-darwin-aarch64` bound).
 - **Upstream:** not reported (not a bug).
-- **Here:** like the `binom` row above, these two rows keep the gcc-linux-x86_64
-  bound on every other platform and are checked against an allowance of 2.6e-15,
-  their observed error rounded up, on macOS (`APPLE_LIBM_ALLOWANCES`). Linux
-  x86-64 is covered by CI; Linux aarch64 was not checked.
+- **Here:** no longer reached since tensor4all/tenferro-sci-rs#351: `pmv` of a non-integer degree follows the
+  differential equation instead of `lpmv0`, so the allowance for these rows is gone.
 
 ## scipy/xsf: `eval_jacobi` (integer degree) is NaN at `alpha = -1` unless `abs(beta) = 1`, and loses all digits within 1e-6 of `-1`
 
@@ -965,6 +963,19 @@ These are limits of the `f64` path only. The `Df64` path
   recurrence carries a binary exponent and is normalized by `Q_0 = atanh(1/x)`. `Df64` already did.
   From `abs(x) = 2^500` on, where xsf's `lqmn` returns NaN (`lqmn(2, 2, 1e200)`) because the recurrence and
   `x^2` overflow, `f64` `lqmn` takes the code of `Df64`, which scales `x`.
+
+## scipy/xsf: `pmv` is 0 or NaN for a negative order from `v + abs(m)` of about 170, and loses digits next to an integer degree
+
+- **Affects:** xsf `31177fd9` (`include/xsf/specfun/specfun.h`, `lpmv`, `lpmv0`) and SciPy 1.16.3.
+- **Evidence** (mpmath 1.3.0; `crates/tsci-specials/tests/data/pmv_degree.csv`): `pmv(-1, 170, 0.3)` is 0 (true `3.64597e-4`);
+  `pmv(1, 3 - 2^-51, -0.5)` differs from `-0.324760` in the leading digits.
+- **Cause:** a negative order is converted with `Gamma(v - m + 1) / Gamma(v + m + 1)`, whose factors overflow.
+  For `x < -0.35` and a degree that is not an integer the expansion about `x = -1` (DLMF 14.3.5) multiplies
+  `sin(pi v)` by coefficients with poles at the integers, which cancel only in the sum.
+- **Upstream:** not reported.
+- **Here:** a deliberate deviation (tensor4all/tenferro-sci-rs#351): for `abs(x) < 1` a degree that is not an
+  integer takes DLMF 14.3.1 through `src/generic/regular_solution.rs`, in `f64` and in `Df64`. An integer degree
+  with a negative order takes the recurrence of `assoc_legendre_p` in `f64` too.
 
 ## scipy/xsf: `pmv` loses its digits next to a zero of an integer-degree function
 

@@ -499,3 +499,42 @@ pub(crate) fn pmv_int<T: Real>(m: T, v: T, x: T) -> Option<T> {
     }
     Some(assoc_legendre_p(false, vx as i32, mi as i32, x, false))
 }
+
+/// Largest `|m|` treated by [`pmv_real`], whose prefactor is a product of `|m|` terms.
+const MAX_ORDER: f64 = 1e6;
+
+/// `P_v^m(x)` of integer order and a degree that is not an integer, for `-1 < x < 1`; `None`
+/// elsewhere.
+///
+/// DLMF 14.3.1: `P_v^(-M)(x) = ((1 - x)/(1 + x))^(M/2) / M! 2F1(-v, v + 1; M + 1; (1 - x)/2)` for
+/// `M = |m|`, and `P_v^M = (-1)^M prod_(j=1..M) (v + j)(v + 1 - j) P_v^(-M)` (14.9.3). No Gamma
+/// function is formed, and the series is not expanded about `x = -1`, where the coefficients
+/// have poles at the integer degrees.
+pub(crate) fn pmv_real<T: Real>(m: T, v: T, x: T) -> Option<T> {
+    let one = T::one();
+    if !(m.is_finite() && v.is_finite() && x.abs() < one)
+        || m != m.floor()
+        || v == v.floor()
+        || m.abs().approx_f64() > MAX_ORDER
+    {
+        return None;
+    }
+    // P_(-v-1) = P_v (14.9.5)
+    let v = if v < -k::<T>(0.5) { -v - one } else { v };
+    let (z, w) = super::orthogonal_real::halves(x);
+    let f = super::regular_solution::hyp2f1_unit(-v, v + one, m.abs() + one, z, w);
+    let t = sqrt(z / w);
+    let mut s = Pair::new(T::zero(), f.m);
+    s.e += f.e;
+    for j in 1..=m.abs().approx_f64() as i64 {
+        let jf = int::<T>(j);
+        let mut r = t / jf;
+        if m > T::zero() {
+            // v - (j - 1), exact for a tiny v at j = 1
+            r = -r * (v + jf) * (v - (jf - one));
+        }
+        s.push(s.b * r);
+        s.a = T::zero();
+    }
+    Some(Sc { m: s.b, e: s.e }.value())
+}

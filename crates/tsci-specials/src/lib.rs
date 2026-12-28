@@ -213,7 +213,7 @@
 //! | `roots_gegenbauer(n, α)` | [`roots_gegenbauer`] | `f64` only; same checked mpmath and SciPy tolerances as the Legendre roots |
 //! | `roots_chebyt`, `roots_chebyu`, `roots_chebyc`, `roots_chebys`, `roots_sh_chebyt`, `roots_sh_chebyu` | [`roots_chebyt`], [`roots_chebyu`], [`roots_chebyc`], [`roots_chebys`], [`roots_sh_chebyt`], [`roots_sh_chebyu`] | `f64` only; same checked mpmath and SciPy tolerances as the Legendre roots |
 //! | the same twelve functions with a real `n` | [`eval_jacobi`], [`eval_sh_jacobi`], [`eval_gegenbauer`], [`eval_chebyt`], [`eval_chebyu`], [`eval_chebyc`], [`eval_chebys`], [`eval_sh_chebyt`], [`eval_sh_chebyu`], [`eval_legendre`], [`eval_sh_legendre`], [`eval_laguerre`], [`eval_genlaguerre`] | as the integer-degree row for a non-negative integer-valued `n`; for any other `n` an error of at most `64 ε (abs(f) + κ)` in both types, `κ` being the condition number (see the functions) |
-//! | `pmv(m, v, x)` (`lpmv`) | [`pmv`] | 1e-28 for an integer `v`; **the accuracy of xsf's `lpmv` for a non-integer `v`** (about 3e-13 on the xsref points, worse next to zeros by the condition number: 9e-12 at `pmv(-6, 39.5642498749246, -0.43842672603356236)`) |
+//! | `pmv(m, v, x)` (`lpmv`) | [`pmv`] | 1e-28 for an integer `v`; for a non-integer `v` an error of at most `64 ε (abs(f) + κ)` in both types, `κ` being the condition number (see the function) |
 //! | `legendre_p(n, z)` | [`legendre_p`] | 2e-29 |
 //! | `assoc_legendre_p(n, m, z)` (`branch_cut` 2 and 3, `norm`) | [`assoc_legendre_p`], [`assoc_legendre_p_norm`] | 1e-29 |
 //! | `sph_legendre_p(n, m, θ)` | [`sph_legendre_p`] | 1e-29 (relative accuracy of `sin θ`, an absolute 1e-32, next to multiples of `π` for `m != 0`) |
@@ -3404,20 +3404,18 @@ pub fn eval_genlaguerre<T: Real>(n: T, alpha: T, x: T) -> T {
 /// `sin(πv) > 0`) or `+∞`. For `abs(x) > 1` xsf's series is not meaningful: the
 /// result is NaN for `m != 0`, and `P_v(x)` for `m = 0` and an integer degree.
 ///
-/// `f64` is xsf's: for an integer degree the explicit sum of DLMF 14.3.4 and 15.2.4
-/// with the recurrence of DLMF 14.10.3 above degree 2, for a non-integer degree
-/// the hypergeometric series (stopped at `1e-14`) or the digamma expansion of DLMF
-/// 14.3.5 for `x < -0.35`. Next to a zero of the function (`x` near 0 for an odd
-/// degree), the sum `1 + r` loses all digits: `pmv(0, 1, 1e-15)` has a relative
-/// error of 10%, and `1e-30` gives `-0` (`docs/upstream-issues.md`).
+/// For a degree that is not an integer and `abs(x) < 1`, both types evaluate DLMF 14.3.1 with
+/// the hypergeometric function continued along its differential equation, so that nothing cancels
+/// next to an integer degree or for `x < 0`. The error is at most `64 ε (abs(f) + κ)`, where `κ =
+/// abs(v ∂f/∂v) + abs(x ∂f/∂x)` is the effect of rounding `v` and `x` (`ε = 2^-52`, `2^-104` for
+/// `Df64`). The work is proportional to the degree; beyond about a million the result is NaN.
 ///
-/// `Df64` evaluates an integer degree and order by the recurrence of
-/// [`assoc_legendre_p`] (`P_n(x)` for `m = 0`), which has no such loss, with
-/// the sign convention and the NaN of xsf; any other degree takes the `f64` kernel, with the
-/// accuracy of xsf's `lpmv`: about 3e-13 on the xsref points, and worse next to a zero of
-/// the function by its condition number. For example `pmv(-6, 39.5642498749246,
-/// -0.43842672603356236)` has a relative error of 9e-12 (condition numbers `d ln P / d ln v`
-/// of 8.5e4 and `d ln P / d ln x` of 2.0e4; SciPy 1.16.3 gives the same value).
+/// An integer degree is a finite sum. `Df64`, and `f64` for `m < 0`, evaluate it by the recurrence
+/// of [`assoc_legendre_p`] (`P_n(x)` for `m = 0`), with the sign convention and the NaN of xsf.
+/// `f64` for `m >= 0` is xsf's: the explicit sum of DLMF 14.3.4 and 15.2.4 with the recurrence of
+/// DLMF 14.10.3 above degree 2. Next to a zero of the function (`x` near 0 for an odd degree) that
+/// sum `1 + r` loses all digits: `pmv(0, 1, 1e-15)` has a relative error of 10%, and `1e-30` gives
+/// `-0` (`docs/upstream-issues.md`).
 ///
 /// # Examples
 ///
@@ -3429,13 +3427,21 @@ pub fn eval_genlaguerre<T: Real>(n: T, alpha: T, x: T) -> T {
 /// assert!((v + 1.5 * 3.0_f64.sqrt() / 2.0 * 1.0).abs() < 1e-14);
 /// ```
 pub fn pmv<T: Real>(m: T, v: T, x: T) -> T {
-    let kernel = || xsf::specfun::pmv(m.approx_f64(), v.approx_f64(), x.approx_f64());
+    if let Some(r) = generic::legendre::pmv_real(m, v, x) {
+        return r;
+    }
+    let kernel = || {
+        k64(xsf::specfun::pmv(
+            m.approx_f64(),
+            v.approx_f64(),
+            x.approx_f64(),
+        ))
+    };
     match T::STRATEGY {
-        Strategy::F64Kernels => k64(kernel()),
-        Strategy::Adaptive => match generic::legendre::pmv_int(m, v, x) {
-            Some(r) => r,
-            None => k64(kernel()),
-        },
+        // xsf divides two Gamma functions for a negative order; they overflow from
+        // `v + abs(m)` of about 170.
+        Strategy::F64Kernels if m >= T::zero() => kernel(),
+        _ => generic::legendre::pmv_int(m, v, x).unwrap_or_else(kernel),
     }
 }
 
