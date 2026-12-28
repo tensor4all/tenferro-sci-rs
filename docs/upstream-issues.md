@@ -3404,3 +3404,35 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
 - **Here:** `tnc::minimize_numerical` and `tnc::fmin_tnc` do not differentiate along a fixed
   coordinate and set its gradient component to 0, so both converge (#356,
   `tests/tnc_reference.rs`).
+
+## scipy/xsf: complex `riemann_zeta` is wrong next to `1 + 2 pi i k/ln 2` and to the pole, and for `40 < |Im z| <= 50`
+
+- **Affects:** xsf `92888e60c07b78ee6c6709b1d50a4f6079abf43d` (`zeta.h`, `zeta_borwein`,
+  `zeta_right_halfplane`) and SciPy 1.16.3 (`zeta` of a complex argument).
+- **Cause:** for `|Im z| <= 50` xsf uses Borwein's algorithm with 50 terms.
+  (1) It ends with a division by `1 - 2^(1-z)`, which vanishes at `z = 1 + 2 pi i k/ln 2`
+  (`|Im z|` = 9.06, 18.13, 27.19, 36.26, 45.32), where the alternating sum vanishes too, and loses
+  its digits next to the pole `z = 1`. The reflection formula carries the error to `Re z = 0`.
+  (2) Its truncation error grows like `e^(pi |Im z|/2)`.
+- **Evidence** (mpmath 1.3.0 and Arb, which agree):
+
+  | `z` | SciPy 1.16.3 | value |
+  |---|---|---|
+  | `1+9.064720283654388i` | `0.845192-0.690385i` | `1.346580+0.109883i` |
+  | `1.0000000001+1e-10i` | `5000000000.6-4999995810.1i` | `5000000000.6-4999999586.3i` |
+  | `0.5+49.75i` | `0.016118059080-0.029425220628i` | `0.016118064149-0.029425217532i` |
+
+- **Upstream:** not reported.
+- **Here:** Euler-Maclaurin summation, which xsf uses above 50, is used for `|Im z| > 34` with
+  `Re z < 7` and where `|1 - 2^(1-z)| < 1/4` (#354, `tests/complex_lambertw_zeta.rs`).
+
+## scipy/xsf: the complex `lambertw` is NaN at the `f64` nearest `-1/e` and loses digits around it
+
+- **Affects:** xsf `92888e60c07b78ee6c6709b1d50a4f6079abf43d` (`lambertw.h`, complex) and SciPy
+  1.16.3.
+- **Cause:** Halley's iteration on `w e^w - z`, which has a double root at the branch point.
+- **Evidence:** `lambertw(-0.36787944117144233, k)` is NaN for `k = 0` and `-1`; the values are
+  `-1 +- 8.22008e-9i` (mpmath 1.3.0 and Newton's method for `W + 1`).
+- **Upstream:** scipy/scipy#24770.
+- **Here:** next to the branch point `W + 1` is computed from `sqrt(2 (e z + 1))`, with `z + 1/e`
+  formed exactly, in `f64` and `Df64` (#354, `tests/complex_lambertw_zeta.rs`).

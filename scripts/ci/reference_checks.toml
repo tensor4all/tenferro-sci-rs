@@ -115,6 +115,17 @@ paths = [
 ]
 
 [[check]]
+id = "complex-lambertw-zeta"
+name = "complex lambertw and riemann_zeta reference data (mpmath)"
+timeout_minutes = 15
+commands = [
+  "uv run scripts/gen_complex_lambertw_zeta.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/complex_lambertw_zeta.csv",
+]
+
+[[check]]
 id = "incomplete-beta"
 name = "incomplete beta reference data (SciPy 1.16.3)"
 timeout_minutes = 25
