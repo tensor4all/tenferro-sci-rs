@@ -75,10 +75,10 @@ pub(crate) fn binom_degree<T: Real>(v: T, a1: T) -> Sc<T> {
     }
     let n = v.floor().max(T::zero());
     let f = v - n;
-    let mut s = Sc {
+    let mut s = normalized(Sc {
         m: div(poch(a1, f), gamma(f + one)),
         e: 0,
-    };
+    });
     // Stirling's series needs `Γ(f + most + a1)` at a large argument.
     let most = PRODUCT_MAX + (-a1).approx_f64().max(0.0).ceil();
     let nf = n.approx_f64().min(most);
@@ -327,7 +327,7 @@ fn genlaguerre_far<T: Real>(v: T, a: T, y: T) -> Option<Sc<T>> {
             break;
         }
     }
-    let power = product(exp_scaled(v * y.ln()), Sc { m: sum, e: 0 });
+    let power = product(exp_scaled(v * super::ln(y)), Sc { m: sum, e: 0 });
     let rgamma = if v > -one {
         exp_scaled(-lgamma(v + one))
     } else {

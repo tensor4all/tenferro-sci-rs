@@ -88,6 +88,7 @@ where they pin a boundary. A random sweep complements this set.
   | `carlson_scaling.rs` | none | Every test checks `f64`; the `Df64` half of each needs the feature. |
   | `carlson_ratchet.rs` | `df64_homogeneity`, `df64_homogeneity_beyond_spread_600`, `df64_reference_table` | `Df64` only, as before #30. |
   | `orthogonal.rs` | `integer_degree_df64_matches_mpmath`, `real_degree_df64_matches_mpmath`, `legendre_functions_df64_match_mpmath`, `pmv_real_degree_df64_matches_mpmath`, `second_kind_df64_matches_mpmath`, `df64_second_kind_backward_recurrence_is_consistent` | Their tolerances (1e-29 to 2e-29) and checks are statements about `Df64`. The other tests run their `f64` halves; `special_values_match_scipy`, `f64_limits_are_the_documented_ones` and `legendre_p_matches_the_legendre_polynomial_rows` gate only their `Df64` blocks. |
+  | `orthogonal_integer_degree.rs` (#350) | `df64_matches_mpmath` | Its tolerances are multiples of `2^-104`. |
   | `orthogonal_real_degree.rs` (#349) | `df64_matches_mpmath`, `special_degrees_and_ends_df64` | Their tolerances (multiples of `2^-104`) and the rows with a nonzero low word are statements about `Df64`; the other tests run without the feature. |
   | `pmv_degree.rs` (#351) | `df64_matches_mpmath` | Its tolerances are multiples of `2^-104`. |
   | `xsf_orthogonal.rs` | none | Every test runs its `f64` case; `for_both!` adds the `Df64` case. |

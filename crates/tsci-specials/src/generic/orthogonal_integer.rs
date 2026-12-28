@@ -1,0 +1,494 @@
+//! Jacobi, Gegenbauer and Laguerre polynomials of integer degree where the plain three-term
+//! recurrences of [`orthogonal`](super::orthogonal) are not enough, precision-adaptive.
+//!
+//! * [`jacobi`], [`gegenbauer`] and [`genlaguerre`] in difference form: with `p_k` the polynomial
+//!   divided by its value at the end of the interval and `d_k = p_k - p_(k-1)`, the recurrences of
+//!   DLMF 18.9 become `d_(k+1) = A_k p_k + B_k d_k`, which is the more accurate form next to that
+//!   end. This is the algorithm of xsf (`eval_jacobi_l`, `eval_gegenbauer_l`, `eval_genlaguerre_l`
+//!   of `include/xsf/orthogonal_eval.h`), written again here with a binary exponent, so that
+//!   neither the normalized value nor the normalization can leave the range of `f64` while the
+//!   result is representable. Used for parameters above `-1`, for Gegenbauer and Laguerre only in
+//!   `f64`.
+//! * For `alpha` or `beta` below `-1` the recurrence in the degree is unstable, in both types. The
+//!   polynomial is then evaluated from its differential equation
+//!   ([`regular_solution`](super::regular_solution)), or from an explicit sum where that does not
+//!   cancel. Where the parameters are so far below `-1` that the recurrence is
+//!   stable up to the degree, it is kept. A parameter that is a negative integer `-k`
+//!   with `k <= n` is reduced first by
+//!   `C(n, k) P_n^(-k,b)(x) = C(n + b, k) ((x - 1)/2)^k P_(n-k)^(k,b)(x)`
+//!   (Szego, Orthogonal Polynomials, 4.22.2), and by its mirror image for `beta`.
+//!
+//! The argument of the Jacobi polynomials is `x` with the pair `z = (1 - x)/2`, `w = (1 + x)/2`. Next to
+//! `x = 0`, and for parameters above `-1` (`-1/2` for Gegenbauer), the recurrence in `x` itself is used.
+
+use super::orthogonal::{recur, Sc};
+use super::orthogonal_real::{binom_degree, halves, normalized, product};
+use super::regular_solution::{hyp2f1_negative, hyp2f1_unit};
+use super::{ldexp, mul};
+use crate::real::{k, Real};
+
+fn two<T: Real>() -> T {
+    k::<T>(2.0)
+}
+
+/// `p_n` from `p_0 = 1`, `d_0 = 0` and `d_(j+1) = A_j p_j + B_j d_j`, `p_(j+1) = p_j + d_(j+1)`,
+/// where `step(j) = (A_j, B_j)`.
+fn differences<T: Real>(n: i64, step: impl Fn(T) -> (T, T)) -> Sc<T> {
+    let (mut p, mut d, mut e) = (T::one(), T::zero(), 0_i64);
+    for j in 0..n {
+        let (a, b) = step(k::<T>(j as f64));
+        d = mul(a, p) + mul(b, d);
+        p = p + d;
+        let big = p.abs().max(d.abs()).approx_f64();
+        if big.is_finite() && big != 0.0 && !(2.0_f64.powi(-200)..=2.0_f64.powi(200)).contains(&big)
+        {
+            let ex = big.log2().floor() as i32;
+            p = ldexp(p, -ex);
+            d = ldexp(d, -ex);
+            e += i64::from(ex);
+        }
+    }
+    Sc { m: p, e }
+}
+
+/// `prod_(j=1..m) f (n + b - m + j) / (n - m + j)`, that is `f^m C(n + b, m) / C(n, m)`.
+fn binom_ratio_power<T: Real>(n: i64, b: T, m: i64, f: T) -> Sc<T> {
+    let mut s = Sc { m: T::one(), e: 0 };
+    for j in 1..=m {
+        let i = k::<T>((n - m + j) as f64);
+        s = product(
+            s,
+            Sc {
+                m: mul(f, (i + b) / i),
+                e: 0,
+            },
+        );
+        s = normalized(s);
+    }
+    s
+}
+
+/// `m` if `a` is the negative integer `-m` with `m <= n`.
+fn negative_integer<T: Real>(a: T, n: i64) -> Option<i64> {
+    let af = a.approx_f64();
+    (a <= -T::one() && a == a.floor() && -af <= n as f64).then_some(-af as i64)
+}
+
+/// The polynomial `2F1(-n, b; c; z)` for `z <= w = 1 - z`, where `c` is not an integer in
+/// `(-n, 0]`.
+fn gauss<T: Real>(n: T, b: T, c: T, z: T, w: T) -> Sc<T> {
+    if z > T::zero() {
+        hyp2f1_unit(-n, b, c, z, w)
+    } else if z == T::zero() {
+        Sc { m: T::one(), e: 0 }
+    } else {
+        hyp2f1_negative(-n, b, c, -z)
+    }
+}
+
+/// Largest degree for which the explicit sums are tried for a parameter above [`FAR_BELOW`].
+const SUM_MAX: i64 = 64;
+
+/// A sum is taken at once up to this cancellation, see [`Sum`].
+const SMALL_CANCELLATION: f64 = 8.0;
+
+/// Largest cancellation of a sum where no other method is accurate. The result is NaN beyond it.
+const LARGEST_CANCELLATION: f64 = 4096.0;
+
+/// The continuation along the differential equation from an end of the interval is accurate for a
+/// parameter down to this value there. For a parameter `a` below `-1` the second solution grows like
+/// the power `-a` of the distance from the end, and rounding errors with it.
+const FAR_BELOW: f64 = -10.0;
+
+/// A sum with its cancellation: the sum of the absolute terms over `abs(f) + abs(x df/dx)`.
+struct Sum<T> {
+    f: Sc<T>,
+    cancellation: f64,
+}
+
+impl<T: Real> Sum<T> {
+    /// The terms `j = 0..=n`, from the first one and `ratio(j)`, term `j + 1` over term `j`.
+    /// `weight(j)` is `x d/dx` of the logarithm of term `j`; a term without a weight is left out.
+    fn new(first: Sc<T>, n: i64, ratio: impl Fn(T) -> T, weight: impl Fn(T) -> Option<T>) -> Self {
+        let mut t = normalized(first);
+        let (mut f, mut size, mut slope, mut e) = (T::zero(), 0.0, 0.0, t.e);
+        for j in 0..=n {
+            let jt = k::<T>(j as f64);
+            if t.e > e {
+                let shift = (e - t.e).max(-2000) as i32;
+                f = ldexp(f, shift);
+                size = ldexp(size, shift);
+                slope = ldexp(slope, shift);
+                e = t.e;
+            }
+            if let (Some(w), true) = (weight(jt), t.e - e > -300) {
+                let m = ldexp(t.m, (t.e - e) as i32);
+                f = f + m;
+                size += m.approx_f64().abs();
+                slope += m.approx_f64() * w.approx_f64();
+            }
+            if j < n {
+                t = normalized(product(t, Sc { m: ratio(jt), e: 0 }));
+                if t.m == T::zero() {
+                    break;
+                }
+            }
+        }
+        Sum {
+            f: Sc { m: f, e },
+            cancellation: size / (f.approx_f64().abs() + slope.abs()),
+        }
+    }
+}
+
+/// The first of `sums` that hardly cancels; otherwise the best one and `false`.
+fn best_sum<T: Real>(sums: &[&dyn Fn() -> Sum<T>]) -> (Sc<T>, bool) {
+    let mut best = Sum {
+        f: Sc { m: T::nan(), e: 0 },
+        cancellation: LARGEST_CANCELLATION,
+    };
+    for s in sums {
+        let s = s();
+        if s.cancellation <= best.cancellation {
+            best = s;
+        }
+        if best.cancellation <= SMALL_CANCELLATION {
+            return (best.f, true);
+        }
+    }
+    (best.f, false)
+}
+
+/// `s x^n`.
+fn times_power<T: Real>(s: Sc<T>, x: T, n: i64) -> Sc<T> {
+    (0..n).fold(s, |s, _| normalized(product(s, Sc { m: x, e: 0 })))
+}
+
+/// `(-1)^n s`.
+fn alternate<T: Real>(n: i64, s: Sc<T>) -> Sc<T> {
+    Sc {
+        m: if n % 2 == 0 { s.m } else { -s.m },
+        e: s.e,
+    }
+}
+
+/// `P_n^(alpha,beta)` by DLMF 18.5.7, the powers of `z`.
+fn jacobi_sum_at_end<T: Real>(n: i64, alpha: T, beta: T, z: T, w: T) -> Sum<T> {
+    let (one, nt) = (T::one(), k::<T>(n as f64));
+    let (a1, x) = (alpha + one, w - z);
+    let b = nt + alpha + beta + one;
+    Sum::new(
+        binom_degree(nt, a1),
+        n,
+        |j| (j - nt) / (j + one) * ((b + j) / (a1 + j)) * z,
+        |j| {
+            Some(if j == T::zero() {
+                j
+            } else {
+                -j * x / (two::<T>() * z)
+            })
+        },
+    )
+}
+
+/// `P_n^(alpha,beta)` by DLMF 18.5.8, `sum_m C(n + alpha, m) C(n + beta, n - m) (-z)^(n-m) w^m`, for
+/// `z != 0`.
+fn jacobi_sum_between<T: Real>(n: i64, alpha: T, beta: T, z: T, w: T) -> Sum<T> {
+    let (one, nt) = (T::one(), k::<T>(n as f64));
+    let (r, hx) = (w / z, (w - z) / two::<T>());
+    Sum::new(
+        times_power(binom_degree(nt, beta + one), -z, n),
+        n,
+        |m| -(nt + alpha - m) / (m + one) * ((nt - m) / (beta + one + m)) * r,
+        |m| Some(hx * (m / w - (nt - m) / z)),
+    )
+}
+
+/// Whether the recurrence in the degree is stable up to `n` although `alpha` or `beta` is below
+/// `-1`: neither is in `[-n, -1]` and `2 n + alpha + beta < 0`. No divisor of the recurrence
+/// vanishes then, and `P_n` is its dominant solution for `x >= 0`.
+fn stable_below<T: Real>(n: i64, alpha: T, beta: T) -> bool {
+    let nt = k::<T>(n as f64);
+    let outside = |a: T| a > -T::one() || a < -nt;
+    outside(alpha) && outside(beta) && two::<T>() * nt + alpha + beta < T::zero()
+}
+
+/// [`jacobi`] for `z <= w`, a parameter below `-1` and no parameter that is an integer in `[-n, -1]`.
+fn jacobi_below<T: Real>(n: i64, alpha: T, beta: T, z: T, w: T) -> Sc<T> {
+    let far = |a: T| a.approx_f64() < FAR_BELOW;
+    if z != T::zero() && (n <= SUM_MAX || far(alpha) || far(beta)) {
+        let (f, accurate) = best_sum(&[
+            &|| {
+                // The ratio `w / z` would lose its low word.
+                if z.abs().approx_f64() < 2.0_f64.powi(-300) {
+                    jacobi_sum_at_end(n, alpha, beta, z, w)
+                } else {
+                    jacobi_sum_between(n, alpha, beta, z, w)
+                }
+            },
+            &|| jacobi_sum_at_end(n, alpha, beta, z, w),
+            &|| {
+                let s = jacobi_sum_at_end(n, beta, alpha, w, z);
+                Sum {
+                    f: alternate(n, s.f),
+                    ..s
+                }
+            },
+        ]);
+        // For `x > 1` only the end `x = 1` can be the start of the continuation.
+        if accurate || (far(alpha) && (far(beta) || z < T::zero())) {
+            return f;
+        }
+    }
+    let nt = k::<T>(n as f64);
+    let from_end = |a: T, b: T, z: T, w: T| {
+        let a1 = a + T::one();
+        product(binom_degree(nt, a1), gauss(nt, nt + b + a1, a1, z, w))
+    };
+    if far(alpha) && z > T::zero() {
+        alternate(n, from_end(beta, alpha, w, z))
+    } else {
+        from_end(alpha, beta, z, w)
+    }
+}
+
+/// Where `abs(x)` is below this, a recurrence in `x` itself is used: `1 - x` rounds `x`.
+const MIDDLE: f64 = 0.25;
+
+/// `P_n^(alpha,beta)(x)` for `alpha`, `beta > -1` by DLMF 18.9.2, with the divisors formed from
+/// `(alpha + 1) + (beta + 1)`, which may be tiny.
+fn jacobi_middle<T: Real>(n: i64, alpha: T, beta: T, x: T) -> Sc<T> {
+    let one = T::one();
+    let s = (alpha + one) + (beta + one);
+    let (sum, difference) = (alpha + beta, alpha - beta);
+    recur(n, one, (difference + mul(s, x)) / two::<T>(), |j, pm, p| {
+        let t = two::<T>() * (j - one) + s;
+        let r = one / (two::<T>() * (j + one) * ((j - one) + s));
+        let slope = mul((t + one) * (t + two::<T>()) * r, x);
+        let shift = (t + one) * r * difference * (sum / t);
+        let back = two::<T>() * r * (j + alpha) * ((j + beta) / t) * (t + two::<T>());
+        mul(slope + shift, p) - mul(back, pm)
+    })
+}
+
+/// `P_n^(alpha,beta)(x)` for finite arguments and `n >= 0`, as a scaled value.
+pub(crate) fn jacobi<T: Real>(n: i64, alpha: T, beta: T, x: T, z: T, w: T) -> Sc<T> {
+    let one = T::one();
+    if n == 0 {
+        return Sc { m: one, e: 0 };
+    }
+    if z > w {
+        // P_n^(a,b)(-x) = (-1)^n P_n^(b,a)(x)
+        return alternate(n, jacobi(n, beta, alpha, -x, w, z));
+    }
+    if alpha > -one && beta > -one && x.abs().approx_f64() < MIDDLE {
+        return jacobi_middle(n, alpha, beta, x);
+    }
+    if let Some(m) = negative_integer(alpha, n) {
+        let r = jacobi(n - m, -alpha, beta, x, z, w);
+        return product(binom_ratio_power(n, beta, m, -z), r);
+    }
+    if let Some(m) = negative_integer(beta, n) {
+        let r = jacobi(n - m, alpha, -beta, x, z, w);
+        return product(binom_ratio_power(n, alpha, m, w), r);
+    }
+    let (a1, nt) = (alpha + one, k::<T>(n as f64));
+    let ab = alpha + beta;
+    if n == 1 {
+        return Sc {
+            m: a1 - mul(ab + two::<T>(), z),
+            e: 0,
+        };
+    }
+    if (alpha < -one || beta < -one) && !stable_below(n, alpha, beta) {
+        return jacobi_below(n, alpha, beta, z, w);
+    }
+    let p = differences(n, |j| {
+        if j == T::zero() {
+            return (-(ab + two::<T>()) * z / a1, T::zero());
+        }
+        let t = two::<T>() * j + ab;
+        let den = (j + a1) * (j + ab + one);
+        (
+            -(t + one) * (t + two::<T>()) / den * z,
+            j / (j + a1) * ((j + beta) / (j + ab + one)) * ((t + two::<T>()) / t),
+        )
+    });
+    product(binom_degree(nt, a1), p)
+}
+
+/// `C_n^(alpha)(x)` for `alpha = 1/2 - m` and `2 m <= n`, where it has a zero of order `m` at
+/// `x = 1`: `prod_(j=1..m) (2 j - 1)^2 (1 - x^2) / ((n - 2 j + 2)(n - 2 j + 1)) C_(n-2m)^(1/2+m)(x)`, by
+/// comparing the leading coefficients.
+fn gegenbauer_half_integer<T: Real>(n: i64, m: i64, x: T) -> Sc<T> {
+    let int = |j: i64| k::<T>(j as f64);
+    let w = mul(T::one() - x, T::one() + x);
+    let mut s = Sc { m: T::one(), e: 0 };
+    for j in 1..=m {
+        let odd = int(2 * j - 1);
+        let f = mul(odd / int(n - 2 * j + 2), odd / int(n - 2 * j + 1));
+        s = normalized(product(s, Sc { m: mul(f, w), e: 0 }));
+    }
+    let (n, alpha) = (n - 2 * m, int(m) + k::<T>(0.5));
+    // The recurrence in `x - 1` loses the digits of a small `x`.
+    let r = if n > 0 && x.approx_f64() < 0.5 {
+        gegenbauer_from_zero(n, alpha, x)
+    } else {
+        gegenbauer_scaled(n, alpha, x)
+    };
+    product(s, r)
+}
+
+/// `C_n^(alpha)(x)` for `abs(x) < 1` and an `alpha` that is not an integer in `[-n, 0]`:
+/// `(-1)^k C(k + alpha - 1, k) 2F1(-k, k + alpha; 1/2; x^2)` for `n = 2 k`, and
+/// `(-1)^k 2 alpha x C(k + alpha, k) 2F1(-k, k + alpha + 1; 3/2; x^2)` for `n = 2 k + 1` (DLMF 18.5.10
+/// summed from its last term). The polynomial dominates the other solution from `x = 0` towards
+/// `x = 1`, and a small `x` is not rounded into `1 - x`.
+pub(crate) fn gegenbauer_from_zero<T: Real>(n: i64, alpha: T, x: T) -> Sc<T> {
+    let one = T::one();
+    let kt = k::<T>((n / 2) as f64);
+    let (z, w) = (mul(x, x), mul(one - x, one + x));
+    let r = if n % 2 == 0 {
+        let f = gauss(kt, kt + alpha, k::<T>(0.5), z, w);
+        product(binom_degree(kt, alpha), f)
+    } else {
+        let a = alpha + one;
+        let f = gauss(kt, kt + a, k::<T>(1.5), z, w);
+        let x = normalized(Sc { m: x, e: 0 });
+        let m = mul(two::<T>() * alpha, x.m);
+        product(Sc { m, e: x.e }, product(binom_degree(kt, a), f))
+    };
+    alternate(n / 2, r)
+}
+
+/// `C_n^(alpha)(x) = (alpha)_n / n! (2 x)^n 2F1(-n/2, (1 - n)/2; 1 - n - alpha; 1/x^2)` (DLMF 18.5.10)
+/// for `x > 1` and an `alpha` that is not an integer.
+fn gegenbauer_from_infinity<T: Real>(n: i64, alpha: T, x: T) -> Sc<T> {
+    let (one, half, nt) = (T::one(), k::<T>(0.5), k::<T>(n as f64));
+    let y = one / x;
+    let w = mul(mul(x - one, y), one + y);
+    let s = times_power(binom_degree(nt, alpha), two::<T>() * x, n);
+    let (a, b) = (-half * nt, half * (one - nt));
+    product(s, hyp2f1_unit(a, b, one - nt - alpha, mul(y, y), w))
+}
+
+/// `C_n^(alpha)(x)` in powers of `x - 1` (DLMF 18.5.9), for `2 alpha <= -1` and
+/// `n >= -alpha`. For a half-integer `alpha` with `n <= -2 alpha` it is the limit in `alpha`: the zero
+/// of `(n + 2 alpha)_j` for `j > -n - 2 alpha` cancels half of the one of `(alpha + 1/2)_j`.
+fn gegenbauer_sum_at_one<T: Real>(n: i64, alpha: T, x: T) -> Sum<T> {
+    let (one, nt) = (T::one(), k::<T>(n as f64));
+    let a2 = two::<T>() * alpha;
+    let (b, c, t) = (nt + a2, alpha + k::<T>(0.5), (x - one) / two::<T>());
+    let half_integer = c == c.floor();
+    Sum::new(
+        binom_degree(nt, a2),
+        n,
+        |j| {
+            let nonzero = |f: T, instead: T| if f == T::zero() { instead } else { f };
+            let (num, den) = if half_integer {
+                (nonzero(b + j, two()), nonzero(c + j, one))
+            } else {
+                (b + j, c + j)
+            };
+            (nt - j) / (j + one) * (num / den) * t
+        },
+        |j| {
+            if half_integer && j > -b && j <= -c {
+                None
+            } else if j == T::zero() {
+                Some(j)
+            } else {
+                Some(j * x / (x - one))
+            }
+        },
+    )
+}
+
+/// `C_n^(alpha)(x)` in powers of `x` from the highest one (DLMF 18.5.10), for an `alpha` that is not an
+/// integer.
+fn gegenbauer_sum_of_powers<T: Real>(n: i64, alpha: T, x: T) -> Sum<T> {
+    let (one, nt, x2) = (T::one(), k::<T>(n as f64), two::<T>() * x);
+    Sum::new(
+        times_power(binom_degree(nt, alpha), x2, n),
+        n / 2,
+        |l| {
+            let i = nt - two::<T>() * l;
+            -(i / x2) * ((i - one) / x2) / ((alpha + (nt - l - one)) * (l + one))
+        },
+        |l| Some(nt - two::<T>() * l),
+    )
+}
+
+/// `C_n^(alpha)(x)` for `n >= 0`, `0 <= x < 2^500` and `alpha != 0`.
+pub(crate) fn gegenbauer<T: Real>(n: i64, alpha: T, x: T) -> T {
+    gegenbauer_scaled(n, alpha, x).value()
+}
+
+fn gegenbauer_scaled<T: Real>(n: i64, alpha: T, x: T) -> Sc<T> {
+    let one = T::one();
+    if n == 0 {
+        return Sc { m: one, e: 0 };
+    }
+    let (a2, nt) = (two::<T>() * alpha, k::<T>(n as f64));
+    if a2 <= -one {
+        let half_integer = a2 == a2.floor() && alpha != alpha.floor();
+        if a2 == a2.floor() && a2 > -nt {
+            if !half_integer {
+                return Sc { m: T::zero(), e: 0 };
+            }
+            let m = (k::<T>(0.5) - alpha).approx_f64() as i64;
+            return gegenbauer_half_integer(n, m, x);
+        }
+        if x < one {
+            // Next to `x = 1` the polynomial may be much smaller than inside, for an `alpha` next to
+            // a half-integer: take the series there, up to where it starts to cancel.
+            let (b, c) = (nt + a2, alpha + k::<T>(0.5));
+            let size = (nt * b / two::<T>() * (one - x)).abs().approx_f64();
+            if nt >= -alpha && !half_integer && size <= 1.0 + c.abs().approx_f64() {
+                let s = gegenbauer_sum_at_one(n, alpha, x);
+                if s.cancellation <= SMALL_CANCELLATION {
+                    return s.f;
+                }
+            }
+            return gegenbauer_from_zero(n, alpha, x);
+        }
+        // Up to the degree `-alpha` the recurrence is stable.
+        if nt >= -alpha {
+            let far = alpha.approx_f64() < FAR_BELOW;
+            if x > one && (n <= SUM_MAX || far) {
+                let at_one = || gegenbauer_sum_at_one(n, alpha, x);
+                let powers = || gegenbauer_sum_of_powers(n, alpha, x);
+                let (f, accurate) = if alpha == alpha.floor() {
+                    best_sum(&[&at_one])
+                } else {
+                    best_sum(&[&at_one, &powers])
+                };
+                if accurate || far {
+                    return f;
+                }
+            }
+            if half_integer && x > one {
+                // `alpha + 1/2` is a pole of the series at `x = 1`.
+                return gegenbauer_from_infinity(n, alpha, x);
+            }
+            let (z, w) = halves(x);
+            let f = gauss(nt, nt + a2, alpha + k::<T>(0.5), z, w);
+            return product(binom_degree(nt, a2), f);
+        }
+    }
+    let p = differences(n, |j| {
+        if j == T::zero() {
+            return (x - one, T::zero());
+        }
+        let den = j + a2;
+        (two::<T>() * (j + alpha) / den * (x - one), j / den)
+    });
+    product(binom_degree(nt, a2), p)
+}
+
+/// `L_n^(alpha)(x)` for `n >= 0` and `alpha > -1`.
+pub(crate) fn genlaguerre<T: Real>(n: i64, alpha: T, x: T) -> T {
+    let a1 = alpha + T::one();
+    let p = differences(n, |j| (-x / (j + a1), j / (j + a1)));
+    product(binom_degree(k::<T>(n as f64), a1), p).value()
+}
