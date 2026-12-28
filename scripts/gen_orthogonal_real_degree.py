@@ -20,9 +20,12 @@ Tolerance, stated in the documentation of the functions: an error of at most
 effect of rounding them), `eps` = 2^-52 for f64 and 2^-104 for Df64. An
 integer-valued degree has no derivative in the degree here and takes the
 integer-degree functions, whose f64 kernels are less accurate: 1e-12 times
-`|f| + kappa` is allowed in f64.
+`|f| + kappa` is allowed in f64. At the end `x = -1` the derivative in `x` does
+not exist and is left out of `kappa`. For `x > 1` the path from 1 to `x` has the
+length `ln x`, and `|f|` counts `1 + ln x` times.
 
-Columns: function, a0, a1, a2, a3 (unused empty), ref_hi, ref_lo, tol_f64,
+Columns: function, a0, a1, a2, a3 (unused empty; `hi|lo` for a double-double
+argument), ref_hi, ref_lo, tol_f64 (empty for double-double arguments),
 tol_df64 (relative to the reference).
 """
 import argparse
@@ -103,7 +106,7 @@ def value(name, args):
             if last is not None and abs(v - last) <= mpf(10) ** -39 * abs(v):
                 return v
             last = v
-    raise SystemExit(f"no reference for {name}{args}")
+    raise ValueError(f"no reference for {name}{args}")
 
 
 def second_form(name, args, v):
@@ -149,25 +152,43 @@ def second_form(name, args, v):
     return abs(sum(terms)) / max(abs(u) for u in terms)
 
 
+def exact(a):
+    """The number of an argument, a float or a pair (hi, lo)."""
+    with mp.workprec(2000):
+        return mpf(a[0]) + mpf(a[1]) if isinstance(a, tuple) else mpf(a)
+
+
+def cell(a):
+    return "|".join(repr(float(p)) for p in a) if isinstance(a, tuple) else repr(float(a))
+
+
 def row(case):
-    name, args = case
+    name, given = case
+    args = [exact(a) for a in given]
+    pair = any(isinstance(a, tuple) for a in given)
     v = value(name, args)
-    with mp.workprec(2400 + 6 * int(min(abs(args[0]), 2000))):
+    # 300 bits for the step of the derivatives, and the cancellation of the series.
+    n, x = (float(abs(a)) for a in (args[0], args[-1]))
+    loss = 6 * math.sqrt(n * x) if "laguerre" in name and x < 1e6 else 6 * min(n, 2000)
+    with mp.workprec(900 + int(loss)):
         if second_form(name, args, v) > mpf(10) ** -30:
-            raise SystemExit(f"the second formula disagrees for {name}{args}")
-        integral = args[0] == math.floor(args[0]) and args[0] >= 0
+            raise ValueError(f"the second formula disagrees for {name}{args}")
+        integral = args[0] == mp.floor(args[0]) and args[0] >= 0
+        end = BASE_X.get(name, lambda x: x)(args[-1]) == -1
         h, kappa = mpf(2) ** -300, mpf(0)
-        for i in range(1 if integral else 0, len(args)):
+        for i in range(1 if integral else 0, len(args) - (1 if end else 0)):
             moved = [mpf(a) for a in args]
             moved[i] *= 1 + h
             kappa += abs(mp.re(FUNCTIONS[name](*moved)) - v) / h
         size = 1 + kappa / abs(v)
+        if "laguerre" not in name and args[-1] > 1:
+            size += mp.log(args[-1])
         tol64 = float(size * (mpf("1e-12") if integral else 64 * mpf(2) ** -52))
         toldd = float(size * 64 * mpf(2) ** -104)
         hi = float(v)
         lo = float(v - mpf(hi))
-    cells = [repr(float(a)) for a in args] + [""] * (4 - len(args))
-    return ",".join([name, *cells, repr(hi), repr(lo), f"{tol64:.3e}", f"{toldd:.3e}"])
+    cells = [cell(a) for a in given] + [""] * (4 - len(args))
+    return ",".join([name, *cells, repr(hi), repr(lo), "" if pair else f"{tol64:.3e}", f"{toldd:.3e}"])
 
 
 ISSUE = [
@@ -229,6 +250,39 @@ def cases():
     for n in (1024.5, 1025.5, 5000.5):
         out += [("eval_sh_jacobi", (n, 2.5, 1.25, 0.999)), ("eval_gegenbauer", (n, 1e-9, 0.999)),
                 ("eval_jacobi", (n, 30.0, 0.5, 0.999))]
+    # Laguerre at large negative arguments: the former early end of the path, the switch to the
+    # asymptotic series at 2 (|n| + |a| + 40)^2, and far beyond it.
+    for x in (-1030.0, -1100.0, -1500.0, -2000.0, -5202.0, -5203.0, -5204.0, -1e6, -1e12, -1e25):
+        out.append(("eval_genlaguerre", (10.5, 0.5, x)))
+    out += [("eval_genlaguerre", (-7.5, 0.25, -300.0)), ("eval_genlaguerre", (-7.5, 0.25, -1e5)),
+            ("eval_genlaguerre", (150.25, 3.5, -20000.0)), ("eval_genlaguerre", (30.5, -1.0 + 2.0**-53, 1200.0)),
+            ("eval_laguerre", (-0.5, -1e300)), ("eval_laguerre", (1.5, -1e155))]
+    # Negative degrees: near integers, integer parameters, both sides of 1024 factors.
+    for n in (-1.5, -2.0 - 1e-9, -180.5, -1023.5, -1026.5):
+        out += [("eval_jacobi", (n, 0.25, 0.75, 0.3)), ("eval_jacobi", (n, 2.0, 0.75, 0.3)),
+                ("eval_gegenbauer", (n, 0.6, 0.3))]
+    out += [("eval_genlaguerre", (-180.5, 0.25, 0.5)), ("eval_genlaguerre", (-1500.5, 3.0, 0.5)),
+            ("eval_legendre", (-3.0, 0.3))]
+    # The normalization alone, for a parameter far below -1.
+    out += [("eval_jacobi", (100.5, -600.25, 0.5, 1.0)), ("eval_jacobi", (1700.5, -40.25, 0.5, 1.0)),
+            ("eval_jacobi", (1000000.5, -40.25, 0.5, 1.0))]
+    # x = -1 with a finite value, also at a negative integer beta.
+    for n in (0.5, 2.5, 200.5, -3.25):
+        out += [("eval_jacobi", (n, 0.5, -0.25, -1.0)), ("eval_jacobi", (n, 0.5, -3.0, -1.0)),
+                ("eval_jacobi", (n, 1.5, -2.75, -1.0)), ("eval_jacobi", (n, 1.5, -2.625, -1.0)), ("eval_gegenbauer", (n, 0.25, -1.0)),
+                ("eval_gegenbauer", (n, -0.7, -1.0)), ("eval_sh_jacobi", (n, 1.75, 0.75, 0.0))]
+    # Large arguments, on both sides of 2^500, where the two powers of the solution are close too.
+    for x in (1e20, 3e150, 7e150, 1e200, 1e300):
+        out += [("eval_legendre", (0.5, x)), ("eval_legendre", (-0.5, x)), ("eval_legendre", (-0.4990234375, x)),
+                ("eval_jacobi", (0.75, 1.3, 2.4, x)), ("eval_gegenbauer", (-1.5, 0.6, x))]
+    # Double-double arguments.
+    tiny = 2.0**-60
+    out += [("eval_legendre", ((5.0, tiny), (0.5, tiny))), ("eval_jacobi", ((5.0, tiny), 0.5, 1.5, (0.5, -tiny))),
+            ("eval_jacobi", ((13.75, 2.0**-55), (0.25, 2.0**-58), (0.75, -(2.0**-57)), (-0.9, 2.0**-56))),
+            ("eval_jacobi", ((2.5, tiny), 0.5, (-0.25, tiny), -1.0)), ("eval_gegenbauer", ((19.75, tiny), (0.75, tiny), (-0.75, tiny))),
+            ("eval_genlaguerre", ((86.25, 2.0**-50), (0.5, tiny), (30.25, 2.0**-52))), ("eval_laguerre", ((49.75, 2.0**-52), (-38.5, 2.0**-52))),
+            ("eval_chebyt", ((13.75, 2.0**-55), (-0.9, 2.0**-56))), ("eval_chebyu", ((13.75, 2.0**-55), (-0.9, 2.0**-56))),
+            ("eval_sh_legendre", ((19.75, 2.0**-55), (0.125, 2.0**-59)))]
     # Fixed-seed sample over the classical domain, degrees -5 to 200.
     for name in FUNCTIONS:
         for _ in range(12):

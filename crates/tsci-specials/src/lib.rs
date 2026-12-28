@@ -3055,6 +3055,13 @@ pub fn eval_hermitenorm<T: Real>(n: i64, x: T) -> T {
 /// the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`). The work is proportional to the
 /// degree; beyond about `2^20` steps (a degree of about a million) the result is NaN.
 ///
+/// At `x = -1` the result is the finite value for `β < 0` and an infinity with the sign of the values
+/// next to it for `β >= 0`. At a negative integer `n` it is 0 unless `α` is an integer too.
+///
+/// `f64` with `α` or `β` below -0.999 takes xsf's hypergeometric kernel for an integer-valued `n`: the
+/// recurrence is inaccurate there (tensor4all/tenferro-sci-rs#350).
+/// For `x > 1` the term `abs(f)` in the bound counts `1 + ln x` times.
+///
 /// # Examples
 ///
 /// ```
@@ -3086,6 +3093,10 @@ pub fn eval_jacobi<T: Real>(n: T, alpha: T, beta: T, x: T) -> T {
 /// proportional to the degree; beyond about `2^20` steps (a degree of about a million) the result
 /// is NaN.
 ///
+/// As for [`eval_jacobi`], `f64` with `p - q` or `q - 1` below -0.999 takes xsf's hypergeometric
+/// kernel for an integer-valued `n`.
+/// For `x > 1` the term `abs(f)` in the bound counts `1 + ln x` times.
+///
 /// # Examples
 ///
 /// ```
@@ -3104,8 +3115,7 @@ pub fn eval_sh_jacobi<T: Real>(n: T, p: T, q: T, x: T) -> T {
     )
 }
 
-/// The Gegenbauer polynomial `C_n^(α)(x)` of real degree `n`; xsf takes the integer-degree
-/// recurrence for an integer-valued `n` below `1e10`.
+/// The Gegenbauer polynomial `C_n^(α)(x)` of real degree `n`.
 ///
 /// A non-negative integer-valued `n` is [`eval_gegenbauer_int`]. For any other `n` both types sum
 /// the series only where it does not cancel, and continue it to `x` along its differential
@@ -3113,6 +3123,10 @@ pub fn eval_sh_jacobi<T: Real>(n: T, p: T, q: T, x: T) -> T {
 /// arguments `p` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`). The work is
 /// proportional to the degree; beyond about `2^20` steps (a degree of about a million) the result
 /// is NaN.
+///
+/// At `x = -1` the result is the finite value for `α < 1/2` and an infinity with the sign of the
+/// values next to it for `α >= 1/2`.
+/// For `x > 1` the term `abs(f)` in the bound counts `1 + ln x` times.
 ///
 /// # Examples
 ///
@@ -3284,6 +3298,7 @@ pub fn eval_sh_chebyu<T: Real>(n: T, x: T) -> T {
 /// arguments `p` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`). The work is
 /// proportional to the degree; beyond about `2^20` steps (a degree of about a million) the result
 /// is NaN.
+/// For `x > 1` the term `abs(f)` in this bound counts `1 + ln x` times.
 ///
 /// # Examples
 ///
@@ -3308,6 +3323,7 @@ pub fn eval_legendre<T: Real>(n: T, x: T) -> T {
 /// arguments `p` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`). The work is
 /// proportional to the degree; beyond about `2^20` steps (a degree of about a million) the result
 /// is NaN.
+/// For `x > 1` the term `abs(f)` in this bound counts `1 + ln x` times.
 ///
 /// # Examples
 ///
@@ -3333,6 +3349,9 @@ pub fn eval_sh_legendre<T: Real>(n: T, x: T) -> T {
 /// proportional to the number of oscillations; beyond about `2^20` steps (a degree of about a
 /// million) the result is NaN.
 ///
+/// For `x < 0` the steps have a length of at most 2, unless `-x > 2 (abs(n) + 40)^2`, where
+/// an asymptotic series replaces them; the result is NaN for `-x > 2^21` below that bound.
+///
 /// # Examples
 ///
 /// ```
@@ -3357,6 +3376,9 @@ pub fn eval_laguerre<T: Real>(n: T, x: T) -> T {
 /// arguments `p` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`). The work is
 /// proportional to the number of oscillations; beyond about `2^20` steps (a degree of about a
 /// million) the result is NaN.
+///
+/// For `x < 0` the steps have a length of at most 2, unless `-x > 2 (abs(n) + abs(α) + 40)^2`, where
+/// an asymptotic series replaces them; the result is NaN for `-x > 2^21` below that bound.
 ///
 /// # Examples
 ///

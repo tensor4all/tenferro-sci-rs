@@ -1,5 +1,5 @@
 //! The hypergeometric functions `2F1(a, b; c; z)` for real `z < 1` and `1F1(a; c; x)` for
-//! `x > 0` at parameters where their power series cancel, precision-adaptive.
+//! real `x` at parameters where their power series cancel, precision-adaptive.
 //!
 //! Written from the differential equations DLMF 15.10.1 and 13.2.1; no code was translated.
 //! Both functions are the solution of a second-order equation that is regular at the origin.
@@ -17,7 +17,9 @@
 //! The work is proportional to the number of oscillations, that is to the degree. Beyond
 //! [`MAX_STEPS`] steps the result is NaN rather than an unbounded computation.
 
+use super::elementary::expm1;
 use super::orthogonal::Sc;
+use super::orthogonal_real::{exp_scaled, product};
 use crate::real::{k, Real};
 
 /// Longest path, in Taylor steps. One step covers a phase of about 2, so the largest degree is
@@ -226,10 +228,45 @@ pub(crate) fn hyp2f1_unit<T: Real>(a: T, b: T, c: T, z: T, w: T) -> Sc<T> {
     nan
 }
 
-/// `2F1(a, b; c; -y)` for `0 < y < 2^500` as a scaled value. `c` must not be zero or a negative
+/// `2F1(a, b; c; -y)` for `y > 0` as a scaled value. `c` must not be zero or a negative
 /// integer. NaN beyond [`MAX_STEPS`].
 pub(crate) fn hyp2f1_negative<T: Real>(a: T, b: T, c: T, y: T) -> Sc<T> {
-    let nan = Sc { m: T::nan(), e: 0 };
+    // From `far = 2^e` on the solution is `A y^(-a) + B y^(-b)`: the relative corrections are of the
+    // order `(abs(a) + abs(b) + abs(c))^2 / y`.
+    let size = (a.abs() + b.abs() + c.abs()).approx_f64() + 1.0;
+    let e = (16.0 * size * size / T::epsilon().approx_f64())
+        .log2()
+        .ceil();
+    // `y^2` has to stay in the range of the type.
+    if e.is_nan() || e >= 400.0 || y.approx_f64() <= e.exp2() {
+        if y.approx_f64() > 2.0_f64.powi(400) {
+            return Sc { m: T::nan(), e: 0 };
+        }
+        let s = negative_axis(a, b, c, y);
+        return Sc { m: s.y, e: s.e };
+    }
+    // With `r = max(-a, -b)`, `s = abs(a - b)` and `t = ln(y / far)` it is
+    // `e^(r t) (f + (y f' - r f) (1 - e^(-s t)) / s)`, from the values at `far`.
+    let far = k::<T>(e.exp2());
+    let f = negative_axis(a, b, c, far);
+    let t = super::ldexp(y, -(e as i32)).ln();
+    let (r, s) = ((-a).max(-b), (a - b).abs());
+    let fade = if s == T::zero() {
+        t
+    } else {
+        -expm1(-s * t) / s
+    };
+    let m = f.y - (far * f.d + r * f.y) * fade;
+    product(exp_scaled(r * t), Sc { m, e: f.e })
+}
+
+/// The state of `2F1(a, b; c; z)` at `z = -y`, `0 < y <= 2^400`.
+fn negative_axis<T: Real>(a: T, b: T, c: T, y: T) -> State<T> {
+    let nan = State {
+        y: T::nan(),
+        d: T::nan(),
+        e: 0,
+    };
     let one = T::one();
     let yt = y.approx_f64();
     let sum1 = a + b + one;
@@ -239,8 +276,7 @@ pub(crate) fn hyp2f1_negative<T: Real>(a: T, b: T, c: T, y: T) -> Sc<T> {
     }
     let y1 = (2.0 * (1.0 + cf.max(0.0)) / abf.abs()).min(0.3);
     if yt <= y1 {
-        let s = origin_series(Some(b), a, c, -y);
-        return Sc { m: s.y, e: s.e };
+        return origin_series(Some(b), a, c, -y);
     }
     if too_long(2.0 * abf.abs().sqrt() * (yt.sqrt().asinh() - y1.sqrt().asinh())) {
         return nan;
@@ -260,7 +296,7 @@ pub(crate) fn hyp2f1_negative<T: Real>(a: T, b: T, c: T, y: T) -> Sc<T> {
         let yk = k::<T>(yc);
         let step = if last { y - yk } else { k::<T>(yn) - yk };
         if step == T::zero() {
-            return Sc { m: s.y, e: s.e };
+            return s;
         }
         s.step(
             -step,
@@ -270,7 +306,7 @@ pub(crate) fn hyp2f1_negative<T: Real>(a: T, b: T, c: T, y: T) -> Sc<T> {
             |j| (a + j) * (b + j),
         );
         if last {
-            return Sc { m: s.y, e: s.e };
+            return s;
         }
         yc = yn;
     }
@@ -282,8 +318,9 @@ fn two<T: Real>(x: T) -> T {
 }
 
 /// `1F1(a; c; x)` for `x > 0` as a scaled value. `c` must not be zero or a negative integer.
-/// NaN beyond [`MAX_STEPS`].
-pub(crate) fn hyp1f1_positive<T: Real>(a: T, c: T, x: T) -> Sc<T> {
+/// NaN beyond [`MAX_STEPS`]. Where the function only grows and has passed `2^stop`, some such
+/// value is returned: the caller's result overflows.
+pub(crate) fn hyp1f1_positive<T: Real>(a: T, c: T, x: T, stop: i64) -> Sc<T> {
     let nan = Sc { m: T::nan(), e: 0 };
     let (af, cf, xt) = (a.approx_f64(), c.approx_f64(), x.approx_f64());
     if !(af.is_finite() && cf.is_finite() && xt.is_finite() && xt > 0.0) {
@@ -302,7 +339,7 @@ pub(crate) fn hyp1f1_positive<T: Real>(a: T, c: T, x: T) -> Sc<T> {
     let mut xc = short(x1);
     let mut s = origin_series(None, a, c, k::<T>(xc));
     for _ in 0..MAX_STEPS {
-        if s.e > 1500 && xc > turning {
+        if s.e > stop && xc > turning {
             return Sc { m: s.y, e: s.e };
         }
         let p = (cf - xc).abs() / xc;
@@ -323,6 +360,48 @@ pub(crate) fn hyp1f1_positive<T: Real>(a: T, c: T, x: T) -> Sc<T> {
             return Sc { m: s.y, e: s.e };
         }
         xc = xn;
+    }
+    nan
+}
+
+/// `1F1(a; c; -y)` for `y > 0` and `c > 0` as a scaled value. NaN beyond [`MAX_STEPS`]. The other
+/// solutions decay like `e^(-y)` relative to this one, so nothing is lost for a large `y`.
+pub(crate) fn hyp1f1_negative<T: Real>(a: T, c: T, y: T) -> Sc<T> {
+    let nan = Sc { m: T::nan(), e: 0 };
+    let (af, cf, yt) = (a.approx_f64(), c.approx_f64(), y.approx_f64());
+    // A step is at most `PHASE` long.
+    if !(af.is_finite() && cf.is_finite() && yt > 0.0) || yt > PHASE * f64::from(MAX_STEPS) {
+        return nan;
+    }
+    let y1 = (2.0 * (1.0 + cf) / af.abs()).min(1.0 + cf);
+    if yt <= y1 {
+        let s = origin_series(None, a, c, -y);
+        return Sc { m: s.y, e: s.e };
+    }
+    if too_long(2.0 * af.abs().sqrt() * (yt.sqrt() - y1.sqrt())) {
+        return nan;
+    }
+    let mut yc = short(y1);
+    let mut s = origin_series(None, a, c, -k::<T>(yc));
+    for _ in 0..MAX_STEPS {
+        let p = (cf + yc) / yc;
+        let q = (af.abs() / yc).sqrt();
+        let h = (RADIUS * yc).min(PHASE / p.max(q));
+        let last = yc + h >= yt;
+        let yn = short(yc + h);
+        if !last && yn == yc {
+            return nan;
+        }
+        let yk = k::<T>(yc);
+        let step = if last { y - yk } else { k::<T>(yn) - yk };
+        if step == T::zero() {
+            return Sc { m: s.y, e: s.e };
+        }
+        s.step(-step, -yk, -yk - c, -T::one(), |j| a + j);
+        if last {
+            return Sc { m: s.y, e: s.e };
+        }
+        yc = yn;
     }
     nan
 }
