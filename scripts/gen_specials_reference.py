@@ -3466,6 +3466,9 @@ HYP_NEAR_INTEGER_HU = [
     # A tiny `a`, or a tiny `a - b + 1` with a large `a`: `Gamma(n + d) / Gamma(a)` needs the smaller one.
     (2.0**-36, 2.0 - 2.0**-13, 2.0**-35), (2.0**-26, 2.0 + 2.0**-33, 2.0**-21), (-(2.0**-36), 2.0 - 2.0**-6, 2.0**-31),
     (2.0**-20, -45.0 + 2.0**-43, 2.0**-38), (45.0 + 2.0**-20, 46.0 + 2.0**-30, 2.0**-20),
+    # A negative `a` within 0.1 of an integer `b`, where the plain series is the better one (review of #361).
+    (-56.5, -20.9375, 5.0), (-56.5, -20.875, 5.0), (-44.76299033778368, -1.9519923876853773, 0.027079764092034914),
+    (-30.25, 7.0625, 3.5), (-75.5, 3.96875, 1.25), (-40.125, -9.03125, 2.0),
     (5.125, ("dd", mp.mpf(1) + mp.mpf(10) ** -25), 1.25e-4), (0.75, ("dd", mp.mpf(-2) - mp.mpf(10) ** -20), 3e-5),
 ]
 # `hyp1f1`: the recurrences in `b` stepped down from `b + m`, which rounds the distance of `b` from 0
