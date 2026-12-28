@@ -17,7 +17,7 @@
 //!   to `f64` must satisfy xsf's criterion against SciPy's value, i.e. the
 //!   double-double path returns the same special values as SciPy.
 //!
-//! On macOS, the three rows in `APPLE_LIBM_ALLOWANCES` are checked against a
+//! On macOS, the row in `APPLE_LIBM_ALLOWANCES` is checked against a
 //! per-row allowance instead of `adjust_tolerance(tol)` (see
 //! `docs/upstream-issues.md`, "Apple libm").
 //!
@@ -242,12 +242,9 @@ impl Report {
 /// `docs/upstream-issues.md` ("Apple libm"). On macOS these rows are checked
 /// against the listed allowance, the observed error rounded up; every other row,
 /// and every row on other platforms, keeps the `gcc-linux-x86_64` bound.
-const APPLE_LIBM_ALLOWANCES: [(&str, usize, f64); 3] = [
+const APPLE_LIBM_ALLOWANCES: [(&str, usize, f64); 1] = [
     // binom(458.139..., 56.000...): one ulp of `ln`; observed 4.3956e-13.
     ("binom", 2030, 4.4e-13),
-    // pmv(±5, -11.3, -0.557): `lpmv0`'s digamma expansion; observed 2.54e-15, 2.53e-15.
-    ("pmv", 587, 2.6e-15),
-    ("pmv", 1412, 2.6e-15),
 ];
 
 /// The `f64` tolerance of one xsref row: xsf's criterion on the
@@ -290,9 +287,27 @@ fn apple_libm_allowances_are_needed() {
     }
 }
 
+/// Lines of xsref's `pmv.csv` (scipy/xsref c5fde949) whose `desired` value, computed by xsf, is wrong
+/// by more than that of [`pmv_tolerances`]: `lpmv0` loses digits (`docs/upstream-issues.md`).
+const PMV_XSF_ERRORS: [usize; 2] = [27, 1609];
+
+/// The arguments and `f64` tolerances of `tests/data/pmv_degree.csv`, from the condition number of the
+/// mpmath references. It has every xsref row that does not take xsf's kernel.
+fn pmv_tolerances() -> Vec<([f64; 3], f64)> {
+    include_str!("data/pmv_degree.csv")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.contains('|'))
+        .map(|l| {
+            let f: Vec<f64> = l.split(',').map(|c| c.parse().unwrap()).collect();
+            ([f[0], f[1], f[2]], f[5])
+        })
+        .collect()
+}
+
 #[test]
 fn f64_matches_xsref() {
     let mut report = Report::default();
+    let pmv = pmv_tolerances();
     for name in all_names() {
         let mut fails = vec![];
         for r in xsref_rows(name) {
@@ -305,6 +320,18 @@ fn f64_matches_xsref() {
             if (name == "hyperu" || name == "hyp2f1") && e > tol {
                 let mp = r.dd.zip(r.dd_scale);
                 tol = tol.max(condition_tolerance(name, &r.args, r.desired, mp));
+            }
+            // `pmv` where it is not xsf's kernel. Its accuracy is checked against mpmath at these
+            // rows in `pmv_degree.rs`; here it has to agree with SciPy to the same tolerance.
+            let own = |p: &&([f64; 3], f64)| name == "pmv" && p.0[..] == r.args[..];
+            if let Some(&(_, t)) = pmv.iter().find(own) {
+                if PMV_XSF_ERRORS.contains(&r.line) {
+                    let dd = r.dd.expect("mpmath value").0;
+                    let xsf = extended_relative_error(r.desired, dd);
+                    assert!(xsf > t, "pmv line {}: xsref is accurate", r.line);
+                    continue;
+                }
+                tol = tol.max(t);
             }
             if e.is_nan() || e > tol {
                 fails.push(Failure {
@@ -398,10 +425,8 @@ fn dd_tolerance(name: &str, args: &[f64]) -> f64 {
         "exp1" | "expi" | "scaled_exp1" | "expn" | "expn_p" | "sici_ci" => 1e-29,
         "exprel" | "spence" | "sici_si" | "shichi_shi" | "shichi_chi" | "lambertw" => 1e-30,
         // pmv. An integer degree is evaluated by the double-double recurrence
-        // (worst measured 1.2e-29); a non-integer degree by the f64 kernel, whose
-        // series stops at 1e-14 (worst measured 9.6e-14).
-        "pmv" if args[1] == args[1].floor() => 1e-28,
-        "pmv" => 3e-13,
+        // (worst measured 1.2e-29), any other degree along the differential equation.
+        "pmv" => 1e-28,
         // Integer-order Bessel functions (#12). Worst measured over the xsref points: j0
         // 1.1e-30, j1 2.8e-30, y0 3.5e-32, y1 3.6e-32 (with the absolute allowance of
         // `bessel_scale` next to their zeros), i and k at most 4.2e-32.

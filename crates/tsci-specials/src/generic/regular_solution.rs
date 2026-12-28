@@ -17,7 +17,7 @@
 //! The work is proportional to the number of oscillations, that is to the degree. Beyond
 //! [`MAX_STEPS`] steps the result is NaN rather than an unbounded computation.
 
-use super::elementary::expm1;
+use super::elementary::exprel;
 use super::orthogonal::Sc;
 use super::orthogonal_real::{exp_scaled, product};
 use crate::real::{k, Real};
@@ -156,7 +156,50 @@ fn origin_series<T: Real>(gauss: Option<T>, a: T, c: T, z: T) -> State<T> {
 /// `2F1(a, b; c; z)` for `0 < z < 1` with `w = 1 - z` given separately (exact next to `z = 1`),
 /// as a scaled value. `c` must not be zero or a negative integer. NaN beyond [`MAX_STEPS`].
 pub(crate) fn hyp2f1_unit<T: Real>(a: T, b: T, c: T, z: T, w: T) -> Sc<T> {
-    let nan = Sc { m: T::nan(), e: 0 };
+    hyp2f1_unit_scaled(a, b, c, z, Sc { m: w, e: 0 })
+}
+
+/// [`hyp2f1_unit`] for a `w` that need not be a normal number.
+pub(crate) fn hyp2f1_unit_scaled<T: Real>(a: T, b: T, c: T, z: T, w: Sc<T>) -> Sc<T> {
+    if z == T::zero() {
+        // Rounded from less than the smallest number.
+        return Sc { m: T::one(), e: 0 };
+    }
+    // Up to `near = 2^-e` from `z = 1` the solution is `A + B w^(c-a-b)`: the relative corrections
+    // are of the order `(abs(a) + abs(b) + abs(c))^2 w`.
+    let size = (a.abs() + b.abs() + c.abs()).approx_f64() + 1.0;
+    let e = (16.0 * size * size / T::epsilon().approx_f64())
+        .log2()
+        .ceil();
+    let near = (-e).exp2();
+    // `w^2` has to stay in the range of the type.
+    if e.is_nan() || e >= 400.0 || w.value().approx_f64() >= near {
+        let s = unit_interval(a, b, c, z, w.value());
+        return Sc { m: s.y, e: s.e };
+    }
+    if w.m <= T::zero() {
+        return Sc { m: T::nan(), e: 0 };
+    }
+    // With `d = c - a - b`, `r = max(0, -d)`, `s = abs(d)` and `t = ln(near / w)` it is
+    // `e^(r t) (f + (near f' - r f) (1 - e^(-s t)) / s)`, from the values at `w = near`.
+    let nt = k::<T>(near);
+    let f = unit_interval(a, b, c, T::one() - nt, nt);
+    let t = -super::ln(super::ldexp(w.m, (w.e + e as i64) as i32));
+    let d = c - a - b;
+    let (r, s) = ((-d).max(T::zero()), d.abs());
+    // `(1 - e^(-s t)) / s`, also for a tiny or zero `s`
+    let fade = t * exprel(-s * t);
+    let m = f.y + (nt * f.d - r * f.y) * fade;
+    product(exp_scaled(r * t), Sc { m, e: f.e })
+}
+
+/// The solution of [`hyp2f1_unit`] and its derivative.
+fn unit_interval<T: Real>(a: T, b: T, c: T, z: T, w: T) -> State<T> {
+    let nan = State {
+        y: T::nan(),
+        d: T::nan(),
+        e: 0,
+    };
     let (zt, wt) = (z.approx_f64(), w.approx_f64());
     let ab = a * b;
     let (abf, cf) = (ab.approx_f64(), c.approx_f64());
@@ -169,8 +212,7 @@ pub(crate) fn hyp2f1_unit<T: Real>(a: T, b: T, c: T, z: T, w: T) -> Sc<T> {
     // The series at the origin cancels by at most a few bits up to here.
     let z1 = (2.0 * (1.0 + cf.max(0.0)) / abf.abs()).min(0.3);
     if zt <= z1 {
-        let s = origin_series(Some(b), a, c, z);
-        return Sc { m: s.y, e: s.e };
+        return origin_series(Some(b), a, c, z);
     }
     if too_long(2.0 * abf.abs().sqrt() * (zt.sqrt().asin() - z1.sqrt().asin())) {
         return nan;
@@ -208,7 +250,7 @@ pub(crate) fn hyp2f1_unit<T: Real>(a: T, b: T, c: T, z: T, w: T) -> Sc<T> {
             step = k::<T>(wc) - k::<T>(wn);
         }
         if step == T::zero() {
-            return Sc { m: s.y, e: s.e };
+            return s;
         }
         // The smaller of the two is the short one; `1 - x` of it may need more than an `f64`.
         let (zk, wk) = if zc < 0.5 {
@@ -218,7 +260,7 @@ pub(crate) fn hyp2f1_unit<T: Real>(a: T, b: T, c: T, z: T, w: T) -> Sc<T> {
         };
         s.step(step, zk * wk, sum1 * zk - c, zk - wk, |j| (a + j) * (b + j));
         if last {
-            return Sc { m: s.y, e: s.e };
+            return s;
         }
         if wn == wc {
             return nan;
@@ -251,11 +293,8 @@ pub(crate) fn hyp2f1_negative<T: Real>(a: T, b: T, c: T, y: T) -> Sc<T> {
     let f = negative_axis(a, b, c, far);
     let t = super::ldexp(y, -(e as i32)).ln();
     let (r, s) = ((-a).max(-b), (a - b).abs());
-    let fade = if s == T::zero() {
-        t
-    } else {
-        -expm1(-s * t) / s
-    };
+    // `(1 - e^(-s t)) / s`, also for a tiny or zero `s`
+    let fade = t * exprel(-s * t);
     let m = f.y - (far * f.d + r * f.y) * fade;
     product(exp_scaled(r * t), Sc { m, e: f.e })
 }

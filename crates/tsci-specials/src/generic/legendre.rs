@@ -27,6 +27,8 @@
 //! that underflows while the result does not is still correct.
 
 use super::orthogonal::{Pair, Sc};
+use super::orthogonal_real::{normalized, product};
+use super::regular_solution::hyp2f1_unit_scaled;
 use super::{div, ldexp, mul, sqrt};
 use crate::real::{k, Real, Strategy};
 
@@ -498,4 +500,44 @@ pub(crate) fn pmv_int<T: Real>(m: T, v: T, x: T) -> Option<T> {
         return Some(T::nan());
     }
     Some(assoc_legendre_p(false, vx as i32, mi as i32, x, false))
+}
+
+/// Largest `|m|` treated by [`pmv_real`], whose prefactor is a product of `|m|` terms.
+const MAX_ORDER: f64 = 1e6;
+
+/// `P_v^m(x)` of integer order and a degree that is not an integer, for `-1 < x < 1`; `None`
+/// elsewhere.
+///
+/// DLMF 14.3.1: `P_v^(-M)(x) = ((1 - x)/(1 + x))^(M/2) / M! 2F1(-v, v + 1; M + 1; (1 - x)/2)` for
+/// `M = |m|`, and `P_v^M = (-1)^M prod_(j=1..M) (v + j)(v + 1 - j) P_v^(-M)` (14.9.3). No Gamma
+/// function is formed, and the series is not expanded about `x = -1`, where the coefficients
+/// have poles at the integer degrees.
+pub(crate) fn pmv_real<T: Real>(m: T, v: T, x: T) -> Option<T> {
+    let one = T::one();
+    if !(m.is_finite() && v.is_finite() && x.abs() < one)
+        || m != m.floor()
+        || v == v.floor()
+        || m.abs().approx_f64() > MAX_ORDER
+    {
+        return None;
+    }
+    // P_(-v-1) = P_v (14.9.5)
+    let v = if v < -k::<T>(0.5) { -v - one } else { v };
+    // Neither `1 + x` nor the ratio of the two distances need be in the range where the arithmetic
+    // is accurate: `x` may have a tiny low word.
+    let (z, w2) = ((one - x) / two::<T>(), one + x);
+    let w = Sc { m: w2, e: -1 };
+    let mut s = hyp2f1_unit_scaled(-v, v + one, m.abs() + one, z, w);
+    let t = sqrt(one - x) / sqrt(w2);
+    let mut times = |f: T| s = normalized(product(s, normalized(Sc { m: f, e: 0 })));
+    for j in 1..=m.abs().approx_f64() as i64 {
+        let jf = int::<T>(j);
+        times(t / jf);
+        if m > T::zero() {
+            // The second factor is `v`, possibly tiny, at `j = 1`.
+            times(-(v + jf));
+            times(v - (jf - one));
+        }
+    }
+    Some(s.value())
 }

@@ -499,8 +499,8 @@ fn legendre_functions_df64_match_mpmath() {
     }
 }
 
-/// `pmv` of a non-integer degree: `f64` is xsf's series (accuracy 1e-14 in the
-/// series, worse near the zeros); `Df64` evaluates the f64 kernel.
+/// `pmv` of a non-integer degree. Bounds that follow the condition number, at larger degrees too,
+/// are in `pmv_degree.rs`.
 #[test]
 fn pmv_real_degree_f64_matches_mpmath() {
     let all = rows("pmv");
@@ -521,13 +521,13 @@ fn pmv_real_degree_f64_matches_mpmath() {
 
 #[cfg(feature = "xprec")]
 #[test]
-fn pmv_real_degree_df64_is_as_accurate_as_the_f64_kernel() {
+fn pmv_real_degree_df64_matches_mpmath() {
     for r in rows("pmv").iter().filter(|r| r.is_f64()) {
         let a: Vec<Df64> = r.args_as();
         let got = eval("pmv", &a);
-        let e = error(got, r.reference, 1e-13 / 1e-9);
+        let e = error(got, r.reference, 1e-28 / 1e-25);
         assert!(
-            e <= 1e-9,
+            e <= 1e-25,
             "pmv{:?} (line {}): got {got:?}, mpmath {:?}, err {e:e}",
             r.args,
             r.line,
@@ -743,23 +743,6 @@ fn f64_limits_are_the_documented_ones() {
         1.1102230246251565e-15
     );
     assert!(tsci_specials::pmv(0.0_f64, 1.0, 1e-30) == 0.0);
-    // pmv of a non-integer degree is not accurate to 3e-13 everywhere: next to a zero its relative
-    // error reaches 9e-12 (mpmath: -3.133242096893011581e-14), in f64 and in Df64 alike.
-    let want = -3.133242096893012e-14;
-    let v = tsci_specials::pmv(-6.0_f64, 39.5642498749246, -0.43842672603356236);
-    assert!(
-        ((v - want) / want).abs() > 1e-12 && ((v - want) / want).abs() < 2e-11,
-        "{v:e}"
-    );
-    #[cfg(feature = "xprec")]
-    {
-        let d = Df64::from;
-        let v = tsci_specials::pmv(d(-6.0), d(39.5642498749246), d(-0.43842672603356236)).hi();
-        assert!(
-            ((v - want) / want).abs() > 1e-12 && ((v - want) / want).abs() < 2e-11,
-            "{v:e}"
-        );
-    }
     // lqn and lqmn: xsf stores 1e300 at x = +-1; this crate returns the infinities
     // (checked in `second_kind_at_the_endpoints`).
     // The negative degree has no meaning: NaN rather than xsf's z or 0.

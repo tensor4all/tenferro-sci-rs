@@ -150,3 +150,50 @@ fn special_degrees_and_ends_f64() {
 fn special_degrees_and_ends_df64() {
     special_degrees_and_ends::<xprec::Df64>();
 }
+
+/// Far from the origin the two solutions are powers. Where their exponents differ by a tiny number
+/// or by nothing, the result has to join up, at both ends. References: mpmath 1.3.0 at 2600 and
+/// 3400 bits; the values for `beta <= f64::MIN_POSITIVE` agree to more than 32 digits.
+#[cfg(feature = "xprec")]
+#[test]
+fn nearly_equal_exponents_at_the_ends() {
+    use xprec::Df64;
+    let d = Df64::from;
+    let low_word_end = Df64::new_full(-1.0, 2.0_f64.powi(-200));
+    let tiny = [0.0, 5e-324, 2.0_f64.powi(-1024), f64::MIN_POSITIVE];
+    let mut rows = Vec::new();
+    for beta in tiny {
+        rows.push((
+            0.5,
+            beta,
+            low_word_end,
+            (-43.95705848655842, 2.6721835359666904e-15),
+        ));
+        rows.push((
+            -0.5,
+            beta,
+            d(1e200),
+            (2.082415704305013e-98, -4.34753147739965e-115),
+        ));
+    }
+    rows.push((
+        0.5,
+        1e-30,
+        low_word_end,
+        (-43.95705848655842, 2.6721835359636272e-15),
+    ));
+    rows.push((
+        -0.5,
+        1e-30,
+        d(1e200),
+        (2.082415704305013e-98, -4.347531477447527e-115),
+    ));
+    for (n, beta, x, want) in rows {
+        let got = s::eval_jacobi(d(n), d(0.0), d(beta), x);
+        let error = refdata::error(got, want, 0.0);
+        assert!(
+            error < 1e-28,
+            "n={n} beta={beta:e} {x:?}: {got:?}, error {error:e}"
+        );
+    }
+}
