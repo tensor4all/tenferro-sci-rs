@@ -52,6 +52,8 @@
 //! * `riemann_zeta` sums Euler–Maclaurin for `|Im z| > 34` (xsf: 50; also here for
 //!   `Re z >= 7`) and next to the zeros of
 //!   `1 - 2^(1-z)`, by which Borwein's algorithm divides (`docs/upstream-issues.md`, #354).
+//!   Its pole term is formed so that it overflows only where the value does.
+//!   It returns NaN for `Im z = ±∞` and where `Im z ln n` overflows; xsf does not return.
 
 use core::f64::consts::{E, LN_2, PI};
 
@@ -323,20 +325,34 @@ fn zeta_euler_maclaurin(z: C) -> C {
     let mut result = c(0.0, 0.0);
     for i in 1..n {
         let term = rpow(i as f64, -z);
+        if term.is_nan() {
+            // `Im z ln i` overflowed or `Im z = ±∞`; xsf never leaves this loop
+            return cnan();
+        }
         result += term;
         if z.re > 1.0 && term.norm() / result.norm() <= f64::EPSILON {
             return result;
         }
     }
     let big_n = n as f64;
-    let b = rpow(big_n, -z);
-    result += b * (c(0.5, 0.0) + cdiv(c(big_n, 0.0), z - 1.0));
+    // `N^-z/2 + N^(1-z)/(z - 1)`. xsf forms `N/(z - 1)` first, which overflows next to the pole
+    // where the product does not. `z - 1` is exact there, and `N^(1-z)` is close to 1.
+    let z1 = z - 1.0;
+    let pole_term = if z1.norm() < 1e-20 {
+        // 1/(z - 1) - ln N + O(z - 1), also where `(z - 1) ln N` is subnormal
+        cdiv(c(1.0, 0.0), z1) - big_n.ln()
+    } else {
+        cdiv(rpow(big_n, -z1), z1)
+    };
+    result += rpow(big_n, -z) * 0.5 + pole_term;
     let mut log_poch = cln(z);
     let mut log_factor = -(z + 1.0) * big_n.ln();
     for k in 1..=m {
         let term = cexp(zeta_em_log_coeff(k) + log_factor + log_poch);
         result += term;
-        if term.norm() / result.norm() <= f64::EPSILON {
+        // xsf compares with |result| alone; next to the pole that is the size of `1/(z - 1)` and
+        // stops before the other component has converged.
+        if term.norm() <= f64::EPSILON * result.norm().min(1.0) {
             return result;
         }
         log_poch += cln(z + (2 * k - 1) as f64) + cln(z + (2 * k) as f64);

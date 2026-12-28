@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import functools
 import math
 import platform
 import random
@@ -76,9 +77,29 @@ def zeta_euler_maclaurin(s):
         t = mp.bernoulli(2 * k) / mp.factorial(2 * k) * mp.rf(s, 2 * k - 1)
         t *= mp.mpf(n) ** (1 - s - 2 * k)
         r += t
-        if abs(t) <= abs(r) * mp.mpf(2) ** -200:
+        if abs(t) <= min(abs(r), 1) * mp.mpf(2) ** -200:
             return r
     raise RuntimeError(f"Euler-Maclaurin did not converge: {s}")
+
+
+@functools.cache
+def stieltjes(n: int):
+    with mp.workprec(400):
+        return mp.stieltjes(n)
+
+
+def zeta_next_to_pole(z):
+    """Both components of zeta to 2^-150 for ``|z - 1| <= 2e-20``, where ``1/(z - 1)`` can exceed the
+    finite part by 1e308: the Laurent series (DLMF 25.2.4) and Euler-Maclaurin summation."""
+    with mp.workprec(1400):
+        d = z - 1
+        assert abs(d) <= mp.mpf("2e-20")
+        a = 1 / d + mp.fsum((-1) ** n * stieltjes(n) * d**n / mp.factorial(n) for n in range(3))
+        b = zeta_euler_maclaurin(z)
+        for x, y in ((mp.re(a), mp.re(b)), (mp.im(a), mp.im(b))):
+            if abs(x - y) > abs(x) * AGREE:
+                raise RuntimeError(f"references disagree: zeta {z}: {a} {b}")
+        return a
 
 
 def reference(fn: str, z, k: int):
@@ -121,12 +142,18 @@ def cases():
             for f in (1 - 1e-12, 1 + 1e-12):
                 d = f / (8 * math.e)
                 lam(Z0 + d * math.cos(t), d * math.sin(t), k, "switch")
+    # the lower side of the cut, Im z = -0
+    for k in (0, -1, 1):
+        for x in (-0.4, *(steps(Z0, n) for n in range(-4, 5)), -0.33):
+            if not (x > Z0 and k == -1):  # the real branch W_-1, whatever the sign of the zero
+                lam(x, -0.0, k, "lower_side")
     # double-double inputs whose low word decides the distance to -1/e
     with mp.workprec(600):
         lo = float(-mp.exp(-1) - mp.mpf(Z0))
     for k in (0, -1, 1):
         for l in (lo, steps(lo, -1), steps(lo, -2), lo - 1e-31, lo - 1e-25, lo - 1e-20):
             lam((Z0, l), 0.0, k, "low_word")
+            lam((Z0, l), -0.0, k, "low_word_lower_side")
         for im in (1e-33, -1e-33, 1e-30, -1e-25):
             lam((Z0, lo), im, k, "low_word_im")
 
@@ -161,6 +188,10 @@ def cases():
     for i in range(30):
         d, t = 10 ** rng.uniform(-15, 0), rng.uniform(-math.pi, math.pi)
         zeta(1 + d * math.cos(t), d * math.sin(t), "pole")
+    # up to the overflow of 1/(z - 1), 5.56e-309 from the pole, and of 50/(z - 1), 2.78e-307
+    for d in (5.6e-309, 1e-308, 2.3e-308, 2.7e-307, 2.9e-307, 1e-300, 1e-200, 1e-100, 9.9e-21, 1.1e-20):
+        for e in (d, -d):
+            zeta(1.0, e, "pole_components")
     return out
 
 
@@ -174,7 +205,14 @@ def render() -> str:
     for fn, re, im, k, kind in cases():
         with mp.workprec(2500):
             z = mp.mpc(mp.mpf(re[0]) + mp.mpf(re[1]), mp.mpf(im[0]) + mp.mpf(im[1]))
-        v = reference(fn, z, k)
+        if kind == "pole_components":
+            v = zeta_next_to_pole(z)
+        elif math.copysign(1.0, im[0]) < 0 and im == (0.0, 0.0):
+            # mpmath has no -0: W_k(conj z) = conj W_{-k}(z)
+            with mp.workprec(900):
+                v = mp.conj(reference(fn, z, -k))
+        else:
+            v = reference(fn, z, k)
         cells = [fn, *map(repr, (*re, *im)), str(k)]
         cells += [repr(x) for x in (*to_dd(mp.re(v)), *to_dd(mp.im(v)))]
         lines.append(",".join(cells) + f",{kind}\n")

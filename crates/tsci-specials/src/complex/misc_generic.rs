@@ -186,9 +186,9 @@ pub(super) fn xlog1py<T: Real>(x: Complex<T>, y: Complex<T>) -> Complex<T> {
     cmul(x, log1p(y))
 }
 
-/// Principal square root (DLMF 4.2.29); the sign of a zero imaginary part selects the side of
-/// the cut.
-fn csqrt<T: Real>(z: Complex<T>) -> Complex<T> {
+/// Principal square root (DLMF 4.2.29). `below` selects the side of the cut, `Im z = -0`: the
+/// caller reads it from its own argument, since arithmetic in `Df64` can lose the sign of a zero.
+fn csqrt<T: Real>(z: Complex<T>, below: bool) -> Complex<T> {
     let m = cabs(z);
     if m == T::zero() {
         return Complex::new(T::zero(), z.im);
@@ -200,7 +200,6 @@ fn csqrt<T: Real>(z: Complex<T>) -> Complex<T> {
     } else {
         let i = ((m - z.re) / two).sqrt();
         let re = z.im.abs() / (two * i);
-        let below = z.im.approx_f64().is_sign_negative();
         Complex::new(re, if below { -i } else { i })
     }
 }
@@ -251,7 +250,7 @@ pub(crate) fn lambertw_near_branch_point<T: Real>(z: Complex<T>, kb: i64) -> Opt
         return None;
     }
     let one = Complex::new(T::one(), T::zero());
-    let root = csqrt(p2);
+    let root = csqrt(p2, below);
     let p = if positive { root } else { -root };
     if p.re == T::zero() && p.im == T::zero() {
         return Some(-one);
@@ -262,7 +261,7 @@ pub(crate) fn lambertw_near_branch_point<T: Real>(z: Complex<T>, kb: i64) -> Opt
     let eps = T::epsilon();
     for _ in 0..12 {
         let (h, dh) = branch_series(v);
-        let sh = csqrt(h);
+        let sh = csqrt(h, false); // Re h > 0: away from the cut
         let fp = sh + cdiv(cmul(v, dh), cscale(sh, k::<T>(2.0)));
         let dv = cdiv(cmul(v, sh) - p, fp);
         v = v - dv;

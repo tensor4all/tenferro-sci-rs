@@ -649,7 +649,7 @@ pub fn riemann_zeta<T: Real>(z: Complex<T>) -> Complex<T> {
 ///
 /// `W_k(0) = -∞` for `k != 0` and `W₀(0) = 0`; `W_k(±∞ + iy)` follows xsf
 /// (`z + 2πik` and `-z + (2k + 1)πi`). For real `z` on the real branches
-/// (`k = 0`, `z > -1/e`; `k = -1`, `-1/e < z < 0`) the crate's real
+/// (`k = 0`, `z > -1/e`; `k = -1`, `-1/e < z < 0`, for `Im z = -0` too, as SciPy) the crate's real
 /// [`crate::lambertw`] is used (imaginary part `+0`).
 ///
 /// Next to the branch point `z = -1/e`, `W = -1` (`|2 (e z + 1)| <= 1/4`, on the branches that
