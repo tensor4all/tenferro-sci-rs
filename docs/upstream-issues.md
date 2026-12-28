@@ -641,25 +641,30 @@ These are limits of the `f64` path only. The `Df64` path
   number of `tan`, about 90 there). `sindg(30)` is `0.49999999999999994`.
 - **Upstream:** not reported (xsref marks the rows as fallback).
 - **Here:** the tables pin parity with xsf only; `f64` accuracy is checked
-  against mpmath in `tests/data/{sindg,cosdg,tandg,cotdg}.csv` with a
-  tolerance that grows with the condition number of `tan`
-  (`tests/elementary.rs`, `f64_tolerance`), and `Df64` is checked to 1e-30.
+  against mpmath in `tests/data/{sindg,cosdg,tandg,cotdg}.csv` to 2 ε
+  (`tests/elementary.rs`), and `Df64` is checked to 1e-30.
   The port also reduces every finite argument modulo 360° exactly, so it
   returns the value past xsf's `1e14` cutoff instead of 0 (`cosdg(1e20) =
   0.17364817766693036`); `±∞` still returns 0.
 
-## scipy/xsf: `cotdg(x)` is `±inf` for `0 < |x| < 1e-14`
+## scipy/xsf: `cotdg` near 0 and 180°, and `tandg` near 90°, lose digits or are infinite
 
 - **Affects:** xsf `31177fd9` (`cephes/tandg.h`, `tancot`) and SciPy 1.16.3.
-- **Example:** `cotdg(1e-300)` is `+inf`; the value is `5.729577951308232e301`.
-  `tancot` folds `x` to `90 - x`, which rounds to `90` for `|x|` below
-  `45 ε ≈ 1e-14`, and returns the pole. The same happens to `tandg` within
-  `1e-14` of an odd multiple of 90°.
+- **Examples:**
+
+  | input | SciPy 1.16.3 | value |
+  |---|---|---|
+  | `cotdg(1e-300)` | `+inf` | `5.729577951308232e301` |
+  | `cotdg(1.14618475711247e-8)` | `4998821496.9` | `4998825813.9` |
+  | `tandg(90.00000000000001)` | `-3.5301e15` | `-4.0318e15` |
+  | `cotdg(180.00000000000003)` | `1.9789e15` | `2.0159e15` |
+
+- **Cause:** `tancot` folds `x` to one angle in `[0°, 90°]` and takes its tangent. For `cotdg` of
+  a small `x` that angle is `90 - x`, which rounds away the low digits of `x` and is `90`, the
+  pole, below `45 ε ≈ 1e-14`. Near 90° the tangent multiplies the rounding error of the angle.
 - **Upstream:** not reported.
-- **Here:** the `f64` path keeps xsf's value (parity); `tests/elementary.rs`
-  checks those rows against SciPy only (`f64_known_limit`). The `Df64` path
-  computes the two complementary angles separately and returns the finite
-  value (checked against mpmath).
+- **Here:** the angles from the nearest zero and from the nearest pole are formed separately, each
+  with one subtraction, in `f64` as in `Df64` (#28, `tests/degree_tangent.rs`).
 
 ## xprec: defects in elementary functions of `Df64`
 

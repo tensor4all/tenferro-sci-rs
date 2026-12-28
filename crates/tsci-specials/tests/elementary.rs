@@ -121,6 +121,10 @@ fn finish(what: &str, worst: &[(&str, Worst)], fails: &[String]) {
 /// xsf's criterion on every row of every table: `extended_relative_error <=
 /// adjust_tolerance(tol)` with xsref's `gcc-linux-x86_64` tolerance.
 ///
+/// The tables of `tandg` and `cotdg` are SciPy's output, so their rows are allowed SciPy's own
+/// error ([`scipy_tolerance`]); `cotdg(1)` differs by 5e-15. Their accuracy is checked in
+/// `f64_matches_mpmath_and_scipy` and in `tests/degree_tangent.rs`.
+///
 /// Rows with a wrong reference (see [`BAD_REFERENCE`]) are checked with their
 /// recorded tolerance but left out of the reported worst errors.
 #[test]
@@ -133,7 +137,11 @@ fn f64_matches_xsref() {
         for r in xsref_rows(name) {
             let got = eval::<f64>(name, &r.args);
             let e = extended_relative_error(got, r.desired);
-            let tol = adjust_tolerance(r.tol);
+            let mut tol = adjust_tolerance(r.tol);
+            if matches!(name, "tandg" | "cotdg") {
+                // these tables hold SciPy's own output, not a reference (`docs/upstream-issues.md`)
+                tol = tol.max(scipy_tolerance(name, r.desired));
+            }
             if r.tol < BAD_REFERENCE {
                 w.add(e, tol, &r.args);
             } else {
@@ -186,20 +194,11 @@ const EPS: f64 = f64::EPSILON;
 /// Relative tolerance of the `f64` result against mpmath, and the absolute
 /// floor (see `refdata::error`).
 ///
-/// * `tandg`, `cotdg`: xsf computes `tan(t π/180)` with `t` reduced to
-///   `[0°, 90°)`; rounding `t π/180` costs `z (|v| + 1/|v|)` ulp, with
-///   `v` the value and `z = atan |v|` the reduced angle in radians (the
-///   condition number of tan), so the tolerance is `4 ε (1 + z (|v| + 1/|v|))`.
 /// * `cosm1`: beyond `|x| = π/4` xsf computes `cos x - 1`, accurate in
 ///   absolute terms (floor 1).
 /// * `log1pmx`: `log1p(x) - x` for `|x| >= 1/2` cancels up to a factor 5.
-fn f64_tolerance(name: &str, a: &[f64], v: f64) -> (f64, f64) {
+fn f64_tolerance(name: &str, a: &[f64]) -> (f64, f64) {
     match name {
-        "tandg" | "cotdg" => {
-            let v = v.abs();
-            let z = v.atan();
-            (4.0 * EPS * (1.0 + z * (v + 1.0 / v)), 0.0)
-        }
         "cosm1" if a[0].abs() > core::f64::consts::FRAC_PI_4 => (4.0 * EPS, 1.0),
         "log1pmx" => (8.0 * EPS, 0.0),
         _ => (2.0 * EPS, 0.0),
@@ -209,8 +208,8 @@ fn f64_tolerance(name: &str, a: &[f64], v: f64) -> (f64, f64) {
 /// Points where the `f64` result is not expected to equal SciPy's within
 /// `4 ε`: `exp2` and `exp10` are `std`'s, which are subnormal where Cephes
 /// returns 0 (`x < -1024`, `x < -308.25`); `expit` returns the subnormal
-/// `e^x` below `-ln(f64::MAX)` where xsf's `1/(1 + e^-x)` flushes to 0 (#60); `tandg`/`cotdg` and `cosm1` near
-/// their poles/zeros, where both are only as accurate as their tolerance.
+/// `e^x` below `-ln(f64::MAX)` where xsf's `1/(1 + e^-x)` flushes to 0 (#60); SciPy's `cotdg` is
+/// `±∞` for `0 < |x| < 45 ε` (`docs/upstream-issues.md`).
 fn scipy_comparable(name: &str, a: &[f64]) -> bool {
     match name {
         "exp2" => a[0] >= -1024.0,
@@ -219,19 +218,21 @@ fn scipy_comparable(name: &str, a: &[f64]) -> bool {
         // is finite (`expm1` overflows first; this crate fixes it, `docs/upstream-issues.md`).
         "exprel" => !(709.78..716.36).contains(&a[0]),
         "expit" => a[0] >= -709.782_712_893_384,
+        "cotdg" => a[0] == 0.0 || a[0].abs() >= 45.0 * EPS,
         _ => true,
     }
 }
 
-/// xsf's `cotdg` (`tandg` at `90° - x`) reduces `x` to `90 - x`, which
-/// rounds to `90` for `0 < |x| < 90 ε / 2`, so the `f64` result is `±∞` there
-/// (SciPy's too) while the exact value is finite (`1/(x π/180)`). Such rows
-/// are checked against SciPy only; the `Df64` path is exact there.
-fn f64_known_limit(name: &str, a: &[f64]) -> bool {
+/// The accuracy of SciPy's own value `v`. xsf takes the tangent of one angle in
+/// `[0°, 90°)`; rounding that angle costs `z (|v| + 1/|v|)` ulp for `tandg` and
+/// `cotdg`, with `z = atan |v|` the angle in radians (the condition number of tan).
+fn scipy_tolerance(name: &str, v: f64) -> f64 {
     match name {
-        "cotdg" => a[0] != 0.0 && a[0].abs() < 45.0 * EPS,
-        "tandg" => (a[0].abs() - 90.0).abs() < 45.0 * EPS * 2.0 && a[0].abs() != 90.0,
-        _ => false,
+        "tandg" | "cotdg" => {
+            let v = v.abs();
+            4.0 * EPS * (1.0 + v.atan() * (v + 1.0 / v))
+        }
+        _ => 4.0 * EPS,
     }
 }
 
@@ -244,13 +245,10 @@ fn f64_matches_mpmath_and_scipy() {
         for r in rows(name).into_iter().filter(|r| r.is_f64()) {
             let a: Vec<f64> = r.args.iter().map(|p| p.0).collect();
             let got = eval::<f64>(name, &a);
-            let (tol, floor) = f64_tolerance(name, &a, r.reference.0);
+            let (tol, floor) = f64_tolerance(name, &a);
             let e = error(got, r.reference, floor);
-            let limit = f64_known_limit(name, &a);
-            if !limit {
-                w.add(e, tol, &a);
-            }
-            if !limit && (e.is_nan() || e > tol) {
+            w.add(e, tol, &a);
+            if e.is_nan() || e > tol {
                 fails.push(format!(
                     "{name} line {} {a:?}: got {got:e}, mpmath {:e}, error {e:e} > {tol:e}",
                     r.line, r.reference.0
@@ -258,9 +256,9 @@ fn f64_matches_mpmath_and_scipy() {
             }
             if let Some(s) = r.scipy.filter(|_| scipy_comparable(name, &a)) {
                 let es = extended_relative_error(got, s);
-                let tol_s = tol.max(4.0 * EPS);
-                // At a pole of tandg/cotdg or a zero of cosm1 SciPy's value is
-                // as inaccurate as ours; compare within the mpmath tolerance.
+                let tol_s = tol.max(scipy_tolerance(name, s));
+                // At a zero of cosm1 SciPy's value is as inaccurate as ours;
+                // compare within the mpmath tolerance.
                 let tol_s = if floor > 0.0 {
                     tol_s / s.abs().max(f64::MIN_POSITIVE)
                 } else {
@@ -554,8 +552,7 @@ mod df64 {
     /// On a grid of extreme arguments both strategies classify the result
     /// alike (NaN, the same infinity, the same signed zero) and, where it is
     /// finite, agree to `1e-14` relative or `1e-300` absolute (`expit(-720)`:
-    /// `f64` flushes to 0 as SciPy, `Df64` is subnormal), except at the
-    /// `f64` known limits (`f64_known_limit`).
+    /// `f64` flushes to 0 as SciPy, `Df64` is subnormal).
     #[test]
     fn strategies_agree_on_extreme_arguments() {
         let grid = [
@@ -606,9 +603,6 @@ mod df64 {
                     .collect();
             }
             for a in args {
-                if f64_known_limit(name, &a) {
-                    continue;
-                }
                 let f = eval::<f64>(name, &a);
                 let ad: Vec<Df64> = a.iter().map(|&x| Df64::from(x)).collect();
                 let d = eval::<Df64>(name, &ad).hi();
