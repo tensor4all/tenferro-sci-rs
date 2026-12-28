@@ -2239,6 +2239,11 @@ calling the slow generic routine. Upstream: not reported.
     two terms of DLMF 13.2.42 carry `1/sin(pi b)`); `hyperu(7, 1, 3)` has 4.2e-9 (integer `b`,
     kept). SciPy 1.16.3 differs: `hyperu(1e-20, 10, .01)` is 1.0 where the value is 408.76
     (xsf: right).
+    The loss grows like the inverse distance of `b` from the integer, without a bound:
+    `hyperu(5.125, 1e-14, 1.25e-4)` is 344670 where the value is 0.00669278, and
+    `hyperu(6.375, -1.00000000000001, 1e-4)` is 1.1797 where the value is 9.22625e-5 (#352;
+    scipy/xsf#533). Here the common pole of the two terms is removed analytically
+    (`src/generic/hyperu_near_integer.rs`).
   - `hyperu(-.5, 0, .01)` is NaN (SciPy 1.16.3 too), the value is 0.5823; likewise
     `hyperu(1.5, 12, .01)` (NaN; 4.13e28); `hyperu(1.5, 0, .01)` is 0.7092996 where the
     value is 0.7092776 (relative error 3e-5); `hyperu(-60, 1.5, 50)` is 4.9e101 where the value is -2.4e91.

@@ -32,6 +32,7 @@ pub(crate) mod hyp0f1;
 pub(crate) mod hyp1f1;
 pub(crate) mod hyp2f1;
 pub(crate) mod hyperu;
+mod hyperu_near_integer;
 pub(crate) mod kelvin;
 pub(crate) mod kolmogorov;
 pub(crate) mod lambertw;

@@ -13,10 +13,12 @@
 //!   reach `Float::epsilon()` before they grow.
 //! * otherwise the expansion at the origin: for non-integer `b` the two Kummer series of
 //!   13.2.42, for integer `b = n + 1` the logarithmic series 13.2.9 (and
-//!   `U(a, b, x) = x^(1-b) U(a - b + 1, 2 - b, x)` for `b <= 0`). The two parts cancel
-//!   (`U` decays like `x^(-a)` while `M` grows like `e^x`, and near an integer `b` each part
-//!   carries `1/sin(π b)`), so the series is accepted only if the estimated loss
-//!   (sum of the absolute parts over the result) is below [`MAX_LOSS`] (`1e9` for `abs(a) < 1e-3`).
+//!   `U(a, b, x) = x^(1-b) U(a - b + 1, 2 - b, x)` for `b <= 0`). Within [`NEAR_INTEGER`] of an integer
+//!   each of the two Kummer series carries the pole `1/sin(π b)`: there the expansion with that pole
+//!   removed analytically (`hyperu_near_integer`), which passes continuously into 13.2.9. The two parts
+//!   also cancel because `U` decays like `x^(-a)` while `M` grows like `e^x`, so the series is accepted
+//!   only if the estimated loss (sum of the absolute parts over the result) is below [`MAX_LOSS`]
+//!   (`1e9` for `abs(a) < 1e-3`).
 //! * where it is not, the differential equation `x u'' + (b - x) u' - a u = 0` integrated
 //!   downwards from the asymptotic expansion at `x0 = 80, 160, ...` in Taylor steps (`ode_down`):
 //!   where `x` is large against `abs(a)`, `U` is the dominant solution in that direction, so the
@@ -26,14 +28,14 @@
 //!   as is that of the recurrence in `a` run downwards from a positive `a + n`
 //!   (`recurrence_down`, 13.3.7), and the one with the smaller estimate is used within
 //!   [`checked_loss`].
-//! * the remainder (`x < 1e-3` where the series cancels, an integer `b` of modulus above
-//!   [`MAX_N`], huge `abs(a)`) has no double-double algorithm here: the `f64` kernel is
+//! * the remainder (`x < 1e-3` where the series cancels by more than [`LAST_LOSS`], huge `abs(a)`) has no double-double algorithm here: the `f64` kernel is
 //!   evaluated and converted (documented in the SciPy mapping table of the crate).
 
 use super::digamma::digamma;
 use super::gamma::rgamma;
 use super::hyp1f1::{hyp1f1_positive_sc, laguerre_recurrence};
 use super::hyp2f1::{exp_sc, gamma_quotient, is_nonpos_int, log2_sum, pow_sc, Sc, MAX_TERMS};
+use super::hyperu_near_integer::near_integer_b;
 use super::tables::EULER_GAMMA;
 use super::{div, ldexp, ln, mul};
 use crate::real::{c, k, Real};
@@ -363,6 +365,9 @@ const CHEAP_MILLER: f64 = 4096.0;
 const ODE_FROM: f64 = 1e-3;
 /// The cancellation of the series at the origin accepted where no other algorithm applies.
 const LAST_LOSS: f64 = 1e6;
+/// Distance of `b` from the nearest integer below which [`near_integer_b`] replaces the two series of
+/// 13.2.42 ([`non_integer_b`]), which lose its inverse.
+const NEAR_INTEGER: f64 = 0.1;
 /// Longest backward recurrence of [`wronskian`].
 const MAX_MILLER: f64 = 8_192.0;
 
@@ -522,7 +527,9 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
             u
         })
     };
-    let cheap = start(wa) <= CHEAP_MILLER;
+    // Below 1 the series at the origin come first: they are short there, and [`ratio_in_a`] accepts a
+    // rounding noise of up to `1e6 eps`.
+    let cheap = x >= one && start(wa) <= CHEAP_MILLER;
     if cheap && let Some(w) = by_wronskian() {
         return Some(w);
     }
@@ -536,12 +543,7 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     } else {
         base_loss
     };
-    // The series of a non-integer `b`, kept for the last resort below (a larger loss). A loss that is
-    // NaN is not above a limit.
-    let mut non_integer_b_once = None;
-    let within = |s: Option<(Sc<T>, f64)>, lim: f64| {
-        s.and_then(|(u, l)| (l.is_nan() || l <= lim).then_some(u))
-    };
+    let within = |s: Option<(Sc<T>, f64)>, lim: f64| s.and_then(|(u, l)| (l <= lim).then_some(u));
     let series = if b == b.floor() {
         // b = n + 1 with n >= 0, or b <= 0 by x^(1-b) U(a - b + 1, 2 - b, x).
         if b >= one {
@@ -551,9 +553,26 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
             integer_b(a - b + one, n as usize, x, max_loss).map(|u| u.mul(pow_sc(x, one - b)))
         }
     } else {
-        non_integer_b_once = non_integer_b(a, b, x);
-        within(non_integer_b_once, max_loss)
+        None
     };
+    if series.is_some() {
+        return series;
+    }
+    // The two series of 13.2.42 for a `b` away from the integers, else (or where they cancel) the
+    // series with their common pole removed. Next to an integer the first is not even tried: `1 - b`
+    // rounds the distance away, the two parts then do not cancel as they should, and the measured
+    // loss of the wrong sum is small. The better one is kept for the last resort below.
+    let away = (b - (b + k(0.5)).floor()).abs() >= k(NEAR_INTEGER);
+    let mut origin = if away { non_integer_b(a, b, x) } else { None };
+    if within(origin, base_loss).is_none() {
+        let removed = near_integer(a, b, x);
+        if let Some((_, l)) = removed
+            && origin.is_none_or(|(_, l0)| l0.is_nan() || l < l0)
+        {
+            origin = removed;
+        }
+    }
+    let series = within(origin, max_loss);
     if series.is_some() {
         return series;
     }
@@ -587,13 +606,22 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
             .min_by(|p, q| p.1.total_cmp(&q.1))
     };
     best.and_then(|(u, l)| (l <= checked_loss::<T>()).then_some(u))
-        .or_else(|| {
-            if b == b.floor() {
-                None
-            } else {
-                within(non_integer_b_once, LAST_LOSS)
-            }
-        })
+        .or_else(|| within(origin, LAST_LOSS))
+}
+
+/// [`near_integer_b`] for any `b`: with the nearest integer `r` and `d = b - r` (exact), `b = 1 + n + d`
+/// for `r >= 1`; for `r <= 0` it is `2 - b = 1 + n - d`, `n = 1 - r`, in `x^(1-b) U(a - b + 1, 2 - b, x)`
+/// (DLMF 13.2.40), with `d` taken from `b` because `2 - b` rounds it.
+fn near_integer<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
+    let one = T::one();
+    let r = (b + k(0.5)).floor();
+    let d = b - r;
+    let a2 = a - b + one;
+    if r >= one {
+        near_integer_b(a, (r - one).approx_f64() as usize, d, a2, x, false)
+    } else {
+        near_integer_b(a2, (one - r).approx_f64() as usize, -d, a, x, true)
+    }
 }
 
 /// Starting points `x0` of [`ode_down`]: the asymptotic expansion reaches `epsilon` there for moderate
@@ -604,7 +632,7 @@ const ODE_STARTS: [f64; 7] = [80.0, 160.0, 320.0, 640.0, 1280.0, 2560.0, 5120.0]
 /// `1/Γ(a) = 1/Γ(a - j) / ((a - 1) ... (a - j))` from `a - j <= 160` (`j/2` units of rounding,
 /// where `exp(-lnΓ(a))` of [`gamma_quotient`] loses `lnΓ(a)` units: `7e2` at `a = 176.5`), and by
 /// [`gamma_quotient`] past `a = 1000`.
-fn rgamma_sc<T: Real>(a: T) -> Sc<T> {
+pub(super) fn rgamma_sc<T: Real>(a: T) -> Sc<T> {
     let limit = k::<T>(160.0);
     if a <= limit {
         return Sc::new(rgamma(a));
