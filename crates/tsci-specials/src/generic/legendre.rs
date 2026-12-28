@@ -14,10 +14,11 @@
 //!   `sqrt((2n + 1)(n - m)! / (2 (n + m)!))` and the spherical one in addition
 //!   `1 / sqrt(2 pi)`, built into the recurrences.
 //! * `Q_n` (DLMF 14.10.3): forward recurrence from `Q_0 = ln|(1 + x)/(1 - x)| / 2`
-//!   where it is stable (`|x| < 1`, or `|x| > 1` with `n acosh|x|` small, the
-//!   growth being `exp(2 n acosh|x|)`), otherwise Miller's backward recurrence
-//!   from a start index `n + 40 / acosh|x|` normalized by `Q_0`. `Q_n' = n (Q_(n-1)
-//!   - x Q_n) / (1 - x^2)` (14.10.5).
+//!   for `|x| < 1` and for small `n acosh|x|` (the error grows like `exp(2 n acosh|x|)`),
+//!   otherwise Miller's backward recurrence from a start index `n + 40 / acosh|x|`
+//!   (`n + 20 / acosh|x|` in `f64`) normalized by `Q_0`. For `1 < |x| < 2` both are written
+//!   for the differences `n (Q_(n-1) - Q_n)`, which need only the exact `|x| - 1`.
+//!   `Q_n' = n (Q_(n-1) - x Q_n) / (1 - x^2)` (14.10.5).
 //! * `Q_n^m` from `Q_n^0` and `Q_n^1 = -n (Q_(n-1) - x Q_n) / sqrt(|1 - x^2|)` by
 //!   the recurrence in the order (14.10.6), which is stable upward because
 //!   `P_n^m` vanishes for `m > n`.
@@ -27,7 +28,7 @@
 
 use super::orthogonal::{Pair, Sc};
 use super::{div, ldexp, mul, sqrt};
-use crate::real::{k, Real};
+use crate::real::{k, Real, Strategy};
 
 fn two<T: Real>() -> T {
     k::<T>(2.0)
@@ -41,6 +42,18 @@ fn int<T: Real>(v: i64) -> T {
 /// `(1 - z)(1 + z)`, without the cancellation of `1 - z^2` next to `|z| = 1`.
 fn one_minus_sq<T: Real>(z: T) -> T {
     (T::one() - z) * (T::one() + z)
+}
+
+/// Where the square of the argument may overflow.
+pub(crate) const HUGE: f64 = 3.273390607896142e150; // 2^500
+
+/// `v / (1 - x^2)`, also where `x^2` overflows.
+fn over_one_minus_sq<T: Real>(v: T, x: T) -> T {
+    if x.abs().approx_f64() < HUGE {
+        v / one_minus_sq(x)
+    } else {
+        div(div(v, T::one() - x), T::one() + x)
+    }
 }
 
 /// `P_n^m(z)` at `z = +-1`.
@@ -212,52 +225,156 @@ fn acosh_f64(x: f64) -> f64 {
     (ax + (ax * ax - 1.0).sqrt()).ln()
 }
 
-/// `Q_k(x)` for `k = 0..=n`, `x` finite with `|x| != 1`.
-fn q_values<T: Real>(x: T, n: usize) -> Vec<T> {
+/// The largest `n acosh|x|` for which `Q_n(x)` takes the forward recurrence, whose error grows
+/// like `exp(2 n acosh|x|)`. Double-double has digits to spare; `f64` keeps the factor below 3.
+fn forward_limit<T: Real>() -> f64 {
+    match T::STRATEGY {
+        Strategy::F64Kernels => 0.5,
+        Strategy::Adaptive => 2.0,
+    }
+}
+
+/// Half of the exponent `E` by which the dominant solution has to grow between degree `n` and
+/// the start of the backward recurrence, so that the truncation error `exp(-E)` is below the
+/// rounding error of `T`.
+fn miller_half_exponent<T: Real>() -> f64 {
+    match T::STRATEGY {
+        Strategy::F64Kernels => 20.0,
+        Strategy::Adaptive => 40.0,
+    }
+}
+
+/// `Q_k(x)` and `k (Q_(k-1)(x) - x Q_k(x))` (the derivative times `1 - x^2`; `0` for `k = 0`) for
+/// `k = 0..=n`, `x` finite with `|x| != 1`.
+fn q_values<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
     let one = T::one();
-    let mut q = vec![T::zero(); n + 1];
-    let q0 = lq0(x);
-    let ach = if x.abs() > one {
-        acosh_f64(x.approx_f64())
-    } else {
-        0.0
-    };
-    if x.abs() < one || n as f64 * ach <= 2.0 {
-        // Forward recurrence: the growth of the error is exp(2 n acosh|x|) <= e^4.
-        q[0] = q0;
+    if x.abs() < one || n == 0 {
+        let mut q = vec![T::zero(); n + 1];
+        q[0] = lq0(x);
         if n >= 1 {
-            q[1] = x * q0 - one;
+            q[1] = x * q[0] - one;
         }
         for j in 2..=n {
             let jf = k::<T>(j as f64);
             q[j] = (mul((two::<T>() * jf - one) * x, q[j - 1]) - mul(jf - one, q[j - 2])) / jf;
         }
-        return q;
+        let g = weighted_derivative(x, &q);
+        return (q, g);
     }
+    // Q_k(-x) = (-1)^(k+1) Q_k(x)
+    let ax = x.abs();
+    let (mut q, mut g) = if ax < two() {
+        q_values_near_one(ax, n)
+    } else {
+        q_values_backward(ax, n)
+    };
+    if x < T::zero() {
+        q.iter_mut().step_by(2).for_each(|v| *v = -*v);
+        g.iter_mut().skip(1).step_by(2).for_each(|v| *v = -*v);
+    }
+    (q, g)
+}
 
-    // Miller's algorithm: backward from a start index beyond which the
-    // dominant solution has grown by exp(80), normalized by Q_0.
-    let start = n + (40.0 / ach).ceil() as usize + 5;
-    let mut mant = vec![T::zero(); n + 1];
+/// `k (Q_(k-1) - x Q_k)` from the values.
+fn weighted_derivative<T: Real>(x: T, q: &[T]) -> Vec<T> {
+    let mut g = vec![T::zero(); q.len()];
+    for j in 1..q.len() {
+        g[j] = mul(k::<T>(j as f64), q[j - 1] - x * q[j]);
+    }
+    g
+}
+
+/// [`q_values`] for `1 < x < 2`, by the recurrence of the differences `E_k = k (Q_(k-1) - Q_k) >
+/// 0`: `E_(k+1) = E_k - (2k + 1) (x - 1) Q_k`. The rounding of `(2k + 1) x Q_k` in the three-term
+/// recurrence acts like a perturbation of `x`, which costs a factor of up to about `n^2` next to
+/// 1; here `x - 1` is exact. Backward, every term is positive.
+fn q_values_near_one<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
+    let one = T::one();
+    let d = x - one;
+    let q0 = lq0(x);
+    let mut q = vec![T::zero(); n + 1];
+    let mut g = vec![T::zero(); n + 1];
+    let ach = acosh_f64(x.approx_f64());
+    if n as f64 * ach <= forward_limit::<T>() {
+        let mut e = one - mul(d, q0);
+        q[0] = q0;
+        for j in 1..=n {
+            let jf = k::<T>(j as f64);
+            q[j] = q[j - 1] - e / jf;
+            g[j] = e - mul(jf * d, q[j]);
+            e = e - mul((two::<T>() * jf + one) * d, q[j]);
+        }
+        return (q, g);
+    }
+    // Miller's algorithm, as in `q_values_backward`; the pair is (E_j, Q_j).
+    let start = n + (miller_half_exponent::<T>() / ach).ceil() as usize + 5;
+    let mut expo = vec![0_i64; n + 1];
+    let mut p = Pair::new(k::<T>(start as f64 + 1.0), one);
+    for j in (0..=start).rev() {
+        let jf = k::<T>(j as f64);
+        // `p.a` is E_(j+1).
+        p.a = p.a + mul((two::<T>() * jf + one) * d, p.b);
+        if j <= n {
+            q[j] = p.b;
+            g[j] = p.a - mul(jf * d, p.b);
+            expo[j] = p.e;
+        }
+        if j > 0 {
+            p.b = p.b + p.a / jf;
+            p.renorm();
+        }
+    }
+    let (m0, e0) = (q[0], expo[0]);
+    for j in 0..=n {
+        let ex = (expo[j] - e0).clamp(-3000, 3000) as i32;
+        q[j] = ldexp(mul(q0, div(q[j], m0)), ex);
+        g[j] = ldexp(mul(q0, div(g[j], m0)), ex);
+    }
+    g[0] = T::zero();
+    (q, g)
+}
+
+/// [`q_values`] for `x >= 2`: Miller's algorithm, backward from a start index beyond which the
+/// dominant solution has grown enough, normalized by `Q_0`. The derivative is formed from the
+/// scaled values, before `Q_k` can underflow.
+fn q_values_backward<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
+    let one = T::one();
+    let q0 = lq0(x);
+    let ach = acosh_f64(x.approx_f64());
+    let start = n + (miller_half_exponent::<T>() / ach).ceil() as usize + 5;
+    // With x = xs 2^s the recurrence is for u_j = 2^(s j) q_j, so that no product overflows.
+    let s: i32 = if x.approx_f64() < HUGE { 0 } else { 600 };
+    let xs = ldexp(x, -s);
+    let shrink = k::<T>(2.0_f64.powi(-2 * s));
+    let mut q = vec![T::zero(); n + 1];
+    let mut g = vec![T::zero(); n + 1];
     let mut expo = vec![0_i64; n + 1];
     let mut p = Pair::new(T::zero(), one);
     for j in (1..=start).rev() {
         let jf = k::<T>(j as f64);
         // q_(j-1) = ((2j + 1) x q_j - (j + 1) q_(j+1)) / j
-        let next = (mul((two::<T>() * jf + one) * x, p.b) - mul(jf + one, p.a)) / jf;
+        let next = (mul((two::<T>() * jf + one) * xs, p.b) - mul((jf + one) * shrink, p.a)) / jf;
         p.push(next);
+        // The pair is (u_j, u_(j-1)).
+        if j <= n {
+            g[j] = mul(jf, p.b - mul(xs, p.a));
+        }
         if j - 1 <= n {
-            mant[j - 1] = p.b;
+            q[j - 1] = p.b;
             expo[j - 1] = p.e;
         }
     }
-    // `p` holds q_0 in its second term; the first n + 1 terms are in mant.
-    let (m0, e0) = (mant[0], expo[0]);
-    for j in 0..=n {
-        let r = div(mant[j], m0);
-        q[j] = ldexp(mul(q0, r), (expo[j] - e0).clamp(-3000, 3000) as i32);
+    let (m0, e0) = (q[0], expo[0]);
+    let scaled = |v: T, e: i64| ldexp(mul(q0, div(v, m0)), (e - e0).clamp(-3000, 3000) as i32);
+    let shift = |j: usize| i64::from(s) * j as i64;
+    // g_j was formed together with u_(j-1)
+    for j in (1..=n).rev() {
+        g[j] = scaled(g[j], expo[j - 1] - shift(j - 1));
     }
-    q
+    for j in 0..=n {
+        q[j] = scaled(q[j], expo[j] - shift(j));
+    }
+    (q, g)
 }
 
 /// `Q_n(x)` and `Q_n'(x)` for `n = 0..qn.len()`, `x` finite. At `x = +-1` the
@@ -277,13 +394,11 @@ pub(crate) fn lqn<T: Real>(x: T, qn: &mut [T], qd: &mut [T]) {
         }
         return;
     }
-    let q = q_values(x, n);
-    let s2 = one_minus_sq(x);
+    let (q, g) = q_values(x, n);
     qn[..=n].copy_from_slice(&q);
-    qd[0] = T::one() / s2;
+    qd[0] = over_one_minus_sq(T::one(), x);
     for j in 1..=n {
-        let jf = k::<T>(j as f64);
-        qd[j] = mul(jf, q[j - 1] - x * q[j]) / s2;
+        qd[j] = over_one_minus_sq(g[j], x);
     }
 }
 
@@ -311,19 +426,22 @@ pub(crate) fn lqmn<T: Real>(x: T, mmax: usize, nmax: usize, qm: &mut [T], qd: &m
         }
         return;
     }
-    let s2 = one_minus_sq(x);
     let outside = x.abs() > one;
     let ls = if outside { -one } else { one };
-    let xq = sqrt(ls * s2);
-    let q = q_values(x, nmax);
+    let xq = if x.abs().approx_f64() < HUGE {
+        sqrt(ls * one_minus_sq(x))
+    } else {
+        // sqrt(x^2 - 1) to more than the precision of `T`
+        x.abs()
+    };
+    let (q, g) = q_values(x, nmax);
 
     // Rows 0 and 1.
     qm[..=nmax].copy_from_slice(&q);
     if mmax >= 1 {
         qm[w] = -one / xq;
         for j in 1..=nmax {
-            let jf = k::<T>(j as f64);
-            qm[w + j] = -mul(jf, q[j - 1] - x * q[j]) / xq;
+            qm[w + j] = -g[j] / xq;
         }
     }
     // Q_n^(i+2) = -2 (i + 1) x / xq Q_n^(i+1) - ls (n - i)(n + i + 1) Q_n^i
@@ -331,24 +449,23 @@ pub(crate) fn lqmn<T: Real>(x: T, mmax: usize, nmax: usize, qm: &mut [T], qd: &m
         let fi = k::<T>(i as f64);
         for j in 0..=nmax {
             let jf = k::<T>(j as f64);
-            let a = mul(-two::<T>() * (fi + one) * x / xq, qm[(i + 1) * w + j]);
+            let a = mul(-two::<T>() * (fi + one) * div(x, xq), qm[(i + 1) * w + j]);
             let b = mul(ls * (jf - fi) * (jf + fi + one), qm[i * w + j]);
             qm[(i + 2) * w + j] = a - b;
         }
     }
 
     // Derivatives.
-    qd[0] = one / s2;
+    qd[0] = over_one_minus_sq(one, x);
     for j in 1..=nmax {
-        let jf = k::<T>(j as f64);
-        qd[j] = mul(jf, qm[j - 1] - x * qm[j]) / s2;
+        qd[j] = over_one_minus_sq(g[j], x);
     }
     for i in 1..=mmax {
         let fi = k::<T>(i as f64);
         for j in 0..=nmax {
             let jf = k::<T>(j as f64);
-            qd[i * w + j] = mul(fi * x / s2, qm[i * w + j])
-                + mul((fi + jf) * (jf - fi + one) / xq, qm[(i - 1) * w + j]);
+            qd[i * w + j] = mul(fi * over_one_minus_sq(x, x), qm[i * w + j])
+                + mul(div((fi + jf) * (jf - fi + one), xq), qm[(i - 1) * w + j]);
         }
     }
 }
