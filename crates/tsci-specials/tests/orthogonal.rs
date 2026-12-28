@@ -548,13 +548,16 @@ fn q_row(name: &str, r: &Row) -> (f64, f64, f64, f64) {
     (m, n, x.0 + x.1, one_minus_x2.abs())
 }
 
-/// The relative tolerance of an `f64` second-kind row. xsf's forward recurrence for
-/// `1 < abs(x) <= 1.021` grows the error like `exp(2 n acosh abs(x))`, and its backward
-/// recurrence of `lqmn` starts `km = (40 + m + n) floor(-1 - 1.8 ln(abs(x) - 1))`
+/// The relative tolerance of an `f64` second-kind row: 1e-12 for `lqn` with `abs(x) > 1`. For
+/// `lqmn` with `1 < abs(x) <= 1.021` the error may grow like that of a forward recurrence,
+/// `exp(2 n acosh abs(x))`, and its backward recurrence starts `km = (40 + m + n) floor(-1 - 1.8 ln(abs(x) - 1))`
 /// terms above the order for `abs(x) <= 1.1`, leaving `exp(-2 km acosh abs(x))`.
 fn q_f64_tolerance(name: &str, r: &Row) -> f64 {
     let (m, n, x, _) = q_row(name, r);
     let ax = x.abs();
+    if name.starts_with("lqn") && ax > 1.0 {
+        return 1e-12;
+    }
     let acosh = if ax > 1.0 {
         (ax + (ax * ax - 1.0).sqrt()).ln()
     } else {
