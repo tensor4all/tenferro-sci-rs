@@ -974,15 +974,20 @@ These are limits of the `f64` path only. The `Df64` path
   (true `14.807967691314438`); `eval_chebyt(12.3, -0.9)` is `-0.10705593185349507`
   (true `-0.10703157601721262`); `eval_chebyc(20.2, -1.8)` is `923217.27698217402` (true `-1.1757693567334924`);
   `eval_laguerre(60.25, 10)` is `-21.757075325080386` (true `-8.579814496933425`). Only the Jacobi value was compared with SciPy 1.16.3 (`13.25`).
-- **Cause:** not investigated further. The failures are at `z = (1 - x)/2 > 0.9` with `abs(n) > 5`
-  (the transformations for `x` near 1 of `hyt2f1`, including the digamma expansion for an integer
-  `c - a - b`, which is `-beta` for the Jacobi polynomial), and the power series of `chgm` for large `n` and `x`
-  (cancellation of terms up to 1e17).
-- **Upstream:** not reported.
-- **Here:** the `f64` path is the port; `real_limit` in `tests/orthogonal.rs` lists the rows
-  excluded from the comparison with mpmath (they are the regimes above), and the other rows of
-  the 13 real-degree files agree to 1e-9. `Df64` takes the recurrence for a non-negative
-  integer-valued degree, so it is exact there; any other degree has `f64` accuracy.
+  At degree 86.25, `eval_genlaguerre(86.25, 0.5, 30.25)` is `3.2426e20` (true `207798`); for `x > 1`,
+  `eval_legendre(171.75, 14.125)` is NaN (true `5.65866e247`). An integer-valued degree passed as a `double`
+  takes the same kernels: `eval_laguerre(60.0, 30.0)` is `4.7094e12` (true `1.7151e5`).
+- **Cause:** the terms of the series grow to about `exp(2 sqrt(abs(a b) z))` for a degree `-a`, while the
+  polynomial stays of the order of 1, so the lost digits grow linearly with the degree. For `z > 0.9`,
+  `hyt2f1` in addition subtracts the two parts of a connection formula.
+- **Upstream:** not reported. scipy/xsf#463 (`hyp2f1` for float degrees) and scipy/xsf#365 (`hyp1f1` for
+  negative `a`) are related.
+- **Here:** a deliberate deviation of both types (tensor4all/tenferro-sci-rs#349). A non-negative integer-valued
+  degree takes the integer-degree function. Any other degree takes the trigonometric form (Chebyshev), or the series
+  near the origin and then Taylor steps along the differential equation (`src/generic/regular_solution.rs`).
+  The xsf kernels remain for non-finite arguments, `x <= -1` (`x < -1` for Chebyshev), poles of the
+  normalization, and the Jacobi polynomials of an integer-valued degree with `alpha` or `beta` below -0.999 in
+  `f64` (tensor4all/tenferro-sci-rs#350). `tests/orthogonal_real_degree.rs` checks it.
 
 ## scipy/xsf: `legendre_p(n < 0, z)` returns `z`, and `assoc_legendre_p(n < 0, ...)` returns `0`
 

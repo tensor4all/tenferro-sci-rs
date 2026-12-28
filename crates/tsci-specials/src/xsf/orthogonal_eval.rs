@@ -11,6 +11,9 @@
 //! [`hyp1f1`](super::specfun) (Zhang and Jin). The integer-degree code is by
 //! Pauli Virtanen and the SciPy developers (Copyright 2024 SciPy developers).
 //!
+//! The real-degree functions are used only for special values and outside the domain of
+//! `generic::orthogonal_real`: their series cancel for larger degrees (`docs/upstream-issues.md`).
+//!
 //! The complex and `float` overloads are not ported. xsf reports a domain
 //! error (`sf_error`) with a NaN result; this port returns the same NaN.
 
