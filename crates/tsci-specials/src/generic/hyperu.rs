@@ -13,10 +13,12 @@
 //!   reach `Float::epsilon()` before they grow.
 //! * otherwise the expansion at the origin: for non-integer `b` the two Kummer series of
 //!   13.2.42, for integer `b = n + 1` the logarithmic series 13.2.9 (and
-//!   `U(a, b, x) = x^(1-b) U(a - b + 1, 2 - b, x)` for `b <= 0`). The two parts cancel
-//!   (`U` decays like `x^(-a)` while `M` grows like `e^x`, and near an integer `b` each part
-//!   carries `1/sin(π b)`), so the series is accepted only if the estimated loss
-//!   (sum of the absolute parts over the result) is below [`MAX_LOSS`] (`1e9` for `abs(a) < 1e-3`).
+//!   `U(a, b, x) = x^(1-b) U(a - b + 1, 2 - b, x)` for `b <= 0`). Within [`NEAR_INTEGER`] of an integer
+//!   each of the two Kummer series carries the pole `1/sin(π b)`: there the expansion with that pole
+//!   removed analytically (`hyperu_near_integer`), which passes continuously into 13.2.9. The two parts
+//!   also cancel because `U` decays like `x^(-a)` while `M` grows like `e^x`, so the series is accepted
+//!   only if the estimated loss (sum of the absolute parts over the result) is below [`MAX_LOSS`]
+//!   (`1e9` for `abs(a) < 1e-3`).
 //! * where it is not, the differential equation `x u'' + (b - x) u' - a u = 0` integrated
 //!   downwards from the asymptotic expansion at `x0 = 80, 160, ...` in Taylor steps (`ode_down`):
 //!   where `x` is large against `abs(a)`, `U` is the dominant solution in that direction, so the
@@ -26,14 +28,14 @@
 //!   as is that of the recurrence in `a` run downwards from a positive `a + n`
 //!   (`recurrence_down`, 13.3.7), and the one with the smaller estimate is used within
 //!   [`checked_loss`].
-//! * the remainder (`x < 1e-3` where the series cancels, an integer `b` of modulus above
-//!   [`MAX_N`], huge `abs(a)`) has no double-double algorithm here: the `f64` kernel is
+//! * the remainder (`x < 1e-3` where the series cancels by more than [`LAST_LOSS`], huge `abs(a)`) has no double-double algorithm here: the `f64` kernel is
 //!   evaluated and converted (documented in the SciPy mapping table of the crate).
 
 use super::digamma::digamma;
 use super::gamma::rgamma;
 use super::hyp1f1::{hyp1f1_positive_sc, laguerre_recurrence};
 use super::hyp2f1::{exp_sc, gamma_quotient, is_nonpos_int, log2_sum, pow_sc, Sc, MAX_TERMS};
+use super::hyperu_near_integer::near_integer_b;
 use super::tables::EULER_GAMMA;
 use super::{div, ldexp, ln, mul};
 use crate::real::{c, k, Real};
@@ -70,7 +72,7 @@ fn exact_difference<T: Real>(a: T, b: T) -> bool {
 
 /// Whether `|x| + |y|` is below half the smallest subnormal `f64` (`2^-1075`; the double-double
 /// type has the same range), so that `x + y` rounds to zero whatever its cancellation.
-fn below_range<T: Real>(x: Sc<T>, y: Sc<T>) -> bool {
+pub(super) fn below_range<T: Real>(x: Sc<T>, y: Sc<T>) -> bool {
     let small = |s: Sc<T>| s.m == T::zero() || (s.m.approx_f64().abs() < 2.0 && s.e < -1077);
     let (x, y) = (x.norm(), y.norm());
     small(x) && small(y)
@@ -235,13 +237,40 @@ fn ratio_ahead(a: f64, a2: f64, x: f64, s: usize) -> (f64, bool) {
     )
 }
 
-/// 13.2.42 for a non-integer `b`: the value and its loss `(|t1| + |t2|) / |t1 + t2|` (zero for a
-/// value below the range). [`positive`] tests it against two limits and sums the series once.
+/// `p + q` and its rounding error (Knuth's TwoSum; for double-double numbers an estimate of it).
+fn sum_with_error<T: Real>(p: T, q: T) -> (T, T) {
+    let s = p + q;
+    let v = s - p;
+    (s, (p - (s - v)) + (q - v))
+}
+
+/// 13.2.42 for a non-integer `b`: the value and its loss (zero for a value below the range).
+/// [`positive`] tests it against two limits and sums the series once.
+///
+/// The loss is the cancellation `(|t1| + |t2|) / |t1 + t2|` times the factor `1 + r / (eps |b - n|)`
+/// for the rounding error `r` of `1 - b` and `2 - b`: each term has a pole at the integer `n`, so `r`
+/// changes it by `r / |b - n|`, and the terms no longer cancel as they should, which their sum does
+/// not show (#352). In the same way `1/Γ(a - b + 1)` in `t1` magnifies the rounding of `a - b + 1` by
+/// its inverse distance from a non-positive integer. Where the shifts are exact the cancellation is
+/// the whole loss. `None` where the rounding of `1 - b` or `2 - b` is as large as the distance.
 fn non_integer_b<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
     let one = T::one();
+    let two = T::from_dd(2.0, 0.0);
+    let distance = (b - (b + k(0.5)).floor()).abs();
+    let rounding = sum_with_error(one, -b)
+        .1
+        .abs()
+        .max(sum_with_error(two, -b).1.abs());
+    if rounding >= distance * k(0.5) {
+        return None;
+    }
+    let shifts = 1.0 + (rounding / distance).approx_f64() / T::epsilon().approx_f64();
+    let (a_b, r1) = sum_with_error(a, -b);
+    let (a2, r2) = sum_with_error(a_b, one);
+    let r2 = (r1 + r2).abs();
     let s1 = hyp1f1_positive_sc(a, b, x)?;
-    let s2 = hyp1f1_positive_sc(a - b + one, T::from_dd(2.0, 0.0) - b, x)?;
-    let t1 = gamma_quotient(&[one - b], &[a - b + one]).mul(s1);
+    let s2 = hyp1f1_positive_sc(a2, two - b, x)?;
+    let t1 = gamma_quotient(&[one - b], &[a2]).mul(s1);
     let t2 = gamma_quotient(&[b - one], &[a])
         .mul(pow_sc(x, one - b))
         .mul(s2);
@@ -249,7 +278,14 @@ fn non_integer_b<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
     if below_range(t1, t2) {
         return Some((Sc::zero(), 0.0));
     }
-    Some((total, loss(t1, t2, total)))
+    let zero_of_t1 = if a2 < k(0.5) && r2 > T::zero() {
+        let distance = (a2 - (a2 + k(0.5)).floor()).abs();
+        // The larger part stands for `t1`, which is itself lost where `a2` was rounded to the integer.
+        (r2 / distance).approx_f64() / T::epsilon().approx_f64()
+    } else {
+        0.0
+    };
+    Some((total, loss(t1, t2, total) * (shifts + zero_of_t1)))
 }
 
 /// 13.2.9 for `b = n + 1`, `n >= 0` an integer, `a` not a non-positive integer.
@@ -361,8 +397,13 @@ const MAX_LAST_CANCELLATION: f64 = 64.0;
 const CHEAP_MILLER: f64 = 4096.0;
 /// `x` below which [`ode_down`] is not tried (it returns `None` there).
 const ODE_FROM: f64 = 1e-3;
-/// The cancellation of the series at the origin accepted where no other algorithm applies.
-const LAST_LOSS: f64 = 1e6;
+/// The loss of the series at the origin accepted where no other algorithm applies (`2^26`: half of the
+/// bits of `f64`; what is left there is the xsf kernel, which returns NaN or a wrong value).
+const LAST_LOSS: f64 = 67_108_864.0;
+/// Distance of `b` from the nearest integer below which [`near_integer_b`] is tried before the two
+/// series of 13.2.42 ([`non_integer_b`]), up to the `|b|` [`NEAR_INTEGER_MAX_B`].
+const NEAR_INTEGER: f64 = 0.1;
+const NEAR_INTEGER_MAX_B: f64 = 100.0;
 /// Longest backward recurrence of [`wronskian`].
 const MAX_MILLER: f64 = 8_192.0;
 
@@ -522,7 +563,9 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
             u
         })
     };
-    let cheap = start(wa) <= CHEAP_MILLER;
+    // Below 1 the series at the origin come first: they are short there, and [`ratio_in_a`] accepts a
+    // rounding noise of up to `1e6 eps`.
+    let cheap = x >= one && start(wa) <= CHEAP_MILLER;
     if cheap && let Some(w) = by_wronskian() {
         return Some(w);
     }
@@ -536,12 +579,7 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     } else {
         base_loss
     };
-    // The series of a non-integer `b`, kept for the last resort below (a larger loss). A loss that is
-    // NaN is not above a limit.
-    let mut non_integer_b_once = None;
-    let within = |s: Option<(Sc<T>, f64)>, lim: f64| {
-        s.and_then(|(u, l)| (l.is_nan() || l <= lim).then_some(u))
-    };
+    let within = |s: Option<(Sc<T>, f64)>, lim: f64| s.and_then(|(u, l)| (l <= lim).then_some(u));
     let series = if b == b.floor() {
         // b = n + 1 with n >= 0, or b <= 0 by x^(1-b) U(a - b + 1, 2 - b, x).
         if b >= one {
@@ -551,9 +589,39 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
             integer_b(a - b + one, n as usize, x, max_loss).map(|u| u.mul(pow_sc(x, one - b)))
         }
     } else {
-        non_integer_b_once = non_integer_b(a, b, x);
-        within(non_integer_b_once, max_loss)
+        None
     };
+    if series.is_some() {
+        return series;
+    }
+    // The two series of 13.2.42, and the same with their common pole removed: the first of them within
+    // the limit, else the better one, kept for the comparison below. Next to an integer the second
+    // form goes first, as the plain series lose the inverse of the distance there; not for a large
+    // `|b|`, where its products of `|b|` factors collect more rounding.
+    let nearest = (b + k(0.5)).floor();
+    let removed_first =
+        (b - nearest).abs() < k(NEAR_INTEGER) && nearest.abs() <= k(NEAR_INTEGER_MAX_B);
+    let mut origin: Option<(Sc<T>, f64)> = None;
+    for removed in [removed_first, !removed_first] {
+        let candidate = if removed {
+            near_integer(a, b, x)
+        } else if b == b.floor() {
+            None
+        } else {
+            non_integer_b(a, b, x)
+        };
+        if let Some((u, l)) = candidate
+            && u.m.is_finite()
+            && !l.is_nan()
+            && origin.is_none_or(|(_, l0)| l < l0)
+        {
+            origin = candidate;
+        }
+        if within(origin, base_loss).is_some() {
+            break;
+        }
+    }
+    let series = within(origin, max_loss);
     if series.is_some() {
         return series;
     }
@@ -580,20 +648,37 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     let best = if ode.is_some_and(|(u, l)| u.m.is_finite() && l <= ODE_PREFERRED) {
         ode
     } else {
-        [ode, recurrence_down(a, b, x), transformed()]
+        // The series at the origin takes part too. Its loss counts the cancellation only: the Gamma
+        // functions of size `m` in it carry about `m ln m` units each, which the other estimates
+        // contain (measured: 140 units for 236 at `m = 62`, 440 for 540 at `m = 114`).
+        let size = [a, a2, b]
+            .iter()
+            .map(|v| v.abs().approx_f64())
+            .fold(1.0, f64::max);
+        let series = origin.map(|(u, l)| (u, (l * (1.0 + size * size.ln())).log2()));
+        [series, ode, recurrence_down(a, b, x), transformed()]
             .into_iter()
             .flatten()
             .filter(|(u, _)| u.m.is_finite())
             .min_by(|p, q| p.1.total_cmp(&q.1))
     };
     best.and_then(|(u, l)| (l <= checked_loss::<T>()).then_some(u))
-        .or_else(|| {
-            if b == b.floor() {
-                None
-            } else {
-                within(non_integer_b_once, LAST_LOSS)
-            }
-        })
+        .or_else(|| within(origin, LAST_LOSS))
+}
+
+/// [`near_integer_b`] for any `b`: with the nearest integer `r` and `d = b - r` (exact), `b = 1 + n + d`
+/// for `r >= 1`; for `r <= 0` it is `2 - b = 1 + n - d`, `n = 1 - r`, in `x^(1-b) U(a - b + 1, 2 - b, x)`
+/// (DLMF 13.2.40), with `d` taken from `b` because `2 - b` rounds it.
+fn near_integer<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
+    let one = T::one();
+    let r = (b + k(0.5)).floor();
+    let d = b - r;
+    let a2 = a - b + one;
+    if r >= one {
+        near_integer_b(a, (r - one).approx_f64() as usize, d, a2, x, false)
+    } else {
+        near_integer_b(a2, (one - r).approx_f64() as usize, -d, a, x, true)
+    }
 }
 
 /// Starting points `x0` of [`ode_down`]: the asymptotic expansion reaches `epsilon` there for moderate
@@ -604,7 +689,7 @@ const ODE_STARTS: [f64; 7] = [80.0, 160.0, 320.0, 640.0, 1280.0, 2560.0, 5120.0]
 /// `1/Γ(a) = 1/Γ(a - j) / ((a - 1) ... (a - j))` from `a - j <= 160` (`j/2` units of rounding,
 /// where `exp(-lnΓ(a))` of [`gamma_quotient`] loses `lnΓ(a)` units: `7e2` at `a = 176.5`), and by
 /// [`gamma_quotient`] past `a = 1000`.
-fn rgamma_sc<T: Real>(a: T) -> Sc<T> {
+pub(super) fn rgamma_sc<T: Real>(a: T) -> Sc<T> {
     let limit = k::<T>(160.0);
     if a <= limit {
         return Sc::new(rgamma(a));
@@ -983,6 +1068,19 @@ mod tests {
     /// #143: a zero part (`Sc::zero()`, `e = 0`) outranked a part below `2^-1074`, which made
     /// the loss `+inf` (both magnitudes were formed relative to the zero's exponent and
     /// underflowed); with one part zero nothing cancels.
+    #[test]
+    fn a_value_below_the_range_next_to_an_integer_b_is_zero() {
+        // Far below the subnormal numbers: neither NaN nor the kernel's value.
+        for b in [
+            -999.999999999,
+            -1000.0000000000001,
+            -45.05,
+            0.9999999999999999,
+        ] {
+            assert_eq!(hyperu(1000.5, b, 39.9), 0.0, "b = {b}");
+        }
+    }
+
     #[test]
     fn loss_with_a_zero_part_is_one() {
         let tiny = Sc {

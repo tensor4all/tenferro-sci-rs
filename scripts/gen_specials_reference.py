@@ -3448,6 +3448,38 @@ HYP_REVIEW_HU = [
     (-57.69378218704928, -2.31832995289123, 0.2503226728810051),
 ]
 
+# #352: `b` next to an integer. `hyperu`: the two series of DLMF 13.2.42 cancel their common pole
+# `1/sin(pi b)`, and both types fell back to xsf's `chgu`, which does the same. The points of the issue;
+# both sides of the switch at `|b - n| = 0.1`; distances of 1e-16 to 1e-2 on both sides of `n = -3..3`,
+# with `x` from 1e-6 to 10; `a` next to a non-positive integer too, where the pole of `Gamma(a)` meets
+# that of `b`; and larger `n`.
+HYP_NEAR_INTEGER_HU = [
+    (5.125, 1e-14, 1.25e-4), (6.375, -1.00000000000001, 1e-4), (13.0625, 1.0000000003636282, 8.5e-4),
+    (2.5, 0.0999, 1e-4), (2.5, 0.1001, 1e-4), (2.5, 1.9001, 1e-4), (2.5, 1.8999, 1e-4),
+    (0.5, -0.0999, 1e-4), (0.5, -0.1001, 1e-4), (-1.5, 1.0999, 1e-4), (-1.5, 1.1001, 1e-4),
+    *((a, n + s * d, x) for n, a in ((-3, 5.5), (-2, 0.75), (-1, 28.25), (0, 3.25), (1, 12.5), (2, 0.125), (3, 7.75))
+      for s, d, x in ((1, 2.0**-50, 1e-6), (-1, 2.0**-40, 1e-4), (1, 2.0**-20, 5e-4), (-1, 2.0**-7, 1e-2), (1, 2.0**-33, 2.0))),
+    (0.75, 1e-16, 1e-6), (0.75, -1e-16, 1e-6), (0.75, 1e-300, 1e-6), (3.5, -1e-40, 3e-5),
+    (-2.0 + 2.0**-30, 1.0 + 2.0**-30, 1e-4), (-2.0 - 2.0**-45, 2.0 - 2.0**-44, 1e-4), (3.0 + 2.0**-30, -2.0**-40, 1e-4),
+    (-7.625, -4.0 - 2.0**-30, 1e-5), (2.25, 41.0 + 2.0**-35, 1e-5), (2.25, -40.0 + 2.0**-35, 1e-5),
+    (1e-9, 1.0 - 2.0**-45, 1e-4), (-1e-9, -2.0**-45, 1e-4),
+    # A tiny `a`, or a tiny `a - b + 1` with a large `a`: `Gamma(n + d) / Gamma(a)` needs the smaller one.
+    (2.0**-36, 2.0 - 2.0**-13, 2.0**-35), (2.0**-26, 2.0 + 2.0**-33, 2.0**-21), (-(2.0**-36), 2.0 - 2.0**-6, 2.0**-31),
+    (2.0**-20, -45.0 + 2.0**-43, 2.0**-38), (45.0 + 2.0**-20, 46.0 + 2.0**-30, 2.0**-20),
+    # A negative `a` within 0.1 of an integer `b`, where the plain series is the better one (review of #361).
+    (-56.5, -20.9375, 5.0), (-56.5, -20.875, 5.0), (-44.76299033778368, -1.9519923876853773, 0.027079764092034914),
+    (-30.25, 7.0625, 3.5), (-75.5, 3.96875, 1.25), (-40.125, -9.03125, 2.0),
+    (5.125, ("dd", mp.mpf(1) + mp.mpf(10) ** -25), 1.25e-4), (0.75, ("dd", mp.mpf(-2) - mp.mpf(10) ** -20), 3e-5),
+]
+# `hyp1f1`: the recurrences in `b` stepped down from `b + m`, which rounds the distance of `b` from 0
+# or a negative integer away. The points of the issue, and the same for `b` next to -1, -2, -3 and -9.
+HYP_NEAR_INTEGER_H1 = [
+    (-24.375, 1e-10, 63.75), (28.75, 1e-8, -64.25), (-24.375, -1e-10, 63.75), (-24.375, 1e-16, 63.75), (-24.375, 1e-2, 63.75),
+    *((a, n + s * d, x) for n in (-1, -2, -3, -9) for a, x in ((-24.375, 63.75), (28.75, -64.25), (3.25, 2.5), (-8.5, 12.0))
+      for s, d in ((1, 2.0**-45), (-1, 2.0**-30))),
+    (-24.375, ("dd", mp.mpf(-1) + mp.mpf(10) ** -25), 63.75), (-24.375, ("dd", mp.mpf(10) ** -25), 63.75),
+]
+
 HYP_TINY_C_H2 = [(0.25, 0.75, c, x) for c in (1e-305, -1e-305, -(2.0**-1010), 2.0**-1020) for x in (0.5, -0.75)]
 
 # #139: `|c|` in `[1e-20, 0.25)` where xsf's `c + n` recurrence, `c_recurrence`, Cephes `hyp2f1ra`
@@ -3651,6 +3683,7 @@ def _h1_points():
         pts.append(("random", _hrnd(0.05, 8), _hrnd(0.05, 8), _hrnd(-120, 120)))
     pts += [("benchmark", *p) for p in HYP_BENCH_H1]
     pts += [("review", *p) for p in HYP_REVIEW_H1]
+    pts += [("near-integer", *p) for p in HYP_NEAR_INTEGER_H1]
     return pts
 
 
@@ -3692,6 +3725,7 @@ def _hu_points():
         pts.append(("random", _hrnd(0.01, 40), _hrnd(0.01, 40), _hrnd(1.0, 900)))
     pts += [("benchmark", *p) for p in HYP_BENCH_HU]
     pts += [("review", *p) for p in HYP_REVIEW_HU]
+    pts += [("near-integer", *p) for p in HYP_NEAR_INTEGER_HU]
     return pts
 
 

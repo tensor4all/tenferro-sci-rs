@@ -428,15 +428,17 @@ fn b_recurrence<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     // f0 = M(cur), f1 = M(cur + 1).
     let (mut f0, mut f1, mut e) = common(v0, v1);
     let mut cur = b0;
-    for _ in 0..(m as usize) {
-        let den = cur * (cur - one);
+    for j in (0..m as usize).rev() {
+        // `cur - 1` from `b` itself: `b0` has rounded the distance of `b` from an integer away.
+        let below = b + k::<T>(j as f64);
+        let den = cur * below;
         if den == T::zero() {
             return None;
         }
-        let new = -(mul(cur * (one - cur - x), f0) + mul(x * (cur - a), f1)) / den;
+        let new = -(mul(cur * (-below - x), f0) + mul(x * (cur - a), f1)) / den;
         f1 = f0;
         f0 = new;
-        cur = cur - one;
+        cur = below;
         if !f0.is_finite() {
             return None;
         }
@@ -621,16 +623,18 @@ fn negative_a_recursion<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
         // Joint pair: f0 = M(A, B) = m with (A, B) = (cur, bt - 1), f1 = M(A + 1, B + 1) = hi.
         let (mut f0, mut f1) = (m, hi);
         let (mut aa, mut bb) = (cur, bt - one);
-        for _ in 0..(ab - 1) {
-            let den = bb * (bb - one);
+        for j in (0..ab - 1).rev() {
+            // `bb - 1`, from `b` itself: `bt` has rounded the distance of `b` from an integer away.
+            let below = b + k::<T>((trail + j) as f64);
+            let den = bb * below;
             if den == T::zero() {
                 return None;
             }
-            let next = (mul(bb * (bb - one - x), f0) + mul(aa * x, f1)) / den;
+            let next = (mul(bb * (below - x), f0) + mul(aa * x, f1)) / den;
             f1 = f0;
             f0 = next;
             aa = aa - one;
-            bb = bb - one;
+            bb = below;
             if !f0.is_finite() {
                 return None;
             }
@@ -658,15 +662,16 @@ fn negative_a_recursion<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     }
     // b_hi = M(a, cb + 1), b_lo = M(a, cb); run 13.3.2 downwards `trail` times.
     let mut cb = b + k::<T>(trail as f64);
-    for _ in 0..trail {
-        let den = cb * (cb - one);
+    for j in (0..trail).rev() {
+        let below = b + k::<T>(j as f64);
+        let den = cb * below;
         if den == T::zero() {
             return None;
         }
-        let next = -(mul(cb * (one - cb - x), b_lo) + mul(x * (cb - a), b_hi)) / den;
+        let next = -(mul(cb * (-below - x), b_lo) + mul(x * (cb - a), b_hi)) / den;
         b_hi = b_lo;
         b_lo = next;
-        cb = cb - one;
+        cb = below;
         if !b_lo.is_finite() {
             return None;
         }
