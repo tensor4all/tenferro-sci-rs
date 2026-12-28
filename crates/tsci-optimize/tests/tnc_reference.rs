@@ -428,6 +428,76 @@ fn bounded_tnc_solution_lies_on_bounds() {
     assert!((report.fun - 1.0).abs() < 1e-8, "fun = {:?}", report.fun);
 }
 
+/// #356: a coordinate with equal bounds leaves no finite-difference step. Both numerical drivers
+/// must hold it fixed and minimize over the others, like the analytic driver.
+#[test]
+fn numerical_gradient_holds_coordinates_with_equal_bounds() {
+    use std::cell::Cell;
+
+    let none = None::<fn(&mut (), &Vec<f64>, &mut Vec<f64>)>;
+    // (bounds of x0, start of x0): fixed at 0, at a nonzero value, and with a start off the bounds.
+    for (fixed, start) in [(0.0, 0.0), (1.5, 1.5), (-3.0, -2.0)] {
+        for fixed_index in [0usize, 1] {
+            let free_index = 1 - fixed_index;
+            let mut bounds = vec![(Some(-2.0), Some(2.0)); 2];
+            bounds[fixed_index] = (Some(fixed), Some(fixed));
+            let config = TncConfig::new(TncOptions {
+                bounds: Some(bounds),
+                ..TncOptions::default()
+            })
+            .expect("valid options");
+            let calls = Cell::new(0usize);
+            let f = |_: &mut (), x: &Vec<f64>| {
+                calls.set(calls.get() + 1);
+                (x[fixed_index] - 2.0).powi(2) + (x[free_index] - 0.25).powi(2)
+            };
+            let mut x0 = vec![0.0; 2];
+            x0[fixed_index] = start;
+            x0[free_index] = -0.75;
+            for name in ["minimize_numerical", "fmin_tnc"] {
+                calls.set(0);
+                let report = if name == "fmin_tnc" {
+                    fmin_tnc(f, none, x0.clone(), &config, &mut ())
+                } else {
+                    minimize_numerical(f, x0.clone(), &config, &mut ())
+                }
+                .unwrap_or_else(|e| panic!("{name}, fixed {fixed}: {e}"));
+                assert!(report.success, "{name}: {:?}", report.return_code);
+                assert_eq!(report.x[fixed_index], fixed, "{name}");
+                assert!(
+                    (report.x[free_index] - 0.25).abs() < 1e-6,
+                    "{name}: {report:?}"
+                );
+                assert!((report.fun - (fixed - 2.0).powi(2)).abs() < 1e-10, "{name}");
+                assert_eq!(report.grad[fixed_index], 0.0, "{name}");
+                assert_eq!(report.evaluations, calls.get(), "{name}");
+            }
+        }
+    }
+}
+
+/// #356: with every coordinate fixed the numerical drivers return the point with `Constant`.
+#[test]
+fn numerical_gradient_with_all_coordinates_fixed_returns_constant() {
+    let config = TncConfig::new(TncOptions {
+        bounds: Some(vec![(Some(0.0), Some(0.0)), (Some(-0.75), Some(-0.75))]),
+        ..TncOptions::default()
+    })
+    .expect("valid options");
+    let f = |_: &mut (), x: &Vec<f64>| (x[0] - 2.0).powi(2) + (x[1] - 0.25).powi(2);
+    let none = None::<fn(&mut (), &Vec<f64>, &mut Vec<f64>)>;
+    for report in [
+        minimize_numerical(f, vec![0.0, -0.75], &config, &mut ()),
+        fmin_tnc(f, none, vec![0.0, -0.75], &config, &mut ()),
+    ] {
+        let report = report.expect("a fixed problem is valid");
+        assert_eq!(report.return_code, ReturnCode::Constant);
+        assert_eq!(report.x, vec![0.0, -0.75]);
+        assert_eq!(report.fun, 5.0);
+        assert_eq!(report.grad, vec![0.0, 0.0]);
+    }
+}
+
 /// Regression for the PR #241 review: two ordered bounds for a one-element `x0` must return
 /// `StartError::BoundsDimension` from every driver before the bounds are indexed or the
 /// objective is evaluated (it used to panic in the numerical driver).

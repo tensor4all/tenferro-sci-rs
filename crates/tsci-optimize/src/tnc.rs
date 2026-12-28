@@ -2337,16 +2337,29 @@ fn bounds_are_ordered(options: &TncOptions) -> bool {
     }
 }
 
-fn numeric_bounds(options: &TncOptions, n: usize) -> Result<FiniteDiffBounds, StartError> {
-    let mut lower = vec![f64::NEG_INFINITY; n];
-    let mut upper = vec![f64::INFINITY; n];
-    if let Some(bounds) = &options.bounds {
-        for (i, &(lo, hi)) in bounds.iter().enumerate() {
-            lower[i] = lo.unwrap_or(f64::NEG_INFINITY);
-            upper[i] = hi.unwrap_or(f64::INFINITY);
+/// The coordinates whose bounds differ, and the finite-difference bounds of those coordinates.
+fn free_bounds(
+    options: &TncOptions,
+    n: usize,
+) -> Result<(Vec<usize>, FiniteDiffBounds), StartError> {
+    let mut free = Vec::with_capacity(n);
+    let mut lower = Vec::with_capacity(n);
+    let mut upper = Vec::with_capacity(n);
+    for i in 0..n {
+        let (lo, hi) = match &options.bounds {
+            Some(bounds) => bounds[i],
+            None => (None, None),
+        };
+        let lo = lo.unwrap_or(f64::NEG_INFINITY);
+        let hi = hi.unwrap_or(f64::INFINITY);
+        if lo != hi {
+            free.push(i);
+            lower.push(lo);
+            upper.push(hi);
         }
     }
-    FiniteDiffBounds::new(lower, upper).map_err(|_| StartError::Evaluation)
+    let bounds = FiniteDiffBounds::new(lower, upper).map_err(|_| StartError::Evaluation)?;
+    Ok((free, bounds))
 }
 
 struct CachedPoint<V> {
@@ -2450,7 +2463,7 @@ where
         grad.as_mut().fill(0.0);
         return Ok(Report::from_state(&state, code, x0, 0.0, grad, 0));
     }
-    let bounds = numeric_bounds(cfg.options(), n)?;
+    let (free, bounds) = free_bounds(cfg.options(), n)?;
     let eps = cfg.options().eps;
     let mut evaluations = 0usize;
     let mut cache = CachedPoint {
@@ -2477,27 +2490,39 @@ where
             cache.gradient_valid = false;
         }
         if !cache.gradient_valid {
-            let point_values = point.as_ref().to_vec();
+            // A coordinate with equal bounds cannot move and leaves no room for a difference step.
+            // Its gradient component is 0 and only the free coordinates are differentiated, as
+            // SciPy's `minimize` removes such variables before it calls TNC.
+            let base_point = point.as_ref();
             let base_value = cache.value;
-            let options = DiffOptions::new(DifferenceMethod::TwoPoint)
-                .with_absolute_step(StepSize::Scalar(eps))
-                .with_bounds(&bounds);
-            let jacobian = approx_derivative(
-                &point_values,
-                |probe_slice: &[f64]| {
-                    if probe_slice == point_values.as_slice() {
-                        base_value
-                    } else {
-                        probe.as_mut().copy_from_slice(probe_slice);
-                        *evaluations += 1;
-                        f(ctx, probe)
-                    }
-                },
-                &options,
-            )
-            .map_err(|_| StartError::Evaluation)?;
-            for i in 0..n {
-                cache.gradient.as_mut()[i] = jacobian.get(0, i).unwrap_or(f64::NAN);
+            let gradient = cache.gradient.as_mut();
+            gradient.fill(0.0);
+            if !free.is_empty() {
+                let free_values: Vec<f64> = free.iter().map(|&i| base_point[i]).collect();
+                let options = DiffOptions::new(DifferenceMethod::TwoPoint)
+                    .with_absolute_step(StepSize::Scalar(eps))
+                    .with_bounds(&bounds);
+                let jacobian = approx_derivative(
+                    &free_values,
+                    |probe_values: &[f64]| {
+                        if probe_values == free_values.as_slice() {
+                            base_value
+                        } else {
+                            let full = probe.as_mut();
+                            full.copy_from_slice(base_point);
+                            for (&i, &value) in free.iter().zip(probe_values) {
+                                full[i] = value;
+                            }
+                            *evaluations += 1;
+                            f(ctx, probe)
+                        }
+                    },
+                    &options,
+                )
+                .map_err(|_| StartError::Evaluation)?;
+                for (column, &i) in free.iter().enumerate() {
+                    gradient[i] = jacobian.get(0, column).unwrap_or(f64::NAN);
+                }
             }
             cache.gradient_valid = true;
         }
@@ -2591,6 +2616,11 @@ where
 /// The finite-difference step is [`TncOptions::eps`] and respects the configured bounds; the
 /// evaluation count includes every objective probe, matching SciPy's `nfev`.
 ///
+/// A coordinate with equal lower and upper bounds is held at that value: the objective is not
+/// differentiated along it and its component of [`Report::grad`] is 0 (SciPy's `minimize`
+/// reports NaN there). If all coordinates are fixed, the point given by the bounds is returned
+/// with [`ReturnCode::Constant`].
+///
 /// # Errors
 ///
 /// Returns [`StartError`] for invalid input dimensions, a NaN bound, or a finite-difference
@@ -2629,7 +2659,8 @@ where
 ///
 /// `f` is the scalar objective; `gradient` fills the gradient vector when supplied. With
 /// `gradient = None` the objective is differentiated by forward differences, matching
-/// `fmin_tnc(..., approx_grad=True)`.
+/// `fmin_tnc(..., approx_grad=True)`. Coordinates with equal bounds are handled as in
+/// [`minimize_numerical`]; SciPy's `fmin_tnc` gets a NaN gradient there and stops at the start.
 ///
 /// # Errors
 ///
