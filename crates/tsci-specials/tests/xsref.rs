@@ -287,9 +287,27 @@ fn apple_libm_allowances_are_needed() {
     }
 }
 
+/// Lines of xsref's `pmv.csv` (scipy/xsref c5fde949) whose `desired` value, computed by xsf, is wrong
+/// by more than that of [`pmv_tolerances`]: `lpmv0` loses digits (`docs/upstream-issues.md`).
+const PMV_XSF_ERRORS: [usize; 2] = [27, 1609];
+
+/// The arguments and `f64` tolerances of `tests/data/pmv_degree.csv`, from the condition number of the
+/// mpmath references. It has every xsref row that does not take xsf's kernel.
+fn pmv_tolerances() -> Vec<([f64; 3], f64)> {
+    include_str!("data/pmv_degree.csv")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.contains('|'))
+        .map(|l| {
+            let f: Vec<f64> = l.split(',').map(|c| c.parse().unwrap()).collect();
+            ([f[0], f[1], f[2]], f[5])
+        })
+        .collect()
+}
+
 #[test]
 fn f64_matches_xsref() {
     let mut report = Report::default();
+    let pmv = pmv_tolerances();
     for name in all_names() {
         let mut fails = vec![];
         for r in xsref_rows(name) {
@@ -297,27 +315,30 @@ fn f64_matches_xsref() {
                 continue;
             }
             let got = eval::<f64>(name, &r.args);
-            let mut e = extended_relative_error(got, corrected(name, &r));
+            let e = extended_relative_error(got, corrected(name, &r));
             let mut tol = f64_tolerance(name, r.line, r.tol);
             if (name == "hyperu" || name == "hyp2f1") && e > tol {
                 let mp = r.dd.zip(r.dd_scale);
                 tol = tol.max(condition_tolerance(name, &r.args, r.desired, mp));
             }
-            // `pmv` of a negative order or a non-integer degree is not xsf's kernel, whose errors
-            // `desired` contains (`docs/upstream-issues.md`): compared with mpmath.
-            let own_pmv = name == "pmv" && (r.args[0] < 0.0 || r.args[1] != r.args[1].floor());
-            let mut desired = r.desired;
-            if let (true, Some(dd)) = (own_pmv && e > tol, r.dd) {
-                desired = dd.0;
-                e = extended_relative_error(got, desired);
-                tol = condition_tolerance(name, &r.args, desired, None);
+            // `pmv` where it is not xsf's kernel. Its accuracy is checked against mpmath at these
+            // rows in `pmv_degree.rs`; here it has to agree with SciPy to the same tolerance.
+            let own = |p: &&([f64; 3], f64)| name == "pmv" && p.0[..] == r.args[..];
+            if let Some(&(_, t)) = pmv.iter().find(own) {
+                if PMV_XSF_ERRORS.contains(&r.line) {
+                    let dd = r.dd.expect("mpmath value").0;
+                    let xsf = extended_relative_error(r.desired, dd);
+                    assert!(xsf > t, "pmv line {}: xsref is accurate", r.line);
+                    continue;
+                }
+                tol = tol.max(t);
             }
             if e.is_nan() || e > tol {
                 fails.push(Failure {
                     line: r.line,
                     args: r.args.clone(),
                     got,
-                    desired,
+                    desired: r.desired,
                     error: e,
                     tol,
                 });

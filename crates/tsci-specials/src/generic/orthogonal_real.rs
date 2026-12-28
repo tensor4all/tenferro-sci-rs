@@ -43,7 +43,7 @@ pub(crate) fn product<T: Real>(a: Sc<T>, b: Sc<T>) -> Sc<T> {
 }
 
 /// `s` with `abs(m)` moved near 1 when it leaves `[2^-200, 2^200]`.
-fn normalized<T: Real>(mut s: Sc<T>) -> Sc<T> {
+pub(crate) fn normalized<T: Real>(mut s: Sc<T>) -> Sc<T> {
     let big = s.m.abs().approx_f64();
     if big.is_finite() && big != 0.0 && !(2.0_f64.powi(-200)..=2.0_f64.powi(200)).contains(&big) {
         let ex = big.log2().floor() as i32;

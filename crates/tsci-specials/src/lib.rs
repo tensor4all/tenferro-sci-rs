@@ -3407,8 +3407,8 @@ pub fn eval_genlaguerre<T: Real>(n: T, alpha: T, x: T) -> T {
 /// For a degree that is not an integer and `abs(x) < 1`, both types evaluate DLMF 14.3.1 with
 /// the hypergeometric function continued along its differential equation, so that nothing cancels
 /// next to an integer degree or for `x < 0`. The error is at most `64 ε (abs(f) + κ)`, where `κ =
-/// abs(v ∂f/∂v) + abs(x ∂f/∂x)` is the effect of rounding `v` and `x` (`ε = 2^-52`, `2^-104` for
-/// `Df64`). The work is proportional to the degree; beyond about a million the result is NaN.
+/// abs(v ∂f/∂v) + min(abs(x), 1 - abs(x)) abs(∂f/∂x)` (`ε = 2^-52`, `2^-104` for `Df64`): the effect
+/// of rounding `v`, and `x` or its distance from `±1`, which is exact. The work is proportional to the degree; beyond about a million the result is NaN.
 ///
 /// An integer degree is a finite sum. `Df64`, and `f64` for `m < 0`, evaluate it by the recurrence
 /// of [`assoc_legendre_p`] (`P_n(x)` for `m = 0`), with the sign convention and the NaN of xsf.

@@ -14,13 +14,16 @@ two agree to 1e-39, for the exact binary64 arguments. They are checked against
 the recurrence in the degree, DLMF 14.10.3.
 
 Tolerance, stated in the documentation of `pmv`: an error of at most
-`C eps (|f| + kappa)`, `kappa = |v df/dv| + |x df/dx|` (the effect of rounding
-them), with `eps` = 2^-52 for f64 and 2^-104 for Df64. `C = 64` for a degree that
+`C eps (|f| + kappa)`, `kappa = |v df/dv| + min(|x|, 1 - |x|) |df/dx|`, with
+`eps` = 2^-52 for f64 and 2^-104 for Df64: the effect of rounding `v`, and `x` or its
+distance from the end of the interval, which the implementation has exactly. `C = 64` for a degree that
 is not an integer. An integer degree is exact (`kappa` has no term in `v`) and is
 summed by the recurrence in the degree: `C = 64 + v`.
 
 Columns: m, v, x, ref_hi, ref_lo, tol_f64, tol_df64 (relative to the reference;
-empty: not checked).
+empty: not checked). An argument with a low word is written `hi|lo` and is for Df64
+only. The table also has the rows of xsref's pmv table that the evaluation at such
+degrees and orders covers.
 """
 import argparse
 import datetime
@@ -34,6 +37,7 @@ import mpmath
 from mpmath import mp, mpf
 
 DEST = Path(__file__).resolve().parent.parent / "crates/tsci-specials/tests/data/pmv_degree.csv"
+XSREF = DEST.parent / "xsref/pmv.csv"
 
 
 def series(a, b, c, z):
@@ -65,16 +69,31 @@ def ferrers(m, v, x):
         r *= series(-v, v + 1, order + 1, (1 - x) / 2)
     if m > 0:
         for j in range(1, order + 1):
-            r *= -(v + j) * (v + 1 - j)
+            r *= -(v + j) * (v - (j - 1))
     return r
+
+
+def exact(a):
+    """The value of a float or of a (hi, lo) pair."""
+    with mp.workprec(2400):
+        return mpf(a[0]) + mpf(a[1]) if isinstance(a, tuple) else mpf(a)
+
+
+def lost_bits(v, x):
+    """Bits lost in `1 - |x|` and next to an integer degree."""
+    with mp.workprec(2400):
+        gaps = [1 - abs(x), *([abs(v - mp.nint(v))] if v != mp.nint(v) else [])]
+        return sum(max(0, -int(mp.floor(mp.log(g, 2)))) for g in gaps)
 
 
 def value(m, v, x):
     last = None
-    for bits in (300, 600, 1200, 2400, 4800, 9600):
+    v, x = exact(v), exact(x)
+    extra = lost_bits(v, x)
+    for bits in (extra + b for b in (300, 600, 1200, 2400, 4800, 9600)):
         with mp.workprec(bits):
             try:
-                r = mp.re(ferrers(m, mpf(v), mpf(x)))
+                r = mp.re(ferrers(m, v, x))
             except (mp.NoConvergence, ZeroDivisionError):
                 continue
             if last is not None and abs(r - last) <= mpf(10) ** -39 * abs(r):
@@ -86,26 +105,30 @@ def value(m, v, x):
 def row(case):
     m, v, x = case
     ref = value(m, v, x)
-    with mp.workprec(700 + 6 * int(abs(v))):
+    mv, mx = exact(v), exact(x)
+    with mp.workprec(700 + 2 * lost_bits(mv, mx) + 6 * int(abs(mv))):
         if not mpf(2) ** -1022 < abs(ref) < mpf(2) ** 1024:
             return None
-        mv, mx = mpf(v), mpf(x)
         # (v - m + 1) P_(v+1) - (2v + 1) x P_v + (v + m) P_(v-1) = 0
         terms = [(mv - m + 1) * ferrers(m, mv + 1, mx), -(2 * mv + 1) * mx * ref, (mv + m) * ferrers(m, mv - 1, mx)]
         if abs(sum(terms)) > max(abs(t) for t in terms) * mpf(10) ** -35:
             raise ValueError(f"the recurrence fails for {case}")
         h = mpf(2) ** -200
-        kappa = abs(ferrers(m, mv, mx * (1 + h)) - ref) / h
+        kappa = abs(ferrers(m, mv, mx + min(abs(mx), 1 - abs(mx)) * h) - ref) / h
         c = 64
-        if v == math.floor(v):
-            c += abs(v)
+        if mv == mp.floor(mv):
+            c += abs(mv)
         else:
             kappa += abs(ferrers(m, mv * (1 + h), mx) - ref) / h
         tol = c * (1 + kappa / abs(ref))
+        if not tol * mpf(2) ** -52 < 0.01:
+            raise ValueError(f"the tolerance of {case} accepts a wrong value")
         hi = float(ref)
         lo = float(ref - mpf(hi)) if abs(hi) > 2.0**-960 else 0.0
         toldd = f"{float(tol * mpf(2) ** -104):.3e}" if abs(hi) > 2.0**-960 else ""
-        return f"{m},{float(v)!r},{x!r},{hi!r},{lo!r},{float(tol * mpf(2) ** -52):.3e},{toldd}"
+        cell = lambda a: f"{a[0]!r}|{a[1]!r}" if isinstance(a, tuple) else repr(float(a))
+        tol64 = "" if isinstance(v, tuple) or isinstance(x, tuple) else f"{float(tol * mpf(2) ** -52):.3e}"
+        return f"{m},{cell(v)},{cell(x)},{hi!r},{lo!r},{tol64},{toldd}"
 
 
 def cases():
@@ -125,6 +148,11 @@ def cases():
     for x in (-1 + 2.0**-53, -1 + 1e-9, 1e-300, 1 - 2.0**-53):
         out += [(0, 7.3, x), (-1, 7.3, x), (3, 7.3, x)]
     out += [(2, -0.5, 0.1), (2, -0.5 - 2.0**-53, 0.1), (-2, -7.25, -0.6), (60, 10.5, 0.4), (-60, 10.5, 0.4), (-150, 0.5, -0.8)]
+    # A tiny degree, whose product with the prefactor underflows, and an end given by the low word.
+    out += [(200, 5e-324, 0.75), (200, 1e-323, 0.75), (3, 5e-324, 0.3), (-2, 5e-324, 0.3)]
+    for lo in (2.0**-60, 2.0**-200, 2.0**-1024, 5e-324, 1.5e-323):
+        for m in (-1, 0, 1):
+            out += [(m, 0.5, (-1.0, lo)), (m, 7.3, (1.0, -lo))]
     rng = random.Random(351)
     for i in range(110):
         v = rng.uniform(-10, 1000) if i % 2 else rng.uniform(0, 40)
@@ -132,7 +160,14 @@ def cases():
         if m < 0 and rng.random() < 0.3:
             v = float(rng.randint(-m, 1000))
         out.append((m, v, rng.uniform(-1, 1)))
-    return out
+    for line in XSREF.read_text().splitlines():
+        if line.startswith("#"):
+            continue
+        cells = line.split(",")
+        m, v, x = map(float, cells[:3])
+        if m == math.floor(m) and abs(x) < 1 and (v != math.floor(v) or m < 0) and cells[8]:
+            out.append((int(m), v, x))
+    return list(dict.fromkeys(out))
 
 
 def generate():

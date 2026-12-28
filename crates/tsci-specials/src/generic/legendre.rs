@@ -27,6 +27,8 @@
 //! that underflows while the result does not is still correct.
 
 use super::orthogonal::{Pair, Sc};
+use super::orthogonal_real::{normalized, product};
+use super::regular_solution::hyp2f1_unit_scaled;
 use super::{div, ldexp, mul, sqrt};
 use crate::real::{k, Real, Strategy};
 
@@ -521,20 +523,21 @@ pub(crate) fn pmv_real<T: Real>(m: T, v: T, x: T) -> Option<T> {
     }
     // P_(-v-1) = P_v (14.9.5)
     let v = if v < -k::<T>(0.5) { -v - one } else { v };
-    let (z, w) = super::orthogonal_real::halves(x);
-    let f = super::regular_solution::hyp2f1_unit(-v, v + one, m.abs() + one, z, w);
-    let t = sqrt(z / w);
-    let mut s = Pair::new(T::zero(), f.m);
-    s.e += f.e;
+    // Neither `1 + x` nor the ratio of the two distances need be in the range where the arithmetic
+    // is accurate: `x` may have a tiny low word.
+    let (z, w2) = ((one - x) / two::<T>(), one + x);
+    let w = Sc { m: w2, e: -1 };
+    let mut s = hyp2f1_unit_scaled(-v, v + one, m.abs() + one, z, w);
+    let t = sqrt(one - x) / sqrt(w2);
+    let mut times = |f: T| s = normalized(product(s, normalized(Sc { m: f, e: 0 })));
     for j in 1..=m.abs().approx_f64() as i64 {
         let jf = int::<T>(j);
-        let mut r = t / jf;
+        times(t / jf);
         if m > T::zero() {
-            // v - (j - 1), exact for a tiny v at j = 1
-            r = -r * (v + jf) * (v - (jf - one));
+            // The second factor is `v`, possibly tiny, at `j = 1`.
+            times(-(v + jf));
+            times(v - (jf - one));
         }
-        s.push(s.b * r);
-        s.a = T::zero();
     }
-    Some(Sc { m: s.b, e: s.e }.value())
+    Some(s.value())
 }

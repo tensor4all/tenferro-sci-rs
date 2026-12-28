@@ -19,7 +19,10 @@ fn check<T: Real>(tol_column: usize) {
         if f[tol_column].is_empty() {
             continue;
         }
-        let [m, v, x] = [0, 1, 2].map(|i| T::from_dd(num(f[i]), 0.0));
+        let [m, v, x] = [0, 1, 2].map(|i| {
+            let (hi, lo) = f[i].split_once('|').unwrap_or((f[i], "0"));
+            T::from_dd(num(hi), num(lo))
+        });
         let got = pmv(m, v, x);
         let (reference, tol) = ((num(f[3]), num(f[4])), num(f[tol_column]));
         let error = refdata::error(got, reference, 0.0);
