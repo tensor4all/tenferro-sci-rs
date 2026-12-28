@@ -56,7 +56,8 @@ impl<T: Real> Pair<T> {
         self.renorm();
     }
 
-    fn renorm(&mut self) {
+    /// Keep the larger term's exponent near zero.
+    pub(crate) fn renorm(&mut self) {
         let big = self.a.abs().max(self.b.abs()).approx_f64();
         if big.is_finite() && big != 0.0 && !(2.0_f64.powi(-200)..=2.0_f64.powi(200)).contains(&big)
         {

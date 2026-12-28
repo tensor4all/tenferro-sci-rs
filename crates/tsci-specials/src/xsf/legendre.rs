@@ -11,8 +11,8 @@
 //! (`LQNA`, `LQMNA` in "Computation of Special Functions", Wiley, 1996), see
 //! `LICENSE-NOTICE-zhang-jin-specfun`.
 //!
-//! Deviations from upstream, each where the C code has undefined behavior or
-//! overflows `int`:
+//! Deviations from upstream, where the C code has undefined behavior, overflows `int` or
+//! loses the result:
 //!
 //! * the integer products under the square roots of the normalized recurrences
 //!   (`(2n + 1) (4 (n - 1)^2 - 1)`, `(2n + 1) ((n - 1)^2 - m^2)`, `(2n - 3) (n^2 - m^2)`)
@@ -20,7 +20,8 @@
 //! * `lqmn` for `-1.1 <= x <= -1.0001` evaluates `log(|x| - 1)` where xsf
 //!   evaluates `log(x - 1)`, a NaN converted to an `int`;
 //! * `legendre_p` returns NaN for a negative degree (xsf returns `z`);
-//! * `lqn` and `lqmn` return the infinities of the functions at `x = ±1`, where xsf stores `1e300`.
+//! * `lqn` and `lqmn` return the infinities of the functions at `x = ±1`, where xsf stores `1e300`;
+//! * `lqn` for `|x| > 1` is not xsf's algorithm but the recurrence of `generic::legendre`.
 
 use core::f64::consts::PI;
 
@@ -229,101 +230,44 @@ pub(crate) fn lq0(x: f64) -> f64 {
 
 /// `Q_n(x)` and `Q_n'(x)` for `n = 0..qn.len()` (`lqn`, real argument). At
 /// `x = +-1` the values are infinite and the derivatives NaN.
+///
+/// Only `|x| < 1` is xsf's algorithm. For `|x| > 1` xsf takes an unscaled backward recurrence
+/// from `Q_n` and `Q_(n-1)`, which returns 0 or wrong values for every degree once `Q_n`
+/// underflows, and for `|x| <= 1.021` the unstable forward recurrence
+/// (`docs/upstream-issues.md`); [`crate::generic::legendre::lqn`] replaces both.
 pub(crate) fn lqn(x: f64, qn: &mut [f64], qd: &mut [f64]) {
     let n = qn.len() - 1;
-    let eps = 1.0e-16;
 
-    if x.abs() == 1.0 {
-        // Deviation from xsf, which stores 1e300: Q_k(1) = +inf and Q_k(-1) = (-1)^(k+1) inf
-        // (Q_k(-x) = (-1)^(k+1) Q_k(x)), and the derivative has opposite infinities on the two sides.
+    if x.is_infinite() {
+        // Q_k(x) ~ x^(-k-1); xsf forms inf * 0 for n >= 2.
         for k in 0..=n {
-            qn[k] = if x > 0.0 || k % 2 == 1 {
-                f64::INFINITY
-            } else {
-                f64::NEG_INFINITY
-            };
-            qd[k] = f64::NAN;
+            qn[k] = if x > 0.0 || k % 2 == 1 { 0.0 } else { -0.0 };
+            qd[k] = if x > 0.0 || k % 2 == 0 { -0.0 } else { 0.0 };
         }
         return;
     }
+    if x.abs() >= 1.0 {
+        return crate::generic::legendre::lqn(x, qn, qd);
+    }
 
-    if x.abs() <= 1.021 {
-        let mut q0 = lq0(x);
-        let mut q1 = x * q0 - 1.0;
-        qn[0] = q0;
-        if n >= 1 {
-            qn[1] = q1;
-        }
-        qd[0] = 1.0 / (1.0 - x * x);
-        if n >= 1 {
-            qd[1] = qn[0] + x * qd[0];
-        }
+    let mut q0 = lq0(x);
+    let mut q1 = x * q0 - 1.0;
+    qn[0] = q0;
+    if n >= 1 {
+        qn[1] = q1;
+    }
+    qd[0] = 1.0 / (1.0 - x * x);
+    if n >= 1 {
+        qd[1] = qn[0] + x * qd[0];
+    }
 
-        for k in 2..=n {
-            let kf = k as f64;
-            let qf = ((2.0 * kf - 1.0) * x * q1 - (kf - 1.0) * q0) / kf;
-            qn[k] = qf;
-            qd[k] = (qn[k - 1] - x * qf) * kf / (1.0 - x * x);
-            q0 = q1;
-            q1 = qf;
-        }
-    } else {
-        let mut qc1 = if n == 0 { 0.0 } else { 1.0 / x };
-        let mut qc2 = 1.0 / x;
-
-        for j in 1..=n {
-            let jf = j as f64;
-            qc2 *= jf / ((2.0 * jf + 1.0) * x);
-            if j == n - 1 {
-                qc1 = qc2;
-            }
-        }
-
-        for l in 0..=1 {
-            let nl = (n + l) as f64;
-            let mut qf = 1.0;
-            let mut qr = 1.0;
-
-            // For |x| just above 1.021, the terms decay like 1/x^2 ~ 0.96, so the tail can be tens of
-            // times the last term, and in double up to ~3800 terms are needed (at n ~ 1000). Skip the
-            // series if its prefactor underflowed, since qf can then overflow.
-            let mut k = 1;
-            while k <= 5000 && (if l == 0 { qc1 } else { qc2 }) != 0.0 {
-                let kf = f64::from(k);
-                qr = qr * (0.5 * nl + kf - 1.0) * (0.5 * (nl - 1.0) + kf)
-                    / ((nl + kf - 0.5) * kf * x * x);
-                qf += qr;
-                if (qr / qf).abs() < eps {
-                    break;
-                }
-                k += 1;
-            }
-
-            if l == 0 {
-                if n >= 1 {
-                    qn[n - 1] = qf * qc1;
-                }
-            } else {
-                qn[n] = qf * qc2;
-            }
-        }
-
-        let mut qf2 = qn[n];
-        let mut qf1 = if n >= 1 { qn[n - 1] } else { 0.0 };
-
-        for k in (2..=n).rev() {
-            let kf = k as f64;
-            let qf0 = ((2.0 * kf - 1.0) * x * qf1 - kf * qf2) / (kf - 1.0);
-            qn[k - 2] = qf0;
-            qf2 = qf1;
-            qf1 = qf0;
-        }
-
-        qd[0] = 1.0 / (1.0 - x * x);
-
-        for k in 1..=n {
-            qd[k] = k as f64 * (qn[k - 1] - x * qn[k]) / (1.0 - x * x);
-        }
+    for k in 2..=n {
+        let kf = k as f64;
+        let qf = ((2.0 * kf - 1.0) * x * q1 - (kf - 1.0) * q0) / kf;
+        qn[k] = qf;
+        qd[k] = (qn[k - 1] - x * qf) * kf / (1.0 - x * x);
+        q0 = q1;
+        q1 = qf;
     }
 }
 

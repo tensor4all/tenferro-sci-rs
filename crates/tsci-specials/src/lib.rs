@@ -3552,11 +3552,13 @@ pub fn sph_legendre_p<T: Real>(n: i32, m: i32, theta: T) -> T {
 /// every entry (`docs/upstream-issues.md`). The derivative is `Q_k' = k (Q_(k-1) - x Q_k) / (1 -
 /// x^2)`, whose relative error grows like `eps / abs(1 - x^2)` next to `abs(x) = 1`.
 ///
-/// `f64` is xsf's: the forward recurrence for `abs(x) <= 1.021`, otherwise the series of
-/// DLMF 14.3.7 for `Q_(n-1)` and `Q_n` followed by the backward recurrence. `Df64`
-/// takes the forward recurrence for `abs(x) < 1` and for `n acosh abs(x) <= 2` (the error
-/// grows like `exp(2 n acosh abs(x))`), and Miller's backward recurrence otherwise
-/// (the work is about `n + 40 / acosh abs(x)`, at most `21 n`).
+/// Both types take the forward recurrence for `abs(x) < 1` (xsf's in `f64`). For `abs(x) > 1`
+/// they take it while `n acosh abs(x)` is small (its error grows like `exp(2 n acosh abs(x))`;
+/// the limit is 0.5 in `f64` and 2 in `Df64`), and otherwise Miller's backward recurrence with
+/// a separate binary exponent, so that an entry is accurate whether or not `Q_n` underflows. The
+/// work is at most about `40 n`. xsf returns 0 or wrong values for the low degrees there once
+/// `Q_n` underflows (`docs/upstream-issues.md`). For `abs(x) > 1` and `n <= 1000` the `f64`
+/// values and derivatives agree with mpmath to 1e-12.
 ///
 /// # Examples
 ///

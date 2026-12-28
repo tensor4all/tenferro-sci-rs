@@ -943,13 +943,26 @@ These are limits of the `f64` path only. The `Df64` path
 
 ## scipy/xsf: `lqn` loses accuracy for large `n` just above `abs(x) = 1`
 
-- **Affects:** xsf `31177fd9` (`lqn`): for `1 < abs(x) <= 1.021` it takes the forward
-  recurrence, whose error grows like `exp(2 n acosh abs(x))`.
+- **Affects:** xsf `31177fd9` (`lqn`) and SciPy 1.16.3: for `1 < abs(x) <= 1.021` it takes the
+  forward recurrence, whose error grows like `exp(2 n acosh abs(x))`.
 - **Evidence** (mpmath 1.3.0): `lqn(80, 1.021)` derivative `Q_80'` has a relative error
   of 1.9e-8 (`-8.659303999403373e-6` against `-8.660096298438902e-6`).
 - **Upstream:** not reported.
-- **Here:** the port is unchanged; the test tolerance grows like that factor.
-  `Df64` takes the backward recurrence when `n acosh abs(x) > 2`.
+- **Here:** a deliberate deviation of the `f64` path: Miller's backward recurrence when
+  `n acosh abs(x) > 0.5`, the algorithm `Df64` takes above 2.
+
+## scipy/xsf: `lqn` returns 0 or wrong values for low degrees when `Q_n` underflows
+
+- **Affects:** xsf `31177fd9` (`include/xsf/cpu/legendre.h`, `lqn`, real argument, `abs(x) > 1.021`) and
+  SciPy 1.16.3.
+- **Evidence** (mpmath 1.3.0; `crates/tsci-specials/tests/data/lqn_range.csv`): `lqn(600, 2.5)` gives `Q_0 = 0`
+  (true `0.42364893019360181`), `lqn(200, 20)` gives `Q_0 = 0.0498535` (true `0.0500417`).
+- **Cause:** the backward recurrence starts from `Q_n` and `Q_(n-1)`, whose prefactor
+  `prod_j j / ((2j + 1) x)` is not scaled. Once it underflows both starting values are 0, or
+  subnormal with few digits, and every lower degree inherits that.
+- **Upstream:** not reported.
+- **Here:** a deliberate deviation of the `f64` path (tensor4all/tenferro-sci-rs#351): the backward
+  recurrence carries a binary exponent and is normalized by `Q_0 = atanh(1/x)`. `Df64` already did.
 
 ## scipy/xsf: `pmv` loses its digits next to a zero of an integer-degree function
 

@@ -382,6 +382,17 @@ paths = [
 ]
 
 [[check]]
+id = "tsci-specials-lqn-range"
+name = "tsci-specials references of lqn where Q_n underflows (mpmath)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_lqn_range.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/lqn_range.csv",
+]
+
+[[check]]
 id = "tsci-specials-airy"
 name = "tsci-specials real Airy reference data (SciPy 1.16.3)"
 timeout_minutes = 10
