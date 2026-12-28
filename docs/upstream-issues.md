@@ -3445,9 +3445,8 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
 - **Upstream:** not reported.
 - **Here:** Euler-Maclaurin summation, which xsf uses above 50, is used for `|Im z| > 34` with
   `Re z < 7` and where `|1 - 2^(1-z)| < 1/4` (#354, `tests/complex_lambertw_zeta.rs`).
-  Next to the pole, xsf's Euler-Maclaurin summation also overflows early (`N/(z - 1)`) and stops
-  before the smaller component has converged, and for `Im z = ±inf` it does not return
-  (`Re z < 50`, for example `7+inf i`); the port corrects these too.
+  xsf does not use that summation next to the pole, where `N/(z - 1)` overflows early and the
+  stopping test ignores the smaller component; the port changes both.
 
 ## scipy/xsf: the complex `lambertw` is NaN at the `f64` nearest `-1/e` and loses digits around it
 

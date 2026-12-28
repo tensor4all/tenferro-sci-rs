@@ -53,7 +53,6 @@
 //!   `Re z >= 7`) and next to the zeros of
 //!   `1 - 2^(1-z)`, by which Borwein's algorithm divides (`docs/upstream-issues.md`, #354).
 //!   Its pole term is formed so that it overflows only where the value does.
-//!   It returns NaN for `Im z = ±∞` and where `Im z ln n` overflows; xsf does not return.
 
 use core::f64::consts::{E, LN_2, PI};
 
@@ -326,7 +325,7 @@ fn zeta_euler_maclaurin(z: C) -> C {
     for i in 1..n {
         let term = rpow(i as f64, -z);
         if term.is_nan() {
-            // `Im z ln i` overflowed or `Im z = ±∞`; xsf never leaves this loop
+            // `Im z ln i` overflowed or `Im z = ±∞`: `n` is then as large as `usize::MAX`
             return cnan();
         }
         result += term;
@@ -335,8 +334,8 @@ fn zeta_euler_maclaurin(z: C) -> C {
         }
     }
     let big_n = n as f64;
-    // `N^-z/2 + N^(1-z)/(z - 1)`. xsf forms `N/(z - 1)` first, which overflows next to the pole
-    // where the product does not. `z - 1` is exact there, and `N^(1-z)` is close to 1.
+    // `N^-z/2 + N^(1-z)/(z - 1)`. xsf, which does not come here next to the pole, forms
+    // `N/(z - 1)` first; that overflows where the product does not. `z - 1` is exact there, and `N^(1-z)` is close to 1.
     let z1 = z - 1.0;
     let pole_term = if z1.norm() < 1e-20 {
         // 1/(z - 1) - ln N + O(z - 1), also where `(z - 1) ln N` is subnormal
@@ -350,8 +349,8 @@ fn zeta_euler_maclaurin(z: C) -> C {
     for k in 1..=m {
         let term = cexp(zeta_em_log_coeff(k) + log_factor + log_poch);
         result += term;
-        // xsf compares with |result| alone; next to the pole that is the size of `1/(z - 1)` and
-        // stops before the other component has converged.
+        // xsf compares with |result| alone; next to the pole that is the size of `1/(z - 1)`, and
+        // the sum would stop before the other component has converged.
         if term.norm() <= f64::EPSILON * result.norm().min(1.0) {
             return result;
         }
