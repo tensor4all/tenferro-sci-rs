@@ -72,7 +72,7 @@ fn exact_difference<T: Real>(a: T, b: T) -> bool {
 
 /// Whether `|x| + |y|` is below half the smallest subnormal `f64` (`2^-1075`; the double-double
 /// type has the same range), so that `x + y` rounds to zero whatever its cancellation.
-fn below_range<T: Real>(x: Sc<T>, y: Sc<T>) -> bool {
+pub(super) fn below_range<T: Real>(x: Sc<T>, y: Sc<T>) -> bool {
     let small = |s: Sc<T>| s.m == T::zero() || (s.m.approx_f64().abs() < 2.0 && s.e < -1077);
     let (x, y) = (x.norm(), y.norm());
     small(x) && small(y)
@@ -237,13 +237,40 @@ fn ratio_ahead(a: f64, a2: f64, x: f64, s: usize) -> (f64, bool) {
     )
 }
 
-/// 13.2.42 for a non-integer `b`: the value and its loss `(|t1| + |t2|) / |t1 + t2|` (zero for a
-/// value below the range). [`positive`] tests it against two limits and sums the series once.
+/// `p + q` and its rounding error (Knuth's TwoSum; for double-double numbers an estimate of it).
+fn sum_with_error<T: Real>(p: T, q: T) -> (T, T) {
+    let s = p + q;
+    let v = s - p;
+    (s, (p - (s - v)) + (q - v))
+}
+
+/// 13.2.42 for a non-integer `b`: the value and its loss (zero for a value below the range).
+/// [`positive`] tests it against two limits and sums the series once.
+///
+/// The loss is the cancellation `(|t1| + |t2|) / |t1 + t2|` times the factor `1 + r / (eps |b - n|)`
+/// for the rounding error `r` of `1 - b` and `2 - b`: each term has a pole at the integer `n`, so `r`
+/// changes it by `r / |b - n|`, and the terms no longer cancel as they should, which their sum does
+/// not show (#352). In the same way `1/Γ(a - b + 1)` in `t1` magnifies the rounding of `a - b + 1` by
+/// its inverse distance from a non-positive integer. Where the shifts are exact the cancellation is
+/// the whole loss. `None` where the rounding of `1 - b` or `2 - b` is as large as the distance.
 fn non_integer_b<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
     let one = T::one();
+    let two = T::from_dd(2.0, 0.0);
+    let distance = (b - (b + k(0.5)).floor()).abs();
+    let rounding = sum_with_error(one, -b)
+        .1
+        .abs()
+        .max(sum_with_error(two, -b).1.abs());
+    if rounding >= distance * k(0.5) {
+        return None;
+    }
+    let shifts = 1.0 + (rounding / distance).approx_f64() / T::epsilon().approx_f64();
+    let (a_b, r1) = sum_with_error(a, -b);
+    let (a2, r2) = sum_with_error(a_b, one);
+    let r2 = (r1 + r2).abs();
     let s1 = hyp1f1_positive_sc(a, b, x)?;
-    let s2 = hyp1f1_positive_sc(a - b + one, T::from_dd(2.0, 0.0) - b, x)?;
-    let t1 = gamma_quotient(&[one - b], &[a - b + one]).mul(s1);
+    let s2 = hyp1f1_positive_sc(a2, two - b, x)?;
+    let t1 = gamma_quotient(&[one - b], &[a2]).mul(s1);
     let t2 = gamma_quotient(&[b - one], &[a])
         .mul(pow_sc(x, one - b))
         .mul(s2);
@@ -251,7 +278,14 @@ fn non_integer_b<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
     if below_range(t1, t2) {
         return Some((Sc::zero(), 0.0));
     }
-    Some((total, loss(t1, t2, total)))
+    let zero_of_t1 = if a2 < k(0.5) && r2 > T::zero() {
+        let distance = (a2 - (a2 + k(0.5)).floor()).abs();
+        // The larger part stands for `t1`, which is itself lost where `a2` was rounded to the integer.
+        (r2 / distance).approx_f64() / T::epsilon().approx_f64()
+    } else {
+        0.0
+    };
+    Some((total, loss(t1, t2, total) * (shifts + zero_of_t1)))
 }
 
 /// 13.2.9 for `b = n + 1`, `n >= 0` an integer, `a` not a non-positive integer.
@@ -363,11 +397,13 @@ const MAX_LAST_CANCELLATION: f64 = 64.0;
 const CHEAP_MILLER: f64 = 4096.0;
 /// `x` below which [`ode_down`] is not tried (it returns `None` there).
 const ODE_FROM: f64 = 1e-3;
-/// The cancellation of the series at the origin accepted where no other algorithm applies.
-const LAST_LOSS: f64 = 1e6;
-/// Distance of `b` from the nearest integer below which [`near_integer_b`] replaces the two series of
-/// 13.2.42 ([`non_integer_b`]), which lose its inverse.
+/// The loss of the series at the origin accepted where no other algorithm applies (`2^26`: half of the
+/// bits of `f64`; what is left there is the xsf kernel, which returns NaN or a wrong value).
+const LAST_LOSS: f64 = 67_108_864.0;
+/// Distance of `b` from the nearest integer below which [`near_integer_b`] is tried before the two
+/// series of 13.2.42 ([`non_integer_b`]), up to the `|b|` [`NEAR_INTEGER_MAX_B`].
 const NEAR_INTEGER: f64 = 0.1;
+const NEAR_INTEGER_MAX_B: f64 = 100.0;
 /// Longest backward recurrence of [`wronskian`].
 const MAX_MILLER: f64 = 8_192.0;
 
@@ -558,18 +594,31 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     if series.is_some() {
         return series;
     }
-    // The two series of 13.2.42 for a `b` away from the integers, else (or where they cancel) the
-    // series with their common pole removed. Next to an integer the first is not even tried: `1 - b`
-    // rounds the distance away, the two parts then do not cancel as they should, and the measured
-    // loss of the wrong sum is small. The better one is kept for the last resort below.
-    let away = (b - (b + k(0.5)).floor()).abs() >= k(NEAR_INTEGER);
-    let mut origin = if away { non_integer_b(a, b, x) } else { None };
-    if within(origin, base_loss).is_none() {
-        let removed = near_integer(a, b, x);
-        if let Some((_, l)) = removed
-            && origin.is_none_or(|(_, l0)| l0.is_nan() || l < l0)
+    // The two series of 13.2.42, and the same with their common pole removed: the first of them within
+    // the limit, else the better one, kept for the comparison below. Next to an integer the second
+    // form goes first, as the plain series lose the inverse of the distance there; not for a large
+    // `|b|`, where its products of `|b|` factors collect more rounding.
+    let nearest = (b + k(0.5)).floor();
+    let removed_first =
+        (b - nearest).abs() < k(NEAR_INTEGER) && nearest.abs() <= k(NEAR_INTEGER_MAX_B);
+    let mut origin: Option<(Sc<T>, f64)> = None;
+    for removed in [removed_first, !removed_first] {
+        let candidate = if removed {
+            near_integer(a, b, x)
+        } else if b == b.floor() {
+            None
+        } else {
+            non_integer_b(a, b, x)
+        };
+        if let Some((u, l)) = candidate
+            && u.m.is_finite()
+            && !l.is_nan()
+            && origin.is_none_or(|(_, l0)| l < l0)
         {
-            origin = removed;
+            origin = candidate;
+        }
+        if within(origin, base_loss).is_some() {
+            break;
         }
     }
     let series = within(origin, max_loss);
@@ -599,7 +648,15 @@ fn positive<T: Real>(a: T, b: T, x: T) -> Option<Sc<T>> {
     let best = if ode.is_some_and(|(u, l)| u.m.is_finite() && l <= ODE_PREFERRED) {
         ode
     } else {
-        [ode, recurrence_down(a, b, x), transformed()]
+        // The series at the origin takes part too. Its loss counts the cancellation only: the Gamma
+        // functions of size `m` in it carry about `m ln m` units each, which the other estimates
+        // contain (measured: 140 units for 236 at `m = 62`, 440 for 540 at `m = 114`).
+        let size = [a, a2, b]
+            .iter()
+            .map(|v| v.abs().approx_f64())
+            .fold(1.0, f64::max);
+        let series = origin.map(|(u, l)| (u, (l * (1.0 + size * size.ln())).log2()));
+        [series, ode, recurrence_down(a, b, x), transformed()]
             .into_iter()
             .flatten()
             .filter(|(u, _)| u.m.is_finite())
@@ -1011,6 +1068,19 @@ mod tests {
     /// #143: a zero part (`Sc::zero()`, `e = 0`) outranked a part below `2^-1074`, which made
     /// the loss `+inf` (both magnitudes were formed relative to the zero's exponent and
     /// underflowed); with one part zero nothing cancels.
+    #[test]
+    fn a_value_below_the_range_next_to_an_integer_b_is_zero() {
+        // Far below the subnormal numbers: neither NaN nor the kernel's value.
+        for b in [
+            -999.999999999,
+            -1000.0000000000001,
+            -45.05,
+            0.9999999999999999,
+        ] {
+            assert_eq!(hyperu(1000.5, b, 39.9), 0.0, "b = {b}");
+        }
+    }
+
     #[test]
     fn loss_with_a_zero_part_is_one() {
         let tiny = Sc {

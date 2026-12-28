@@ -20,9 +20,10 @@
 
 use super::gamma::{lgamma_diff_large, STIRLING_MIN};
 use super::hyp2f1::{pow_sc, Sc, MAX_TERMS};
+use super::hyperu::below_range;
 use super::hyperu::rgamma_sc;
 use super::tables::STIRLING;
-use super::{div, ln, sinpi};
+use super::{div, ldexp, ln, sinpi};
 use crate::real::{c, k, Real};
 
 /// `ln(1 + r) / r`.
@@ -150,7 +151,16 @@ pub(super) fn near_integer_b<T: Real>(
     let mut abs_sum = parts;
     let past = (-a).approx_f64().max(0.0) + 2.0;
     let mut converged = false;
+    // The recurrence is linear in `(D_j, Q_j)`: rescaled before a sum of size `e^(2 sqrt(a x))` or `e^x`
+    // overflows.
+    let mut scale = 0;
     for j in 0..MAX_TERMS {
+        if abs_sum.approx_f64() > 1e200 {
+            for v in [&mut sum, &mut abs_sum, &mut dj, &mut qj] {
+                *v = ldexp(*v, -512);
+            }
+            scale += 512;
+        }
         sum = sum + dj;
         abs_sum = abs_sum + dj.abs();
         if !(sum.is_finite() && abs_sum.is_finite()) {
@@ -185,6 +195,7 @@ pub(super) fn near_integer_b<T: Real>(
     };
     let sign = if n.is_multiple_of(2) { one } else { -one };
     let mut outer = rg.mul(rgamma_sc(nn + one + d)).scale(sign * reflection);
+    outer.e += scale;
     if reflected {
         outer = outer.mul(pow_sc(x, nn + d));
     }
@@ -219,6 +230,9 @@ pub(super) fn near_integer_b<T: Real>(
             outer = outer.mul(pow_sc(x, -nd));
         }
         (first, first_abs) = (outer.mul(total), outer.mul(absolute));
+    }
+    if below_range(first_abs, second_abs) {
+        return Some((Sc::zero(), 0.0));
     }
     let value = first.add(second);
     if value.m.is_nan() {
