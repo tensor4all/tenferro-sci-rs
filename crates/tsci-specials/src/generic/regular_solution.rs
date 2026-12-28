@@ -17,7 +17,7 @@
 //! The work is proportional to the number of oscillations, that is to the degree. Beyond
 //! [`MAX_STEPS`] steps the result is NaN rather than an unbounded computation.
 
-use super::elementary::expm1;
+use super::elementary::exprel;
 use super::orthogonal::Sc;
 use super::orthogonal_real::{exp_scaled, product};
 use crate::real::{k, Real};
@@ -187,11 +187,8 @@ pub(crate) fn hyp2f1_unit_scaled<T: Real>(a: T, b: T, c: T, z: T, w: Sc<T>) -> S
     let t = -super::ln(super::ldexp(w.m, (w.e + e as i64) as i32));
     let d = c - a - b;
     let (r, s) = ((-d).max(T::zero()), d.abs());
-    let fade = if s == T::zero() {
-        t
-    } else {
-        -expm1(-s * t) / s
-    };
+    // `(1 - e^(-s t)) / s`, also for a tiny or zero `s`
+    let fade = t * exprel(-s * t);
     let m = f.y + (nt * f.d - r * f.y) * fade;
     product(exp_scaled(r * t), Sc { m, e: f.e })
 }
@@ -296,11 +293,8 @@ pub(crate) fn hyp2f1_negative<T: Real>(a: T, b: T, c: T, y: T) -> Sc<T> {
     let f = negative_axis(a, b, c, far);
     let t = super::ldexp(y, -(e as i32)).ln();
     let (r, s) = ((-a).max(-b), (a - b).abs());
-    let fade = if s == T::zero() {
-        t
-    } else {
-        -expm1(-s * t) / s
-    };
+    // `(1 - e^(-s t)) / s`, also for a tiny or zero `s`
+    let fade = t * exprel(-s * t);
     let m = f.y - (far * f.d + r * f.y) * fade;
     product(exp_scaled(r * t), Sc { m, e: f.e })
 }
