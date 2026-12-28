@@ -3391,3 +3391,16 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
   2.9024141320487017e205)` is 2.03e-308 (3.576e-308).
 
 `tsci-specials` returns the values; see `tests/lbeta_ends.rs`.
+
+## SciPy 1.16.3: `fmin_tnc(approx_grad=True)` does not move when a coordinate has equal bounds
+
+- **Affects:** SciPy 1.16.3, `optimize/_tnc.py` (`fmin_tnc`) and `optimize/_numdiff.py`.
+- **Evidence:** `fmin_tnc(lambda x: (x[0]-2)**2 + (x[1]-0.25)**2, [0, -0.75], approx_grad=True,
+  bounds=[(0, 0), (-2, 2)])` returns `([0, -0.75], 174, 4)`: the start point, 174 evaluations
+  and "Linear search failed". The minimum is at `(0, 0.25)`. The difference step of the fixed
+  coordinate is limited to 0, so its gradient component is `0/0`, and the NaN reaches the
+  descent direction. `minimize(method="TNC")` removes fixed variables first and converges.
+- **Upstream:** not reported.
+- **Here:** `tnc::minimize_numerical` and `tnc::fmin_tnc` do not differentiate along a fixed
+  coordinate and set its gradient component to 0, so both converge (#356,
+  `tests/tnc_reference.rs`).
