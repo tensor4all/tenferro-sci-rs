@@ -126,6 +126,17 @@ paths = [
 ]
 
 [[check]]
+id = "degree-tangent"
+name = "tandg and cotdg reference data (mpmath)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_degree_tangent.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/degree_tangent.csv",
+]
+
+[[check]]
 id = "incomplete-beta"
 name = "incomplete beta reference data (SciPy 1.16.3)"
 timeout_minutes = 25
