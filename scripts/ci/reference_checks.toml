@@ -137,6 +137,17 @@ paths = [
 ]
 
 [[check]]
+id = "erf-kolmogorov-range"
+name = "complex erf and Kolmogorov-Smirnov references at the ends of the range (Arb, mpmath)"
+timeout_minutes = 15
+commands = [
+  "uv run scripts/gen_erf_kolmogorov_range.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/erf_kolmogorov_range.csv",
+]
+
+[[check]]
 id = "incomplete-beta"
 name = "incomplete beta reference data (SciPy 1.16.3)"
 timeout_minutes = 25

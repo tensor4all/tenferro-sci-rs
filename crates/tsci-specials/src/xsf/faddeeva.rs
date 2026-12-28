@@ -22,6 +22,13 @@
 //! * `w` takes no `relerr`: `voigt_profile` calls it with the default (machine
 //!   epsilon), so only that branch of the sums is ported (the branches that
 //!   compute `exp(-a2 n^2)` on the fly for a larger `relerr` are not).
+//! * The complex functions multiply by an exponential that can overflow before
+//!   the result does (`exp(y^2)` from `y^2 = 709.78`, with a factor near
+//!   `1/(sqrt(pi) y)` or a small sine). Beyond 700 in the exponent the factors
+//!   are applied in parts, for each component by itself (`exp_mul`,
+//!   `exp_neg_z2_mul`), so a component is infinite only where its value is
+//!   (`docs/upstream-issues.md`, #355). The rounding errors of `y^2 - x^2` and
+//!   `2 x y` are carried along there.
 //! * C++ converts `y100` with `(int)y100`, which is undefined for NaN; Rust's
 //!   `as i32` gives 0 there, and the case-0 polynomial returns NaN.
 
@@ -3393,10 +3400,13 @@ pub(crate) fn w(z: C64) -> C64 {
             // use w(z) = 2.0*exp(-z*z) - w(-z),
             // but be careful of overflow in exp(-z*z)
             //                                = exp(-(xs*xs-ya*ya) -2*i*xs*ya)
-            C64::new((ya - xs) * (xs + ya), 2.0 * xs * y)
-                .exp()
-                .scale(2.0)
-                .sub(r)
+            let e = (ya - xs) * (xs + ya);
+            if e > 700.0 {
+                // xs = -Re(z) here
+                exp_neg_z2_mul(-xs, y, 2.0).sub(r)
+            } else {
+                C64::new(e, 2.0 * xs * y).exp().scale(2.0).sub(r)
+            }
         } else {
             r
         };
@@ -3588,12 +3598,68 @@ fn cexp_f64(re: f64, im: f64) -> Complex<f64> {
     Complex::new(e.re, e.im)
 }
 
-/// Evaluate `exp(re) * ((cos(im) + i sin(im)) * w_val)` without spurious
-/// `inf - inf = NaN` in complex multiplication when `exp(re)` overflows.
+/// `exp(e) a b` without an overflow or underflow of `exp(e)` that the product does not have, for
+/// `|e| > 700`. A zero factor gives zero.
+fn exp_mul(e: f64, a: f64, b: f64) -> f64 {
+    if a == 0.0 || b == 0.0 {
+        return a * b;
+    }
+    // e^(e/4) is finite up to e = 2839, and a product with |a b| > 2^-1200 overflows before that.
+    let q = (0.25 * e).exp();
+    a * q * b * q * q * q
+}
+
+/// `exp(-z^2)` for `z = x + i y` as `exp(e) f (cos + i sin)`: `(e, f, cos, sin)`, where `f`
+/// near 1 holds the rounding error of `e = y^2 - x^2`, and the sine and cosine that of `2 x y`.
+fn exp_neg_z2_parts(x: f64, y: f64) -> (f64, f64, f64, f64) {
+    let two_sum = |a: f64, b: f64| {
+        let s = a + b;
+        let t = s - a;
+        (s, (a - (s - t)) + (b - t))
+    };
+    let (x2, y2) = (x * x, y * y);
+    let (e, f) = if y2.is_finite() {
+        let (d, low) = two_sum(y2, -x2);
+        let (e, low) = two_sum(d, low + (y.mul_add(y, -y2) - x.mul_add(x, -x2)));
+        // beyond that, where `low` need not be small, every nonzero product is infinite
+        (e, if e < 3000.0 { 1.0 + low } else { 1.0 })
+    } else {
+        ((y - x) * (x + y), 1.0)
+    };
+    let t = -2.0 * x * y;
+    let dt = (-2.0 * x).mul_add(y, -t);
+    let ((s, c), (ds, dc)) = (t.sin_cos(), dt.sin_cos());
+    (e, f, c * dc - s * ds, s * dc + c * ds)
+}
+
+/// `c exp(-z^2)` for `z = x + i y` and `y^2 - x^2 > 700`, each component by itself.
+fn exp_neg_z2_mul(x: f64, y: f64, c: f64) -> C64 {
+    let t = -2.0 * x * y;
+    if !t.is_finite() {
+        return C64::new((y - x) * (x + y), t).exp().scale(c);
+    }
+    let (e, f, cos, sin) = exp_neg_z2_parts(x, y);
+    let im = if t.abs() < 1e-150 {
+        // sin t = t, which may be subnormal while the product is not
+        exp_mul(e, x, -2.0 * y * c * f)
+    } else {
+        exp_mul(e, sin, c * f)
+    };
+    C64::new(exp_mul(e, cos, c * f), im)
+}
+
+/// Evaluate `exp(-z^2) w_val` for `z = x + i y`, given `re = y^2 - x^2` and `im = -2 x y`,
+/// without spurious `inf - inf = NaN` in complex multiplication when `exp(re)` overflows.
 #[inline]
-fn scale_cis_w(re: f64, im: f64, w_val: C64) -> Complex<f64> {
+fn scale_cis_w(x: f64, y: f64, re: f64, im: f64, w_val: C64) -> Complex<f64> {
+    let w_val = Complex::new(w_val.re, w_val.im);
+    if re > 700.0 {
+        let (e, f, cos, sin) = exp_neg_z2_parts(x, y);
+        let prod = Complex::new(cos, sin) * w_val;
+        return Complex::new(exp_mul(e, prod.re, f), exp_mul(e, prod.im, f));
+    }
     let cis = Complex::new(im.cos(), im.sin());
-    let prod = cis * Complex::new(w_val.re, w_val.im);
+    let prod = cis * w_val;
     let e = re.exp();
     Complex::new(e * prod.re, e * prod.im)
 }
@@ -3626,20 +3692,30 @@ fn erf_complex_taylor(z: Complex<f64>, m_re_z2: f64, m_im_z2: f64) -> Complex<f6
 fn erf_complex_taylor_erfi(x: f64, y: f64) -> Complex<f64> {
     let x2 = x * x;
     let y2 = y * y;
+    if y2 > 1500.0 {
+        // e^(y^2) x overflows for the smallest x, and y^2 itself can overflow in the series
+        return Complex::new(
+            if x == 0.0 {
+                x
+            } else {
+                f64::INFINITY.copysign(x)
+            },
+            f64::INFINITY.copysign(y),
+        );
+    }
+    let re = 1.1283791670955125739 - x2 * (0.37612638903183752464 + 0.75225277806367504925 * y2)
+        + x2 * x2
+            * (0.11283791670955125739
+                + y2 * (0.45135166683820502956 + 0.15045055561273500986 * y2));
+    let im = w_im(y)
+        - x2 * y
+            * (1.1283791670955125739 - x2 * (0.56418958354775628695 + 0.37612638903183752464 * y2));
+    if y2 > 700.0 {
+        let f = 1.0 + y.mul_add(y, -y2);
+        return Complex::new(exp_mul(y2, x, re * f), exp_mul(y2, im, f));
+    }
     let expy2 = y2.exp();
-    Complex::new(
-        expy2
-            * x
-            * (1.1283791670955125739 - x2 * (0.37612638903183752464 + 0.75225277806367504925 * y2)
-                + x2 * x2
-                    * (0.11283791670955125739
-                        + y2 * (0.45135166683820502956 + 0.15045055561273500986 * y2))),
-        expy2
-            * (w_im(y)
-                - x2 * y
-                    * (1.1283791670955125739
-                        - x2 * (0.56418958354775628695 + 0.37612638903183752464 * y2))),
-    )
+    Complex::new(expy2 * x * re, expy2 * im)
 }
 
 /// Complex error function `erf(z)`.
@@ -3652,15 +3728,7 @@ pub(crate) fn erf_complex(z: Complex<f64>) -> Complex<f64> {
         // handle separately for speed & handling of y = Inf or NaN
         return Complex::new(
             x, // preserve sign of 0
-            if y * y > 720.0 {
-                if y > 0.0 {
-                    f64::INFINITY
-                } else {
-                    f64::NEG_INFINITY
-                }
-            } else {
-                (y * y).exp() * w_im(y)
-            },
+            crate::erfi(y),
         );
     }
 
@@ -3679,7 +3747,7 @@ pub(crate) fn erf_complex(z: Complex<f64>) -> Complex<f64> {
                 return erf_complex_taylor_erfi(x, y);
             }
         }
-        let ew = scale_cis_w(m_re_z2, m_im_z2, w(C64::new(-y, x)));
+        let ew = scale_cis_w(x, y, m_re_z2, m_im_z2, w(C64::new(-y, x)));
         Complex::new(1.0, 0.0) - ew
     } else {
         if x > -5e-3 {
@@ -3691,7 +3759,7 @@ pub(crate) fn erf_complex(z: Complex<f64>) -> Complex<f64> {
         } else if x.is_nan() {
             return Complex::new(f64::NAN, if y == 0.0 { 0.0 } else { f64::NAN });
         }
-        let ew = scale_cis_w(m_re_z2, m_im_z2, w(C64::new(y, -x)));
+        let ew = scale_cis_w(x, y, m_re_z2, m_im_z2, w(C64::new(y, -x)));
         ew - Complex::new(1.0, 0.0)
     }
 }
@@ -3710,18 +3778,7 @@ pub(crate) fn erfc_complex(z: Complex<f64>) -> Complex<f64> {
     let y = z.im;
 
     if x == 0.0 {
-        return Complex::new(
-            1.0,
-            if y * y > 720.0 {
-                if y > 0.0 {
-                    f64::NEG_INFINITY
-                } else {
-                    f64::INFINITY
-                }
-            } else {
-                -(y * y).exp() * w_im(y)
-            },
-        );
+        return Complex::new(1.0, -crate::erfi(y));
     }
     if y == 0.0 {
         if x * x > 750.0 {
@@ -3743,11 +3800,15 @@ pub(crate) fn erfc_complex(z: Complex<f64>) -> Complex<f64> {
         // underflow
         return Complex::new(if x >= 0.0 { 0.0 } else { 2.0 }, 0.0);
     }
+    if m_re_z2 > 700.0 && x.abs() < 5e-3 && m_im_z2.abs() < 5e-3 {
+        // the real part carries a tiny x, which `scale_cis_w` can lose
+        return Complex::new(1.0, 0.0) - erf_complex_taylor_erfi(x, y);
+    }
 
     if x >= 0.0 {
-        scale_cis_w(m_re_z2, m_im_z2, w(C64::new(-y, x)))
+        scale_cis_w(x, y, m_re_z2, m_im_z2, w(C64::new(-y, x)))
     } else {
-        Complex::new(2.0, 0.0) - scale_cis_w(m_re_z2, m_im_z2, w(C64::new(y, -x)))
+        Complex::new(2.0, 0.0) - scale_cis_w(x, y, m_re_z2, m_im_z2, w(C64::new(y, -x)))
     }
 }
 
@@ -3802,6 +3863,14 @@ fn dawsn_complex_taylor_realaxis(x: f64, y: f64) -> Complex<f64> {
     }
 }
 
+/// `dawsn(x + i y)` for `y > 0` and `y^2 - x^2 > 700`: `i sqrt(pi)/2 (exp(-z^2) - w(z))`.
+fn dawsn_complex_large_exp(x: f64, y: f64) -> Complex<f64> {
+    const SPI2: f64 = 0.8862269254527580136490837416705725913990; // sqrt(pi)/2
+    let exp_mz2 = exp_neg_z2_mul(x, y, SPI2);
+    let wz = w(C64::new(x, y));
+    Complex::new(SPI2 * wz.im - exp_mz2.im, exp_mz2.re - SPI2 * wz.re)
+}
+
 /// Complex Dawson's integral `F(z) = sqrt(pi)/2 * exp(-z^2) * erfi(z)`.
 /// Ported from `xsf/faddeeva.h` (`Faddeeva::Dawson`).
 pub(crate) fn dawsn_complex(z: Complex<f64>) -> Complex<f64> {
@@ -3826,10 +3895,15 @@ pub(crate) fn dawsn_complex(z: Complex<f64>) -> Complex<f64> {
         }
         return Complex::new(
             x, // preserve sign of 0
-            SPI2 * if y >= 0.0 {
-                y2.exp() - erfcx(y)
+            if y2 > 700.0 {
+                let low = if y2 < 3000.0 { y.mul_add(y, -y2) } else { 0.0 };
+                exp_mul(y2, SPI2, 1.0 + low).copysign(y) // erfcx is below its last bit
             } else {
-                erfcx(-y) - y2.exp()
+                SPI2 * if y >= 0.0 {
+                    y2.exp() - erfcx(y)
+                } else {
+                    erfcx(-y) - y2.exp()
+                }
             },
         );
     }
@@ -3846,6 +3920,9 @@ pub(crate) fn dawsn_complex(z: Complex<f64>) -> Complex<f64> {
                 return dawsn_complex_taylor_realaxis(x, y);
             }
         }
+        if m_re_z2 > 700.0 {
+            return dawsn_complex_large_exp(x, y);
+        }
         let exp_mz2 = cexp_f64(m_re_z2, m_im_z2);
         let wz = w(C64::new(x, y));
         let res = Complex::new(exp_mz2.re - wz.re, exp_mz2.im - wz.im);
@@ -3859,6 +3936,10 @@ pub(crate) fn dawsn_complex(z: Complex<f64>) -> Complex<f64> {
             }
         } else if y.is_nan() {
             return Complex::new(if x == 0.0 { 0.0 } else { f64::NAN }, f64::NAN);
+        }
+        if m_re_z2 > 700.0 {
+            let d = dawsn_complex_large_exp(-x, -y);
+            return Complex::new(-d.re, -d.im);
         }
         let exp_mz2 = cexp_f64(m_re_z2, m_im_z2);
         let wmz = w(C64::new(-x, -y));

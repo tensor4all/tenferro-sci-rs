@@ -167,6 +167,11 @@ fn exp_neg_sq<T: Real>(x: T) -> T {
 
 /// `exp(x^2)` accurate to full `T` precision.
 fn exp_pos_sq<T: Real>(x: T) -> T {
+    exp_pos_sq_mul(x, T::one())
+}
+
+/// `exp(x^2) f` for `f` near 1, finite wherever the product is.
+fn exp_pos_sq_mul<T: Real>(x: T, f: T) -> T {
     if x.is_nan() {
         return x;
     }
@@ -177,9 +182,43 @@ fn exp_pos_sq<T: Real>(x: T) -> T {
     let er = r.exp();
     if p > 600.0 {
         let half = k::<T>(p / 2.0).exp();
-        return mul(mul(half, er), half);
+        return mul(mul(mul(half, er), f), half);
     }
-    mul(k::<T>(p).exp(), er)
+    mul(mul(k::<T>(p).exp(), er), f)
+}
+
+/// Next to the imaginary axis, `z = x + i y` with `|x|` this small, one component is `x` times a
+/// function of `y`, to a relative `(x y)^2`. `sin(2 x y)` would lose the digits of a subnormal
+/// `x`, which `exp(y^2)` can bring back into the normal range. Above the upper bound on `y`, where
+/// `x y` need not be small, every component is infinite.
+fn next_to_imag_axis<T: Real>(ax: T, ay: T) -> bool {
+    let y = ay.approx_f64();
+    ax.approx_f64() < 2.0_f64.powi(-500) && y > 5.0 && y < 2.0_f64.powi(300)
+}
+
+/// `x f exp(y^2)` for `|x| < 2^-500` and `f` of moderate size, finite wherever the product is.
+fn tiny_mul_exp_sq<T: Real>(x: T, f: T, y: T) -> T {
+    let (p, r) = sq_parts(y);
+    if !p.is_finite() || p > EXP_MUL_MAX {
+        return infinite_mul(x);
+    }
+    // a subnormal x is brought into the normal range before it is multiplied
+    let shift = if p < 700.0 { 500 } else { 0 };
+    let q = k::<T>(p / 4.0).exp();
+    let scaled = mul(mul(mul(ldexp(x, shift), q), mul(r.exp(), f)), q);
+    ldexp(mul(mul(scaled, q), q), -shift)
+}
+
+/// Above this `x`, `exp(x)` times any nonzero `f64` is infinite (`709.8 + 744.5 < 1500`).
+const EXP_MUL_MAX: f64 = 1500.0;
+
+/// `f` times an infinite exponential, with an exact zero kept.
+fn infinite_mul<T: Real>(f: T) -> T {
+    if f == T::zero() {
+        f
+    } else {
+        mul(T::infinity(), f)
+    }
 }
 
 /// Compute `exp(re)` as `(m, e)` with `exp(re) = m * 2^e` and `m` safely normal,
@@ -192,7 +231,7 @@ fn exp_real_scaled<T: Real>(re: T) -> (T, i32) {
     if rf < -800.0 {
         return (T::zero(), 0);
     }
-    if rf > 800.0 {
+    if rf > EXP_MUL_MAX {
         return (T::infinity(), 0);
     }
     let shift_val = ldexp(T::LN_2(), 9); // 512 * ln(2), exact
@@ -236,7 +275,7 @@ fn exp_mul_c<T: Real>(re: T, im: T, w: Complex<T>) -> Complex<T> {
     if im == T::zero() {
         let (m, e) = exp_real_scaled(re);
         if m.is_infinite() {
-            return Complex::new(mul(T::infinity(), w.re), mul(T::infinity(), w.im));
+            return Complex::new(infinite_mul(w.re), infinite_mul(w.im));
         }
         if m == T::zero() {
             return Complex::new(T::zero(), T::zero());
@@ -255,8 +294,8 @@ fn exp_mul_c<T: Real>(re: T, im: T, w: Complex<T>) -> Complex<T> {
     if rf < -800.0 {
         return Complex::new(T::zero(), T::zero());
     }
-    if rf > 800.0 {
-        return Complex::new(mul(T::infinity(), prod.re), mul(T::infinity(), prod.im));
+    if rf > EXP_MUL_MAX {
+        return Complex::new(infinite_mul(prod.re), infinite_mul(prod.im));
     }
     let (m, e) = exp_real_scaled(re);
     Complex::new(ldexp(mul(m, prod.re), e), ldexp(mul(m, prod.im), e))
@@ -591,6 +630,12 @@ pub(crate) fn wofz<T: Real>(z: Complex<T>) -> Complex<T> {
         } else {
             Complex::new(w_q1.re, -w_q1.im)
         };
+        if next_to_imag_axis(x, ya) {
+            // w'(z) = -2 z w(z) + 2i/sqrt(pi), and w(-i ya) = 2 e^(ya^2) - erfcx(ya)
+            let growing = tiny_mul_exp_sq(z.re, ldexp(ya, 2), ya);
+            let rest = add(T::FRAC_2_SQRT_PI(), -ldexp(mul(ya, real_erf::erfcx(ya)), 1));
+            return Complex::new(real_erf::erfcx(z.im), add(growing, mul(z.re, rest)));
+        }
         let (re_m, im_m) = neg_z2_parts(z);
         if re_m.approx_f64() < -800.0 {
             return Complex::new(-w_neg.re, -w_neg.im);
@@ -615,6 +660,10 @@ pub(crate) fn erfc<T: Real>(z: Complex<T>) -> Complex<T> {
     }
     if z.im == T::zero() {
         return Complex::new(real_erf::erfc(z.re), T::zero());
+    }
+    if next_to_imag_axis(z.re.abs(), z.im.abs()) {
+        let e = erf(z);
+        return Complex::new(add(T::one(), -e.re), -e.im);
     }
     let (re_m, im_m) = neg_z2_parts(z);
     if re_m.approx_f64() < -750.0 {
@@ -726,6 +775,13 @@ pub(crate) fn erf<T: Real>(z: Complex<T>) -> Complex<T> {
     let ay = z.im.abs();
     if use_maclaurin_series(ax, ay) {
         return erf_series(z);
+    }
+    if next_to_imag_axis(ax, ay) {
+        // erf'(i y) = 2/sqrt(pi) e^(y^2)
+        return Complex::new(
+            tiny_mul_exp_sq(z.re, T::FRAC_2_SQRT_PI(), z.im),
+            real_erf::erfi(z.im),
+        );
     }
     if erf_use_taylor_imag_axis(ax, ay) {
         return erf_taylor_imag_axis(z.re, z.im);
@@ -864,7 +920,12 @@ pub(crate) fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
             return Complex::new(z.re, mul(z.im, sum));
         }
         let spi2 = sqrt_pi_over_2::<T>();
-        let mag = mul(spi2, add(exp_pos_sq(ay), -real_erf::erfcx(ay)));
+        let mag = if ay.approx_f64() > 26.0 {
+            // e^(y²) overflows before the product does; erfcx is far below its last bit
+            exp_pos_sq_mul(ay, spi2)
+        } else {
+            mul(spi2, add(exp_pos_sq(ay), -real_erf::erfcx(ay)))
+        };
         return Complex::new(z.re, if z.im > T::zero() { mag } else { -mag });
     }
 
@@ -872,6 +933,14 @@ pub(crate) fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
     let ay = z.im.abs();
     if use_maclaurin_series(ax, ay) {
         return dawsn_series(z);
+    }
+    if next_to_imag_axis(ax, ay) {
+        // D'(z) = 1 - 2 z D(z), and D(i y) = i sqrt(pi)/2 (e^(y^2) - erfcx(y))
+        let spi2 = sqrt_pi_over_2::<T>();
+        let growing = tiny_mul_exp_sq(z.re, mul(ldexp(ay, 1), spi2), ay);
+        let rest = add(T::one(), -mul(ldexp(ay, 1), mul(spi2, real_erf::erfcx(ay))));
+        let on_axis = dawsn(Complex::new(T::zero(), z.im));
+        return Complex::new(add(growing, mul(z.re, rest)), on_axis.im);
     }
     if dawsn_use_taylor_real_axis(ax, ay) {
         return dawsn_taylor_real_axis(z.re, z.im);
@@ -887,12 +956,18 @@ pub(crate) fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
         (z, false)
     };
     let (re_m, im_m) = neg_z2_parts(zp);
-    let exp_mz2 = exp_mul_c(re_m, im_m, Complex::new(T::one(), T::zero()));
-    let wz = wofz(zp);
-    let diff = csub(exp_mz2, wz);
     let spi2 = sqrt_pi_over_2::<T>();
-    // i * spi2 * (exp(-z^2) - w(z)) = spi2 * (-Im(diff) + i Re(diff))
-    let out = Complex::new(-mul(spi2, diff.im), mul(spi2, diff.re));
+    let wz = wofz(zp);
+    // i * spi2 * (exp(-z^2) - w(z)) = -Im(diff) + i Re(diff)
+    let diff = if re_m.approx_f64() > 700.0 {
+        // spi2 * exp(-z^2) can be finite where exp(-z^2) is not
+        let exp_mz2 = exp_mul_c(re_m, im_m, Complex::new(spi2, T::zero()));
+        csub(exp_mz2, cscale(wz, spi2))
+    } else {
+        let exp_mz2 = exp_mul_c(re_m, im_m, Complex::new(T::one(), T::zero()));
+        cscale(csub(exp_mz2, wz), spi2)
+    };
+    let out = Complex::new(-diff.im, diff.re);
     if flip {
         Complex::new(-out.re, -out.im)
     } else {
