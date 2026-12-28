@@ -44,6 +44,15 @@
 //!   `kei`, `kerp`, `keip`; xsf computes `0 · ∞ = NaN`.
 //! * `lambertw` takes its real-axis shortcut through this crate's real `lambertw`,
 //!   which replaces most of xsf's real approximation (see `lambertw.rs`).
+//! * `lambertw` next to the branch point `z = -1/e` (`|2 (e z + 1)| <= 1/4`, on the branches
+//!   that meet there) uses this crate's `lambertw_near_branch_point`
+//!   (`complex/misc_generic.rs`). xsf iterates on `w e^w - z`, which has a double root at the
+//!   branch point: at the `f64` nearest `-1/e` it does not converge and returns NaN, and
+//!   nearby it loses digits as `1/|1 + W|` (`docs/upstream-issues.md`, #354).
+//! * `riemann_zeta` sums Euler–Maclaurin for `|Im z| > 34` (xsf: 50; also here for
+//!   `Re z >= 7`) and next to the zeros of
+//!   `1 - 2^(1-z)`, by which Borwein's algorithm divides (`docs/upstream-issues.md`, #354).
+//!   Its pole term is formed so that it overflows only where the value does.
 
 use core::f64::consts::{E, LN_2, PI};
 
@@ -315,20 +324,34 @@ fn zeta_euler_maclaurin(z: C) -> C {
     let mut result = c(0.0, 0.0);
     for i in 1..n {
         let term = rpow(i as f64, -z);
+        if term.is_nan() {
+            // `Im z ln i` overflowed or `Im z = ±∞`: `n` is then as large as `usize::MAX`
+            return cnan();
+        }
         result += term;
         if z.re > 1.0 && term.norm() / result.norm() <= f64::EPSILON {
             return result;
         }
     }
     let big_n = n as f64;
-    let b = rpow(big_n, -z);
-    result += b * (c(0.5, 0.0) + cdiv(c(big_n, 0.0), z - 1.0));
+    // `N^-z/2 + N^(1-z)/(z - 1)`. xsf, which does not come here next to the pole, forms
+    // `N/(z - 1)` first; that overflows where the product does not. `z - 1` is exact there, and `N^(1-z)` is close to 1.
+    let z1 = z - 1.0;
+    let pole_term = if z1.norm() < 1e-20 {
+        // 1/(z - 1) - ln N + O(z - 1), also where `(z - 1) ln N` is subnormal
+        cdiv(c(1.0, 0.0), z1) - big_n.ln()
+    } else {
+        cdiv(rpow(big_n, -z1), z1)
+    };
+    result += rpow(big_n, -z) * 0.5 + pole_term;
     let mut log_poch = cln(z);
     let mut log_factor = -(z + 1.0) * big_n.ln();
     for k in 1..=m {
         let term = cexp(zeta_em_log_coeff(k) + log_factor + log_poch);
         result += term;
-        if term.norm() / result.norm() <= f64::EPSILON {
+        // xsf compares with |result| alone; next to the pole that is the size of `1/(z - 1)`, and
+        // the sum would stop before the other component has converged.
+        if term.norm() <= f64::EPSILON * result.norm().min(1.0) {
             return result;
         }
         log_poch += cln(z + (2 * k - 1) as f64) + cln(z + (2 * k) as f64);
@@ -401,30 +424,47 @@ const ZETA_BORWEIN_COEFF: [f64; 50] = [
     0.9999999933099243,
 ];
 
-/// `zeta_borwein`: Algorithm 2 of Borwein (1995).
-fn zeta_borwein(z: C) -> C {
+/// `zeta_borwein`: Algorithm 2 of Borwein (1995), with `den = 1 - 2^(1 - z)`.
+fn zeta_borwein(z: C, den: C) -> C {
     let mut result = c(0.0, 0.0);
     for k in (0..50).rev() {
         let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
-        let den = rpow((k + 1) as f64, z);
-        let term = cdiv_g(c(sign * (ZETA_BORWEIN_COEFF[k] - 1.0), 0.0), den);
+        let power = rpow((k + 1) as f64, z);
+        let term = cdiv_g(c(sign * (ZETA_BORWEIN_COEFF[k] - 1.0), 0.0), power);
         result += term;
     }
-    cdiv_g(result * -1.0, c(1.0, 0.0) - rpow(2.0, c(1.0, 0.0) - z))
+    cdiv_g(result * -1.0, den)
 }
+
+/// Above this `|Im z|`, for `Re z < ZETA_BORWEIN_ANY_IM_RE`, the right half-plane uses
+/// Euler–Maclaurin summation (xsf: above 50 only). The truncation error of Borwein's 50 terms
+/// grows like `e^(π |Im z| / 2)` and falls with `Re z`: on `Re z = 1/2`, relative to
+/// `max(|ζ|, 0.1)`, it is 2.3e-17 at 34, 3.1e-13 at 40 and 2.1e-8 at 50 (mpmath).
+const ZETA_BORWEIN_MAX_IM: f64 = 34.0;
+
+/// From this `Re z` on, Borwein's truncation error is below 3.1e-16 up to `|Im z| = 50`
+/// (3.1e-16 at `6+50i`, 6.1e-19 at `8+50i`).
+const ZETA_BORWEIN_ANY_IM_RE: f64 = 7.0;
+
+/// Below this `|1 - 2^(1 - z)|` Borwein's quotient cancels: the divisor vanishes at
+/// `z = 1 + 2πik/ln 2`, where the alternating sum does too (`k != 0`) or `ζ` has its pole.
+const ZETA_BORWEIN_MIN_DIVISOR: f64 = 0.25;
 
 /// `zeta_right_halfplane`: `Re(z) >= 0`.
 fn zeta_right_halfplane(z: C) -> C {
     if z == c(1.0, 0.0) {
         return cnan();
     }
-    if z.re < 50.0 && z.im.abs() > 50.0 {
+    let den = c(1.0, 0.0) - rpow(2.0, c(1.0, 0.0) - z);
+    let t = z.im.abs();
+    let truncated = t > 50.0 || (t > ZETA_BORWEIN_MAX_IM && z.re < ZETA_BORWEIN_ANY_IM_RE);
+    if z.re < 50.0 && (truncated || den.norm() < ZETA_BORWEIN_MIN_DIVISOR) {
         if z.re >= 0.0 && z.re < 2.5 && z.im.abs() > 1e9 {
             return cnan();
         }
         return zeta_euler_maclaurin(z);
     }
-    zeta_borwein(z)
+    zeta_borwein(z, den)
 }
 
 /// `exppi`: `exp(π z)`.
@@ -562,18 +602,16 @@ pub(crate) fn lambertw_complex(z: C, k: i64, tol: f64) -> C {
         return c(OMEGA, 0.0);
     }
 
-    let absz = z.norm();
+    if let Some(w) = crate::complex::misc_generic::lambertw_near_branch_point(z, k) {
+        return w;
+    }
+
+    // xsf starts `k = -1` from `ln(-z)` for real `-1/e <= z < 0`; both routines above cover it.
     let mut w = if k == 0 {
         if (z + EXPN1).norm() < 0.3 {
             lambertw_branchpt(z)
         } else if -1.0 < z.re && z.re < 1.5 && z.im.abs() < 1.0 && -2.5 * z.im.abs() - 0.2 < z.re {
             lambertw_pade0(z)
-        } else {
-            lambertw_asy(z, k)
-        }
-    } else if k == -1 {
-        if absz <= EXPN1 && z.im == 0.0 && z.re < 0.0 {
-            c((-z.re).ln(), 0.0)
         } else {
             lambertw_asy(z, k)
         }

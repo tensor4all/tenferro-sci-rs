@@ -78,7 +78,7 @@ mod expint_hypergeom;
 pub use expint_hypergeom::{exp1, expi, hyp1f1, hyp2f1, shichi, sici};
 mod gamma_generic;
 pub(crate) mod helpers;
-mod misc_generic;
+pub(crate) mod misc_generic;
 
 use num_complex::Complex;
 
@@ -621,7 +621,8 @@ pub fn xlog1py<T: Real>(x: Complex<T>, y: Complex<T>) -> Complex<T> {
 /// `|Im(z)| > 1e9`; so does this port.
 ///
 /// For `f64`, delegates to the `xsf` port (`xsf/zeta.h`: Borwein's algorithm,
-/// Euler–Maclaurin summation for `|Im(z)| > 50`, the reflection formula for
+/// Euler–Maclaurin summation for `|Im(z)| > 34` (`> 50` for `Re(z) >= 7`) and next to
+/// `z = 1 + 2πik/ln 2`, where Borwein's algorithm divides by zero, the reflection formula for
 /// `Re(z) < 0.5` and a Taylor series for `|z| < 0.5`). For `Df64` (feature `xprec`)
 /// this is the **`f64` fallback**: the `f64` value lifted to `Df64` (about `1e-15`
 /// relative where the `f64` path is accurate, as checked against xsref's table).
@@ -648,17 +649,20 @@ pub fn riemann_zeta<T: Real>(z: Complex<T>) -> Complex<T> {
 ///
 /// `W_k(0) = -∞` for `k != 0` and `W₀(0) = 0`; `W_k(±∞ + iy)` follows xsf
 /// (`z + 2πik` and `-z + (2k + 1)πi`). For real `z` on the real branches
-/// (`k = 0`, `z > -1/e`; `k = -1`, `-1/e < z < 0`) the crate's real
+/// (`k = 0`, `z > -1/e`; `k = -1`, `-1/e < z < 0`, for `Im z = -0` too, as SciPy) the crate's real
 /// [`crate::lambertw`] is used (imaginary part `+0`).
 ///
-/// `tol` is the relative step at which xsf's `f64` Halley iteration stops
+/// Next to the branch point `z = -1/e`, `W = -1` (`|2 (e z + 1)| <= 1/4`, on the branches that
+/// meet there: `k = 0`, `k = -1` for `Im z >= +0`, `k = 1` for `Im z <= -0`) both types solve
+/// for `W + 1` instead of iterating on `w e^w - z`, so the value stays accurate up to the
+/// branch point; `tol` is not used there.
+///
+/// Elsewhere, `tol` is the relative step at which xsf's `f64` Halley iteration stops
 /// (`1e-8` in SciPy; the iteration converges cubically, so the value is normally
 /// accurate to a few ulp). For `f64`, delegates to the `xsf` port
 /// (`xsf/lambertw.h`); for `Df64` (feature `xprec`), refines the `f64` value by
 /// Halley's iteration in double-double until the step is below `2^-104` relative,
-/// to `1e-30 + 4 ε / |1 + W|` relative (`ε = 2^-106`; the second term, from the
-/// conditioning `dW/dz = W / (z (1 + W))` (DLMF 4.13.4), matters only next to the
-/// branch point `z = -1/e`, `W = -1`).
+/// to `1e-30 + 4 ε / |1 + W|` relative (`ε = 2^-106`).
 ///
 /// # Examples
 ///

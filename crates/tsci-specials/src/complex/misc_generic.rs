@@ -12,13 +12,15 @@
 //!   4.21.10 with `cos y - 1 = -2 sin²(y/2)`).
 //! * `lambertw`: the `f64` value refined by Halley's iteration on `w e^w = z`
 //!   (DLMF 4.13.1), with the real branches through the crate's real `Df64` `lambertw`.
+//!   Next to the branch point `z = -1/e`, where that residual cancels and the iteration
+//!   need not converge, `lambertw_near_branch_point` solves for `w + 1` instead (`f64` too).
 //! * `kelvin`: the crate's real `Df64` Kelvin functions combined as
 //!   `ber + i bei` etc. (DLMF 10.61.1-2).
 
 use num_complex::Complex;
 
 use super::helpers::{
-    cabs, carg, cdiv, cexp, cis_finite, cis_nan, cln, cmul, cnan, from_c64, to_c64,
+    cabs, carg, cdiv, cexp, cis_finite, cis_nan, cln, cmul, cnan, cscale, from_c64, to_c64,
 };
 use crate::generic::elementary::{cosm1, expm1 as real_expm1, log1p as real_log1p};
 use crate::generic::reduce::reduce_2pi;
@@ -184,6 +186,94 @@ pub(super) fn xlog1py<T: Real>(x: Complex<T>, y: Complex<T>) -> Complex<T> {
     cmul(x, log1p(y))
 }
 
+/// Principal square root (DLMF 4.2.29). `below` selects the side of the cut, `Im z = -0`: the
+/// caller reads it from its own argument, since arithmetic in `Df64` can lose the sign of a zero.
+fn csqrt<T: Real>(z: Complex<T>, below: bool) -> Complex<T> {
+    let m = cabs(z);
+    if m == T::zero() {
+        return Complex::new(T::zero(), z.im);
+    }
+    let two = k::<T>(2.0);
+    if z.re >= T::zero() {
+        let r = ((m + z.re) / two).sqrt();
+        Complex::new(r, z.im / (two * r))
+    } else {
+        let i = ((m - z.re) / two).sqrt();
+        let re = z.im.abs() / (two * i);
+        Complex::new(re, if below { -i } else { i })
+    }
+}
+
+/// `h(v) = Σ_{j>=0} 2 (j + 1) v^j/(j + 2)!` and `h'(v)` for `|v| < 1`.
+fn branch_series<T: Real>(v: Complex<T>) -> (Complex<T>, Complex<T>) {
+    let eps = T::epsilon();
+    let mut h = Complex::new(T::one(), T::zero());
+    let mut dh = Complex::new(T::zero(), T::zero());
+    let mut prev = Complex::new(k::<T>(0.5), T::zero()); // v^(j-1)/(j + 1)! at j = 1
+    for j in 1..60 {
+        let jf = f64::from(j);
+        let q = cscale(prev, k::<T>(jf + 2.0).recip()); // v^(j-1)/(j + 2)!
+        prev = cmul(q, v);
+        let tdh = cscale(q, k::<T>(2.0 * (jf + 1.0) * jf));
+        h = h + cscale(prev, k::<T>(2.0 * (jf + 1.0)));
+        dh = dh + tdh;
+        // The term of `h` is `v/j` times this one, and |h| is of order 1.
+        if cabs(tdh) <= eps {
+            break;
+        }
+    }
+    (h, dh)
+}
+
+/// `W_k(z)` for `|2 (e z + 1)| <= 1/4` on the branches that meet at the branch point
+/// `z = -1/e`, `W = -1`; `None` elsewhere.
+///
+/// Written independently from DLMF 4.13.1, as the real case in `generic/lambertw.rs`: with
+/// `v = W + 1`, `w e^w = z` is `v² h(v) = p²`, `p² = 2 (e z + 1)`, so `v √h(v) = ±p` has no
+/// cancellation and a simple root, where `w e^w - z` has a double root at the branch point.
+/// `z + 1/e` is formed exactly. The branches (Corless et al., 1996, section 4): `W₀` has
+/// `v ≈ p` with the principal root, and `v ≈ -p` is `W₋₁` for `Im z >= +0` and `W₁` for
+/// `Im z <= -0`.
+pub(crate) fn lambertw_near_branch_point<T: Real>(z: Complex<T>, kb: i64) -> Option<Complex<T>> {
+    let below = z.im.approx_f64().is_sign_negative();
+    let positive = match (kb, below) {
+        (0, _) => true,
+        (-1, false) | (1, true) => false,
+        _ => return None,
+    };
+    if !((z.re.approx_f64() + 0.37).abs() < 0.1 && z.im.approx_f64().abs() < 0.1) {
+        return None;
+    }
+    let d = Complex::new(crate::generic::lambertw::branch_distance(z.re), z.im);
+    let p2 = cscale(d, k::<T>(2.0) * T::E());
+    if cabs(p2).approx_f64() > 0.25 {
+        return None;
+    }
+    let one = Complex::new(T::one(), T::zero());
+    let root = csqrt(p2, below);
+    let p = if positive { root } else { -root };
+    if p.re == T::zero() && p.im == T::zero() {
+        return Some(-one);
+    }
+    // v = p - p²/3 + 11 p³/72 + O(p⁴) (Corless et al., 1996, 4.22), then Newton's method.
+    let inner = cscale(p, k::<T>(11.0 / 72.0)) - Complex::new(k::<T>(1.0 / 3.0), T::zero());
+    let mut v = cmul(p, one + cmul(p, inner));
+    let eps = T::epsilon();
+    for _ in 0..12 {
+        let (h, dh) = branch_series(v);
+        let sh = csqrt(h, false); // Re h > 0: away from the cut
+        let fp = sh + cdiv(cmul(v, dh), cscale(sh, k::<T>(2.0)));
+        let dv = cdiv(cmul(v, sh) - p, fp);
+        v = v - dv;
+        let (step, size) = (cabs(dv), cabs(v));
+        // Quadratic convergence: the next step would be about step².
+        if step <= eps * size || step * step <= eps * k::<T>(1e-2) * size {
+            break;
+        }
+    }
+    Some(v - one)
+}
+
 /// Branch `k` of the complex Lambert W function.
 pub(super) fn lambertw<T: Real>(z: Complex<T>, kb: i64, tol: f64) -> Complex<T> {
     let two_pi_k = k::<T>(2.0 * kb as f64) * T::PI();
@@ -209,6 +299,9 @@ pub(super) fn lambertw<T: Real>(z: Complex<T>, kb: i64, tol: f64) -> Complex<T> 
             return z;
         }
         return Complex::new(T::neg_infinity(), T::zero());
+    }
+    if let Some(w) = lambertw_near_branch_point(z, kb) {
+        return w;
     }
     let w0 = crate::xsf::complex_misc::lambertw_complex(to_c64(z), kb, tol);
     if !(w0.re.is_finite() && w0.im.is_finite()) {

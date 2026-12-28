@@ -34,7 +34,7 @@ fn two_sum(a: f64, b: f64) -> (f64, f64) {
 }
 
 /// `x + 1/e` as a normalized pair, exact to about `2^-210` absolute.
-fn branch_distance<T: Real>(x: T) -> T {
+pub(crate) fn branch_distance<T: Real>(x: T) -> T {
     let xh = x.approx_f64();
     let xl = (x - k::<T>(xh)).approx_f64();
     // Shewchuk's grow-expansion of the exact sum of the six terms.
