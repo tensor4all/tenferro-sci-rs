@@ -54,45 +54,5 @@ pub const CONSTANT_DF64: f64 = 256.0;
 /// `scale_104` is `2^-104 scale`, formed by the caller (`scale` itself can exceed the range of `f64`).
 pub fn df64_tolerance(name: &str, args: &[f64], reference: f64, scale_104: f64) -> f64 {
     let m = recurrence_steps(name, args) + pole_cancellation(name, args);
-    let a_priori = CONSTANT_DF64 * (scale_104 + 2.0_f64.powi(-104) * m * reference.abs());
-    a_priori.max(cancelling_series_region(name, args).map_or(0.0, |r| r * reference.abs()))
-}
-
-/// The regions of `hyp2f1` where the series that remains after the transformations alternates in its
-/// first terms, so that its terms cancel by up to `1e8` (the limit `SERIES_LOSS` of the algorithm,
-/// above which the f64 kernel answers) and the result has the relative accuracy `1e8 * 2^-104 * C /
-/// 256`: `5e-24`. Predicates on the arguments: `c` a negative non-integer with `x < 0`, or `a` or `b`
-/// a non-integer below `-1` with `x` in `(1/2, 1)` (where the recurrence in `a` is not stable and
-/// the connection formula has terms of opposite sign). Returns the relative tolerance.
-pub fn cancelling_series_region(name: &str, a: &[f64]) -> Option<f64> {
-    if name != "hyp2f1" {
-        return None;
-    }
-    let non_integer = |v: f64| v != v.round();
-    let (x, c) = (a[3], a[2]);
-    let neg_c = c < 0.0 && non_integer(c) && x < 0.0;
-    let neg_ab = (a[0].min(a[1]) < -1.0) && non_integer(a[0].min(a[1])) && x > 0.5 && x < 1.0;
-    (neg_c || neg_ab).then_some(5e-24)
-}
-
-/// The regions where `Df64` may return the value of the `f64` kernel (the declared fallbacks of the
-/// mapping table of `lib.rs`), defined by predicates on the arguments. A row of such a region
-/// passes with either the `f64` kernel's value (bit for bit) or a value within `1e-16` relative of
-/// the reference (the recurrence in `a` ran through up to `2^48` times its result, so `2^-56` is
-/// what it keeps; above that growth the fallback applies).
-pub fn df64_fallback(name: &str, a: &[f64]) -> Option<&'static str> {
-    let non_integer = |v: f64| v != v.round();
-    match name {
-        // `a` and `b` below -5 and not integers, `x < 0`.
-        "hyp2f1"
-            if a[0] < -5.0
-                && a[1] < -5.0
-                && non_integer(a[0])
-                && non_integer(a[1])
-                && a[3] < 0.0 =>
-        {
-            Some("a and b below -5, x below 0")
-        }
-        _ => None,
-    }
+    CONSTANT_DF64 * (scale_104 + 2.0_f64.powi(-104) * m * reference.abs())
 }

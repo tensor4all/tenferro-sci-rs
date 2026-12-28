@@ -114,10 +114,15 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
         // `64 2^-52 (1 + κ)` and none of `generic`'s (worst 0.80 of it).
         return generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
     }
-    if x < 0.0 && a < -5.0 && b < -5.0 && a != a.round() && b != b.round() {
-        // The oscillating region: xsf's transformations cancel (wrong by up to 48% at
-        // `hyp2f1(-30.5, -5.5, 40.5, -1.25)`, 1e-10 and more elsewhere). The recurrence of
-        // `generic` is used where it keeps 36 bits of the 52, else it returns xsf's value.
+    let tiny = a.abs().max(b.abs()) < f64::EPSILON / 2.0;
+    if x < 1.0 && (x < -1.0 || a < 0.0 || b < 0.0 || c < 0.0) && !tiny {
+        // xsf does not check what its transformations and recurrences cancel: for `x < -1` 22% of
+        // 2,264 random points with parameters up to 20 exceed the a priori bound, by up to 1e7
+        // (`hyp2f1(9.921, 11.276, 19.033, -2.158)`), and with parameters of any sign 5% of 693 with
+        // `-1 < x < 0.9` (#137; by 48% at `hyp2f1(-30.5, -5.5, 40.5, -1.25)`). With positive
+        // parameters none of 775 points with `-1 < x < 0` did. With both `a` and `b` tiny xsf
+        // returns 1, while `c - b`, rounded to `c`, costs the transformations the digits of `c`
+        // next to its poles (`hyp2f1(-1e-17, -1e-17, -2.9999999999999996, -1e8)`).
         return generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
     }
     let v = hyp2f1::hyp2f1(a, b, c, x);

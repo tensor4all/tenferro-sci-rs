@@ -195,7 +195,7 @@ fn f64_region(name: &str, a: &[f64]) -> Option<(&'static str, f64, bool)> {
     let dist = |d: f64| (d - d.round()).abs();
     match name {
         "hyp2f1" => {
-            let (x, d1, d2) = (a[3], dist(a[2] - a[0] - a[1]), dist(a[1] - a[0]));
+            let (x, d1) = (a[3], dist(a[2] - a[0] - a[1]));
             if x > 0.5 && x < 1.0 && d1 > 0.0 && d1 < 0.05 {
                 // The two terms of 15.3.6 have poles in `d1` that cancel: `2^-52 / d1`.
                 Some((
@@ -203,28 +203,9 @@ fn f64_region(name: &str, a: &[f64]) -> Option<(&'static str, f64, bool)> {
                     (2.0_f64.powi(-52) / d1).min(1e-6),
                     false,
                 ))
-            } else if x < -1.0 && d2 < 0.05 {
-                // Likewise for `b - a` and 15.8.2: `2^-52 / d2`, and 1e-7 at `b - a` an integer.
-                Some((
-                    "x<-1, b-a near an integer",
-                    if d2 > 0.0 {
-                        (2.0_f64.powi(-52) / d2).min(1e-6)
-                    } else {
-                        1e-7
-                    },
-                    false,
-                ))
-            } else if x < 0.0
-                && a[0] < -5.0
-                && a[1] < -5.0
-                && a[0] != a[0].round()
-                && a[1] != a[1].round()
-            {
-                // The oscillating region: xsf's transformations cancel, relative to the condition
-                // scale of the row (the error is a multiple of `scale`, not of `abs(f)`).
-                Some(("a, b below -5, x<0", 1e-9, true))
-            } else if x > 0.9 && x < 1.0 {
-                Some(("0.9<x<1", 1e-12, false))
+            } else if (x > 0.9 && x < 1.0) || x < -9.0 {
+                // Pfaff's `x / (x - 1)` is above 0.9 for `x < -9`.
+                Some(("0.9<x<1 or x<-9", 1e-12, false))
             } else {
                 None
             }
@@ -233,8 +214,6 @@ fn f64_region(name: &str, a: &[f64]) -> Option<(&'static str, f64, bool)> {
     }
 }
 
-#[cfg(feature = "xprec")]
-use common_hyp::df64_fallback;
 use common_hyp::recurrence_steps;
 
 /// The comparison: `got` against the double-double `reference`, absolute tolerance `tol`.
@@ -362,48 +341,18 @@ fn f64_matches_mpmath() {
 #[test]
 fn df64_matches_mpmath() {
     let mut report = Report::default();
-    let mut fallbacks: std::collections::BTreeMap<String, usize> = Default::default();
     let mut checked = 0;
     for name in NAMES {
         for row in rows(name) {
             checked += 1;
             let a: Vec<Df64> = row.args.iter().map(|&(h, l)| Df64::from_dd(h, l)).collect();
             let got = eval::<Df64>(name, &a);
-            if let Some(region) = df64_fallback(name, &row.hi()) {
-                // A declared fallback: the f64 kernel's value, bit for bit (`f64_matches_mpmath`
-                // holds that value to its tolerance for the rows that are doubles), or the
-                // recurrence's value within 1e-16 relative.
-                let k = eval::<f64>(name, &row.hi());
-                let same = got.lo() == 0.0
-                    && (got.approx_f64().to_bits() == k.to_bits() || (got.is_nan() && k.is_nan()));
-                *fallbacks.entry(format!("{name}/{region}")).or_insert(0) += 1;
-                let res = if same && !row.is_f64() {
-                    // Not a double row, so `f64_matches_mpmath` never sees it: the kernel's value
-                    // (at the `hi` parts) is held to the f64 bound against the reference here.
-                    compare(k, row.reference, f64_tol(name, &row)).map_err(|e| {
-                        format!("a fallback row's f64 kernel value is outside the f64 bound: {e}")
-                    })
-                } else if same {
-                    Ok(0.0)
-                } else {
-                    compare(got, row.reference, 1e-16 * row.reference.0.abs()).map_err(|e| {
-                        format!("a fallback row is neither the f64 kernel's value nor within 1e-16: {e}")
-                    })
-                };
-                report.add(format!("{name}/fallback {region}"), &row, name, res);
-                continue;
-            }
             report.add(
                 name.to_string(),
                 &row,
                 name,
                 compare(got, row.reference, df64_tol(name, &row)),
             );
-        }
-    }
-    if std::env::var("HYP_REPORT").is_ok() {
-        for (k, v) in &fallbacks {
-            println!("fallback rows {k}: {v}");
         }
     }
     assert!(checked > 0, "no row selected");

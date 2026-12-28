@@ -6,7 +6,8 @@
 use crate::real::{Real, Strategy};
 use astro_float_num::{BigFloat as B, Consts, Radix, RoundingMode as R, Sign};
 
-fn input<T: Real>(x: T, p: usize) -> B {
+/// `x`, both words, as a number of `p` bits.
+pub(super) fn input<T: Real>(x: T, p: usize) -> B {
     let h = x.approx_f64();
     let l = (x - T::from_dd(h, 0.)).approx_f64();
     B::from_f64(h, p).add(&B::from_f64(l, p), p, R::ToEven)

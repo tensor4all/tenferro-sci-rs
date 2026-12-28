@@ -19,7 +19,9 @@
 //!   `a = -k`; for `c > 0` or `m > -c`), a non-integer negative `a` or `b` by the same relation
 //!   downwards from two start values in `(0, 2)` (where it is stable: the growth of the values
 //!   over the result is checked), instead of the series, whose terms cancel exponentially.
-//!   Where neither applies (`a` and `b` both below `-1` with `x <= 1/2`) the `f64` kernel answers.
+//! * Where all of these lose more than 8 bits: a convergent series summed with the bits it cancels
+//!   ([`super::hyp2f1_precise`]). Beyond its limits the same algorithms with wider ones, and last
+//!   the `f64` kernel.
 //!
 //! Prefactors that can leave the range of the type (`(1 - x)^(-a)`, `w^d`, Gamma quotients
 //! of large arguments) are carried as a mantissa and a binary exponent ([`Sc`]) and
@@ -35,6 +37,7 @@
 
 use super::digamma::digamma;
 use super::gamma::{gamma, gammasgn, lgamma, rgamma};
+use super::hyp2f1_precise::{PreciseSeries, SHORT};
 use super::{add, div, ldexp, ln, mul};
 use crate::real::{c, k, Real};
 
@@ -557,7 +560,8 @@ pub(crate) fn rescale<T: Real>(f0: &mut T, f1: &mut T, e: &mut i64) {
 /// `2F1(-100, -10.3; -40.5; 0.8)` came out 25% wrong, the review of PR #115). A second solution run
 /// from the start does not see the latter: it follows the direction dominant before the sign
 /// change, in which the errors made after it do not grow.
-pub(crate) fn poly_recurrence<T: Real>(m: usize, b: T, c_: T, z: T) -> Option<Sc<T>> {
+/// The second value is the amplification of the rounding errors, whatever its size.
+fn poly_recurrence<T: Real>(m: usize, b: T, c_: T, z: T) -> Option<(Sc<T>, f64)> {
     if m > MAX_TERMS || z.abs().approx_f64() > 1e150 || b.abs().approx_f64() > 1e150 {
         return None;
     }
@@ -565,7 +569,7 @@ pub(crate) fn poly_recurrence<T: Real>(m: usize, b: T, c_: T, z: T) -> Option<Sc
     let mut e = 0i64;
     let mut f0 = one; // F_(k-1)
     if m == 0 {
-        return Some(Sc::new(one));
+        return Some((Sc::new(one), 1.0));
     }
     let mut f1 = one - div(mul(b, z), c_); // F_k, k = 1
     if !f1.is_finite() {
@@ -623,10 +627,10 @@ pub(crate) fn poly_recurrence<T: Real>(m: usize, b: T, c_: T, z: T) -> Option<Sc
     let p = p1 * 2.0_f64.powi(shift as i32);
     let fv = f1.approx_f64();
     let amplification = ((p - fv) / fv).abs() / DELTA;
-    if amplification.is_nan() || amplification > poly_amplification::<T>(m) {
+    if amplification.is_nan() {
         return None;
     }
-    Some(Sc { m: f1, e }.norm())
+    Some((Sc { m: f1, e }.norm(), amplification))
 }
 
 /// The error of [`poly_recurrence`] accepted, in units of `epsilon` relative: the bits a recurrence
@@ -697,6 +701,18 @@ pub(crate) fn gamma_quotient<T: Real>(num: &[T], den: &[T]) -> Sc<T> {
     Sc {
         m: e.m * sign,
         e: e.e,
+    }
+}
+
+/// The rounding error of [`gamma_quotient`] in units of 4 `epsilon`, at least 1: `ln Γ(v)` is of the
+/// size of `v ln v`, and so is the error of its exponential. Counted for `lim` up to [`MILD_LOSS`]
+/// only: it makes [`hyp2f1`] look for a series that is as good without these quotients first.
+fn gamma_rounding<T: Real>(args: &[T], lim: f64) -> f64 {
+    let m = args.iter().fold(1.0f64, |m, v| m.max(v.abs().approx_f64()));
+    if m <= 40.0 || lim > MILD_LOSS {
+        1.0
+    } else {
+        m * m.ln() / 4.0
     }
 }
 
@@ -833,7 +849,8 @@ fn unit<T: Real>(a: T, b: T, c_: T, z: T, w: T, lim: f64) -> Option<Sc<T>> {
         m: t2.m.abs(),
         e: t2.e,
     })
-    .value_rel(sum);
+    .value_rel(sum)
+        * gamma_rounding(&[a, b, c_, d], lim);
     if canc.is_nan() || canc > lim {
         return None;
     }
@@ -1012,7 +1029,7 @@ fn log_case<T: Real>(a: T, b: T, c_: T, m: T, w: T, lim: f64) -> Option<Sc<T>> {
     let total = first.add(second);
     // The terms of both parts alternate (`a`, `b > 0`, `m >= 2` in the first) and the parts can
     // cancel each other: that multiplies their rounding errors.
-    let canc = first_abs.add(second_abs).value_rel(total);
+    let canc = first_abs.add(second_abs).value_rel(total) * gamma_rounding(&[a, b, c_, m], lim);
     if canc.is_nan() || canc > lim {
         return None;
     }
@@ -1055,8 +1072,8 @@ fn below_one<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<T> {
 
 /// `2F1(a, b; c; x)` for `c > 0` (`c + 1` or `c + 2` in the small-`|c|` contiguous relation)
 /// evaluated in `f64`, preferring low-loss methods (`MILD_LOSS` series, then `ode` with its
-/// Wronskian error estimate) over recurrences or high-cancellation series (`SERIES_LOSS = 1e8`,
-/// which loses up to 8 digits in `f64`). Near `x = 1` (`x > 0.99`), `1 - z` loses bits in `ode`,
+/// Wronskian error estimate) over recurrences, [`PreciseSeries`] and high-cancellation series
+/// (`LAST_LOSS = 1e8`, which loses up to 8 digits in `f64`). Near `x = 1` (`x > 0.99`), `1 - z` loses bits in `ode`,
 /// while DLMF 15.8.4 in `w = 1 - x` converges cleanly, so [`hyp2f1`] answers directly.
 pub(crate) fn hyp2f1_small_c_term_f64(a: f64, b: f64, c_: f64, x: f64) -> f64 {
     if !(a.is_finite() && b.is_finite() && c_.is_finite() && x.is_finite())
@@ -1081,33 +1098,14 @@ pub(crate) fn hyp2f1_small_c_term_f64(a: f64, b: f64, c_: f64, x: f64) -> f64 {
     if let Some(v) = direct.pick(MILD_LOSS) {
         return v.value();
     }
-    if let Some((v, lost)) = ode_with_loss(a, b, c_, x)
-        && !v.is_nan()
-        && lost <= 40.0
-    {
-        return v;
-    }
-    if let Some(v) = negative_parameter_recurrence(a, b, c_, x)
-        && !v.is_nan()
-    {
-        return v;
-    }
-    if x > 0.0
-        && let Some(v) = negative_parameter_recurrence_sc(c_ - a, c_ - b, c_, x)
-    {
-        let v = one_minus_pow(x, c_ - a - b).mul(v).value();
-        if !v.is_nan() {
-            return v;
-        }
-    }
-    below_one(a, b, c_, x, SERIES_LOSS)
-        .filter(|v| !v.is_nan())
-        .or_else(|| {
-            direct
-                .pick(SERIES_LOSS)
-                .map(|v| v.value())
-                .filter(|v| !v.is_nan())
-        })
+    let integrated = ode_with_loss(a, b, c_, x).filter(|(v, _)| !v.is_nan());
+    let series = PreciseSeries::new(a, b, c_, x);
+    integrated
+        .filter(|&(_, lost)| lost <= STRICT_GROWTH)
+        .map(|(v, _)| v)
+        .or_else(|| by_recurrence(a, b, c_, x, Pass::Strict))
+        .or_else(|| series.in_two_words())
+        .or_else(|| last_round(a, b, c_, x, &mut direct, &series, integrated))
         .unwrap_or_else(|| crate::xsf::hyp2f1::hyp2f1(a, b, c_, x))
 }
 
@@ -1187,7 +1185,7 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
         // denominators `c + k` (m > -c); for a negative `c` it never reaches (m < -c) the
         // wanted solution is not the dominant one.
         let recurrence = if c_ > zero || m > -c_ {
-            poly_recurrence(m.approx_f64() as usize, other, c_, x)
+            poly_recurrence(m.approx_f64() as usize, other, c_, x).filter(|(v, _)| !v.m.is_nan())
         } else {
             None
         };
@@ -1200,15 +1198,34 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
         // Where the recurrence's error check fails: the transformations of `unit` (DLMF 15.8.7
         // past 1/2, Pfaff below 0), then the series, each with its cancellation check.
         return match recurrence {
-            Some(v) if !v.m.is_nan() => v.value(),
-            _ => (if x < one {
-                below_one(a, b, c_, x, SERIES_LOSS)
-            } else {
-                None
-            })
-            .filter(|v| !v.is_nan())
-            .or_else(|| series_checked(a, b, c_, x, SERIES_LOSS).filter(|v| !v.is_nan()))
-            .unwrap_or_else(f64_kernel),
+            Some((v, lost)) if lost <= SERIES_LOSS.max(8.0 * m.approx_f64()) => v.value(),
+            _ => {
+                let series = |lim: f64| {
+                    (if x < one {
+                        below_one(a, b, c_, x, lim)
+                    } else {
+                        None
+                    })
+                    .filter(|v| !v.is_nan())
+                    .or_else(|| series_checked(a, b, c_, x, lim).filter(|v| !v.is_nan()))
+                };
+                let precise =
+                    (x < one && !is_nonpos_int(c_)).then(|| PreciseSeries::new(a, b, c_, x));
+                let precise = precise.as_ref();
+                precise
+                    .and_then(|p| p.in_two_words())
+                    .or_else(|| series(SERIES_LOSS))
+                    .or_else(|| precise.and_then(|p| p.with_bits(SHORT)))
+                    .or_else(|| {
+                        let limit = poly_amplification::<T>(m.approx_f64() as usize);
+                        recurrence
+                            .filter(|&(_, lost)| lost <= limit)
+                            .map(|(v, _)| v.value())
+                    })
+                    .or_else(|| series(LAST_LOSS))
+                    .or_else(|| precise.and_then(|p| p.with_bits(f64::INFINITY)))
+                    .unwrap_or_else(f64_kernel)
+            }
         };
     }
     if x > one {
@@ -1258,45 +1275,93 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
     // In order: a series that cancels by at most `MILD_LOSS`; the recurrence in a negative
     // parameter, directly and in Euler's form; the Gauss series and its Euler and Pfaff forms; the
     // recurrence in a negative `c`; a series cancelling by up to `SERIES_LOSS`; Gauss's equation
-    // integrated from near 0. Each is accepted only where its own error check passes; the f64
-    // kernel is the declared fallback.
+    // integrated from near 0; a series summed with the bits it cancels. Each is accepted only where
+    // its own error check passes. Then the same with wider limits (`Pass::Last`); the f64 kernel is
+    // the declared fallback.
     if let Some(v) = below_one(a, b, c_, x, MILD_LOSS)
         && !v.is_nan()
     {
         return v;
     }
-    if let Some(v) = negative_parameter_recurrence(a, b, c_, x)
-        && !v.is_nan()
+    let mut direct = DirectSeries::new(a, b, c_, x);
+    if let Some(v) = by_recurrence(a, b, c_, x, Pass::Strict) {
+        return v;
+    }
+    if let Some(v) = direct.pick(MILD_LOSS) {
+        return v.value();
+    }
+    let series = PreciseSeries::new(a, b, c_, x);
+    if let Some(v) = series.in_two_words() {
+        return v;
+    }
+    if let Some(v) = by_c_or_series(a, b, c_, x, &mut direct, Pass::Strict) {
+        return v;
+    }
+    let integrated = ode_with_loss(a, b, c_, x).filter(|(v, _)| !v.is_nan());
+    if let Some((v, lost)) = integrated
+        && lost <= STRICT_GROWTH
     {
         return v;
+    }
+    last_round(a, b, c_, x, &mut direct, &series, integrated).unwrap_or_else(f64_kernel)
+}
+
+/// Where every algorithm lost more than [`Pass::Strict`] allows: a short [`PreciseSeries`], the same
+/// algorithms with [`Pass::Last`] (`integrated` is the value of [`ode_with_loss`]), a long one.
+fn last_round<T: Real>(
+    a: T,
+    b: T,
+    c_: T,
+    x: T,
+    direct: &mut DirectSeries<T>,
+    series: &PreciseSeries<T>,
+    integrated: Option<(T, f64)>,
+) -> Option<T> {
+    let bits = -T::epsilon().approx_f64().log2();
+    series
+        .with_bits(SHORT)
+        .or_else(|| by_recurrence(a, b, c_, x, Pass::Last))
+        .or_else(|| by_c_or_series(a, b, c_, x, direct, Pass::Last))
+        .or_else(|| {
+            integrated
+                .filter(|&(_, lost)| lost <= bits - keep_bits::<T>())
+                .map(|(v, _)| v)
+        })
+        .or_else(|| series.with_bits(f64::INFINITY))
+}
+
+/// The recurrence in a negative parameter, directly and in Euler's form.
+fn by_recurrence<T: Real>(a: T, b: T, c_: T, x: T, pass: Pass) -> Option<T> {
+    if let Some(v) = negative_parameter_recurrence(a, b, c_, x, pass)
+        && !v.is_nan()
+    {
+        return Some(v);
     }
     // Euler's form (DLMF 15.8.1) for `0 < x < 1`: a negative `a` with a large positive `b` becomes a
     // positive `c - a` and a negative `c - b`, whose recurrence starts from series without
     // cancellation; the factor `(1 - x)^(c - a - b)` carries the exponential decay of `F`.
-    if x > zero
-        && let Some(v) = negative_parameter_recurrence_sc(c_ - a, c_ - b, c_, x)
-    {
-        let v = one_minus_pow(x, c_ - a - b).mul(v).value();
-        if !v.is_nan() {
-            return v;
-        }
+    if x <= T::zero() {
+        return None;
     }
-    let mut direct = DirectSeries::new(a, b, c_, x);
-    if let Some(v) = direct.pick(MILD_LOSS) {
-        return v.value();
-    }
-    c_recurrence(a, b, c_, x)
+    let v = negative_parameter_recurrence_sc(c_ - a, c_ - b, c_, x, pass)?;
+    Some(one_minus_pow(x, c_ - a - b).mul(v).value()).filter(|v| !v.is_nan())
+}
+
+/// The recurrence in a negative `c`, then a series that cancels by at most the limit of `pass`.
+fn by_c_or_series<T: Real>(
+    a: T,
+    b: T,
+    c_: T,
+    x: T,
+    direct: &mut DirectSeries<T>,
+    pass: Pass,
+) -> Option<T> {
+    let lim = pass.series_loss();
+    c_recurrence(a, b, c_, x, pass)
         .map(|v| v.value())
         .filter(|v| !v.is_nan())
-        .or_else(|| below_one(a, b, c_, x, SERIES_LOSS).filter(|v| !v.is_nan()))
-        .or_else(|| {
-            direct
-                .pick(SERIES_LOSS)
-                .map(|v| v.value())
-                .filter(|v| !v.is_nan())
-        })
-        .or_else(|| ode(a, b, c_, x).filter(|v| !v.is_nan()))
-        .unwrap_or_else(f64_kernel)
+        .or_else(|| below_one(a, b, c_, x, lim).filter(|v| !v.is_nan()))
+        .or_else(|| direct.pick(lim).map(|v| v.value()).filter(|v| !v.is_nan()))
 }
 
 /// Below this `abs(c)` the first term `a b x / c` of the series can overflow: [`tiny_c`] answers.
@@ -1342,22 +1407,32 @@ fn keep_bits<T: Real>() -> f64 {
     }
 }
 
-/// The same where `a` and `b` are both non-integers below `-5` and `x < 0`: the recurrence amplifies
-/// errors by up to `2^48` there (relative accuracy `1.4e-17` for `Df64`; the f64
-/// kernel's error is `1e-10` and more in that region, and above this growth the fallback is its
-/// value); 56 bits kept of 104 for `Df64`, 36 of 52 for `f64`.
-fn keep_bits_oscillating<T: Real>() -> f64 {
-    if -T::epsilon().approx_f64().log2() > 80.0 {
-        56.0
-    } else {
-        36.0
-    }
-}
-
-/// The cancellation of a series above which it is not used (the f64 kernel is the fallback): the
+/// The cancellation of a series above which it is never used (the f64 kernel is the fallback): the
 /// series keeps `2^-104 * 1e8 = 5e-24` relative, the accuracy stated for these regions in the
 /// mapping table of `lib.rs`.
-const SERIES_LOSS: f64 = 1e8;
+const LAST_LOSS: f64 = 1e8;
+
+/// The cancellation of a series, and (as a power of 2) the growth of the errors of a recurrence or an
+/// integration, above which [`PreciseSeries`] is asked first: 8 bits.
+const SERIES_LOSS: f64 = 256.0;
+const STRICT_GROWTH: f64 = 8.0;
+
+/// The two rounds of [`hyp2f1`]: the errors allowed before [`PreciseSeries`], and those allowed
+/// where it has no value either (the f64 kernel would be the only alternative).
+#[derive(Clone, Copy)]
+enum Pass {
+    Strict,
+    Last,
+}
+
+impl Pass {
+    fn series_loss(self) -> f64 {
+        match self {
+            Pass::Strict => SERIES_LOSS,
+            Pass::Last => LAST_LOSS,
+        }
+    }
+}
 
 /// `2F1(a, b; c; x)` for `x < 1` and a non-integer `a < -1` (or `b`) by the contiguous relation
 /// DLMF 15.5.11 in `a`, `(c - a) F(a-1) + (2a - c + (b - a) z) F(a) + a (z - 1) F(a+1) = 0`, run
@@ -1366,23 +1441,20 @@ const SERIES_LOSS: f64 = 1e8;
 /// Accepted where the errors of the start values reach the result amplified by at most
 /// `2^(precision - keep_bits)` and a second run from a neighbouring start agrees to `2^-keep_bits`.
 /// Work `O(|a|)`; `None` where a base series does not converge cleanly or a check fails.
-fn negative_parameter_recurrence<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
-    Some(negative_parameter_recurrence_sc(a, b, c_, x)?.value())
+fn negative_parameter_recurrence<T: Real>(a: T, b: T, c_: T, x: T, pass: Pass) -> Option<T> {
+    Some(negative_parameter_recurrence_sc(a, b, c_, x, pass)?.value())
 }
 
 /// [`negative_parameter_recurrence`] as a scaled number.
-fn negative_parameter_recurrence_sc<T: Real>(a: T, b: T, c_: T, x: T) -> Option<Sc<T>> {
+fn negative_parameter_recurrence_sc<T: Real>(a: T, b: T, c_: T, x: T, pass: Pass) -> Option<Sc<T>> {
     if is_nonpos_int(c_) || x >= T::one() {
         return None;
     }
-    let neg = -k::<T>(5.0);
     let bits = -T::epsilon().approx_f64().log2();
-    let max_growth = bits
-        - if a < neg && b < neg && x < T::zero() {
-            keep_bits_oscillating::<T>()
-        } else {
-            keep_bits::<T>()
-        };
+    let max_growth = match pass {
+        Pass::Strict => STRICT_GROWTH,
+        Pass::Last => bits - keep_bits::<T>(),
+    };
     // x < 0: Pfaff's two forms, `(1-x)^(-a) F(a, c-b; z)` and `(1-x)^(-b) F(c-a, b; z)` with
     // `z = x/(x-1)` in (0, 1); the one whose most negative parameter is the less negative.
     let (a, b, z, pref) = if x < T::zero() {
@@ -1411,7 +1483,7 @@ fn negative_parameter_recurrence_sc<T: Real>(a: T, b: T, c_: T, x: T) -> Option<
     // The series is summed once for both limits (and not at all, in a type more precise than f64,
     // where its f64 sum cancels far beyond `SERIES_LOSS`; see [`screen`]).
     let start = |a1: T| -> Option<T> {
-        let g = if screen(a1, q, c_, z).is_some_and(|e| e > 2.0 * SERIES_LOSS) {
+        let g = if screen(a1, q, c_, z).is_some_and(|e| e > 2.0 * pass.series_loss()) {
             None
         } else {
             gauss_series_sc(a1, q, c_, z)
@@ -1421,8 +1493,8 @@ fn negative_parameter_recurrence_sc<T: Real>(a: T, b: T, c_: T, x: T) -> Option<
                 .map(|(s, _)| s.value())
         };
         within(MILD_LOSS)
-            .or_else(|| negative_parameter_recurrence(a1, q, c_, z))
-            .or_else(|| within(SERIES_LOSS))
+            .or_else(|| negative_parameter_recurrence(a1, q, c_, z, pass))
+            .or_else(|| within(pass.series_loss()))
     };
     let f0 = start(a0)?;
     let f1 = start(a0 + T::one())?;
@@ -1554,7 +1626,7 @@ fn run_three_term<T: Real>(
 /// its Euler and Pfaff forms, to converge without cancellation. `F` tends to 1 as `c` grows, where it is the minimal solution, so the
 /// downward direction keeps it; as for [`negative_parameter_recurrence`], the result is checked
 /// by the amplification of the start values' errors and by a second run from one index higher.
-fn c_recurrence<T: Real>(a: T, b: T, c_: T, x: T) -> Option<Sc<T>> {
+fn c_recurrence<T: Real>(a: T, b: T, c_: T, x: T, pass: Pass) -> Option<Sc<T>> {
     let one = T::one();
     if c_.is_nan()
         || c_ >= T::zero()
@@ -1566,7 +1638,10 @@ fn c_recurrence<T: Real>(a: T, b: T, c_: T, x: T) -> Option<Sc<T>> {
         return None;
     }
     let bits = -T::epsilon().approx_f64().log2();
-    let max_growth = bits - keep_bits::<T>();
+    let max_growth = match pass {
+        Pass::Strict => STRICT_GROWTH,
+        Pass::Last => bits - keep_bits::<T>(),
+    };
     let (af, bf, xf) = (
         a.abs().approx_f64(),
         b.abs().approx_f64(),
@@ -1672,15 +1747,6 @@ const ODE_MAX_STEPS: usize = 8_000;
 /// rounds at the cancellation `rho_k` of its Taylor sums. The result is used where
 /// `sum_k rho_k A_k` stays within the precision minus [`keep_bits`] (as the recurrences); `None`
 /// otherwise. Work `O(sqrt(|a b|) log|x|)` steps.
-fn ode<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
-    let (v, lost) = ode_with_loss(a, b, c_, x)?;
-    let bits = -T::epsilon().approx_f64().log2();
-    if lost > bits - keep_bits::<T>() {
-        return None;
-    }
-    Some(v)
-}
-
 fn ode_with_loss<T: Real>(a: T, b: T, c_: T, x: T) -> Option<(T, f64)> {
     let one = T::one();
     let zero = T::zero();
