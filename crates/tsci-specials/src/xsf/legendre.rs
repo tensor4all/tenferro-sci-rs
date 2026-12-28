@@ -275,6 +275,10 @@ pub(crate) fn lqn(x: f64, qn: &mut [f64], qd: &mut [f64]) {
 /// (`lqmn`, real argument), row-major with `nmax + 1` columns. At `x = +-1`
 /// the values are infinite and the derivatives NaN.
 pub(crate) fn lqmn(x: f64, mmax: usize, nmax: usize, qm: &mut [f64], qd: &mut [f64]) {
+    if x.is_finite() && x.abs() >= crate::generic::legendre::HUGE {
+        // xsf's recurrences and `x^2` overflow there (tensor4all/tenferro-sci-rs#351).
+        return crate::generic::legendre::lqmn(x, mmax, nmax, qm, qd);
+    }
     let m = mmax;
     let n = nmax;
     let w = n + 1;

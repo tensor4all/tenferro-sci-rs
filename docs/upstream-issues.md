@@ -963,6 +963,8 @@ These are limits of the `f64` path only. The `Df64` path
 - **Upstream:** not reported.
 - **Here:** a deliberate deviation of the `f64` path (tensor4all/tenferro-sci-rs#351): the backward
   recurrence carries a binary exponent and is normalized by `Q_0 = atanh(1/x)`. `Df64` already did.
+  From `abs(x) = 2^500` on, where xsf's `lqmn` returns NaN (`lqmn(2, 2, 1e200)`) because the recurrence and
+  `x^2` overflow, `f64` `lqmn` takes the code of `Df64`, which scales `x`.
 
 ## scipy/xsf: `pmv` loses its digits next to a zero of an integer-degree function
 

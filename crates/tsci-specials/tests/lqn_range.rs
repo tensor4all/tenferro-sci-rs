@@ -76,3 +76,45 @@ fn infinite_argument_gives_the_limit() {
         );
     }
 }
+
+/// Beyond `2^512` the square of `x` overflows, and `Q_j^i(x)` is its leading term there:
+/// `Q_0^i = (-1)^i i! / x` and `Q_0^i' = -Q_0^i / x`, while the other entries are 0 or subnormal.
+fn huge_argument_of_lqmn<T: Real>() {
+    for x in [1e155, 1e160, 1e200, -1e200, 1e306] {
+        let (q, d) = tsci_specials::lqmn(3, 2, T::from_dd(x, 0.0));
+        let to_f64 = |v: &T| v.approx_f64();
+        for (i, factor) in [1.0, -1.0, 2.0, -6.0].into_iter().enumerate() {
+            // Q_0^i(-x) = (-1)^(i+1) Q_0^i(x)
+            let factor = if x < 0.0 && i % 2 == 1 {
+                -factor
+            } else {
+                factor
+            };
+            let got = to_f64(&q[3 * i]) * x;
+            assert!((got - factor).abs() < 1e-14, "{i} {x:e}: {got}");
+            let want = -factor / x / x;
+            let got = to_f64(&d[3 * i]);
+            assert!(
+                (got - want).abs() <= 8.0 * f64::from_bits(1),
+                "{i} {x:e}: {got:e}"
+            );
+        }
+        let small = |v: &T| v.approx_f64().abs() < 1e-308;
+        assert!(
+            q.iter().enumerate().all(|(i, v)| i % 3 == 0 || small(v)),
+            "{x:e}: {q:?}"
+        );
+        assert!(d.iter().all(small), "{x:e}: {d:?}");
+    }
+}
+
+#[test]
+fn lqmn_of_a_huge_argument_f64() {
+    huge_argument_of_lqmn::<f64>();
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn lqmn_of_a_huge_argument_df64() {
+    huge_argument_of_lqmn::<xprec::Df64>();
+}
