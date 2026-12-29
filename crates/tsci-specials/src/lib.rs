@@ -2254,7 +2254,7 @@ pub fn voigt_profile(x: f64, sigma: f64, gamma: f64) -> f64 {
 /// ```
 pub fn erfinv<T: Real>(y: T) -> T {
     match T::STRATEGY {
-        Strategy::F64Kernels => k64(generic::erf::erfinv(y.approx_f64())),
+        Strategy::F64Kernels => k64(xsf::boost_erfinv::erfinv(y.approx_f64())),
         Strategy::Adaptive => generic::erf::erfinv(y),
     }
 }

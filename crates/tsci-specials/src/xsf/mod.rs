@@ -45,6 +45,7 @@ pub(crate) mod bessel_real_ik;
 pub(crate) mod besselpoly;
 pub(crate) mod beta;
 pub(crate) mod binom;
+pub(crate) mod boost_erfinv;
 pub(crate) mod boxcox;
 pub(crate) mod carlson;
 pub(crate) mod cdflib;
@@ -155,3 +156,7 @@ pub(crate) mod incomplete_gamma;
 #[rustfmt::skip]
 pub(crate) mod incomplete_gamma_coefficients;
 pub(crate) mod incomplete_gamma_inverse;
+#[rustfmt::skip]
+pub(crate) mod lgam1p_coefficients;
+#[rustfmt::skip]
+pub(crate) mod psi_negroot_coefficients;

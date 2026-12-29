@@ -1393,10 +1393,11 @@ These are limits of the `f64` path only. The `Df64` path
   SciPy uses).
 - **Upstream:** not reported.
 - **Here:** `xsf/erfinv.rs` keeps the port as it is (the issue names `cephes/erfinv.h`), but
-  `tsci_specials::erfinv` does not return its value: the `f64` kernel is the generic one (Newton on `erf`
-  for `|y| <= 1/2`, `erfcinv` of the exact `1 - |y|` above), accurate to 1.1e-16 including
-  `erfinv(1 - 2^-53) = 5.8635847487551676`. `tests/erf_endpoints.rs` checks it against mpmath and
-  fails on the xsf value. `Df64` refines the `f64` value by Newton's method, 1e-30.
+  `tsci_specials::erfinv` does not return its value: the `f64` kernel uses Boost.Math's piecewise
+  rational approximation (`xsf/boost_erfinv.rs`), accurate to a few `ε` including
+  `erfinv(1 - 2^-53) = 5.8635847487551676`. `tests/erf_endpoints.rs` and
+  `tests/specials_speed_385.rs` check it against mpmath and Arb and fail on the xsf value.
+  `Df64` refines the `f64` value by Newton's method, 1e-30.
 
 ## scipy/xsf: `erfi(x)` is `±inf` for `26.64 < abs(x) <= 26.71`, where it is finite
 
