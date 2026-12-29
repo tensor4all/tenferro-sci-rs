@@ -3216,18 +3216,21 @@ def mp_hyp2f1_ref(a, b, c, x):
         raise ValueError("pole of c")
     if x == 1 and not (_hneg_int(a) or _hneg_int(b)) and c - a - b <= 0:
         raise ValueError("divergent at x = 1")
+    if not _hneg_int(c) and (a == c or b == c):
+        with mp.workprec(mp.mp.prec + _extra_bits(a, b, c, x, 1) + 64):
+            return +mp.power(1 - x, -(b if a == c else a))
     with mp.workprec(mp.mp.prec + _extra_bits(a, b, c, x, 1)):
         # Both terminate: the one nearer to zero ends the series first (and before a pole of c).
         for p, q in sorted(((a, b), (b, a)), key=lambda pq: -pq[0]):
             if _hneg_int(p):
                 m = int(-p)
-                if m <= 4000:
-                    # The terminating sum: exact zeros (mpmath's hypsum cannot return one) and no hypsum failures.
-                    return _cancelling_fsum(lambda j: mp.rf(-m, j) * mp.rf(q, j) / (mp.rf(c, j) * mp.factorial(j)) * x**j, m + 1)
-                if x == 1:
+                if x == 1 and (m > 4000 or (m > 200 and not _hneg_int(c))):
                     if c - q + m <= 0 and c - q + m == mp.floor(c - q + m):
                         return +((-1) ** m * mp.gamma(c) * mp.rgamma(c + m) * mp.gamma(1 - (c - q)) * mp.rgamma(1 - (c - q) - m))
                     return +(mp.gamma(c) * mp.rgamma(c + m) * mp.rgamma(c - q) * mp.gamma(c - q + m))
+                if m <= 4000:
+                    # The terminating sum: exact zeros (mpmath's hypsum cannot return one) and no hypsum failures.
+                    return _cancelling_fsum(lambda j: mp.rf(-m, j) * mp.rf(q, j) / (mp.rf(c, j) * mp.factorial(j)) * x**j, m + 1)
                 if 0.5 < x < 1:
                     if c - q + m <= 0 and c - q + m == mp.floor(c - q + m):
                         pref = (-1) ** m * mp.gamma(c) * mp.rgamma(c + m) * mp.gamma(1 - (c - q)) * mp.rgamma(1 - (c - q) - m)
@@ -3245,9 +3248,17 @@ def mp_hyp2f1_ref(a, b, c, x):
                         s += t
                         if n > 2 and (-c2 >= 200 or n > -c2 + 2) and abs(t) < abs(s) * mp.mpf(2)**(-(mp.mp.prec + 16)):
                             return +(pref * s)
-        # Large positive b with c > a > 0 and x < 0: Euler's integral avoids slow Gauss summation.
+        # Large positive b with c > a > 0 and x < 0: Euler's integral avoids slow Gauss summation
+        # when `|q x / c|` is not already small.
         for p, q in ((a, b), (b, a)):
-            if q > p and c > p > 0 and q > 1e4 and x < 0 and not (_hneg_int(p) or _hneg_int(q)):
+            if (
+                q > p
+                and c > p > 0
+                and q > 1e4
+                and x < 0
+                and abs(q * x / c) >= 0.5
+                and not (_hneg_int(p) or _hneg_int(q))
+            ):
                 u_cut = min(mp.mpf(1), mp.mpf(500) / (q * (-x)))
                 pref = mp.gamma(c) / (mp.gamma(p) * mp.gamma(c - p))
                 val = mp.quad(lambda s: 2 * s * (u_cut * s**2)**(p - 1) * (1 - u_cut * s**2)**(c - p - 1) * (1 - x * u_cut * s**2)**(-q) * u_cut, [0, 1])
@@ -3766,6 +3777,13 @@ def _h2_points():
         (-1e6, 1.0, 2.5, 0.9999999999999999),
         (-1e6, 20.0, 1000.5, 0.99999),
         (-1e6, 1e6, 1.0000000000000002, 0.9999999999999999),
+        # Review #383 additions: sinpi threshold in chu_vandermonde_large, pow_sc near w = 1,
+        # and x = 1 low-word retention (cm / c - a / c - b / c - a - b).
+        (-3000.0, 2.25, 6e-11, 1.0),
+        (-1e6, 1.5, 5e-11, 1.0),
+        (1000000.5, 2000000.5, 2000000.5, -1e-8),
+        (-20000.0, 1.3, 2.7, 1.0),
+        (-10.823882575514354, 10.397718559623364, 76664.35094223073, 1.0),
     ]
     pts += [("cancel", *p) for p in HYP_CANCEL_H2]
     pts += [("cancel", *p) for p in HYP_NEAR_POLE_H2]
