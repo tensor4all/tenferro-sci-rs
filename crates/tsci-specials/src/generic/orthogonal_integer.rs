@@ -663,16 +663,43 @@ pub(crate) fn jacobi<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<
     product(q.binom(n), p)
 }
 
-/// [`jacobi`], if the recurrence in the degree gives the same value, otherwise NaN: for arguments with
-/// offsets that one of these independent methods may lose, where
-/// [`jacobi_exact`](super::jacobi_exact) needs too much work.
+/// `P_n^(alpha,beta)(x)` where two of three recurrences in the degree agree to `eps^(2/3)`, otherwise NaN:
+/// for a parameter next to a negative integer, where each of them may lose the offset and
+/// [`jacobi_exact`](super::jacobi_exact) needs too much work. The time is that of the recurrences.
 pub(crate) fn jacobi_confirmed<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
-    let r = normalized(jacobi(n, q, x, z, w));
-    let other = normalized(jacobi_middle::<T, true>(n, q, x));
-    let shift = (other.e - r.e).clamp(-3000, 3000) as i32;
-    let change = (div(ldexp(other.m, shift), r.m) - T::one()).abs();
-    if change.approx_f64() <= T::epsilon().approx_f64().powf(2.0 / 3.0) {
-        r
+    if z > w {
+        return alternate(n, jacobi_confirmed(n, q.mirrored(), -x, w, z));
+    }
+    let scaled = huge(&[q.values.0, q.values.1, x]);
+    let from_end = |q: Parameters<T>, z: T| {
+        // `1 / (alpha + 1)` may overflow.
+        let tiny = (q.alpha + q.unit).approx_f64().abs() < 2.0_f64.powi(-250);
+        let p = if tiny || scaled {
+            jacobi_differences::<T, true>(n, q, z)
+        } else {
+            jacobi_differences::<T, false>(n, q, z)
+        };
+        normalized(product(q.binom(n), p))
+    };
+    let agree = |a: Sc<T>, b: Sc<T>| {
+        let shift = (b.e - a.e).clamp(-3000, 3000) as i32;
+        let change = (div(ldexp(b.m, shift), a.m) - T::one()).abs();
+        change.approx_f64() <= T::epsilon().approx_f64().powf(2.0 / 3.0)
+    };
+    let near = from_end(q, z);
+    let middle = normalized(if scaled {
+        jacobi_middle::<T, true>(n, q, x)
+    } else {
+        jacobi_middle::<T, false>(n, q, x)
+    });
+    if agree(near, middle) {
+        return near;
+    }
+    let far = alternate(n, from_end(q.mirrored(), w));
+    if agree(near, far) {
+        near
+    } else if agree(middle, far) {
+        middle
     } else {
         Sc { m: T::nan(), e: 0 }
     }

@@ -26,7 +26,7 @@
 //! The Gegenbauer recurrence is unstable for `a < -1/2`. Those parameters, all Jacobi polynomials,
 //! and in `f64` the Laguerre polynomials take [`orthogonal_integer`](super::orthogonal_integer).
 
-use super::jacobi_exact::{self, Exact};
+use super::jacobi_exact::{self, Exact, WORK_MAX};
 use super::orthogonal_real::{normalized, product};
 use super::{ldexp, mul, orthogonal_integer};
 use crate::real::{k, Real, Strategy};
@@ -146,7 +146,7 @@ pub(crate) fn jacobi<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
         let (x, one) = (Exact::of(x), Exact::word(1.0));
         let (z2, w2) = (x.minus(&one), x.plus(&one));
         let (a, b) = (Exact::of(alpha), Exact::of(beta));
-        if let Some(r) = jacobi_exact::jacobi::<T>(n, &a, &b, &z2, &w2, SMALLEST) {
+        if let Some(r) = jacobi_exact::jacobi::<T>(n, &a, &b, &z2, &w2, SMALLEST, WORK_MAX) {
             if !r.m.is_nan() {
                 return positive_zero(r.value());
             }
@@ -184,7 +184,7 @@ pub(crate) fn sh_jacobi<T: Real>(n: i64, p: T, q: T, x: T) -> T {
         // Relative to the divisor, which may be 0.
         let size = normalized(den).m.approx_f64().abs().log2() + normalized(den).e as f64;
         let smallest = SMALLEST + size.max(-3000.0);
-        jacobi_exact::jacobi::<T>(n, &alpha, &beta, &z2, &w2, smallest)
+        jacobi_exact::jacobi::<T>(n, &alpha, &beta, &z2, &w2, smallest, WORK_MAX)
     };
     let parameters = orthogonal_integer::Parameters::shifted(p, q);
     let y = two::<T>() * x - one;

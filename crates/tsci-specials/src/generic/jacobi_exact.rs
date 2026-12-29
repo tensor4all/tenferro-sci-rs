@@ -19,8 +19,18 @@ use super::orthogonal_real::normalized;
 use crate::real::{k, Real};
 use std::cmp::Ordering;
 
-/// Largest number of products of two limbs in one evaluation (a few tenths of a second).
-const WORK_MAX: f64 = (1_u64 << 28) as f64;
+/// The work allowed for one evaluation, in products of two limbs (about half a second).
+pub(super) const WORK_MAX: f64 = (1_u64 << 29) as f64;
+
+/// The work of a product of two numbers besides the products of their limbs.
+const WORK_PRODUCT: f64 = 128.0;
+
+/// Takes the work of `products` products of numbers with `a` and `b` limbs from `left`. False, before any
+/// of it is done, if it is more than that.
+fn afford(left: &mut f64, products: f64, a: usize, b: usize) -> bool {
+    *left -= products * (a as f64 * b as f64 + WORK_PRODUCT);
+    *left >= 0.0
+}
 
 /// The first number of limbs.
 const LIMBS: usize = 4;
@@ -169,13 +179,19 @@ impl Exact {
     }
 
     /// The leading `limbs` limbs, and an upper bound of the logarithm of the rest.
-    fn leading(mut self, limbs: usize) -> (Self, f64) {
-        if self.limbs.len() <= limbs {
+    fn leading(self, limbs: usize) -> (Self, f64) {
+        let position = self.end() - limbs as i64;
+        self.above(position)
+    }
+
+    /// The limbs from `position` on, and an upper bound of the logarithm of the rest.
+    fn above(mut self, position: i64) -> (Self, f64) {
+        let drop = (position - self.exponent).clamp(0, self.limbs.len() as i64);
+        if drop == 0 {
             return (self, f64::NEG_INFINITY);
         }
-        let drop = self.limbs.len() - limbs;
-        let start = self.exponent + drop as i64;
-        self.limbs.drain(..drop);
+        let start = self.exponent + drop;
+        self.limbs.drain(..drop as usize);
         (
             Self::new(self.negative, self.limbs, start),
             64.0 * start as f64,
@@ -253,8 +269,14 @@ impl Approximate {
     }
 
     fn plus(&self, other: &Self, limbs: usize) -> Self {
-        let error = log2_sum(self.error, other.error);
-        Self::leading(self.value.plus(&other.value), error, limbs)
+        // The sizes can differ by thousands of limbs: without this the sum would hold all of them.
+        let position = self.value.end().max(other.value.end()) - 2 * limbs as i64;
+        let (a, dropped_a) = self.value.clone().above(position);
+        let (b, dropped_b) = other.value.clone().above(position);
+        let error = [other.error, dropped_a, dropped_b]
+            .into_iter()
+            .fold(self.error, log2_sum);
+        Self::leading(a.plus(&b), error, limbs)
     }
 }
 
@@ -284,7 +306,8 @@ pub(super) fn multiple_of_half<T: Real>(a: T) -> bool {
 /// `P_n^(alpha,beta)(x)` with `z2 = x - 1`, `w2 = x + 1`, correct to the precision of `T`, where one parameter
 /// is next to an integer in `[-n, -1]`, and one of them or `x` is next to a multiple of 1/2 without being
 /// equal to it. The other methods may lose that offset. `None` for other arguments. Below `2^smallest` the
-/// result has only a small absolute error. NaN where the value cannot be resolved with [`WORK_MAX`].
+/// result has only a small absolute error. NaN where the value cannot be resolved with
+/// `work`, which covers the factorial and every repetition of the sum.
 pub(super) fn jacobi<T: Real>(
     n: i64,
     alpha: &Exact,
@@ -292,6 +315,7 @@ pub(super) fn jacobi<T: Real>(
     z2: &Exact,
     w2: &Exact,
     smallest: f64,
+    mut work: f64,
 ) -> Option<Sc<T>> {
     let offsets = [alpha.offset(), beta.offset()];
     let negative =
@@ -299,6 +323,10 @@ pub(super) fn jacobi<T: Real>(
     let beside = |&(_, d): &(f64, f64)| d != 0.0 && d < NEXT;
     if !offsets.iter().any(negative) || !(offsets.iter().any(beside) || beside(&z2.offset())) {
         return None;
+    }
+    let nan = Some(Sc { m: T::nan(), e: 0 });
+    if !afford(&mut work, 2.0 * n as f64, LIMBS, 2) {
+        return nan;
     }
     // `(n!)^2 2^n`
     let exactly = |value: Exact| Approximate::leading(value, f64::NEG_INFINITY, LIMBS);
@@ -315,7 +343,7 @@ pub(super) fn jacobi<T: Real>(
         .max()
         .unwrap_or(1);
     let mut limbs = LIMBS;
-    loop {
+    while afford(&mut work, 4.0 * n as f64, limbs, limbs.min(widest)) {
         let p = sum(n, [alpha, beta, z2, w2], limbs);
         let error = p.error - size;
         if p.value.log2() - p.error > ACCURATE || error < smallest {
@@ -326,10 +354,8 @@ pub(super) fn jacobi<T: Real>(
             }));
         }
         limbs *= 2;
-        if 4.0 * n as f64 * limbs as f64 * limbs.min(widest) as f64 > WORK_MAX {
-            return Some(Sc { m: T::nan(), e: 0 });
-        }
     }
+    nan
 }
 
 /// `(n!)^2 2^n P_n` with `limbs` limbs.
@@ -354,7 +380,97 @@ fn sum(n: i64, [alpha, beta, z2, w2]: [&Exact; 4], limbs: usize) -> Approximate 
 
 #[cfg(test)]
 mod tests {
-    use super::Exact;
+    use super::{afford, jacobi, Approximate, Exact, LIMBS, WORK_MAX};
+
+    #[test]
+    fn a_sum_of_very_different_sizes_is_short() {
+        let number = |value: Exact| Approximate::leading(value, f64::NEG_INFINITY, LIMBS);
+        let mut large = number(Exact::word(3.0));
+        let scale = number(Exact::word(2.0_f64.powi(1000)));
+        for _ in 0..100 {
+            large = large.times(&scale, LIMBS);
+        }
+        let small = number(Exact::word(-1.0));
+        for sum in [large.plus(&small, LIMBS), small.plus(&large, LIMBS)] {
+            assert!(sum.value.minus(&large.value).is_zero());
+            // The bound covers the neglected 1, and is far below the sum.
+            assert!(sum.error >= 0.0 && sum.error < sum.value.log2() - 400.0);
+        }
+        let zero = number(Exact::word(0.0));
+        assert!(small.plus(&zero, LIMBS).value.minus(&small.value).is_zero());
+        assert_eq!(small.plus(&zero, LIMBS).error, f64::NEG_INFINITY);
+    }
+
+    /// `P_n^(-1,1+d)(0)` with a tiny `d` needs several repetitions of the sum.
+    fn evaluate(n: i64, work: f64) -> f64 {
+        let one = Exact::word(1.0);
+        let beta = one.plus(&Exact::word(2.0_f64.powi(-201)));
+        let r = jacobi::<f64>(
+            n,
+            &Exact::word(-1.0),
+            &beta,
+            &Exact::word(-1.0),
+            &one,
+            -1085.0,
+            work,
+        );
+        r.expect("next to an integer").value()
+    }
+
+    /// The work of the factorial, and of the sum with `limbs` limbs of which a factor has at most 5.
+    fn costs(n: i64, limbs: usize) -> (f64, f64) {
+        let cost = |products: i64, a, b| {
+            let mut left = 0.0;
+            assert!(!afford(&mut left, products as f64, a, b));
+            -left
+        };
+        (cost(2 * n, LIMBS, 2), cost(4 * n, limbs, limbs.min(5)))
+    }
+
+    #[test]
+    fn the_first_sum_is_refused_without_enough_work() {
+        // `P_n^(-1+2^-11,0)(1/2)` needs only one sum.
+        let one_sum = |n, work| {
+            let word = Exact::word;
+            let alpha = word(-1.0 + 2.0_f64.powi(-11));
+            let r = jacobi::<f64>(
+                n,
+                &alpha,
+                &word(0.0),
+                &word(-0.5),
+                &word(1.5),
+                -1085.0,
+                work,
+            );
+            r.expect("next to an integer").value()
+        };
+        let (factorial, first) = costs(10, LIMBS);
+        assert!(one_sum(10, factorial - 1.0).is_nan());
+        assert!(one_sum(10, factorial + first / 2.0).is_nan());
+        assert!(one_sum(10, factorial + first).is_finite());
+        // Without a test before the first loop these calls would not end.
+        assert!(one_sum(268_435_457, WORK_MAX).is_nan());
+        assert!(one_sum(1 << 50, WORK_MAX).is_nan());
+    }
+
+    #[test]
+    fn repetitions_are_charged_to_the_same_work() {
+        let n = 130;
+        let (mut total, mut limbs, mut sums, mut largest) = (costs(n, LIMBS).0, LIMBS, 0, 0.0_f64);
+        loop {
+            let cost = costs(n, limbs).1;
+            (total, largest, sums) = (total + cost, largest.max(cost), sums + 1);
+            if !evaluate(n, total).is_nan() {
+                break;
+            }
+            limbs *= 2;
+            assert!(limbs < 1024);
+        }
+        assert!(sums >= 2, "{sums}");
+        assert_eq!(evaluate(n, total), 1.7050633468793136e-62);
+        // Enough for every sum alone, but not for all of them.
+        assert!(largest < total - 1.0 && evaluate(n, total - 1.0).is_nan());
+    }
 
     #[test]
     fn sums_and_products_are_exact() {
