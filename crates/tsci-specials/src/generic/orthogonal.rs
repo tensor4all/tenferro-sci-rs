@@ -26,6 +26,7 @@
 //! The Gegenbauer recurrence is unstable for `a < -1/2`. Those parameters, all Jacobi polynomials,
 //! and in `f64` the Laguerre polynomials take [`orthogonal_integer`](super::orthogonal_integer).
 
+use super::jacobi_exact::{self, Expansion};
 use super::orthogonal_real::{normalized, product};
 use super::{ldexp, mul, orthogonal_integer};
 use crate::real::{k, Real, Strategy};
@@ -134,6 +135,16 @@ fn positive_zero<T: Real>(x: T) -> T {
 
 /// `P_n^(α,β)(x)`.
 pub(crate) fn jacobi<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
+    if jacobi_exact::may_apply(n, alpha, beta)
+        && !(jacobi_exact::without_offset(alpha) && jacobi_exact::without_offset(beta))
+    {
+        let (x, one) = (Expansion::of(x), Expansion::sum(&[1.0]));
+        let (z2, w2) = (x.minus(&one), x.plus(&one));
+        let (a, b) = (Expansion::of(alpha), Expansion::of(beta));
+        if let Some(r) = jacobi_exact::jacobi::<T>(n, &a, &b, &z2, &w2) {
+            return positive_zero(r.value());
+        }
+    }
     let q = orthogonal_integer::Parameters::new(alpha, beta);
     let eval = |x: T| {
         let (z, w) = super::orthogonal_real::halves(x);
@@ -146,9 +157,24 @@ pub(crate) fn jacobi<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
 pub(crate) fn sh_jacobi<T: Real>(n: i64, p: T, q: T, x: T) -> T {
     let (one, nt) = (T::one(), k::<T>(n as f64));
     let den = super::orthogonal_real::binom_degree(nt, nt + p);
-    let parameters = orthogonal_integer::Parameters::shifted(p, q);
-    let y = two::<T>() * x - one;
-    let num = orthogonal_integer::jacobi(n, parameters, y, one - x, x);
+    let exact = || {
+        // The offset of `p - q` may be the rounding error of this difference.
+        let exact = jacobi_exact::multiple_of_half(p) && jacobi_exact::multiple_of_half(q);
+        if exact || !jacobi_exact::may_apply(n, p - q, q - one) {
+            return None;
+        }
+        let (p, q, x) = (Expansion::of(p), Expansion::of(q), Expansion::of(x));
+        // `y - 1` and `y + 1`
+        let w2 = x.plus(&x);
+        let z2 = w2.minus(&Expansion::sum(&[2.0]));
+        let (alpha, beta) = (p.minus(&q), q.minus(&Expansion::sum(&[1.0])));
+        jacobi_exact::jacobi::<T>(n, &alpha, &beta, &z2, &w2)
+    };
+    let num = exact().unwrap_or_else(|| {
+        let parameters = orthogonal_integer::Parameters::shifted(p, q);
+        let y = two::<T>() * x - one;
+        orthogonal_integer::jacobi(n, parameters, y, one - x, x)
+    });
     Sc {
         m: super::div(num.m, den.m),
         e: num.e - den.e,

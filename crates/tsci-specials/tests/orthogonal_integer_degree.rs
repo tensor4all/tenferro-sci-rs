@@ -24,7 +24,10 @@ fn check<T: Real>(tol_column: usize) {
         let a: Vec<T> = f[2..5]
             .iter()
             .filter(|s| !s.is_empty())
-            .map(|s| T::from_dd(num(s), 0.0))
+            .map(|s| {
+                let (hi, lo) = s.split_once(':').unwrap_or((s, "0"));
+                T::from_dd(num(hi), num(lo))
+            })
             .collect();
         let got = match f[0] {
             "eval_jacobi_int" => s::eval_jacobi_int(n, a[0], a[1], a[2]),

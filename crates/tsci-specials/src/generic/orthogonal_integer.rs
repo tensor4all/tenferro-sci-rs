@@ -18,7 +18,8 @@
 //!   with `k <= n` is reduced first by
 //!   `C(n, k) P_n^(-k,b)(x) = C(n + b, k) ((x - 1)/2)^k P_(n-k)^(k,b)(x)`
 //!   (Szego, Orthogonal Polynomials, 4.22.2), and by its mirror image for `beta`. For a parameter that
-//!   differs from `-k` only by a tiny low word, the terms proportional to that difference are added.
+//!   differs from `-k` only by a tiny low word, the terms proportional to that difference are added; up to
+//!   degree 64 [`jacobi_exact`](super::jacobi_exact) replaces this, also for larger differences.
 //!
 //! The argument of the Jacobi polynomials is `x` with the pair `z = (1 - x)/2`, `w = (1 + x)/2`. Next to
 //! `x = 0`, and for parameters above `-1` (`-1/2` for Gegenbauer), the recurrence in `x` itself is used.
@@ -491,7 +492,8 @@ fn jacobi_at_integer<T: Real>(n: i64, q: Parameters<T>, m: i64, x: T, z: T, w: T
 
 /// [`jacobi`] for `alpha = d - m` with `m <= n` and a tiny `d`. In DLMF 18.5.7 the terms below `z^m` are
 /// proportional to `d`. The others give the polynomial at `d = 0` with the same `alpha + beta`, up to
-/// a relative `O(d)`. The recurrences and the other sums would divide by `d`.
+/// a relative `O(d)`. The recurrences and the other sums would divide by `d`. NaN where these parts
+/// cancel. (Up to a moderate degree [`jacobi_exact`](super::jacobi_exact) is used instead.)
 fn jacobi_next_to_integer<T: Real>(
     n: i64,
     q: Parameters<T>,
@@ -522,7 +524,16 @@ fn jacobi_next_to_integer<T: Real>(
         },
         Some,
     );
-    sum(below.f, jacobi_at_integer(n, q.moved(d), m, x, z, w))
+    let rest = jacobi_at_integer(n, q.moved(d), m, x, z, w);
+    let r = sum(below.f, rest);
+    // At `z = 0` only the first term is not zero. Elsewhere the value is of the order of the terms
+    // neglected here if the rest vanishes or cancels.
+    let (r1, rest) = (normalized(r), normalized(rest));
+    let cancels = rest.m == T::zero() || r1.m == T::zero() || r1.e < rest.e - 60;
+    if z != T::zero() && cancels {
+        return Sc { m: T::nan(), e: 0 };
+    }
+    r
 }
 
 /// Whether [`jacobi_middle`] is accurate at every degree: for `alpha`, `beta > -1`, and also closely
