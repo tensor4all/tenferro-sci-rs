@@ -27,8 +27,14 @@ const LARGE_CACHE_CAPACITY: usize = 64;
 
 #[derive(Clone)]
 struct GaussLegendreRule {
-    nodes: Arc<[f64]>,
-    weights: Arc<[f64]>,
+    order: usize,
+    nodes_and_weights: Arc<[f64]>,
+}
+
+impl GaussLegendreRule {
+    fn nodes_weights(&self) -> (&[f64], &[f64]) {
+        self.nodes_and_weights.split_at(self.order)
+    }
 }
 
 static SMALL_RULES: [OnceLock<GaussLegendreRule>; SMALL_CACHE_LIMIT] =
@@ -86,9 +92,12 @@ fn compute_gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
 
 fn build_rule(n: usize) -> GaussLegendreRule {
     let (nodes, weights) = compute_gauss_legendre(n);
+    let mut combined = Vec::with_capacity(2 * n);
+    combined.extend_from_slice(&nodes);
+    combined.extend_from_slice(&weights);
     GaussLegendreRule {
-        nodes: Arc::from(nodes),
-        weights: Arc::from(weights),
+        order: n,
+        nodes_and_weights: Arc::from(combined),
     }
 }
 
@@ -123,7 +132,8 @@ pub(crate) fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
         return (Vec::new(), Vec::new());
     }
     let rule = cached_rule(n);
-    (rule.nodes.to_vec(), rule.weights.to_vec())
+    let (nodes, weights) = rule.nodes_weights();
+    (nodes.to_vec(), weights.to_vec())
 }
 
 fn eval_fixed_quad<F: Integrand + ?Sized>(
@@ -149,6 +159,16 @@ fn eval_fixed_quad<F: Integrand + ?Sized>(
 ///
 /// The integrand is called once with all `n` nodes. `n` is limited to
 /// [`MAX_GAUSS_ORDER`].
+///
+/// # Caching
+///
+/// Computed Gauss-Legendre `(nodes, weights)` rules depend solely on `n` and are
+/// cached in process-wide tables owned by `tsci-integrate` (`SMALL_RULES` for
+/// `1..=64` and `LARGE_RULES` for `65..=MAX_GAUSS_ORDER`). Cached rules live for
+/// the lifetime of the process and cannot be cleared or reconfigured through
+/// this stateless SciPy-compatible signature. Memory is bounded by design: up to
+/// ~33 KiB for orders `1..=64`, and a FIFO cache of at most 64 entries (~1 MiB
+/// worst case) for orders above 64.
 ///
 /// # Errors
 ///
@@ -181,50 +201,25 @@ pub fn fixed_quad<F: Integrand + ?Sized>(
     }
     if n <= SMALL_CACHE_LIMIT {
         let rule = SMALL_RULES[n - 1].get_or_init(|| build_rule(n));
+        let (nodes, weights) = rule.nodes_weights();
         let mut y = [0.0; SMALL_CACHE_LIMIT];
         let mut fy = [0.0; SMALL_CACHE_LIMIT];
         return Ok(eval_fixed_quad(
             f,
             a,
             b,
-            &rule.nodes,
-            &rule.weights,
+            nodes,
+            weights,
             &mut y[..n],
             &mut fy[..n],
         ));
     }
     let rule = cached_rule(n);
+    let (nodes, weights) = rule.nodes_weights();
     let mut y = vec![0.0; n];
     let mut fy = vec![0.0; n];
-    Ok(eval_fixed_quad(
-        f,
-        a,
-        b,
-        &rule.nodes,
-        &rule.weights,
-        &mut y,
-        &mut fy,
-    ))
+    Ok(eval_fixed_quad(f, a, b, nodes, weights, &mut y, &mut fy))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cached_nodes_and_weights_are_bitwise_identical_to_uncached() {
-        let mut orders: Vec<usize> = (1..=80).collect();
-        orders.extend([128, 256, 512, 1000]);
-        for n in orders {
-            let (raw_x, raw_w) = compute_gauss_legendre(n);
-            let (cached_x, cached_w) = gauss_legendre(n);
-            assert_eq!(raw_x.len(), cached_x.len());
-            for (i, (&a, &b)) in raw_x.iter().zip(&cached_x).enumerate() {
-                assert_eq!(a.to_bits(), b.to_bits(), "node mismatch at n={n}, i={i}");
-            }
-            for (i, (&a, &b)) in raw_w.iter().zip(&cached_w).enumerate() {
-                assert_eq!(a.to_bits(), b.to_bits(), "weight mismatch at n={n}, i={i}");
-            }
-        }
-    }
-}
+mod tests;

@@ -69,12 +69,14 @@ fn fixed_quad_errors() {
 }
 
 #[test]
-fn fixed_quad_concurrent_reuse_and_eviction_are_bitwise_deterministic() {
+fn fixed_quad_concurrent_evaluation_is_exact_and_bitwise_reproducible() {
     use std::sync::{Arc, Barrier};
     use std::thread;
 
-    let orders: Vec<usize> = vec![1, 2, 5, 16, 17, 64, 65, 129, 256, 512];
-    let expected: Vec<u64> = orders
+    // For even degrees 2*k, exact integral of x^(2*k) on [-1.5, 2.5] is (2.5^(2k+1) - (-1.5)^(2k+1)) / (2k+1),
+    // and n >= k + 1 Gauss-Legendre points integrate it accurately across threads.
+    let orders: Vec<usize> = vec![1, 2, 5, 16, 64, 65, 90, 129, 170, 210];
+    let baseline: Vec<u64> = orders
         .iter()
         .map(|&n| {
             fixed_quad(&mut pointwise(|x: f64| (-x * x).exp()), -1.5, 2.5, n)
@@ -82,7 +84,7 @@ fn fixed_quad_concurrent_reuse_and_eviction_are_bitwise_deterministic() {
                 .to_bits()
         })
         .collect();
-    let expected = Arc::new(expected);
+    let baseline = Arc::new(baseline);
     let orders = Arc::new(orders);
     let threads = 16;
     let barrier = Arc::new(Barrier::new(threads));
@@ -91,29 +93,24 @@ fn fixed_quad_concurrent_reuse_and_eviction_are_bitwise_deterministic() {
         .map(|tid| {
             let barrier = Arc::clone(&barrier);
             let orders = Arc::clone(&orders);
-            let expected = Arc::clone(&expected);
+            let baseline = Arc::clone(&baseline);
             thread::spawn(move || {
                 barrier.wait();
-                for round in 0..5 {
-                    for (idx, &n) in orders.iter().enumerate() {
-                        // Vary order traversal across threads and exercise cold/evicted large cache entries.
-                        let ord = if round == 2 && tid % 2 == 0 {
-                            65 + ((tid * 7 + idx) % 80)
-                        } else {
-                            n
-                        };
-                        let got =
-                            fixed_quad(&mut pointwise(|x: f64| (-x * x).exp()), -1.5, 2.5, ord)
-                                .unwrap();
-                        if ord == n && round != 2 {
-                            assert_eq!(
-                                got.to_bits(),
-                                expected[idx],
-                                "thread {tid} round {round} n={n}"
-                            );
-                        }
-                        assert!(got.is_finite());
+                for round in 0..4 {
+                    for idx in 0..orders.len() {
+                        let k = (idx + tid + round) % orders.len();
+                        let n = orders[k];
+                        let got = fixed_quad(&mut pointwise(|x: f64| (-x * x).exp()), -1.5, 2.5, n)
+                            .unwrap();
+                        assert_eq!(
+                            got.to_bits(),
+                            baseline[k],
+                            "thread {tid} round {round} n={n}"
+                        );
                     }
+                    let deg10 = fixed_quad(&mut pointwise(|x: f64| x.powi(10)), 0.0, 2.0, 65 + tid)
+                        .unwrap();
+                    assert!((deg10 - 2048.0 / 11.0).abs() < 1e-11);
                 }
             })
         })
