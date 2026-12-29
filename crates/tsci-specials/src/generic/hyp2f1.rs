@@ -277,6 +277,7 @@ pub(crate) fn gauss_series<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(T, T)> {
         r.approx_f64(),
         past,
     );
+    let plain = ratios_in_range(a, b, c_);
     for n in 0..MAX_TERMS {
         let nf = k::<T>(n as f64);
         let (p, q) = (a + nf, b + nf);
@@ -284,7 +285,11 @@ pub(crate) fn gauss_series<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(T, T)> {
             // The series terminates (a non-positive integer a or b).
             return Some((sum, abs));
         }
-        let ratio = term_ratio(p, q, c_ + nf, nf + one, z);
+        let ratio = if plain {
+            p * q / ((c_ + nf) * (nf + one)) * z
+        } else {
+            term_ratio(p, q, c_ + nf, nf + one, z)
+        };
         t = t * ratio;
         sum = sum + t;
         abs = abs + t.abs();
@@ -374,13 +379,18 @@ pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>
     if pass + 1.0 >= MAX_TERMS as f64 {
         return None;
     }
+    let plain = ratios_in_range(a, b, c_);
     for n in 0..MAX_TERMS {
         let nf = k::<T>(n as f64);
         let (p, q) = (a + nf, b + nf);
         if p == T::zero() || q == T::zero() {
             break; // a polynomial: the series ends
         }
-        let ratio = term_ratio(p, q, c_ + nf, nf + one, z);
+        let ratio = if plain {
+            p * q / ((c_ + nf) * (nf + one)) * z
+        } else {
+            term_ratio(p, q, c_ + nf, nf + one, z)
+        };
         let before = t;
         t = t * ratio;
         if !t.is_finite() || !ratio.is_finite() {
@@ -449,8 +459,30 @@ fn term_ratio<T: Real>(p: T, q: T, r: T, s: T, z: T) -> T {
     if normal(num) && normal(den) && normal(quotient) {
         quotient * z
     } else {
-        term_ratio_sc(p, q, r, s, z).value()
+        term_ratio_at_the_ends(p, q, r, s, z)
     }
+}
+
+/// Whether [`term_ratio`] needs no scaled numbers in any term of the series: no factor `v + n` is
+/// below 1e-60, other than an exact zero of `a` or `b`, which ends the series.
+fn ratios_in_range<T: Real>(a: T, b: T, c_: T) -> bool {
+    let mild = |v: T, zero: bool| {
+        let gap = if v < T::zero() {
+            (v - v.round()).abs()
+        } else {
+            v
+        };
+        v.abs().approx_f64() < 1e60
+            && (gap.approx_f64() > 1e-60 || (zero && gap == T::zero() && v != T::zero()))
+    };
+    mild(a, true) && mild(b, true) && mild(c_, false)
+}
+
+/// Apart from [`term_ratio`], to keep it out of the loops of the series.
+#[cold]
+#[inline(never)]
+fn term_ratio_at_the_ends<T: Real>(p: T, q: T, r: T, s: T, z: T) -> T {
+    term_ratio_sc(p, q, r, s, z).value()
 }
 
 /// [`term_ratio`] as a scaled number.
