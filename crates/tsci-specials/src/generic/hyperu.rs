@@ -33,7 +33,9 @@
 
 use super::digamma::digamma;
 use super::gamma::rgamma;
-use super::hyp1f1::{common, hyp1f1_positive_sc, laguerre_recurrence, MAX_DEGREE};
+use super::hyp1f1::{
+    common, hyp1f1_positive_sc, laguerre_recurrence, laguerre_recurrence_checked, MAX_DEGREE,
+};
 use super::hyp2f1::{
     exp_sc, gamma_quotient, is_nonpos_int, log2_sum, pow_sc, rescale, Sc, MAX_TERMS,
 };
@@ -135,7 +137,7 @@ fn polynomial_sum<T: Real>(m: usize, b: T, x: T) -> Sc<T> {
 }
 
 /// Largest cancellation of [`kummer_sum`] accepted by [`polynomial`].
-const SUM_CANCELLATION: f64 = 16.0;
+pub(super) const SUM_CANCELLATION: f64 = 16.0;
 
 /// `U(-m, b, x)` for `m >= 0`, `x > 0` (DLMF 13.2.7).
 ///
@@ -150,6 +152,9 @@ const SUM_CANCELLATION: f64 = 16.0;
 /// * otherwise, for `x < -b`, [`recurrence_in_b`], and [`expansion_at_integer`] next to an integer `b`.
 fn polynomial<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
     let one = T::one();
+    if m == 1 {
+        return Some(Sc::new(x).add(Sc::new(-b)));
+    }
     if b <= T::zero() {
         if b == b.floor() && -b < k(m as f64) {
             let n = (one - b).approx_f64() as usize;
@@ -228,25 +233,45 @@ fn degree_recurrence<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
 
 /// `M(-m, b, x)` for a `b` with `(b)_m != 0` as its finite sum, and the cancellation of the sum
 /// (the sum of the absolute terms over the absolute sum).
-/// The divisors and `x` are scaled: next to an integer `b` a divisor can be as small as `2^-1074`.
-fn kummer_sum<T: Real>(m: usize, b: T, x: T) -> Option<(Sc<T>, f64)> {
-    let mf = k::<T>(m as f64);
+pub(super) fn kummer_sum<T: Real>(m: usize, b: T, x: T) -> Option<(Sc<T>, f64)> {
+    scaled_series(-k::<T>(m as f64), b, x, m)
+}
+
+/// The first `terms` terms after the 1 of `M(a, b, x)`, `a > b` or a negative integer `a`, and the
+/// cancellation of the sum. The divisors and `x` are scaled: next to an integer `b` a divisor can be
+/// as small as `2^-1074`.
+fn scaled_series<T: Real>(a: T, b: T, x: T, terms: usize) -> Option<(Sc<T>, f64)> {
     let xs = Sc::new(x);
     let mut term = Sc::new(T::one());
     let mut sum = term;
     let mut abs = term;
-    for j in 0..m {
+    let mut vanished = false;
+    for j in 0..terms {
         let jf = k::<T>(j as f64);
         let den = b + jf;
-        let d = Sc::new(den);
-        let ratio = div(mul(jf - mf, xs.m), mul(d.m, jf + T::one()));
+        // For integers `b < a <= 0` the factors that vanish in both cancel, and the terms between them
+        // are 0 (the limit in `b` with a fixed `a - b`).
+        let num = a + jf;
+        let (n, d) = if num == T::zero() {
+            vanished = true;
+            (Sc::new(T::one()), Sc::new(den))
+        } else if den == T::zero() {
+            vanished = false;
+            (Sc::new(num), Sc::new(T::one()))
+        } else {
+            (Sc::new(num), Sc::new(den))
+        };
+        let ratio = div(mul(n.m, xs.m), mul(d.m, jf + T::one()));
         term = Sc {
             m: mul(term.m, ratio),
-            e: term.e + xs.e - d.e,
+            e: term.e + n.e + xs.e - d.e,
         }
         .norm();
         if !term.m.is_finite() {
             return None;
+        }
+        if vanished {
+            continue;
         }
         sum = sum.add(term);
         abs = abs.add(Sc {
@@ -256,7 +281,7 @@ fn kummer_sum<T: Real>(m: usize, b: T, x: T) -> Option<(Sc<T>, f64)> {
         // The ratios decrease in magnitude once `b + j > 0`; before that a small term can be
         // followed by large ones.
         if den > T::zero()
-            && mul(mf - jf, x) <= mul(den, jf + T::one()) * k(0.5)
+            && mul(a + jf, x).abs() <= mul(den, jf + T::one()) * k(0.5)
             && ratio_mag(term, abs) <= T::epsilon().approx_f64() / 64.0
         {
             break;
@@ -266,6 +291,111 @@ fn kummer_sum<T: Real>(m: usize, b: T, x: T) -> Option<(Sc<T>, f64)> {
         return None;
     }
     Some((sum, ratio_mag(abs, sum)))
+}
+
+/// `M(-m, b, x)` for `b < 0`, not an integer in `[-m, 0]`, where the recurrence in the degree is not
+/// always stable (#370).
+///
+/// * the finite sum where its terms do not cancel; for `x > 0` and `b < 1 - m` they have one sign;
+/// * `x > 0`: `(-1)^m U(-m, b, x) / (b)_m`, `U` by [`polynomial`];
+/// * `x < 0`: the method with the smallest estimate of its error, among the finite sum,
+///   `e^x M(b + m, b, -x)` (13.2.39) by its series, and the recurrence in the degree. Where all of them
+///   are large, [`kummer_in_parts`]. `None` if that does not apply.
+pub(super) fn kummer_polynomial<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
+    if m > MAX_DEGREE {
+        return None;
+    }
+    let sum = kummer_sum(m, b, x);
+    if let Some((s, cancellation)) = sum
+        && cancellation <= SUM_CANCELLATION
+    {
+        return Some(s);
+    }
+    if x > T::zero() {
+        let u = polynomial(m, b, x)?;
+        let p = signed_rising(m, b);
+        return Some(
+            Sc {
+                m: div(u.m, p.m),
+                e: u.e - p.e,
+            }
+            .norm(),
+        );
+    }
+    let mut best = sum;
+    let mut take = |candidate: Option<(Sc<T>, f64)>| {
+        if let Some((_, error)) = candidate
+            && best.is_none_or(|(_, e)| error < e)
+        {
+            best = candidate;
+        }
+        best.is_some_and(|(_, e)| e <= SUM_CANCELLATION)
+    };
+    // `e^x` has a relative error of `|x|` units.
+    let xf = -x.approx_f64();
+    let transformed = (xf < MAX_ARGUMENT)
+        .then(|| scaled_series(b + k(m as f64), b, -x, MAX_DEGREE))
+        .flatten();
+    if !take(transformed.map(|(s, c)| (s.mul(exp_sc(x)), c + xf))) {
+        take(laguerre_recurrence_checked(m, b, x));
+    }
+    // For `b < -m` there is no other method.
+    let below = b < -k::<T>(m as f64);
+    match best {
+        Some((s, error)) if error <= LARGEST_ERROR || (below && error <= 1e4) => Some(s),
+        _ => kummer_in_parts(m, b, -x),
+    }
+}
+
+/// Largest estimate of the error, in units of the last place, accepted by [`kummer_polynomial`].
+const LARGEST_ERROR: f64 = 128.0;
+
+/// `M(-m, b, -x)` for `x > 0` and a non-integer `b`, `-m < b < 0`, in two parts that do not cancel
+/// except next to a zero (DLMF 13.2.42 with 13.2.39 and 13.2.40):
+/// `m! / Γ(1 - b) e^(-x) U(b + m, b, x)`, which is 1 at `x = 0` and decreases, minus
+/// `m! / (Γ(1 - b) (b - 1)_(m+1)) x^(1-b) e^(-x) M(m + 1, 2 - b, x)`, which increases.
+///
+/// The Gamma functions of the first part cancel in the formula of [`wronskian`] for `(m + 1, 2 - b)`:
+/// it is `(1 - b) / ((m + 1) [M (1 - (m + b) r) + x / (2 - b) M'])` with `M = M(m + 1, 2 - b, x)`,
+/// `M' = M(m + 2, 3 - b, x)` and `r = U(m + 2, 2 - b, x) / U(m + 1, 2 - b, x)`.
+fn kummer_in_parts<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
+    let (one, mt) = (T::one(), k::<T>(m as f64));
+    if m as f64 > MAX_MILLER || b <= -mt || is_nonpos_int(b) {
+        return None;
+    }
+    let (a1, b1) = (mt + one, one - b);
+    let r = ratio_in_a(a1, b1 + one, x)?;
+    let m0 = hyp1f1_positive_sc(a1, b1 + one, x)?;
+    let m1 = hyp1f1_positive_sc(a1 + one, b1 + one + one, x)?;
+    let bracket = m0.scale(one - mul(mt + b, r)).add(m1.scale(x / (b1 + one)));
+    let decreasing = Sc {
+        m: div(b1 / a1, bracket.m),
+        e: -bracket.e,
+    }
+    .norm();
+    // `1 - b = n + f`, `1 <= f < 2`, `Γ(1 - b) = Γ(f) (f)_n` and `x^(1-b) = x^n x^f`
+    let n = (-b).floor().approx_f64() as usize;
+    let f = one - (b + k(n as f64));
+    let mut c = Sc::new(rgamma(f)).mul(pow_sc(x, f)).mul(exp_sc(-x));
+    for i in 0..=m {
+        let it = k::<T>(i as f64);
+        let mut factor = if i == 0 { one } else { it };
+        if i < n {
+            factor = factor * x / (f + it);
+        }
+        let d = Sc::new(b - one + it);
+        c = Sc {
+            m: div(mul(c.m, factor), d.m),
+            e: c.e - d.e,
+        }
+        .norm();
+    }
+    let increasing = m0.mul(c);
+    let v = decreasing.add(Sc {
+        m: -increasing.m,
+        e: increasing.e,
+    });
+    v.m.is_finite().then_some(v)
 }
 
 /// `U(-m, b, x)` for a non-integer `b < 0`, `0 < x < -b < m`, by the recurrence in `b` (DLMF 13.3.8),
