@@ -957,6 +957,23 @@ These are limits of the `f64` path only. The `Df64` path
   for `abs(x) > 1` when `n acosh abs(x) > 0.5` (`2` in `Df64`). `tests/orthogonal.rs` checks
   `1e-12` for all `abs(x) > 1` rows, and `tests/lqmn_near_one.rs` checks both sides near `±1`.
 
+## scipy/xsf: `lqmn` returns `NaN` or spurious infinities on overflow for `|x| < 0.5`
+
+- **Affects:** xsf `31177fd9` (`include/xsf/cpu/legendre.h`, `lqmn`, real argument)
+  and SciPy 1.16.3.
+- **Evidence** (mpmath 1.3.0; Arb 0.9.0; `crates/tsci-specials/tests/data/lqmn_overflow.csv`):
+  - `lqmn(160, 170, 0.3)` gives `Q_170^143 = NaN` (true `1.5895894187901441e+308`),
+    `Q_166^144 = inf` (true `1.7084538940924504e+308`), and `Q_163^145 = NaN`
+    (true `1.2449443924031602e+308`), with corresponding sign flips at `x = -0.3`.
+- **Cause:** the upward order recurrence and derivative sum run directly in unscaled `f64`,
+  turning intermediate overflows that later cancel back below `f64::MAX` into `±inf` or
+  `inf - inf = NaN`, and turning overflowing entries into `NaN`.
+- **Upstream:** not reported.
+- **Here:** a deliberate deviation of the `f64` path (tensor4all/tenferro-sci-rs#379): when any
+  row of values or derivatives in `xsf::legendre::lqmn` produces a non-finite entry, `f64`
+  delegates to `generic::legendre::lqmn`, which carries a binary exponent (`Sc`) through the
+  order and derivative recurrences (`tests/lqmn_overflow.rs`).
+
 ## scipy/xsf: `lqn` loses accuracy for large `n` just above `abs(x) = 1`
 
 - **Affects:** xsf `31177fd9` (`lqn`) and SciPy 1.16.3: for `1 < abs(x) <= 1.021` it takes the
