@@ -192,8 +192,8 @@
 //! | `tklmbda(x, lmbda)` | [`tklmbda`] | `f64` only, no `Df64` version; smaller tail `p` within `8 ε (1 + κ) p` (`ε = 2^-52`, `κ` the condition number) plus 4 minimum-subnormal units, plus `ε` above 1/2; SciPy 1.16.3 has about `1e-14` absolute |
 //! | `nrdtrimn(p, std, x)` | [`nrdtrimn`] | `f64` only, no `Df64` version; a difference, so absolute: `ε (8 std abs(ndtri(p)) + abs(mean))` plus 2 minimum-subnormal units; `±inf` at `p = 0, 1` (SciPy: NaN) |
 //! | `nrdtrisd(mn, p, x)` | [`nrdtrisd`] | `f64` only, no `Df64` version; `8 ε` relative plus 2 minimum-subnormal units; NaN where no positive `std` exists (SciPy: a negative number or 0), `+inf` at `p = 1/2`, 0 at `p = 0, 1` with the matching sign |
-//! | `kolmogorov(x)`, `_kolmogc(x)` | [`kolmogorov`], [`kolmogc`] | `f64`: `2 ε (4 + abs(ln p)) p` (`ε = 2^-52`); `kolmogc` is 0 for `x <= π/√5968` (true value below 1e-317). `Df64`: `64 u (4 + abs(ln p)) p` (`u = 2^-106`), plus 4 minimum-subnormal units |
-//! | `_kolmogp(x)` | [`kolmogp`] | `f64`: as `kolmogorov` for the value; `-0` while `exp(-π²/(8x²))` underflows (`x < 0.04069`, true value below 1e-317). `Df64`: as `kolmogorov` |
+//! | `kolmogorov(x)`, `_kolmogc(x)` | [`kolmogorov`], [`kolmogc`] | `f64`: `2 ε (4 + abs(ln p)) p` (`ε = 2^-52`). `Df64`: `64 u (4 + abs(ln p)) p` (`u = 2^-106`). Both plus 4 minimum-subnormal units |
+//! | `_kolmogp(x)` | [`kolmogp`] | as `kolmogorov` |
 //! | `kolmogi(p)`, `_kolmogci(p)` | [`kolmogi`], [`kolmogci`] | `f64`: `8 ε` relative. `Df64`: `64 u (1 + κ)` relative, `κ = (4 + abs(ln q)) q / abs(x f'(x))` with `q = min(p, 1 - p)` and `f'` the density |
 //! | `smirnov(n, d)` | [`smirnov`] | `f64`: `2 ε (4 + abs(ln p)) p` for `n <= 10^6`; above, xsf's approximation `exp(-(6nd+1)²/(18n))` (not to `f64` precision). `Df64`: `64 u (4 + abs(ln p)) p` for every `n`, plus 4 minimum-subnormal units. `n` is an `i64` (SciPy: NaN above `2^31 - 1`) |
 //! | `_smirnovc(n, d)` | [`smirnovc`] | `f64`: as `smirnov`, plus an absolute `32 ε` where `n d > 1` (formed as `1 - smirnov` there). `Df64`: as `smirnov` |

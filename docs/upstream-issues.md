@@ -416,7 +416,7 @@ out as `3e-3`; the true value is about `1e-300`. The integral now extends to
 `a + 60 sqrt(a) + 512` past its start. `--check` reproduces every committed
 incomplete-beta row, so no committed fixture was affected.
 
-## scipy/xsf: `smirnovc` and `smirnovp` lose relative accuracy at large `n`, and `kolmogc`/`kolmogp` flush tiny values to 0
+## scipy/xsf: `smirnovc` and `smirnovp` lose relative accuracy at large `n`
 
 Design limits of xsf's `cephes/kolmogorov.h`, kept by the port
 (`src/xsf/kolmogorov.rs`) and stated in the crate's mapping table:
@@ -434,11 +434,6 @@ Design limits of xsf's `cephes/kolmogorov.h`, kept by the port
 - Above `n = 10^6` the sum is replaced by `exp(-(6 n d + 1)^2/(18 n))`, which
   is not accurate to `f64` precision; it is not checked against mathematics
   here.
-- For `x <= π/√5968 = 0.0406…`, `kolmogc` returns 0 and `kolmogp` returns
-  `-0`, and `kolmogp` stays 0 up to `x = 0.0406900…` (where
-  `exp(-π²/(8x²))` underflows). The true values there are subnormal, below
-  1e-317 in magnitude (`kolmogc(0.04066637540590976) = 6.4e-323`).
-
 These are limits of the `f64` path only. The `Df64` path
 (`src/generic/kolmogorov.rs`) has its own algorithms and bounds.
 
@@ -1381,6 +1376,41 @@ These are limits of the `f64` path only. The `Df64` path
   6e-16 against mpmath, finite up to 26.71). `tests/erf_endpoints.rs` checks 26.0 to 26.7109 and
   the `±∞` beyond; `tests/erf.rs` still skips the xsf-overflow points in its `f64` xsf comparison
   (`f64_known_limit`), which no longer triggers. `Df64` computes `(e^{x²/2} c) e^{x²/2}`.
+
+## scipy/xsf: complex error functions overflow before the result does
+
+- **Affects:** xsf `31177fd9` (`include/xsf/faddeeva.h`: complex `w`, `erf`, `erfc`, `erfi`, `erfcx`,
+  `Dawson`), and SciPy 1.16.3, which keeps some of the finite components next to an infinite one
+  (`erfcx(-26.65+0.001i)`, `wofz(-0.001-26.65i)`, `dawsn(1e-12+27i)`).
+- **Cause:** the results are `exp(y² - x²)` times a factor that can be small (`w ≈ 1/(√π y)`, `√π/2`, or
+  the sine or cosine of `2 x y`). The exponential is formed first and overflows at 709.78, and the
+  imaginary axis is cut at `y² > 720`. Next to the axis `2 x y` is subnormal and rounded, and
+  `exp(y² - x²)` brings that error into the normal range. A large `2 x y` is rounded too: its error
+  is an absolute error of the phase, of order 1 from about 1e16, and `2 x y = ∞` gives NaN.
+- **Example:** `erf(26.65i)` is `inf i` (exact 5.91217e306 i), and `dawsn(2+26.75i)` has the real part
+  `inf` (exact 1.74530e308). `dawsn(5e-324+26.4i)` has the real part 1.12587e-19 (exact 1.12162e-19).
+  `wofz(10000000001-10000000001i)` has the wrong phase, although `exp(y² - x²)` is 1.
+- **Upstream:** not reported.
+- **Here:** `xsf/faddeeva.rs` applies the exponential in parts, for each component by itself, where its
+  exponent is above 700. The rounding error of `y² - x²` is carried along there, and a component far
+  smaller than the other is computed in more precision. The phase is reduced exactly there and
+  wherever `2 x y` is above 100. Next to the imaginary axis
+  (`|x| < 1e-150`; `Df64`: `2^-500`) the component that is proportional to `x` comes from the
+  derivative. Elsewhere nothing changed. `Df64` does the same. `tests/erf_kolmogorov_range.rs` (#355).
+
+## scipy/xsf: the Kolmogorov and Smirnov densities are 0 where they are subnormal
+
+- **Affects:** xsf `31177fd9` (`include/xsf/cephes/kolmogorov.h`), and SciPy 1.16.3.
+- **Cause:** a power or an exponential underflows before the large factor of the density is applied
+  (`π²/(4x³)` for `kolmogp`, `n/(1 - x)` for `smirnovp`), and `kolmogc` and `kolmogp` stop at
+  `x <= π/√5968 = 0.0406…`.
+- **Example:** `kolmogp(0.04069)` is `-0` (exact -5.56550e-318), and `smirnovp(44, 0.99999996)` is `-0`
+  (exact -3.40434e-317).
+- **Upstream:** not reported.
+- **Here:** `xsf/kolmogorov.rs` applies the exponential in halves, with its exponent in two words, and
+  scales the Smirnov sum by a power of two where its terms underflow; within 2 units of `2^-1074` in
+  `tests/erf_kolmogorov_range.rs` (#355). The two-word exponent also removes an error of up to 6e-14
+  from the tails of `kolmogorov` and `kolmogp`.
 
 ## scipy/xsref: wrong `owens_t` references for large `h`
 

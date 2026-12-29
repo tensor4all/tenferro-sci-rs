@@ -94,17 +94,13 @@ fn eval(name: &str, n: i64, x: f64) -> f64 {
     }
 }
 
-/// Below `x = π/√5968 = 0.0406…` xsf returns the `x <= 0` values, and up to
-/// `x = 0.0406900…`, where `u = exp(-π²/(8x²))` underflows to 0, `kolmogp` is
-/// 0. The true values there are below `1e-317` in magnitude (`kolmogorov`
-/// rounds to 1).
-fn below_floor(name: &str, x: f64) -> bool {
-    use core::f64::consts::PI;
-    match name {
-        "kolmogorov" | "kolmogc" => x > 0.0 && x <= PI / 5968f64.sqrt(),
-        "kolmogp" => x > 0.0 && (-PI * PI / (x * x) / 8.0).exp() == 0.0,
-        _ => false,
-    }
+/// xsf, and so SciPy, returns 0 for `kolmogc` and `kolmogp` where their values are subnormal
+/// (`docs/upstream-issues.md`). Accepted only there.
+fn scipy_flushed(name: &str, r: &Row) -> bool {
+    matches!(name, "kolmogc" | "kolmogp")
+        && r.scipy == 0.0
+        && r.reference.0 != 0.0
+        && r.reference.0.is_subnormal()
 }
 
 /// SciPy 1.16.3 bundles an older xsf whose `x > 0.82` series stops at `v^7`;
@@ -134,7 +130,7 @@ fn scipy_int_overflow(name: &str, r: &Row, got: f64) -> bool {
 
 /// The bound on `|got - want|` for one row (see the crate's mapping table):
 /// - probabilities and derivatives: `2 ε (4 + |ln |w||) |w|`, the error of
-///   an `exp` of a logarithm of size `|ln |w||`;
+///   an `exp` of a logarithm of size `|ln |w||`, plus 4 units of `2^-1074`;
 /// - `smirnovc` with `n d > 1`, where xsf forms it as `1 - smirnov`: plus an
 ///   absolute `32 ε`;
 /// - `smirnovp` with `n d > 1`, from the cancellation in the derivative's
@@ -146,7 +142,7 @@ fn bound(name: &str, r: &Row) -> f64 {
     if matches!(name, "kolmogi" | "kolmogci" | "smirnovi" | "smirnovci") {
         return 8.0 * eps * w;
     }
-    let mut b = 2.0 * eps * (4.0 + w.ln().abs()) * w;
+    let mut b = 2.0 * eps * (4.0 + w.ln().abs()) * w + 4.0 * f64::from_bits(1);
     let summed = r.n as f64 * r.x > 1.0;
     if name == "smirnovc" && summed {
         b += 32.0 * eps;
@@ -175,20 +171,6 @@ fn f64_mathematics() {
                 );
                 continue;
             }
-            if below_floor(name, r.x) {
-                assert_eq!(
-                    got.abs(),
-                    if name == "kolmogorov" { 1.0 } else { 0.0 },
-                    "{name}({:e})",
-                    r.x
-                );
-                assert!(
-                    want.abs() < 1e-317 || name == "kolmogorov",
-                    "{name}({:e}): {want:e}",
-                    r.x
-                );
-                continue;
-            }
             let error = ((got - want) - r.reference.1).abs();
             let b = bound(name, &r);
             assert!(
@@ -213,7 +195,10 @@ fn scipy_parity() {
     for name in NAMES {
         for r in rows(name) {
             let got = eval(name, r.n, r.x);
-            if scipy_short_series(name, &r, got) || scipy_int_overflow(name, &r, got) {
+            if scipy_short_series(name, &r, got)
+                || scipy_int_overflow(name, &r, got)
+                || scipy_flushed(name, &r)
+            {
                 continue;
             }
             assert!(
@@ -230,10 +215,11 @@ fn scipy_parity() {
 }
 
 /// Every xsref input is in the mathematical fixtures, and passes xsf's own
-/// criterion against xsref's value (`4 max(ε, tol)`, gcc-linux-x86_64 column).
+/// criterion against xsref's value (`4 max(ε, tol)`, gcc-linux-x86_64 column),
+/// unless it is closer to mpmath than xsref's value.
 #[test]
 fn every_xsref_input_has_mathematical_and_original_parity_checks() {
-    let mut count = 0;
+    let (mut count, mut closer) = (0, 0);
     for line in include_str!("data/kolmogorov_xsref_inputs.csv")
         .lines()
         .filter(|s| !s.starts_with('#'))
@@ -245,16 +231,26 @@ fn every_xsref_input_has_mathematical_and_original_parity_checks() {
             f[2].parse().unwrap()
         };
         let x = float(f[3]);
-        assert!(
-            rows(f[0])
-                .iter()
-                .any(|r| r.n == n && r.x.to_bits() == x.to_bits()),
-            "xsref {} row {} omitted from the mathematical fixtures",
-            f[0],
-            f[1]
-        );
+        let fixtures = rows(f[0]);
+        let Some(row) = fixtures
+            .iter()
+            .find(|r| r.n == n && r.x.to_bits() == x.to_bits())
+        else {
+            panic!(
+                "xsref {} row {} omitted from the mathematical fixtures",
+                f[0], f[1]
+            );
+        };
         let got = eval(f[0], n, x);
         let desired = float(f[4]);
+        // xsref's value is xsf's own output, whose tails are up to 1e-13 off
+        // (docs/upstream-issues.md): a difference is accepted where this crate is closer to mpmath.
+        let distance = |v: f64| ((v - row.reference.0) - row.reference.1).abs();
+        if distance(got) < distance(desired) {
+            count += 1;
+            closer += 1;
+            continue;
+        }
         let tolerance = float(f[6]);
         assert!(
             refdata::same(got, desired)
@@ -267,19 +263,17 @@ fn every_xsref_input_has_mathematical_and_original_parity_checks() {
         count += 1;
     }
     assert_eq!(count, 1628);
+    println!("{closer} of {count} rows are closer to mpmath than xsref");
 }
 
 #[test]
-fn smirnovp_underflow_preserves_negative_zero() {
-    // SciPy 1.16.3 returns -0.0 at both points. At the first point,
-    // mpmath gives -4.408997954157240e-355, which rounds to -0.0 in f64.
-    for (n, d) in [(1000, 0.61038), (1_000_000, 0.01930198)] {
-        assert_eq!(
-            smirnovp(n, d).to_bits(),
-            (-0.0f64).to_bits(),
-            "n={n}, d={d}"
-        );
-    }
+fn smirnovp_underflow() {
+    // mpmath gives -4.408997954157240e-355, which rounds to -0.0 in f64, as SciPy 1.16.3 returns.
+    assert_eq!(smirnovp(1000, 0.61038).to_bits(), (-0.0f64).to_bits());
+    // SciPy returns -0.0 here too, but the density is 35854.77 units of 2^-1074
+    // (mpmath: -1.77146087166e-319).
+    let units = (-smirnovp(1_000_000, 0.01930198)).to_bits();
+    assert!(units.abs_diff(35_855) <= 2, "{units}");
 }
 
 #[test]
@@ -298,19 +292,20 @@ fn special_values() {
         let (want, scipy) = (float(f[3]), float(f[5]));
         let got = eval(f[0], n, x);
         // Exact special values, and SciPy's bit for bit (a sign of zero included).
-        if want.is_nan()
-            || want.is_infinite()
-            || want == 0.0
-            || want.abs() == 1.0
-            || below_floor(f[0], x)
-        {
+        if want.is_nan() || want.is_infinite() || want == 0.0 || want.abs() == 1.0 {
             assert!(
                 refdata::same(got, scipy),
                 "{}({n}, {x:e}) = {got:e}, SciPy {scipy:e}",
                 f[0]
             );
             assert!(
-                refdata::same(got, want) || (got == 0.0 && want == 0.0) || below_floor(f[0], x),
+                refdata::same(got, want) || (got == 0.0 && want == 0.0),
+                "{}({n}, {x:e}) = {got:e}, want {want:e}",
+                f[0]
+            );
+        } else if want.is_subnormal() {
+            assert!(
+                (got - want).abs() <= 2.0 * f64::from_bits(1),
                 "{}({n}, {x:e}) = {got:e}, want {want:e}",
                 f[0]
             );
