@@ -68,6 +68,62 @@ fn fixed_quad_errors() {
     ));
 }
 
+#[test]
+fn fixed_quad_concurrent_reuse_and_eviction_are_bitwise_deterministic() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let orders: Vec<usize> = vec![1, 2, 5, 16, 17, 64, 65, 129, 256, 512];
+    let expected: Vec<u64> = orders
+        .iter()
+        .map(|&n| {
+            fixed_quad(&mut pointwise(|x: f64| (-x * x).exp()), -1.5, 2.5, n)
+                .unwrap()
+                .to_bits()
+        })
+        .collect();
+    let expected = Arc::new(expected);
+    let orders = Arc::new(orders);
+    let threads = 16;
+    let barrier = Arc::new(Barrier::new(threads));
+
+    let handles: Vec<_> = (0..threads)
+        .map(|tid| {
+            let barrier = Arc::clone(&barrier);
+            let orders = Arc::clone(&orders);
+            let expected = Arc::clone(&expected);
+            thread::spawn(move || {
+                barrier.wait();
+                for round in 0..5 {
+                    for (idx, &n) in orders.iter().enumerate() {
+                        // Vary order traversal across threads and exercise cold/evicted large cache entries.
+                        let ord = if round == 2 && tid % 2 == 0 {
+                            65 + ((tid * 7 + idx) % 80)
+                        } else {
+                            n
+                        };
+                        let got =
+                            fixed_quad(&mut pointwise(|x: f64| (-x * x).exp()), -1.5, 2.5, ord)
+                                .unwrap();
+                        if ord == n && round != 2 {
+                            assert_eq!(
+                                got.to_bits(),
+                                expected[idx],
+                                "thread {tid} round {round} n={n}"
+                            );
+                        }
+                        assert!(got.is_finite());
+                    }
+                }
+            })
+        })
+        .collect();
+
+    for h in handles {
+        h.join().unwrap();
+    }
+}
+
 /// Tolerances of one Newton-Cotes case. Weights are compared against SciPy (`ws`) and mpmath (`we`)
 /// relative to `max |w|`; the error coefficient `B` relative to `|B|` plus an absolute floor of
 /// `1e-15` (B vanishes for symmetric positions). `bs = None` skips the SciPy comparison of `B`.
