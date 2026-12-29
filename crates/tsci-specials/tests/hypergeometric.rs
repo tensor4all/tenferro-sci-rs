@@ -18,7 +18,12 @@
 
 #[path = "common_hyp/mod.rs"]
 mod common_hyp;
+#[cfg(feature = "xprec")]
+#[path = "common_hyp/counted.rs"]
+mod counted;
 
+#[cfg(feature = "xprec")]
+use counted::{count, Counted};
 use tsci_specials::Real;
 #[cfg(feature = "xprec")]
 use xprec::Df64;
@@ -1056,50 +1061,80 @@ fn f64_matches_scipy() {
 
 // ------------------------------------------------------------------ bounded work
 
-/// Extreme parameters finish quickly in `Df64` (every adaptive loop is bounded: at most 20,000 series
-/// terms, 2,000 steps of an integer parameter, 200 of an integer `b`, then the f64 kernel's own loops).
-/// The `f64` kernels of xsf have unbounded loops for huge integer arguments (see
-/// `docs/upstream-issues.md`), so only moderately large ones are timed for `f64`.
+/// Runs `f` with at most `limit` operations and names the call if it needs more.
+#[cfg(feature = "xprec")]
+fn bounded(limit: u64, call: std::fmt::Arguments, f: impl FnOnce() -> Counted<Df64>) {
+    let run = std::panic::AssertUnwindSafe(|| count(limit, f));
+    assert!(
+        std::panic::catch_unwind(run).is_ok(),
+        "{call} panicked or took more than {limit} operations"
+    );
+}
+
+/// Extreme parameters take a bounded number of `Df64` operations. The most expensive call of this
+/// grid, `hyperu(-1e5, 3000.5, 1e5)`, takes 6.2e7 of them, in the integration of the differential
+/// equation; most calls take fewer than 2,000. The bound is on operations and not on the time, which
+/// depends on the load of the machine (#369).
+///
+/// The `f64` kernels, to which some of these calls fall back, are not counted. Those of xsf have
+/// unbounded loops for huge integer arguments (see `docs/upstream-issues.md`).
 #[cfg(feature = "xprec")]
 #[test]
 fn df64_extreme_parameters_finish() {
+    const LIMIT: u64 = 100_000_000;
     let big = [
         1e5, 1e9, 1e15, 1e300, -1e5, -1e9, -1e15, -1e300, 12345.0, -12345.5, 0.5, -0.5,
     ];
-    let xs = [0.999999, -0.999999, 0.5, -3.0, 1e5, -1e5, 1e-300];
-    let t = std::time::Instant::now();
-    let mut n = 0;
+    let xs = [0.999999_f64, -0.999999, 0.5, -3.0, 1e5, -1e5, 1e-300];
+    let d = |v: f64| Counted(Df64::from(v));
     for &a in &big {
         for &b in &[0.75, -2.0, 1e9, 3000.5] {
             for &x in &xs {
-                let (a, b, x) = (Df64::from(a), Df64::from(b), Df64::from(x));
-                let _ = tsci_specials::hyp1f1(a, b, x);
-                let _ = tsci_specials::hyperu(a, b, x.abs());
-                let _ = tsci_specials::hyp2f1(a, b, Df64::from(1.5), x.min(Df64::from(1.0)));
-                let _ = tsci_specials::hyp2f1(Df64::from(0.5), a, b, x.min(Df64::from(1.0)));
-                n += 4;
+                bounded(LIMIT, format_args!("hyp1f1({a:e}, {b}, {x:e})"), || {
+                    tsci_specials::hyp1f1(d(a), d(b), d(x))
+                });
+                // `hyperu` takes `|x|`: only the negative `x` whose `|x|` is not in the grid.
+                if x > 0.0 || !xs.contains(&-x) {
+                    let x = x.abs();
+                    bounded(LIMIT, format_args!("hyperu({a:e}, {b}, {x:e})"), || {
+                        tsci_specials::hyperu(d(a), d(b), d(x))
+                    });
+                }
+                let x = x.min(1.0);
+                bounded(
+                    LIMIT,
+                    format_args!("hyp2f1({a:e}, {b}, 1.5, {x:e})"),
+                    || tsci_specials::hyp2f1(d(a), d(b), d(1.5), d(x)),
+                );
+                bounded(
+                    LIMIT,
+                    format_args!("hyp2f1(0.5, {a:e}, {b}, {x:e})"),
+                    || tsci_specials::hyp2f1(d(0.5), d(a), d(b), d(x)),
+                );
             }
         }
     }
-    let elapsed = t.elapsed().as_secs_f64();
-    assert!(elapsed < 20.0, "{n} extreme calls took {elapsed} s");
 }
 
-/// The terminated sum at a pole of `c` (#158) runs at most 20,000 terms; a larger degree takes the
-/// `f64` kernel (review of PR #185: `hyp2f1(-1e300, 1, -1e300, -1)` looped `usize::MAX` times).
+/// The terminated sum at a pole of `c` (#158) runs at most 20,000 terms of 27 operations; a larger
+/// degree takes the `f64` kernel (review of PR #185: `hyp2f1(-1e300, 1, -1e300, -1)` looped
+/// `usize::MAX` times).
 #[cfg(feature = "xprec")]
 #[test]
 fn df64_terminated_sum_at_a_pole_is_bounded() {
-    let t = std::time::Instant::now();
+    const LIMIT: u64 = 1_000_000;
+    let d = |v: f64| Counted(Df64::from(v));
     for m in [1e300, 1e15, 1e9, 20_001.0, 20_000.0] {
         for (b, x) in [(1.0, -1.0), (-m, 0.5), (0.25, 0.999999), (-0.5, -3.0)] {
-            let d = Df64::from;
-            let _ = tsci_specials::hyp2f1(d(-m), d(b), d(-m), d(x));
-            let _ = tsci_specials::hyp2f1(d(b), d(-m), d(-m), d(x));
+            let call = format_args!("hyp2f1 with the parameters -{m:e}, {b:e}, -{m:e}, {x}");
+            bounded(LIMIT, call, || {
+                tsci_specials::hyp2f1(d(-m), d(b), d(-m), d(x))
+            });
+            bounded(LIMIT, call, || {
+                tsci_specials::hyp2f1(d(b), d(-m), d(-m), d(x))
+            });
         }
     }
-    let elapsed = t.elapsed().as_secs_f64();
-    assert!(elapsed < 5.0, "40 calls took {elapsed} s");
 }
 
 /// `2F1(-m, b; c; x)` with `b = c + n`, `0 <= n < m`: Euler's transformation (DLMF 15.8.1) gives
