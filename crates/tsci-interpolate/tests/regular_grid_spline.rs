@@ -584,3 +584,70 @@ fn empty_batches_and_overflowing_extrapolation() {
         );
     }
 }
+
+#[test]
+fn tensor_spline_batch_matches_single_point_across_sorted_and_unsorted_queries() {
+    let axes = [uneven(8), uneven(7), uneven(6)];
+    let mut values = Vec::with_capacity(8 * 7 * 6 * 2);
+    for &x in &axes[0] {
+        for &y in &axes[1] {
+            for &z in &axes[2] {
+                values.push((0.7 * x).sin() + 0.2 * y * z);
+                values.push((0.5 * y).cos() - 0.1 * x * z);
+            }
+        }
+    }
+    for method in [Method::Cubic, Method::Quintic] {
+        let interp = build(&axes, &values, &[2], options(method)).unwrap();
+        let mut sorted = Vec::with_capacity(64);
+        for i in 0..64 {
+            let t = i as f64 / 63.0;
+            sorted.push([
+                axes[0][0] + t * (axes[0][7] - axes[0][0]),
+                axes[1][0] + (0.2 + 0.7 * t) * (axes[1][6] - axes[1][0]),
+                axes[2][0] + (0.9 - 0.8 * t) * (axes[2][5] - axes[2][0]),
+            ]);
+        }
+        let sorted_refs: Vec<&[f64]> = sorted.iter().map(|p| p.as_slice()).collect();
+        let batch_sorted = at(&interp, &sorted_refs);
+        for (i, q) in sorted.iter().enumerate() {
+            let single = at(&interp, &[q.as_slice()]);
+            assert_eq!(
+                &batch_sorted[2 * i..2 * (i + 1)],
+                single.as_slice(),
+                "{method:?} sorted point {i}"
+            );
+        }
+
+        // Unsorted order: interleave front, back, and repeated points.
+        let mut unsorted = Vec::with_capacity(64);
+        for i in 0..32 {
+            unsorted.push(sorted[(i * 19) % 64]);
+            unsorted.push(sorted[63 - ((i * 7) % 64)]);
+        }
+        let unsorted_refs: Vec<&[f64]> = unsorted.iter().map(|p| p.as_slice()).collect();
+        let batch_unsorted = at(&interp, &unsorted_refs);
+        for (i, q) in unsorted.iter().enumerate() {
+            let single = at(&interp, &[q.as_slice()]);
+            assert_eq!(
+                &batch_unsorted[2 * i..2 * (i + 1)],
+                single.as_slice(),
+                "{method:?} unsorted point {i}"
+            );
+        }
+
+        let deriv_batch = interp
+            .evaluate_derivative(&unsorted_refs, &[1, 0, 1])
+            .unwrap();
+        for (i, q) in unsorted.iter().enumerate() {
+            let single = interp
+                .evaluate_derivative(&[q.as_slice()], &[1, 0, 1])
+                .unwrap();
+            assert_eq!(
+                &deriv_batch[2 * i..2 * (i + 1)],
+                single.as_slice(),
+                "{method:?} deriv point {i}"
+            );
+        }
+    }
+}

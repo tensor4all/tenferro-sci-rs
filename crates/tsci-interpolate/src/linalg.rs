@@ -35,6 +35,24 @@ pub struct LinalgError {
     pub operation: &'static str,
 }
 
+/// `lhs (rows x k) * rhs (k x cols)`, column-major slices, into caller-supplied column-major `out`.
+pub(crate) fn matmul_into_generic<S: ComplexField + Copy>(
+    lhs: &[S],
+    rows: usize,
+    k: usize,
+    rhs: &[S],
+    cols: usize,
+    out: &mut [S],
+) {
+    debug_assert_eq!(lhs.len(), rows * k);
+    debug_assert_eq!(rhs.len(), k * cols);
+    debug_assert_eq!(out.len(), rows * cols);
+    let l = MatRef::from_column_major_slice(lhs, rows, k);
+    let r = MatRef::from_column_major_slice(rhs, k, cols);
+    let dst = MatMut::from_column_major_slice_mut(out, rows, cols);
+    matmul(dst, Accum::Replace, l, r, S::one_impl(), Par::Seq);
+}
+
 /// `lhs (rows x k) * rhs (k x cols)`, column-major slices, column-major result.
 pub(crate) fn matmul_generic<S: ComplexField + Copy>(
     lhs: &[S],
@@ -43,19 +61,9 @@ pub(crate) fn matmul_generic<S: ComplexField + Copy>(
     rhs: &[S],
     cols: usize,
 ) -> Vec<S> {
-    debug_assert_eq!(lhs.len(), rows * k);
-    debug_assert_eq!(rhs.len(), k * cols);
-    let l = MatRef::from_column_major_slice(lhs, rows, k);
-    let r = MatRef::from_column_major_slice(rhs, k, cols);
-    let mut out = Mat::<S>::zeros(rows, cols);
-    matmul(out.as_mut(), Accum::Replace, l, r, S::one_impl(), Par::Seq);
-    let mut v = Vec::with_capacity(rows * cols);
-    for j in 0..cols {
-        for i in 0..rows {
-            v.push(out[(i, j)]);
-        }
-    }
-    v
+    let mut out = vec![S::zero_impl(); rows * cols];
+    matmul_into_generic(lhs, rows, k, rhs, cols, &mut out);
+    out
 }
 
 /// Singular values and right singular vectors of the `rows x cols` column-major `a` (`rows >= 1`). A tall or square matrix

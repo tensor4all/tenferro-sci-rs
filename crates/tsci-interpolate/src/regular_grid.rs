@@ -682,6 +682,10 @@ impl<T: Scalar> RegularGridInterpolator<T> {
         let mut output = vec![T::zero(); output_len];
         let mut lower_indices = vec![0; rank];
         let mut axis_weights = vec![[1.0, 0.0]; rank];
+        let mut spline_scratch = self
+            .spline
+            .as_ref()
+            .and_then(|model| model.new_eval_scratch(self.component_count));
 
         for (point_index, point) in points.iter().enumerate() {
             let output_start = point_index * self.component_count;
@@ -779,7 +783,13 @@ impl<T: Scalar> RegularGridInterpolator<T> {
                 | GridInterpolationMethod::QuinticLegacy => {
                     // always present for these methods
                     if let Some(model) = &self.spline {
-                        model.evaluate_point(point_index, point, orders, output_values)?;
+                        model.evaluate_point(
+                            point_index,
+                            point,
+                            orders,
+                            spline_scratch.as_mut(),
+                            output_values,
+                        )?;
                     }
                 }
             }
