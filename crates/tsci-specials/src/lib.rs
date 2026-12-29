@@ -3649,13 +3649,15 @@ pub fn lqn<T: Real>(n: usize, x: T) -> (Vec<T>, Vec<T>) {
 /// `Q_n^m(x) = (-1)^m (1 - x^2)^(m/2) d^m Q_n / dx^m` (DLMF 14.6.2) and for `abs(x) > 1`
 /// `Q_n^m(x) = (x^2 - 1)^(m/2) d^m Q_n / dx^m` (14.6.4). At `x = ±1` the values are infinite
 /// (`(-1)^i ∞` at `1`, `(-1)^(j+1) ∞` at `-1`) and the derivatives NaN, as for [`lqn`].
+/// At `x = ±∞` every value and derivative returns signed zero (`(-1)^i 0` and `(-1)^(i+1) 0` at
+/// `+∞`; `(-1)^(j+1) 0` for both at `-∞`), and `NaN` propagates everywhere.
 ///
-/// `f64` uses xsf's kernel for `abs(x) < 0.5` and non-finite `x`, and `generic::legendre::lqmn`
-/// for finite `abs(x) >= 0.5`: for `1 <= abs(x) <= 1.1` xsf uses forward recurrence below
-/// `1.0001` or too short a backward recurrence up to `1.1`, and near `abs(x) = 1` on both sides
-/// `1 - x * x` cancels (`docs/upstream-issues.md`). `Df64` uses `generic::legendre::lqmn` for all
-/// finite `x`, computing rows 0 and 1 as [`lqn`] does (with difference recurrences on
-/// `0.5 <= abs(x) < 2`) and higher orders by DLMF 14.10.6.
+/// `f64` uses xsf's kernel for finite `abs(x) < 0.5` and `generic::legendre::lqmn` for finite
+/// `abs(x) >= 0.5`: for `1 <= abs(x) <= 1.1` xsf uses forward recurrence below `1.0001` or too
+/// short a backward recurrence up to `1.1`, and near `abs(x) = 1` on both sides `1 - x * x`
+/// cancels (`docs/upstream-issues.md`). `Df64` uses `generic::legendre::lqmn` for all finite
+/// `x`, computing rows 0 and 1 as [`lqn`] does (with difference recurrences on
+/// `0.5 <= abs(x) < 2`) and higher orders by DLMF 14.10.6 with a binary exponent.
 ///
 /// # Examples
 ///

@@ -100,6 +100,29 @@ fn boundary_and_special_cases<T: Real>() {
     // NaN propagates everywhere.
     let (qn, dn) = lqmn(2, 2, T::nan());
     assert!(qn.iter().chain(&dn).all(|v| v.is_nan()));
+    // ±infinity: every entry tends to 0 with its asymptotic sign.
+    for &inf in &[T::infinity(), -T::infinity()] {
+        let (qi, di) = lqmn(3, 3, inf);
+        for i in 0..=3 {
+            for j in 0..=3 {
+                let idx = i * 4 + j;
+                let neg_q = if inf > zero { i % 2 == 1 } else { j % 2 == 0 };
+                let neg_d = if inf > zero { i % 2 == 0 } else { j % 2 == 0 };
+                assert_eq!(qi[idx], zero, "inf={inf:?} i={i} j={j}");
+                assert_eq!(di[idx], zero, "inf={inf:?} i={i} j={j}");
+                assert_eq!(
+                    qi[idx].approx_f64().is_sign_negative(),
+                    neg_q,
+                    "Q sign inf={inf:?} i={i} j={j}"
+                );
+                assert_eq!(
+                    di[idx].approx_f64().is_sign_negative(),
+                    neg_d,
+                    "dQ sign inf={inf:?} i={i} j={j}"
+                );
+            }
+        }
+    }
     // Exact zeros at x = +-0.0.
     for &z in &[zero, -zero] {
         let (qz, dz) = lqmn(3, 3, z);

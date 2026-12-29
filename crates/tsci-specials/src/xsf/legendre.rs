@@ -274,6 +274,18 @@ pub(crate) fn lqn(x: f64, qn: &mut [f64], qd: &mut [f64]) {
 /// (`lqmn`, real argument), row-major with `nmax + 1` columns. At `x = +-1`
 /// the values are infinite and the derivatives NaN.
 pub(crate) fn lqmn(x: f64, mmax: usize, nmax: usize, qm: &mut [f64], qd: &mut [f64]) {
+    if x.is_infinite() {
+        // Q_j^i(x) ~ (-1)^i c_{ij} x^(-j-1) as x -> +inf; Q_j^i(-x) = (-1)^(i+j+1) Q_j^i(x).
+        for i in 0..=mmax {
+            for j in 0..=nmax {
+                let neg_q = if x > 0.0 { i % 2 == 1 } else { j % 2 == 0 };
+                let neg_d = if x > 0.0 { i % 2 == 0 } else { j % 2 == 0 };
+                qm[i * (nmax + 1) + j] = if neg_q { -0.0 } else { 0.0 };
+                qd[i * (nmax + 1) + j] = if neg_d { -0.0 } else { 0.0 };
+            }
+        }
+        return;
+    }
     if !x.is_finite() {
         qm.fill(f64::NAN);
         qd.fill(f64::NAN);
