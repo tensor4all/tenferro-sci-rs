@@ -548,30 +548,14 @@ fn q_row(name: &str, r: &Row) -> (f64, f64, f64, f64) {
     (m, n, x.0 + x.1, one_minus_x2.abs())
 }
 
-/// The relative tolerance of an `f64` second-kind row: 1e-12 for `lqn` with `abs(x) > 1`. For
-/// `lqmn` with `1 < abs(x) <= 1.021` the error may grow like that of a forward recurrence,
-/// `exp(2 n acosh abs(x))`, and its backward recurrence starts `km = (40 + m + n) floor(-1 - 1.8 ln(abs(x) - 1))`
-/// terms above the order for `abs(x) <= 1.1`, leaving `exp(-2 km acosh abs(x))`.
+/// The relative tolerance of an `f64` second-kind row: `1e-12` for `abs(x) > 1`, `1e-9` for `abs(x) < 1`.
 fn q_f64_tolerance(name: &str, r: &Row) -> f64 {
-    let (m, n, x, _) = q_row(name, r);
-    let ax = x.abs();
-    if name.starts_with("lqn") && ax > 1.0 {
-        return 1e-12;
-    }
-    let acosh = if ax > 1.0 {
-        (ax + (ax * ax - 1.0).sqrt()).ln()
+    let (_, _, x, _) = q_row(name, r);
+    if x.abs() > 1.0 {
+        1e-12
     } else {
-        0.0
-    };
-    let mut tol = 1e-9;
-    if ax > 1.0 && ax <= 1.021 {
-        tol = f64::max(tol, 4.0 * f64::EPSILON * (2.0 * n * acosh).exp());
+        1e-9
     }
-    if name.starts_with("lqmn") && (1.0001..=1.1).contains(&ax) {
-        let km = (40.0 + m + n) * (-1.0 - 1.8 * (ax - 1.0).ln()).floor();
-        tol = f64::max(tol, 4.0 * (-2.0 * km * acosh).exp());
-    }
-    tol
 }
 
 /// The absolute floor of a second-kind row, as `floor` of `error`:

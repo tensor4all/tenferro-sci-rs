@@ -922,22 +922,33 @@ These are limits of the `f64` path only. The `Df64` path
   `src/xsf/legendre.rs`); `tests/data/sph_legendre_p.csv` and `assoc_legendre_p*.csv`
   have rows at `n = 645`, `646`, `1025`, `1200`, `1500` and `2000`.
 
-## scipy/xsf: `lqmn` returns zeros for `-1.1 <= x <= -1.0001` and is accurate to only 1e-8 for `1.0001 <= abs(x) <= 1.1`
+## scipy/xsf: `lqmn` fails or loses accuracy for `|x|` near `1` (`-1.1 <= x <= -1.0001`, `1 < |x| <= 1.1`, and `1 - x^2` cancellation)
 
 - **Affects:** xsf `31177fd9` (`include/xsf/cpu/legendre.h`, `lqmn`, real argument)
   and SciPy 1.16.3 (`lqmn(1, 2, -1.05)` has zeros for `n >= 1`).
-- **Evidence** (xsf built locally; mpmath 1.3.0): `lqmn(1, 3, -1.0001)` has `Q_1^0 = Q_3^0 = Q_3^1 = 0`;
-  the values are `3.9522639525`, `3.1209068500` and `70.4017735162`. For `x = +1.0001` the
-  result is `Q_3^0 = 3.1209068417` against `3.1209068500`, a relative error of 2.6e-9.
-- **Cause:** the start index of the backward recurrence is `(40 + m + n) * (int)(-1 - 1.8 log(x - 1))`:
-  for negative `x` the logarithm is NaN and the cast is undefined behavior (a huge negative
-  index, so no iteration runs). For positive `x` the start index leaves a truncation error
-  `exp(-2 k acosh x)` of 1e-9 at `x = 1.0001`.
+- **Evidence** (xsf built locally; mpmath 1.3.0; Arb 0.9.0):
+  - `lqmn(1, 3, -1.0001)` has `Q_1^0 = Q_3^0 = Q_3^1 = 0`; the values are `3.9522639525`,
+    `3.1209068500` and `70.4017735162`. For `x = +1.0001` (`m = 0, n = 1`), the derivative
+    `Q_1^0'` is `-4995.298271` against `-4995.298219` (relative error `1.0e-8`; `1.6e-8` with the
+    earlier port).
+  - For `1 < abs(x) < 1.0001`, `lqmn(1, 1000, ±1.0000999)` gives `Q_1000^1 = -7.7644e-4`
+    against `-2.4680e-4` (215% relative error).
+  - Near `abs(x) = 1` on both sides (`1 ± 1e-8`), `lqmn(2, 10, 1.00000001)` derivative `Q_10^2'`
+    is `-1.00000002215e16` against `-1.00000001215e16` (`1.0e-8` relative error), and
+    `lqmn(2, 2, 0.99999999)` derivative `Q_2^2'` has `1.1e-9` relative error.
+- **Cause:** for `1.0001 <= abs(x) <= 1.1`, the backward start index is
+  `(40 + m + n) * (int)(-1 - 1.8 log(x - 1))`: for negative `x` the logarithm is NaN and the
+  cast is undefined behavior (no iteration runs), and for positive `x` the start index leaves a
+  truncation error `exp(-2 k acosh x)` around `1e-8` near `1.0001`. For `1 < abs(x) < 1.0001`,
+  xsf takes the forward recurrence in `n`, whose error grows like `exp(2 n acosh abs(x))`. On
+  both sides of `±1`, xsf forms `1 - x * x`, losing digits from `x^2` rounding near 1.
 - **Upstream:** not reported.
-- **Here:** the port uses `log(abs(x) - 1)` (so the negative arguments agree with the
-  positive ones, up to the odd/even symmetry) and keeps the start index; the tolerance
-  of the `f64` rows in this range follows that error (`q_f64_tolerance` in `tests/orthogonal.rs`).
-  The `Df64` path uses Miller's algorithm from `n + 40 / acosh abs(x)`.
+- **Here:** a deliberate deviation of the `f64` path (tensor4all/tenferro-sci-rs#372): for finite
+  `abs(x) >= 0.5`, `f64` `lqmn` delegates to `generic::legendre::lqmn`, which uses `(1 - x)(1 + x)`,
+  the difference recurrence in `Q_(k-1) - Q_k` on `0.5 <= abs(x) < 2`, and Miller's backward
+  recurrence from `n + ceil(20 / acosh abs(x)) + 5` (`n + ceil(40 / acosh abs(x)) + 5` in `Df64`)
+  for `abs(x) > 1` when `n acosh abs(x) > 0.5` (`2` in `Df64`). `tests/orthogonal.rs` checks
+  `1e-12` for all `abs(x) > 1` rows, and `tests/lqmn_near_one.rs` checks both sides near `±1`.
 
 ## scipy/xsf: `lqn` loses accuracy for large `n` just above `abs(x) = 1`
 
@@ -962,7 +973,7 @@ These are limits of the `f64` path only. The `Df64` path
 - **Here:** a deliberate deviation of the `f64` path (tensor4all/tenferro-sci-rs#351): the backward
   recurrence carries a binary exponent and is normalized by `Q_0 = atanh(1/x)`. `Df64` already did.
   From `abs(x) = 2^500` on, where xsf's `lqmn` returns NaN (`lqmn(2, 2, 1e200)`) because the recurrence and
-  `x^2` overflow, `f64` `lqmn` takes the code of `Df64`, which scales `x`.
+  `x^2` overflow, `f64` `lqmn` already took the code of `Df64`, which scales `x` (now used for all finite `abs(x) >= 0.5`).
 
 ## scipy/xsf: `pmv` is 0 or NaN for a negative order from `v + abs(m)` of about 170, and loses digits next to an integer degree
 

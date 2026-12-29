@@ -437,6 +437,17 @@ paths = [
 ]
 
 [[check]]
+id = "tsci-specials-lqmn-near-one"
+name = "tsci-specials references of lqmn near |x| = 1 (mpmath and Arb)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_lqmn_near_one.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/lqmn_near_one.csv",
+]
+
+[[check]]
 id = "tsci-specials-pmv-degree"
 name = "tsci-specials references of pmv by degree (mpmath)"
 timeout_minutes = 10
