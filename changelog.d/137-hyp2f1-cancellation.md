@@ -9,3 +9,7 @@
   longer uses the Cephes port, which lost up to 10 digits there. Such points
   take longer: tens of microseconds, and milliseconds where hundreds of bits
   cancel.
+- `tsci-specials`: real `hyp2f1` in both types for a `c` next to a non-positive
+  integer with `a` or `b` near 0, where `c - a` and `c - b` were rounded
+  (`f64` `hyp2f1(-1.5e-10, -7e-10, -2.000000000000001, -408923)` was `0.98357`
+  for `1.00135`), and for `a` or `b` below about `1e-271`.

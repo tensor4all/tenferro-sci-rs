@@ -3408,6 +3408,24 @@ HYP_BENCH3_H2 = [
     (-794.2653234782119, 234.6406635884343, 0.798955671598632, 0.8636350354464819),
 ]
 
+# `c` next to a pole with `a` or `b` near 0 (review of PR #365): `c - a` and `c - b` round by more
+# than the value allows. Both sides of `a`, `b` = 2^-53 for a far `x`, a `c` between the poles, and
+# `x` on both sides of 0 up to 1.
+HYP_NEAR_POLE_H2 = [
+    (-2.0**-54, b, -1.0 - 2.0**-52, x)
+    for b in (2.0**-53 - 2.0**-106, 2.0**-53, 2.0**-53 + 2.0**-105)
+    for x in (-(2.0**40), -9.5, 0.9921875)
+] + [
+    (1e-17, -1e-17, -2.0 - 2.0**-51, -1e8), (9.5e-16, -9.6e-15, -12.581013340130124, -386963.75),
+    (1.2e-15, -7e-18, -1.908131773153209, -127175147.0), (0.5, 1e-15, -1.0 - 1e-10, -3.0),
+    (-1.5e-10, -7e-10, -2.000000000000001, -408923.0), (1e-15, 1e-15, -3.0 + 2.0**-48, -1e4),
+    (1.2e-16, -8.8e-14, -1.0000000000000013, 0.99182), (2.2e-17, 9.7e-18, -1.0000000000000004, 0.99996),
+    (2.1e-19, 7.9e-19, -3.000000000000057, 0.999994), (6.6e-16, -2.8e-18, -2.999999999999996, 0.9999875),
+    # `c - a - b` next to an integer, and `a` or `b` at the end of the range.
+    (5e-324, 1.0, -3.0 - 2.0**-51, 0.99999), (-3.0 + 2.0**-51, 5e-324, -3.0 - 2.0**-51, -1e8),
+    (5e-324, 200.25, -200.25, 0.9 - 2.0**-53), (-1e-17, 20.0, 2.5, -225.0), (5e-324, 0.5, 5e-324, -9.0),
+]
+
 # #137: points where every algorithm of `hyp2f1` cancelled and the f64 kernel's value was returned,
 # wrong in both types (the first seven, the six of the issue and one of its first version, for
 # parameters above 20 as in the mid-size benchmark of #15); xsf's `hyp2f1` for `x < -1` and
@@ -3693,6 +3711,7 @@ def _h2_points():
     pts += [("pole-poly", *p) for p in HYP_POLE_POLY_H2]
     pts += [("review", *p) for p in HYP_REVIEW_H2]
     pts += [("cancel", *p) for p in HYP_CANCEL_H2]
+    pts += [("cancel", *p) for p in HYP_NEAR_POLE_H2]
     return pts
 
 
