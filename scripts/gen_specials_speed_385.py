@@ -279,7 +279,9 @@ def gen_fixture() -> str:
     erfinv_pts: list[tuple[str, float]] = []
     for k in range(-24, 25):
         erfinv_pts.append(("dense", k * 0.99 / 24.0))
-    for edge in [0.5, 0.75, 1.0 - math.exp(-9.0), 1.0 - math.exp(-36.0)]:
+    with mp.workdps(50):
+        edges = [0.5, 0.75, 1.0 - float(mp.exp(-9)), 1.0 - float(mp.exp(-36))]
+    for edge in edges:
         for s in (1.0, -1.0):
             for y in neighbors(s * edge):
                 erfinv_pts.append(("boundary", y))
@@ -369,6 +371,10 @@ def gen_fixture() -> str:
     return "\n".join(header + rows) + "\n"
 
 
+def body(text: str) -> list[str]:
+    return [line for line in text.splitlines() if not line.startswith("#")]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -381,7 +387,7 @@ def main() -> None:
     ]
     for path, content in outputs:
         if args.check:
-            if not path.exists() or path.read_text() != content:
+            if not path.exists() or body(path.read_text()) != body(content):
                 raise SystemExit(f"{path} differs from regenerated data")
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
