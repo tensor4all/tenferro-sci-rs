@@ -177,7 +177,7 @@ fn start(a: f64, b: f64, p: f64, q: f64) -> (f64, f64) {
     let ln_beta = lbeta(a, b);
     let end = |s: f64, t: f64, tail: f64| {
         let w = ((tail.ln() + s.ln() + ln_beta) / s).exp();
-        (w * (t + s) < limit * (s + 1.0)).then(|| w * (1.0 + (t - 1.0) * w / (s + 1.0)))
+        (w * (t + s) < limit * (s + 1.0)).then_some(w * (1.0 + (t - 1.0) * w / (s + 1.0)))
     };
     if (p <= q || a < 1.0)
         && let Some(x) = end(a, b, p)

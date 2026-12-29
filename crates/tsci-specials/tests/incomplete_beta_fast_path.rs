@@ -25,6 +25,44 @@ fn documented(v: f64) -> f64 {
     4e-13 + 64.0 * f64::EPSILON * v.max(f64::from_bits(1)).ln().abs()
 }
 
+/// Whether a tail agrees with its reference: a reference that rounds to zero requires
+/// zero, and a NaN never agrees.
+fn ratio_agrees(got: f64, want: f64, bound: f64) -> bool {
+    if want == 0.0 {
+        return got == 0.0;
+    }
+    (got - want).abs() <= bound * want + 4.0 * f64::from_bits(1)
+}
+
+/// Whether a root agrees with its reference x, whose nearer endpoint is `near` away.
+fn root_agrees(got: f64, x: f64, near: f64, bound: f64) -> bool {
+    (got - x).abs() <= bound * near + 2.0 * (x.next_up() - x)
+}
+
+#[test]
+fn the_bounds_can_fail() {
+    for want in [0.3, 1e-90, 1e-300] {
+        assert!(ratio_agrees(want, want, RATIO));
+        for wrong in [want * (1.0 + 3e-14), want * (1.0 - 3e-14), -want, 0.0] {
+            assert!(!ratio_agrees(wrong, want, RATIO), "{wrong:?} {want:?}");
+        }
+        assert!(!ratio_agrees(want * (1.0 + 1e-10), want, documented(want)));
+    }
+    assert!(ratio_agrees(0.0, 0.0, RATIO));
+    assert!(!ratio_agrees(f64::from_bits(1), 0.0, RATIO));
+    for (x, near) in [(0.3, 0.3), (1e-60, 1e-60), (0.75, 0.25)] {
+        assert!(root_agrees(x, x, near, ROOT));
+        for wrong in [x + 3e-14 * near, x - 3e-14 * near, 0.0, 1.0] {
+            assert!(!root_agrees(wrong, x, near, ROOT), "{wrong:?} {x:?}");
+        }
+    }
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!ratio_agrees(bad, 0.3, RATIO));
+        assert!(!ratio_agrees(bad, 0.0, RATIO));
+        assert!(!root_agrees(bad, 0.3, 0.3, ROOT));
+    }
+}
+
 #[test]
 fn ratios() {
     let rows = rows(include_str!("data/incomplete_beta_fast_path.csv"));
@@ -39,11 +77,10 @@ fn ratios() {
             ("betaincc", betaincc(a, b, x), r[4]),
         ] {
             let bound = if tight { RATIO } else { documented(want) };
-            let error = (got - want).abs();
             assert!(
-                error <= bound * want + 4.0 * f64::from_bits(1),
+                ratio_agrees(got, want, bound),
                 "{name}({a:?}, {b:?}, {x:?}) = {got:?}, expected {want:?}: {:e}",
-                error / want
+                (got - want).abs() / want
             );
         }
     }
@@ -63,11 +100,10 @@ fn roots() {
         ] {
             let near = x.min(y);
             let bound = if tight { ROOT } else { documented(near) };
-            let error = (got - x).abs();
             assert!(
-                error <= bound * near + 2.0 * (x.next_up() - x),
+                root_agrees(got, x, near, bound),
                 "{name}({a:?}, {b:?}, {t:?}) = {got:?}, expected {x:?}: {:e}",
-                error / near
+                (got - x).abs() / near
             );
         }
     }
