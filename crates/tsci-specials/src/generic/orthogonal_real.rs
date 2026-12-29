@@ -88,13 +88,20 @@ pub(crate) fn binom_degree<T: Real>(v: T, a1: T) -> Sc<T> {
     let mut j = 1.0;
     while j <= nf {
         let g = f + k::<T>(j);
-        let factor = (g - one + a1) / g;
-        let m = s.m * factor;
-        s = if m.approx_f64().is_finite() {
+        let top = g - one + a1;
+        let m = s.m * (top / g);
+        s = if (2.0_f64.powi(-900)..f64::INFINITY).contains(&m.approx_f64().abs()) {
             normalized(Sc { m, e: s.e })
         } else {
-            // A large `a1`.
-            normalized(product(s, normalized(Sc { m: factor, e: 0 })))
+            // A large `a1`, or one next to a negative integer.
+            let top = normalized(Sc { m: top, e: 0 });
+            normalized(product(
+                s,
+                Sc {
+                    m: top.m / g,
+                    e: top.e,
+                },
+            ))
         };
         j += 1.0;
     }

@@ -142,3 +142,101 @@ fn recurrence_with_an_error_bound_replaces_nan() {
         assert!(error.abs() < 2.0_f64.powi(20 - 104), "{error:e}");
     }
 }
+
+/// Parameters that differ from a negative integer only by a low word down to `2^-1074`, as
+/// `(n, alpha, beta, x, value)`, the pairs as (high word, low word); a NaN `beta` stands for a Gegenbauer
+/// polynomial. References by the explicit sums of `scripts/gen_orthogonal_integer_degree.py` at 12000
+/// bits (review of PR #366).
+#[cfg(feature = "xprec")]
+#[test]
+fn low_words_next_to_a_negative_integer() {
+    use tsci_specials::{eval_gegenbauer_int, eval_jacobi_int};
+    use xprec::Df64;
+    type Pair = (f64, f64);
+    let points: [(i64, Pair, Pair, f64, Pair); 10] = [
+        (
+            2,
+            (-1.0, -5.562684646268003e-309),
+            (-1.0, -5.562684646268003e-309),
+            0.0,
+            (-0.25, 1.390671161567e-309),
+        ),
+        (
+            2,
+            (-1.0, 8.095e-320),
+            (1e+308, 0.0),
+            1.0,
+            (4.0474e-320, 0.0),
+        ),
+        (
+            2,
+            (1e+308, 0.0),
+            (-1.0, 8.095e-320),
+            -1.0,
+            (4.0474e-320, 0.0),
+        ),
+        (
+            3,
+            (-1.0, 8e-323),
+            (-1.0, -8.487983164e-314),
+            0.0,
+            (-1.7683298276e-314, 0.0),
+        ),
+        (
+            5,
+            (-2.0, -9.332636185032189e-302),
+            (-1.0, 5e-324),
+            0.75,
+            (0.045501708984375, -1.3855979931696044e-304),
+        ),
+        (
+            8,
+            (-3.0, 5e-324),
+            (-3.0, -3.054936363499605e-151),
+            1.0,
+            (0.0, 0.0),
+        ),
+        (
+            5,
+            (-2.0, 0.0),
+            (-1.0, 3.8725919148493183e-121),
+            1.0,
+            (0.0, 0.0),
+        ),
+        (
+            2,
+            (-1.0, -5.562684646268003e-309),
+            (0.5, 0.0),
+            1.0,
+            (-2.781342323134e-309, 0.0),
+        ),
+        (
+            41,
+            (-1.0, -5.562684646268003e-309),
+            (f64::NAN, 0.0),
+            1.5,
+            (3.936548662065675e-295, 3.2907767401997e-311),
+        ),
+        (
+            8,
+            (-2.5, 7.120236347223045e-307),
+            (f64::NAN, 0.0),
+            -3.0,
+            (-1600.0, -6.7317596427072916e-304),
+        ),
+    ];
+    let pair = |(hi, lo): Pair| Df64::from(hi) + Df64::from(lo);
+    for (n, a, b, x, want) in points {
+        let x = Df64::from(x);
+        let v = if b.0.is_nan() {
+            eval_gegenbauer_int(n, pair(a), x)
+        } else {
+            eval_jacobi_int(n, pair(a), pair(b), x)
+        };
+        let error = ((v.hi() - want.0) + (v.lo() - want.1)).abs();
+        assert!(
+            error <= 1e-29 * want.0.abs() + 1e-323,
+            "{n} {a:?} {b:?} {x:?}: {v:?}, expected {want:?}"
+        );
+    }
+}
