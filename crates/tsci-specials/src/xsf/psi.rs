@@ -121,7 +121,9 @@ pub(crate) fn psi(mut x: f64) -> f64 {
 fn digamma_zeta_series(z: f64) -> f64 {
     let dz = z - DIGAMMA_NEGROOT;
     let adz = dz.abs();
-    // Truncate by |dz| so omitted terms |dz|^(n+1) * |zeta(n+2, r)| stay < 1e-20.
+    // Truncate by |dz| so the first omitted term is <= ~1.5e-20 (at |dz| = 0.12)
+    // and <= ~9e-20 across the rest of the interval (<= ~3.5e-20 relative to
+    // the leading linear term).
     let count = if adz <= 0.03 {
         16
     } else if adz <= 0.12 {

@@ -21,6 +21,10 @@ Boost's digamma implementation ("Rational approximation on [1, 2] taken from
 Boost", (C) Copyright John Maddock 2006). The rest of psi.rs is under
 LICENSE-BSD-3-Clause-xsf and LICENSE-BSD-3-Clause-cephes.
 
+and to src/xsf/boost_erfinv.rs, ported directly from Boost.Math 1.92.0
+boost/math/special_functions/detail/erf_inv.hpp:
+(C) Copyright John Maddock 2006, (C) Copyright Matt Borland 2024.
+
 and to the reference tables in tests/data/noncentral_boost.txt, Boost.Math's
 test/nccs.ipp and test/nccs_big.ipp as shipped in SciPy v1.16.3
 special/tests/data/boost/{nccs_ipp,nccs_big_ipp} at
