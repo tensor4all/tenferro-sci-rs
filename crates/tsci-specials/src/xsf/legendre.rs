@@ -17,11 +17,10 @@
 //! * the integer products under the square roots of the normalized recurrences
 //!   (`(2n + 1) (4 (n - 1)^2 - 1)`, `(2n + 1) ((n - 1)^2 - m^2)`, `(2n - 3) (n^2 - m^2)`)
 //!   are formed in `f64`; the `int` products overflow from `n = 646`;
-//! * `lqmn` for `-1.1 <= x <= -1.0001` evaluates `log(|x| - 1)` where xsf
-//!   evaluates `log(x - 1)`, a NaN converted to an `int`;
 //! * `legendre_p` returns NaN for a negative degree (xsf returns `z`);
 //! * `lqn` and `lqmn` return the infinities of the functions at `x = ±1`, where xsf stores `1e300`;
-//! * `lqn` for `|x| > 1` is not xsf's algorithm but the recurrence of `generic::legendre`.
+//! * `lqn` for `|x| > 1` and `lqmn` for finite `|x| >= 0.5` are not xsf's algorithms but the
+//!   recurrences of `generic::legendre`.
 
 use core::f64::consts::PI;
 
@@ -275,8 +274,10 @@ pub(crate) fn lqn(x: f64, qn: &mut [f64], qd: &mut [f64]) {
 /// (`lqmn`, real argument), row-major with `nmax + 1` columns. At `x = +-1`
 /// the values are infinite and the derivatives NaN.
 pub(crate) fn lqmn(x: f64, mmax: usize, nmax: usize, qm: &mut [f64], qd: &mut [f64]) {
-    if x.is_finite() && x.abs() >= crate::generic::legendre::HUGE {
-        // xsf's recurrences and `x^2` overflow there (tensor4all/tenferro-sci-rs#351).
+    if x.is_finite() && x.abs() >= 0.5 {
+        // For |x| >= 1 xsf's forward recurrence (|x| < 1.0001) and short backward start
+        // (1.0001 <= |x| <= 1.1) lose digits, and near +-1 on both sides `1 - x * x` cancels
+        // (tensor4all/tenferro-sci-rs#372); `generic::legendre::lqmn` handles `|x| >= 0.5`.
         return crate::generic::legendre::lqmn(x, mmax, nmax, qm, qd);
     }
     let m = mmax;

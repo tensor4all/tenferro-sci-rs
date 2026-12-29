@@ -16,9 +16,9 @@
 //! * `Q_n` (DLMF 14.10.3): forward recurrence from `Q_0 = ln|(1 + x)/(1 - x)| / 2`
 //!   for `|x| < 1` and for small `n acosh|x|` (the error grows like `exp(2 n acosh|x|)`),
 //!   otherwise Miller's backward recurrence from a start index `n + 40 / acosh|x|`
-//!   (`n + 20 / acosh|x|` in `f64`) normalized by `Q_0`. For `1 < |x| < 2` both are written
-//!   for the differences `n (Q_(n-1) - Q_n)`, which need only the exact `|x| - 1`.
-//!   `Q_n' = n (Q_(n-1) - x Q_n) / (1 - x^2)` (14.10.5).
+//!   (`n + 20 / acosh|x|` in `f64`) normalized by `Q_0`. For `1/2 <= |x| < 2` (`|x| != 1`)
+//!   both are written for the differences `n (Q_(n-1) - Q_n)`, which need only the exact
+//!   `1 - |x|` or `|x| - 1`. `Q_n' = n (Q_(n-1) - x Q_n) / (1 - x^2)` (14.10.5).
 //! * `Q_n^m` from `Q_n^0` and `Q_n^1 = -n (Q_(n-1) - x Q_n) / sqrt(|1 - x^2|)` by
 //!   the recurrence in the order (14.10.6), which is stable upward because
 //!   `P_n^m` vanishes for `m > n`.
@@ -251,16 +251,25 @@ fn miller_half_exponent<T: Real>() -> f64 {
 fn q_values<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
     let one = T::one();
     if x.abs() < one || n == 0 {
-        let mut q = vec![T::zero(); n + 1];
-        q[0] = lq0(x);
-        if n >= 1 {
-            q[1] = x * q[0] - one;
+        let (mut q, mut g) = if n == 0 || x.abs() < k(0.5) {
+            let mut q = vec![T::zero(); n + 1];
+            q[0] = lq0(x);
+            if n >= 1 {
+                q[1] = x * q[0] - one;
+            }
+            for j in 2..=n {
+                let jf = k::<T>(j as f64);
+                q[j] = (mul((two::<T>() * jf - one) * x, q[j - 1]) - mul(jf - one, q[j - 2])) / jf;
+            }
+            let g = weighted_derivative(x, &q);
+            return (q, g);
+        } else {
+            q_values_inside_near_one(x.abs(), n)
+        };
+        if x < T::zero() {
+            q.iter_mut().step_by(2).for_each(|v| *v = -*v);
+            g.iter_mut().skip(1).step_by(2).for_each(|v| *v = -*v);
         }
-        for j in 2..=n {
-            let jf = k::<T>(j as f64);
-            q[j] = (mul((two::<T>() * jf - one) * x, q[j - 1]) - mul(jf - one, q[j - 2])) / jf;
-        }
-        let g = weighted_derivative(x, &q);
         return (q, g);
     }
     // Q_k(-x) = (-1)^(k+1) Q_k(x)
@@ -284,6 +293,26 @@ fn weighted_derivative<T: Real>(x: T, q: &[T]) -> Vec<T> {
         g[j] = mul(k::<T>(j as f64), q[j - 1] - x * q[j]);
     }
     g
+}
+
+/// [`q_values`] for `1/2 <= x < 1`, by the recurrence of the differences `E_k = k (Q_(k-1) - Q_k)`:
+/// `E_(k+1) = E_k + (2k + 1) (1 - x) Q_k`. Using exact `1 - x` avoids the `n^2` phase/value error growth
+/// of `(2k + 1) x Q_k` and avoids cancelling `Q_(k-1) - x Q_k` in `g_k` near `x = 1`.
+fn q_values_inside_near_one<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
+    let one = T::one();
+    let d = one - x;
+    let q0 = lq0(x);
+    let mut q = vec![T::zero(); n + 1];
+    let mut g = vec![T::zero(); n + 1];
+    let mut e = one + mul(d, q0);
+    q[0] = q0;
+    for j in 1..=n {
+        let jf = k::<T>(j as f64);
+        q[j] = q[j - 1] - e / jf;
+        g[j] = e + mul(jf * d, q[j]);
+        e = e + mul((two::<T>() * jf + one) * d, q[j]);
+    }
+    (q, g)
 }
 
 /// [`q_values`] for `1 < x < 2`, by the recurrence of the differences `E_k = k (Q_(k-1) - Q_k) >
@@ -452,8 +481,17 @@ pub(crate) fn lqmn<T: Real>(x: T, mmax: usize, nmax: usize, qm: &mut [T], qd: &m
         for j in 0..=nmax {
             let jf = k::<T>(j as f64);
             let a = mul(-two::<T>() * (fi + one) * div(x, xq), qm[(i + 1) * w + j]);
-            let b = mul(ls * (jf - fi) * (jf + fi + one), qm[i * w + j]);
-            qm[(i + 2) * w + j] = a - b;
+            let b = if j == i && qm[i * w + j].is_infinite() {
+                T::zero()
+            } else {
+                mul(ls * (jf - fi) * (jf + fi + one), qm[i * w + j])
+            };
+            let diff = a - b;
+            qm[(i + 2) * w + j] = if diff.is_nan() && a.is_infinite() {
+                a
+            } else {
+                diff
+            };
         }
     }
 
@@ -466,8 +504,18 @@ pub(crate) fn lqmn<T: Real>(x: T, mmax: usize, nmax: usize, qm: &mut [T], qd: &m
         let fi = k::<T>(i as f64);
         for j in 0..=nmax {
             let jf = k::<T>(j as f64);
-            qd[i * w + j] = mul(fi * over_one_minus_sq(x, x), qm[i * w + j])
-                + mul(div((fi + jf) * (jf - fi + one), xq), qm[(i - 1) * w + j]);
+            let t1 = mul(fi * over_one_minus_sq(x, x), qm[i * w + j]);
+            let t2 = if j + 1 == i && qm[(i - 1) * w + j].is_infinite() {
+                T::zero()
+            } else {
+                mul(div((fi + jf) * (jf - fi + one), xq), qm[(i - 1) * w + j])
+            };
+            let sum = t1 + t2;
+            qd[i * w + j] = if sum.is_nan() && t1.is_infinite() {
+                t1
+            } else {
+                sum
+            };
         }
     }
 }

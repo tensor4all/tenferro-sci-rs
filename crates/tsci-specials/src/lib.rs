@@ -224,7 +224,7 @@
 //! | `sph_harm_y_all(n, m, θ, φ, diff_n)` | [`sph_harm_y_all`] | `f64` only; complex value, gradient and Hessian checked to `8e-13` absolute + `8e-13` relative against mpmath and SciPy all/single outputs |
 //! | `assoc_laguerre(x, n, k)` | [`assoc_laguerre`] | `f64` only; `8e-13` absolute + `8e-13` relative against mpmath and SciPy 1.16.3 |
 //! | `lqn(n, x)` | [`lqn`] | 2e-29 for `Q_n`; the derivative loses a factor `1/abs(1 - x^2)`; at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
-//! | `lqmn(m, n, x)` | [`lqmn`] | 2e-29, with a factor `1/abs(1 - x^2)^m` (`m + 1` for the derivative); at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
+//! | `lqmn(m, n, x)` | [`lqmn`] | `Df64`: 2e-29 (for `abs(x) < 1`, away from zeros); `f64`: `1e-12` for `abs(x) > 1`, `1e-9` for `abs(x) < 1` away from zeros (`generic::legendre` for finite `abs(x) >= 0.5`, xsf below); at `x = ±1` the values are `±∞` (xsf: `1e300`) and the derivatives NaN |
 //! | `jve(v,x)` (`cyl_bessel_je`) | [`jve`] | Real-input scale is one; shares [`jv`] domain, accuracy and zero signs |
 //! | `iv(v, x)` (`cyl_bessel_i`) | [`iv`] | `f64`: port of xsf's Cephes `iv`; beyond the range of the ports of these four functions the `Df64` algorithm in `f64`, where SciPy is `inf`, 0, NaN or inaccurate (see [`iv`]); `Df64`: own arithmetic. `256 eps cond abs(f)`, `cond = (abs(f) + abs(x df/dx) + abs(v df/dv))/abs(f)`, `eps` = `2^-52` (`f64`) or `2^-104` (`Df64`) (`tests/bessel_iv_kv.rs`) |
 //! | `ive(v, x)` (`cyl_bessel_ie`) | [`ive`] | `f64`: AMOS within its range, else as [`iv`]; keeps the `K` term SciPy loses at a negative non-integer `v` and `x > 354`. Bound of [`iv`] |
@@ -3650,10 +3650,12 @@ pub fn lqn<T: Real>(n: usize, x: T) -> (Vec<T>, Vec<T>) {
 /// `Q_n^m(x) = (x^2 - 1)^(m/2) d^m Q_n / dx^m` (14.6.4). At `x = ±1` the values are infinite
 /// (`(-1)^i ∞` at `1`, `(-1)^(j+1) ∞` at `-1`) and the derivatives NaN, as for [`lqn`].
 ///
-/// `f64` is xsf's; for `-1.1 <= x <= -1.0001` xsf's start index uses `log(x - 1)`, a NaN
-/// converted to an `int` (SciPy returns zeros), and this port uses `log(abs(x) - 1)`
-/// (`docs/upstream-issues.md`). `Df64` computes rows 0 and 1 as [`lqn`] does and the
-/// higher orders by the recurrence of DLMF 14.10.6, which is stable upward in the order.
+/// `f64` uses xsf's kernel for `abs(x) < 0.5` and non-finite `x`, and `generic::legendre::lqmn`
+/// for finite `abs(x) >= 0.5`: for `1 <= abs(x) <= 1.1` xsf uses forward recurrence below
+/// `1.0001` or too short a backward recurrence up to `1.1`, and near `abs(x) = 1` on both sides
+/// `1 - x * x` cancels (`docs/upstream-issues.md`). `Df64` uses `generic::legendre::lqmn` for all
+/// finite `x`, computing rows 0 and 1 as [`lqn`] does (with difference recurrences on
+/// `0.5 <= abs(x) < 2`) and higher orders by DLMF 14.10.6.
 ///
 /// # Examples
 ///
