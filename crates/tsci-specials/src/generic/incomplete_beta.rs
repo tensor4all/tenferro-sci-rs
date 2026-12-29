@@ -1,5 +1,6 @@
 //! Regularized incomplete beta, independently written from DLMF 8.17.1,
-//! 8.17.7 and 8.17.22. Both precisions use these formulas in their own arithmetic.
+//! 8.17.7 and 8.17.22. Both precisions use these formulas in their own arithmetic;
+//! `f64` first tries the fast path of `xsf/incomplete_beta.rs` for ordinary shapes.
 //! SciPy 1.16.3 special/boost_special_functions.h at b9105ccc2237f57acb1060202cd77f6dd264fb34
 //! functions ibeta, ibetac, ibeta_inv and ibetac_inv supply the public boundary
 //! conventions (BSD-3-Clause); no Boost numerical
@@ -10,7 +11,8 @@ use super::incomplete_beta_quadrature::{GL32, GL64};
 use super::lgam1p::lgam1p;
 use super::tables::{EULER_GAMMA, LN_SQRT_2PI, STIRLING};
 use super::{add, ln, mul, sqrt};
-use crate::real::{c, k, Real};
+use crate::real::{c, k, Real, Strategy};
+use crate::xsf::incomplete_beta as fast;
 const MAXITER: usize = 20000;
 fn div<T: Real>(a: T, b: T) -> T {
     let bh = b.approx_f64().abs();
@@ -477,6 +479,11 @@ pub(crate) fn ratio<T: Real>(a: T, b: T, x: T, upper: bool) -> T {
         let z = b * log1p(-x);
         return if upper { exp(z) } else { -expm1(z) };
     }
+    if matches!(T::STRATEGY, Strategy::F64Kernels)
+        && let Some(v) = fast::ratio(a.approx_f64(), b.approx_f64(), x.approx_f64(), upper)
+    {
+        return k(v);
+    }
     if let Some((s, y, swapped)) = gamma_limit(a, b, x, xc) {
         return super::incomplete_gamma::ratio(s, y, upper != swapped);
     }
@@ -893,6 +900,12 @@ fn solve<T: Real>(a: T, b: T, p: T, q: T, may_reflect: bool) -> T {
     }
     if a == T::one() {
         return -expm1(div(lq, b));
+    }
+    if may_reflect && matches!(T::STRATEGY, Strategy::F64Kernels) {
+        let [a, b, p, q] = [a, b, p, q].map(T::approx_f64);
+        if let Some(x) = fast::inverse(a, b, p, q) {
+            return k(x);
+        }
     }
     let upper = q < p;
     if may_reflect {

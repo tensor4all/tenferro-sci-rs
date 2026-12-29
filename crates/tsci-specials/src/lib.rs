@@ -4404,12 +4404,15 @@ pub fn gammainccinv<T: Real>(a: T, q: T) -> T {
 /// point mass at zero; b=0 or a=infinity is a point mass at one. Endpoints
 /// are evaluated after those indeterminate-shape checks.
 ///
-/// Both f64 and Df64 independently evaluate the DLMF hypergeometric series,
-/// continued fraction, or a scaled defining integral in the caller's arithmetic.
+/// For f64 shapes in `[1/4, 1000)` a fast path evaluates a Lanczos form of the prefactor
+/// and the continued fraction of DiDonato and Morris. For other shapes, results next to
+/// the underflow limit, and Df64, the DLMF hypergeometric series, continued fraction, or
+/// a scaled defining integral is evaluated in the caller's arithmetic.
 /// Direct complementary tails avoid subtracting a near-one result. The tested
 /// relative error budget is `4e-13 + 64*f64::EPSILON*abs(ln(result))` for f64,
 /// or `3e-29 + 64*2^-106*abs(ln(result))` for Df64, plus four minimum-subnormal
-/// units in absolute error. A Df64 low word loses relative precision near
+/// units in absolute error. On the f64 fast path the tests hold tails above 1e-100
+/// to 1e-14. A Df64 low word loses relative precision near
 /// underflow; the exponent range is f64's. SciPy parity is checked separately.
 ///
 /// Series and fractions have a 20,000-iteration cap; the integral compares
@@ -4450,7 +4453,9 @@ pub fn betaincc<T: Real>(a: T, b: T, x: T) -> T {
 /// and one at p=1 for positive shapes, including infinite shapes. With an
 /// interior p, a=infinity alone returns one and b=infinity alone returns zero.
 ///
-/// A bracketed Newton solve retains both complementary probabilities during
+/// For f64 shapes in `[1/4, 1000)` Halley's method for the logarithm of the smaller
+/// tail, as a function of `ln(x/(1-x))`, usually takes two or three evaluations. Elsewhere
+/// a bracketed Newton solve retains both complementary probabilities during
 /// reflection and evaluates subnormal lower-tail residuals in logarithmic form.
 /// Gamma concentration bounds enclose large-shape quantiles; geometric
 /// bisection spans tiny roots without walking linearly from one. The solve
