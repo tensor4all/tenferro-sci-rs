@@ -141,18 +141,52 @@ pub(crate) fn jacobi<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
     let arguments = [alpha, beta, x];
     let near = jacobi_exact::may_apply(n, alpha, beta)
         && arguments.into_iter().any(jacobi_exact::has_offset)
-        && arguments.into_iter().all(|v| v.approx_f64().is_finite());
-    let q = orthogonal_integer::Parameters::new(alpha, beta);
-    if near {
-        return positive_zero(
-            jacobi_next_to_integer(n, alpha, beta, x, q, &mut { WORK_MAX }).value(),
-        );
-    }
-    let eval = |x: T| {
-        let (z, w) = super::orthogonal_real::halves(x);
-        positive_zero(orthogonal_integer::jacobi(n, q, x, z, w).value())
+        && jacobi_exact::finite(&arguments);
+    let exact = |work: &mut f64| {
+        let e = exact_arguments(alpha, beta, x);
+        positive_zero(jacobi_exact::jacobi::<T>(n, &e, SMALLEST, work).value())
     };
-    resolve(eval(x), x, n, eval)
+    let mut work = WORK_MAX;
+    if n >= 1 && jacobi_exact::extreme(&arguments) {
+        let r = exact(&mut work);
+        if !r.is_nan() {
+            return r;
+        }
+    }
+    let q = orthogonal_integer::Parameters::new(alpha, beta);
+    let r = if near {
+        positive_zero(jacobi_next_to_integer(n, alpha, beta, x, q, &mut work).value())
+    } else {
+        let eval = |x: T| {
+            let (z, w) = super::orthogonal_real::halves(x);
+            positive_zero(orthogonal_integer::jacobi(n, q, x, z, w).value())
+        };
+        resolve(eval(x), x, n, eval)
+    };
+    confirmed(r, &arguments, || exact(&mut work))
+}
+
+/// `r`, or the value of `exact` if `r` is not finite, which may be the overflow of a term, and `exact` has one.
+fn confirmed<T: Real>(r: T, arguments: &[T], exact: impl FnOnce() -> T) -> T {
+    if r.approx_f64().is_finite() || !jacobi_exact::finite(arguments) {
+        return r;
+    }
+    let v = exact();
+    if v.is_nan() {
+        r
+    } else {
+        v
+    }
+}
+
+fn exact_arguments<T: Real>(alpha: T, beta: T, x: T) -> Arguments {
+    let (x, one) = (Exact::of(x), Exact::word(1.0));
+    Arguments {
+        alpha: Exact::of(alpha),
+        beta: Exact::of(beta),
+        z2: x.minus(&one),
+        w2: x.plus(&one),
+    }
 }
 
 /// [`jacobi`] by [`orthogonal_integer::jacobi_with_offsets`].
@@ -164,13 +198,7 @@ fn jacobi_next_to_integer<T: Real>(
     q: orthogonal_integer::Parameters<T>,
     work: &mut f64,
 ) -> Sc<T> {
-    let (ex, one) = (Exact::of(x), Exact::word(1.0));
-    let e = Arguments {
-        alpha: Exact::of(alpha),
-        beta: Exact::of(beta),
-        z2: ex.minus(&one),
-        w2: ex.plus(&one),
-    };
+    let e = exact_arguments(alpha, beta, x);
     let (z, w) = super::orthogonal_real::halves(x);
     orthogonal_integer::jacobi_with_offsets(n, e, q, (x, z, w), SMALLEST, work)
 }
@@ -183,27 +211,42 @@ pub(crate) fn sh_jacobi<T: Real>(n: i64, p: T, q: T, x: T) -> T {
     // The offset of `p - q` may be the rounding error of this difference.
     let near = jacobi_exact::may_apply(n, p - q, q - one)
         && !arguments.into_iter().all(jacobi_exact::multiple_of_half)
-        && arguments.into_iter().all(|v| v.approx_f64().is_finite());
+        && jacobi_exact::finite(&arguments);
     let parameters = orthogonal_integer::Parameters::shifted(p, q);
     let y = two::<T>() * x - one;
-    let num = if near {
-        let (p, q, ex) = (Exact::of(p), Exact::of(q), Exact::of(x));
+    let exact_arguments = || {
+        let (p, q, x) = (Exact::of(p), Exact::of(q), Exact::of(x));
         // `y - 1` and `y + 1`
-        let w2 = ex.plus(&ex);
-        let e = Arguments {
+        let w2 = x.plus(&x);
+        Arguments {
             alpha: p.minus(&q),
             beta: q.minus(&Exact::word(1.0)),
             z2: w2.minus(&Exact::word(2.0)),
             w2,
-        };
-        // Relative to the divisor, which may be 0.
-        let size = normalized(den).m.approx_f64().abs().log2() + normalized(den).e as f64;
-        let smallest = SMALLEST + size.max(-3000.0);
-        let xzw = (y, one - x, x);
-        orthogonal_integer::jacobi_with_offsets(n, e, parameters, xzw, smallest, &mut { WORK_MAX })
-    } else {
-        orthogonal_integer::jacobi(n, parameters, y, one - x, x)
+        }
     };
+    // Relative to the divisor, which may be 0.
+    let size = normalized(den).m.approx_f64().abs().log2() + normalized(den).e as f64;
+    let smallest = SMALLEST + size.max(-3000.0);
+    let mut work = WORK_MAX;
+    let exact = |work: &mut f64| jacobi_exact::jacobi(n, &exact_arguments(), smallest, work);
+    let nan = Sc { m: T::nan(), e: 0 };
+    let mut num = if n >= 1 && jacobi_exact::extreme(&arguments) {
+        exact(&mut work)
+    } else {
+        nan
+    };
+    if num.m.is_nan() {
+        num = if near {
+            let (e, xzw) = (exact_arguments(), (y, one - x, x));
+            orthogonal_integer::jacobi_with_offsets(n, e, parameters, xzw, smallest, &mut work)
+        } else {
+            orthogonal_integer::jacobi(n, parameters, y, one - x, x)
+        };
+    }
+    if !num.m.approx_f64().is_finite() && jacobi_exact::finite(&arguments) {
+        num = exact(&mut work);
+    }
     Sc {
         m: super::div(num.m, den.m),
         e: num.e - den.e,
@@ -216,6 +259,20 @@ pub(crate) fn gegenbauer<T: Real>(n: i64, alpha: T, x: T) -> T {
     if alpha == T::zero() || n < 0 {
         return T::zero();
     }
+    let mut work = WORK_MAX;
+    let mut exact =
+        || positive_zero(jacobi_exact::gegenbauer(n, alpha, x, SMALLEST, &mut work).value());
+    if n >= 1 && jacobi_exact::extreme(&[alpha, x]) {
+        let r = exact();
+        if !r.is_nan() {
+            return r;
+        }
+    }
+    confirmed(gegenbauer_inexact(n, alpha, x), &[alpha, x], exact)
+}
+
+/// [`gegenbauer`] for `alpha != 0`, `n >= 0` in floating-point arithmetic.
+fn gegenbauer_inexact<T: Real>(n: i64, alpha: T, x: T) -> T {
     if let Some(r) = orthogonal_integer::gegenbauer_largest(n, alpha, x) {
         return r.value();
     }
@@ -233,7 +290,8 @@ pub(crate) fn gegenbauer<T: Real>(n: i64, alpha: T, x: T) -> T {
         // without a low word.
         let factor = ldexp(alpha, 900) * two::<T>() / k::<T>(n as f64);
         let factor = normalized(Sc { m: factor, e: -900 });
-        return product(factor, normalized(chebyt_scaled(n, x))).value();
+        let eval = |x: T| product(factor, normalized(chebyt_scaled(n, x))).value();
+        return resolve(eval(x), x, n, eval);
     }
     let (xf, size) = (x.abs().approx_f64(), n as f64 + alpha.abs().approx_f64());
     if n >= 1 && xf < 2.0_f64.powi(-300) && xf * size < 2.0_f64.powi(-60) {

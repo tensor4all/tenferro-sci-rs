@@ -194,9 +194,16 @@ pub(crate) fn eval_gegenbauer_l(n: i64, alpha: f64, mut x: f64) -> f64 {
     // `(k+1) C_(k+1) = 2 (k + alpha) x C_k - (k + 2 alpha - 1) C_(k-1)`
     // (DLMF 18.9.8) has no division by zero.
     let alpha2 = 2.0 * alpha;
-    if alpha2 <= -1.0 || (1e-5..0.25).contains(&x.abs()) {
+    let ordinary = |a: f64| a.abs() <= 2.0_f64.powi(50);
+    if alpha2 <= -1.0
+        || (1e-5..0.25).contains(&x.abs())
+        || alpha.abs() < 1e-300
+        || (x.abs() < 1e-5 && n as f64 * (alpha + n as f64) * x * x > 0.1)
+        || !(ordinary(alpha) && ordinary(x))
+    {
         // Below -1 any other value is evaluated without the recurrence, which is unstable there.
-        // Next to x = 0 the recurrence below, in 1 - x, rounds x.
+        // Next to x = 0 the recurrence below, in 1 - x, rounds x. For a tiny or a huge alpha or x the terms
+        // below leave the range of f64. The terms of the power series cancel if n (n + alpha) x^2 is large.
         return generic::orthogonal::gegenbauer(n, alpha, x);
     }
 

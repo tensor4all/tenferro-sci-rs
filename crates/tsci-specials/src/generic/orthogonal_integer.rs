@@ -175,7 +175,11 @@ const LARGEST_CANCELLATION: f64 = 4096.0;
 /// the power `-a` of the distance from the end, and rounding errors with it.
 const FAR_BELOW: f64 = -10.0;
 
-/// A sum with its cancellation: the sum of the absolute terms over `abs(f) + abs(x df/dx)`.
+/// The largest parameter for the continuation along the differential equation.
+const LARGEST_CONTINUED: f64 = (1_u32 << 20) as f64;
+
+/// A sum with its cancellation: the sum of the absolute terms over `abs(f) + abs(s df/dx)`, where `s` is
+/// `abs(x)` or the distance of `x` from the nearer end, if smaller.
 struct Sum<T> {
     f: Sc<T>,
     cancellation: f64,
@@ -183,7 +187,7 @@ struct Sum<T> {
 
 impl<T: Real> Sum<T> {
     /// The terms `j = 0..=n`, from the first one and `ratio(j)`, term `j + 1` over term `j`.
-    /// `weight(j)` is `x d/dx` of the logarithm of term `j`; a term without a weight is left out.
+    /// `weight(j)` is `s d/dx` of the logarithm of term `j`; a term without a weight is left out.
     fn new(
         first: Sc<T>,
         n: i64,
@@ -290,11 +294,20 @@ impl<T: Real> Parameters<T> {
         let (unit, shift) = unit_of(&[alpha, beta]);
         let values = (alpha, beta);
         let (alpha, beta) = (alpha * unit, beta * unit);
+        let sum = alpha + beta;
+        // `alpha + 1` is exact next to -1 but drops the 1 for a large parameter, where the sum may still
+        // be small.
+        let large = |a: T| a.approx_f64().abs() > 2.0 * unit.approx_f64();
+        let sum2 = if large(alpha) || large(beta) {
+            sum + two::<T>() * unit
+        } else {
+            (alpha + unit) + (beta + unit)
+        };
         Parameters {
             alpha,
             beta,
-            sum: alpha + beta,
-            sum2: (alpha + unit) + (beta + unit),
+            sum,
+            sum2,
             unit,
             shift,
             values,
@@ -365,13 +378,23 @@ impl<T: Real> Parameters<T> {
 fn jacobi_sum_at_end<T: Real>(n: i64, q: Parameters<T>, z: T, w: T) -> Sum<T> {
     let (one, nt, u) = (T::one(), k::<T>(n as f64), q.unit);
     let (a1, b) = (q.alpha + u, (nt - one) * u + q.sum2);
-    // `x / (2 z)`; `x` itself may overflow for the shifted polynomial.
-    let x2z = (quotient(&[w], &[z]).value() - one) / two::<T>();
+    // `s / (2 z)`, where `x`, `1 - x` and `1 + x` give `(w / z - 1) / 2`, 1 and `w / z`; `x` itself may
+    // overflow for the shifted polynomial.
+    let r = quotient(&[w], &[z]).value();
+    let s2z = [T::one(), r]
+        .into_iter()
+        .fold((r - one) / two::<T>(), |least, d| {
+            if d.abs() < least.abs() {
+                d
+            } else {
+                least
+            }
+        });
     Sum::new(
         q.binom(n),
         n,
         |j| quotient(&[(j - nt) / (j + one), b + j * u, z], &[a1 + j * u]),
-        |j| Some(if j == T::zero() { j } else { -j * x2z }),
+        |j| Some(if j == T::zero() { j } else { -j * s2z }),
     )
 }
 
@@ -380,6 +403,16 @@ fn jacobi_sum_at_end<T: Real>(n: i64, q: Parameters<T>, z: T, w: T) -> Sum<T> {
 fn jacobi_sum_between<T: Real>(n: i64, q: Parameters<T>, z: T, w: T) -> Sum<T> {
     let (one, nt, u) = (T::one(), k::<T>(n as f64), q.unit);
     let (r, hx) = (w / z, w / two::<T>() - z / two::<T>());
+    let hx = [z, w].into_iter().fold(
+        hx,
+        |least, end| {
+            if end.abs() < least.abs() {
+                end
+            } else {
+                least
+            }
+        },
+    );
     Sum::new(
         times_power(q.mirrored().binom(n), -z, n),
         n,
@@ -393,11 +426,12 @@ fn jacobi_sum_between<T: Real>(n: i64, q: Parameters<T>, z: T, w: T) -> Sum<T> {
 }
 
 /// Whether the recurrence in the degree is stable up to `n` although `alpha` or `beta` is below
-/// `-1`: neither is in `[-n, -1]` and `2 n + alpha + beta < 0`. No divisor of the recurrence
+/// `-1`: neither is in `[-2 n, -1]` and `2 n + alpha + beta < 0`. No divisor of the recurrence
 /// vanishes then, and `P_n` is its dominant solution for `x >= 0`.
 fn stable_below<T: Real>(n: i64, q: Parameters<T>) -> bool {
     let nt = k::<T>(n as f64) * q.unit;
-    let outside = |a: T| a > -q.unit || a < -nt;
+    // Beyond the degree `-a / 2` the binomial coefficient `C(n + a, n)` decreases, and errors grow.
+    let outside = |a: T| a > -q.unit || a < -two::<T>() * nt;
     outside(q.alpha) && outside(q.beta) && two::<T>() * nt + q.sum < T::zero()
 }
 
@@ -417,8 +451,13 @@ fn symmetric_from_zero<T: Real>(n: i64, a: T, x: T) -> Sc<T> {
     alternate(half, product(first, gauss(kt, a + (kt + c), c, z, w)))
 }
 
-/// [`jacobi`] for `z <= w`, a parameter below `-1` and no parameter that is an integer in `[-n, -1]`.
+/// [`jacobi`] for `z <= w`, a parameter below `-1` and no parameter that is an integer in `[-n, -1]`. NaN where
+/// no method is accurate, for the caller to take the integer sum.
 fn jacobi_below<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
+    if z == T::zero() {
+        // `alpha` without the unit may be infinite.
+        return q.binom(n);
+    }
     let (alpha, beta) = q.values;
     let far = |a: T| a.approx_f64() < FAR_BELOW;
     // Towards `x = 1` the polynomial may be much smaller than at 0, for an `alpha` next to `-1`.
@@ -426,12 +465,14 @@ fn jacobi_below<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
     if alpha == beta && x.abs().approx_f64() < limit {
         return symmetric_from_zero(n, alpha, x);
     }
-    let near_zero = x.abs().approx_f64() < MIDDLE;
+    // For the shifted polynomial `x` is rounded, which is too much next to an end.
+    let between = z.approx_f64().abs().min(w.approx_f64().abs()) > 0.0625;
+    let try_middle = x.abs().approx_f64() < MIDDLE || (between && stable_below(n, q));
     let middle = |largest| jacobi_middle_checked(n, q, x, largest);
-    if let Some(p) = near_zero.then(|| middle(MIDDLE_ERROR)).flatten() {
+    if let Some(p) = try_middle.then(|| middle(MIDDLE_ERROR)).flatten() {
         return p;
     }
-    if z != T::zero() && (n <= SUM_MAX || far(alpha) || far(beta)) {
+    if n <= SUM_MAX || far(alpha) || far(beta) {
         let (f, accurate) = best_sum(&[
             &|| {
                 // The ratio `w / z` would lose its low word.
@@ -450,20 +491,38 @@ fn jacobi_below<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
                 }
             },
         ]);
-        // For `x > 1` only the end `x = 1` can be the start of the continuation.
-        if accurate || q.shift != 0 || (far(alpha) && (far(beta) || z < T::zero())) {
-            if f.m.is_nan() {
+        // For `x > 1` only the end `x = 1` can be the start of the continuation, and the other solution must
+        // not grow faster at infinity: like `x^-(n + alpha + beta + 1)`.
+        let unstable = z < T::zero()
+            && (far(alpha)
+                || (two::<T>() * k::<T>(n as f64) + T::one()) * q.unit + q.sum < T::zero());
+        if accurate {
+            return f;
+        }
+        if q.shift != 0 || (far(alpha) && far(beta)) || unstable {
+            if f.m.is_nan() && between {
                 return middle(LARGEST_MIDDLE_ERROR).unwrap_or(f);
             }
             return f;
         }
+    }
+    let largest = alpha.abs().approx_f64().max(beta.abs().approx_f64());
+    if n <= SUM_MAX || largest > LARGEST_CONTINUED {
+        // The caller has the integer sum, which has a bound of its error and is not slower.
+        return Sc { m: T::nan(), e: 0 };
     }
     let nt = k::<T>(n as f64);
     let from_end = |a: T, z: T, w: T| {
         let (one, a1) = (T::one(), a + T::one());
         product(binom_degree(nt, a1), gauss(nt, nt - one + q.sum2, a1, z, w))
     };
-    if far(alpha) && z > T::zero() {
+    // The equation oscillates where `alpha^2 / z + beta^2 / w < (2 n + alpha + beta + 1)^2`. Between there and
+    // `x = -1` the other solution grows like `w^-beta`, so a point there is reached from that end.
+    let near_other_end = beta > T::zero() && {
+        let (a, b) = (alpha.approx_f64(), beta.approx_f64());
+        b * b > w.approx_f64() * (2.0 * n as f64 + 1.0 + a + b).powi(2)
+    };
+    if (far(alpha) || near_other_end) && z > T::zero() {
         alternate(n, from_end(beta, w, z))
     } else {
         from_end(alpha, z, w)
@@ -626,7 +685,7 @@ pub(crate) fn jacobi<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<
     }
     // For `alpha = beta` an odd degree is proportional to `x`, which `z` and `w` do not resolve near 0.
     // The recurrence keeps the parity, and in the last case all its terms have the same sign.
-    if (middle_is_stable(q) && size < MIDDLE)
+    if ((middle_is_stable(q) || n == 1) && size < MIDDLE)
         || (alpha == beta && alpha < -one && x.abs() < one && stable_below(n, q))
     {
         return if huge(&[alpha, beta]) {
@@ -653,7 +712,8 @@ pub(crate) fn jacobi<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<
         r.e += q.shift;
         return r;
     }
-    if (alpha < -one || beta < -one) && !stable_below(n, q) {
+    // For `abs(x) < 1` the recurrence below, from the value 1 at `x = 1`, may cancel.
+    if (alpha < -one || beta < -one) && !(z < T::zero() && stable_below(n, q)) {
         return jacobi_below(n, q, x, z, w);
     }
     // `1 / (alpha + 1)` may overflow.
@@ -1016,7 +1076,12 @@ mod tests {
         };
         let q = Parameters::new(alpha, beta);
         let (z, w) = super::super::orthogonal_real::halves(x);
-        jacobi_with_offsets(n, e, q, (x, z, w), -1085.0, &mut work).value()
+        let r = jacobi_with_offsets(n, e.clone(), q, (x, z, w), -1085.0, &mut work).value();
+        if r.is_nan() {
+            // As the callers do.
+            return jacobi_exact::jacobi::<f64>(n, &e, -1085.0, &mut work).value();
+        }
+        r
     }
 
     /// Without work for the exact sums the result is the same or NaN.
@@ -1034,7 +1099,6 @@ mod tests {
                             assert!(all.is_finite(), "{n} {args:?} {x}");
                             if none.is_nan() {
                                 nan += 1;
-                                assert!(d != 0.0, "{n} {args:?} {x}");
                                 continue;
                             }
                             finite += 1;

@@ -1,5 +1,5 @@
-//! Jacobi polynomials of a moderate degree without rounding errors, for parameters next to negative
-//! integers.
+//! Jacobi and Gegenbauer polynomials of a moderate degree without rounding errors: for parameters next to
+//! negative integers, for [`extreme`] arguments, and where the other methods give no value.
 //!
 //! At `alpha = -m` the polynomial may vanish, or have a zero of order `m` at `x = 1`. For
 //! `alpha = d - m` its value may then be any combination of powers of `d` and of the offsets of `beta` and
@@ -11,7 +11,7 @@
 //! `z = (x - 1)/2`, `w = (x + 1)/2`, and every floating-point number is an integer times a power of 2. So the
 //! sum is formed in integer arithmetic. After each step only a number of leading limbs is kept, with a
 //! bound of the error. If the bound is not small compared with the result, the number is doubled, at the
-//! latest until nothing is dropped.
+//! latest until nothing is dropped. [`gegenbauer`] does the same with the sum of powers (DLMF 18.5.10).
 
 use super::div;
 use super::orthogonal::Sc;
@@ -185,6 +185,15 @@ impl Exact {
         )
     }
 
+    /// The number of limbs of the sum with an integer of one limb.
+    fn width(&self) -> usize {
+        if self.is_zero() {
+            1
+        } else {
+            (self.end().max(1) - self.exponent.min(0)) as usize
+        }
+    }
+
     /// The binary logarithm of the size, from above.
     fn log2(&self) -> f64 {
         let Some(&top) = self.limbs.last() else {
@@ -352,11 +361,91 @@ pub(super) fn jacobi<T: Real>(n: i64, e: &Arguments, smallest: f64, work: &mut f
     let Some((p, scale)) = fraction(n, e, smallest, work) else {
         return Sc { m: T::nan(), e: 0 };
     };
-    let (p, scale) = (p.rounded::<T>(), scale.rounded::<T>());
+    let mut r = quotient(&p, &scale);
+    r.e -= n;
+    r
+}
+
+fn quotient<T: Real>(a: &Exact, b: &Exact) -> Sc<T> {
+    let (a, b) = (a.rounded::<T>(), b.rounded::<T>());
     normalized(Sc {
-        m: div(p.m, scale.m),
-        e: p.e - scale.e - n,
+        m: div(a.m, b.m),
+        e: a.e - b.e,
     })
+}
+
+/// Whether every argument is finite, and one is so large that adding a small integer to it rounds in `f64`,
+/// or that the terms of the other methods may leave the range.
+pub(super) fn extreme<T: Real>(args: &[T]) -> bool {
+    finite(args)
+        && args
+            .iter()
+            .any(|a| a.approx_f64().abs() > (1_u64 << 50) as f64)
+}
+
+pub(super) fn finite<T: Real>(args: &[T]) -> bool {
+    args.iter().all(|a| a.approx_f64().is_finite())
+}
+
+/// `C_n^(alpha)(x)`, `n >= 1`, with the accuracy and the work of [`jacobi`].
+pub(super) fn gegenbauer<T: Real>(n: i64, alpha: T, x: T, smallest: f64, work: &mut f64) -> Sc<T> {
+    let (alpha, x) = (Exact::of(alpha), Exact::of(x));
+    let y = x.plus(&x);
+    let widest = alpha.width().max(y.width());
+    let nan = Sc { m: T::nan(), e: 0 };
+    let mut limbs = LIMBS;
+    if !afford(work, 1.0, widest, widest) {
+        return nan;
+    }
+    let y2 = y.times(&y);
+    // For every term one product of `alpha` and three with a factor of one limb, one with `alpha` and one with
+    // `y^2`. The factors before the sum are fewer than `n + 2`.
+    while afford(work, 2.0 * n as f64 + 2.0, limbs.max(widest), 1)
+        && afford(work, 2.0 * n as f64 + 4.0, limbs, limbs.min(2 * widest + 1))
+    {
+        let (p, scale) = gegenbauer_sum(n, &alpha, &y, &y2, limbs);
+        let error = p.error - scale.value.log2();
+        if p.value.log2() - p.error > ACCURATE || error < smallest {
+            return quotient(&p.value, &scale.value);
+        }
+        limbs *= 2;
+    }
+    nan
+}
+
+/// The numerator and the denominator of
+/// `sum_k (-1)^k (alpha)_(n-k) y^(n-2k) / (k! (n-2k)!)`, `y = 2 x`, from the last `k` on.
+fn gegenbauer_sum(
+    n: i64,
+    alpha: &Exact,
+    y: &Exact,
+    y2: &Exact,
+    limbs: usize,
+) -> (Approximate, Approximate) {
+    let word = |a: i64| Exact::word(a as f64);
+    let leading = |value: Exact| Approximate::leading(value, f64::NEG_INFINITY, limbs);
+    let last = n / 2;
+    // The factors that all terms have.
+    let mut common = leading(word(if last % 2 == 0 { 1 } else { -1 }));
+    if n % 2 == 1 {
+        common = common.times(&leading(y.clone()), limbs);
+    }
+    for i in 0..n - last {
+        common = common.times(&leading(alpha.plus(&word(i))), limbs);
+    }
+    let y2 = leading(y2.clone());
+    let mut t = leading(word(1));
+    let (mut p, mut scale) = (t.clone(), t.clone());
+    for k in (1..=last).rev() {
+        // From the term `k` to the term `k - 1`.
+        let factor = alpha.plus(&word(n - k)).times(&word(-k));
+        // Below 2^53 for every degree that the work admits.
+        let divisor = leading(word((n - 2 * k + 1) * (n - 2 * k + 2)));
+        t = t.times(&leading(factor), limbs).times(&y2, limbs);
+        p = p.times(&divisor, limbs).plus(&t, limbs);
+        scale = scale.times(&divisor, limbs).times(&leading(word(k)), limbs);
+    }
+    (p.times(&common, limbs), scale)
 }
 
 /// The same as `m 2^e` with `m` in two words.
@@ -404,8 +493,7 @@ fn fraction(n: i64, e: &Arguments, smallest: f64, work: &mut f64) -> Option<(Exa
     let size = scale.value.log2() + n as f64;
     let widest = [alpha, beta, z2, w2]
         .into_iter()
-        .filter(|a| !a.limbs.is_empty())
-        .map(|a| (a.end().max(1) - a.exponent.min(0)) as usize)
+        .map(Exact::width)
         .max()
         .unwrap_or(1);
     let mut limbs = LIMBS;

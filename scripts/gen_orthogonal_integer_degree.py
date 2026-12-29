@@ -316,11 +316,21 @@ def exact_jacobi(n, a, b, x):
     return p / math.factorial(n) ** 2
 
 
+def exact_gegenbauer(n, a, x):
+    """`C_n` in rational arithmetic: `(j+1) C_(j+1) = 2 (j+a) x C_j - (j+2a-1) C_(j-1)`."""
+    before, c = Fraction(0), Fraction(1)
+    for j in range(n):
+        before, c = c, (2 * (j + a) * x * c - (j + 2 * a - 1) * before) / (j + 1)
+    return c
+
+
 def exact_row(name, n, args):
     """A row for the exact `args`, pairs `(hi, lo)`."""
     exact = [Fraction(hi) + Fraction(lo) for hi, lo in args]
     if name == "eval_jacobi_int":
         v = exact_jacobi(n, *exact)
+    elif name == "eval_gegenbauer_int":
+        v = exact_gegenbauer(n, *exact)
     else:
         p, q, x = exact
         v = exact_jacobi(n, p - q, q - 1, 2 * x - 1)
@@ -328,6 +338,7 @@ def exact_row(name, n, args):
             v = v * (i + 1) / (2 * n + p - 1 - i)
     words = any(lo != 0 for _, lo in args)
     cells = [f"{hi!r}:{lo!r}" if words else repr(hi) for hi, lo in args]
+    cells += [""] * (3 - len(cells))
     if v == 0:
         return ",".join([name, str(n), *cells, "0.0", "0.0", "" if words else "0", "0"])
     if not Fraction(2) ** -1022 < abs(v) < Fraction(2) ** 1024:
@@ -372,7 +383,32 @@ def exact_rows():
     rows += [exact_row("eval_sh_jacobi_int", n, a) for n, *a in (
         (2, (-3.5, 0.0), (-1.0, -d), (0.0, 0.0)), (2, (5.0, d), (6.0, 0.0), (0.75, 0.0)), (5, (-2.0, 2.0**-60), (3.0, 0.0), (0.25, 0.0)),
         (6, (-3.5, 0.0), (-1.0, 2.0**-310), (1.0, 0.0)), (9, (1.0, 2.0**-200), (4.0, 2.0**-200), (0.5, 0.0)), (12, (0.5, 0.0), (-3.0, e), (0.0, 0.0)))]
+    # Arguments near the ends of the range, without low words.
+    rows += [exact_row(name, n, [(a, 0.0) for a in args]) for name, n, *args in extreme_cases()]
     return rows
+
+
+def extreme_cases():
+    """Values in the normal range, of terms outside it, and of one parameter much larger than the degree."""
+    jacobi, shifted, gegenbauer = "eval_jacobi_int", "eval_sh_jacobi_int", "eval_gegenbauer_int"
+    out = [(shifted, n, p, q, x) for n, p, q, x in (
+        (2, 1e308, -1.5e308, 1.0), (100, 1e308, -1.5e308, 1.0), (2, 1.5e308, 0.0, -1.0), (3, -1e300, -2.0, 0.9),
+        (60, 2175.3625802883744, -0.5090524780495365, 0.19068114854424167), (33, -278.4240381816842, -1.4736982802382004, -1.5441144397732471),
+        (13, 3337871597900.072, -6246.794687672925, -1.408643368343887e-09), (100, -18896.510080095624, -114.97908831586241, 2.9401169226243086e-08),
+        (1, 1e300, 0.0, 0.9), (1, -1.5e308, 0.0, -0.25), (100, 1.5e308, -0.5, 0.9), (10, 1e300, -3.0, -0.25), (100, 1e16, -0.5, -0.25))]
+    out += [(jacobi, n, a, b, x) for n, a, b, x in (
+        (1, -1.0, -1.5e308, 1e-5), (1, 1.5e308, -1.0, -1 + 2.0**-53), (1, 1e300, -1.0, 1e-300), (140, -57.4, -57.9, -0.11),
+        (6, -1.6932819748345566e16, 1.6932819748345566e16, 2.4556056150571146e-269), (13, 9544152224530530.0, -9544152224530530.0, -4e-284),
+        (60, -1.0281333677849696, 1058.5212882339574, 3.306360189843479e-05), (60, 46576.80915021787, -7.62001427373875, -0.9747397282740591),
+        (60, -6.592096703498243, 520.1261531898534, -2.1949276446741345e-17), (33, -9.511551959203421, 209.78001918789974, 1.116732011065667e-06), (100, -4530.527458720699, -110.71157260906722, -1.0019766824370713),
+        (250, -2001.1448809927979, -904.3650247932278, -0.43288616698067794), (60, -12.043836279451625, -3.0, -0.0010332793341014809),
+        (1, -1.3777058465932637, -1.3777058465932637, -2.1359734870401084e-14), (1, -1.5, 0.75, 1e-9), (3, -4.5, -4.5, 1e-12),
+        (20, -1e16, 1e16, 621545023108390.2), (13, 6.653213614976394e20, -6.653213614976394e20, -1.0378963562821496e20))]
+    large = 2.0**520 * (1 + 2.0**-30)
+    out += [(gegenbauer, n, a, x) for n, a, x in (
+        (2, -1.0, 2.0**538), (2, -1.0, large), (4, -2.0, 2.0**520), (100, -50.0, -(2.0**520)), (10, -3.0, 2.0**514), (5, -2.0, 2.0**500),
+        (2, 5e-324, 1e308), (2, -1e-310, 1e308), (3, -1e300, -1e-300), (3, 1.5e308, 5e-324), (33, 275851622821.5426, 4.915152315868956e-06))]
+    return out
 
 
 def generate():

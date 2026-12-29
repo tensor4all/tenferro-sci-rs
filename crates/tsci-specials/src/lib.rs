@@ -2666,18 +2666,23 @@ fn dispatch_real<T: Real, const N: usize>(
 /// For `abs(x) > 1/4` it is run for the differences of consecutive degrees, the more accurate form
 /// next to the ends.
 /// Below `-1` the recurrence is unstable from the degree on where it passes the parameter. Both types
-/// then evaluate the polynomial along its differential equation (NaN beyond a degree of about a
-/// million) or by an explicit sum, after an exact reduction where the parameter is a negative
-/// integer. For a parameter below `-10` that sum may lose up to 12 bits. The result is NaN where it
-/// would lose more and the differential equation is not stable either: mostly for `abs(x) < 1`, both
-/// parameters below `-10` and a degree above their size.
+/// then use an explicit sum, after an exact reduction where the parameter is a negative integer. For
+/// a parameter below `-10` that sum may lose up to 12 bits. Where it would lose more, the polynomial
+/// is evaluated in integer arithmetic with an error bound up to degree 64 or for a parameter above
+/// `2^20`, and along its differential equation for other degrees (up to about a million). Integer
+/// arithmetic is also used where the differential equation is not stable (mostly for `abs(x) < 1`,
+/// both parameters below `-10` and a degree above their size), and for an argument above `2^50`. If
+/// that would take more than about half a second (degrees from about 10,000, for an argument above
+/// `2^50` from about 100,000), the result is NaN; only for an argument above `2^50` the recurrences
+/// are used then, which may leave the range of `f64`.
 ///
 /// Apart from that sum the error is at most `(64 + n) ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)`
 /// over the arguments `p` other than `n` is the effect of rounding them (`ε = 2^-52`, `2^-104` for
 /// `Df64`).
 ///
 /// The running terms carry a binary exponent, so intermediate terms cannot overflow or underflow
-/// while the result is representable. The cost is linear in `n`. A result beyond the range of `f64`
+/// while the result is representable. The cost is linear in `n`,
+/// except in integer arithmetic. A result beyond the range of `f64`
 /// is the infinity with the sign of the polynomial. A non-finite argument takes xsf's value (SciPy's
 /// NaN and infinities).
 ///
@@ -2709,7 +2714,8 @@ pub fn eval_jacobi_int<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
 /// xsf).
 ///
 /// The running terms carry a binary exponent, so intermediate terms cannot overflow or underflow
-/// while the result is representable. The cost is linear in `n`. A result beyond the range of `f64`
+/// while the result is representable. The cost is linear in `n`,
+/// except in integer arithmetic. A result beyond the range of `f64`
 /// is the infinity with the sign of the polynomial. A non-finite argument takes xsf's value (SciPy's
 /// NaN and infinities).
 ///
@@ -2735,21 +2741,23 @@ pub fn eval_sh_jacobi_int<T: Real>(n: i64, p: T, q: T, x: T) -> T {
 
 /// The Gegenbauer (ultraspherical) polynomial `C_n^(α)(x)` of integer degree `n` (DLMF 18.3). As in
 /// xsf the result is `0` for `α = 0` (for every `n`) and for `n < 0`; for `abs(x) < 1e-5` and
-/// `α > -1/2` the `f64` path sums the explicit power series.
+/// `α > -1/2`, `abs(α) >= 1e-300` the `f64` path sums the explicit power series.
 ///
 /// For `abs(x) > 1/4` `f64` runs the recurrence for the differences of consecutive degrees, otherwise
 /// both types run the plain one.
 /// For `α <= -1/2` both types follow the differential equation where the recurrence is unstable (NaN
 /// beyond a degree of about a million), after an exact reduction where `2 α` is a negative integer.
-/// For `α < -10` and `abs(x) > 1` an explicit sum takes its place, which may lose up to 12 bits; the
-/// result is NaN where it would lose more.
+/// For `α < -10` and `abs(x) > 1` an explicit sum takes its place, which may lose up to 12 bits.
+/// Where it would lose more, and for an argument above `2^50`, the sum of powers of `x` is formed in
+/// integer arithmetic with an error bound, with the limits of [`eval_jacobi_int`].
 ///
 /// Apart from that sum the error is at most `(64 + n) ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)`
 /// over the arguments `p` other than `n` is the effect of rounding them (`ε = 2^-52`, `2^-104` for
 /// `Df64`).
 ///
 /// The running terms carry a binary exponent, so intermediate terms cannot overflow or underflow
-/// while the result is representable. The cost is linear in `n`. A result beyond the range of `f64`
+/// while the result is representable. The cost is linear in `n`,
+/// except in integer arithmetic. A result beyond the range of `f64`
 /// is the infinity with the sign of the polynomial. A non-finite argument takes xsf's value (SciPy's
 /// NaN and infinities).
 ///

@@ -75,10 +75,54 @@ fn df64_matches_mpmath() {
     check::<xprec::Df64>(8);
 }
 
-/// Both parameters below -10 and `abs(x) < 1`: no method is accurate there, so not a wrong value.
+/// No method is accurate there at a degree too high for integer arithmetic, so not a wrong value.
 #[test]
 fn unsupported_parameters_are_nan() {
-    assert!(tsci_specials::eval_jacobi_int(140, -57.4, -57.9, -0.11).is_nan());
+    assert!(tsci_specials::eval_jacobi_int(300_000, -30.4, -20.9, 0.3).is_nan());
+    assert!(tsci_specials::eval_jacobi_int(4_000_000, -5.3, 2.4, 0.3).is_nan());
+}
+
+/// Review of PR #366: results that are not normal numbers, or infinite, of arguments near the ends of the
+/// range. Both sides of `abs(x) = 1e-5`, where `f64` changes the method.
+fn extreme_arguments<T: tsci_specials::Real>() {
+    let t = |x: f64| T::from_dd(x, 0.0);
+    let gegenbauer = |n, a, x| tsci_specials::eval_gegenbauer_int(n, t(a), t(x)).approx_f64();
+    let tiny = 2.0_f64.powi(-1074);
+    for x in [1e-6, 9.999999999999999e-6, 1e-5, 1.0000000000000003e-5] {
+        for a in [1e-309, -1e-309, tiny, -tiny] {
+            // `a (2 (1 + a) x^2 - 1)`
+            let v = gegenbauer(2, a, x);
+            assert!((v + a).abs() <= tiny + 1e-9 * a.abs(), "{a:e} {x:e}: {v:e}");
+        }
+    }
+    assert_eq!(gegenbauer(2, 1e-300, 1e308), f64::INFINITY);
+    assert_eq!(gegenbauer(2, -1e-300, 1e308), f64::NEG_INFINITY);
+    assert_eq!(gegenbauer(3, 1e-200, -1e308), f64::NEG_INFINITY);
+    // `C_5^(-2) = 0`, `C_3^(-2)(x) = -4 x`
+    assert_eq!(gegenbauer(5, -2.0, 1e162), 0.0);
+    assert_eq!(gegenbauer(3, -2.0, -1e308), f64::INFINITY);
+    let sh_jacobi = |n, p, q, x| tsci_specials::eval_sh_jacobi_int(n, t(p), t(q), t(x));
+    // `G_1(p, 0, x) = x`
+    assert_eq!(sh_jacobi(1, 1e300, 0.0, -1e-300).approx_f64(), -1e-300);
+    let jacobi = |n, a, b, x| tsci_specials::eval_jacobi_int(n, t(a), t(b), t(x)).approx_f64();
+    assert_eq!(jacobi(2, -3.0, -1e-300, 1e308), f64::NEG_INFINITY);
+    let a = -3.987764678831636e29;
+    assert_eq!(
+        jacobi(33, a, a * (1.0 - 2.0_f64.powi(-53)), 1e-232).abs(),
+        f64::INFINITY
+    );
+    assert_eq!(jacobi(3, 1.5e308, -1.5e308, -1e308), f64::NEG_INFINITY);
+}
+
+#[test]
+fn extreme_arguments_f64() {
+    extreme_arguments::<f64>();
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn extreme_arguments_df64() {
+    extreme_arguments::<xprec::Df64>();
 }
 
 /// A value beyond the range of `f64` is the infinity with its sign, also below `-1` and in `Df64`.
