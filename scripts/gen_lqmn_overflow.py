@@ -207,11 +207,19 @@ def generate():
                 elif abs(va - vm) > abs(va) * mpf(10) ** -35:
                     raise SystemExit(f"oracle mismatch {label} i={i} j={j} x={x}: {va} vs {vm}")
             for name, ref in (("lqmn", qa), ("lqmn_d", da)):
-                if abs(ref) > max_f64 or (ref != 0 and abs(ref) < mpf(2) ** -1020):
-                    continue
-                hi, lo = dd(ref)
-                tol_f64 = "1e-9" if ref != 0 and abs(ref) < 1.0 else "1e-12"
-                tol_df64 = "1e-28"
+                if ref != 0 and abs(ref) < mpf(2) ** -1020:
+                    raise SystemExit(
+                        f"unexpected tiny nonzero {name}({m},{n},{x}) [{i},{j}]: {ref}"
+                    )
+                if abs(ref) > max_f64:
+                    hi = math.inf if ref > 0 else -math.inf
+                    lo = 0.0
+                    tol_f64 = "0.0"
+                    tol_df64 = "0.0"
+                else:
+                    hi, lo = dd(ref)
+                    tol_f64 = "1e-9" if ref != 0 and abs(ref) < 1.0 else "1e-12"
+                    tol_df64 = "1e-28"
                 rows.append(
                     f"{name},{m},{n},{x!r},{i},{j},{hi!r},{lo!r},{tol_f64},{tol_df64}"
                 )

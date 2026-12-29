@@ -35,6 +35,20 @@ fn check<T: Real>(tol_column: usize) {
         };
         let (reference, tol) = ((num(f[6]), num(f[7])), num(f[tol_column]));
         count += 1;
+        if reference.0.is_infinite() {
+            let want = if reference.0 > 0.0 {
+                T::infinity()
+            } else {
+                -T::infinity()
+            };
+            if got != want {
+                failures.push(format!(
+                    "{} ({m},{n}) x={x} [{i},{j}]: got {got:?}, want {want:?}",
+                    f[0]
+                ));
+            }
+            continue;
+        }
         if reference == (0.0, 0.0) {
             if got != T::zero() {
                 failures.push(format!(
@@ -52,7 +66,7 @@ fn check<T: Real>(tol_column: usize) {
             ));
         }
     }
-    assert!(count >= 150, "{count} rows");
+    assert_eq!(count, 302, "{count} rows");
     assert!(
         failures.is_empty(),
         "{} of {count} rows:\n{}",
@@ -126,4 +140,14 @@ fn comparator_rejects_wrong_results() {
     let finite_ref = (1.589589418790144e308, 0.0);
     assert!(refdata::error(f64::NAN, finite_ref, 0.0).is_infinite());
     assert!(refdata::error(f64::INFINITY, finite_ref, 0.0).is_infinite());
+    for &(inf_ref, neg_inf) in &[
+        (f64::INFINITY, f64::NEG_INFINITY),
+        (f64::NEG_INFINITY, f64::INFINITY),
+    ] {
+        let r = (inf_ref, 0.0);
+        assert_eq!(refdata::error(inf_ref, r, 0.0), 0.0);
+        assert!(refdata::error(f64::NAN, r, 0.0).is_infinite());
+        assert!(refdata::error(neg_inf, r, 0.0).is_infinite());
+        assert!(refdata::error(1.0_f64, r, 0.0).is_infinite());
+    }
 }

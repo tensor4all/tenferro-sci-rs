@@ -323,18 +323,16 @@ pub(crate) fn lqmn(x: f64, mmax: usize, nmax: usize, qm: &mut [f64], qd: &mut [f
                 / (jf - i as f64);
         }
     }
-    let safe_hi = 2.0_f64.powi(400);
     for i in 2..=m {
         let if_ = i as f64;
         for j in 0..=n {
             let jf = j as f64;
-            let v = -2.0 * (if_ - 1.0) * x / xq * qm[at(i - 1, j)]
+            qm[at(i, j)] = -2.0 * (if_ - 1.0) * x / xq * qm[at(i - 1, j)]
                 - (jf + if_ - 1.0) * (jf - if_ + 2.0) * qm[at(i - 2, j)];
-            if v.is_nan() || v.abs() > safe_hi {
-                // Avoid intermediate overflow/inf-inf=NaN in xsf's unscaled loop (tensor4all/tenferro-sci-rs#379).
-                return crate::generic::legendre::lqmn(x, mmax, nmax, qm, qd);
-            }
-            qm[at(i, j)] = v;
+        }
+        if !qm[i * w..(i + 1) * w].iter().all(|v| v.is_finite()) {
+            // Avoid intermediate overflow/inf-inf=NaN in xsf's unscaled loop (tensor4all/tenferro-sci-rs#379).
+            return crate::generic::legendre::lqmn(x, mmax, nmax, qm, qd);
         }
     }
 
@@ -348,12 +346,11 @@ pub(crate) fn lqmn(x: f64, mmax: usize, nmax: usize, qm: &mut [f64], qd: &mut [f
         let if_ = i as f64;
         for j in 0..=n {
             let jf = j as f64;
-            let d =
+            qd[at(i, j)] =
                 if_ * x / xs * qm[at(i, j)] + (if_ + jf) * (jf - if_ + 1.0) / xq * qm[at(i - 1, j)];
-            if d.is_nan() || d.abs() > safe_hi {
-                return crate::generic::legendre::lqmn(x, mmax, nmax, qm, qd);
-            }
-            qd[at(i, j)] = d;
+        }
+        if !qd[i * w..(i + 1) * w].iter().all(|v| v.is_finite()) {
+            return crate::generic::legendre::lqmn(x, mmax, nmax, qm, qd);
         }
     }
 }

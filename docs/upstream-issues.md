@@ -963,9 +963,9 @@ These are limits of the `f64` path only. The `Df64` path
   `inf - inf = NaN`, and turning overflowing entries into `NaN`.
 - **Upstream:** not reported.
 - **Here:** a deliberate deviation of the `f64` path (tensor4all/tenferro-sci-rs#379): when any
-  value or derivative in `xsf::legendre::lqmn` exceeds `2^400`, `f64` delegates to
-  `generic::legendre::lqmn`, which carries a binary exponent (`Sc`) through the order and
-  derivative recurrences (`tests/lqmn_overflow.rs`).
+  row of values or derivatives in `xsf::legendre::lqmn` produces a non-finite entry, `f64`
+  delegates to `generic::legendre::lqmn`, which carries a binary exponent (`Sc`) through the
+  order and derivative recurrences (`tests/lqmn_overflow.rs`).
 
 ## scipy/xsf: `lqn` loses accuracy for large `n` just above `abs(x) = 1`
 
