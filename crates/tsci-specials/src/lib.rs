@@ -4073,6 +4073,12 @@ pub fn yn<T: Real>(n: i64, x: T) -> T {
 /// `docs/upstream-issues.md`). `Df64` has the a priori accuracy of that table; its fallbacks to
 /// the `f64` kernel are listed there.
 ///
+/// Parameters above about `2^900 = 8e270` in modulus are outside the validated range: sums and
+/// products of them can overflow, and a finite value can come out infinite, NaN or wrong. For
+/// `|c| >= 2^900` the series is summed with scaled factors, which gives the
+/// value where its terms fall from the start (not for `|b| ~ c` with a large positive `a`, where they
+/// cancel, nor for `x` below about `-c / 2^20`).
+///
 /// # Examples
 ///
 /// ```

@@ -104,8 +104,9 @@ impl<T: Real> Sc<T> {
     }
 
     pub fn scale(self, f: T) -> Self {
-        if f.abs().approx_f64() < 1e-270 {
-            // `f` scaled first: the product with a tiny one is subnormal, short of digits.
+        if !(1e-270..1e270).contains(&f.abs().approx_f64()) {
+            // `f` scaled first: the product with a tiny one is subnormal, short of digits, and the one
+            // with a huge one overflows.
             return self.mul(Sc::new(f));
         }
         Sc {
@@ -1500,6 +1501,42 @@ pub(crate) fn linear_in_tiny<T: Real>(p: T, f: impl Fn(T) -> T) -> Option<T> {
     v.is_finite().then(|| one + ldexp(v - one, -200))
 }
 
+/// From here on (`2^900`) sums and products of the parameters can leave the range.
+const HUGE_C: f64 = 8.452712498170644e270;
+
+/// `2F1(a, b; c; x)` for `|c| >= HUGE_C` and `x < 1` (a negative `c` is an integer: only a sum that
+/// ends before its pole, `|x| < 1`) from the Gauss series, with every factor scaled,
+/// where its terms soon fall. For `x < -1` it is asymptotic in `1 / c` (the expansion of
+/// `(1 - x t)^(-a)` in Euler's integral), and the terms start to grow at `n = c / |x|` only, or not
+/// at all.
+fn huge_c<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
+    let one = T::one();
+    if x < -one && -x > ldexp(c_.abs(), -20) {
+        return None;
+    }
+    let tiny = T::epsilon() * k(1.0 / 256.0);
+    let (mut term, mut sum, mut size) = (Sc::new(one), one, one);
+    for n in 0..500 {
+        let nf = k::<T>(f64::from(n));
+        let (p, q) = (a + nf, b + nf);
+        if p == T::zero() || q == T::zero() {
+            return Some(sum);
+        }
+        let ratio = term_ratio_sc(p, q, c_ + nf, nf + one, x);
+        term = term.mul(ratio);
+        let t = term.value();
+        sum = sum + t;
+        size = size + t.abs();
+        if !size.is_finite() || size > sum.abs() * k(SERIES_LOSS) {
+            return None;
+        }
+        if n > 2 && ratio.value().abs() <= k(0.5) && t.abs() <= tiny * sum.abs() {
+            return Some(sum);
+        }
+    }
+    None
+}
+
 /// `2F1(a, b; c; x)`, `a`, `b`, `c` and `x` finite.
 pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
     let f64_kernel = || -> T {
@@ -1524,6 +1561,12 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
     }
     if (a == zero || b == zero) && c_ != zero {
         return one;
+    }
+    if x < one
+        && c_ >= k(HUGE_C)
+        && let Some(v) = huge_c(a, b, c_, x)
+    {
+        return v;
     }
     if x < one && c_.abs() >= k(crate::xsf::hyp_f64::SMALL_C) && !is_nonpos_int(c_) {
         if is_one_for_tiny(a, b, c_) {
@@ -1555,6 +1598,12 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
             // `2F1(-5, 1; -5; -1) = 0` came out `0.5`, `2F1(-6, -6; -6; 0.95)` NaN): the sum
             // itself.
             let (m, other) = terminating(a, b);
+            if c_ <= k(-HUGE_C)
+                && x.abs() < one
+                && let Some(v) = huge_c(a, b, c_, x)
+            {
+                return v;
+            }
             if m > k(MAX_TERMS as f64) {
                 // A degree beyond the series' term budget (`hyp2f1(-1e300, 1, -1e300, -1)`): the
                 // declared fallback of the other long polynomials, the `f64` kernel.

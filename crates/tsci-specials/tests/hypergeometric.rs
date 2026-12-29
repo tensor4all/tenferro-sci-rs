@@ -1547,6 +1547,30 @@ fn hyp2f1_subnormal_denominators() {
         assert!((got / 6.75945183333333 - 1.0).abs() < 1e-12, "{got:e}");
         assert_eq!(f(-1e-305, -1e-300, 1e300, -1e300), 1.0);
         assert_eq!(f(1e-310, 1.0, 1e300, -1e300), 1.0);
+        // A huge `c`: 1 within 1e-7, 1 + 1e-2 and `(1 - x / 2)^(-3 / 2)` within 1e-300.
+        let huge = 2.0_f64.powi(1022);
+        for (a, b, c, x, want) in [
+            (0.5, -2.25, huge, -1e300, 1.0 + 0.5 * 2.25 * (1e300 / huge)),
+            (0.5, 1.5, 1.7e308, 0.999, 1.0),
+            (1.5, -0.5 * huge, -huge, 0.0625, 0.96875_f64.powf(-1.5)),
+            (1.5, 0.5 * huge, huge, -0.75, 1.375_f64.powf(-1.5)),
+        ] {
+            for got in [f(a, b, c, x), f(b, a, c, x)] {
+                assert!(
+                    (got / want - 1.0).abs() < 1e-13,
+                    "({a}, {b:e}; {c:e}; {x:e}): {got:e}"
+                );
+            }
+        }
+        // `b = 2 c` next to the largest number, where `1.5 b` overflows: `(1 - 2 x)^(-a)` within 3e-310.
+        for c in [7.0 * 2.0_f64.powi(1020), 2.0_f64.powi(1022)] {
+            for got in [f(1.5, 2.0 * c, c, 0.0625), f(2.0 * c, 1.5, c, 0.0625)] {
+                assert!(
+                    (got / 1.22176567731394 - 1.0).abs() < 1e-13,
+                    "{c:e}: {got:e}"
+                );
+            }
+        }
     }
     check::<f64>();
     #[cfg(feature = "xprec")]
