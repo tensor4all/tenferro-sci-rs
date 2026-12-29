@@ -446,7 +446,7 @@ fn generated_switch_cut_and_transformation_probes() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 328, "missing boundary probes");
+    assert_eq!(checked, 341, "missing boundary probes");
 }
 
 #[test]
