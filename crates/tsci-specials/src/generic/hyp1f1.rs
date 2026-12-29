@@ -18,7 +18,8 @@
 //! * otherwise the convergent series `Σ (a)_k X^k / ((b)_k k!)`, at most [`MAX_TERMS`] terms,
 //!   or the contiguous recurrences / Taylor ODE integration where the series cancels.
 //!
-//! A negative integer `a` is a polynomial (an exactly terminating series); `a = b` is `e^x`.
+//! A negative integer `a` is a polynomial (an exactly terminating series), for `b < 0` by
+//! [`kummer_polynomial`]; `a = b` is `e^x`.
 //! Where neither the expansion nor the series converges within the term limit (large `|a|`
 //! or `|b|` with moderate `X`, or `X` beyond 709 without the expansion), the `f64` kernel is
 //! evaluated and converted (documented in the SciPy mapping table of the crate).
@@ -28,6 +29,7 @@
 
 use super::elementary::cospi;
 use super::hyp2f1::{exp_sc, gamma_quotient, is_nonpos_int, pow_sc, rescale, Sc, MAX_TERMS};
+use super::hyperu::kummer_polynomial;
 use super::{div, ldexp, mul, sqrt};
 use crate::real::{k, Real};
 
@@ -66,6 +68,48 @@ pub(crate) fn laguerre_recurrence<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>
         rescale(&mut f0, &mut f1, &mut e);
     }
     Some(Sc { m: f1, e }.norm())
+}
+
+/// [`laguerre_recurrence`] with an estimate of its relative error in units of the last place: the error
+/// of a run with a perturbation of one unit in every step, with fixed pseudo-random signs.
+pub(super) fn laguerre_recurrence_checked<T: Real>(m: usize, b: T, x: T) -> Option<(Sc<T>, f64)> {
+    let (bf, xf) = (b.approx_f64(), x.approx_f64());
+    let (mut f0, mut f1) = (1.0, 1.0 - xf / bf);
+    let (mut d0, mut d1) = (0.0, 1.0 + (xf / bf).abs());
+    let mut seed = 1_u32;
+    for n in 1..m {
+        let nf = n as f64;
+        let (p, q) = ((2.0 * nf + bf - xf) / (bf + nf), nf / (bf + nf));
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let sign = if seed >> 31 == 0 { 1.0 } else { -1.0 };
+        let size = (p * f1).abs() + (q * f0).abs();
+        (f0, f1) = (f1, p * f1 - q * f0);
+        (d0, d1) = (d1, p * d1 - q * d0 + sign * size);
+        let big = f0.abs().max(f1.abs()).max(d0.abs()).max(d1.abs());
+        if !big.is_finite() {
+            return None;
+        }
+        if !(1e-100..=1e100).contains(&big) {
+            (f0, f1, d0, d1) = (f0 / big, f1 / big, d0 / big, d1 / big);
+        }
+    }
+    let error = 2.0 + (d1 / f1).abs();
+    Some((laguerre_recurrence(m, b, x)?, error))
+}
+
+/// `M(-m, b, x)`: for `b < 0` the recurrence in the degree is not always stable (#370), `None` if no
+/// method is accurate.
+fn polynomial<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
+    if m == 1 && b != T::zero() {
+        // `1 - x / b` would lose the digits of an `x` next to `b`.
+        return Some(Sc::new(div(b - x, b)));
+    }
+    // For an integer `b >= -m` the polynomial ends before the pole only if `b = -m`.
+    if b < T::zero() && !(is_nonpos_int(b) && -b <= k(m as f64)) {
+        kummer_polynomial(m, b, x)
+    } else {
+        laguerre_recurrence(m, b, x)
+    }
 }
 
 /// The sums `Σ (a1)_s (a2)_s / (s! y^s)` of the asymptotic expansions: `Some((sum, error))` when the
@@ -868,8 +912,8 @@ fn positive_argument_inner<T: Real>(
         }
     }
     if is_nonpos_int(a) && (-a).approx_f64() <= 256.0 {
-        // A small-degree polynomial: the exact recurrence in the degree.
-        return laguerre_recurrence((-a).approx_f64() as usize, b, x);
+        // A small-degree polynomial.
+        return polynomial((-a).approx_f64() as usize, b, x);
     }
     // For large negative `a` where the Kummer series would cancel heavily, try Tricomi's Bessel
     // expansion before summing up to `MAX_TERMS` series terms or running an O(|a|) recurrence (#138).
@@ -881,9 +925,9 @@ fn positive_argument_inner<T: Real>(
         return Some(v);
     }
     if is_nonpos_int(a) {
-        // Large-degree polynomial where Tricomi did not apply: try Laguerre recurrence (up to
-        // `MAX_DEGREE`), else fall through to `ode` / series.
-        if let Some(v) = laguerre_recurrence((-a).approx_f64() as usize, b, x) {
+        // Large-degree polynomial where Tricomi did not apply: up to `MAX_DEGREE`, else fall
+        // through to `ode` / series.
+        if let Some(v) = polynomial((-a).approx_f64() as usize, b, x) {
             return Some(v);
         }
     }
@@ -1022,9 +1066,15 @@ pub(crate) fn hyp1f1<T: Real>(a: T, b: T, x: T) -> T {
     if a == b {
         return exp_sc(x).value();
     }
-    if na && (nb || (-a).approx_f64() <= 256.0) {
-        // A polynomial ending before a pole of `b`, or of small degree: the exact recurrence.
-        return match laguerre_recurrence((-a).approx_f64() as usize, b, x) {
+    if na && (nb || (-a).approx_f64() <= 256.0 || (b < zero && x < zero)) {
+        // A polynomial ending before a pole of `b`, or of small degree.
+        let m = (-a).approx_f64() as usize;
+        let other = || {
+            let v = if nb { None } else { kummer(a, b, x) };
+            v.filter(|v| !v.m.is_nan())
+                .or_else(|| laguerre_recurrence(m, b, x))
+        };
+        return match polynomial(m, b, x).or_else(other) {
             Some(v) if !v.m.is_nan() => v.value(),
             _ => f64_kernel(),
         };
