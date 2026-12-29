@@ -168,11 +168,10 @@ fn f64_matches_xsref() {
             let got = eval::<f64>(name, &r.args);
             let e = extended_relative_error(got, r.desired);
             let tol = adjust_tolerance(r.tol);
-            if let (true, true, Some(d)) = (name == "voigt_profile", e > tol, r.dd) {
-                if error(got, d, 0.0) < error(r.desired, d, 0.0) {
-                    closer += 1;
-                    continue;
-                }
+            let closer_than_xsref = |d| error(got, d, 0.0) < error(r.desired, d, 0.0);
+            if name == "voigt_profile" && e > tol && r.dd.is_some_and(closer_than_xsref) {
+                closer += 1;
+                continue;
             }
             if r.tol < BAD_REFERENCE {
                 w.add(e, tol, &r.args);
