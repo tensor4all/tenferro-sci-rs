@@ -36,8 +36,12 @@ fn two<T: Real>() -> T {
 /// overflow. The recurrences are compiled for both cases (`HUGE`), because the scaled form is slower.
 /// Without `HUGE` the exponent of a coefficient is 0.
 fn huge<T: Real>(args: &[T]) -> bool {
-    args.iter()
-        .any(|a| a.approx_f64().abs() > 2.0_f64.powi(250))
+    huge_above(args, 250)
+}
+
+/// Whether one of the `args` is above `2^e`.
+fn huge_above<T: Real>(args: &[T], e: i32) -> bool {
+    args.iter().any(|a| a.approx_f64().abs() > 2.0_f64.powi(e))
 }
 
 /// The product of `factors` over the product of `divisors`, with a binary exponent where the plain
@@ -119,12 +123,13 @@ fn differences<T: Real, const HUGE: bool>(n: i64, step: impl Fn(T) -> (Sc<T>, T)
     Sc { m: p, e }
 }
 
-/// `prod_(j=1..m) f (n + b - m + j) / (n - m + j)`, that is `f^m C(n + b, m) / C(n, m)`.
-fn binom_ratio_power<T: Real>(n: i64, b: T, m: i64, f: T) -> Sc<T> {
+/// `prod_(j=1..m) f (n + beta - m + j) / (n - m + j)`, that is `f^m C(n + beta, m) / C(n, m)`.
+fn binom_ratio_power<T: Real>(n: i64, q: Parameters<T>, m: i64, f: T) -> Sc<T> {
     let mut s = Sc { m: T::one(), e: 0 };
     for j in 1..=m {
         let i = k::<T>((n - m + j) as f64);
-        let factor = quotient(&[f, (i + b) / i], &[]);
+        let mut factor = quotient(&[f, (i * q.unit + q.beta) / i], &[]);
+        factor.e += q.shift;
         s = normalized(product(s, normalized(factor)));
     }
     s
@@ -240,8 +245,21 @@ fn alternate<T: Real>(n: i64, s: Sc<T>) -> Sc<T> {
     }
 }
 
+/// The exponent of [`Parameters::unit`] for parameters whose sum may overflow.
+const UNIT: i32 = 16;
+
+/// `2^-UNIT` if one of the parameters is near the largest number, otherwise 1.
+fn unit_of<T: Real>(args: &[T]) -> (T, i64) {
+    if huge_above(args, 1000) {
+        (k::<T>(2.0_f64.powi(-UNIT)), i64::from(UNIT))
+    } else {
+        (T::one(), 0)
+    }
+}
+
 /// The parameters of a Jacobi polynomial with their sum, which a caller may know better than
-/// `alpha + beta` gives it.
+/// `alpha + beta` gives it. All are multiples of `unit = 2^-shift`, which is 1 except where a sum of
+/// two parameters may overflow.
 #[derive(Clone, Copy)]
 pub(crate) struct Parameters<T> {
     alpha: T,
@@ -250,27 +268,35 @@ pub(crate) struct Parameters<T> {
     sum: T,
     /// `alpha + beta + 2`, which may be tiny
     sum2: T,
+    unit: T,
+    shift: i64,
 }
 
 impl<T: Real> Parameters<T> {
     pub(crate) fn new(alpha: T, beta: T) -> Self {
-        let one = T::one();
+        let (unit, shift) = unit_of(&[alpha, beta]);
+        let (alpha, beta) = (alpha * unit, beta * unit);
         Parameters {
             alpha,
             beta,
             sum: alpha + beta,
-            sum2: (alpha + one) + (beta + one),
+            sum2: (alpha + unit) + (beta + unit),
+            unit,
+            shift,
         }
     }
 
     /// `alpha = p - q`, `beta = q - 1`. For a large `q` the difference loses digits of `p`.
     pub(crate) fn shifted(p: T, q: T) -> Self {
-        let one = T::one();
+        let (unit, shift) = unit_of(&[p, q]);
+        let (p, q) = (p * unit, q * unit);
         Parameters {
             alpha: p - q,
-            beta: q - one,
-            sum: p - one,
-            sum2: p + one,
+            beta: q - unit,
+            sum: p - unit,
+            sum2: p + unit,
+            unit,
+            shift,
         }
     }
 
@@ -292,38 +318,68 @@ impl<T: Real> Parameters<T> {
             ..self
         }
     }
+
+    /// `alpha` and `beta` themselves, which may be infinite.
+    fn values(self) -> (T, T) {
+        if self.shift == 0 {
+            (self.alpha, self.beta)
+        } else {
+            let e = self.shift as i32;
+            let value = |a: T| {
+                let v = ldexp(a, e);
+                if v.is_nan() {
+                    // The scaling of the low word overflowed.
+                    k::<T>(ldexp(a.approx_f64(), e))
+                } else {
+                    v
+                }
+            };
+            (value(self.alpha), value(self.beta))
+        }
+    }
+
+    /// `C(n + alpha, n)`
+    fn binom(self, n: i64) -> Sc<T> {
+        let (one, a1) = (T::one(), self.alpha + self.unit);
+        if self.shift == 0 {
+            return binom_degree(k::<T>(n as f64), a1);
+        }
+        let mut s = Sc { m: one, e: 0 };
+        for j in 1..=n {
+            let g = k::<T>(j as f64);
+            let m = ((g - one) * self.unit + a1) / g;
+            s = normalized(product(s, normalized(Sc { m, e: self.shift })));
+        }
+        s
+    }
 }
 
 /// `P_n^(alpha,beta)` by DLMF 18.5.7, the powers of `z`.
 fn jacobi_sum_at_end<T: Real>(n: i64, q: Parameters<T>, z: T, w: T) -> Sum<T> {
-    let (one, nt) = (T::one(), k::<T>(n as f64));
-    let (a1, x) = (q.alpha + one, w - z);
-    let b = nt - one + q.sum2;
+    let (one, nt, u) = (T::one(), k::<T>(n as f64), q.unit);
+    let (a1, b) = (q.alpha + u, (nt - one) * u + q.sum2);
+    // `x / (2 z)`; `x` itself may overflow for the shifted polynomial.
+    let x2z = (quotient(&[w], &[z]).value() - one) / two::<T>();
     Sum::new(
-        binom_degree(nt, a1),
+        q.binom(n),
         n,
-        |j| quotient(&[(j - nt) / (j + one) * div(b + j, a1 + j), z], &[]),
-        |j| {
-            Some(if j == T::zero() {
-                j
-            } else {
-                -j * x / (two::<T>() * z)
-            })
-        },
+        |j| quotient(&[(j - nt) / (j + one), b + j * u, z], &[a1 + j * u]),
+        |j| Some(if j == T::zero() { j } else { -j * x2z }),
     )
 }
 
 /// `P_n^(alpha,beta)` by DLMF 18.5.8, `sum_m C(n + alpha, m) C(n + beta, n - m) (-z)^(n-m) w^m`, for
 /// `z != 0`.
-fn jacobi_sum_between<T: Real>(n: i64, alpha: T, beta: T, z: T, w: T) -> Sum<T> {
-    let (one, nt) = (T::one(), k::<T>(n as f64));
-    let (r, hx) = (w / z, (w - z) / two::<T>());
+fn jacobi_sum_between<T: Real>(n: i64, q: Parameters<T>, z: T, w: T) -> Sum<T> {
+    let (one, nt, u) = (T::one(), k::<T>(n as f64), q.unit);
+    let (r, hx) = (w / z, w / two::<T>() - z / two::<T>());
     Sum::new(
-        times_power(binom_degree(nt, beta + one), -z, n),
+        times_power(q.mirrored().binom(n), -z, n),
         n,
         |m| {
-            let f = -(nt + alpha - m) / (m + one) * div(nt - m, beta + one + m);
-            quotient(&[f, r], &[])
+            // `n - m` first: `n + alpha` would round an `alpha` next to an integer.
+            let up = q.alpha + (nt - m) * u;
+            quotient(&[-up / (m + one), nt - m, r], &[q.beta + u + m * u])
         },
         |m| Some(hx * (m / w - (nt - m) / z)),
     )
@@ -333,8 +389,8 @@ fn jacobi_sum_between<T: Real>(n: i64, alpha: T, beta: T, z: T, w: T) -> Sum<T> 
 /// `-1`: neither is in `[-n, -1]` and `2 n + alpha + beta < 0`. No divisor of the recurrence
 /// vanishes then, and `P_n` is its dominant solution for `x >= 0`.
 fn stable_below<T: Real>(n: i64, q: Parameters<T>) -> bool {
-    let nt = k::<T>(n as f64);
-    let outside = |a: T| a > -T::one() || a < -nt;
+    let nt = k::<T>(n as f64) * q.unit;
+    let outside = |a: T| a > -q.unit || a < -nt;
     outside(q.alpha) && outside(q.beta) && two::<T>() * nt + q.sum < T::zero()
 }
 
@@ -356,10 +412,17 @@ fn symmetric_from_zero<T: Real>(n: i64, a: T, x: T) -> Sc<T> {
 
 /// [`jacobi`] for `z <= w`, a parameter below `-1` and no parameter that is an integer in `[-n, -1]`.
 fn jacobi_below<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
-    let Parameters { alpha, beta, .. } = q;
+    let (alpha, beta) = q.values();
     let far = |a: T| a.approx_f64() < FAR_BELOW;
-    if alpha == beta && x.abs() < T::one() {
+    // Towards `x = 1` the polynomial may be much smaller than at 0, for an `alpha` next to `-1`.
+    let limit = if far(alpha) { 1.0 } else { 0.5 };
+    if alpha == beta && x.abs().approx_f64() < limit {
         return symmetric_from_zero(n, alpha, x);
+    }
+    let near_zero = x.abs().approx_f64() < MIDDLE;
+    let middle = |largest| jacobi_middle_checked(n, q, x, largest);
+    if let Some(p) = near_zero.then(|| middle(MIDDLE_ERROR)).flatten() {
+        return p;
     }
     if z != T::zero() && (n <= SUM_MAX || far(alpha) || far(beta)) {
         let (f, accurate) = best_sum(&[
@@ -368,7 +431,7 @@ fn jacobi_below<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
                 if z.abs().approx_f64() < 2.0_f64.powi(-300) {
                     jacobi_sum_at_end(n, q, z, w)
                 } else {
-                    jacobi_sum_between(n, alpha, beta, z, w)
+                    jacobi_sum_between(n, q, z, w)
                 }
             },
             &|| jacobi_sum_at_end(n, q, z, w),
@@ -381,7 +444,10 @@ fn jacobi_below<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
             },
         ]);
         // For `x > 1` only the end `x = 1` can be the start of the continuation.
-        if accurate || (far(alpha) && (far(beta) || z < T::zero())) {
+        if accurate || q.shift != 0 || (far(alpha) && (far(beta) || z < T::zero())) {
+            if f.m.is_nan() {
+                return middle(LARGEST_MIDDLE_ERROR).unwrap_or(f);
+            }
             return f;
         }
     }
@@ -397,41 +463,100 @@ fn jacobi_below<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
     }
 }
 
+/// Whether [`jacobi_middle`] is accurate at every degree: for `alpha`, `beta > -1`, and also closely
+/// below `-1`, where it is continuous. There `alpha + beta + 2` must not cancel, because it is a divisor.
+fn middle_is_stable<T: Real>(q: Parameters<T>) -> bool {
+    let above = |by: f64| {
+        let least = -q.unit * k::<T>(1.0 + by);
+        q.alpha > least && q.beta > least
+    };
+    above(0.0) || (above(0.015625) && (q.alpha - q.beta).abs() < q.sum2.abs() * k::<T>(8.0))
+}
+
 /// Where `abs(x)` is below this, a recurrence in `x` itself is used: `1 - x` rounds `x`.
 const MIDDLE: f64 = 0.25;
 
-/// `P_n^(alpha,beta)(x)` for `alpha`, `beta > -1` by DLMF 18.9.2, with the divisors formed from
-/// `(alpha + 1) + (beta + 1)`, which may be tiny.
-fn jacobi_middle<T: Real, const HUGE: bool>(n: i64, q: Parameters<T>, x: T) -> Sc<T> {
-    let one = T::one();
+/// The coefficients `(a, b)` of `P_(j+1) = a P_j - b P_(j-1)` by DLMF 18.9.2, for `unit^j P_j`, with the
+/// divisors formed from `(alpha + 1) + (beta + 1)`, which may be tiny.
+fn middle_step<T: Real, const HUGE: bool>(q: Parameters<T>, x: T, j: T) -> (T, T) {
+    let (one, u) = (T::one(), q.unit);
     let Parameters { alpha, beta, .. } = q;
     let (s, sum, difference) = (q.sum2, q.sum, alpha - beta);
-    recur(n, one, (difference + mul(s, x)) / two::<T>(), |j, pm, p| {
-        let t = two::<T>() * (j - one) + s;
-        let (slope, shift, back) = if HUGE {
-            // Ratios first: the products of two large parameters overflow.
-            let (j1, m) = (j + one, (j - one) + s);
-            let half = (t + one) / (two::<T>() * j1);
-            let slope = mul(half * div(t + two::<T>(), m), x);
-            let shift = half * div(difference, m) * div(sum, t);
-            let back = div(j + alpha, m) * div(j + beta, t) * ((t + two::<T>()) / j1);
-            (slope, shift, back)
+    let t = two::<T>() * (j - one) * u + s;
+    if HUGE {
+        // Ratios first: the products of two large parameters overflow.
+        let (j1, j, m) = (j + one, j * u, (j - one) * u + s);
+        let (half, t2) = ((t + u) / (two::<T>() * j1), t + two::<T>() * u);
+        let slope = mul(half * div(t2, m), x);
+        let shift = half * div(difference, m) * div(sum, t);
+        let back = div(j + alpha, m) * div(j + beta, t) * (t2 / j1) * u;
+        return (slope + shift, back);
+    }
+    let r = one / (two::<T>() * (j + one) * ((j - one) + s));
+    let slope = mul((t + one) * (t + two::<T>()) * r, x);
+    let shift = (t + one) * r * difference * (sum / t);
+    let back = two::<T>() * r * (j + alpha) * ((j + beta) / t) * (t + two::<T>());
+    (slope + shift, back)
+}
+
+/// `P_n^(alpha,beta)(x)` by the recurrence of [`middle_step`].
+fn jacobi_middle<T: Real, const HUGE: bool>(n: i64, q: Parameters<T>, x: T) -> Sc<T> {
+    let first = ((q.alpha - q.beta) + mul(q.sum2, x)) / two::<T>();
+    let mut r = recur(n, T::one(), first, |j, pm, p| {
+        let (a, b) = middle_step::<T, HUGE>(q, x, j);
+        mul(a, p) - mul(b, pm)
+    });
+    r.e += n * q.shift;
+    r
+}
+
+/// Largest bound of the error of [`jacobi_middle`], in units of the last place, with which it is used at
+/// once where the recurrence may be unstable.
+const MIDDLE_ERROR: f64 = 256.0;
+
+/// The same where the result would be NaN otherwise. The bound is `1e-10` for `f64`; the error is usually
+/// much smaller.
+const LARGEST_MIDDLE_ERROR: f64 = (1_u32 << 20) as f64;
+
+/// [`jacobi_middle`] with a bound of its rounding error: `None` where that is not small. For a small
+/// `x` the recurrence may be accurate up to `n` although `alpha` or `beta` is below `-1`.
+fn jacobi_middle_checked<T: Real>(n: i64, q: Parameters<T>, x: T, largest: f64) -> Option<Sc<T>> {
+    let s = q.sum2.approx_f64().abs();
+    let first = ((q.alpha - q.beta) + mul(q.sum2, x)) / two::<T>();
+    // The terms, and bounds of their errors over the rounding unit.
+    let (mut pm, mut p) = (1.0, first.approx_f64());
+    let (mut em, mut e) = (0.0, 2.0 * p.abs());
+    for j in 1..n {
+        let j = k::<T>(j as f64);
+        let (a, b) = middle_step::<T, true>(q, x, j);
+        let (a, b) = (a.approx_f64(), b.approx_f64());
+        // The divisors are `j - 1 + s` and `2 (j - 1) + s`.
+        let i = (j - T::one()) * q.unit;
+        let near = |d: T| s / (d + q.sum2).approx_f64().abs();
+        let rounding = 4.0 + near(i) + near(two::<T>() * i);
+        let next = a * p - b * pm;
+        let size = (a * p).abs() + (b * pm).abs();
+        let error = a.abs() * e + b.abs() * em + rounding * size;
+        (pm, p, em, e) = (p, next, e, error);
+        let big = p.abs().max(pm.abs());
+        if !(e.is_finite() && big > 0.0) {
+            return None;
+        }
+        (pm, p, em, e) = (pm / big, p / big, em / big, e / big);
+    }
+    (e <= largest * p.abs()).then(|| {
+        if huge(&[q.alpha, q.beta]) {
+            jacobi_middle::<T, true>(n, q, x)
         } else {
-            let r = one / (two::<T>() * (j + one) * ((j - one) + s));
-            (
-                mul((t + one) * (t + two::<T>()) * r, x),
-                (t + one) * r * difference * (sum / t),
-                two::<T>() * r * (j + alpha) * ((j + beta) / t) * (t + two::<T>()),
-            )
-        };
-        mul(slope + shift, p) - mul(back, pm)
+            jacobi_middle::<T, false>(n, q, x)
+        }
     })
 }
 
 /// `P_n^(alpha,beta)` over its value at `z = 0`, by the recurrence of the differences.
 fn jacobi_differences<T: Real, const HUGE: bool>(n: i64, q: Parameters<T>, z: T) -> Sc<T> {
-    let (one, ab) = (T::one(), q.sum);
-    let (a1, beta) = (q.alpha + one, q.beta);
+    let (one, u) = (T::one(), q.unit);
+    let (a1, beta) = (q.alpha + u, q.beta);
     differences::<T, HUGE>(n, |j| {
         if j == T::zero() {
             let first = if HUGE {
@@ -444,19 +569,23 @@ fn jacobi_differences<T: Real, const HUGE: bool>(n: i64, q: Parameters<T>, z: T)
             };
             return (first, T::zero());
         }
-        let t = two::<T>() * j + ab;
         if HUGE {
-            let f = -div(t + one, j + a1) * div(t + two::<T>(), j + ab + one);
-            let b = div(j, j + a1) * div(j + beta, j + ab + one) * div(t + two::<T>(), t);
-            return (quotient(&[f, z], &[]), b);
+            let m = (j - one) * u + q.sum2;
+            let t = two::<T>() * (j - one) * u + q.sum2;
+            let (j, t2) = (j * u, t + two::<T>() * u);
+            let a = quotient(&[-(t + u), t2, z], &[j + a1, m]);
+            let b = div(j, j + a1) * div(j + beta, m) * div(t2, t);
+            return (a, b);
         }
-        let den = (j + a1) * (j + ab + one);
+        // `alpha + beta` would round two parameters next to -1.
+        let (t, m) = (two::<T>() * (j - one) + q.sum2, (j - one) + q.sum2);
+        let den = (j + a1) * m;
         (
             Sc {
                 m: -(t + one) * (t + two::<T>()) / den * z,
                 e: 0,
             },
-            j / (j + a1) * ((j + beta) / (j + ab + one)) * ((t + two::<T>()) / t),
+            j / (j + a1) * ((j + beta) / m) * ((t + two::<T>()) / t),
         )
     })
 }
@@ -464,7 +593,7 @@ fn jacobi_differences<T: Real, const HUGE: bool>(n: i64, q: Parameters<T>, z: T)
 /// `P_n^(alpha,beta)(x)` for finite arguments and `n >= 0`, as a scaled value.
 pub(crate) fn jacobi<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
     let one = T::one();
-    let Parameters { alpha, beta, .. } = q;
+    let (alpha, beta) = q.values();
     if n == 0 {
         return Sc { m: one, e: 0 };
     }
@@ -472,9 +601,18 @@ pub(crate) fn jacobi<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<
         // P_n^(a,b)(-x) = (-1)^n P_n^(b,a)(x)
         return alternate(n, jacobi(n, q.mirrored(), -x, w, z));
     }
+    let size = x.approx_f64().abs();
+    if alpha == beta && size > 0.0 && size < 2.0_f64.powi(-900) && !huge_above(&[alpha], 600) {
+        // An even degree is constant here and an odd one is linear in `x`: keep the terms in the normal
+        // range.
+        let x = ldexp(x, 400);
+        let mut r = jacobi(n, q, x, z, w);
+        r.e -= if n % 2 == 0 { 0 } else { 400 };
+        return r;
+    }
     // For `alpha = beta` an odd degree is proportional to `x`, which `z` and `w` do not resolve near 0.
     // The recurrence keeps the parity, and in the second case all its terms have the same sign.
-    if (alpha > -one && beta > -one && x.abs().approx_f64() < MIDDLE)
+    if (middle_is_stable(q) && x.abs().approx_f64() < MIDDLE)
         || (alpha == beta && alpha < -one && x.abs() < one && stable_below(n, q))
     {
         return if huge(&[alpha, beta]) {
@@ -485,30 +623,58 @@ pub(crate) fn jacobi<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<
     }
     if let Some(m) = negative_integer(alpha, n) {
         let r = jacobi(n - m, q.negated_alpha(), x, z, w);
-        return product(binom_ratio_power(n, beta, m, -z), r);
+        return product(binom_ratio_power(n, q, m, -z), r);
     }
     if let Some(m) = negative_integer(beta, n) {
         let r = jacobi(n - m, q.mirrored().negated_alpha().mirrored(), x, z, w);
-        return product(binom_ratio_power(n, alpha, m, w), r);
+        return product(binom_ratio_power(n, q.mirrored(), m, w), r);
     }
-    let (a1, nt) = (alpha + one, k::<T>(n as f64));
-    let s = q.sum2;
     if n == 1 {
+        let (a1, s) = (q.alpha + q.unit, q.sum2);
         let m = a1 - mul(s, z);
-        if m.approx_f64().is_finite() {
-            return Sc { m, e: 0 };
-        }
-        return sum(Sc { m: a1, e: 0 }, quotient(&[-s, z], &[]));
+        let mut r = if m.approx_f64().is_finite() {
+            Sc { m, e: 0 }
+        } else {
+            sum(Sc { m: a1, e: 0 }, quotient(&[-s, z], &[]))
+        };
+        r.e += q.shift;
+        return r;
     }
     if (alpha < -one || beta < -one) && !stable_below(n, q) {
         return jacobi_below(n, q, x, z, w);
     }
-    let p = if huge(&[alpha, beta, x]) {
+    // `1 / (alpha + 1)` may overflow.
+    let tiny = (q.alpha + q.unit).approx_f64().abs() < 2.0_f64.powi(-250);
+    let p = if tiny || huge(&[alpha, beta, x]) {
         jacobi_differences::<T, true>(n, q, z)
     } else {
         jacobi_differences::<T, false>(n, q, z)
     };
-    product(binom_degree(nt, a1), p)
+    product(q.binom(n), p)
+}
+
+/// `C_n^(alpha)(x)` for an `alpha` near the largest number, where `2 alpha` may
+/// overflow, by the recurrence of `unit^j C_j`.
+pub(crate) fn gegenbauer_largest<T: Real>(n: i64, alpha: T, x: T) -> Option<Sc<T>> {
+    let (one, (u, shift)) = (T::one(), unit_of(&[alpha]));
+    if shift == 0 {
+        return None;
+    }
+    let a2 = two::<T>() * (alpha * u);
+    if x.abs() > one && n >= 1 {
+        // `(2 alpha x)^n / n!` dominates.
+        let m = normalized(Sc { m: a2, e: shift });
+        let m = product(m, normalized(Sc { m: x, e: 0 }));
+        let sign = if n % 2 == 0 { m.m.abs() } else { m.m };
+        // From the second degree on it is above `2^2000 / n!`, an overflow.
+        return Some(if n == 1 { m } else { Sc { m: sign, e: 3000 } });
+    }
+    let mut r = recur(n, one, mul(a2, x), |j, pm, p| {
+        let slope = mul(two::<T>() * j * u + a2, x);
+        (mul(slope, p) - mul(((j - one) * u + a2) * u, pm)) / (j + one)
+    });
+    r.e += n * shift;
+    Some(r)
 }
 
 /// `C_n^(alpha)(x)` for `alpha = 1/2 - m` and `2 m <= n`, where it has a zero of order `m` at

@@ -91,6 +91,9 @@ fn overflow_is_a_signed_infinity<T: tsci_specials::Real>() {
     assert_eq!(jacobi(10, -1e5, 1.75e300, -1e-30), f64::INFINITY);
     assert_eq!(jacobi(1, 1.75e100, -1e300, -1e200), f64::INFINITY);
     assert_eq!(jacobi(21, -1e300, -1e300, -1e200), f64::INFINITY);
+    assert_eq!(jacobi(3, -3.2, -1.2e308, 0.3), f64::INFINITY);
+    assert_eq!(gegenbauer(3, -1.7e308, 1e100), f64::NEG_INFINITY);
+    assert_eq!(gegenbauer(1, -1.2e308, 3.0), f64::NEG_INFINITY);
     assert_eq!(gegenbauer(5, -1e200, 0.9999999999999999), f64::NEG_INFINITY);
     let sh_jacobi = |n, p, q, x| tsci_specials::eval_sh_jacobi_int(n, t(p), t(q), t(x));
     assert_eq!(sh_jacobi(5, -9.5, 1e100, 1e150).approx_f64(), f64::INFINITY);
@@ -114,4 +117,28 @@ fn overflow_is_a_signed_infinity_f64() {
 #[test]
 fn overflow_is_a_signed_infinity_df64() {
     overflow_is_a_signed_infinity::<xprec::Df64>();
+}
+
+/// Where the sums cancel, the recurrence is used if its error bound is below 2^20 units of the last place.
+/// The reference is from mpmath.
+#[test]
+fn recurrence_with_an_error_bound_replaces_nan() {
+    let (n, a, b, x) = (
+        39,
+        -16.205723799948338,
+        -14.46556758432709,
+        0.0018629798386009533,
+    );
+    let hi = 2.2034620598316535e-8;
+    let v = tsci_specials::eval_jacobi_int(n, a, b, x);
+    assert!(((v - hi) / hi).abs() < 2.0_f64.powi(20 - 53), "{v:e}");
+    #[cfg(feature = "xprec")]
+    {
+        use xprec::Df64;
+        let lo = 8.870689787508547e-25;
+        let d = |x: f64| Df64::from(x);
+        let v = tsci_specials::eval_jacobi_int(n, d(a), d(b), d(x));
+        let error = ((v.hi() - hi) + (v.lo() - lo)) / hi;
+        assert!(error.abs() < 2.0_f64.powi(20 - 104), "{error:e}");
+    }
 }

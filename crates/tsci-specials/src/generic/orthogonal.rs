@@ -161,6 +161,9 @@ pub(crate) fn gegenbauer<T: Real>(n: i64, alpha: T, x: T) -> T {
     if alpha == T::zero() || n < 0 {
         return T::zero();
     }
+    if let Some(r) = orthogonal_integer::gegenbauer_largest(n, alpha, x) {
+        return r.value();
+    }
     let a2 = two::<T>() * alpha;
     // For a large `-α` the polynomial is the dominant solution of the recurrence, and the methods for
     // `α <= -1/2` would need steps of the size `1 / α`.

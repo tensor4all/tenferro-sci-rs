@@ -155,7 +155,7 @@ def reference(name, n, args):
         if name == "eval_sh_jacobi_int":
             size[0] = size[1] = max(size[0], size[1], 1)
         moves = [(i,) for i in range(len(x))]
-        if name == "eval_jacobi_int" and x[0] == x[1] < -1:
+        if name == "eval_jacobi_int" and x[0] == x[1] and (x[0] < -1 or 0 < abs(x[2]) < 1e-250):
             # Equal parameters move together: the polynomial stays even or odd, as in the code.
             moves = [(0, 1), (2,)]
         for move in moves:
@@ -285,6 +285,19 @@ def cases():
         (3, -1.5, 1e-20), (5, -20.5, -1e-30), (5, -1e50, -1e-30), (21, -20.5, 1e-8), (21, -20.5, 1e-200), (41, -20.5, 1e-20),
         (40, -9.5, 1e-3), (65, -1.0000000001, 1e-20), (101, -7.99, -0.02), (301, -60.25, 0.02), (301, -30.75, -0.7),
         (41, -60.25, 0.99), (21, -1e6, 0.3))]
+    # Next to -1 the polynomial is small at x = 1 only.
+    out += [("eval_jacobi_int", n, (a, a, x)) for n, a, x in (
+        (2, -1 - 2.0**-52, 1 - 2.0**-53), (3, -1 - 2.0**-40, 1 - 2.0**-45), (2, -1 - 2.0**-52, 0.5), (8, -1 - 2.0**-30, -0.999))]
+    # The sum of the parameters, or twice a parameter, is above the largest number.
+    out += [("eval_jacobi_int", n, a) for n, a in ((1, (1.2e308, 1.2e308, 0.125)), (2, (1.2e308, 1.2e308, 0.0)), (1, (-1.2e308, -1.5e308, 0.75)))]
+    out += [("eval_sh_jacobi_int", n, a) for n, a in ((2, (1.2e308, -1.2e308, 0.3)), (3, (-1.7e308, 1.7e308, 0.3)), (2, (1.7e308, -3.3, 0.3)), (1, (1.2e308, 1.2e308, 1.5e308)))]
+    # Two different parameters next to -1, an alpha + 1 of 5e-324, and a small x where the recurrence is stable.
+    out += [("eval_jacobi_int", n, a) for n, a in (
+        (13, (-9.5, -1 - 2.0**-44, -1 + 2.0**-47)), (5, (-1 + 2.0**-50, -1 - 2.0**-49, 5e-18)), (70, (-1 + 2.0**-50, -1 + 2.0**-51, 0.59)),
+        (20, (-1 - 2.0**-32, -1 + 2.0**-32, -1 + 2.0**-33)), (20, (-12.7, -12.6, 1e-160)))]
+    out += [("eval_jacobi_int", n, (a, a, x)) for n, a, x in ((21, 40.5, 1e-300), (3, 1e160, 1e-300), (21, 1e15, 1e-290))]
+    out += [("eval_sh_jacobi_int", 2, (5e-324, 5e-324, 0.3)), ("eval_sh_jacobi_int", 4, (-9 + 2.0**-49, 5e-324, 0.3))]
+    out += [("eval_gegenbauer_int", 1, (1.2e308, 0.125)), ("eval_gegenbauer_int", 2, (1.2e308, 0.0))]
     return out
 
 
