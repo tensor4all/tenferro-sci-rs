@@ -31,6 +31,7 @@ pub(crate) mod gen_harmonic;
 pub(crate) mod hyp0f1;
 pub(crate) mod hyp1f1;
 pub(crate) mod hyp2f1;
+mod hyp2f1_precise;
 pub(crate) mod hyperu;
 mod hyperu_near_integer;
 pub(crate) mod kelvin;

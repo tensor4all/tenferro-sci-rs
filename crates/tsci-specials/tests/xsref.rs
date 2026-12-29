@@ -521,7 +521,7 @@ fn df64_matches_mpmath_on_hyp_xsref_points() {
     for name in HYP_NAMES {
         let function = if name == "hyperu" { "hyperu" } else { "hyp2f1" };
         let mut fails = vec![];
-        let (mut worst, mut fallbacks, mut compared) = (0.0_f64, 0, 0usize);
+        let (mut worst, mut compared) = (0.0_f64, 0usize);
         let rows = xsref_rows(name);
         // Every row with an mpmath value has its scale, and is compared: `xsf_skips` is about
         // xsref's `desired` column, not about mpmath's value.
@@ -556,16 +556,6 @@ fn df64_matches_mpmath_on_hyp_xsref_points() {
                     tol,
                 });
             };
-            if common_hyp::df64_fallback(function, &r.args).is_some() {
-                fallbacks += 1;
-                let k = eval::<f64>(name, &r.args);
-                let same = got.lo() == 0.0
-                    && (got.approx_f64().to_bits() == k.to_bits() || (got.is_nan() && k.is_nan()));
-                if !same {
-                    fail(&mut fails, f64::INFINITY);
-                }
-                continue;
-            }
             if !d.0.is_finite() {
                 // An infinite (or NaN) mpmath value: the same, exactly.
                 let same = (d.0.is_nan() && got.is_nan()) || got.approx_f64() == d.0;
@@ -591,9 +581,7 @@ fn df64_matches_mpmath_on_hyp_xsref_points() {
             compared == with_mpmath && compared > 0,
             "{name}: {compared} rows compared of {with_mpmath} with an mpmath value"
         );
-        println!(
-            "{name}: Df64 worst error / tolerance {worst:.3}, {compared} rows, {fallbacks} fallback rows"
-        );
+        println!("{name}: Df64 worst error / tolerance {worst:.3}, {compared} rows");
         report.add(name, &fails);
     }
     report.assert_empty("Df64 hypergeometric against mpmath");

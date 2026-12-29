@@ -2379,6 +2379,12 @@ calling the slow generic routine. Upstream: not reported.
   shifted `c + 1` and `c + 2` terms through low-loss series and ODE integration
   (`generic::hyp2f1::hyp2f1_small_c_term_f64`) rather than Cephes or high-cancellation series,
   keeping both positive and negative numerator parameters inside the crate's a priori bound.
+- **`x < -1`, and negative parameters, up to 20** (Cephes `hyp2f1`, #137): the transformations and
+  recurrences cancel without a check. `hyp2f1(9.115724561185608, 8.88898824602451,
+  19.655020785207117, -2.4980662450722506)` is 0.0023500863 where the value is 0.0023500921
+  (2.5e-6; SciPy the same); `hyp2f1(-0.402169, -1.194707, -19.558017, 0.602739)` is 0.94689292 where
+  the value is 0.94689139. On 2,264 random points with `x < -1` 22% exceed
+  `64 2^-52 (scale + m abs(f))`, by up to 1e7.
 - **Next to `x = 1`** (Cephes `hyp2f1`, parameters up to 20): wrong beyond the conditioning of the
   problem, not only at `c - a - b` near an integer. `hyp2f1(-0.025849458313335783,
   -0.03567158816276328, -0.005557246852885348, 0.9999999999999986)` is -1.968 where the value is
@@ -2400,12 +2406,10 @@ calling the slow generic routine. Upstream: not reported.
     with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`), the terminated sum itself for
     such a polynomial with `c` negative (#158: summed in two words, so exact zeros at `x = 1` stay
     zero; every point of the grid above within `64 2^-52 (scale + m abs(f))`) and the oscillating region
-    (`a`, `b` non-integers below `-5`, `x < 0`) routed to them. On the benchmark's random points
-    they return the kernel's value, wrong by more than `1e-2` or not finite, on 0.25% (`Df64`
-    0.18%; 2.00% and 1.87% before the second-run check of the recurrences, Euler's forms, the
-    recurrence in `c` and the integration of the equation): every range of `x` but `0.9 < x < 1`, most often `1/2 < x < 0.9` with large `a` and
-    `b` of opposite signs and `-1 < x < -1/2` with `a` and `b` of the same sign, where every
-    algorithm here fails its check. Stated in the mapping table, a follow-up after this PR.
+    (`a`, `b` non-integers below `-5`, `x < 0`), and with it every `x < -1` and every negative
+    `a`, `b` or `c` (#137), routed to them. Where all of them cancel, the best form of DLMF 15.8.1
+    is summed with the bits it cancels (`generic::hyp2f1_precise`), so that no value on the
+    benchmark's random points is wrong by more than `1e-2`.
   Each is a regression test in `tests/xsf_hypergeometric.rs`
   (`f64_returns_the_correct_value_where_xsf_is_wrong`; the unmodified kernel returns the values listed
   above, which the SciPy column of the data files shows) and a row of `tests/hypergeometric.rs`. The
