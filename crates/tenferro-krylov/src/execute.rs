@@ -13,8 +13,8 @@ use num_complex::Complex64;
 use tenferro_runtime::{ErrorPhase, ExecutionEngine, ExtensionExecutionContext};
 use tenferro_tensor::{DType, Tensor, TensorRead, TensorScalar};
 
-use crate::ops::{Eigsolve, KrylovOp, Linsolve, RequireConverged};
-use crate::vector::host_scalar;
+use crate::ops::{Eigsolve, KrylovOp, Linsolve, Phase, RequireConverged};
+use crate::vector::{host_scalar, host_values};
 use crate::{Error, KrylovScalar, LinearAlgorithm, TensorBasis, TensorVec, Unconverged};
 
 /// The execution context of an operation that carries sub-programs.
@@ -224,27 +224,64 @@ fn solve<S: KrylovScalar>(
             require_converged(op, &own[1..], cx)?;
             Ok(vec![start.vec.into_tensor()])
         }
+        KrylovOp::PhaseFree(_) => Ok(vec![start.vec.into_tensor()]),
+        KrylovOp::RequirePhaseFree(op) => {
+            require_phase_free(op, &start.vec, &own[1], cx)?;
+            Ok(vec![start.vec.into_tensor()])
+        }
     }
 }
 
-/// Fails unless the solve with these convergence data (residual norm,
+/// Fails unless the solve with these convergence data (residual norms,
 /// converged, iterations) converged.
 fn require_converged(
     op: &RequireConverged,
     info: &[TensorRead<'_>],
     cx: &mut SolveContext<'_, '_>,
 ) -> Result<(), Error> {
-    if scalar::<i64>(&info[1], cx)? > 0 {
+    // `count` made both counts from a `usize`.
+    let count = |value: i64| usize::try_from(value).unwrap_or(usize::MAX);
+    let converged = count(scalar(&info[1], cx)?);
+    if converged >= op.requested {
         return Ok(());
     }
+    let norms = cx.backend_mut().to_contiguous_read(info[0].clone())?;
+    let norms: Vec<f64> = host_values(cx.backend_mut(), &norms)?;
     Err(Error::NotConverged {
-        converged: 0,
-        requested: 1,
-        residual_norm: scalar(&info[0], cx)?,
+        converged,
+        requested: op.requested,
+        residual_norm: norms.into_iter().fold(0.0, f64::max),
         tolerance: op.tol,
-        // `count` made it from a `usize`.
-        iterations: usize::try_from(scalar::<i64>(&info[2], cx)?).unwrap_or(usize::MAX),
+        iterations: count(scalar(&info[2], cx)?),
     })
+}
+
+/// How much of a cotangent, relative to its norm, may be the rounding error of
+/// a component that cancels.
+const PHASE_ROUNDING: f64 = 1e-8;
+
+/// Fails if a cotangent `v̄ᵢ`, a column of `cotangent`, has a component along
+/// the phase of `vᵢ`: `components` are the `⟨vᵢ, v̄ᵢ⟩`.
+fn require_phase_free<S: KrylovScalar>(
+    op: &Phase,
+    cotangent: &TensorVec<S>,
+    components: &TensorRead<'_>,
+    cx: &mut SolveContext<'_, '_>,
+) -> Result<(), Error> {
+    let tolerance = op.tol + PHASE_ROUNDING * cotangent.norm_on(cx.backend_mut())?;
+    let components = cx.backend_mut().to_contiguous_read(components.clone())?;
+    let components: Vec<Complex64> = host_values(cx.backend_mut(), &components)?;
+    for (index, component) in components.into_iter().enumerate() {
+        let component = component.im.abs();
+        if component > tolerance {
+            return Err(Error::PhaseDependentCotangent {
+                index,
+                component,
+                tolerance,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The value of a rank-0 operand.

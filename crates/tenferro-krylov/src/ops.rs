@@ -1,5 +1,5 @@
-//! The extension operations `Eigsolve` and `Linsolve`, and the check
-//! `RequireConverged` of their derivatives: payload, identity and shape
+//! The extension operations `Eigsolve` and `Linsolve`, and the checks in their
+//! derivatives: payload, identity and shape
 //! inference. `crate::execute` runs them; `crate::traced` builds the solves,
 //! `crate::ad` their derivatives.
 
@@ -26,16 +26,20 @@ use crate::{LinearAlgorithm, Unconverged};
 /// ```
 pub const KRYLOV_EXTENSION_FAMILY_ID: &str = "tenferro-krylov.solve.v1";
 
-/// One solve, or the check of one. The operands of a solve are the leading
+/// One solve, or a check in the derivative of one. The operands of a solve are the leading
 /// ones, then the parameters `θ`; the captures of the operator follow.
 /// Sub-program 0 is `(x, θ) ↦ A(θ)·x`.
 #[derive(Clone, Debug)]
 pub(crate) enum KrylovOp {
     Eigsolve(Eigsolve),
     Linsolve(Linsolve),
-    /// Emitted by the autodiff rules only.
+    // The autodiff rules alone emit the operations below.
     #[cfg_attr(not(feature = "autodiff"), allow(dead_code))]
     RequireConverged(RequireConverged),
+    #[cfg_attr(not(feature = "autodiff"), allow(dead_code))]
+    PhaseFree(Phase),
+    #[cfg_attr(not(feature = "autodiff"), allow(dead_code))]
+    RequirePhaseFree(Phase),
 }
 
 /// `(x0, θ...) ↦ (values, vectors, residual norms, converged, iterations,
@@ -70,33 +74,57 @@ impl Linsolve {
     }
 }
 
-/// `(y, residual norm, converged, iterations) ↦ y`, or
-/// [`Error::NotConverged`](crate::Error::NotConverged) when the linear solve
-/// with this convergence data did not converge. Linear in `y`.
+/// `(y, residual norms, converged, iterations) ↦ y`, or
+/// [`Error::NotConverged`](crate::Error::NotConverged) when the solve with
+/// this convergence data did not converge. Linear in `y`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RequireConverged {
+    /// The number of results that must have converged.
+    pub(crate) requested: usize,
     /// The absolute tolerance of the solve, for the error.
     pub(crate) tol: f64,
 }
 
 impl RequireConverged {
-    /// The convergence data are outputs `1..INPUTS` of a [`Linsolve`].
     pub(crate) const INPUTS: usize = 4;
 }
 
 impl From<&Linsolve> for RequireConverged {
     fn from(op: &Linsolve) -> Self {
         Self {
+            requested: 1,
             tol: op.algorithm.tol(),
         }
     }
 }
 
+impl From<&Eigsolve> for RequireConverged {
+    fn from(op: &Eigsolve) -> Self {
+        Self {
+            requested: op.howmany,
+            tol: op.algorithm.get_tol(),
+        }
+    }
+}
+
+/// The payload of two operations that return their first operand.
+///
+/// `PhaseFree` is `(V̇, V) ↦ V̇` on the tangent of complex eigenvectors. Its
+/// transpose emits `RequirePhaseFree`, `(V̄, c) ↦ V̄` with `cᵢ = ⟨vᵢ, v̄ᵢ⟩`,
+/// which is [`Error::PhaseDependentCotangent`](crate::Error::PhaseDependentCotangent)
+/// when an `Im cᵢ` is not negligible.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Phase {
+    /// The absolute tolerance of the eigensolve.
+    pub(crate) tol: f64,
+}
+
 impl KrylovOp {
     pub(crate) fn name(&self) -> &'static str {
         match self {
-            Self::Eigsolve(_) => "eigsolve",
-            Self::Linsolve(_) | Self::RequireConverged(_) => "linsolve",
+            Self::Eigsolve(_) | Self::PhaseFree(_) | Self::RequirePhaseFree(_) => "eigsolve",
+            Self::Linsolve(_) => "linsolve",
+            Self::RequireConverged(_) => "derivative of a Krylov solve",
         }
     }
 
@@ -104,7 +132,7 @@ impl KrylovOp {
         match self {
             Self::Eigsolve(op) => op.parameters,
             Self::Linsolve(op) => op.parameters,
-            Self::RequireConverged(_) => 0,
+            Self::RequireConverged(_) | Self::PhaseFree(_) | Self::RequirePhaseFree(_) => 0,
         }
     }
 
@@ -114,6 +142,7 @@ impl KrylovOp {
             Self::Eigsolve(_) => 1,
             Self::Linsolve(op) => op.leading_operands(),
             Self::RequireConverged(_) => RequireConverged::INPUTS,
+            Self::PhaseFree(_) | Self::RequirePhaseFree(_) => 2,
         }
     }
 
@@ -173,7 +202,12 @@ impl KrylovOp {
                 identity[4..].copy_from_slice(&tail);
                 identity
             }
-            Self::RequireConverged(op) => [2, op.tol.to_bits(), 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            Self::RequireConverged(op) => {
+                let requested = op.requested as u64;
+                [2, op.tol.to_bits(), requested, 0, 0, 0, 0, 0, 0, 0, 0]
+            }
+            Self::PhaseFree(op) => [3, op.tol.to_bits(), 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            Self::RequirePhaseFree(op) => [4, op.tol.to_bits(), 0, 0, 0, 0, 0, 0, 0, 0, 0],
         }
     }
 }
@@ -222,14 +256,14 @@ impl ExtensionOp for KrylovOp {
         match self {
             Self::Eigsolve(_) => 6,
             Self::Linsolve(_) => 5,
-            Self::RequireConverged(_) => 1,
+            Self::RequireConverged(_) | Self::PhaseFree(_) | Self::RequirePhaseFree(_) => 1,
         }
     }
 
     fn subprogram_count(&self) -> usize {
         match self {
             Self::Eigsolve(_) | Self::Linsolve(_) => 1,
-            Self::RequireConverged(_) => 0,
+            Self::RequireConverged(_) | Self::PhaseFree(_) | Self::RequirePhaseFree(_) => 0,
         }
     }
 
@@ -278,7 +312,9 @@ impl ExtensionOp for KrylovOp {
                     count(),
                 ]
             }
-            Self::RequireConverged(_) => vec![(dtype, shape)],
+            Self::RequireConverged(_) | Self::PhaseFree(_) | Self::RequirePhaseFree(_) => {
+                vec![(dtype, shape)]
+            }
             Self::Linsolve(_) => vec![
                 (dtype, shape),
                 (DType::F64, vec![]),
@@ -351,6 +387,8 @@ mod tests {
                 unconverged,
             })
         };
+        let require_converged =
+            |requested, tol| KrylovOp::RequireConverged(RequireConverged { requested, tol });
         let ops = [
             eigsolve(2, Which::SmallestReal, lanczos),
             unconverged,
@@ -378,8 +416,13 @@ mod tests {
             linsolve(false, Cg::new(100, 1e-10).into()),
             linsolve(false, Cg::new(101, 1e-10).into()),
             linsolve(false, Cg::new(100, 1e-11).into()),
-            KrylovOp::RequireConverged(RequireConverged { tol: 1e-10 }),
-            KrylovOp::RequireConverged(RequireConverged { tol: 1e-11 }),
+            require_converged(1, 1e-10),
+            require_converged(1, 1e-11),
+            require_converged(2, 1e-10),
+            KrylovOp::PhaseFree(Phase { tol: 1e-10 }),
+            KrylovOp::PhaseFree(Phase { tol: 1e-11 }),
+            KrylovOp::RequirePhaseFree(Phase { tol: 1e-10 }),
+            KrylovOp::RequirePhaseFree(Phase { tol: 1e-11 }),
         ];
         for (i, a) in ops.iter().enumerate() {
             for (j, b) in ops.iter().enumerate() {

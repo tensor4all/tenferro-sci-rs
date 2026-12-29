@@ -30,6 +30,12 @@ thiserror.workspace = true
 tenferro-ad = { workspace = true, default-features = true }
 tenferro-cpu = { workspace = true, default-features = true }
 tenferro-einsum = { workspace = true, features = ["autodiff"] }
+# The dense `eigh`, which the derivatives of `eigsolve` are compared with.
+tenferro-linalg = { workspace = true, default-features = true, features = ["autodiff"] }
+
+[[test]]
+name = "eigsolve_ad"
+required-features = ["autodiff"]
 
 [[test]]
 name = "linsolve_ad"

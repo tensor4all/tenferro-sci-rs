@@ -7,35 +7,30 @@
 //!   from the solves: `1e-7` absolute, and `1e-6` for the difference of a gradient;
 //! * `⟨x̄, J·v⟩ = ⟨Jᴴ·x̄, v⟩` compares two solves: `1e-11`.
 
+#[path = "common/ad.rs"]
+mod ad;
 mod common;
 
-use std::error::Error as StdError;
-
-use common::{tensor, vector, TestScalar};
+use ad::{
+    assert_close, dtype, entries, freeze, inner, krylov_error, moved, real_and_complex, run,
+    scalars, values, zeros, Data,
+};
+use common::{tensor, TestScalar};
 use num_complex::Complex64;
 use tenferro_ad::semantic_transform::SemanticAdProgram;
 use tenferro_ad::AdContext;
-use tenferro_cpu::CpuEngine;
 use tenferro_krylov::{
     Cg, Error, Gmres, KrylovOperator, LinearAlgorithm, LinsolveOptions, TracedKrylovOps,
-    Unconverged, Which,
+    Unconverged,
 };
-use tenferro_runtime::program::{
-    FrozenProgram, ProgramImport, ProgramInputSpec, SemanticProgramBuilder, Subprogram,
-};
-use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext};
-use tenferro_tensor::{DType, Tensor, TensorRead, TensorScalar};
+use tenferro_runtime::program::FrozenProgram;
+use tenferro_runtime::TraceContext;
+use tenferro_tensor::{DType, Tensor};
 
 /// `x` is an `N × COLUMNS` matrix, so that its inner product runs over two axes.
 const N: usize = 4;
 const COLUMNS: usize = 2;
 const TOL: f64 = 1e-13;
-
-type Data = Vec<Complex64>;
-
-fn dtype<S: TestScalar>() -> DType {
-    <S as TensorScalar>::dtype()
-}
 
 fn ad_context() -> AdContext {
     AdContext::builder()
@@ -132,48 +127,12 @@ impl Problem {
     }
 }
 
-/// The recorded program with its captures as inputs.
-fn freeze(recorded: &Subprogram) -> FrozenProgram {
-    let program = recorded.program();
-    let mut builder = SemanticProgramBuilder::new();
-    let input_map: Vec<_> = program
-        .inputs()
-        .iter()
-        .map(|&input| {
-            let metadata = program.value_metadata(input).unwrap().clone();
-            let spec = ProgramInputSpec::from_metadata(metadata);
-            (input, builder.input(spec).unwrap())
-        })
-        .collect();
-    let imported = builder
-        .import(ProgramImport {
-            program,
-            bindings: None,
-            roots: program.outputs(),
-            input_map: &input_map,
-        })
-        .unwrap();
-    builder.finish(imported.roots()).unwrap()
-}
-
 /// `true` for the output of [`Problem::program`], `false` for the residual norm.
 const OUTPUT: [bool; 2] = [true, false];
 
 // ---------------------------------------------------------------------------------------------
 // Data
 // ---------------------------------------------------------------------------------------------
-
-fn entries<S: TestScalar>(len: usize, seed: u64) -> Data {
-    vector::<S>(len, seed).iter().map(|x| x.to_c()).collect()
-}
-
-fn scalars<S: TestScalar>(data: &[Complex64]) -> Vec<S> {
-    data.iter().map(|&x| S::from_c(x)).collect()
-}
-
-fn zeros(len: usize) -> Data {
-    vec![Complex64::ZERO; len]
-}
 
 /// An `N × N` matrix with entries of at most `1/2`: the operators stay well conditioned, and their
 /// dependence on `θ` and the capture is not negligible.
@@ -192,30 +151,6 @@ fn base<S: TestScalar>(problem: Problem) -> Vec<Data> {
     point
 }
 
-fn moved(point: &[Data], direction: &[Data], step: f64) -> Vec<Data> {
-    let pairs = point.iter().zip(direction);
-    pairs
-        .map(|(p, d)| p.iter().zip(d).map(|(p, d)| p + d * step).collect())
-        .collect()
-}
-
-/// `⟨u, v⟩`, conjugating `u`.
-fn inner(u: &[Data], v: &[Data]) -> Complex64 {
-    let pairs = u.iter().flatten().zip(v.iter().flatten());
-    pairs.map(|(u, v)| u.conj() * v).sum()
-}
-
-#[track_caller]
-fn assert_close(actual: &[Data], expected: &[Data], tolerance: f64) {
-    assert_eq!(actual.len(), expected.len());
-    for (k, (actual, expected)) in actual.iter().zip(expected).enumerate() {
-        assert_eq!(actual.len(), expected.len(), "#{k}");
-        for (a, e) in actual.iter().zip(expected) {
-            assert!((a - e).norm() <= tolerance, "#{k}: {a} is not {e}");
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Runs
 // ---------------------------------------------------------------------------------------------
@@ -224,16 +159,6 @@ fn try_run<S: TestScalar>(
     program: &FrozenProgram,
     inputs: &[Data],
 ) -> tenferro_runtime::Result<Vec<Tensor>> {
-    let mut engine = CpuEngine::serial();
-    let mut builder = Runtime::builder();
-    builder
-        .register_engine(tenferro_cpu::runtime_engine_registration(&engine).unwrap())
-        .unwrap();
-    let id = tenferro_cpu::runtime_engine_id().unwrap();
-    builder
-        .install_extension_module(tenferro_krylov::extension_module::<CpuEngine>(id).unwrap())
-        .unwrap();
-    let runtime = builder.build().unwrap();
     let tensors: Vec<_> = inputs
         .iter()
         .map(|data| {
@@ -244,19 +169,7 @@ fn try_run<S: TestScalar>(
             tensor(shape, scalars::<S>(data))
         })
         .collect();
-    let reads: Vec<_> = tensors.iter().map(TensorRead::from_tensor).collect();
-    let compiled = GraphCompiler::new().compile_frozen_program(program)?;
-    let prepared = runtime.prepare(&compiled, &reads, &[engine.target()])?;
-    let outputs = runtime.run(&mut [&mut engine], &prepared, &reads)?;
-    outputs
-        .into_iter()
-        .map(|output| Ok(output.into_tensor(&mut engine)?))
-        .collect()
-}
-
-fn values<S: TestScalar>(tensor: &Tensor) -> Data {
-    let values = tensor.as_slice::<S>().unwrap();
-    values.iter().map(|x| x.to_c()).collect()
+    run(program, &tensors)
 }
 
 /// The derivative outputs that exist.
@@ -284,14 +197,6 @@ fn central_difference<S: TestScalar>(
         .into_iter()
         .map(|data| data.into_iter().map(|x| x / (2.0 * STEP)).collect())
         .collect()
-}
-
-/// The krylov error inside a failed run.
-fn krylov_error(error: &tenferro_runtime::Error) -> &Error {
-    error
-        .source()
-        .and_then(|source| source.downcast_ref::<Error>())
-        .unwrap_or_else(|| panic!("no tenferro_krylov::Error in {error:?}"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -449,17 +354,6 @@ fn a_zero_operator_has_the_identity_as_derivative<S: TestScalar>() {
     assert!(vjp.derivative_output_indices().iter().all(Option::is_none));
 }
 
-macro_rules! real_and_complex {
-    ($($name:ident),* $(,)?) => {
-        mod real {
-            $(#[test] fn $name() { super::$name::<f64>(); })*
-        }
-        mod complex {
-            $(#[test] fn $name() { super::$name::<num_complex::Complex64>(); })*
-        }
-    };
-}
-
 real_and_complex!(
     jvp_matches_finite_differences,
     vjp_is_the_adjoint_of_jvp,
@@ -529,28 +423,5 @@ fn the_derivative_of_an_unconverged_iterate_is_an_error() {
             }
             other => panic!("{other:?}"),
         }
-    }
-}
-
-#[test]
-fn eigsolve_has_no_derivative_yet() {
-    let operator = positive::<f64>();
-    let recorded = TraceContext::record(&[(DType::F64, 2), (DType::F64, 2)], |t, v| {
-        let solved = t.eigsolve(&operator, &[&v[1]], &v[0], 1, Which::LargestReal);
-        Ok(vec![solved.unwrap().0])
-    })
-    .unwrap();
-    let program = freeze(recorded.subprogram());
-    let ad = ad_context();
-    for error in [
-        ad.jvp_program(&program, &[false, true]).unwrap_err(),
-        ad.vjp_program(&program, &[false, true], &[true])
-            .unwrap_err(),
-    ] {
-        let message = format!("{error:?}");
-        assert!(
-            message.contains("eigsolve has no derivative yet"),
-            "{message}"
-        );
     }
 }

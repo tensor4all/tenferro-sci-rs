@@ -2020,9 +2020,31 @@ dependencies = [
  "tenferro-ad",
  "tenferro-cpu",
  "tenferro-einsum",
+ "tenferro-linalg",
  "tenferro-runtime",
  "tenferro-tensor",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tenferro-linalg"
+version = "0.19.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86eb579fe9e901fa305efb0cbb3324ad175b6b8f14919952fbc43e34b91290c2"
+dependencies = [
+ "colmat 0.37.1",
+ "computegraph",
+ "num-complex",
+ "num-traits",
+ "strided-view",
+ "tcontract-exec",
+ "tenferro-ad",
+ "tenferro-cpu",
+ "tenferro-gpu",
+ "tenferro-runtime",
+ "tenferro-tensor",
+ "thiserror 2.0.21",
+ "tlinalg",
 ]
 
 [[package]]
@@ -2194,6 +2216,20 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
+name = "tlinalg"
+version = "0.17.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e62eca57bb311d67eea2626f49d48094dbf4784015d7cc3b8d62b703864126"
+dependencies = [
+ "colmat 0.37.1",
+ "num-complex",
+ "strided-view",
+ "tcontract-exec",
+ "thiserror 2.0.21",
+ "threadteam",
+]
 
 [[package]]
 name = "tracing"

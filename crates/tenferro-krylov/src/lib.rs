@@ -15,9 +15,9 @@
 //! (tenferro-sci-rs#3).
 //!
 //! With the feature `autodiff`, `semantic_ad_rules` returns the rules that
-//! differentiate the traced linear solves by implicit differentiation, in the
-//! right-hand side, the parameters and the shift. The eigensolve has no rule
-//! yet.
+//! differentiate the traced solves by implicit differentiation: the linear
+//! solves in the right-hand side, the parameters and the shift, the Hermitian
+//! eigensolve in the parameters.
 //!
 //! The scalar type `S` is `f64` or `Complex64` ([`KrylovScalar`]). Tested on
 //! the CPU engine.

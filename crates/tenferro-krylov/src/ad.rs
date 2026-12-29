@@ -13,9 +13,21 @@
 //! - VJP: `Mᴴ·λ = x̄` with `Mᴴ = conj(a₀) + conj(a₁)·Aᴴ`, then `b̄ = λ`,
 //!   `ā₀ = −⟨x, λ⟩`, `ā₁ = −⟨A·x, λ⟩` and `θ̄` is the VJP of `A(θ)·x` in `θ` at
 //!   the cotangent `−conj(a₁)·λ`.
+//!
+//! For the Hermitian eigensolve `A(θ)·V = V·diag(ε)`, with `S = Ȧ·V`,
+//! `M = Vᴴ·S` and `P = 1 − V·Vᴴ`:
+//!
+//! - `ε̇ᵢ = Re Mᵢᵢ`;
+//! - `V̇ = V·(F∘M) + P·W`, where `Fᵢⱼ = Δ/(Δ² + η²)` with `Δ = εⱼ − εᵢ`, and
+//!   `Fᵢᵢ = 0`, is the pair weight of tenferro-linalg's `eigh`, and
+//!   `(P·A·P − εᵢ)·wᵢ = −P·sᵢ`.
+//!
+//! The VJP is the transpose of this linear map from `θ̇` to `(ε̇, V̇)`, built as
+//! a program and differentiated with the rules of its operations.
 
 use std::sync::Arc;
 
+use krylov::Gmres;
 use tenferro_ad::semantic_extension::{
     AdValue, ResidualSpec, SemanticAdError, SemanticAdRuleRole, SemanticExtensionRegistryError,
     SemanticExtensionRuleSet, SemanticLinearTransposeRequest, SemanticLinearTransposeRule,
@@ -26,12 +38,13 @@ use tenferro_runtime::extension::ExtensionOp;
 use tenferro_runtime::program::{
     CoreSemanticOp, ProgramInputSpec, ProgramValue, SemanticProgramBuilder, Subprogram,
 };
-use tenferro_tensor::DotGeneralConfig;
+use tenferro_runtime::DimExpr;
+use tenferro_tensor::{DType, DotGeneralConfig, PadConfig};
 
-use crate::ops::{KrylovOp, Linsolve, RequireConverged};
+use crate::ops::{Eigsolve, KrylovOp, Linsolve, Phase, RequireConverged};
 use crate::{Unconverged, KRYLOV_EXTENSION_FAMILY_ID};
 
-/// The autodiff rules of the traced linear solves, for the
+/// The autodiff rules of the traced solves, for the
 /// [`AdContext`](tenferro_ad::AdContext) that differentiates a program with
 /// them. An operator that contains extension operations needs their rules too.
 ///
@@ -39,9 +52,12 @@ use crate::{Unconverged, KRYLOV_EXTENSION_FAMILY_ID};
 /// [`shifted_linsolve`](crate::TracedKrylovOps::shifted_linsolve) are
 /// differentiable in the right-hand side, the parameters and the shift
 /// coefficients, forward, reverse and to higher order. Tensors that the
-/// operator captured are constants. A derivative is one more solve, with the
-/// same algorithm, limits and absolute tolerance as the original one; it
-/// always fails when it does not converge.
+/// operator captured are constants. Each first-order derivative, forward or
+/// reverse, needs one more solve, with the same algorithm, limits and absolute
+/// tolerance as the original one; it always fails when it does not converge.
+/// The tolerance is not scaled to the right-hand side of that solve. If a
+/// small tangent or cotangent makes the right-hand side small, the derivative
+/// can have a larger relative error than the solution.
 ///
 /// The rules differentiate the exact solution. If
 /// [`Unconverged::Return`] let a solve return an iterate that has not
@@ -50,8 +66,27 @@ use crate::{Unconverged, KRYLOV_EXTENSION_FAMILY_ID};
 ///
 /// The convergence data ([`TracedSolveInfo`](crate::TracedSolveInfo)) has no
 /// derivative: it counts as constant.
-/// [`eigsolve`](crate::TracedKrylovOps::eigsolve) has no rule yet, and
-/// differentiating it is an error.
+///
+/// # Eigensolve
+///
+/// [`eigsolve`](crate::TracedKrylovOps::eigsolve) is differentiable in the
+/// parameters; the start vector counts as constant. The parameters must keep
+/// the operator Hermitian.
+///
+/// - Among the requested eigenpairs the derivative agrees with that of
+///   tenferro-linalg's `eigh`, with its regularization
+///   `Δ/(Δ² + η²)`, `η = 1e-12`, of the inverse gaps `Δ`. As there,
+///   derivatives of the eigenvectors of equal eigenvalues are meaningless.
+/// - The other eigenvectors enter through one linear solve per eigenpair, by
+///   GMRES with the Krylov dimension, iteration limit and tolerance of the
+///   eigensolve. It fails with
+///   [`Error::NotConverged`](crate::Error::NotConverged) if it does not reach
+///   the tolerance, for example when an eigenvalue that was not requested is
+///   too close to a requested one. A derivative of the eigenvalues alone needs
+///   no solve.
+/// - The phase of a complex eigenvector is arbitrary. The reverse derivative
+///   of a loss that depends on it fails with
+///   [`Error::PhaseDependentCotangent`](crate::Error::PhaseDependentCotangent).
 ///
 /// # Errors
 ///
@@ -120,10 +155,6 @@ fn unsupported(role: SemanticAdRuleRole, message: &str) -> SemanticAdError {
     }
 }
 
-fn eigsolve_unsupported(role: SemanticAdRuleRole) -> SemanticAdError {
-    unsupported(role, "eigsolve has no derivative yet (tenferro-sci-rs#3)")
-}
-
 /// Keeps an error of a nested extension rule, and wraps the others.
 fn failed(role: SemanticAdRuleRole) -> impl Fn(SemanticAdTransformError) -> SemanticAdError {
     move |source| match source {
@@ -150,19 +181,41 @@ impl SemanticLinearizeRule for KrylovAdRule {
         let op = payload(request.op(), role)?;
         let mut tangents = vec![AdValue::Absent; op.output_count()];
         let active = request.tangent_inputs().iter().any(|t| t.value().is_some());
-        // Only output 0 has a derivative; the others are convergence data.
+        // The convergence data has no derivative.
         if active && request.active_outputs().contains(&true) {
-            tangents[0] = match op {
-                KrylovOp::Eigsolve(_) => return Err(eigsolve_unsupported(role)),
-                KrylovOp::Linsolve(op) => linsolve_tangent(op, request, builder)?,
-                KrylovOp::RequireConverged(op) => match request.tangent_inputs()[0] {
-                    AdValue::Absent => AdValue::Absent,
-                    AdValue::Value(tangent) => {
-                        let info = &request.primal_inputs()[1..];
-                        AdValue::Value(require_converged(builder, *op, tangent, info)?)
-                    }
-                },
-            };
+            match (op, request.tangent_inputs()[0]) {
+                (KrylovOp::Eigsolve(op), _) => {
+                    let map = EigenTangents {
+                        op,
+                        ad: request.subprogram_ad(),
+                        operator: &request.subprograms()[0],
+                        outputs: request.primal_outputs(),
+                        operands: &request.primal_inputs()[1..],
+                    };
+                    let wanted = [request.active_outputs()[0], request.active_outputs()[1]];
+                    let result = map
+                        .emit(builder, &request.tangent_inputs()[1..], wanted)
+                        .map_err(failed(role))?;
+                    tangents[..2].copy_from_slice(&result);
+                }
+                (KrylovOp::Linsolve(op), _) => {
+                    tangents[0] = linsolve_tangent(op, request, builder)?;
+                }
+                // The checks return their first operand.
+                (_, AdValue::Absent) => {}
+                (KrylovOp::RequireConverged(op), AdValue::Value(tangent)) => {
+                    let info = &request.primal_inputs()[1..];
+                    let checked = require_converged(builder, *op, tangent, info)?;
+                    tangents[0] = AdValue::Value(checked);
+                }
+                (KrylovOp::PhaseFree(_), AdValue::Value(tangent)) => {
+                    let operands = [tangent, request.primal_inputs()[1]];
+                    let marked = builder.add_extension(request.op().clone_arc(), &operands)?[0];
+                    tangents[0] = AdValue::Value(marked);
+                }
+                // The condition holds for the cotangent, not for its derivative.
+                (KrylovOp::RequirePhaseFree(_), tangent) => tangents[0] = tangent,
+            }
         }
         Ok(SemanticLinearizeResult::new(tangents, []))
     }
@@ -182,7 +235,11 @@ impl SemanticLinearTransposeRule for KrylovAdRule {
             Some(KrylovOp::Linsolve(op)) if op.unconverged == Unconverged::Error => {
                 ResidualSpec::all_inputs().with_output(0)
             }
-            Some(KrylovOp::RequireConverged(_)) => ResidualSpec::all_inputs(),
+            Some(
+                KrylovOp::RequireConverged(_)
+                | KrylovOp::PhaseFree(_)
+                | KrylovOp::RequirePhaseFree(_),
+            ) => ResidualSpec::all_inputs(),
             _ => self.residual_mask(),
         }
     }
@@ -194,22 +251,35 @@ impl SemanticLinearTransposeRule for KrylovAdRule {
     ) -> Result<Box<[AdValue]>, SemanticAdError> {
         let role = SemanticAdRuleRole::LinearTranspose;
         let mut result = vec![AdValue::Absent; request.active_inputs().len()];
-        // Only output 0 has a derivative; the others are convergence data.
-        match (payload(request.op(), role)?, request.cotangent_outputs()[0]) {
-            (KrylovOp::Eigsolve(_), _) => return Err(eigsolve_unsupported(role)),
-            (_, AdValue::Absent) => {}
-            (KrylovOp::Linsolve(op), AdValue::Value(cotangent)) => {
-                linsolve_cotangents(op, cotangent, &request, builder, &mut result)?;
-            }
-            (KrylovOp::RequireConverged(op), AdValue::Value(cotangent)) => {
-                if request.active_inputs()[0] {
+        let op = payload(request.op(), role)?;
+        if let KrylovOp::Eigsolve(op) = op {
+            eigsolve_cotangents(op, &request, builder, &mut result).map_err(failed(role))?;
+            return Ok(result.into());
+        }
+        // Only output 0 of the others has a derivative.
+        let AdValue::Value(cotangent) = request.cotangent_outputs()[0] else {
+            return Ok(result.into());
+        };
+        if let KrylovOp::Linsolve(op) = op {
+            linsolve_cotangents(op, cotangent, &request, builder, &mut result)?;
+            return Ok(result.into());
+        }
+        // The checks return their first operand and are constant in the others.
+        if request.active_inputs()[0] {
+            let checked = match op {
+                KrylovOp::RequireConverged(op) => {
                     let info = (1..RequireConverged::INPUTS)
                         .map(|input| request.primal_input_value(input))
                         .collect::<Result<Vec<_>, _>>()?;
-                    let checked = require_converged(builder, *op, cotangent, &info)?;
-                    result[0] = AdValue::Value(checked);
+                    require_converged(builder, *op, cotangent, &info)?
                 }
-            }
+                KrylovOp::PhaseFree(phase) => {
+                    let vectors = request.primal_input_value(1)?;
+                    require_phase_free(builder, *phase, cotangent, vectors)?
+                }
+                _ => cotangent,
+            };
+            result[0] = AdValue::Value(checked);
         }
         Ok(result.into())
     }
@@ -453,13 +523,23 @@ fn contract(
     rhs: ProgramValue,
     axes: &[usize],
 ) -> Result<ProgramValue, SemanticAdError> {
+    dot(builder, (lhs, axes), (rhs, axes), &[])
+}
+
+/// Sums over the axes given with each operand; `batch` axes are common.
+fn dot(
+    builder: &mut SemanticProgramBuilder,
+    lhs: (ProgramValue, &[usize]),
+    rhs: (ProgramValue, &[usize]),
+    batch: &[usize],
+) -> Result<ProgramValue, SemanticAdError> {
     let config = DotGeneralConfig {
-        lhs_contracting_dims: axes.into(),
-        rhs_contracting_dims: axes.into(),
-        lhs_batch_dims: [].as_slice().into(),
-        rhs_batch_dims: [].as_slice().into(),
+        lhs_contracting_dims: lhs.1.into(),
+        rhs_contracting_dims: rhs.1.into(),
+        lhs_batch_dims: batch.into(),
+        rhs_batch_dims: batch.into(),
     };
-    Ok(builder.add_op(CoreSemanticOp::DotGeneral { config }, &[lhs, rhs])?[0])
+    Ok(builder.add_op(CoreSemanticOp::DotGeneral { config }, &[lhs.0, rhs.0])?[0])
 }
 
 /// `from − term`, where an absent `from` is zero.
@@ -472,4 +552,401 @@ fn subtract(
         Some(from) => builder.add_op(CoreSemanticOp::Sub, &[from, term])?[0],
         None => builder.add_op(CoreSemanticOp::Neg, &[term])?[0],
     })
+}
+
+/// `cotangent`, from an operation that fails if a column depends on the phase
+/// of the same column of `vectors`.
+fn require_phase_free(
+    builder: &mut SemanticProgramBuilder,
+    phase: Phase,
+    cotangent: ProgramValue,
+    vectors: ProgramValue,
+) -> Result<ProgramValue, SemanticAdError> {
+    let last = builder.value_metadata(vectors)?.shape().len() - 1;
+    let axes: Vec<usize> = (0..last).collect();
+    let conjugate = builder.add_op(CoreSemanticOp::Conj, &[vectors])?[0];
+    let components = dot(builder, (conjugate, &axes), (cotangent, &axes), &[last])?;
+    let op = Arc::new(KrylovOp::RequirePhaseFree(phase));
+    Ok(builder.add_extension(op, &[cotangent, components])?[0])
+}
+
+/// `η` in the pair weight of the eigensolve: `DEFAULT_DECOMPOSITION_DERIVATIVE_EPS`
+/// of tenferro-linalg, whose `eigh` this follows.
+const PAIR_EPS: f64 = 1e-12;
+
+/// The linear map `θ̇ ↦ (ε̇, V̇)` of an eigensolve, at its result.
+struct EigenTangents<'a> {
+    op: &'a Eigsolve,
+    ad: SubprogramAd<'a>,
+    /// `(x, θ, captures) ↦ A(θ)·x`.
+    operator: &'a Subprogram,
+    /// The outputs of the eigensolve: `ε`, `V`, then the convergence data.
+    outputs: &'a [ProgramValue],
+    /// `θ` and the captures.
+    operands: &'a [ProgramValue],
+}
+
+impl EigenTangents<'_> {
+    /// The tangents of `ε` and of `V`, each if it is `wanted`.
+    fn emit(
+        &self,
+        builder: &mut SemanticProgramBuilder,
+        tangents: &[AdValue],
+        wanted: [bool; 2],
+    ) -> Result<[AdValue; 2], SemanticAdTransformError> {
+        let mut result = [AdValue::Absent; 2];
+        let (values, vectors) = (self.outputs[0], self.outputs[1]);
+        let seeds: Vec<_> = tangents.iter().filter_map(|t| t.value()).collect();
+        if seeds.is_empty() || !wanted.contains(&true) {
+            return Ok(result);
+        }
+        let metadata = builder.value_metadata(vectors)?;
+        let dtype = metadata.dtype();
+        let howmany = self.op.howmany;
+
+        // S = Ȧ·V, column by column.
+        let mut active = vec![false];
+        active.extend(tangents.iter().map(|t| t.value().is_some()));
+        let jvp = self.ad.jvp(self.operator, &active)?;
+        let mut columns = Vec::with_capacity(howmany);
+        for index in 0..howmany {
+            let mut inputs = vec![column(builder, vectors, index, howmany)?];
+            inputs.extend_from_slice(self.operands);
+            match apply_derivative(builder, jvp.clone(), &inputs, &seeds)?[0] {
+                AdValue::Value(image) => columns.push(image),
+                // `A(θ)·x` does not depend on these operands.
+                AdValue::Absent => return Ok(result),
+            }
+        }
+        let mut images = stack(builder, &columns)?;
+        if self.op.unconverged == Unconverged::Return {
+            let info = &self.outputs[2..=RequireConverged::INPUTS];
+            images = require_converged(builder, self.op.into(), images, info)?;
+        }
+        let projected = overlaps(builder, vectors, images)?;
+
+        if wanted[0] {
+            let (axis_a, axis_b) = (0, 1);
+            let op = CoreSemanticOp::ExtractDiag { axis_a, axis_b };
+            let diagonal = builder.add_op(op, &[projected])?[0];
+            // From `C64` this is the real part.
+            result[0] = AdValue::Value(convert(builder, diagonal, DType::F64)?);
+        }
+        if wanted[1] {
+            let weights = pair_weights(builder, values, howmany)?;
+            let weights = convert(builder, weights, dtype)?;
+            let rotation = builder.add_op(CoreSemanticOp::Mul, &[weights, projected])?[0];
+            let inside = combine(builder, vectors, rotation)?;
+
+            let right_hand_sides = remove_span(builder, vectors, images)?;
+            let restricted = self.restricted_operator(dtype)?;
+            let algorithm = &self.op.algorithm;
+            let solver = Linsolve {
+                parameters: self.operands.len() + 1,
+                shifted: true,
+                algorithm: Gmres::new(
+                    algorithm.get_krylovdim(),
+                    algorithm.get_maxiter(),
+                    algorithm.get_tol(),
+                )
+                .orth(algorithm.get_orth())
+                .into(),
+                unconverged: Unconverged::Error,
+            };
+            let one = constant(builder, 1.0, dtype)?;
+            let mut columns = Vec::with_capacity(howmany);
+            for index in 0..howmany {
+                let right_hand_side = column(builder, right_hand_sides, index, howmany)?;
+                let right_hand_side = builder.add_op(CoreSemanticOp::Neg, &[right_hand_side])?[0];
+                let value = column(builder, values, index, howmany)?;
+                let value = convert(builder, value, dtype)?;
+                let shift = builder.add_op(CoreSemanticOp::Neg, &[value])?[0];
+                let mut operands = vec![right_hand_side, shift, one];
+                operands.extend_from_slice(self.operands);
+                operands.push(vectors);
+                let parameters = solver.parameters;
+                columns.push(solve(builder, &solver, parameters, &operands, &restricted)?);
+            }
+            // The solutions lie in the complement already. The projection is for the
+            // transpose: it keeps the components of a cotangent along `V`, where the
+            // operator is `−εᵢ`, out of the adjoint solve.
+            let outside = stack(builder, &columns)?;
+            let outside = remove_span(builder, vectors, outside)?;
+            let mut tangent = builder.add_op(CoreSemanticOp::Add, &[inside, outside])?[0];
+            if dtype == DType::C64 {
+                let tol = algorithm.get_tol();
+                let op = Arc::new(KrylovOp::PhaseFree(Phase { tol }));
+                tangent = builder.add_extension(op, &[tangent, vectors])?[0];
+            }
+            result[1] = AdValue::Value(tangent);
+        }
+        Ok(result)
+    }
+
+    /// `(x, θ, captures, V) ↦ P·A(θ)·P·x`, all of them parameters.
+    fn restricted_operator(&self, dtype: DType) -> Result<Subprogram, SemanticAdTransformError> {
+        let program = self.operator.program();
+        let mut builder = SemanticProgramBuilder::new();
+        // `V` comes last, so that the shapes of the others keep their meaning.
+        let mut inputs = program
+            .inputs()
+            .iter()
+            .map(|&input| {
+                let metadata = program.value_metadata(input)?.clone();
+                Ok(builder.input(ProgramInputSpec::from_metadata(metadata))?)
+            })
+            .collect::<Result<Vec<_>, SemanticAdTransformError>>()?;
+        let rank = builder.value_metadata(inputs[0])?.shape().len();
+        let vectors = stacked_input(&mut builder, dtype, inputs.len(), rank, self.op.howmany)?;
+        inputs[0] = remove_span(&mut builder, vectors, inputs[0])?;
+        let image = builder.inline(self.operator, &inputs)?[0];
+        let output = remove_span(&mut builder, vectors, image)?;
+        let recorded = Subprogram::close(builder.finish(&[output])?)?;
+        Ok(recorded.subprogram().clone())
+    }
+}
+
+/// Writes the cotangents of the active operands of an eigensolve into `result`:
+/// the transpose of [`EigenTangents`], which is built as a program of its own.
+fn eigsolve_cotangents(
+    op: &Eigsolve,
+    request: &SemanticLinearTransposeRequest<'_>,
+    builder: &mut SemanticProgramBuilder,
+    result: &mut [AdValue],
+) -> Result<(), SemanticAdTransformError> {
+    // Operand 0, the start vector, counts as constant.
+    let active = &request.active_inputs()[1..];
+    let cotangents = &request.cotangent_outputs()[..2];
+    let wanted = [
+        cotangents[0].value().is_some(),
+        cotangents[1].value().is_some(),
+    ];
+    if !active.contains(&true) || !wanted.contains(&true) {
+        return Ok(());
+    }
+
+    // The inputs of the map: the outputs of the eigensolve it reads, the
+    // operands, and a tangent of each active operand.
+    let mut primals = (0..=RequireConverged::INPUTS)
+        .map(|output| request.primal_output_value(output))
+        .collect::<Result<Vec<_>, _>>()?;
+    let outputs = primals.len();
+    for input in 0..active.len() {
+        primals.push(request.primal_input_value(input + 1)?);
+    }
+    let seeds = active.iter().zip(&primals[outputs..]);
+    let seeds: Vec<_> = seeds
+        .filter_map(|(&a, &operand)| a.then_some(operand))
+        .collect();
+
+    let mut map = SemanticProgramBuilder::new();
+    let mut inputs = Vec::with_capacity(primals.len() + seeds.len());
+    for (index, &value) in primals.iter().chain(&seeds).enumerate() {
+        let metadata = builder.value_metadata(value)?;
+        let (dtype, rank) = (metadata.dtype(), metadata.shape().len());
+        inputs.push(match index {
+            0..=2 => stacked_input(&mut map, dtype, index, rank - 1, op.howmany)?,
+            _ => map.input(ProgramInputSpec::new(
+                dtype,
+                DimExpr::input_shape(index, rank),
+            ))?,
+        });
+    }
+    let mut tangents = inputs[primals.len()..].iter().copied();
+    let tangents: Vec<_> = active
+        .iter()
+        .map(|&active| match active.then(|| tangents.next()).flatten() {
+            Some(tangent) => AdValue::Value(tangent),
+            None => AdValue::Absent,
+        })
+        .collect();
+    let images = EigenTangents {
+        op,
+        ad: request.subprogram_ad(),
+        operator: &request.subprograms()[0],
+        outputs: &inputs[..outputs],
+        operands: &inputs[outputs..primals.len()],
+    }
+    .emit(&mut map, &tangents, wanted)?;
+    let images: Vec<_> = images.iter().filter_map(|image| image.value()).collect();
+    if images.is_empty() {
+        return Ok(());
+    }
+    let map = Subprogram::close(map.finish(&images)?)?;
+
+    let mut map_active = vec![false; primals.len()];
+    map_active.resize(inputs.len(), true);
+    let outputs = vec![true; images.len()];
+    let pullback = request
+        .subprogram_ad()
+        .vjp(map.subprogram(), &map_active, &outputs)?;
+    // The map is linear in the tangents, so its pullback does not read them:
+    // the operands, which have the same dtypes and shapes, stand in for them.
+    let map_inputs = [primals.as_slice(), &seeds].concat();
+    let cotangents: Vec<_> = cotangents.iter().filter_map(|c| c.value()).collect();
+    let pulled = apply_derivative(builder, pullback, &map_inputs, &cotangents)?;
+    let targets = result[1..]
+        .iter_mut()
+        .zip(active)
+        .filter(|(_, active)| **active);
+    for ((target, _), &cotangent) in targets.zip(&pulled[primals.len()..]) {
+        *target = cotangent;
+    }
+    Ok(())
+}
+
+/// Input `index` of a program: `howmany` values of rank `rank`, stacked along a
+/// new last axis.
+fn stacked_input(
+    builder: &mut SemanticProgramBuilder,
+    dtype: DType,
+    index: usize,
+    rank: usize,
+    howmany: usize,
+) -> Result<ProgramValue, SemanticAdError> {
+    let mut shape = DimExpr::input_shape(index, rank);
+    shape.push(howmany.into());
+    Ok(builder.input(ProgramInputSpec::new(dtype, shape))?)
+}
+
+/// Column `index` of `stacked`, its slice along the last axis: a contraction
+/// with a unit vector, which needs no extent of the other axes.
+fn column(
+    builder: &mut SemanticProgramBuilder,
+    stacked: ProgramValue,
+    index: usize,
+    howmany: usize,
+) -> Result<ProgramValue, SemanticAdError> {
+    let metadata = builder.value_metadata(stacked)?;
+    let (dtype, last) = (metadata.dtype(), metadata.shape().len() - 1);
+    let unit = unit_vector(builder, index, howmany, dtype)?;
+    dot(builder, (stacked, &[last]), (unit, &[0]), &[])
+}
+
+/// The `columns` along a new last axis, the inverse of [`column`]: a sum of
+/// products with unit vectors. The transpose of a concatenation would need the
+/// extents of the columns, which are symbolic here.
+fn stack(
+    builder: &mut SemanticProgramBuilder,
+    columns: &[ProgramValue],
+) -> Result<ProgramValue, SemanticAdError> {
+    let dtype = builder.value_metadata(columns[0])?.dtype();
+    let unit = unit_vector(builder, 0, columns.len(), dtype)?;
+    let mut stacked = contract(builder, columns[0], unit, &[])?;
+    for (index, &column) in columns.iter().enumerate().skip(1) {
+        let unit = unit_vector(builder, index, columns.len(), dtype)?;
+        let term = contract(builder, column, unit, &[])?;
+        stacked = builder.add_op(CoreSemanticOp::Add, &[stacked, term])?[0];
+    }
+    Ok(stacked)
+}
+
+/// The unit vector `index` of length `len`.
+fn unit_vector(
+    builder: &mut SemanticProgramBuilder,
+    index: usize,
+    len: usize,
+    dtype: DType,
+) -> Result<ProgramValue, SemanticAdError> {
+    let one = filled(builder, 1.0, dtype, 1)?;
+    let pad = CoreSemanticOp::Pad(PadConfig {
+        edge_padding_low: vec![index as i64],
+        edge_padding_high: vec![(len - 1 - index) as i64],
+        interior_padding: vec![0],
+    });
+    Ok(builder.add_op(pad, &[one])?[0])
+}
+
+/// `Vᴴ·y`, for one vector `y` or stacked ones.
+fn overlaps(
+    builder: &mut SemanticProgramBuilder,
+    vectors: ProgramValue,
+    y: ProgramValue,
+) -> Result<ProgramValue, SemanticAdError> {
+    let last = builder.value_metadata(vectors)?.shape().len() - 1;
+    let axes: Vec<usize> = (0..last).collect();
+    let conjugate = builder.add_op(CoreSemanticOp::Conj, &[vectors])?[0];
+    contract(builder, conjugate, y, &axes)
+}
+
+/// `V·c`, for one vector `c` of coefficients or a matrix of them.
+fn combine(
+    builder: &mut SemanticProgramBuilder,
+    vectors: ProgramValue,
+    coefficients: ProgramValue,
+) -> Result<ProgramValue, SemanticAdError> {
+    let last = builder.value_metadata(vectors)?.shape().len() - 1;
+    dot(builder, (vectors, &[last]), (coefficients, &[0]), &[])
+}
+
+/// `P·y = y − V·Vᴴ·y`, for one vector `y` or stacked ones.
+fn remove_span(
+    builder: &mut SemanticProgramBuilder,
+    vectors: ProgramValue,
+    y: ProgramValue,
+) -> Result<ProgramValue, SemanticAdError> {
+    let coefficients = overlaps(builder, vectors, y)?;
+    let inside = combine(builder, vectors, coefficients)?;
+    Ok(builder.add_op(CoreSemanticOp::Sub, &[y, inside])?[0])
+}
+
+/// `F` of the module documentation, `F64`.
+fn pair_weights(
+    builder: &mut SemanticProgramBuilder,
+    values: ProgramValue,
+    howmany: usize,
+) -> Result<ProgramValue, SemanticAdError> {
+    let ones = filled(builder, 1.0, DType::F64, howmany)?;
+    let rows = contract(builder, values, ones, &[])?;
+    let columns = contract(builder, ones, values, &[])?;
+    let gap = builder.add_op(CoreSemanticOp::Sub, &[columns, rows])?[0];
+    let square = builder.add_op(CoreSemanticOp::Mul, &[gap, gap])?[0];
+    // `η²` everywhere and 1 on the diagonal, where the gap is exactly 0.
+    let eps = filled(builder, PAIR_EPS * PAIR_EPS, DType::F64, howmany)?;
+    let eps = contract(builder, eps, ones, &[])?;
+    let (axis_a, axis_b) = (0, 1);
+    let diagonal = builder.add_op(CoreSemanticOp::EmbedDiag { axis_a, axis_b }, &[ones])?[0];
+    let regularized = builder.add_op(CoreSemanticOp::Add, &[square, eps])?[0];
+    let regularized = builder.add_op(CoreSemanticOp::Add, &[regularized, diagonal])?[0];
+    Ok(builder.add_op(CoreSemanticOp::Div, &[gap, regularized])?[0])
+}
+
+/// The real `value` as a rank-0 constant of `dtype`, `F64` or `C64`.
+fn constant(
+    builder: &mut SemanticProgramBuilder,
+    value: f64,
+    dtype: DType,
+) -> Result<ProgramValue, SemanticAdError> {
+    let mut bytes = value.to_le_bytes().to_vec();
+    if dtype == DType::C64 {
+        bytes.extend(0.0_f64.to_le_bytes());
+    }
+    Ok(builder.add_op(CoreSemanticOp::Constant { dtype, bytes }, &[])?[0])
+}
+
+/// The real `value` repeated `len` times.
+fn filled(
+    builder: &mut SemanticProgramBuilder,
+    value: f64,
+    dtype: DType,
+    len: usize,
+) -> Result<ProgramValue, SemanticAdError> {
+    let value = constant(builder, value, dtype)?;
+    let broadcast = CoreSemanticOp::BroadcastInDim {
+        shape: vec![len.into()],
+        dims: vec![],
+    };
+    Ok(builder.add_op(broadcast, &[value])?[0])
+}
+
+fn convert(
+    builder: &mut SemanticProgramBuilder,
+    value: ProgramValue,
+    to: DType,
+) -> Result<ProgramValue, SemanticAdError> {
+    let from = builder.value_metadata(value)?.dtype();
+    if from == to {
+        return Ok(value);
+    }
+    Ok(builder.add_op(CoreSemanticOp::Convert { from, to }, &[value])?[0])
 }
