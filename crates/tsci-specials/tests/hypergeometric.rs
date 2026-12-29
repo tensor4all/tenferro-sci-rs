@@ -1669,5 +1669,51 @@ fn hyp2f1_extreme_parameters_issue367() {
             err < 1e-28,
             "Df64 (-3 + 2^-1074): got {got:?}, want {want:?}, rel={err:e}"
         );
+
+        // #383 review cases: sinpi threshold in `chu_vandermonde_large`, `pow_sc` near `w = 1`,
+        // and `x = 1` low-word retention (`c + m`, `c - b + m`, `c - a`, `c - b`, `c - a - b`).
+        let review_cases = [
+            (
+                (-3000.0, 2.25, 6e-11, 1.0),
+                (-143.7487672156435, 1.3302019646618627e-14),
+            ),
+            (
+                (-1e6, 1.5, 5e-11, 1.0),
+                (8.462859620532054, 6.792046413004545e-16),
+            ),
+            (
+                (1000000.5, 2000000.5, 2000000.5, -1e-8),
+                (0.9900498288484214, 3.525943389107211e-18),
+            ),
+            (
+                (-20000.0, 1.3, 2.7, 1.0),
+                (4.460716759340464e-06, 3.19335174317181e-22),
+            ),
+            (
+                (
+                    -10.823882575514354,
+                    10.397718559623364,
+                    76664.35094223073,
+                    1.0,
+                ),
+                (0.9985330660556645, 1.6839668016081366e-17),
+            ),
+        ];
+        for ((a, b, c, x), (whi, wlo)) in review_cases {
+            let want = Df64::from(whi) + Df64::from(wlo);
+            let got_f = tsci_specials::hyp2f1(a, b, c, x);
+            let rel_f = (got_f - whi).abs() / whi.abs();
+            assert!(
+                rel_f < 1e-14,
+                "f64 review ({a}, {b}, {c}, {x}): got {got_f:e}, want {whi:e}, rel={rel_f:e}"
+            );
+            let got_d =
+                tsci_specials::hyp2f1(Df64::from(a), Df64::from(b), Df64::from(c), Df64::from(x));
+            let rel_d = (got_d - want).abs().approx_f64() / want.abs().approx_f64();
+            assert!(
+                rel_d < 1e-29,
+                "Df64 review ({a}, {b}, {c}, {x}): got {got_d:?}, want {want:?}, rel={rel_d:e}"
+            );
+        }
     }
 }

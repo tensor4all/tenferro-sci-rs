@@ -1023,7 +1023,7 @@ fn pow_sc_squaring<T: Real>(
 
 /// `w^p` for `w > 0`, as a scaled number.
 pub(crate) fn pow_sc<T: Real>(w: T, p: T) -> Sc<T> {
-    if p == T::zero() {
+    if p == T::zero() || w == T::one() {
         return Sc::new(T::one());
     }
     if T::epsilon() >= k(1e-20) {
@@ -1031,6 +1031,11 @@ pub(crate) fn pow_sc<T: Real>(w: T, p: T) -> Sc<T> {
         if v.is_finite() && v.abs() >= k(1e-300) {
             return Sc::new(v);
         }
+    }
+    // Near `w = 1` (`|ln w| <= 1`), `exp(p ln w)` loses `~ |p ln w|` ulps whereas repeated
+    // squaring accumulates `~ |p|` ulps.
+    if w >= k(1.0 / std::f64::consts::E) && w <= k(std::f64::consts::E) {
+        return exp_sc(mul(p, ln(w)));
     }
     pow_sc_squaring(
         Sc::new(w),
@@ -1422,6 +1427,28 @@ fn unit<T: Real>(v: Params<T>, z: T, w_sc: Sc<T>, lim: f64) -> Option<Sc<T>> {
     })
 }
 
+/// First-order adjustment `exp(Σ_num lo_i ψ(v_i) - Σ_den lo_j ψ(v_j))` for the low words
+/// dropped by [`gamma_quotient`] away from poles where [`shift_off_pole`] already carries them.
+fn gamma_low_corr<T: Real>(num: &[(T, T)], den: &[(T, T)]) -> Sc<T> {
+    let zero = T::zero();
+    let mut dl = zero;
+    for &(v, lo) in num {
+        if lo != zero && (v > zero || off_pole(v).is_none()) {
+            dl = dl + mul(lo, digamma(v));
+        }
+    }
+    for &(v, lo) in den {
+        if lo != zero && (v > zero || off_pole(v).is_none()) {
+            dl = dl - mul(lo, digamma(v));
+        }
+    }
+    if dl == zero {
+        Sc::new(T::one())
+    } else {
+        exp_sc(dl)
+    }
+}
+
 /// `(c_other)_m / (c_)_m` via [`gamma_quotient`] for large integer `m > MAX_INTEGER_D`.
 fn chu_vandermonde_large<T: Real>(m: T, c_other: (T, T), c_: T) -> Option<Sc<T>> {
     let zero = T::zero();
@@ -1433,15 +1460,21 @@ fn chu_vandermonde_large<T: Real>(m: T, c_other: (T, T), c_: T) -> Option<Sc<T>>
     if is_nonpos_int(c_) && c_ > -m {
         return None;
     }
+    let cm = plus_low(difference(c_other.0, -m), c_other.1);
+    let cm2 = difference(c_, -m);
     if c_other.0 >= half && c_ >= half {
-        return Some(gamma_quotient(&[c_other.0 + m, c_], &[c_other.0, c_ + m]));
+        let corr = gamma_low_corr(&[cm], &[c_other, cm2]);
+        return Some(gamma_quotient(&[cm.0, c_], &[c_other.0, cm2.0]).mul(corr));
     }
     let mut num = Vec::with_capacity(4);
     let mut den = Vec::with_capacity(4);
+    let mut num_p = Vec::with_capacity(4);
+    let mut den_p = Vec::with_capacity(4);
     let mut factor = Sc::new(one);
     let even_m = (m * half).fract() == zero;
+    let sinpi_cut = (T::epsilon().approx_f64() * 0.1).sqrt();
     let sinpi_over_pi = |r: T| {
-        if r.abs() < k(1e-10) {
+        if r.abs().approx_f64() <= sinpi_cut {
             Sc::new(r)
         } else {
             Sc::new(div(sinpi(r), T::PI()))
@@ -1457,31 +1490,48 @@ fn chu_vandermonde_large<T: Real>(m: T, c_other: (T, T), c_: T) -> Option<Sc<T>>
             Sc { m: -s.m, e: s.e }
         }
     };
-    let cm = plus_low(c_other, m);
+    let one_minus_pair = |p: (T, T)| plus_low(difference(one, p.0), -p.1);
     if c_other.0 >= half {
         num.push(cm.0);
+        num_p.push(cm);
         den.push(c_other.0);
+        den_p.push(c_other);
     } else if cm.0 >= half {
+        let om = one_minus_pair(c_other);
         num.push(cm.0);
-        num.push(one - c_other.0);
+        num_p.push(cm);
+        num.push(om.0);
+        num_p.push(om);
         factor = factor.mul(sinpi_pair_over_pi(c_other));
     } else {
-        num.push(one - c_other.0);
-        den.push(one - cm.0);
+        let om_co = one_minus_pair(c_other);
+        let om_cm = one_minus_pair(cm);
+        num.push(om_co.0);
+        num_p.push(om_co);
+        den.push(om_cm.0);
+        den_p.push(om_cm);
         if !even_m {
             factor.m = -factor.m;
         }
     }
     if c_ >= half {
         num.push(c_);
-        den.push(c_ + m);
-    } else if c_ + m >= half {
-        den.push(c_ + m);
-        den.push(one - c_);
+        den.push(cm2.0);
+        den_p.push(cm2);
+    } else if cm2.0 >= half {
+        let om_c = difference(one, c_);
+        den.push(cm2.0);
+        den_p.push(cm2);
+        den.push(om_c.0);
+        den_p.push(om_c);
         factor = factor.over(sinpi_over_pi(c_));
     } else {
-        den.push(one - c_);
-        num.push(one - (c_ + m));
+        let om_c = difference(one, c_);
+        let om_cm2 = one_minus_pair(cm2);
+        den.push(om_c.0);
+        den_p.push(om_c);
+        num.push(om_cm2.0);
+        num_p.push(om_cm2);
         if !even_m {
             factor.m = -factor.m;
         }
@@ -1489,7 +1539,8 @@ fn chu_vandermonde_large<T: Real>(m: T, c_other: (T, T), c_: T) -> Option<Sc<T>>
     if !factor.m.is_finite() {
         return None;
     }
-    Some(gamma_quotient(&num, &den).mul(factor))
+    let corr = gamma_low_corr(&num_p, &den_p);
+    Some(gamma_quotient(&num, &den).mul(factor).mul(corr))
 }
 
 /// `Σ_{k=0}^m (other)_k / k! w^k` (the DLMF 15.8.7 sum when `c2 = -m`).
@@ -2118,11 +2169,12 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
             return f64_kernel();
         }
         let v = Params::new(a, b, c_);
-        let d = v.d.0 + v.d.1;
-        if d <= zero {
+        if v.d.0 < zero || (v.d.0 == zero && v.d.1 <= zero) {
             return T::infinity();
         }
-        return gamma_quotient_two(&[c_, d], v.ca, v.cb).value();
+        return gamma_quotient_two(&[c_, v.d.0], v.ca, v.cb)
+            .mul(gamma_low_corr(&[v.d], &[v.ca, v.cb]))
+            .value();
     }
     // x < 1.
     if b == c_ && !is_nonpos_int(c_) {
