@@ -4078,6 +4078,9 @@ pub fn yn<T: Real>(n: i64, x: T) -> T {
 /// `|c| >= 2^900` the series is summed with scaled factors, which gives the
 /// value where its terms fall from the start (not for `|b| ~ c` with a large positive `a`, where they
 /// cancel, nor for `x` below about `-c / 2^20`).
+/// When `a` and `b` are both large (`~ 10^6` or above) with `b - a` near an integer and `x < 0`
+/// where DLMF 15.8.8 cancels beyond working precision (so even the sign of an underflowing tail
+/// cannot be resolved cheaply), `hyp2f1` returns `NaN`.
 ///
 /// # Examples
 ///

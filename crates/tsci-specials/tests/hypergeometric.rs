@@ -1576,3 +1576,98 @@ fn hyp2f1_subnormal_denominators() {
     #[cfg(feature = "xprec")]
     check::<Df64>();
 }
+
+/// Regression tests for real `hyp2f1` extreme parameters (tensor4all/tenferro-sci-rs#367):
+/// tiny `a` where `xsf::hyp_f64` took the `a -> 0` limit at `x < 1`, near-integer differences
+/// around `-3` and `1` at `x < -1` and `x == 1`, `tiny_c` when `a + 1` rounds onto `2`, large `b`
+/// at negative `x`, large negative-integer polynomials (`m = 10^6`), slow `PickSlow` series, and
+/// positive-term overflow. References cross-checked with both Arb and mpmath.
+#[test]
+fn hyp2f1_extreme_parameters_issue367() {
+    let sub = f64::from_bits(1);
+    let cases = [
+        (
+            (1e-17, 20.0, 1.0, 0.8999999999999999),
+            6.884_533_702_744_568_6_f64,
+        ),
+        ((-2.9999999999999996, 1.0, 1e6, -1e8), 6_060_282.940_042_044),
+        (
+            (20.0, 20.000000000000004, 1000.5, -225.0),
+            2.488_777_893_902_949e-12,
+        ),
+        ((1.0, 1e6, 2.5, -0.5), 2.999_999_999_991e-6),
+        ((0.5, 2.5, 1e6, -1e8), 0.074_861_228_451_340_04),
+        (
+            (0.9999999999999999, 20.0, f64::MIN_POSITIVE, -1e8),
+            -2.626_105_673_358_322_3e282,
+        ),
+        (
+            (0.9999999999999999, 20.000000000000004, sub, -1e300),
+            -1_182_692.851_883_193_2,
+        ),
+        (
+            (-1000.5, 20.000000000000004, -2.9999999999999996, 1.0),
+            -3.919_641_986_643_536_5e-38,
+        ),
+        (
+            (-1000.5, 20.0, 1.0000000000000002, 1.0),
+            -3.237_492_709_696_295_7e-59,
+        ),
+        (
+            (1e-17, 1.0, 1.0000000000000002, 1.0),
+            1.047_159_888_852_326_6,
+        ),
+        (
+            (-1e6, 20.0, 1e6, 0.8999999999999999),
+            2.660_033_177_149_888_7e-6,
+        ),
+        (
+            (-1e6, 20.000000000000004, sub, 1.0),
+            -1.749_811_919_589_628e207,
+        ),
+    ];
+    for ((a, b, c, x), want) in cases {
+        let got = tsci_specials::hyp2f1(a, b, c, x);
+        let rel = (got - want).abs() / want.abs();
+        assert!(
+            rel < 1e-12,
+            "f64 ({a}, {b}, {c}, {x}): got {got:e}, want {want:e}, rel={rel:e}"
+        );
+        #[cfg(feature = "xprec")]
+        {
+            let got_d =
+                tsci_specials::hyp2f1(Df64::from(a), Df64::from(b), Df64::from(c), Df64::from(x));
+            let rel_d = (got_d.hi() - want).abs() / want.abs();
+            assert!(
+                rel_d < 1e-14,
+                "Df64 ({a}, {b}, {c}, {x}): got {got_d:?}, want {want:e}"
+            );
+        }
+    }
+    for (a, b, c, x) in [(-1e6, 20.0, 1000.5, -0.5), (1e6, 20.0, 1000.5, 0.99999)] {
+        assert_eq!(
+            tsci_specials::hyp2f1(a, b, c, x),
+            f64::INFINITY,
+            "ovf ({a}, {b}, {c}, {x})"
+        );
+        #[cfg(feature = "xprec")]
+        assert_eq!(
+            tsci_specials::hyp2f1(Df64::from(a), Df64::from(b), Df64::from(c), Df64::from(x)).hi(),
+            f64::INFINITY
+        );
+    }
+    #[cfg(feature = "xprec")]
+    {
+        // Double-double low word of `2^-1074` next to -3 keeps the logarithmic branch instead of
+        // cancelling in DLMF 15.8.4 `unit_two_terms`.
+        let a = Df64::from(-3.0) + Df64::from(sub);
+        let got =
+            tsci_specials::hyp2f1(a, Df64::from(20.0), Df64::from(1000.5), Df64::from(-225.0));
+        let want = Df64::from(182.93065996275283) + Df64::from(1.1824438637035965e-14);
+        let err = (got - want).abs().approx_f64() / want.abs().approx_f64();
+        assert!(
+            err < 1e-28,
+            "Df64 (-3 + 2^-1074): got {got:?}, want {want:?}, rel={err:e}"
+        );
+    }
+}
