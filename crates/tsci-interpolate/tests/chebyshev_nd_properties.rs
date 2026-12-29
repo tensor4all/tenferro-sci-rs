@@ -228,6 +228,189 @@ fn finite_gradient_with_large_coefficients() {
     assert_eq!(g2, [5e307, 5e307]);
 }
 
+/// Regression tests for gradient dynamic range through interval scaling (both overflow and subnormal underflow),
+/// including values, batches, complex entries, and transposed axis orders.
+#[test]
+fn gradient_preserves_dynamic_range_across_scales() {
+    // 1. Overflow in normalized derivative recurrence: c = 2^1023, [0, 0, c] on [-c, c].
+    //    p(x) = c * T_2(x / c) = 2 x^2 / c - c => p'(x) = 4 x / c.
+    let c = 2.0_f64.powi(1023);
+    let s_big =
+        ChebyshevSeriesNd::from_coefficients(&[(-c, c)], &[0.0, 0.0, c], &[2], &[]).unwrap();
+    let (v_big, g_big) = s_big
+        .eval_with_gradient(&[&[c / 4.0], &[c / 2.0], &[0.9 * c]])
+        .unwrap();
+    assert_eq!(v_big[0], -(7.0 / 8.0) * c);
+    assert_eq!(g_big[0], 1.0);
+    assert_eq!(v_big[1], -0.5 * c);
+    assert_eq!(g_big[1], 2.0);
+    assert!(((v_big[2] / c) - 0.62).abs() < 16.0 * EPS);
+    assert!((g_big[2] - 3.6).abs() < 32.0 * EPS);
+    // eval alone must also succeed without Clenshaw 2*t*b1 overflow at t = 0.9
+    assert_eq!(
+        s_big.eval(&[&[c / 4.0], &[c / 2.0], &[0.9 * c]]).unwrap(),
+        v_big
+    );
+
+    // 2. Subnormal underflow before interval division: s = f64::from_bits(1), [0, 0, 0, s] on [-s, s] x [-1, 1].
+    //    p(x_0, x_1) = s * (x_0 / s) * x_1 = x_0 * x_1 => grad = [x_1, x_0].
+    let sub = f64::from_bits(1);
+    let s_sub = ChebyshevSeriesNd::from_coefficients(
+        &[(-sub, sub), (-1.0, 1.0)],
+        &[0.0, 0.0, 0.0, sub],
+        &[1, 1],
+        &[],
+    )
+    .unwrap();
+    let (v_sub, g_sub) = s_sub.eval_with_gradient(&[&[0.0, 0.25]]).unwrap();
+    assert_eq!(v_sub, [0.0]);
+    assert_eq!(g_sub, [0.25, 0.0]);
+
+    // Transposed axis order: [-1, 1] x [-s, s] at [0.25, 0]
+    let s_sub_t = ChebyshevSeriesNd::from_coefficients(
+        &[(-1.0, 1.0), (-sub, sub)],
+        &[0.0, 0.0, 0.0, sub],
+        &[1, 1],
+        &[],
+    )
+    .unwrap();
+    let (v_sub_t, g_sub_t) = s_sub_t.eval_with_gradient(&[&[0.25, 0.0]]).unwrap();
+    assert_eq!(v_sub_t, [0.0]);
+    assert_eq!(g_sub_t, [0.0, 0.25]);
+
+    // 3. Simultaneous huge and subnormal scales across axes in the same series:
+    //    p(x_0, x_1) = c * T_1(x_1 / c) + sub * T_1(x_0 / sub) = x_1 + x_0 on [-sub, sub] x [-c, c].
+    let s_both = ChebyshevSeriesNd::from_coefficients(
+        &[(-sub, sub), (-c, c)],
+        &[0.0, c, sub, 0.0],
+        &[1, 1],
+        &[],
+    )
+    .unwrap();
+    let (v_both, g_both) = s_both.eval_with_gradient(&[&[0.0, 0.0]]).unwrap();
+    assert_eq!(v_both, [0.0]);
+    assert_eq!(g_both, [1.0, 1.0]);
+
+    // 4. Batched complex series combining huge and subnormal components on mixed extreme intervals:
+    //    entry 0: c64(c, 0) * T_1(x_0 / c) * T_1(x_1) + c64(0, sub) * T_1(x_1 / sub) ... wait:
+    //    use [-c, c] x [-sub, sub] with batch 2:
+    //    b0: (c64(c, 0) * x_0 / c) * x_1/sub ? No, make exact separable linear:
+    //    b0 = c64(c, sub) * (x_0 / c) * 1 + c64(sub, c) * 1 * (x_1 / sub) -> at (0, 0): grad = [(1, sub/c), (1, c/sub overflows!)]
+    //    Keep finite outputs: b0 = c64(c, 0) * (x_0 / c) + c64(0, sub) * (x_1 / sub) => grad = [(1, 0), (0, 1)]
+    //    b1 = c64(0, c) * (x_0 / c) * (0.25) ? Let axis 2 be [-1, 1] or degree [2, 1]:
+    //    On [-c, c] x [-sub, sub] x [-1, 1], degrees [2, 1, 1]:
+    //    b0: c64(c, 0) * T_2(x_0/c) + c64(0, sub) * (x_1/sub) * x_2
+    //    b1: c64(0, c) * T_2(x_0/c) + c64(sub, 0) * (x_1/sub) * x_2
+    //    Query (c/2, 0, 0.25): d/dx_0 = (2, 0) / (0, 2), d/dx_1 = (0, 0.25) / (0.25, 0), d/dx_2 = (0, 0)
+    let mut coeffs = vec![c64::new(0.0, 0.0); 3 * 2 * 2 * 2];
+    // index (k0, k1, k2, b) = (((k0 * 2 + k1) * 2 + k2) * 2 + b)
+    // (2, 0, 0): k0=2, k1=0, k2=0 -> base 16
+    coeffs[16] = c64::new(c, 0.0);
+    coeffs[17] = c64::new(0.0, c);
+    // (0, 1, 1): k0=0, k1=1, k2=1 -> base 6
+    coeffs[6] = c64::new(0.0, sub);
+    coeffs[7] = c64::new(sub, 0.0);
+    let sc = ChebyshevSeriesNd::from_coefficients(
+        &[(-c, c), (-sub, sub), (-1.0, 1.0)],
+        &coeffs,
+        &[2, 1, 1],
+        &[2],
+    )
+    .unwrap();
+    let (vc, gc) = sc.eval_with_gradient(&[&[c / 2.0, 0.0, 0.25]]).unwrap();
+    assert_eq!(vc, [c64::new(-0.5 * c, 0.0), c64::new(0.0, -0.5 * c)]);
+    assert_eq!(
+        gc,
+        [
+            c64::new(2.0, 0.0),
+            c64::new(0.0, 0.25),
+            c64::new(0.0, 0.0),
+            c64::new(0.0, 2.0),
+            c64::new(0.25, 0.0),
+            c64::new(0.0, 0.0),
+        ]
+    );
+
+    // 5. Genuinely non-representable results still return NonFiniteResult
+    let s_inf_grad =
+        ChebyshevSeriesNd::from_coefficients(&[(-0.25, 0.25)], &[0.0, c], &[1], &[]).unwrap();
+    assert!(matches!(
+        s_inf_grad.eval_with_gradient(&[&[0.0]]),
+        Err(ChebyshevError::NonFiniteResult {
+            operation: "gradient of the series"
+        })
+    ));
+    let s_inf_val =
+        ChebyshevSeriesNd::from_coefficients(&[(-1.0, 1.0)], &[c, c], &[1], &[]).unwrap();
+    assert!(matches!(
+        s_inf_val.eval(&[&[1.0]]),
+        Err(ChebyshevError::NonFiniteResult {
+            operation: "value of the series"
+        })
+    ));
+    assert!(matches!(
+        s_inf_val.eval_with_gradient(&[&[1.0]]),
+        Err(ChebyshevError::NonFiniteResult {
+            operation: "value of the series"
+        })
+    ));
+}
+
+/// High-rank series with many degree-zero axes must not overflow a bounded stack or overflow workspace sizing.
+#[test]
+fn high_rank_degree_zero_series_runs_on_bounded_stack() {
+    let handle = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            let ndim = 100_000;
+            let intervals = vec![(-1.0, 1.0); ndim];
+            let degrees = vec![0usize; ndim];
+            let s =
+                ChebyshevSeriesNd::from_coefficients(&intervals, &[42.0], &degrees, &[]).unwrap();
+            let point = vec![0.25; ndim];
+            assert_eq!(s.eval(&[&point]).unwrap(), [42.0]);
+            let (vals, grads) = s.eval_with_gradient(&[&point]).unwrap();
+            assert_eq!(vals, [42.0]);
+            assert_eq!(grads.len(), ndim);
+            assert!(grads.iter().all(|&g| g == 0.0));
+
+            // from_values and lobatto_values on all-zero degrees also avoid per-axis work
+            let s_val = ChebyshevSeriesNd::from_values(&intervals, &[7.0], &degrees, &[]).unwrap();
+            assert_eq!(s_val.lobatto_values().unwrap(), [7.0]);
+
+            // Mixed high-rank: two active axes amidst 99,998 degree-zero axes
+            let mut mixed_degrees = vec![0usize; ndim];
+            mixed_degrees[0] = 2;
+            mixed_degrees[50_000] = 1;
+            // T_2(x_0) + 2 T_1(x_0) T_1(x_50000), shape [3, 2]: (0,0)=0, (0,1)=0, (1,0)=0, (1,1)=2, (2,0)=1, (2,1)=0
+            let mixed = ChebyshevSeriesNd::from_coefficients(
+                &intervals,
+                &[0.0, 0.0, 0.0, 2.0, 1.0, 0.0],
+                &mixed_degrees,
+                &[],
+            )
+            .unwrap();
+            let mut q = vec![0.3; ndim];
+            q[0] = 0.5;
+            q[50_000] = -0.25;
+            let want_v = (2.0 * 0.5 * 0.5 - 1.0) + 2.0 * 0.5 * (-0.25); // -0.5 - 0.25 = -0.75
+            let want_g0 = 4.0 * 0.5 + 2.0 * (-0.25); // 1.5
+            let want_g50k = 2.0 * 0.5; // 1.0
+            assert_eq!(mixed.eval(&[&q]).unwrap(), [want_v]);
+            let (mv, mg) = mixed.eval_with_gradient(&[&q]).unwrap();
+            assert_eq!(mv, [want_v]);
+            assert_eq!(mg[0], want_g0);
+            assert_eq!(mg[50_000], want_g50k);
+            assert!(mg
+                .iter()
+                .enumerate()
+                .filter(|&(ax, _)| ax != 0 && ax != 50_000)
+                .all(|(_, &g)| g == 0.0));
+        })
+        .unwrap();
+    handle.join().unwrap();
+}
+
 /// Shinaoka's criterion 2: allocation size in bytes rejected before sampling or allocating.
 #[test]
 fn oversized_byte_allocations_are_rejected_before_sampling() {

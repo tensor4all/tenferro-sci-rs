@@ -5,6 +5,7 @@
 //! `7574c77680d7e82b79626300bf255498271a72df`: `@chebtech2/chebpts.m` (the sine form, which is exactly symmetric) and
 //! `@chebtech2/barywts.m` (the sign and scale). The transform is written from the DCT-I formula.
 
+use super::scaled::ScaledF64;
 use super::{ChebyshevConfig, ChebyshevError};
 use crate::linalg::matmul_generic;
 use crate::Scalar;
@@ -52,6 +53,21 @@ impl Interval {
         Ok(t.clamp(-1.0, 1.0))
     }
 
+    /// `b - a` in range-preserving representation without overflowing `f64`.
+    pub(super) fn width_scaled(self) -> ScaledF64 {
+        let width = self.b - self.a;
+        if width.is_finite() {
+            ScaledF64::from_f64(width)
+        } else {
+            ScaledF64::from_f64(self.b / 2.0 - self.a / 2.0).with_exp_shift(1)
+        }
+    }
+
+    /// `(b - a) / 2` in range-preserving representation without overflowing `f64` or underflowing subnormals.
+    pub(super) fn half_width_scaled(self) -> ScaledF64 {
+        self.width_scaled().with_exp_shift(-1)
+    }
+
     /// `v (b - a)`, without an intermediate overflow of `b - a`.
     pub(super) fn times_width<T: Scalar>(self, v: T) -> T {
         let width = self.b - self.a;
@@ -60,22 +76,6 @@ impl Interval {
         } else {
             let part = v * T::from_real(self.b / 2.0 - self.a / 2.0);
             part + part
-        }
-    }
-
-    /// `v / ((b - a) / 2)`, componentwise, without premature overflow of `2 * v` or `b - a`.
-    pub(super) fn over_half_width<T: Scalar>(self, v: T) -> T {
-        let width = self.b - self.a;
-        if width.is_finite() {
-            if width >= 2.0 * f64::MIN_POSITIVE {
-                let half = 0.5 * width;
-                T::from_parts(v.re() / half, v.im() / half)
-            } else {
-                T::from_parts((v.re() / width) * 2.0, (v.im() / width) * 2.0)
-            }
-        } else {
-            let half = self.b / 2.0 - self.a / 2.0;
-            T::from_parts(v.re() / half, v.im() / half)
         }
     }
 

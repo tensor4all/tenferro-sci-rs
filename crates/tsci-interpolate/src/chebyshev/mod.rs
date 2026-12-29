@@ -10,6 +10,7 @@ mod fit;
 mod grid;
 mod nd;
 mod roots;
+mod scaled;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +22,7 @@ use crate::Scalar;
 use grid::{
     checked_byte_len, checked_mul, coefficients_to_values, finite, values_to_coefficients, Interval,
 };
+use scaled::Scaled;
 
 /// Options of [`ChebyshevSeries::fit`].
 ///
@@ -537,21 +539,27 @@ impl<T: Scalar> ChebyshevSeries<T> {
             checked_mul(x.len(), self.batch, "evaluation output")?,
             "evaluation output",
         )?;
-        let work_len = checked_byte_len::<(T, T)>(self.batch, "work buffer")?;
+        let work_len = checked_byte_len::<(Scaled<T>, Scaled<T>)>(self.batch, "work buffer")?;
         let mut out = Vec::with_capacity(out_len);
-        let mut state = vec![(T::zero(), T::zero()); work_len];
+        let mut state = vec![(Scaled::<T>::ZERO, Scaled::<T>::ZERO); work_len];
         for &x in x {
             let t = self.interval.to_unit(x)?;
-            let (one, two) = (T::from_real(t), T::from_real(2.0 * t));
-            state.fill((T::zero(), T::zero()));
+            let (one, two) = (t, 2.0 * t);
+            state.fill((Scaled::<T>::ZERO, Scaled::<T>::ZERO));
             let mut rows = self.coefficients.chunks_exact(self.batch).rev();
             for row in rows.by_ref().take(self.degree()) {
                 for ((b1, b2), &c) in state.iter_mut().zip(row) {
-                    (*b1, *b2) = (c + two * *b1 - *b2, *b1);
+                    let next = Scaled::<T>::from_scalar(c).add(b1.mul_real(two)).sub(*b2);
+                    (*b1, *b2) = (next, *b1);
                 }
             }
             for (&(b1, b2), &c) in state.iter().zip(rows.flatten()) {
-                out.push(c + one * b1 - b2);
+                out.push(
+                    Scaled::<T>::from_scalar(c)
+                        .add(b1.mul_real(one))
+                        .sub(b2)
+                        .to_scalar(),
+                );
             }
         }
         finite(out, "value of the series")
