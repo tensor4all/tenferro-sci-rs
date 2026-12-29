@@ -63,15 +63,20 @@ impl Interval {
         }
     }
 
-    /// `v / (b - a)`, componentwise, without an intermediate overflow of `b - a`.
-    pub(super) fn over_width<T: Scalar>(self, v: T) -> T {
+    /// `v / ((b - a) / 2)`, componentwise, without premature overflow of `2 * v` or `b - a`.
+    pub(super) fn over_half_width<T: Scalar>(self, v: T) -> T {
         let width = self.b - self.a;
-        let (divisor, scale) = if width.is_finite() {
-            (width, 1.0)
+        if width.is_finite() {
+            if width >= 2.0 * f64::MIN_POSITIVE {
+                let half = 0.5 * width;
+                T::from_parts(v.re() / half, v.im() / half)
+            } else {
+                T::from_parts((v.re() / width) * 2.0, (v.im() / width) * 2.0)
+            }
         } else {
-            (self.b / 2.0 - self.a / 2.0, 0.5)
-        };
-        T::from_parts(v.re() / divisor * scale, v.im() / divisor * scale)
+            let half = self.b / 2.0 - self.a / 2.0;
+            T::from_parts(v.re() / half, v.im() / half)
+        }
     }
 
     /// The Chebyshev points of degree `n` on the interval, increasing.
@@ -175,6 +180,53 @@ pub(super) fn check_degree(degree: usize) -> Result<(), ChebyshevError> {
         return Err(ChebyshevError::DegreeTooLarge { degree, limit });
     }
     Ok(())
+}
+
+pub(super) fn checked_mul(
+    a: usize,
+    b: usize,
+    subject: &'static str,
+) -> Result<usize, ChebyshevError> {
+    a.checked_mul(b).ok_or(ChebyshevError::SizeOverflow {
+        subject,
+        max_bytes: isize::MAX as usize,
+    })
+}
+
+pub(super) fn checked_byte_len<U>(
+    count: usize,
+    subject: &'static str,
+) -> Result<usize, ChebyshevError> {
+    let bytes =
+        count
+            .checked_mul(core::mem::size_of::<U>())
+            .ok_or(ChebyshevError::SizeOverflow {
+                subject,
+                max_bytes: isize::MAX as usize,
+            })?;
+    if bytes > isize::MAX as usize {
+        return Err(ChebyshevError::SizeOverflow {
+            subject,
+            max_bytes: isize::MAX as usize,
+        });
+    }
+    Ok(count)
+}
+
+pub(super) fn checked_grid_elements<T: Scalar>(
+    degrees: &[usize],
+    batch: usize,
+) -> Result<usize, ChebyshevError> {
+    let mut points = 1usize;
+    for &degree in degrees {
+        let len = degree.checked_add(1).ok_or(ChebyshevError::SizeOverflow {
+            subject: "grid buffer",
+            max_bytes: isize::MAX as usize,
+        })?;
+        points = checked_mul(points, len, "grid buffer")?;
+    }
+    let total = checked_mul(points, batch, "grid buffer")?;
+    checked_byte_len::<T>(total, "grid buffer")
 }
 
 /// Coefficients of the interpolant through `values` (`[point, batch]`, row-major) at the Chebyshev points of degree `n`.

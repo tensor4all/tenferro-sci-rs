@@ -6,7 +6,7 @@
 //! Differences: the scale is the largest magnitude over all components (chebfun: per column); a non-finite sample is an
 //! error (chebfun extrapolates); the two values of the sample test are evaluated once and reused.
 
-use super::grid::{values_to_coefficients, Interval};
+use super::grid::{checked_byte_len, checked_mul, values_to_coefficients, Interval};
 use super::{ChebyshevConfig, ChebyshevError, ChebyshevReport, ChebyshevSeries};
 use crate::Scalar;
 
@@ -161,7 +161,11 @@ impl<F> Sampler<F> {
     {
         let nodes = interval.nodes(n)?;
         let batch = self.batch;
-        let mut values = vec![T::zero(); nodes.len() * batch];
+        let total = checked_byte_len::<T>(
+            checked_mul(nodes.len(), batch, "grid buffer")?,
+            "grid buffer",
+        )?;
+        let mut values = vec![T::zero(); total];
         for (j, (&x, row)) in nodes.iter().zip(values.chunks_exact_mut(batch)).enumerate() {
             match coarse {
                 Some(old) if j.is_multiple_of(2) => {
@@ -193,7 +197,8 @@ pub(super) fn adapt<T: Scalar>(
     if first > max_degree {
         return Err(ChebyshevError::InvalidDegreeRange { first, max_degree });
     }
-    let batch = super::batch_size(batch_shape)?;
+    let batch = super::batch_size::<T>(batch_shape)?;
+    checked_byte_len::<T>(checked_mul(2, batch, "work buffer")?, "work buffer")?;
     let mut sampler = Sampler {
         f,
         batch,

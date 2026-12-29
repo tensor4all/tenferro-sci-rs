@@ -8,15 +8,19 @@ mod calculus;
 mod error;
 mod fit;
 mod grid;
+mod nd;
 mod roots;
 #[cfg(test)]
 mod tests;
 
 pub use error::ChebyshevError;
 pub use grid::{chebyshev_lobatto_points, chebyshev_lobatto_weights};
+pub use nd::ChebyshevSeriesNd;
 
 use crate::Scalar;
-use grid::{coefficients_to_values, finite, values_to_coefficients, Interval};
+use grid::{
+    checked_byte_len, checked_mul, coefficients_to_values, finite, values_to_coefficients, Interval,
+};
 
 /// Options of [`ChebyshevSeries::fit`].
 ///
@@ -110,12 +114,13 @@ pub struct ChebyshevSeries<T: Scalar> {
     report: Option<ChebyshevReport>,
 }
 
-/// The number of batch entries, at least 1.
-fn batch_size(batch_shape: &[usize]) -> Result<usize, ChebyshevError> {
-    match crate::piecewise::batch_len(batch_shape) {
-        Ok(size) if size > 0 => Ok(size),
-        _ => Err(ChebyshevError::InvalidBatchShape(batch_shape.to_vec())),
-    }
+/// The number of batch entries, at least 1, whose element buffer fits within `isize::MAX` bytes.
+fn batch_size<T: Scalar>(batch_shape: &[usize]) -> Result<usize, ChebyshevError> {
+    let size = match crate::piecewise::batch_len(batch_shape) {
+        Ok(size) if size > 0 => size,
+        _ => return Err(ChebyshevError::InvalidBatchShape(batch_shape.to_vec())),
+    };
+    checked_byte_len::<T>(size, "batch buffer")
 }
 
 /// Validates a `[row, batch]` array and returns the batch size and the degree.
@@ -123,7 +128,7 @@ fn check_rows<T: Scalar>(
     data: &[T],
     batch_shape: &[usize],
 ) -> Result<(usize, usize), ChebyshevError> {
-    let batch_len = batch_size(batch_shape)?;
+    let batch_len = batch_size::<T>(batch_shape)?;
     if data.is_empty() || !data.len().is_multiple_of(batch_len) {
         return Err(ChebyshevError::Length {
             actual: data.len(),
@@ -209,7 +214,8 @@ impl<T: Scalar> ChebyshevSeries<T> {
     ///
     /// # Errors
     ///
-    /// Those of [`fit`](Self::fit), and [`ChebyshevError::InvalidBatchShape`].
+    /// Those of [`fit`](Self::fit), [`ChebyshevError::InvalidBatchShape`], and [`ChebyshevError::SizeOverflow`] if the
+    /// batch or work buffer exceeds the host allocation limit.
     ///
     /// ```
     /// use tsci_interpolate::{ChebyshevConfig, ChebyshevSeries};
@@ -294,7 +300,8 @@ impl<T: Scalar> ChebyshevSeries<T> {
     ///
     /// # Errors
     ///
-    /// Those of [`interpolate`](Self::interpolate), and [`ChebyshevError::InvalidBatchShape`].
+    /// Those of [`interpolate`](Self::interpolate), [`ChebyshevError::InvalidBatchShape`], and
+    /// [`ChebyshevError::SizeOverflow`] if the grid or batch buffer exceeds the host allocation limit.
     ///
     /// ```
     /// use tsci_interpolate::ChebyshevSeries;
@@ -312,7 +319,11 @@ impl<T: Scalar> ChebyshevSeries<T> {
     ) -> Result<Self, ChebyshevError> {
         let interval = Interval::new(a, b)?;
         grid::check_degree(degree)?;
-        let batch = batch_size(batch_shape)?;
+        let batch = batch_size::<T>(batch_shape)?;
+        let _ = checked_byte_len::<T>(
+            checked_mul(degree + 1, batch, "grid buffer")?,
+            "grid buffer",
+        )?;
         let values = fit::sample_grid(f, interval, degree, batch)?;
         let coefficients = values_to_coefficients(&values, degree)?;
         Ok(Self::from_checked(
@@ -329,9 +340,9 @@ impl<T: Scalar> ChebyshevSeries<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`ChebyshevError::InvalidInterval`], [`ChebyshevError::InvalidBatchShape`], [`ChebyshevError::Length`],
-    /// [`ChebyshevError::NonFiniteInput`], [`ChebyshevError::DegreeTooLarge`], or [`ChebyshevError::NonFiniteResult`] if a
-    /// coefficient overflows.
+    /// Returns [`ChebyshevError::InvalidInterval`], [`ChebyshevError::InvalidBatchShape`],
+    /// [`ChebyshevError::SizeOverflow`], [`ChebyshevError::Length`], [`ChebyshevError::NonFiniteInput`],
+    /// [`ChebyshevError::DegreeTooLarge`], or [`ChebyshevError::NonFiniteResult`] if a coefficient overflows.
     ///
     /// ```
     /// use tsci_interpolate::{chebyshev_lobatto_points, ChebyshevSeries};
@@ -361,8 +372,8 @@ impl<T: Scalar> ChebyshevSeries<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`ChebyshevError::InvalidInterval`], [`ChebyshevError::InvalidBatchShape`], [`ChebyshevError::Length`] or
-    /// [`ChebyshevError::NonFiniteInput`].
+    /// Returns [`ChebyshevError::InvalidInterval`], [`ChebyshevError::InvalidBatchShape`],
+    /// [`ChebyshevError::SizeOverflow`], [`ChebyshevError::Length`] or [`ChebyshevError::NonFiniteInput`].
     ///
     /// ```
     /// use tsci_interpolate::ChebyshevSeries;
@@ -510,7 +521,8 @@ impl<T: Scalar> ChebyshevSeries<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`ChebyshevError::OutsideInterval`] for a point that is NaN or outside `[a, b]`, and
+    /// Returns [`ChebyshevError::OutsideInterval`] for a point that is NaN or outside `[a, b]`,
+    /// [`ChebyshevError::SizeOverflow`] if the output or work buffer exceeds the host allocation limit, and
     /// [`ChebyshevError::NonFiniteResult`] if a value overflows.
     ///
     /// ```
@@ -521,8 +533,13 @@ impl<T: Scalar> ChebyshevSeries<T> {
     /// assert_eq!(f.eval(&[4.5]).unwrap_err(), ChebyshevError::OutsideInterval { x: 4.5, a: 0.0, b: 4.0 });
     /// ```
     pub fn eval(&self, x: &[f64]) -> Result<Vec<T>, ChebyshevError> {
-        let mut out = Vec::with_capacity(x.len() * self.batch);
-        let mut state = vec![(T::zero(), T::zero()); self.batch];
+        let out_len = checked_byte_len::<T>(
+            checked_mul(x.len(), self.batch, "evaluation output")?,
+            "evaluation output",
+        )?;
+        let work_len = checked_byte_len::<(T, T)>(self.batch, "work buffer")?;
+        let mut out = Vec::with_capacity(out_len);
+        let mut state = vec![(T::zero(), T::zero()); work_len];
         for &x in x {
             let t = self.interval.to_unit(x)?;
             let (one, two) = (T::from_real(t), T::from_real(2.0 * t));

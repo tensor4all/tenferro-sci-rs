@@ -3,7 +3,7 @@
 //! The recurrences are those of chebfun's `@chebtech/diff.m`, `cumsum.m` and `sum.m` (BSD-3-Clause,
 //! `LICENSE-BSD-3-Clause-chebfun`, commit `7574c77680d7e82b79626300bf255498271a72df`), with the factor `(b - a)/2` of the interval.
 
-use super::grid::finite;
+use super::grid::{checked_byte_len, finite};
 use super::{ChebyshevError, ChebyshevSeries};
 use crate::Scalar;
 
@@ -16,7 +16,7 @@ impl<T: Scalar> ChebyshevSeries<T> {
     /// # Errors
     ///
     /// Returns [`ChebyshevError::NonFiniteResult`] if a coefficient overflows, which needs a very short interval or very
-    /// large values.
+    /// large values, and [`ChebyshevError::SizeOverflow`] if the output buffer exceeds the host allocation limit.
     ///
     /// ```
     /// use tsci_interpolate::ChebyshevSeries;
@@ -33,20 +33,32 @@ impl<T: Scalar> ChebyshevSeries<T> {
         let mut c = self.coefficients.clone();
         for _ in 0..order {
             let (batch, n) = (self.batch, c.len() / self.batch - 1);
-            // c'_{k-1} = c'_{k+1} + 2 k c_k, then halve c'_0; the interval adds the factor 2 / (b - a)
-            let mut d = vec![T::zero(); n * batch];
-            for k in (1..=n).rev() {
+            // c'_{k-1} = c'_{k+1} + 2 k c_k, with c'_0 halved immediately to avoid (c_1 / 2) * 4 overflowing before halving;
+            // the interval adds the factor 2 / (b - a) = 1 / half_width
+            let len = checked_byte_len::<T>(
+                n.checked_mul(batch).ok_or(ChebyshevError::SizeOverflow {
+                    subject: "derivative coefficients",
+                    max_bytes: isize::MAX as usize,
+                })?,
+                "derivative coefficients",
+            )?;
+            let mut d = vec![T::zero(); len];
+            for k in (2..=n).rev() {
                 for i in 0..batch {
-                    let step = self.interval.over_width(c[k * batch + i]);
-                    let mut value = step * T::from_real(4.0 * k as f64);
+                    let step = self.interval.over_half_width(c[k * batch + i]);
+                    let mut value = step * T::from_real(2.0 * k as f64);
                     if k + 1 < n {
                         value = value + d[(k + 1) * batch + i];
                     }
                     d[(k - 1) * batch + i] = value;
                 }
             }
-            for v in &mut d[..batch] {
-                *v = *v * T::from_real(0.5);
+            for i in 0..batch {
+                let mut value = self.interval.over_half_width(c[batch + i]);
+                if 2 < n {
+                    value = value + d[2 * batch + i] * T::from_real(0.5);
+                }
+                d[i] = value;
             }
             c = finite(d, "derivative")?;
         }
@@ -57,7 +69,8 @@ impl<T: Scalar> ChebyshevSeries<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`ChebyshevError::NonFiniteResult`] if a coefficient overflows.
+    /// Returns [`ChebyshevError::NonFiniteResult`] if a coefficient overflows, and [`ChebyshevError::SizeOverflow`] if the
+    /// output buffer exceeds the host allocation limit.
     ///
     /// ```
     /// use tsci_interpolate::ChebyshevSeries;
@@ -71,6 +84,17 @@ impl<T: Scalar> ChebyshevSeries<T> {
     /// ```
     pub fn antiderivative(&self) -> Result<Self, ChebyshevError> {
         let (batch, n) = (self.batch, self.degree());
+        let rows = n.checked_add(2).ok_or(ChebyshevError::SizeOverflow {
+            subject: "antiderivative coefficients",
+            max_bytes: isize::MAX as usize,
+        })?;
+        let total = rows
+            .checked_mul(batch)
+            .ok_or(ChebyshevError::SizeOverflow {
+                subject: "antiderivative coefficients",
+                max_bytes: isize::MAX as usize,
+            })?;
+        let len = checked_byte_len::<T>(total, "antiderivative coefficients")?;
         let c = |k: usize, i: usize| {
             if k <= n {
                 self.coefficients[k * batch + i]
@@ -78,7 +102,7 @@ impl<T: Scalar> ChebyshevSeries<T> {
                 T::zero()
             }
         };
-        let mut out = vec![T::zero(); (n + 2) * batch];
+        let mut out = vec![T::zero(); len];
         for i in 0..batch {
             let mut at_left_end = T::zero();
             for k in 1..=n + 1 {

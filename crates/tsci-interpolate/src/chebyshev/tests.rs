@@ -1,8 +1,10 @@
 //! Tests of the private steps: the chopping rule on its own, and what the off-grid check is for.
 
 use super::fit::{adapt, standard_chop};
-use super::grid::Interval;
-use super::ChebyshevConfig;
+use super::grid::{checked_byte_len, checked_grid_elements, Interval};
+use super::nd::{gradient_work_elements, value_work_elements};
+use super::{ChebyshevConfig, ChebyshevError};
+use crate::c64;
 
 /// The five examples in the header of chebfun's `standardChop.m` (commit `7574c776`), which its authors give with the results.
 #[test]
@@ -53,4 +55,63 @@ fn the_off_grid_check_resolves_t128() {
     assert!(unchecked.report().unwrap().converged);
     assert_eq!(unchecked.degree(), 0);
     assert!((unchecked.coefficients()[0] - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn checked_byte_limits_match_isize_max() {
+    let max_f64 = (isize::MAX as usize) / core::mem::size_of::<f64>();
+    assert_eq!(checked_byte_len::<f64>(max_f64, "test"), Ok(max_f64));
+    assert!(matches!(
+        checked_byte_len::<f64>(max_f64 + 1, "test"),
+        Err(ChebyshevError::SizeOverflow {
+            subject: "test",
+            ..
+        })
+    ));
+
+    let max_c64 = (isize::MAX as usize) / core::mem::size_of::<c64>();
+    assert_eq!(checked_byte_len::<c64>(max_c64, "test"), Ok(max_c64));
+    assert!(matches!(
+        checked_byte_len::<c64>(max_c64 + 1, "test"),
+        Err(ChebyshevError::SizeOverflow {
+            subject: "test",
+            ..
+        })
+    ));
+
+    // Five axes of degree 4095 => 4096^5 = 2^60 elements => 2^63 bytes > isize::MAX
+    assert!(matches!(
+        checked_grid_elements::<f64>(&[4095; 5], 1),
+        Err(ChebyshevError::SizeOverflow {
+            subject: "grid buffer",
+            ..
+        })
+    ));
+
+    // Gradient output and work buffer sizing
+    let huge_batch = max_f64 / 4;
+    let grad_elems = huge_batch * 5; // exceeds max_f64
+    assert!(matches!(
+        checked_byte_len::<f64>(grad_elems, "gradient output"),
+        Err(ChebyshevError::SizeOverflow {
+            subject: "gradient output",
+            ..
+        })
+    ));
+    let work_val = value_work_elements(5, huge_batch).unwrap();
+    assert!(matches!(
+        checked_byte_len::<f64>(work_val, "work buffer"),
+        Err(ChebyshevError::SizeOverflow {
+            subject: "work buffer",
+            ..
+        })
+    ));
+    let work_grad = gradient_work_elements(5, huge_batch / 2).unwrap();
+    assert!(matches!(
+        checked_byte_len::<f64>(work_grad, "work buffer"),
+        Err(ChebyshevError::SizeOverflow {
+            subject: "work buffer",
+            ..
+        })
+    ));
 }
