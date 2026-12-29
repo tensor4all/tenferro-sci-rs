@@ -90,7 +90,8 @@ pub(crate) fn binom_degree<T: Real>(v: T, a1: T) -> Sc<T> {
         let g = f + k::<T>(j);
         let top = g - one + a1;
         let m = s.m * (top / g);
-        s = if (2.0_f64.powi(-900)..f64::INFINITY).contains(&m.approx_f64().abs()) {
+        let normal = |v: T| (2.0_f64.powi(-900)..f64::INFINITY).contains(&v.approx_f64().abs());
+        s = if normal(m) && normal(top) {
             normalized(Sc { m, e: s.e })
         } else {
             // A large `a1`, or one next to a negative integer.

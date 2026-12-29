@@ -156,7 +156,7 @@ fn low_words_next_to_a_negative_integer() {
     use tsci_specials::{eval_gegenbauer_int, eval_jacobi_int};
     use xprec::Df64;
     type Pair = (f64, f64);
-    let points: [(i64, Pair, Pair, f64, Pair); 10] = [
+    let points: [(i64, Pair, Pair, f64, Pair); 11] = [
         (
             2,
             (-1.0, -5.562684646268003e-309),
@@ -227,6 +227,13 @@ fn low_words_next_to_a_negative_integer() {
             -3.0,
             (-1600.0, -6.7317596427072916e-304),
         ),
+        (
+            3,
+            (-2.5, -3.2379e-319),
+            (f64::NAN, 0.0),
+            -0.5,
+            (4.0625, 1.60546e-318),
+        ),
     ];
     let pair = |(hi, lo): Pair| Df64::from(hi) + Df64::from(lo);
     for (n, a, b, x, want) in points {
@@ -242,4 +249,7 @@ fn low_words_next_to_a_negative_integer() {
             "{n} {a:?} {b:?} {x:?}: {v:?}, expected {want:?}"
         );
     }
+    // `x / (x - 1)` overflows.
+    let (alpha, x) = (pair((-0.5, -5e-324)), pair((1.0, 7.59e-321)));
+    assert_eq!(eval_gegenbauer_int(34, alpha, x).hi(), -7.59e-321);
 }

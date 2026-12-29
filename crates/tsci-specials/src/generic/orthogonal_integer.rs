@@ -19,7 +19,7 @@
 //!   `C(n, k) P_n^(-k,b)(x) = C(n + b, k) ((x - 1)/2)^k P_(n-k)^(k,b)(x)`
 //!   (Szego, Orthogonal Polynomials, 4.22.2), and by its mirror image for `beta`. For a parameter that
 //!   differs from `-k` only by a tiny low word, the terms proportional to that difference are added; up to
-//!   degree 64 [`jacobi_exact`](super::jacobi_exact) replaces this, also for larger differences.
+//!   degree 128 [`jacobi_exact`](super::jacobi_exact) replaces this, also for larger differences.
 //!
 //! The argument of the Jacobi polynomials is `x` with the pair `z = (1 - x)/2`, `w = (1 + x)/2`. Next to
 //! `x = 0`, and for parameters above `-1` (`-1/2` for Gegenbauer), the recurrence in `x` itself is used.
@@ -50,14 +50,18 @@ fn huge_above<T: Real>(args: &[T], e: i32) -> bool {
 /// product leaves the range of the type.
 fn quotient<T: Real>(factors: &[T], divisors: &[T]) -> Sc<T> {
     let mut m = T::one();
+    let normal = |v: T| (2.0_f64.powi(-900)..f64::INFINITY).contains(&v.approx_f64().abs());
+    // Every partial product, because one below the normal range has lost digits.
+    let mut plain = true;
     for &f in factors {
         m = mul(m, f);
+        plain &= normal(m);
     }
     for &d in divisors {
         m = div(m, d);
+        plain &= normal(m) && normal(d);
     }
-    let size = m.approx_f64().abs();
-    if (2.0_f64.powi(-900)..f64::INFINITY).contains(&size) {
+    if plain {
         return Sc { m, e: 0 };
     }
     let unit = |v: T| normalized(Sc { m: v, e: 0 });
@@ -210,7 +214,9 @@ impl<T: Real> Sum<T> {
                 let m = ldexp(t.m, (t.e - e) as i32);
                 f = f + m;
                 size += m.approx_f64().abs();
-                slope += m.approx_f64() * w.approx_f64();
+                // `x / (x - 1)` overflows for an `x` next to 1.
+                let w = w.approx_f64();
+                slope += m.approx_f64() * if w.is_finite() { w } else { 1e300 };
             }
             if j < n {
                 t = normalized(product(t, normalized(ratio(jt))));
@@ -400,7 +406,7 @@ fn jacobi_sum_between<T: Real>(n: i64, q: Parameters<T>, z: T, w: T) -> Sum<T> {
         |m| {
             // `n - m` first: `n + alpha` would round an `alpha` next to an integer.
             let up = q.alpha + (nt - m) * u;
-            quotient(&[-up / (m + one), nt - m, r], &[q.beta + u + m * u])
+            quotient(&[-up, nt - m, r], &[m + one, q.beta + u + m * u])
         },
         |m| Some(hx * (m / w - (nt - m) / z)),
     )

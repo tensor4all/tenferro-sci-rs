@@ -30,7 +30,7 @@ where the implementation has a distance exactly:
   own rounding is `eps max(|p|, |q|)`.
 
 Next to negative integers the Jacobi polynomials are evaluated without rounding errors up to degree
-64, however small the distance is. The references of `exact_rows` are rational numbers, the arguments
+128, however small the distance is. The references of `exact_rows` are rational numbers, the arguments
 are taken as exact (`kappa = 0`), and an argument with a low word is written `hi:lo` (`Df64` only).
 
 Columns: function, n, a1, a2, a3 (unused empty), ref_hi, ref_lo, tol_f64,
@@ -341,7 +341,7 @@ def exact_row(name, n, args):
 
 def exact_rows():
     """Parameters next to negative integers, by distances from 2^-10 to 2^-1074."""
-    d, e = 2.0**-301, 2.0**-900
+    d, e, t = 2.0**-301, 2.0**-900, 2.0**-1074
     pairs = [
         # Zero at the integers: the value has the order d^2 or d.
         (2, (-2.0, d), (-2.0, -d), (0.0, 0.0)), (2, (-2.0, 2.0**-300), (-2.0, -(2.0**-300)), (0.0, 0.0)), (2, (-1.0, d), (5.0, 0.0), (0.5, 0.0)),
@@ -354,7 +354,11 @@ def exact_rows():
         (3, (-3.0, -(2.0**-95)), (-2.0, 2.0**-95), (-9e29, 0.0)), (28, (-2.0**900, 0.0), (-1.0, 2.0**-63), (-1.0, -(2.0**-1060))),
         # Larger degrees.
         (33, (-7.0, d), (-7.0, -d), (0.0, 0.0)), (63, (-20.0, 2.0**-80), (-20.0, -(2.0**-80)), (0.0, 0.0)), (64, (-33.0, 2.0**-60), (-31.0, d), (0.5, 0.0)),
-        (64, (-64.0, e), (2.5, 0.0), (-0.375, 0.0)), (40, (-3.0, -d), (-3.0, -d), (0.9, 0.0)),
+        (64, (-64.0, e), (2.5, 0.0), (-0.375, 0.0)), (128, (-3.0, d), (-3.0, -d), (0.0, 0.0)), (40, (-3.0, -d), (-3.0, -d), (0.9, 0.0)),
+        # The smallest low words, which no power of 2 may round away, in each argument; the value is normal.
+        *((32, (-31.0, i * t), (-65.0, j * t), (3.0, l * t)) for i, j, l in ((0, 1, 1), (0, 1, -1), (0, 1, 4), (1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, 3, 2))),
+        *((32, (-65.0, j * t), (-31.0, i * t), (-3.0, l * t)) for i, j, l in ((0, 1, 1), (1, 0, 0), (0, 0, -1))),
+        (128, (-126.0, t), (-254.0, 0.0), (3.0, 0.0)), (127, (-126.0, 0.0), (-256.0, -t), (3.0, 3 * t)),
         # Without low words, for f64.
         *((n, (a, 0.0), (b, 0.0), (x, 0.0)) for n, a, b, x in (
             (2, -2 + 2.0**-51, -2 - 2.0**-51, 0.0), (2, -1 + 2.0**-52, 5.0, 0.5), (34, -33 + 2.0**-36, -33 - 2.0**-36, 0.0),
