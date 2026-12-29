@@ -11,8 +11,9 @@
 //!
 //! This direction is the stable one: away from the origin the regular solution does not decay
 //! relative to the other solution (`z^(1-c)` at the origin). It oscillates with it, or it
-//! grows. No connection formula is used, so parameters for which such a formula has poles
-//! (`c - a - b` next to an integer) need no special treatment.
+//! grows. (For `c < 0` it does decay up to about `abs(a b) z = c^2 / 4`, so there the series is
+//! summed up to a point that grows with `abs(c)`.) No connection formula is used, so parameters
+//! for which such a formula has poles (`c - a - b` next to an integer) need no special treatment.
 //!
 //! The work is proportional to the number of oscillations, that is to the degree. Beyond
 //! [`MAX_STEPS`] steps the result is NaN rather than an unbounded computation.
@@ -134,6 +135,10 @@ fn origin_series<T: Real>(gauss: Option<T>, a: T, c: T, z: T) -> State<T> {
             Some(b) => (a + j) * (b + j),
             None => a + j,
         };
+        if num == T::zero() {
+            // The polynomial has ended, possibly before `c + j` vanishes.
+            break;
+        }
         t = t * (num / ((c + j) * j1)) * z;
         y = y + t;
         let u = j1 * t;
@@ -154,7 +159,8 @@ fn origin_series<T: Real>(gauss: Option<T>, a: T, c: T, z: T) -> State<T> {
 }
 
 /// `2F1(a, b; c; z)` for `0 < z < 1` with `w = 1 - z` given separately (exact next to `z = 1`),
-/// as a scaled value. `c` must not be zero or a negative integer. NaN beyond [`MAX_STEPS`].
+/// as a scaled value. `c` must not be zero or a negative integer, unless the series ends
+/// before it divides by zero. NaN beyond [`MAX_STEPS`].
 pub(crate) fn hyp2f1_unit<T: Real>(a: T, b: T, c: T, z: T, w: T) -> Sc<T> {
     hyp2f1_unit_scaled(a, b, c, z, Sc { m: w, e: 0 })
 }
@@ -210,7 +216,7 @@ fn unit_interval<T: Real>(a: T, b: T, c: T, z: T, w: T) -> State<T> {
     }
 
     // The series at the origin cancels by at most a few bits up to here.
-    let z1 = (2.0 * (1.0 + cf.max(0.0)) / abf.abs()).min(0.3);
+    let z1 = (2.0 * (1.0 + cf.abs()) / abf.abs()).min(0.3);
     if zt <= z1 {
         return origin_series(Some(b), a, c, z);
     }
@@ -313,7 +319,7 @@ fn negative_axis<T: Real>(a: T, b: T, c: T, y: T) -> State<T> {
     if !(abf.is_finite() && cf.is_finite() && s1f.is_finite() && yt > 0.0) {
         return nan;
     }
-    let y1 = (2.0 * (1.0 + cf.max(0.0)) / abf.abs()).min(0.3);
+    let y1 = (2.0 * (1.0 + cf.abs()) / abf.abs()).min(0.3);
     if yt <= y1 {
         return origin_series(Some(b), a, c, -y);
     }

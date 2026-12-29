@@ -893,10 +893,9 @@ These are limits of the `f64` path only. The `Df64` path
   normalized values are 1e16 times the result and `p` cancels. Only `alpha = -1`,
   `abs(beta) = 1` has a special case.
 - **Upstream:** not reported.
-- **Here:** the `f64` path is the faithful port and `f64_limit` of
-  `tests/orthogonal.rs` skips those rows; the `Df64` recurrence is the one of DLMF
-  18.9.2, which does not divide by `alpha + 1`, with the relation above at `alpha = -1`
-  and its mirror at `beta = -1`, and passes them.
+- **Here:** a deliberate deviation of both types (tensor4all/tenferro-sci-rs#350). At a negative integer
+  `alpha` or `beta` the relation above is applied in general form (Szego 4.22.2), and next to one the
+  normalization is a product that contains `alpha + 1` itself (`src/generic/orthogonal_integer.rs`).
 
 ## scipy/xsf: `eval_jacobi` and `eval_genlaguerre` (integer degree) are not finite where `binom(n + alpha, n)` overflows
 
@@ -908,10 +907,26 @@ These are limits of the `f64` path only. The `Df64` path
   by that binomial coefficient; `binom(2000, 1000) = 2.05e600` overflows while
   `p` is 1e-383 (underflow to 0, or `inf * 0 = NaN`), although the result is representable.
 - **Upstream:** not reported.
-- **Here:** `f64` keeps the behavior (never a wrong finite value: the result is not
-  finite there); `tests/orthogonal.rs` requires exactly that of rows where the binomial
-  coefficient overflows. `Df64` runs the unnormalized recurrence with a binary exponent,
-  and returns the value.
+- **Here:** a deliberate deviation of `f64` (tensor4all/tenferro-sci-rs#350): the recurrence and the
+  normalization carry a binary exponent. `Df64` does the same for the Jacobi polynomials and runs the
+  unnormalized recurrence with a binary exponent for the others.
+
+## scipy/xsf: `eval_jacobi`, `eval_sh_jacobi` and `eval_gegenbauer` (integer degree) are wrong for a parameter below `-1`, for a tiny Gegenbauer `alpha`, and where the normalized value underflows
+
+- **Affects:** xsf `31177fd9` (`include/xsf/orthogonal_eval.h`, `eval_jacobi_l`, `eval_sh_jacobi_l`,
+  `eval_gegenbauer_l`) and SciPy 1.16.3.
+- **Evidence** (mpmath 1.3.0; `crates/tsci-specials/tests/data/orthogonal_integer_degree.csv`):
+  `eval_jacobi(16, -7.99, 1.99, -0.74)` is `1.91636`, `eval_gegenbauer(28, 2.2107873e-7, 0.18718393)` is
+  `8.386280e-9`, `eval_gegenbauer(813, 385.5, -0.396)` is `-4.97399e250`, `eval_sh_jacobi(312, 908.5, 426, 0.5167)` is
+  `-6.90625e-262`; xsf returns values wrong in the leading digits, 0 or NaN.
+- **Cause:** the normalized recurrence divides by `k + alpha + 1` (or `k + 2 alpha`), which changes sign at a
+  degree below `n` for a parameter below `-1`; the polynomial is not the dominant solution from there on. The
+  normalization `binom(n + 2 alpha - 1, n)` rounds `2 alpha - 1`. The normalized value and the binomial
+  coefficients leave the range of `f64` separately.
+- **Upstream:** not reported.
+- **Here:** a deliberate deviation of both types (tensor4all/tenferro-sci-rs#350): for a parameter below `-1`
+  the differential equation is followed from a point where the polynomial dominates, or an explicit sum is used
+  where it does not cancel.
 
 ## scipy/xsf: `sph_legendre_p` and the normalized `assoc_legendre_p` are NaN from degree 646
 
@@ -1046,9 +1061,8 @@ These are limits of the `f64` path only. The `Df64` path
 - **Here:** a deliberate deviation of both types (tensor4all/tenferro-sci-rs#349). A non-negative integer-valued
   degree takes the integer-degree function. Any other degree takes the trigonometric form (Chebyshev), or the series
   near the origin and then Taylor steps along the differential equation (`src/generic/regular_solution.rs`).
-  The xsf kernels remain for non-finite arguments, `x <= -1` (`x < -1` for Chebyshev), poles of the
-  normalization, and the Jacobi polynomials of an integer-valued degree with `alpha` or `beta` below -0.999 in
-  `f64` (tensor4all/tenferro-sci-rs#350). `tests/orthogonal_real_degree.rs` checks it.
+  The xsf kernels remain for non-finite arguments, `x < -1` and poles of the series.
+  `tests/orthogonal_real_degree.rs` checks it.
 
 ## scipy/xsf: `legendre_p(n < 0, z)` returns `z`, and `assoc_legendre_p(n < 0, ...)` returns `0`
 
@@ -1999,7 +2013,7 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
 - **Affects:** xsf `31177fd9` and SciPy 1.16.3 (`binom`, `lbeta`/`beta`, `radian`, `elliprc`/`elliprd`/`elliprf`, `ellipkinc`/`ellipeinc`, `pmv`, `eval_chebyt` and `eval_gegenbauer` of integer degree, `zeta`); found by the audit of tensor4all/tenferro-sci-rs#28.
 - **Evidence** (mpmath 1.4.1; `crates/tsci-specials/tests/data/finite_values.csv`, `scripts/gen_finite_values_61.py`): `binom(171, 1e15)` NaN (true 0; `Gamma(172)` is infinite and multiplies `sin(pi (k - n)) = 0`), `lbeta(1e308, 1e308)` NaN (`lgam(a + b)` overflows; true -1.386e308), `radian(0, MAX, 0)` inf (`60 m` overflows; true 5.229e304), `elliprc(0, MAX)` and `elliprf(1e-300, MAX, 1e300)` NaN (the centroid `(x + y + z)/3` overflows; true 1.17e-154, 8.12e-154), `ellipkinc`/`ellipeinc(1e-300, 1e300)` NaN (`m > 1` is rejected, `m sin^2 phi = 1e-300`; true 1e-300), `pmv(100, 150, 0.5)` NaN (`rg * r0` is `inf * tiny`; true -8.901446546425105e212), `eval_chebyt_int(0, MAX)` NaN (`2 x` overflows and `inf * 0`; true 1), `eval_gegenbauer_int(2, -0.5, 0.5)` NaN (normalization `binom(n + 2 alpha - 1, n)` is 0 and `k + 2 alpha` is 0; true 0.375), `zeta(1e100, 2)` NaN (every term underflows, `0/0`; true 0).
 - **Upstream:** not reported.
-- **Here:** `f64` returns the value in each case (see the changelog entry and `tests/finite_values.rs`); where the correct result is still NaN it is NaN (`binom` of a negative integer `n`, `ellipkinc` with `m sin^2 phi > 1`, `pmv` with `|x| > 1`, `zeta(s < 1)`), and the poles stay infinite (`lbeta(-1, 2)`, `zeta(1, q)`). `eval_gegenbauer_int` with `2 alpha <= -n` (a negative-integer `binom` top) stays NaN as in xsf and SciPy, although the value exists by continuity in `alpha`; not changed here. Not fixed on `Df64`: `lbeta`, `binom` and `elliprf` near `f64::MAX` (the double-double arithmetic itself overflows there).
+- **Here:** `f64` returns the value in each case (see the changelog entry and `tests/finite_values.rs`); where the correct result is still NaN it is NaN (`binom` of a negative integer `n`, `ellipkinc` with `m sin^2 phi > 1`, `pmv` with `|x| > 1`, `zeta(s < 1)`), and the poles stay infinite (`lbeta(-1, 2)`, `zeta(1, q)`). `eval_gegenbauer_int` with `2 alpha <= -n` (a negative-integer `binom` top), NaN in xsf and SciPy, is the value by continuity in `alpha` (tensor4all/tenferro-sci-rs#350). Not fixed on `Df64`: `lbeta`, `binom` and `elliprf` near `f64::MAX` (the double-double arithmetic itself overflows there).
 
 ## scipy/xsf: Kelvin functions are NaN, infinite or inaccurate at subnormal `x`, overflow early, and are NaN at `+inf`
 

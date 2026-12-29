@@ -199,7 +199,7 @@
 //! | `_smirnovc(n, d)` | [`smirnovc`] | `f64`: as `smirnov`, plus an absolute `32 ε` where `n d > 1` (formed as `1 - smirnov` there). `Df64`: as `smirnov` |
 //! | `_smirnovp(n, d)` | [`smirnovp`] | `f64`: as `smirnov`, plus an absolute `4 n ε smirnov(n, d)` where `n d > 1`. `Df64`: as `smirnov`. At `d = 1/n`, where it jumps by 1, the mean of the one-sided limits |
 //! | `smirnovi(n, p)`, `_smirnovci(n, p)` | [`smirnovi`], [`smirnovci`] | `f64`: `8 ε` relative. `Df64`: `64 u (1 + κ)` relative, as for `kolmogi` |
-//! | `eval_jacobi(n, α, β, x)`, integer `n` | [`eval_jacobi_int`] | 1e-28 away from zeros, in general `(n + 1) ε` times the largest term of the recurrence over the result (`α + β` not a negative integer below `-1`; NaN there) |
+//! | `eval_jacobi(n, α, β, x)`, integer `n` | [`eval_jacobi_int`] | 1e-28 away from zeros, in general `(n + 1) ε` times the largest term of the recurrence over the result. With a parameter in `[-n, -1]` that is an integer or within 2^-10 of one, and an argument next to, but not at, an integer or half-integer: correct at every distance from a zero (integer arithmetic with an error bound); if that needs too much work, for degrees above about 10,000, a recurrence from two exact terms where its error bound is below `ε^(3/5)`, otherwise NaN |
 //! | `eval_sh_jacobi(n, p, q, x)`, integer `n` | [`eval_sh_jacobi_int`] | 1e-28 |
 //! | `eval_gegenbauer(n, α, x)`, integer `n` | [`eval_gegenbauer_int`] | 1e-28 |
 //! | `eval_chebyt`, `eval_chebyu`, `eval_chebyc`, `eval_chebys`, `eval_sh_chebyt`, `eval_sh_chebyu`, integer `n` | [`eval_chebyt_int`], [`eval_chebyu_int`], [`eval_chebyc_int`], [`eval_chebys_int`], [`eval_sh_chebyt_int`], [`eval_sh_chebyu_int`] | 1e-29 |
@@ -2624,21 +2624,29 @@ fn dispatch_int<T: Real, const N: usize>(
     }
 }
 
-/// Whether xsf's `f64` recurrence for the Jacobi polynomials is inaccurate at these parameters: it
-/// divides by `α + 1` and is unstable for `α` or `β` below `-1` (tensor4all/tenferro-sci-rs#350).
-/// The real-degree functions keep the hypergeometric kernel for an integer degree there.
-fn f64_recurrence_limit<T: Real>(alpha: T, beta: T) -> bool {
-    T::STRATEGY == Strategy::F64Kernels && alpha.min(beta) < k64(-0.999)
+/// [`dispatch_int`] for a polynomial. In `f64` the recurrence with a binary exponent replaces a kernel
+/// that overflows for finite arguments, which gives NaN or the wrong infinity.
+fn dispatch_int_polynomial<T: Real, const N: usize>(
+    args: [T; N],
+    kernel: impl Fn([f64; N]) -> f64,
+    adaptive: impl Fn([T; N]) -> T,
+) -> T {
+    let finite = args.iter().all(|a| a.approx_f64().is_finite());
+    let v = dispatch_int(args, kernel, &adaptive);
+    if finite && !v.approx_f64().is_finite() && matches!(T::STRATEGY, Strategy::F64Kernels) {
+        return adaptive(args);
+    }
+    v
 }
 
 /// Dispatch of a real-degree polynomial; `args[0]` is the degree. A non-negative integer-valued
-/// degree takes the integer-degree function (where `integer` is `None`, xsf's kernel), any other
+/// degree takes the integer-degree function, any other
 /// degree takes `real` where that treats the arguments. What remains (non-finite arguments and
 /// those outside the domain of `real`) takes xsf's hypergeometric kernel, for its special values.
 fn dispatch_real<T: Real, const N: usize>(
     args: [T; N],
     kernel: impl Fn([f64; N]) -> f64,
-    integer: impl FnOnce([T; N], i64) -> Option<T>,
+    integer: impl FnOnce([T; N], i64) -> T,
     real: impl FnOnce([T; N]) -> Option<T>,
 ) -> T {
     let a64 = args.map(Real::approx_f64);
@@ -2647,28 +2655,36 @@ fn dispatch_real<T: Real, const N: usize>(
     }
     let n = args[0];
     if n >= T::zero() && n == n.floor() && a64[0] < 9.007_199_254_740_992e15 {
-        return integer(args, a64[0] as i64).unwrap_or_else(|| k64(kernel(a64)));
+        return integer(args, a64[0] as i64);
     }
     real(args).unwrap_or_else(|| k64(kernel(a64)))
 }
 
 /// The Jacobi polynomial `P_n^(α,β)(x)` of integer degree `n` (DLMF 18.3), from the recurrence of
-/// DLMF 18.9.2. A negative degree takes the hypergeometric form of [`eval_jacobi`] (the `f64`
-/// kernel, also for `Df64`).
+/// DLMF 18.9.2. A negative degree is [`eval_jacobi`].
 ///
-/// `α = -1` with `abs(β) = 1` is handled as xsf does (`P_n^(-1,β) = (n + β)/(2n) (x - 1)
-/// P_(n-1)^(1,β)`); the `Df64` path also has this for every `β`, and for `β = -1`.
+/// For `abs(x) > 1/4` it is run for the differences of consecutive degrees, the more accurate form
+/// next to the ends.
+/// Below `-1` the recurrence is unstable from the degree on where it passes the parameter. Both types
+/// then use an explicit sum, after an exact reduction where the parameter is a negative integer. For
+/// a parameter below `-10` that sum may lose up to 12 bits. Where it would lose more, the polynomial
+/// is evaluated in integer arithmetic with an error bound up to degree 64 or for a parameter above
+/// `2^20`, and along its differential equation for other degrees (up to about a million). Integer
+/// arithmetic is also used where the differential equation is not stable (mostly for `abs(x) < 1`,
+/// both parameters below `-10` and a degree above their size), and for an argument above `2^50`. If
+/// that would take more than about half a second (degrees from about 10,000, for an argument above
+/// `2^50` from about 100,000), the result is NaN; only for an argument above `2^50` the recurrences
+/// are used then, which may leave the range of `f64`.
 ///
-/// The recurrence is singular where `α + β` is a negative integer below `-1`: the result is NaN or
-/// infinite there (`f64`) and NaN (`Df64`).
+/// Apart from that sum the error is at most `(64 + n) ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)`
+/// over the arguments `p` other than `n` is the effect of rounding them (`ε = 2^-52`, `2^-104` for
+/// `Df64`).
 ///
-/// `Df64` evaluates the forward recurrence in double-double; the running terms carry a binary
-/// exponent, so intermediate terms cannot overflow or underflow while the result is representable.
-/// The cost is linear in `n`. A non-finite argument takes xsf's value (SciPy's NaN and
-/// infinities). A result beyond the range of `f64` is the infinity with the sign of the
-/// polynomial in `Df64`; xsf's `f64` kernels return NaN where the Chebyshev, Hermite,
-/// Laguerre (and, at some arguments, Legendre and Jacobi) recurrences overflow
-/// (`docs/upstream-issues.md`). A NaN of finite arguments stays NaN.
+/// The running terms carry a binary exponent, so intermediate terms cannot overflow or underflow
+/// while the result is representable. The cost is linear in `n`,
+/// except in integer arithmetic. A result beyond the range of `f64`
+/// is the infinity with the sign of the polynomial. A non-finite argument takes xsf's value (SciPy's
+/// NaN and infinities).
 ///
 /// # Examples
 ///
@@ -2678,33 +2694,30 @@ fn dispatch_real<T: Real, const N: usize>(
 /// assert!((eval_jacobi_int(2, 0.0_f64, 0.0, 0.5) + 0.125).abs() < 1e-15);
 /// ```
 pub fn eval_jacobi_int<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
-    dispatch_int(
-        [alpha, beta, x],
-        |a| xsf::orthogonal_eval::eval_jacobi_l(n, a[0], a[1], a[2]),
-        // A negative degree takes xsf's hypergeometric form.
-        |a| {
-            if n < 0 {
-                T::nan()
-            } else {
-                generic::orthogonal::jacobi(n, a[0], a[1], a[2])
-            }
-        },
-    )
+    if n < 0 {
+        return eval_jacobi(k64(n as f64), alpha, beta, x);
+    }
+    let args = [alpha, beta, x].map(Real::approx_f64);
+    if args.iter().any(|a| !a.is_finite()) {
+        return k64(xsf::orthogonal_eval::eval_jacobi_l(
+            n, args[0], args[1], args[2],
+        ));
+    }
+    generic::orthogonal::jacobi(n, alpha, beta, x)
 }
 
 /// The shifted Jacobi polynomial `G_n(p, q, x) = P_n^(p-q, q-1)(2x - 1) / C(2n + p - 1, n)`
-/// (SciPy's `eval_sh_jacobi`) of integer degree `n`.
+/// (SciPy's `eval_sh_jacobi`) of integer degree `n`, from [`eval_jacobi_int`] with its accuracy; the
+/// parameters are rounded with an error relative to `max(abs(p), abs(q), 1)`.
 ///
 /// The normalization `C(2n + p - 1, n)` can be zero (the result is then infinite or NaN, as in
 /// xsf).
 ///
-/// `Df64` evaluates the forward recurrence in double-double; the running terms carry a binary
-/// exponent, so intermediate terms cannot overflow or underflow while the result is representable.
-/// The cost is linear in `n`. A non-finite argument takes xsf's value (SciPy's NaN and
-/// infinities). A result beyond the range of `f64` is the infinity with the sign of the
-/// polynomial in `Df64`; xsf's `f64` kernels return NaN where the Chebyshev, Hermite,
-/// Laguerre (and, at some arguments, Legendre and Jacobi) recurrences overflow
-/// (`docs/upstream-issues.md`). A NaN of finite arguments stays NaN.
+/// The running terms carry a binary exponent, so intermediate terms cannot overflow or underflow
+/// while the result is representable. The cost is linear in `n`,
+/// except in integer arithmetic. A result beyond the range of `f64`
+/// is the infinity with the sign of the polynomial. A non-finite argument takes xsf's value (SciPy's
+/// NaN and infinities).
 ///
 /// # Examples
 ///
@@ -2714,30 +2727,39 @@ pub fn eval_jacobi_int<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
 /// assert!((eval_sh_jacobi_int(2, 1.0_f64, 1.0, 0.5) + 1.0 / 12.0).abs() < 1e-15);
 /// ```
 pub fn eval_sh_jacobi_int<T: Real>(n: i64, p: T, q: T, x: T) -> T {
-    dispatch_int(
-        [p, q, x],
-        |a| xsf::orthogonal_eval::eval_sh_jacobi_l(n, a[0], a[1], a[2]),
-        |a| {
-            if n < 0 {
-                T::nan()
-            } else {
-                generic::orthogonal::sh_jacobi(n, a[0], a[1], a[2])
-            }
-        },
-    )
+    if n < 0 {
+        return eval_sh_jacobi(k64(n as f64), p, q, x);
+    }
+    let args = [p, q, x].map(Real::approx_f64);
+    if args.iter().any(|a| !a.is_finite()) {
+        return k64(xsf::orthogonal_eval::eval_sh_jacobi_l(
+            n, args[0], args[1], args[2],
+        ));
+    }
+    generic::orthogonal::sh_jacobi(n, p, q, x)
 }
 
 /// The Gegenbauer (ultraspherical) polynomial `C_n^(α)(x)` of integer degree `n` (DLMF 18.3). As in
-/// xsf the result is `0` for `α = 0` (for every `n`) and for `n < 0`; for `abs(x) < 1e-5` the `f64`
-/// path sums the explicit power series.
+/// xsf the result is `0` for `α = 0` (for every `n`) and for `n < 0`; for `abs(x) < 1e-5` and
+/// `α > -1/2`, `abs(α) >= 1e-300` the `f64` path sums the explicit power series.
 ///
-/// `Df64` evaluates the forward recurrence in double-double; the running terms carry a binary
-/// exponent, so intermediate terms cannot overflow or underflow while the result is representable.
-/// The cost is linear in `n`. A non-finite argument takes xsf's value (SciPy's NaN and
-/// infinities). A result beyond the range of `f64` is the infinity with the sign of the
-/// polynomial in `Df64`; xsf's `f64` kernels return NaN where the Chebyshev, Hermite,
-/// Laguerre (and, at some arguments, Legendre and Jacobi) recurrences overflow
-/// (`docs/upstream-issues.md`). A NaN of finite arguments stays NaN.
+/// For `abs(x) > 1/4` `f64` runs the recurrence for the differences of consecutive degrees, otherwise
+/// both types run the plain one.
+/// For `α <= -1/2` both types follow the differential equation where the recurrence is unstable (NaN
+/// beyond a degree of about a million), after an exact reduction where `2 α` is a negative integer.
+/// For `α < -10` and `abs(x) > 1` an explicit sum takes its place, which may lose up to 12 bits.
+/// Where it would lose more, and for an argument above `2^50`, the sum of powers of `x` is formed in
+/// integer arithmetic with an error bound, with the limits of [`eval_jacobi_int`].
+///
+/// Apart from that sum the error is at most `(64 + n) ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)`
+/// over the arguments `p` other than `n` is the effect of rounding them (`ε = 2^-52`, `2^-104` for
+/// `Df64`).
+///
+/// The running terms carry a binary exponent, so intermediate terms cannot overflow or underflow
+/// while the result is representable. The cost is linear in `n`,
+/// except in integer arithmetic. A result beyond the range of `f64`
+/// is the infinity with the sign of the polynomial. A non-finite argument takes xsf's value (SciPy's
+/// NaN and infinities).
 ///
 /// # Examples
 ///
@@ -2747,7 +2769,7 @@ pub fn eval_sh_jacobi_int<T: Real>(n: i64, p: T, q: T, x: T) -> T {
 /// assert!(eval_gegenbauer_int(2, 1.0_f64, 0.5).abs() < 1e-15);
 /// ```
 pub fn eval_gegenbauer_int<T: Real>(n: i64, alpha: T, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [alpha, x],
         |a| xsf::orthogonal_eval::eval_gegenbauer_l(n, a[0], a[1]),
         |a| generic::orthogonal::gegenbauer(n, a[0], a[1]),
@@ -2772,7 +2794,7 @@ pub fn eval_gegenbauer_int<T: Real>(n: i64, alpha: T, x: T) -> T {
 /// assert_eq!(eval_chebyt_int(3, 0.5_f64), -1.0); // 4 x^3 - 3 x
 /// ```
 pub fn eval_chebyt_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_chebyt_l(n, a[0]),
         |a| generic::orthogonal::chebyt(n, a[0]),
@@ -2797,7 +2819,7 @@ pub fn eval_chebyt_int<T: Real>(n: i64, x: T) -> T {
 /// assert_eq!(eval_chebyu_int(2, 0.5_f64), 0.0); // 4 x^2 - 1
 /// ```
 pub fn eval_chebyu_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_chebyu_l(n, a[0]),
         |a| generic::orthogonal::chebyu(n, a[0]),
@@ -2821,7 +2843,7 @@ pub fn eval_chebyu_int<T: Real>(n: i64, x: T) -> T {
 /// assert!((eval_chebyc_int(2, 1.0_f64) + 1.0).abs() < 1e-15); // x^2 - 2
 /// ```
 pub fn eval_chebyc_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_chebyc_l(n, a[0]),
         |a| generic::orthogonal::chebyc(n, a[0]),
@@ -2845,7 +2867,7 @@ pub fn eval_chebyc_int<T: Real>(n: i64, x: T) -> T {
 /// assert!(eval_chebys_int(2, 1.0_f64).abs() < 1e-15); // x^2 - 1
 /// ```
 pub fn eval_chebys_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_chebys_l(n, a[0]),
         |a| generic::orthogonal::chebys(n, a[0]),
@@ -2869,7 +2891,7 @@ pub fn eval_chebys_int<T: Real>(n: i64, x: T) -> T {
 /// assert!((eval_sh_chebyt_int(2, 0.75_f64) + 0.5).abs() < 1e-15); // T_2(1/2)
 /// ```
 pub fn eval_sh_chebyt_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_sh_chebyt_l(n, a[0]),
         |a| generic::orthogonal::sh_chebyt(n, a[0]),
@@ -2893,7 +2915,7 @@ pub fn eval_sh_chebyt_int<T: Real>(n: i64, x: T) -> T {
 /// assert!(eval_sh_chebyu_int(2, 0.75_f64).abs() < 1e-15); // U_2(1/2)
 /// ```
 pub fn eval_sh_chebyu_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_sh_chebyu_l(n, a[0]),
         |a| generic::orthogonal::sh_chebyu(n, a[0]),
@@ -2918,7 +2940,7 @@ pub fn eval_sh_chebyu_int<T: Real>(n: i64, x: T) -> T {
 /// assert!((eval_legendre_int(3, 0.5_f64) + 0.4375).abs() < 1e-15); // (5 x^3 - 3 x) / 2
 /// ```
 pub fn eval_legendre_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_legendre_l(n, a[0]),
         |a| generic::orthogonal::legendre(n, a[0]),
@@ -2942,7 +2964,7 @@ pub fn eval_legendre_int<T: Real>(n: i64, x: T) -> T {
 /// assert!((eval_sh_legendre_int(2, 0.75_f64) + 0.125).abs() < 1e-15); // P_2(1/2)
 /// ```
 pub fn eval_sh_legendre_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_sh_legendre_l(n, a[0]),
         |a| generic::orthogonal::sh_legendre(n, a[0]),
@@ -2951,13 +2973,7 @@ pub fn eval_sh_legendre_int<T: Real>(n: i64, x: T) -> T {
 
 /// The Laguerre polynomial `L_n(x)` of integer degree `n` (DLMF 18.3); `0` for `n < 0`.
 ///
-/// `Df64` evaluates the forward recurrence in double-double; the running terms carry a binary
-/// exponent, so intermediate terms cannot overflow or underflow while the result is representable.
-/// The cost is linear in `n`. A non-finite argument takes xsf's value (SciPy's NaN and
-/// infinities). A result beyond the range of `f64` is the infinity with the sign of the
-/// polynomial in `Df64`; xsf's `f64` kernels return NaN where the Chebyshev, Hermite,
-/// Laguerre (and, at some arguments, Legendre and Jacobi) recurrences overflow
-/// (`docs/upstream-issues.md`). A NaN of finite arguments stays NaN.
+/// This is [`eval_genlaguerre_int`] for `α = 0`.
 ///
 /// # Examples
 ///
@@ -2966,23 +2982,27 @@ pub fn eval_sh_legendre_int<T: Real>(n: i64, x: T) -> T {
 /// assert!((eval_laguerre_int(2, 1.0_f64) + 0.5).abs() < 1e-15); // (x^2 - 4 x + 2) / 2
 /// ```
 pub fn eval_laguerre_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
-        [x],
-        |a| xsf::orthogonal_eval::eval_genlaguerre_l(n, 0.0, a[0]),
-        |a| generic::orthogonal::genlaguerre(n, T::zero(), a[0]),
-    )
+    if !x.approx_f64().is_finite() {
+        return k64(xsf::orthogonal_eval::eval_genlaguerre_l(
+            n,
+            0.0,
+            x.approx_f64(),
+        ));
+    }
+    generic::orthogonal::genlaguerre(n, T::zero(), x)
 }
 
 /// The generalized Laguerre polynomial `L_n^(α)(x)` of integer degree `n` (DLMF 18.3). NaN for `α
 /// <= -1`, `0` for `n < 0`.
 ///
-/// `Df64` evaluates the forward recurrence in double-double; the running terms carry a binary
-/// exponent, so intermediate terms cannot overflow or underflow while the result is representable.
-/// The cost is linear in `n`. A non-finite argument takes xsf's value (SciPy's NaN and
-/// infinities). A result beyond the range of `f64` is the infinity with the sign of the
-/// polynomial in `Df64`; xsf's `f64` kernels return NaN where the Chebyshev, Hermite,
-/// Laguerre (and, at some arguments, Legendre and Jacobi) recurrences overflow
-/// (`docs/upstream-issues.md`). A NaN of finite arguments stays NaN.
+/// `f64` runs the recurrence for the differences of consecutive degrees, `Df64` the plain one.
+/// The error is at most `(64 + n) ε (abs(f) + κ)`, where `κ = Σ abs(p ∂f/∂p)` over the arguments `p`
+/// other than `n` is the effect of rounding them (`ε = 2^-52`, `2^-104` for `Df64`).
+///
+/// The running terms carry a binary exponent, so intermediate terms cannot overflow or underflow
+/// while the result is representable. The cost is linear in `n`. A result beyond the range of `f64`
+/// is the infinity with the sign of the polynomial. A non-finite argument takes xsf's value (SciPy's
+/// NaN and infinities).
 ///
 /// # Examples
 ///
@@ -2991,11 +3011,14 @@ pub fn eval_laguerre_int<T: Real>(n: i64, x: T) -> T {
 /// assert!((eval_genlaguerre_int(2, 1.0_f64, 1.0) - 0.5).abs() < 1e-15);
 /// ```
 pub fn eval_genlaguerre_int<T: Real>(n: i64, alpha: T, x: T) -> T {
-    dispatch_int(
-        [alpha, x],
-        |a| xsf::orthogonal_eval::eval_genlaguerre_l(n, a[0], a[1]),
-        |a| generic::orthogonal::genlaguerre(n, a[0], a[1]),
-    )
+    if !(x.approx_f64().is_finite() && alpha.approx_f64().is_finite()) {
+        return k64(xsf::orthogonal_eval::eval_genlaguerre_l(
+            n,
+            alpha.approx_f64(),
+            x.approx_f64(),
+        ));
+    }
+    generic::orthogonal::genlaguerre(n, alpha, x)
 }
 
 /// The physicists' Hermite polynomial `H_n(x)` (DLMF 18.3), NaN for `n < 0`.
@@ -3015,7 +3038,7 @@ pub fn eval_genlaguerre_int<T: Real>(n: i64, alpha: T, x: T) -> T {
 /// assert!((eval_hermite(3, 0.5_f64) + 5.0).abs() < 1e-14); // 8 x^3 - 12 x
 /// ```
 pub fn eval_hermite<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_hermite(n, a[0]),
         |a| generic::orthogonal::hermite(n, a[0]),
@@ -3039,7 +3062,7 @@ pub fn eval_hermite<T: Real>(n: i64, x: T) -> T {
 /// assert!((eval_hermitenorm(3, 0.5_f64) + 1.375).abs() < 1e-14); // x^3 - 3 x
 /// ```
 pub fn eval_hermitenorm<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_hermitenorm(n, a[0]),
         |a| generic::orthogonal::hermitenorm(n, a[0]),
@@ -3057,9 +3080,6 @@ pub fn eval_hermitenorm<T: Real>(n: i64, x: T) -> T {
 ///
 /// At `x = -1` the result is the finite value for `β < 0` and an infinity with the sign of the values
 /// next to it for `β >= 0`. At a negative integer `n` it is 0 unless `α` is an integer too.
-///
-/// `f64` with `α` or `β` below -0.999 takes xsf's hypergeometric kernel for an integer-valued `n`: the
-/// recurrence is inaccurate there (tensor4all/tenferro-sci-rs#350).
 /// For `x > 1` the term `abs(f)` in the bound counts `1 + ln x` times.
 ///
 /// # Examples
@@ -3072,7 +3092,7 @@ pub fn eval_jacobi<T: Real>(n: T, alpha: T, beta: T, x: T) -> T {
     dispatch_real(
         [n, alpha, beta, x],
         |a| xsf::orthogonal_eval::eval_jacobi(a[0], a[1], a[2], a[3]),
-        |a, n| (!f64_recurrence_limit(a[1], a[2])).then(|| eval_jacobi_int(n, a[1], a[2], a[3])),
+        |a, n| eval_jacobi_int(n, a[1], a[2], a[3]),
         |a| {
             generic::orthogonal_real::jacobi(
                 a[0],
@@ -3093,8 +3113,6 @@ pub fn eval_jacobi<T: Real>(n: T, alpha: T, beta: T, x: T) -> T {
 /// proportional to the degree; beyond about `2^20` steps (a degree of about a million) the result
 /// is NaN.
 ///
-/// As for [`eval_jacobi`], `f64` with `p - q` or `q - 1` below -0.999 takes xsf's hypergeometric
-/// kernel for an integer-valued `n`.
 /// For `x > 1` the term `abs(f)` in the bound counts `1 + ln x` times.
 ///
 /// # Examples
@@ -3107,10 +3125,7 @@ pub fn eval_sh_jacobi<T: Real>(n: T, p: T, q: T, x: T) -> T {
     dispatch_real(
         [n, p, q, x],
         |a| xsf::orthogonal_eval::eval_sh_jacobi(a[0], a[1], a[2], a[3]),
-        |a, n| {
-            (!f64_recurrence_limit(a[1] - a[2], a[2] - T::one()))
-                .then(|| eval_sh_jacobi_int(n, a[1], a[2], a[3]))
-        },
+        |a, n| eval_sh_jacobi_int(n, a[1], a[2], a[3]),
         |a| generic::orthogonal_real::sh_jacobi(a[0], a[1], a[2], (T::one() - a[3], a[3])),
     )
 }
@@ -3138,7 +3153,7 @@ pub fn eval_gegenbauer<T: Real>(n: T, alpha: T, x: T) -> T {
     dispatch_real(
         [n, alpha, x],
         |a| xsf::orthogonal_eval::eval_gegenbauer(a[0], a[1], a[2]),
-        |a, n| Some(eval_gegenbauer_int(n, a[1], a[2])),
+        |a, n| eval_gegenbauer_int(n, a[1], a[2]),
         |a| {
             generic::orthogonal_real::gegenbauer(a[0], a[1], generic::orthogonal_real::halves(a[2]))
         },
@@ -3164,7 +3179,7 @@ pub fn eval_chebyt<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_chebyt(a[0], a[1]),
-        |a, n| Some(eval_chebyt_int(n, a[1])),
+        |a, n| eval_chebyt_int(n, a[1]),
         |a| generic::orthogonal_real::chebyt(a[0], generic::orthogonal_real::halves(a[1])),
     )
 }
@@ -3186,7 +3201,7 @@ pub fn eval_chebyu<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_chebyu(a[0], a[1]),
-        |a, n| Some(eval_chebyu_int(n, a[1])),
+        |a, n| eval_chebyu_int(n, a[1]),
         |a| generic::orthogonal_real::chebyu(a[0], generic::orthogonal_real::halves(a[1])),
     )
 }
@@ -3208,7 +3223,7 @@ pub fn eval_chebyc<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_chebyc(a[0], a[1]),
-        |a, n| Some(eval_chebyc_int(n, a[1])),
+        |a, n| eval_chebyc_int(n, a[1]),
         |a| {
             generic::orthogonal_real::chebyt(
                 a[0],
@@ -3236,7 +3251,7 @@ pub fn eval_chebys<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_chebys(a[0], a[1]),
-        |a, n| Some(eval_chebys_int(n, a[1])),
+        |a, n| eval_chebys_int(n, a[1]),
         |a| {
             generic::orthogonal_real::chebyu(
                 a[0],
@@ -3263,7 +3278,7 @@ pub fn eval_sh_chebyt<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_sh_chebyt(a[0], a[1]),
-        |a, n| Some(eval_sh_chebyt_int(n, a[1])),
+        |a, n| eval_sh_chebyt_int(n, a[1]),
         |a| generic::orthogonal_real::chebyt(a[0], (T::one() - a[1], a[1])),
     )
 }
@@ -3285,7 +3300,7 @@ pub fn eval_sh_chebyu<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_sh_chebyu(a[0], a[1]),
-        |a, n| Some(eval_sh_chebyu_int(n, a[1])),
+        |a, n| eval_sh_chebyu_int(n, a[1]),
         |a| generic::orthogonal_real::chebyu(a[0], (T::one() - a[1], a[1])),
     )
 }
@@ -3310,7 +3325,7 @@ pub fn eval_legendre<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_legendre(a[0], a[1]),
-        |a, n| Some(eval_legendre_int(n, a[1])),
+        |a, n| eval_legendre_int(n, a[1]),
         |a| generic::orthogonal_real::legendre(a[0], generic::orthogonal_real::halves(a[1])),
     )
 }
@@ -3335,7 +3350,7 @@ pub fn eval_sh_legendre<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_sh_legendre(a[0], a[1]),
-        |a, n| Some(eval_sh_legendre_int(n, a[1])),
+        |a, n| eval_sh_legendre_int(n, a[1]),
         |a| generic::orthogonal_real::legendre(a[0], (T::one() - a[1], a[1])),
     )
 }
@@ -3362,7 +3377,7 @@ pub fn eval_laguerre<T: Real>(n: T, x: T) -> T {
     dispatch_real(
         [n, x],
         |a| xsf::orthogonal_eval::eval_genlaguerre(a[0], 0.0, a[1]),
-        |a, n| Some(eval_laguerre_int(n, a[1])),
+        |a, n| eval_laguerre_int(n, a[1]),
         |a| generic::orthogonal_real::genlaguerre(a[0], T::zero(), a[1]),
     )
 }
@@ -3390,7 +3405,7 @@ pub fn eval_genlaguerre<T: Real>(n: T, alpha: T, x: T) -> T {
     dispatch_real(
         [n, alpha, x],
         |a| xsf::orthogonal_eval::eval_genlaguerre(a[0], a[1], a[2]),
-        |a, n| Some(eval_genlaguerre_int(n, a[1], a[2])),
+        |a, n| eval_genlaguerre_int(n, a[1], a[2]),
         |a| generic::orthogonal_real::genlaguerre(a[0], a[1], a[2]),
     )
 }
