@@ -30,7 +30,8 @@ where the implementation has a distance exactly:
   own rounding is `eps max(|p|, |q|)`.
 
 Columns: function, n, a1, a2, a3 (unused empty), ref_hi, ref_lo, tol_f64,
-tol_df64 (relative to the reference).
+tol_df64 (relative to the reference). An exact zero has the tolerances 0. Every
+requested case is a row: one whose value is not a normal number is an error.
 """
 import argparse
 import datetime
@@ -128,7 +129,9 @@ def reference(name, n, args):
     """(value, tolerance over eps)."""
     # Sums of a tiny parameter and an integer are exact.
     tiny = max([0] + [-math.frexp(a)[1] for a in args if a != 0])
-    with mp.workprec(500 + 8 * n + 2 * tiny):
+    # The terms of the sums reach the power n of a huge argument.
+    huge = max(0, max(math.frexp(a)[1] for a in args) - 64, max(math.frexp(-a)[1] for a in args) - 64)
+    with mp.workprec(500 + 8 * n + 2 * tiny + (2 * n + 6) * huge):
         f = lambda *a: FUNCTIONS[name](n, *a)
         x = [mpf(a) for a in args]
         v = f(*x)
@@ -139,8 +142,9 @@ def reference(name, n, args):
         except ZeroDivisionError:
             pass
         if v == 0:
-            return v, mpf(0)  # no relative error: the caller leaves the row out
-        h, kappa = mpf(2) ** -200, mpf(0)
+            return v, mpf(0)
+        # Small enough for the term of second order in a huge parameter.
+        h, kappa = mpf(2) ** (-200 - 2 * huge), mpf(0)
         size = [abs(a) for a in x]
         if name != "eval_genlaguerre_int":
             size[-1] = min(size[-1], abs(1 - size[-1]))
@@ -150,9 +154,14 @@ def reference(name, n, args):
             size[0] = abs(2 * x[0] - mp.nint(2 * x[0]))
         if name == "eval_sh_jacobi_int":
             size[0] = size[1] = max(size[0], size[1], 1)
-        for i in range(len(x)):
+        moves = [(i,) for i in range(len(x))]
+        if name == "eval_jacobi_int" and x[0] == x[1] < -1:
+            # Equal parameters move together: the polynomial stays even or odd, as in the code.
+            moves = [(0, 1), (2,)]
+        for move in moves:
             moved = list(x)
-            moved[i] += h * size[i]
+            for i in move:
+                moved[i] += h * size[i]
             kappa += abs(f(*moved) - v) / h
         tol = (64 + n) * (1 + kappa / abs(v))
         if not tol * mpf(2) ** -52 < 0.01:
@@ -164,8 +173,11 @@ def row(case):
     name, n, args = case
     v, tol = reference(name, n, args)
     with mp.workprec(500):
+        if v == 0:
+            cells = [repr(float(a)) for a in args] + [""] * (3 - len(args))
+            return ",".join([name, str(n), *cells, "0.0", "0.0", "0", "0"])
         if not mpf(2) ** -1022 < abs(v) < mpf(2) ** 1024:
-            return None
+            raise ValueError(f"{name} {n} {args} = {mp.nstr(v, 5)} is not a normal number")
         hi = float(v)
         lo = float(v - mpf(hi))
         # The low word of a tiny value has fewer digits: it is a multiple of 2^-1074.
@@ -253,12 +265,32 @@ def cases():
     out += [("eval_jacobi_int", 30, (-1000.0, 2.5, -0.3)), ("eval_jacobi_int", 30, (-250.5, -300.25, 0.4)),
             ("eval_jacobi_int", 12, (-3.5, 0.5, 1.0)), ("eval_jacobi_int", 12, (-3.5, -2.5, -1.0)),
             ("eval_sh_jacobi_int", 9, (-3.3, 1.7, 0.4)), ("eval_sh_jacobi_int", 14, (2.5, -4.75, 0.8))]
+    # Finite values where a coefficient, a product of two parameters or the normalized polynomial overflows,
+    # and the last arguments before that.
+    near = -1 + 2.0**-53
+    out += [("eval_genlaguerre_int", 1, (near, x)) for x in (1e292, 1e293, 1e300, -1e300)]
+    out += [("eval_genlaguerre_int", n, a) for n, a in ((2, (near, 1e153)), (2, (1e150, 1.5e150)), (3, (1e100, -1e97)), (1, (1e300, 1e299)))]
+    out += [("eval_jacobi_int", n, a) for n, a in (
+        (2, (1e153, 1e153, 0.0)), (2, (1e155, 1e155, 0.0)), (2, (1e160, 1e160, 0.0)), (4, (1e150, 1e150, 1e-151)),
+        (2, (1e160, 1e160, 1e-160)), (2, (1e150, -1e150, 0.3)), (2, (-1e150, 2.5, 0.35)), (2, (-1e152, 1e149, -0.6)),
+        (2, (near, 1e150, 1e3)), (1, (near, 1.5, 1e293)), (2, (near, 0.5, 1e153)))]
+    out += [("eval_sh_jacobi_int", n, a) for n, a in (
+        (1, (0.5, 1.75e100, 1e250)), (1, (0.5, 1e8, 3.0)), (3, (2.25, 1e12, 0.4)), (1, (1e250, 1e-160, 1e160)),
+        (2, (1.75e300, 1e-160, 1e150)), (3, (-1e300, 1e-300, 1e30)), (10, (1.75e300, -1.0, 1e15)))]
+    out += [("eval_gegenbauer_int", n, a) for n, a in (
+        (2, (1.75e200, 1.25e-125)), (3, (1.75e160, -7e-109)), (2, (1e300, 1e-160)), (3, (-1e100, 1e-30)), (2, (-1e100, -0.7)),
+        (4, (-3e6, 0.3)), (2, (-5e5 - 0.75, 1.0)), (5, (-5e5 + 0.25, 0.6)), (1, (1e-160, -1e250)), (3, (1e-160, 1e150)))]
+    # Equal parameters below -1: an odd degree is proportional to x, which 1 - x does not resolve.
+    out += [("eval_jacobi_int", n, (a, a, x)) for n, a, x in (
+        (3, -1.5, 1e-20), (5, -20.5, -1e-30), (5, -1e50, -1e-30), (21, -20.5, 1e-8), (21, -20.5, 1e-200), (41, -20.5, 1e-20),
+        (40, -9.5, 1e-3), (65, -1.0000000001, 1e-20), (101, -7.99, -0.02), (301, -60.25, 0.02), (301, -30.75, -0.7),
+        (41, -60.25, 0.99), (21, -1e6, 0.3))]
     return out
 
 
 def generate():
     with Pool(4) as pool:
-        rows = [r for r in pool.map(row, cases(), chunksize=4) if r]
+        rows = pool.map(row, cases(), chunksize=4)
     head = [
         "# Generated by scripts/gen_orthogonal_integer_degree.py; do not edit.",
         f"# Python {platform.python_version()}, mpmath {mpmath.__version__}, {datetime.date.today().isoformat()}.",

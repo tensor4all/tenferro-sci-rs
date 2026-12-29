@@ -13,7 +13,8 @@
 //!   polynomial is then evaluated from its differential equation
 //!   ([`regular_solution`](super::regular_solution)), or from an explicit sum where that does not
 //!   cancel. Where the parameters are so far below `-1` that the recurrence is
-//!   stable up to the degree, it is kept. A parameter that is a negative integer `-k`
+//!   stable up to the degree, it is kept. For `alpha = beta` both start from `x = 0`, because an odd
+//!   degree is proportional to `x`. A parameter that is a negative integer `-k`
 //!   with `k <= n` is reduced first by
 //!   `C(n, k) P_n^(-k,b)(x) = C(n + b, k) ((x - 1)/2)^k P_(n-k)^(k,b)(x)`
 //!   (Szego, Orthogonal Polynomials, 4.22.2), and by its mirror image for `beta`.
@@ -24,20 +25,87 @@
 use super::orthogonal::{recur, Sc};
 use super::orthogonal_real::{binom_degree, halves, normalized, product};
 use super::regular_solution::{hyp2f1_negative, hyp2f1_unit};
-use super::{ldexp, mul};
+use super::{div, ldexp, mul};
 use crate::real::{k, Real};
 
 fn two<T: Real>() -> T {
     k::<T>(2.0)
 }
 
+/// Whether an argument is so large that a coefficient of a recurrence, or its product with a term, may
+/// overflow. The recurrences are compiled for both cases (`HUGE`), because the scaled form is slower.
+/// Without `HUGE` the exponent of a coefficient is 0.
+fn huge<T: Real>(args: &[T]) -> bool {
+    args.iter()
+        .any(|a| a.approx_f64().abs() > 2.0_f64.powi(250))
+}
+
+/// The product of `factors` over the product of `divisors`, with a binary exponent where the plain
+/// product leaves the range of the type.
+fn quotient<T: Real>(factors: &[T], divisors: &[T]) -> Sc<T> {
+    let mut m = T::one();
+    for &f in factors {
+        m = mul(m, f);
+    }
+    for &d in divisors {
+        m = div(m, d);
+    }
+    let size = m.approx_f64().abs();
+    if (2.0_f64.powi(-900)..f64::INFINITY).contains(&size) {
+        return Sc { m, e: 0 };
+    }
+    let unit = |v: T| normalized(Sc { m: v, e: 0 });
+    let mut s = Sc { m: T::one(), e: 0 };
+    for &f in factors {
+        s = normalized(product(s, unit(f)));
+    }
+    for &d in divisors {
+        let d = unit(d);
+        s = normalized(Sc {
+            m: div(s.m, d.m),
+            e: s.e - d.e,
+        });
+    }
+    s
+}
+
+/// The sum of two scaled values.
+fn sum<T: Real>(a: Sc<T>, b: Sc<T>) -> Sc<T> {
+    let (a, b) = (normalized(a), normalized(b));
+    let e = match (a.m == T::zero(), b.m == T::zero()) {
+        (true, _) => b.e,
+        (_, true) => a.e,
+        _ => a.e.max(b.e),
+    };
+    let at = |s: Sc<T>| ldexp(s.m, (s.e - e).clamp(-3000, 0) as i32);
+    normalized(Sc {
+        m: at(a) + at(b),
+        e,
+    })
+}
+
 /// `p_n` from `p_0 = 1`, `d_0 = 0` and `d_(j+1) = A_j p_j + B_j d_j`, `p_(j+1) = p_j + d_(j+1)`,
 /// where `step(j) = (A_j, B_j)`.
-fn differences<T: Real>(n: i64, step: impl Fn(T) -> (T, T)) -> Sc<T> {
+fn differences<T: Real, const HUGE: bool>(n: i64, step: impl Fn(T) -> (Sc<T>, T)) -> Sc<T> {
     let (mut p, mut d, mut e) = (T::one(), T::zero(), 0_i64);
     for j in 0..n {
         let (a, b) = step(k::<T>(j as f64));
-        d = mul(a, p) + mul(b, d);
+        let next = mul(a.m, p) + mul(b, d);
+        if !HUGE || (a.e == 0 && next.approx_f64().is_finite()) {
+            d = next;
+        } else {
+            let at = |m: T| normalized(Sc { m, e: 0 });
+            let next = sum(product(at(a.m), at(p)), {
+                let mut t = product(at(b), at(d));
+                t.e -= a.e;
+                t
+            });
+            // `p` and `d` in units of `2^shift`.
+            let shift = (next.e + a.e).max(0);
+            p = ldexp(p, -(shift.min(3000) as i32));
+            d = ldexp(next.m, (next.e + a.e - shift).max(-3000) as i32);
+            e += shift;
+        }
         p = p + d;
         let big = p.abs().max(d.abs()).approx_f64();
         if big.is_finite() && big != 0.0 && !(2.0_f64.powi(-200)..=2.0_f64.powi(200)).contains(&big)
@@ -56,14 +124,8 @@ fn binom_ratio_power<T: Real>(n: i64, b: T, m: i64, f: T) -> Sc<T> {
     let mut s = Sc { m: T::one(), e: 0 };
     for j in 1..=m {
         let i = k::<T>((n - m + j) as f64);
-        s = product(
-            s,
-            Sc {
-                m: mul(f, (i + b) / i),
-                e: 0,
-            },
-        );
-        s = normalized(s);
+        let factor = quotient(&[f, (i + b) / i], &[]);
+        s = normalized(product(s, normalized(factor)));
     }
     s
 }
@@ -109,7 +171,12 @@ struct Sum<T> {
 impl<T: Real> Sum<T> {
     /// The terms `j = 0..=n`, from the first one and `ratio(j)`, term `j + 1` over term `j`.
     /// `weight(j)` is `x d/dx` of the logarithm of term `j`; a term without a weight is left out.
-    fn new(first: Sc<T>, n: i64, ratio: impl Fn(T) -> T, weight: impl Fn(T) -> Option<T>) -> Self {
+    fn new(
+        first: Sc<T>,
+        n: i64,
+        ratio: impl Fn(T) -> Sc<T>,
+        weight: impl Fn(T) -> Option<T>,
+    ) -> Self {
         let mut t = normalized(first);
         let (mut f, mut size, mut slope, mut e) = (T::zero(), 0.0, 0.0, t.e);
         for j in 0..=n {
@@ -128,7 +195,7 @@ impl<T: Real> Sum<T> {
                 slope += m.approx_f64() * w.approx_f64();
             }
             if j < n {
-                t = normalized(product(t, Sc { m: ratio(jt), e: 0 }));
+                t = normalized(product(t, normalized(ratio(jt))));
                 if t.m == T::zero() {
                     break;
                 }
@@ -160,8 +227,9 @@ fn best_sum<T: Real>(sums: &[&dyn Fn() -> Sum<T>]) -> (Sc<T>, bool) {
 }
 
 /// `s x^n`.
-fn times_power<T: Real>(s: Sc<T>, x: T, n: i64) -> Sc<T> {
-    (0..n).fold(s, |s, _| normalized(product(s, Sc { m: x, e: 0 })))
+pub(crate) fn times_power<T: Real>(s: Sc<T>, x: T, n: i64) -> Sc<T> {
+    let x = normalized(Sc { m: x, e: 0 });
+    (0..n).fold(s, |s, _| normalized(product(s, x)))
 }
 
 /// `(-1)^n s`.
@@ -172,15 +240,69 @@ fn alternate<T: Real>(n: i64, s: Sc<T>) -> Sc<T> {
     }
 }
 
+/// The parameters of a Jacobi polynomial with their sum, which a caller may know better than
+/// `alpha + beta` gives it.
+#[derive(Clone, Copy)]
+pub(crate) struct Parameters<T> {
+    alpha: T,
+    beta: T,
+    /// `alpha + beta`
+    sum: T,
+    /// `alpha + beta + 2`, which may be tiny
+    sum2: T,
+}
+
+impl<T: Real> Parameters<T> {
+    pub(crate) fn new(alpha: T, beta: T) -> Self {
+        let one = T::one();
+        Parameters {
+            alpha,
+            beta,
+            sum: alpha + beta,
+            sum2: (alpha + one) + (beta + one),
+        }
+    }
+
+    /// `alpha = p - q`, `beta = q - 1`. For a large `q` the difference loses digits of `p`.
+    pub(crate) fn shifted(p: T, q: T) -> Self {
+        let one = T::one();
+        Parameters {
+            alpha: p - q,
+            beta: q - one,
+            sum: p - one,
+            sum2: p + one,
+        }
+    }
+
+    fn mirrored(self) -> Self {
+        Parameters {
+            alpha: self.beta,
+            beta: self.alpha,
+            ..self
+        }
+    }
+
+    /// The parameters `-alpha`, `beta`, for an integer `alpha`.
+    fn negated_alpha(self) -> Self {
+        let twice = two::<T>() * self.alpha;
+        Parameters {
+            alpha: -self.alpha,
+            sum: self.sum - twice,
+            sum2: self.sum2 - twice,
+            ..self
+        }
+    }
+}
+
 /// `P_n^(alpha,beta)` by DLMF 18.5.7, the powers of `z`.
-fn jacobi_sum_at_end<T: Real>(n: i64, alpha: T, beta: T, z: T, w: T) -> Sum<T> {
+fn jacobi_sum_at_end<T: Real>(n: i64, q: Parameters<T>, z: T, w: T) -> Sum<T> {
     let (one, nt) = (T::one(), k::<T>(n as f64));
-    let (a1, x) = (alpha + one, w - z);
-    let b = nt + alpha + beta + one;
+    let (a1, x) = (q.alpha + one, w - z);
+    let b = nt - one + q.sum2;
     Sum::new(
         binom_degree(nt, a1),
         n,
-        |j| (j - nt) / (j + one) * ((b + j) / (a1 + j)) * z,
+        |j| quotient(&[(j - nt) / (j + one) * div(b + j, a1 + j), z], &[]),
         |j| {
             Some(if j == T::zero() {
                 j
@@ -199,7 +321,10 @@ fn jacobi_sum_between<T: Real>(n: i64, alpha: T, beta: T, z: T, w: T) -> Sum<T> 
     Sum::new(
         times_power(binom_degree(nt, beta + one), -z, n),
         n,
-        |m| -(nt + alpha - m) / (m + one) * ((nt - m) / (beta + one + m)) * r,
+        |m| {
+            let f = -(nt + alpha - m) / (m + one) * div(nt - m, beta + one + m);
+            quotient(&[f, r], &[])
+        },
         |m| Some(hx * (m / w - (nt - m) / z)),
     )
 }
@@ -207,28 +332,48 @@ fn jacobi_sum_between<T: Real>(n: i64, alpha: T, beta: T, z: T, w: T) -> Sum<T> 
 /// Whether the recurrence in the degree is stable up to `n` although `alpha` or `beta` is below
 /// `-1`: neither is in `[-n, -1]` and `2 n + alpha + beta < 0`. No divisor of the recurrence
 /// vanishes then, and `P_n` is its dominant solution for `x >= 0`.
-fn stable_below<T: Real>(n: i64, alpha: T, beta: T) -> bool {
+fn stable_below<T: Real>(n: i64, q: Parameters<T>) -> bool {
     let nt = k::<T>(n as f64);
     let outside = |a: T| a > -T::one() || a < -nt;
-    outside(alpha) && outside(beta) && two::<T>() * nt + alpha + beta < T::zero()
+    outside(q.alpha) && outside(q.beta) && two::<T>() * nt + q.sum < T::zero()
+}
+
+/// `P_n^(a,a)(x)` for `a < -1` and `abs(x) < 1`, as [`gegenbauer_from_zero`]. The factor
+/// `(a + 1)_n / (2 a + 1)_n` of the Gegenbauer polynomial is cancelled analytically, so no parameter gives
+/// a zero denominator.
+fn symmetric_from_zero<T: Real>(n: i64, a: T, x: T) -> Sc<T> {
+    let (half, odd) = (n / 2, n % 2);
+    let kt = k::<T>(half as f64);
+    let mut first = binom_degree(k::<T>((n - half) as f64), a + (kt + T::one()));
+    if odd == 1 {
+        first = product(first, quotient(&[k::<T>((n + 1) as f64), x], &[]));
+    }
+    first.e -= n;
+    let (z, w) = (mul(x, x), mul(T::one() - x, T::one() + x));
+    let c = k::<T>(odd as f64 + 0.5);
+    alternate(half, product(first, gauss(kt, a + (kt + c), c, z, w)))
 }
 
 /// [`jacobi`] for `z <= w`, a parameter below `-1` and no parameter that is an integer in `[-n, -1]`.
-fn jacobi_below<T: Real>(n: i64, alpha: T, beta: T, z: T, w: T) -> Sc<T> {
+fn jacobi_below<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
+    let Parameters { alpha, beta, .. } = q;
     let far = |a: T| a.approx_f64() < FAR_BELOW;
+    if alpha == beta && x.abs() < T::one() {
+        return symmetric_from_zero(n, alpha, x);
+    }
     if z != T::zero() && (n <= SUM_MAX || far(alpha) || far(beta)) {
         let (f, accurate) = best_sum(&[
             &|| {
                 // The ratio `w / z` would lose its low word.
                 if z.abs().approx_f64() < 2.0_f64.powi(-300) {
-                    jacobi_sum_at_end(n, alpha, beta, z, w)
+                    jacobi_sum_at_end(n, q, z, w)
                 } else {
                     jacobi_sum_between(n, alpha, beta, z, w)
                 }
             },
-            &|| jacobi_sum_at_end(n, alpha, beta, z, w),
+            &|| jacobi_sum_at_end(n, q, z, w),
             &|| {
-                let s = jacobi_sum_at_end(n, beta, alpha, w, z);
+                let s = jacobi_sum_at_end(n, q.mirrored(), w, z);
                 Sum {
                     f: alternate(n, s.f),
                     ..s
@@ -241,14 +386,14 @@ fn jacobi_below<T: Real>(n: i64, alpha: T, beta: T, z: T, w: T) -> Sc<T> {
         }
     }
     let nt = k::<T>(n as f64);
-    let from_end = |a: T, b: T, z: T, w: T| {
-        let a1 = a + T::one();
-        product(binom_degree(nt, a1), gauss(nt, nt + b + a1, a1, z, w))
+    let from_end = |a: T, z: T, w: T| {
+        let (one, a1) = (T::one(), a + T::one());
+        product(binom_degree(nt, a1), gauss(nt, nt - one + q.sum2, a1, z, w))
     };
     if far(alpha) && z > T::zero() {
-        alternate(n, from_end(beta, alpha, w, z))
+        alternate(n, from_end(beta, w, z))
     } else {
-        from_end(alpha, beta, z, w)
+        from_end(alpha, z, w)
     }
 }
 
@@ -257,63 +402,112 @@ const MIDDLE: f64 = 0.25;
 
 /// `P_n^(alpha,beta)(x)` for `alpha`, `beta > -1` by DLMF 18.9.2, with the divisors formed from
 /// `(alpha + 1) + (beta + 1)`, which may be tiny.
-fn jacobi_middle<T: Real>(n: i64, alpha: T, beta: T, x: T) -> Sc<T> {
+fn jacobi_middle<T: Real, const HUGE: bool>(n: i64, q: Parameters<T>, x: T) -> Sc<T> {
     let one = T::one();
-    let s = (alpha + one) + (beta + one);
-    let (sum, difference) = (alpha + beta, alpha - beta);
+    let Parameters { alpha, beta, .. } = q;
+    let (s, sum, difference) = (q.sum2, q.sum, alpha - beta);
     recur(n, one, (difference + mul(s, x)) / two::<T>(), |j, pm, p| {
         let t = two::<T>() * (j - one) + s;
-        let r = one / (two::<T>() * (j + one) * ((j - one) + s));
-        let slope = mul((t + one) * (t + two::<T>()) * r, x);
-        let shift = (t + one) * r * difference * (sum / t);
-        let back = two::<T>() * r * (j + alpha) * ((j + beta) / t) * (t + two::<T>());
+        let (slope, shift, back) = if HUGE {
+            // Ratios first: the products of two large parameters overflow.
+            let (j1, m) = (j + one, (j - one) + s);
+            let half = (t + one) / (two::<T>() * j1);
+            let slope = mul(half * div(t + two::<T>(), m), x);
+            let shift = half * div(difference, m) * div(sum, t);
+            let back = div(j + alpha, m) * div(j + beta, t) * ((t + two::<T>()) / j1);
+            (slope, shift, back)
+        } else {
+            let r = one / (two::<T>() * (j + one) * ((j - one) + s));
+            (
+                mul((t + one) * (t + two::<T>()) * r, x),
+                (t + one) * r * difference * (sum / t),
+                two::<T>() * r * (j + alpha) * ((j + beta) / t) * (t + two::<T>()),
+            )
+        };
         mul(slope + shift, p) - mul(back, pm)
     })
 }
 
+/// `P_n^(alpha,beta)` over its value at `z = 0`, by the recurrence of the differences.
+fn jacobi_differences<T: Real, const HUGE: bool>(n: i64, q: Parameters<T>, z: T) -> Sc<T> {
+    let (one, ab) = (T::one(), q.sum);
+    let (a1, beta) = (q.alpha + one, q.beta);
+    differences::<T, HUGE>(n, |j| {
+        if j == T::zero() {
+            let first = if HUGE {
+                quotient(&[-q.sum2, z], &[a1])
+            } else {
+                Sc {
+                    m: -q.sum2 * z / a1,
+                    e: 0,
+                }
+            };
+            return (first, T::zero());
+        }
+        let t = two::<T>() * j + ab;
+        if HUGE {
+            let f = -div(t + one, j + a1) * div(t + two::<T>(), j + ab + one);
+            let b = div(j, j + a1) * div(j + beta, j + ab + one) * div(t + two::<T>(), t);
+            return (quotient(&[f, z], &[]), b);
+        }
+        let den = (j + a1) * (j + ab + one);
+        (
+            Sc {
+                m: -(t + one) * (t + two::<T>()) / den * z,
+                e: 0,
+            },
+            j / (j + a1) * ((j + beta) / (j + ab + one)) * ((t + two::<T>()) / t),
+        )
+    })
+}
+
 /// `P_n^(alpha,beta)(x)` for finite arguments and `n >= 0`, as a scaled value.
-pub(crate) fn jacobi<T: Real>(n: i64, alpha: T, beta: T, x: T, z: T, w: T) -> Sc<T> {
+pub(crate) fn jacobi<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
     let one = T::one();
+    let Parameters { alpha, beta, .. } = q;
     if n == 0 {
         return Sc { m: one, e: 0 };
     }
     if z > w {
         // P_n^(a,b)(-x) = (-1)^n P_n^(b,a)(x)
-        return alternate(n, jacobi(n, beta, alpha, -x, w, z));
+        return alternate(n, jacobi(n, q.mirrored(), -x, w, z));
     }
-    if alpha > -one && beta > -one && x.abs().approx_f64() < MIDDLE {
-        return jacobi_middle(n, alpha, beta, x);
+    // For `alpha = beta` an odd degree is proportional to `x`, which `z` and `w` do not resolve near 0.
+    // The recurrence keeps the parity, and in the second case all its terms have the same sign.
+    if (alpha > -one && beta > -one && x.abs().approx_f64() < MIDDLE)
+        || (alpha == beta && alpha < -one && x.abs() < one && stable_below(n, q))
+    {
+        return if huge(&[alpha, beta]) {
+            jacobi_middle::<T, true>(n, q, x)
+        } else {
+            jacobi_middle::<T, false>(n, q, x)
+        };
     }
     if let Some(m) = negative_integer(alpha, n) {
-        let r = jacobi(n - m, -alpha, beta, x, z, w);
+        let r = jacobi(n - m, q.negated_alpha(), x, z, w);
         return product(binom_ratio_power(n, beta, m, -z), r);
     }
     if let Some(m) = negative_integer(beta, n) {
-        let r = jacobi(n - m, alpha, -beta, x, z, w);
+        let r = jacobi(n - m, q.mirrored().negated_alpha().mirrored(), x, z, w);
         return product(binom_ratio_power(n, alpha, m, w), r);
     }
     let (a1, nt) = (alpha + one, k::<T>(n as f64));
-    let ab = alpha + beta;
+    let s = q.sum2;
     if n == 1 {
-        return Sc {
-            m: a1 - mul(ab + two::<T>(), z),
-            e: 0,
-        };
-    }
-    if (alpha < -one || beta < -one) && !stable_below(n, alpha, beta) {
-        return jacobi_below(n, alpha, beta, z, w);
-    }
-    let p = differences(n, |j| {
-        if j == T::zero() {
-            return (-(ab + two::<T>()) * z / a1, T::zero());
+        let m = a1 - mul(s, z);
+        if m.approx_f64().is_finite() {
+            return Sc { m, e: 0 };
         }
-        let t = two::<T>() * j + ab;
-        let den = (j + a1) * (j + ab + one);
-        (
-            -(t + one) * (t + two::<T>()) / den * z,
-            j / (j + a1) * ((j + beta) / (j + ab + one)) * ((t + two::<T>()) / t),
-        )
-    });
+        return sum(Sc { m: a1, e: 0 }, quotient(&[-s, z], &[]));
+    }
+    if (alpha < -one || beta < -one) && !stable_below(n, q) {
+        return jacobi_below(n, q, x, z, w);
+    }
+    let p = if huge(&[alpha, beta, x]) {
+        jacobi_differences::<T, true>(n, q, z)
+    } else {
+        jacobi_differences::<T, false>(n, q, z)
+    };
     product(binom_degree(nt, a1), p)
 }
 
@@ -390,7 +584,7 @@ fn gegenbauer_sum_at_one<T: Real>(n: i64, alpha: T, x: T) -> Sum<T> {
             } else {
                 (b + j, c + j)
             };
-            (nt - j) / (j + one) * (num / den) * t
+            quotient(&[(nt - j) / (j + one) * (num / den), t], &[])
         },
         |j| {
             if half_integer && j > -b && j <= -c {
@@ -413,7 +607,7 @@ fn gegenbauer_sum_of_powers<T: Real>(n: i64, alpha: T, x: T) -> Sum<T> {
         n / 2,
         |l| {
             let i = nt - two::<T>() * l;
-            -(i / x2) * ((i - one) / x2) / ((alpha + (nt - l - one)) * (l + one))
+            quotient(&[-i, i - one], &[x2, x2, alpha + (nt - l - one), l + one])
         },
         |l| Some(nt - two::<T>() * l),
     )
@@ -476,19 +670,49 @@ fn gegenbauer_scaled<T: Real>(n: i64, alpha: T, x: T) -> Sc<T> {
             return product(binom_degree(nt, a2), f);
         }
     }
-    let p = differences(n, |j| {
+    let p = if huge(&[alpha, x]) {
+        gegenbauer_differences::<T, true>(n, alpha, x)
+    } else {
+        gegenbauer_differences::<T, false>(n, alpha, x)
+    };
+    product(binom_degree(nt, a2), p)
+}
+
+/// `C_n^(alpha)(x) / C_n^(alpha)(1)` by the recurrence of the differences.
+fn gegenbauer_differences<T: Real, const HUGE: bool>(n: i64, alpha: T, x: T) -> Sc<T> {
+    let (one, a2) = (T::one(), two::<T>() * alpha);
+    differences::<T, HUGE>(n, |j| {
         if j == T::zero() {
-            return (x - one, T::zero());
+            return (Sc { m: x - one, e: 0 }, T::zero());
         }
         let den = j + a2;
-        (two::<T>() * (j + alpha) / den * (x - one), j / den)
-    });
-    product(binom_degree(nt, a2), p)
+        if HUGE {
+            let f = div(two::<T>() * (j + alpha), den);
+            return (quotient(&[f, x - one], &[]), div(j, den));
+        }
+        let m = two::<T>() * (j + alpha) / den * (x - one);
+        (Sc { m, e: 0 }, j / den)
+    })
+}
+
+/// `L_n^(alpha)(x) / L_n^(alpha)(0)` by the recurrence of the differences.
+fn genlaguerre_differences<T: Real, const HUGE: bool>(n: i64, a1: T, x: T) -> Sc<T> {
+    differences::<T, HUGE>(n, |j| {
+        let den = j + a1;
+        if HUGE {
+            return (quotient(&[-x], &[den]), div(j, den));
+        }
+        (Sc { m: -x / den, e: 0 }, j / den)
+    })
 }
 
 /// `L_n^(alpha)(x)` for `n >= 0` and `alpha > -1`.
 pub(crate) fn genlaguerre<T: Real>(n: i64, alpha: T, x: T) -> T {
     let a1 = alpha + T::one();
-    let p = differences(n, |j| (-x / (j + a1), j / (j + a1)));
+    let p = if huge(&[a1, x]) {
+        genlaguerre_differences::<T, true>(n, a1, x)
+    } else {
+        genlaguerre_differences::<T, false>(n, a1, x)
+    };
     product(binom_degree(k::<T>(n as f64), a1), p).value()
 }

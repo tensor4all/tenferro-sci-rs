@@ -26,6 +26,7 @@
 //! The Gegenbauer recurrence is unstable for `a < -1/2`. Those parameters, all Jacobi polynomials,
 //! and in `f64` the Laguerre polynomials take [`orthogonal_integer`](super::orthogonal_integer).
 
+use super::orthogonal_real::{normalized, product};
 use super::{ldexp, mul, orthogonal_integer};
 use crate::real::{k, Real, Strategy};
 
@@ -49,6 +50,17 @@ impl<T: Real> Pair<T> {
         self.a = self.b;
         self.b = next;
         self.renorm();
+    }
+
+    /// Move the larger term to about `2^-200`.
+    fn shrink(&mut self) {
+        let big = self.a.abs().max(self.b.abs()).approx_f64();
+        if big.is_finite() && big != 0.0 {
+            let ex = big.log2().floor() as i32 + 200;
+            self.a = ldexp(self.a, -ex);
+            self.b = ldexp(self.b, -ex);
+            self.e += i64::from(ex);
+        }
     }
 
     /// Keep the larger term's exponent near zero.
@@ -84,7 +96,8 @@ impl<T: Real> Sc<T> {
     }
 }
 
-/// `p_n` of the recurrence `p_(j+1) = step(j, p_(j-1), p_j)` from `p_0`, `p_1`.
+/// `p_n` of the recurrence `p_(j+1) = step(j, p_(j-1), p_j)` from `p_0`, `p_1`. The coefficients in
+/// `step` must be finite; their products with the terms may overflow.
 pub(crate) fn recur<T: Real>(n: i64, p0: T, p1: T, step: impl Fn(T, T, T) -> T) -> Sc<T> {
     if n == 0 {
         return Sc { m: p0, e: 0 };
@@ -94,7 +107,13 @@ pub(crate) fn recur<T: Real>(n: i64, p0: T, p1: T, step: impl Fn(T, T, T) -> T) 
     }
     let mut s = Pair::new(p0, p1);
     for j in 1..n {
-        let next = step(k::<T>(j as f64), s.a, s.b);
+        let j = k::<T>(j as f64);
+        let mut next = step(j, s.a, s.b);
+        if !next.approx_f64().is_finite() {
+            // A product with a coefficient near the largest number: make the terms smaller.
+            s.shrink();
+            next = step(j, s.a, s.b);
+        }
         s.push(next);
     }
     Sc { m: s.b, e: s.e }
@@ -115,9 +134,10 @@ fn positive_zero<T: Real>(x: T) -> T {
 
 /// `P_n^(α,β)(x)`.
 pub(crate) fn jacobi<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
+    let q = orthogonal_integer::Parameters::new(alpha, beta);
     let eval = |x: T| {
         let (z, w) = super::orthogonal_real::halves(x);
-        positive_zero(orthogonal_integer::jacobi(n, alpha, beta, x, z, w).value())
+        positive_zero(orthogonal_integer::jacobi(n, q, x, z, w).value())
     };
     resolve(eval(x), x, n, eval)
 }
@@ -125,14 +145,10 @@ pub(crate) fn jacobi<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
 /// The shifted Jacobi polynomial `G_n(p, q, x) = P_n^(p-q, q-1)(2x - 1) / C(2n + p - 1, n)`.
 pub(crate) fn sh_jacobi<T: Real>(n: i64, p: T, q: T, x: T) -> T {
     let (one, nt) = (T::one(), k::<T>(n as f64));
-    let (alpha, beta) = (p - q, q - one);
     let den = super::orthogonal_real::binom_degree(nt, nt + p);
+    let parameters = orthogonal_integer::Parameters::shifted(p, q);
     let y = two::<T>() * x - one;
-    let num = orthogonal_integer::jacobi(n, alpha, beta, y, one - x, x);
-    if num.m.is_nan() {
-        // an overflow inside the recurrence: the infinity of the numerator
-        return jacobi(n, alpha, beta, y) / den.value();
-    }
+    let num = orthogonal_integer::jacobi(n, parameters, y, one - x, x);
     Sc {
         m: super::div(num.m, den.m),
         e: num.e - den.e,
@@ -146,7 +162,10 @@ pub(crate) fn gegenbauer<T: Real>(n: i64, alpha: T, x: T) -> T {
         return T::zero();
     }
     let a2 = two::<T>() * alpha;
-    if n >= 2 && a2 <= -T::one() && x.abs().approx_f64() < 2.0_f64.powi(500) {
+    // For a large `-α` the polynomial is the dominant solution of the recurrence, and the methods for
+    // `α <= -1/2` would need steps of the size `1 / α`.
+    let dominant = a2.approx_f64() < -1e3_f64.max(4.0 * n as f64);
+    if n >= 2 && a2 <= -T::one() && !dominant && x.abs().approx_f64() < 2.0_f64.powi(500) {
         let r = orthogonal_integer::gegenbauer(n, alpha, x.abs());
         let r = positive_zero(r);
         return if x < T::zero() && n % 2 != 0 { -r } else { r };
@@ -155,20 +174,23 @@ pub(crate) fn gegenbauer<T: Real>(n: i64, alpha: T, x: T) -> T {
         // `2 α / n T_n(x)` to a relative error of order `α`; the recurrence would start from numbers
         // without a low word.
         let factor = ldexp(alpha, 900) * two::<T>() / k::<T>(n as f64);
-        let eval = |x: T| {
-            let t = chebyt_scaled(n, x);
-            Sc {
-                m: mul(factor, t.m),
-                e: t.e - 900,
-            }
-            .value()
-        };
-        return resolve(eval(x), x, n, eval);
+        let factor = normalized(Sc { m: factor, e: -900 });
+        return product(factor, normalized(chebyt_scaled(n, x))).value();
     }
     let (xf, size) = (x.abs().approx_f64(), n as f64 + alpha.abs().approx_f64());
     if n >= 1 && xf < 2.0_f64.powi(-300) && xf * size < 2.0_f64.powi(-60) {
         // The products of the recurrence would lose the low word.
         return orthogonal_integer::gegenbauer_from_zero(n, alpha, x).value();
+    }
+    if n >= 1 && xf > 1.0 && xf * size > 2.0_f64.powi(500) {
+        // The recurrence of `C_j / x^j`, whose coefficients are finite.
+        let y = super::div(T::one(), x);
+        let y2 = mul(y, y);
+        let q = recur(n, T::one(), two::<T>() * alpha, |j, pm, p| {
+            let back = mul((j - T::one()) + two::<T>() * alpha, y2);
+            (mul(two::<T>() * (j + alpha), p) - mul(back, pm)) / (j + T::one())
+        });
+        return orthogonal_integer::times_power(q, x, n).value();
     }
     let eval = |x: T| {
         let one = T::one();

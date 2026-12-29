@@ -34,7 +34,14 @@ fn check<T: Real>(tol_column: usize) {
             name => panic!("{name}"),
         };
         let (reference, tol) = ((num(f[5]), num(f[6])), num(f[tol_column]));
-        let error = refdata::error(got, reference, 0.0);
+        // An exact zero must be returned as one.
+        let error = if reference.0 != 0.0 {
+            refdata::error(got, reference, 0.0)
+        } else if got == T::zero() {
+            0.0
+        } else {
+            f64::INFINITY
+        };
         count += 1;
         if error.is_nan() || error > tol {
             failures.push(format!(
@@ -80,6 +87,22 @@ fn overflow_is_a_signed_infinity<T: tsci_specials::Real>() {
     assert_eq!(jacobi(21, 1e15, -0.5, 1e6), f64::INFINITY);
     assert_eq!(gegenbauer(21, -9.499999999999998, -1e30), f64::NEG_INFINITY);
     assert_eq!(gegenbauer(21, -0.5, -1e30), f64::INFINITY);
+    // A parameter near the largest number.
+    assert_eq!(jacobi(10, -1e5, 1.75e300, -1e-30), f64::INFINITY);
+    assert_eq!(jacobi(1, 1.75e100, -1e300, -1e200), f64::INFINITY);
+    assert_eq!(jacobi(21, -1e300, -1e300, -1e200), f64::INFINITY);
+    assert_eq!(gegenbauer(5, -1e200, 0.9999999999999999), f64::NEG_INFINITY);
+    let sh_jacobi = |n, p, q, x| tsci_specials::eval_sh_jacobi_int(n, t(p), t(q), t(x));
+    assert_eq!(sh_jacobi(5, -9.5, 1e100, 1e150).approx_f64(), f64::INFINITY);
+    assert_eq!(
+        sh_jacobi(3, 1.0, 1e292, 1e200).approx_f64(),
+        f64::NEG_INFINITY
+    );
+    // The normalized recurrences gave NaN for a large `x`.
+    let legendre = tsci_specials::eval_legendre_int(3, t(-1e293)).approx_f64();
+    assert_eq!(legendre, f64::NEG_INFINITY);
+    let laguerre = tsci_specials::eval_laguerre_int(3, t(1e293)).approx_f64();
+    assert_eq!(laguerre, f64::NEG_INFINITY);
 }
 
 #[test]

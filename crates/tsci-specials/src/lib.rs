@@ -2624,6 +2624,21 @@ fn dispatch_int<T: Real, const N: usize>(
     }
 }
 
+/// [`dispatch_int`] for a polynomial. In `f64` the recurrence with a binary exponent replaces a kernel
+/// that overflows for finite arguments, which gives NaN or the wrong infinity.
+fn dispatch_int_polynomial<T: Real, const N: usize>(
+    args: [T; N],
+    kernel: impl Fn([f64; N]) -> f64,
+    adaptive: impl Fn([T; N]) -> T,
+) -> T {
+    let finite = args.iter().all(|a| a.approx_f64().is_finite());
+    let v = dispatch_int(args, kernel, &adaptive);
+    if finite && !v.approx_f64().is_finite() && matches!(T::STRATEGY, Strategy::F64Kernels) {
+        return adaptive(args);
+    }
+    v
+}
+
 /// Dispatch of a real-degree polynomial; `args[0]` is the degree. A non-negative integer-valued
 /// degree takes the integer-degree function, any other
 /// degree takes `real` where that treats the arguments. What remains (non-finite arguments and
@@ -2746,7 +2761,7 @@ pub fn eval_sh_jacobi_int<T: Real>(n: i64, p: T, q: T, x: T) -> T {
 /// assert!(eval_gegenbauer_int(2, 1.0_f64, 0.5).abs() < 1e-15);
 /// ```
 pub fn eval_gegenbauer_int<T: Real>(n: i64, alpha: T, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [alpha, x],
         |a| xsf::orthogonal_eval::eval_gegenbauer_l(n, a[0], a[1]),
         |a| generic::orthogonal::gegenbauer(n, a[0], a[1]),
@@ -2771,7 +2786,7 @@ pub fn eval_gegenbauer_int<T: Real>(n: i64, alpha: T, x: T) -> T {
 /// assert_eq!(eval_chebyt_int(3, 0.5_f64), -1.0); // 4 x^3 - 3 x
 /// ```
 pub fn eval_chebyt_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_chebyt_l(n, a[0]),
         |a| generic::orthogonal::chebyt(n, a[0]),
@@ -2796,7 +2811,7 @@ pub fn eval_chebyt_int<T: Real>(n: i64, x: T) -> T {
 /// assert_eq!(eval_chebyu_int(2, 0.5_f64), 0.0); // 4 x^2 - 1
 /// ```
 pub fn eval_chebyu_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_chebyu_l(n, a[0]),
         |a| generic::orthogonal::chebyu(n, a[0]),
@@ -2820,7 +2835,7 @@ pub fn eval_chebyu_int<T: Real>(n: i64, x: T) -> T {
 /// assert!((eval_chebyc_int(2, 1.0_f64) + 1.0).abs() < 1e-15); // x^2 - 2
 /// ```
 pub fn eval_chebyc_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_chebyc_l(n, a[0]),
         |a| generic::orthogonal::chebyc(n, a[0]),
@@ -2844,7 +2859,7 @@ pub fn eval_chebyc_int<T: Real>(n: i64, x: T) -> T {
 /// assert!(eval_chebys_int(2, 1.0_f64).abs() < 1e-15); // x^2 - 1
 /// ```
 pub fn eval_chebys_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_chebys_l(n, a[0]),
         |a| generic::orthogonal::chebys(n, a[0]),
@@ -2868,7 +2883,7 @@ pub fn eval_chebys_int<T: Real>(n: i64, x: T) -> T {
 /// assert!((eval_sh_chebyt_int(2, 0.75_f64) + 0.5).abs() < 1e-15); // T_2(1/2)
 /// ```
 pub fn eval_sh_chebyt_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_sh_chebyt_l(n, a[0]),
         |a| generic::orthogonal::sh_chebyt(n, a[0]),
@@ -2892,7 +2907,7 @@ pub fn eval_sh_chebyt_int<T: Real>(n: i64, x: T) -> T {
 /// assert!(eval_sh_chebyu_int(2, 0.75_f64).abs() < 1e-15); // U_2(1/2)
 /// ```
 pub fn eval_sh_chebyu_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_sh_chebyu_l(n, a[0]),
         |a| generic::orthogonal::sh_chebyu(n, a[0]),
@@ -2917,7 +2932,7 @@ pub fn eval_sh_chebyu_int<T: Real>(n: i64, x: T) -> T {
 /// assert!((eval_legendre_int(3, 0.5_f64) + 0.4375).abs() < 1e-15); // (5 x^3 - 3 x) / 2
 /// ```
 pub fn eval_legendre_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_legendre_l(n, a[0]),
         |a| generic::orthogonal::legendre(n, a[0]),
@@ -2941,7 +2956,7 @@ pub fn eval_legendre_int<T: Real>(n: i64, x: T) -> T {
 /// assert!((eval_sh_legendre_int(2, 0.75_f64) + 0.125).abs() < 1e-15); // P_2(1/2)
 /// ```
 pub fn eval_sh_legendre_int<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_sh_legendre_l(n, a[0]),
         |a| generic::orthogonal::sh_legendre(n, a[0]),
@@ -3015,7 +3030,7 @@ pub fn eval_genlaguerre_int<T: Real>(n: i64, alpha: T, x: T) -> T {
 /// assert!((eval_hermite(3, 0.5_f64) + 5.0).abs() < 1e-14); // 8 x^3 - 12 x
 /// ```
 pub fn eval_hermite<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_hermite(n, a[0]),
         |a| generic::orthogonal::hermite(n, a[0]),
@@ -3039,7 +3054,7 @@ pub fn eval_hermite<T: Real>(n: i64, x: T) -> T {
 /// assert!((eval_hermitenorm(3, 0.5_f64) + 1.375).abs() < 1e-14); // x^3 - 3 x
 /// ```
 pub fn eval_hermitenorm<T: Real>(n: i64, x: T) -> T {
-    dispatch_int(
+    dispatch_int_polynomial(
         [x],
         |a| xsf::orthogonal_eval::eval_hermitenorm(n, a[0]),
         |a| generic::orthogonal::hermitenorm(n, a[0]),
