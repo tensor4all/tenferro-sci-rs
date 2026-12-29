@@ -10,8 +10,8 @@
 
 use super::consts::{MACHEP, SCIPY_EULER};
 use super::gamma::lgam_sgn;
+use super::lgam1p_coefficients::LGAM1P_TAYLOR_COEFFS;
 use super::polevl::{p1evl, polevl};
-use super::zeta::zeta;
 
 const EP: [f64; 3] = [
     1.2617719307481059087798E-4,
@@ -46,22 +46,34 @@ pub(crate) fn expm1(x: f64) -> f64 {
 /// `xsf::cephes::detail::MAXITER`.
 const MAXITER: u64 = 500;
 
-/// ln Γ(x + 1) around x = 0 from its Taylor series.
+/// ln Γ(x + 1) around x = 0 from its tabulated Taylor series (DLMF 5.7.3).
 fn lgam1p_taylor(x: f64) -> f64 {
     if x == 0.0 {
         return 0.0;
     }
-    let mut res = -SCIPY_EULER * x;
-    let mut xfac = -x;
-    for n in 2..MAXITER {
-        xfac *= -x;
-        let coeff = zeta(n as f64, 1.0) * xfac / n as f64;
-        res += coeff;
-        if coeff.abs() <= MACHEP * res.abs() {
-            break;
+    let ax = x.abs();
+    // Truncate by |x| so omitted terms stay below 1e-19 relative to |res|:
+    //   |x| <= 1e-4: n <= 5   (4 coeffs, < 4e-21)
+    //   |x| <= 0.05: n <= 15  (14 coeffs, < 4e-21)
+    //   |x| <= 0.5:  n <= 59  (58 coeffs, < 3e-19)
+    // Forward summation for |x| <= 0.05 preserves Cephes/xsf's rounding order
+    // (needed by `xsf::incomplete_gamma` xsref parity at small `a`), while Horner
+    // above 0.05 avoids cancellation near |x| = 0.5.
+    if ax <= 0.05 {
+        let count = if ax <= 1.0e-4 { 4 } else { 14 };
+        let mut res = -SCIPY_EULER * x;
+        let mut pow = x;
+        for &c in &LGAM1P_TAYLOR_COEFFS[..count] {
+            pow *= x;
+            res += c * pow;
         }
+        return res;
     }
-    res
+    let mut tail = 0.0;
+    for &c in LGAM1P_TAYLOR_COEFFS.iter().rev() {
+        tail = tail * x + c;
+    }
+    x * (-SCIPY_EULER + x * tail)
 }
 
 /// ln Γ(x + 1).

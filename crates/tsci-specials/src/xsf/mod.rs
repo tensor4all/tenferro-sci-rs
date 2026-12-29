@@ -1,11 +1,13 @@
-//! `f64` kernels ported from SciPy's xsf (Cephes).
+//! `f64` kernels ported from SciPy's xsf (Cephes) and Boost.Math.
 //!
-//! Ported from <https://github.com/scipy/xsf> at commit
+//! Most files are ported from <https://github.com/scipy/xsf> at commit
 //! `31177fd9a458539cf05c04d215341245d0245e53` (2026-11-21). Each file names its
 //! upstream header. These are close translations and remain under xsf's and
 //! Cephes' BSD-3-Clause licenses (`LICENSE-BSD-3-Clause-xsf`,
 //! `LICENSE-BSD-3-Clause-cephes`); `trigamma` is the MIT-licensed code of
-//! JuliaMath/SpecialFunctions.jl that xsf took (`LICENSE-MIT-julia-specialfunctions`).
+//! JuliaMath/SpecialFunctions.jl that xsf took (`LICENSE-MIT-julia-specialfunctions`);
+//! `boost_erfinv` is ported directly from Boost.Math 1.92.0 `erf_inv.hpp`
+//! (`LICENSE-BSL-1.0-boost`).
 //!
 //! `specfun.rs` and the `lqn` and `lqmn` routines of `legendre.rs` derive from the
 //! Fortran code of Zhang and Jin, through xsf's `specfun.h` (`LICENSE-NOTICE-zhang-jin-specfun`).
@@ -45,6 +47,7 @@ pub(crate) mod bessel_real_ik;
 pub(crate) mod besselpoly;
 pub(crate) mod beta;
 pub(crate) mod binom;
+pub(crate) mod boost_erfinv;
 pub(crate) mod boxcox;
 pub(crate) mod carlson;
 pub(crate) mod cdflib;
@@ -155,3 +158,7 @@ pub(crate) mod incomplete_gamma;
 #[rustfmt::skip]
 pub(crate) mod incomplete_gamma_coefficients;
 pub(crate) mod incomplete_gamma_inverse;
+#[rustfmt::skip]
+pub(crate) mod lgam1p_coefficients;
+#[rustfmt::skip]
+pub(crate) mod psi_negroot_coefficients;
