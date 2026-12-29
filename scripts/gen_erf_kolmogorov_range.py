@@ -21,6 +21,7 @@ regenerated values.
 from __future__ import annotations
 
 import argparse
+import cmath
 import datetime
 import math
 import platform
@@ -147,6 +148,31 @@ def turned(name: str, x: float, y: float) -> tuple[float, float]:
     return {"erfi": (y, -x), "erfcx": (-abs(y), x), "wofz": (x, -abs(y))}.get(name, (x, y))
 
 
+def turn(x: float, y: float) -> float:
+    """``-arg w(i z)`` for ``z = x + i y``, by the asymptotic series ``w(i z) ~ (1 - 1/(2 z^2) + ...) / (sqrt(pi) z)``."""
+    z = complex(x, y)
+    term = total = 1 + 0j
+    for k in range(1, 9):
+        term *= -(2 * k - 1) / (2 * z * z)
+        total += term
+    return cmath.phase(z) - cmath.phase(total)
+
+
+def next_to_zeros(name: str) -> list[tuple[float, float]]:
+    """Points with ``y^2 - x^2 > 700`` where one component is about 1e-16 of the other: zeros of the
+    sine and cosine of ``2 x y``, for ``erf`` shifted by the argument of ``w(i z)``."""
+    out = []
+    for y in (26.7, 27.0, 28.5, 31.0, 100.0):
+        for k in (1, 2, 3, 4, 7, 40, 41):
+            x = k * math.pi / (4 * y)
+            for _ in range(60):
+                shift = 0.0 if name in ("wofz", "erfcx", "dawsn") else turn(x, y)
+                x = (k * math.pi / 2 - shift) / (2 * y)
+            if x > 0.005 and y * y - x * x > 700:
+                out += [(x, y), (-math.nextafter(x, 1), y), (x, -y)]
+    return out
+
+
 def error_inputs() -> list[tuple[str, float, float, str]]:
     r = random.Random(355)
     out = [
@@ -182,20 +208,23 @@ def error_inputs() -> list[tuple[str, float, float, str]]:
             # one component near the end of the range, by its small factor
             x = 10 ** r.uniform(-300, -5)
             add(t * x, s * math.sqrt(704 - math.log(x)), "small")
+        for x, y in next_to_zeros(name):
+            add(x, y, "zero")
+        add(0.11643525246105457, 27.0, "zero")
         for x in (2.0**-500, math.nextafter(2.0**-500, 0.0), 1.5e-310, 5e-324):
-            for y in (5.0, 5.5, 26.5, 27.3, -28.0, 37.0, 38.5):
+            for y in (0.3, 2.1, 5.0, 5.5, 6.05, 7.3, 15.2, 20.3, 26.4, 26.5, 27.3, -28.0, 37.0, 38.5):
                 add(x, y, "subnormal")
                 add(-x, y, "subnormal")
     return out
 
 
 def well_conditioned(x: float, y: float, value) -> bool:
-    """False next to a zero of the sine or cosine of ``2 x y``, where the rounding of the argument
-    decides the value. For ``y^2 - x^2 > 700`` the f64 kernels carry that rounding along."""
-    if abs(x * y) < 0.005:
+    """False next to a zero of the sine or cosine of ``2 x y`` for ``y^2 - x^2 < 700``, where the f64
+    kernels round the argument. Above, where a component can overflow, every point counts."""
+    if abs(x * y) < 0.005 or abs(y * y - x * x) > 700:
         return True
     big = max(abs(value[0]), abs(value[1]))
-    return min(abs(value[0]), abs(value[1])) > big / (1000 if abs(y * y - x * x) > 700 else 100)
+    return min(abs(value[0]), abs(value[1])) > big / 100
 
 
 def density_inputs() -> list[tuple[str, int, float, str]]:

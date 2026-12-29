@@ -40,7 +40,7 @@ pub(crate) mod legendre;
 pub(crate) mod lgam1p;
 pub(crate) mod orthogonal;
 pub(crate) mod orthogonal_real;
-mod phase;
+pub(crate) mod phase;
 pub(crate) mod poch;
 pub(crate) mod reduce;
 pub(crate) mod regular_solution;

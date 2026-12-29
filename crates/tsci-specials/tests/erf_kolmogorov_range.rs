@@ -89,12 +89,13 @@ fn check<T: Real>(erf_tol: f64, density_tol: f64) -> BTreeMap<&'static str, usiz
 fn expected_kinds() -> BTreeMap<&'static str, usize> {
     BTreeMap::from([
         ("axis", 72),
-        ("edge", 299),
+        ("edge", 300),
         ("issue", 9),
         ("small", 300),
-        ("subnormal", 336),
+        ("subnormal", 672),
         ("switch", 72),
         ("tail", 255),
+        ("zero", 591),
     ])
 }
 

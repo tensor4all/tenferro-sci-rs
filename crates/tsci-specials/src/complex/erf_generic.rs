@@ -46,6 +46,7 @@ use num_complex::Complex;
 
 use super::helpers::{cabs, cadd, cdiv, cis_finite, cis_nan, cmul, cnan, crecip, cscale, csub};
 use crate::generic::erf as real_erf;
+use crate::generic::phase;
 use crate::generic::reduce::reduce_2pi;
 use crate::generic::{add, div, ldexp, mul};
 use crate::real::{c, k, Real, Strategy};
@@ -193,7 +194,7 @@ fn exp_pos_sq_mul<T: Real>(x: T, f: T) -> T {
 /// `x y` need not be small, every component is infinite.
 fn next_to_imag_axis<T: Real>(ax: T, ay: T) -> bool {
     let y = ay.approx_f64();
-    ax.approx_f64() < 2.0_f64.powi(-500) && y > 5.0 && y < 2.0_f64.powi(300)
+    ax.approx_f64() < 2.0_f64.powi(-500) && y < 2.0_f64.powi(300)
 }
 
 /// `x f exp(y^2)` for `|x| < 2^-500` and `f` of moderate size, finite wherever the product is.
@@ -289,7 +290,11 @@ fn exp_mul_c<T: Real>(re: T, im: T, w: Complex<T>) -> Complex<T> {
         return cnan();
     }
     let (cs, sn) = cos_sin_real(im);
-    let prod = cmul(Complex::new(cs, sn), w);
+    exp_mul_real(re, cmul(Complex::new(cs, sn), w))
+}
+
+/// `exp(re) prod` without premature overflow or underflow, for finite `re`.
+fn exp_mul_real<T: Real>(re: T, prod: Complex<T>) -> Complex<T> {
     let rf = re.approx_f64();
     if rf < -800.0 {
         return Complex::new(T::zero(), T::zero());
@@ -299,6 +304,28 @@ fn exp_mul_c<T: Real>(re: T, im: T, w: Complex<T>) -> Complex<T> {
     }
     let (m, e) = exp_real_scaled(re);
     Complex::new(ldexp(mul(m, prod.re), e), ldexp(mul(m, prod.im), e))
+}
+
+/// `exp(-z^2) c` for a real `c`, or, for `erfc`, `exp(-z^2) w` for `w = w(i z)` (`Re z >= 0`) or `w(-i z)`.
+/// Where the exponential can overflow, a component that is finite next to an infinite one keeps its
+/// accuracy.
+fn exp_neg_z2_mul<T: Real>(z: Complex<T>, w: Complex<T>, erfc: bool) -> Complex<T> {
+    let (re, im) = neg_z2_parts(z);
+    let large = re.approx_f64() > 700.0 && re.is_finite() && im.is_finite() && !cis_nan(w);
+    if !large || im == T::zero() {
+        return exp_mul_c(re, im, w);
+    }
+    let (cs, sn) = cos_sin_real(im);
+    let mut prod = cmul(Complex::new(cs, sn), w);
+    if im.abs().approx_f64() > 1e-3 && phase::cancels(prod.re, prod.im) {
+        let (a, b) = phase::exp_neg_z2(z.re, z.im, erfc);
+        prod = if erfc {
+            Complex::new(a, b)
+        } else {
+            Complex::new(mul(a, w.re), mul(b, w.re))
+        };
+    }
+    exp_mul_real(re, prod)
 }
 
 /// `Re(-z^2) = y^2 - x^2 = (y - x)(x + y)` and `Im(-z^2) = -2 x y`.
@@ -636,11 +663,11 @@ pub(crate) fn wofz<T: Real>(z: Complex<T>) -> Complex<T> {
             let rest = add(T::FRAC_2_SQRT_PI(), -ldexp(mul(ya, real_erf::erfcx(ya)), 1));
             return Complex::new(real_erf::erfcx(z.im), add(growing, mul(z.re, rest)));
         }
-        let (re_m, im_m) = neg_z2_parts(z);
+        let (re_m, _) = neg_z2_parts(z);
         if re_m.approx_f64() < -800.0 {
             return Complex::new(-w_neg.re, -w_neg.im);
         }
-        let two_exp = exp_mul_c(re_m, im_m, Complex::new(k::<T>(2.0), T::zero()));
+        let two_exp = exp_neg_z2_mul(z, Complex::new(k::<T>(2.0), T::zero()), false);
         if !cis_finite(two_exp) {
             return two_exp;
         }
@@ -665,7 +692,7 @@ pub(crate) fn erfc<T: Real>(z: Complex<T>) -> Complex<T> {
         let e = erf(z);
         return Complex::new(add(T::one(), -e.re), -e.im);
     }
-    let (re_m, im_m) = neg_z2_parts(z);
+    let (re_m, _) = neg_z2_parts(z);
     if re_m.approx_f64() < -750.0 {
         return Complex::new(
             if z.re >= T::zero() { T::zero() } else { k(2.0) },
@@ -673,9 +700,9 @@ pub(crate) fn erfc<T: Real>(z: Complex<T>) -> Complex<T> {
         );
     }
     if z.re >= T::zero() {
-        exp_mul_c(re_m, im_m, wofz(Complex::new(-z.im, z.re)))
+        exp_neg_z2_mul(z, wofz(Complex::new(-z.im, z.re)), true)
     } else {
-        let ew = exp_mul_c(re_m, im_m, wofz(Complex::new(z.im, -z.re)));
+        let ew = exp_neg_z2_mul(z, wofz(Complex::new(z.im, -z.re)), true);
         csub(Complex::new(k::<T>(2.0), T::zero()), ew)
     }
 }
@@ -787,7 +814,7 @@ pub(crate) fn erf<T: Real>(z: Complex<T>) -> Complex<T> {
         return erf_taylor_imag_axis(z.re, z.im);
     }
 
-    let (re_m, im_m) = neg_z2_parts(z);
+    let (re_m, _) = neg_z2_parts(z);
     if re_m.approx_f64() < -750.0 {
         return Complex::new(
             if z.re >= T::zero() {
@@ -799,10 +826,10 @@ pub(crate) fn erf<T: Real>(z: Complex<T>) -> Complex<T> {
         );
     }
     if z.re >= T::zero() {
-        let ew = exp_mul_c(re_m, im_m, wofz(Complex::new(-z.im, z.re)));
+        let ew = exp_neg_z2_mul(z, wofz(Complex::new(-z.im, z.re)), true);
         csub(Complex::new(T::one(), T::zero()), ew)
     } else {
-        let ew = exp_mul_c(re_m, im_m, wofz(Complex::new(z.im, -z.re)));
+        let ew = exp_neg_z2_mul(z, wofz(Complex::new(z.im, -z.re)), true);
         csub(ew, Complex::new(T::one(), T::zero()))
     }
 }
@@ -961,7 +988,7 @@ pub(crate) fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
     // i * spi2 * (exp(-z^2) - w(z)) = -Im(diff) + i Re(diff)
     let diff = if re_m.approx_f64() > 700.0 {
         // spi2 * exp(-z^2) can be finite where exp(-z^2) is not
-        let exp_mz2 = exp_mul_c(re_m, im_m, Complex::new(spi2, T::zero()));
+        let exp_mz2 = exp_neg_z2_mul(zp, Complex::new(spi2, T::zero()), false);
         csub(exp_mz2, cscale(wz, spi2))
     } else {
         let exp_mz2 = exp_mul_c(re_m, im_m, Complex::new(T::one(), T::zero()));

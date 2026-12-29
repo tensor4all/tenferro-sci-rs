@@ -1,6 +1,7 @@
 //! Extra-precision reduction of Debye's phase (DLMF 10.19.6) and of Airy's
-//! phase (DLMF 9.7). Only these
-//! phases use astro-float-num's pure Rust arithmetic; the cache is local to
+//! phase (DLMF 9.7), and of the phase of `exp(-z^2)` in the complex error
+//! functions next to a zero of one component. Only these
+//! use astro-float-num's pure Rust arithmetic; the cache is local to
 //! the call, and no global precision or mutable state is installed.
 use crate::real::Real;
 use astro_float_num::{BigFloat as B, Consts, Radix, RoundingMode as R, Sign};
@@ -77,4 +78,80 @@ pub(super) fn to_scalar<T: Real>(value: &B, cc: &mut Consts) -> T {
     } else {
         out
     }
+}
+
+/// `exp(-2 i x y)`, and with `erfc` also times `w(i z') = exp(z'^2) erfc(z')` for `z' = z` or `-z`
+/// with a positive real part: `(re, im)`, each component to its own relative accuracy. For finite
+/// `z = x + i y` with `y^2 - x^2 > 700`.
+///
+/// Next to a zero of one component, the products of a sine and cosine with the parts of `w` cancel, and
+/// a component that is `r` times the other loses `1/r` of the accuracy of the factors. Here the phase
+/// is exact and `w` is its asymptotic series (DLMF 7.12.1), whose smallest term is below `e^-700`. With
+/// `p = ceil(log2(x y)) + 320` bits, the absolute error is below `2^-300`. The series lacks the constant 1
+/// of `erf`, which matters only where a component is below `1e13 e^(x^2 - y^2)`: not for
+/// `|2 x y| > 1e-3`, as no pair of doubles comes that close to a zero.
+pub(crate) fn exp_neg_z2<T: Real>(x: T, y: T, erfc: bool) -> (T, T) {
+    let log2 = |v: T| ((v.approx_f64().to_bits() >> 52) & 0x7ff) as i32 - 1022;
+    let p = ((log2(x) + log2(y)).max(0) + 320) as usize;
+    let Ok(mut cc) = Consts::new() else {
+        return (T::nan(), T::nan());
+    };
+    let add = |a: &B, b: &B| a.add(b, p, R::ToEven);
+    let sub = |a: &B, b: &B| a.sub(b, p, R::ToEven);
+    let mul = |a: &B, b: &B| a.mul(b, p, R::ToEven);
+    let cmul = |a: &(B, B), b: &(B, B)| {
+        (
+            sub(&mul(&a.0, &b.0), &mul(&a.1, &b.1)),
+            add(&mul(&a.0, &b.1), &mul(&a.1, &b.0)),
+        )
+    };
+    let num = |v: f64| B::from_f64(v, p);
+    let (bx, by) = (input(x, p), input(y, p));
+    let phase = mul(&mul(&bx, &by), &num(-2.0));
+    let cis = (
+        phase.cos(p, R::ToEven, &mut cc),
+        phase.sin(p, R::ToEven, &mut cc),
+    );
+    let out = if erfc {
+        let (bx, by) = if x < T::zero() {
+            (bx.neg(), by.neg())
+        } else {
+            (bx, by)
+        };
+        // 1 / z', and the ratio of the terms -(2 k - 1) / (2 z'^2)
+        let norm = add(&mul(&bx, &bx), &mul(&by, &by));
+        let inv = (
+            bx.div(&norm, p, R::ToEven),
+            by.neg().div(&norm, p, R::ToEven),
+        );
+        let square = cmul(&inv, &inv);
+        let half = num(-0.5);
+        let ratio = (mul(&square.0, &half), mul(&square.1, &half));
+        let mut term = (num(1.0), num(0.0));
+        let mut sum = term.clone();
+        for k in 1..700 {
+            let factor = num(f64::from(2 * k - 1));
+            term = cmul(&term, &ratio);
+            term = (mul(&term.0, &factor), mul(&term.1, &factor));
+            sum = (add(&sum.0, &term.0), add(&sum.1, &term.1));
+            let small = |v: &B| v.is_zero() || v.exponent().is_some_and(|e| e < -(p as i32));
+            if small(&term.0) && small(&term.1) {
+                break;
+            }
+        }
+        let root = cc.pi(p, R::ToEven).sqrt(p, R::ToEven);
+        let w = cmul(&inv, &sum);
+        let v = cmul(&cis, &w);
+        (v.0.div(&root, p, R::ToEven), v.1.div(&root, p, R::ToEven))
+    } else {
+        cis
+    };
+    (to_scalar(&out.0, &mut cc), to_scalar(&out.1, &mut cc))
+}
+
+/// Whether a component of `exp(-z^2)` times a number of ordinary size, `re` or `im`, is so much smaller
+/// than the other that it needs [`exp_neg_z2`].
+pub(crate) fn cancels<T: Real>(re: T, im: T) -> bool {
+    let (a, b) = (re.abs(), im.abs());
+    a.min(b) < a.max(b) * T::from_dd(1e-3, 0.0)
 }
