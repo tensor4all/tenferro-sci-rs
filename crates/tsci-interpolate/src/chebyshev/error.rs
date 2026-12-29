@@ -120,4 +120,63 @@ pub enum ChebyshevError {
     /// The eigenvalue solve for the roots failed.
     #[error(transparent)]
     Linalg(#[from] LinalgError),
+    /// No axis was supplied for a multi-dimensional box.
+    #[error("at least one axis is required")]
+    EmptyBox,
+    /// The number of intervals differs from the number of degrees.
+    #[error("got {intervals} intervals for {degrees} degrees")]
+    AxisCountMismatch {
+        /// Number of intervals supplied.
+        intervals: usize,
+        /// Number of degrees supplied.
+        degrees: usize,
+    },
+    /// A query point does not have one coordinate per axis.
+    #[error("point {point} has {actual} coordinates, expected {expected}")]
+    PointDimensionMismatch {
+        /// Index of the query point.
+        point: usize,
+        /// Number of axes of the series.
+        expected: usize,
+        /// Number of coordinates in the point.
+        actual: usize,
+    },
+    /// A query coordinate is NaN or outside its axis interval.
+    #[error("point {point} coordinate {x} on axis {axis} is outside [{a}, {b}]")]
+    OutsideBox {
+        /// Index of the query point.
+        point: usize,
+        /// Axis index.
+        axis: usize,
+        /// Offending coordinate.
+        x: f64,
+        /// Left end of the axis interval.
+        a: f64,
+        /// Right end of the axis interval.
+        b: f64,
+    },
+    /// A multi-dimensional function returned NaN or infinity.
+    #[error("the function is not finite at x = {point:?} (component {component})")]
+    NonFiniteSampleNd {
+        /// Point at which the function was evaluated.
+        point: Vec<f64>,
+        /// Flattened batch entry.
+        component: usize,
+    },
+    /// The array length does not match the tensor-product grid and batch shape.
+    #[error("length {actual} does not match expected {expected}")]
+    ShapeLengthMismatch {
+        /// Number of entries supplied.
+        actual: usize,
+        /// Expected number of entries from `degrees` and `batch_shape`.
+        expected: usize,
+    },
+    /// A grid, batch, output or work buffer size overflows `usize` or `isize::MAX` bytes.
+    #[error("{subject} size exceeds the host allocation limit ({max_bytes} bytes)")]
+    SizeOverflow {
+        /// Buffer or shape whose size overflowed.
+        subject: &'static str,
+        /// Host allocation byte limit (`isize::MAX as usize`).
+        max_bytes: usize,
+    },
 }
