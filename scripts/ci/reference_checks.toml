@@ -184,6 +184,18 @@ paths = [
 ]
 
 [[check]]
+id = "incomplete-beta-fast-path"
+name = "incomplete beta fast path (Arb and mpmath)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_incomplete_beta_fast_path_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/incomplete_beta_fast_path.csv",
+  "crates/tsci-specials/tests/data/incomplete_beta_fast_path_inverse.csv",
+]
+
+[[check]]
 id = "chi-square"
 name = "chi-square reference data (SciPy 1.16.3)"
 timeout_minutes = 10

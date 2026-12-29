@@ -26,6 +26,9 @@
 //! (MIT, `LICENSE-MIT-faddeeva`), and `owens_t.rs` Benjamin Sobotta's Owen's T
 //! code (Boost Software License 1.0, `LICENSE-BSL-1.0-boost`).
 //!
+//! `incomplete_beta.rs` is not from xsf: it takes two formulas from Boost.Math (Boost
+//! Software License 1.0, `LICENSE-BSL-1.0-boost`) and is otherwise original.
+//!
 //! The Carlson code (`include/xsf/ellint_carlson/`) has no license header or
 //! file of its own in xsf; it is part of xsf and covered by xsf's license.
 //!
@@ -151,6 +154,7 @@ pub(crate) fn cospi(mut x: f64) -> f64 {
     }
 }
 
+pub(crate) mod incomplete_beta;
 pub(crate) mod incomplete_gamma;
 #[rustfmt::skip]
 pub(crate) mod incomplete_gamma_coefficients;
