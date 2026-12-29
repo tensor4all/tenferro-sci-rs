@@ -68,6 +68,59 @@ fn fixed_quad_errors() {
     ));
 }
 
+#[test]
+fn fixed_quad_concurrent_evaluation_is_exact_and_bitwise_reproducible() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    // For even degrees 2*k, exact integral of x^(2*k) on [-1.5, 2.5] is (2.5^(2k+1) - (-1.5)^(2k+1)) / (2k+1),
+    // and n >= k + 1 Gauss-Legendre points integrate it accurately across threads.
+    let orders: Vec<usize> = vec![1, 2, 5, 16, 64, 65, 90, 129, 170, 210];
+    let baseline: Vec<u64> = orders
+        .iter()
+        .map(|&n| {
+            fixed_quad(&mut pointwise(|x: f64| (-x * x).exp()), -1.5, 2.5, n)
+                .unwrap()
+                .to_bits()
+        })
+        .collect();
+    let baseline = Arc::new(baseline);
+    let orders = Arc::new(orders);
+    let threads = 16;
+    let barrier = Arc::new(Barrier::new(threads));
+
+    let handles: Vec<_> = (0..threads)
+        .map(|tid| {
+            let barrier = Arc::clone(&barrier);
+            let orders = Arc::clone(&orders);
+            let baseline = Arc::clone(&baseline);
+            thread::spawn(move || {
+                barrier.wait();
+                for round in 0..4 {
+                    for idx in 0..orders.len() {
+                        let k = (idx + tid + round) % orders.len();
+                        let n = orders[k];
+                        let got = fixed_quad(&mut pointwise(|x: f64| (-x * x).exp()), -1.5, 2.5, n)
+                            .unwrap();
+                        assert_eq!(
+                            got.to_bits(),
+                            baseline[k],
+                            "thread {tid} round {round} n={n}"
+                        );
+                    }
+                    let deg10 = fixed_quad(&mut pointwise(|x: f64| x.powi(10)), 0.0, 2.0, 65 + tid)
+                        .unwrap();
+                    assert!((deg10 - 2048.0 / 11.0).abs() < 1e-11);
+                }
+            })
+        })
+        .collect();
+
+    for h in handles {
+        h.join().unwrap();
+    }
+}
+
 /// Tolerances of one Newton-Cotes case. Weights are compared against SciPy (`ws`) and mpmath (`we`)
 /// relative to `max |w|`; the error coefficient `B` relative to `|B|` plus an absolute floor of
 /// `1e-15` (B vanishes for symmetric positions). `bs = None` skips the SciPy comparison of `B`.
