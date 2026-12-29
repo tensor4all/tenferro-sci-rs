@@ -1,9 +1,14 @@
 # AGENTS.md
 
-Before acting, read the latest shared tensor4all agent rules, starting from
-`https://github.com/tensor4all/tensor4all-agent-rules/blob/main/rules/index.md`,
-and load only the rule files relevant to the task. If the remote cannot be
-reached, use the sibling checkout `../tensor4all-agent-rules/rules/index.md`.
+Before acting, read the latest shared tensor4all agent rules by running:
+
+```bash
+gh api repos/tensor4all/tensor4all-agent-rules/contents/rules/index.md -H 'Accept: application/vnd.github.raw'
+```
+
+If the command fails, stop and say so. Load only the rule files relevant to the
+task. For work without network access, use the sibling checkout
+`../tensor4all-agent-rules/rules/index.md` instead.
 
 Then read, in this order:
 
