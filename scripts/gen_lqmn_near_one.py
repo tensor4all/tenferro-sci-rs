@@ -235,6 +235,22 @@ def cases():
                 lo2 = float(val2 - f64_to_mpf(hi2))
                 yield 3, 25, hi2, lo2, [(0, 25), (1, 25), (3, 25)]
 
+    # Dispatch switch boundaries at |x| = 0.5 (below, at, and above).
+    for sgn in (1.0, -1.0):
+        for xb in (
+            math.nextafter(sgn * 0.5, 0.0),
+            sgn * 0.5,
+            math.nextafter(sgn * 0.5, sgn * 1.0),
+        ):
+            yield 5, 20, xb, 0.0, [(0, 20), (1, 20), (5, 0), (5, 10), (5, 20)]
+        yield 5, 20, sgn * 0.5, 2.0**-106, [(0, 20), (5, 20)]
+        yield 5, 20, sgn * 0.5, -(2.0**-106), [(0, 20), (5, 20)]
+
+    # Representable entries with i < j where intermediate orders overflow (0.75)
+    # or Q_n^0 underflows while Q_n^m stays representable (407.5585743767811).
+    yield 160, 300, 0.75, 0.0, [(127, 285)]
+    yield 30, 173, 407.5585743767811, 0.0, [(27, 111)]
+
     # Deterministic random sweep in (0.5, 1) and (1, 1.2) on both signs.
     rng = random.Random(372)
     for _ in range(15):

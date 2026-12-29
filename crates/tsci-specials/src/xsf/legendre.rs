@@ -274,7 +274,12 @@ pub(crate) fn lqn(x: f64, qn: &mut [f64], qd: &mut [f64]) {
 /// (`lqmn`, real argument), row-major with `nmax + 1` columns. At `x = +-1`
 /// the values are infinite and the derivatives NaN.
 pub(crate) fn lqmn(x: f64, mmax: usize, nmax: usize, qm: &mut [f64], qd: &mut [f64]) {
-    if x.is_finite() && x.abs() >= 0.5 {
+    if !x.is_finite() {
+        qm.fill(f64::NAN);
+        qd.fill(f64::NAN);
+        return;
+    }
+    if x.abs() >= 0.5 {
         // For |x| >= 1 xsf's forward recurrence (|x| < 1.0001) and short backward start
         // (1.0001 <= |x| <= 1.1) lose digits, and near +-1 on both sides `1 - x * x` cancels
         // (tensor4all/tenferro-sci-rs#372); `generic::legendre::lqmn` handles `|x| >= 0.5`.
@@ -285,148 +290,48 @@ pub(crate) fn lqmn(x: f64, mmax: usize, nmax: usize, qm: &mut [f64], qd: &mut [f
     let w = n + 1;
     let at = |i: usize, j: usize| i * w + j;
 
-    if x.abs() == 1.0 {
-        // Deviation from xsf, which stores 1e300: Q_j^i(x) ~ (-1)^i (1 - x)^(-i/2) at x = 1 and
-        // Q_j^i(-x) = (-1)^(j+i+1) Q_j^i(x), so the entry is (-1)^i inf at 1 and (-1)^(j+1) inf
-        // at -1; the derivative has opposite infinities on the two sides.
-        for i in 0..(m + 1) {
-            for j in 0..(n + 1) {
-                let negative = if x > 0.0 { i % 2 == 1 } else { j % 2 == 0 };
-                qm[at(i, j)] = if negative {
-                    f64::NEG_INFINITY
-                } else {
-                    f64::INFINITY
-                };
-                qd[at(i, j)] = f64::NAN;
-            }
-        }
-        return;
-    }
-    let ls: i32 = if x.abs() > 1.0 { -1 } else { 1 };
-    let lsf = f64::from(ls);
-    let xs = lsf * (1.0 - x * x);
+    let xs = 1.0 - x * x;
     let xq = xs.sqrt();
     let q0 = lq0(x);
-    if x.abs() < 1.0001 {
-        qm[at(0, 0)] = q0;
+    qm[at(0, 0)] = q0;
+    if n >= 1 {
+        qm[at(0, 1)] = x * q0 - 1.0;
+    }
+    if m >= 1 {
+        qm[at(1, 0)] = -1.0 / xq;
         if n >= 1 {
-            qm[at(0, 1)] = x * q0 - 1.0;
+            qm[at(1, 1)] = -xq * (q0 + x / xs);
         }
-        if m >= 1 {
-            qm[at(1, 0)] = -1.0 / xq;
-            if n >= 1 {
-                qm[at(1, 1)] = -lsf * xq * (q0 + x / (1. - x * x));
-            }
+    }
+    for i in 0..=m.min(1) {
+        for j in 2..=n {
+            let jf = j as f64;
+            qm[at(i, j)] = ((2.0 * jf - 1.0) * x * qm[at(i, j - 1)]
+                - (jf + i as f64 - 1.0) * qm[at(i, j - 2)])
+                / (jf - i as f64);
         }
-        for i in 0..=m.min(1) {
-            for j in 2..=n {
-                let jf = j as f64;
-                qm[at(i, j)] = ((2.0 * jf - 1.) * x * qm[at(i, j - 1)]
-                    - (jf + i as f64 - 1.0) * qm[at(i, j - 2)])
-                    / (jf - i as f64);
-            }
-        }
-        for i in 2..=m {
-            let if_ = i as f64;
-            for j in 0..=n {
-                let jf = j as f64;
-                qm[at(i, j)] = -2.0 * (if_ - 1.0) * x / xq * qm[at(i - 1, j)]
-                    - lsf * (jf + if_ - 1.0) * (jf - if_ + 2.0) * qm[at(i - 2, j)];
-            }
-        }
-    } else {
-        let km: i64 = if x.abs() > 1.1 {
-            (40 + m + n) as i64
-        } else {
-            // |x| in the logarithm: xsf has log(x - 1), NaN for negative x
-            (40 + m + n) as i64 * ((-1. - 1.8 * (x.abs() - 1.).ln()) as i64)
-        };
-        // rescale by a power of 2, since the recurrences grow like (2 x)^k and overflow for large |x|
-        let big = 2.0_f64.powi(512);
-        let small = 2.0_f64.powi(-512);
-        let mut qf2 = 0.0;
-        let mut qf1 = 1.0;
-        let mut qf0 = 0.0;
-        let mut k = km;
-        while k >= 0 {
-            let kf = k as f64;
-            qf0 = ((2.0 * kf + 3.0) * x * qf1 - (kf + 2.0) * qf2) / (kf + 1.0);
-            if k as usize <= n {
-                qm[at(0, k as usize)] = qf0;
-            }
-            if qf0.abs() > big {
-                qf0 *= small;
-                qf1 *= small;
-                for l in (k as usize)..=n {
-                    qm[at(0, l)] *= small;
-                }
-            }
-            qf2 = qf1;
-            qf1 = qf0;
-            k -= 1;
-        }
-
-        for k in 0..=n {
-            qm[at(0, k)] *= q0 / qf0;
-        }
-
-        if m >= 1 {
-            qf2 = 0.0;
-            qf1 = 1.0;
-            let mut k = km;
-            while k >= 0 {
-                let kf = k as f64;
-                qf0 = ((2.0 * kf + 3.0) * x * qf1 - (kf + 1.0) * qf2) / (kf + 2.0);
-                if k as usize <= n {
-                    qm[at(1, k as usize)] = qf0;
-                }
-                if qf0.abs() > big {
-                    qf0 *= small;
-                    qf1 *= small;
-                    for l in (k as usize)..=n {
-                        qm[at(1, l)] *= small;
-                    }
-                }
-                qf2 = qf1;
-                qf1 = qf0;
-                k -= 1;
-            }
-
-            let q10 = -1.0 / xq;
-            for k in 0..=n {
-                qm[at(1, k)] *= q10 / qf0;
-            }
-        }
-
+    }
+    for i in 2..=m {
+        let if_ = i as f64;
         for j in 0..=n {
-            if m < 2 {
-                break;
-            }
-            let mut q0 = qm[at(0, j)];
-            let mut q1 = qm[at(1, j)];
-            for i in 0..=(m - 2) {
-                let if_ = i as f64;
-                let jf = j as f64;
-                let qf = -2. * (if_ + 1.) * x / xq * q1 + (jf - if_) * (jf + if_ + 1.) * q0;
-                qm[at(i + 2, j)] = qf;
-                q0 = q1;
-                q1 = qf;
-            }
+            let jf = j as f64;
+            qm[at(i, j)] = -2.0 * (if_ - 1.0) * x / xq * qm[at(i - 1, j)]
+                - (jf + if_ - 1.0) * (jf - if_ + 2.0) * qm[at(i - 2, j)];
         }
     }
 
-    qd[at(0, 0)] = lsf / xs;
+    qd[at(0, 0)] = 1.0 / xs;
     for j in 1..=n {
         let jf = j as f64;
-        qd[at(0, j)] = lsf * jf * (qm[at(0, j - 1)] - x * qm[at(0, j)]) / xs;
+        qd[at(0, j)] = jf * (qm[at(0, j - 1)] - x * qm[at(0, j)]) / xs;
     }
 
     for i in 1..=m {
         let if_ = i as f64;
         for j in 0..=n {
             let jf = j as f64;
-            qd[at(i, j)] = lsf * if_ * x / xs * qm[at(i, j)]
-                + (if_ + jf) * (jf - if_ + 1.0) / xq * qm[at(i - 1, j)];
+            qd[at(i, j)] =
+                if_ * x / xs * qm[at(i, j)] + (if_ + jf) * (jf - if_ + 1.0) / xq * qm[at(i - 1, j)];
         }
     }
 }

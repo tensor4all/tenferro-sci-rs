@@ -24,13 +24,92 @@
 //!   `P_n^m` vanishes for `m > n`.
 //!
 //! Terms are kept as a mantissa and a binary exponent, so a diagonal element
-//! that underflows while the result does not is still correct.
+//! that underflows while the result does not is still correct, and `Q_n^m`
+//! carries a binary exponent through the order recurrence and derivative so
+//! intermediate overflow or underflow of `Q_n^0` neither corrupts representable
+//! entries nor flips the sign of overflowing ones.
 
 use super::orthogonal::{Pair, Sc};
 use super::orthogonal_real::{normalized, product};
 use super::regular_solution::hyp2f1_unit_scaled;
-use super::{div, ldexp, mul, sqrt};
+use super::{add, div, ldexp, mul, sqrt};
 use crate::real::{k, Real, Strategy};
+
+/// Normalize `m * 2^e` when a nonzero finite mantissa leaves `[2^-200, 2^200]`.
+#[inline]
+fn norm_sc<T: Real>(m: T, e: i64) -> Sc<T> {
+    let a = m.abs().approx_f64();
+    if a == 0.0 {
+        Sc { m, e: 0 }
+    } else if a.is_finite() && !(2.0_f64.powi(-200)..=2.0_f64.powi(200)).contains(&a) {
+        let ex = a.log2().floor() as i64;
+        Sc {
+            m: ldexp(m, (-ex) as i32),
+            e: e + ex,
+        }
+    } else {
+        Sc { m, e }
+    }
+}
+
+#[inline]
+fn sc_mul<T: Real>(u: Sc<T>, v: Sc<T>) -> Sc<T> {
+    norm_sc(mul(u.m, v.m), u.e + v.e)
+}
+
+#[inline]
+fn sc_div<T: Real>(u: Sc<T>, v: Sc<T>) -> Sc<T> {
+    norm_sc(div(u.m, v.m), u.e - v.e)
+}
+
+#[inline]
+fn sc_neg<T: Real>(mut u: Sc<T>) -> Sc<T> {
+    u.m = -u.m;
+    u
+}
+
+#[inline]
+fn sc_add<T: Real>(mut u: Sc<T>, mut v: Sc<T>) -> Sc<T> {
+    if !u.m.is_finite() || !v.m.is_finite() {
+        return Sc {
+            m: add(u.value(), v.value()),
+            e: 0,
+        };
+    }
+    if u.m == T::zero() && v.m == T::zero() {
+        return Sc { m: u.m + v.m, e: 0 };
+    }
+    if u.m == T::zero() {
+        return v;
+    }
+    if v.m == T::zero() {
+        return u;
+    }
+    if u.e == v.e {
+        return norm_sc(add(u.m, v.m), u.e);
+    }
+    if u.e < v.e {
+        core::mem::swap(&mut u, &mut v);
+    }
+    let de = u.e - v.e;
+    if de > 600 {
+        u
+    } else {
+        norm_sc(add(u.m, ldexp(v.m, -(de as i32))), u.e)
+    }
+}
+
+/// `v / (1 - x^2)` in scaled form, also where `x^2` overflows.
+fn over_one_minus_sq_sc<T: Real>(v: Sc<T>, x: T) -> Sc<T> {
+    if x.abs().approx_f64() < HUGE {
+        sc_div(v, norm_sc(one_minus_sq(x), 0))
+    } else {
+        sc_div(
+            sc_div(v, norm_sc(T::one() - x, 0)),
+            norm_sc(T::one() + x, 0),
+        )
+    }
+}
 
 fn two<T: Real>() -> T {
     k::<T>(2.0)
@@ -247,8 +326,8 @@ fn miller_half_exponent<T: Real>() -> f64 {
 }
 
 /// `Q_k(x)` and `k (Q_(k-1)(x) - x Q_k(x))` (the derivative times `1 - x^2`; `0` for `k = 0`) for
-/// `k = 0..=n`, `x` finite with `|x| != 1`.
-fn q_values<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
+/// `k = 0..=n`, `x` finite with `|x| != 1`, kept as normalized [`Sc`] pairs.
+fn q_values<T: Real>(x: T, n: usize) -> (Vec<Sc<T>>, Vec<Sc<T>>) {
     let one = T::one();
     if x.abs() < one || n == 0 {
         let (mut q, mut g) = if n == 0 || x.abs() < k(0.5) {
@@ -262,13 +341,20 @@ fn q_values<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
                 q[j] = (mul((two::<T>() * jf - one) * x, q[j - 1]) - mul(jf - one, q[j - 2])) / jf;
             }
             let g = weighted_derivative(x, &q);
-            return (q, g);
+            return (
+                q.into_iter().map(|v| norm_sc(v, 0)).collect(),
+                g.into_iter().map(|v| norm_sc(v, 0)).collect(),
+            );
         } else {
-            q_values_inside_near_one(x.abs(), n)
+            let (q, g) = q_values_inside_near_one(x.abs(), n);
+            (
+                q.into_iter().map(|v| norm_sc(v, 0)).collect::<Vec<_>>(),
+                g.into_iter().map(|v| norm_sc(v, 0)).collect::<Vec<_>>(),
+            )
         };
         if x < T::zero() {
-            q.iter_mut().step_by(2).for_each(|v| *v = -*v);
-            g.iter_mut().skip(1).step_by(2).for_each(|v| *v = -*v);
+            q.iter_mut().step_by(2).for_each(|v| v.m = -v.m);
+            g.iter_mut().skip(1).step_by(2).for_each(|v| v.m = -v.m);
         }
         return (q, g);
     }
@@ -280,8 +366,8 @@ fn q_values<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
         q_values_backward(ax, n)
     };
     if x < T::zero() {
-        q.iter_mut().step_by(2).for_each(|v| *v = -*v);
-        g.iter_mut().skip(1).step_by(2).for_each(|v| *v = -*v);
+        q.iter_mut().step_by(2).for_each(|v| v.m = -v.m);
+        g.iter_mut().skip(1).step_by(2).for_each(|v| v.m = -v.m);
     }
     (q, g)
 }
@@ -319,7 +405,7 @@ fn q_values_inside_near_one<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
 /// 0`: `E_(k+1) = E_k - (2k + 1) (x - 1) Q_k`. The rounding of `(2k + 1) x Q_k` in the three-term
 /// recurrence acts like a perturbation of `x`, which costs a factor of up to about `n^2` next to
 /// 1; here `x - 1` is exact. Backward, every term is positive.
-fn q_values_near_one<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
+fn q_values_near_one<T: Real>(x: T, n: usize) -> (Vec<Sc<T>>, Vec<Sc<T>>) {
     let one = T::one();
     let d = x - one;
     let q0 = lq0(x);
@@ -335,7 +421,10 @@ fn q_values_near_one<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
             g[j] = e - mul(jf * d, q[j]);
             e = e - mul((two::<T>() * jf + one) * d, q[j]);
         }
-        return (q, g);
+        return (
+            q.into_iter().map(|v| norm_sc(v, 0)).collect(),
+            g.into_iter().map(|v| norm_sc(v, 0)).collect(),
+        );
     }
     // Miller's algorithm, as in `q_values_backward`; the pair is (E_j, Q_j).
     let start = n + (miller_half_exponent::<T>() / ach).ceil() as usize + 5;
@@ -355,20 +444,24 @@ fn q_values_near_one<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
             p.renorm();
         }
     }
-    let (m0, e0) = (q[0], expo[0]);
+    let q0_sc = norm_sc(q0, 0);
+    let m0_sc = norm_sc(q[0], expo[0]);
+    let mut q_sc = vec![Sc { m: T::zero(), e: 0 }; n + 1];
+    let mut g_sc = vec![Sc { m: T::zero(), e: 0 }; n + 1];
     for j in 0..=n {
-        let ex = (expo[j] - e0).clamp(-3000, 3000) as i32;
-        q[j] = ldexp(mul(q0, div(q[j], m0)), ex);
-        g[j] = ldexp(mul(q0, div(g[j], m0)), ex);
+        q_sc[j] = sc_mul(q0_sc, sc_div(norm_sc(q[j], expo[j]), m0_sc));
+        if j > 0 {
+            g_sc[j] = sc_mul(q0_sc, sc_div(norm_sc(g[j], expo[j]), m0_sc));
+        }
     }
-    g[0] = T::zero();
-    (q, g)
+    (q_sc, g_sc)
 }
 
 /// [`q_values`] for `x >= 2`: Miller's algorithm, backward from a start index beyond which the
-/// dominant solution has grown enough, normalized by `Q_0`. The derivative is formed from the
-/// scaled values, before `Q_k` can underflow.
-fn q_values_backward<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
+/// dominant solution has grown enough, normalized by `Q_0`. Both values and weighted derivatives
+/// stay in normalized [`Sc`] form so intermediate underflow does not erase `Q_n^0` before `lqmn`
+/// forms higher orders.
+fn q_values_backward<T: Real>(x: T, n: usize) -> (Vec<Sc<T>>, Vec<Sc<T>>) {
     let one = T::one();
     let q0 = lq0(x);
     let ach = acosh_f64(x.approx_f64());
@@ -395,17 +488,22 @@ fn q_values_backward<T: Real>(x: T, n: usize) -> (Vec<T>, Vec<T>) {
             expo[j - 1] = p.e;
         }
     }
-    let (m0, e0) = (q[0], expo[0]);
-    let scaled = |v: T, e: i64| ldexp(mul(q0, div(v, m0)), (e - e0).clamp(-3000, 3000) as i32);
+    let q0_sc = norm_sc(q0, 0);
+    let m0_sc = norm_sc(q[0], expo[0]);
     let shift = |j: usize| i64::from(s) * j as i64;
-    // g_j was formed together with u_(j-1)
-    for j in (1..=n).rev() {
-        g[j] = scaled(g[j], expo[j - 1] - shift(j - 1));
-    }
+    let mut q_sc = vec![Sc { m: T::zero(), e: 0 }; n + 1];
+    let mut g_sc = vec![Sc { m: T::zero(), e: 0 }; n + 1];
     for j in 0..=n {
-        q[j] = scaled(q[j], expo[j] - shift(j));
+        q_sc[j] = sc_mul(q0_sc, sc_div(norm_sc(q[j], expo[j] - shift(j)), m0_sc));
     }
-    (q, g)
+    // g_j was formed together with u_(j-1)
+    for j in 1..=n {
+        g_sc[j] = sc_mul(
+            q0_sc,
+            sc_div(norm_sc(g[j], expo[j - 1] - shift(j - 1)), m0_sc),
+        );
+    }
+    (q_sc, g_sc)
 }
 
 /// `Q_n(x)` and `Q_n'(x)` for `n = 0..qn.len()`, `x` finite. At `x = +-1` the
@@ -426,10 +524,12 @@ pub(crate) fn lqn<T: Real>(x: T, qn: &mut [T], qd: &mut [T]) {
         return;
     }
     let (q, g) = q_values(x, n);
-    qn[..=n].copy_from_slice(&q);
+    for j in 0..=n {
+        qn[j] = q[j].value();
+    }
     qd[0] = over_one_minus_sq(T::one(), x);
     for j in 1..=n {
-        qd[j] = over_one_minus_sq(g[j], x);
+        qd[j] = over_one_minus_sq_sc(g[j], x).value();
     }
 }
 
@@ -457,6 +557,7 @@ pub(crate) fn lqmn<T: Real>(x: T, mmax: usize, nmax: usize, qm: &mut [T], qd: &m
         }
         return;
     }
+    let zero = T::zero();
     let outside = x.abs() > one;
     let ls = if outside { -one } else { one };
     let xq = if x.abs().approx_f64() < HUGE {
@@ -465,57 +566,81 @@ pub(crate) fn lqmn<T: Real>(x: T, mmax: usize, nmax: usize, qm: &mut [T], qd: &m
         // sqrt(x^2 - 1) to more than the precision of `T`
         x.abs()
     };
+    let xq_sc = norm_sc(xq, 0);
+    let x_sc = norm_sc(x, 0);
+    let x_over_xq = sc_div(x_sc, xq_sc);
+    let one_over_omsq = over_one_minus_sq_sc(Sc { m: one, e: 0 }, x);
+    let x_over_omsq = sc_mul(x_sc, one_over_omsq);
+    let inv_neg_xq = sc_div(Sc { m: -one, e: 0 }, xq_sc);
     let (q, g) = q_values(x, nmax);
 
-    // Rows 0 and 1.
-    qm[..=nmax].copy_from_slice(&q);
-    if mmax >= 1 {
-        qm[w] = -one / xq;
-        for j in 1..=nmax {
-            qm[w + j] = -g[j] / xq;
-        }
-    }
-    // Q_n^(i+2) = -2 (i + 1) x / xq Q_n^(i+1) - ls (n - i)(n + i + 1) Q_n^i
-    for i in 0..mmax.saturating_sub(1) {
-        let fi = k::<T>(i as f64);
-        for j in 0..=nmax {
-            let jf = k::<T>(j as f64);
-            let a = mul(-two::<T>() * (fi + one) * div(x, xq), qm[(i + 1) * w + j]);
-            let b = if j == i && qm[i * w + j].is_infinite() {
-                T::zero()
-            } else {
-                mul(ls * (jf - fi) * (jf + fi + one), qm[i * w + j])
-            };
-            let diff = a - b;
-            qm[(i + 2) * w + j] = if diff.is_nan() && a.is_infinite() {
-                a
-            } else {
-                diff
-            };
-        }
-    }
+    let deriv = |ord: usize, jf: T, prev: Sc<T>, curr: Sc<T>| -> Sc<T> {
+        let fi = k::<T>(ord as f64);
+        let t1 = sc_mul(Sc { m: fi, e: 0 }, sc_mul(x_over_omsq, curr));
+        let t2 = if prev.m == zero || (jf - fi + one) == zero {
+            Sc { m: zero, e: 0 }
+        } else {
+            sc_mul(
+                sc_div(
+                    Sc {
+                        m: (fi + jf) * (jf - fi + one),
+                        e: 0,
+                    },
+                    xq_sc,
+                ),
+                prev,
+            )
+        };
+        sc_add(t1, t2)
+    };
 
-    // Derivatives.
-    qd[0] = over_one_minus_sq(one, x);
-    for j in 1..=nmax {
-        qd[j] = over_one_minus_sq(g[j], x);
-    }
-    for i in 1..=mmax {
-        let fi = k::<T>(i as f64);
-        for j in 0..=nmax {
-            let jf = k::<T>(j as f64);
-            let t1 = mul(fi * over_one_minus_sq(x, x), qm[i * w + j]);
-            let t2 = if j + 1 == i && qm[(i - 1) * w + j].is_infinite() {
-                T::zero()
+    // Order recurrence and derivatives per column `j`, keeping terms in scaled `Sc` form.
+    for j in 0..=nmax {
+        let jf = k::<T>(j as f64);
+        let mut q_prev = q[j];
+        qm[j] = q_prev.value();
+        qd[j] = if j == 0 {
+            one_over_omsq.value()
+        } else {
+            sc_mul(g[j], one_over_omsq).value()
+        };
+        if mmax == 0 {
+            continue;
+        }
+        let mut q_curr = if j == 0 {
+            inv_neg_xq
+        } else {
+            sc_div(sc_neg(g[j]), xq_sc)
+        };
+        qm[w + j] = q_curr.value();
+        qd[w + j] = deriv(1, jf, q_prev, q_curr).value();
+
+        // Q_n^(i+2) = -2 (i + 1) x / xq Q_n^(i+1) - ls (n - i)(n + i + 1) Q_n^i
+        for i in 0..mmax.saturating_sub(1) {
+            let fi = k::<T>(i as f64);
+            let a = sc_mul(
+                Sc {
+                    m: -two::<T>() * (fi + one),
+                    e: 0,
+                },
+                sc_mul(x_over_xq, q_curr),
+            );
+            let b = if j == i || q_prev.m == zero {
+                Sc { m: zero, e: 0 }
             } else {
-                mul(div((fi + jf) * (jf - fi + one), xq), qm[(i - 1) * w + j])
+                sc_mul(
+                    Sc {
+                        m: ls * (jf - fi) * (jf + fi + one),
+                        e: 0,
+                    },
+                    q_prev,
+                )
             };
-            let sum = t1 + t2;
-            qd[i * w + j] = if sum.is_nan() && t1.is_infinite() {
-                t1
-            } else {
-                sum
-            };
+            let q_next = sc_add(a, sc_neg(b));
+            qm[(i + 2) * w + j] = q_next.value();
+            q_prev = q_curr;
+            q_curr = q_next;
+            qd[(i + 2) * w + j] = deriv(i + 2, jf, q_prev, q_curr).value();
         }
     }
 }

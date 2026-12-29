@@ -118,6 +118,27 @@ fn boundary_and_special_cases<T: Real>() {
     let (qo, do_) = lqmn(45, 2, x_near);
     assert_eq!(qo[45 * 3 + 2], -T::infinity());
     assert_eq!(do_[45 * 3 + 2], T::infinity());
+    // Overflow inside 0.5 <= |x| < 1 with i < j and i > j: signed infinity, not NaN or flipped sign.
+    for &(m, n, i, j, x, q_pos, d_pos) in &[
+        (126, 299, 126, 299, 0.6_f64, true, true),
+        (127, 293, 127, 293, 0.6, false, false),
+        (106, 1000, 106, 1000, 0.6, true, false),
+        (180, 40, 152, 24, 0.6, true, true),
+        // (-x) flips Q sign by (-1)^(i+j+1) and dQ sign by (-1)^(i+j).
+        (126, 299, 126, 299, -0.6, true, false),
+        (127, 293, 127, 293, -0.6, true, false),
+    ] {
+        let (q_ov, d_ov) = lqmn(m, n, T::from_dd(x, 0.0));
+        let idx = i * (n + 1) + j;
+        let q_want = if q_pos { T::infinity() } else { -T::infinity() };
+        let d_want = if d_pos { T::infinity() } else { -T::infinity() };
+        assert_eq!(q_ov[idx], q_want, "Q m={m} n={n} i={i} j={j} x={x}");
+        assert_eq!(d_ov[idx], d_want, "dQ m={m} n={n} i={i} j={j} x={x}");
+    }
+    let (q_rep, d_rep) = lqmn(160, 300, T::from_dd(0.75, 0.0));
+    assert_eq!(d_rep[127 * 301 + 285], T::infinity());
+    // Finite value at [127, 285] is checked against mpmath in the CSV table.
+    let _ = q_rep[127 * 301 + 285];
     // Tiny argument x = 1e-300 stays finite and accurate on low orders.
     let tiny = T::from_dd(1e-300, 0.0);
     let (qt, dt) = lqmn(1, 1, tiny);
