@@ -477,7 +477,7 @@ fn constructors_reject_invalid_lengths_and_knots_with_typed_errors() {
 fn ppoly_batch_eval_matches_single_point_across_sorted_unsorted_and_edge_knots() {
     use tsci_interpolate::CubicSpline;
 
-    // Cubic spline (>= 8 intervals, >= 16 queries triggers packed cache + interval hint).
+    // Cubic spline (>= 16 intervals, >= 4 queries exercises the adaptive interval hint).
     let knots: Vec<f64> = (0..=24).map(|i| i as f64 * 0.4).collect();
     let vals: Vec<f64> = knots
         .iter()
@@ -492,11 +492,11 @@ fn ppoly_batch_eval_matches_single_point_across_sorted_unsorted_and_edge_knots()
     }
     let got_sorted = cs.eval(&sorted);
     let got_unsorted = cs.eval(&unsorted);
-    assert_eq!(cs, cs_clone, "PartialEq must ignore internal packed cache");
+    assert_eq!(cs, cs_clone, "PartialEq must remain invariant across eval");
     assert_eq!(
         format!("{cs:?}"),
         format!("{cs_clone:?}"),
-        "Debug must omit internal packed cache"
+        "Debug must remain invariant across eval"
     );
     for (i, &q) in sorted.iter().enumerate() {
         assert_eq!(
