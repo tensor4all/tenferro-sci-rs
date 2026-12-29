@@ -1428,3 +1428,128 @@ fn issue139_hyp2f1_small_c_f64() {
         f64::INFINITY
     );
 }
+
+/// `b` so close to 0 that `1 / b` overflows: the finite sum is not used (#362).
+#[test]
+fn hyperu_polynomial_with_a_tiny_negative_b() {
+    let (a, b, x) = (-5.0, -5e-324, 1e-20);
+    let hi = 1.2e-18;
+    assert!(((tsci_specials::hyperu(a, b, x) - hi) / hi).abs() < 1e-15);
+    #[cfg(feature = "xprec")]
+    {
+        let lo = -3.6135186457260675e-35;
+        let v = tsci_specials::hyperu(Df64::from(a), Df64::from(b), Df64::from(x));
+        assert!((((v.hi() - hi) + (v.lo() - lo)) / hi).abs() < 1e-30);
+    }
+}
+
+/// `U(-m, b, x)` for `b` next to a negative integer, down to a distance of `2^-1074`, as `(a, b, low word
+/// of b, x, value, low word of the value)`; references by mpmath at 4000 bits (review of PR #377).
+#[test]
+fn hyperu_polynomial_next_to_a_negative_integer_b() {
+    let points: [(f64, f64, f64, f64, f64, f64); 10] = [
+        (
+            -35.0,
+            -10.0,
+            -5e-324,
+            5.0,
+            -8.986589856742528e+35,
+            5.077562138326932e+19,
+        ),
+        (
+            -35.0,
+            -10.0,
+            5e-324,
+            5.0,
+            -8.986589856742528e+35,
+            5.077562138326932e+19,
+        ),
+        (
+            -35.0,
+            -10.0,
+            -1e-310,
+            5.0,
+            -8.986589856742528e+35,
+            5.077562138326932e+19,
+        ),
+        (
+            -35.0,
+            -10.0,
+            1e-310,
+            5.0,
+            -8.986589856742528e+35,
+            5.077562138326932e+19,
+        ),
+        (
+            -130.0,
+            -123.0,
+            5.293955920339377e-23,
+            45.71375007267838,
+            1.881601977001594e+217,
+            2.7667313974871865e+200,
+        ),
+        (
+            -77.0,
+            -69.0,
+            -3.2311742677852644e-27,
+            21.896013412247775,
+            -5.772619294772042e+105,
+            -3.0687387079351925e+89,
+        ),
+        (
+            -130.0,
+            -71.0,
+            4.243991582e-314,
+            9.577153481744958,
+            7.2412505457226e+182,
+            -4.746645152646056e+166,
+        ),
+        (
+            -205.0,
+            -100.0,
+            5e-324,
+            1.0,
+            1.0297999577845927e+226,
+            -2.9408576023057257e+209,
+        ),
+        (
+            -205.0,
+            -100.0,
+            -5e-324,
+            0.5,
+            6.814915558090412e+195,
+            1.3501016321698673e+179,
+        ),
+        (
+            -130.0,
+            -3.0,
+            0.0,
+            4.226031016819031e-06,
+            8.593426846018662e+196,
+            -1.545218769269305e+180,
+        ),
+    ];
+    for (a, b, b_lo, x, hi, lo) in points {
+        // In `f64` the low word is lost and `b` is the integer; the value there is the same only for a
+        // tiny low word.
+        if b_lo.abs() < 1e-300 {
+            let v = tsci_specials::hyperu(a, b, x);
+            assert!(((v - hi) / hi).abs() < 1e-14, "f64 {a} {b} {x}: {v:e}");
+        }
+        #[cfg(feature = "xprec")]
+        {
+            let b = Df64::from(b) + Df64::from(b_lo);
+            let v = tsci_specials::hyperu(Df64::from(a), b, Df64::from(x));
+            let error = ((v.hi() - hi) + (v.lo() - lo)) / hi;
+            assert!(error.abs() < 1e-29, "Df64 {a} {b:?} {x}: {v:?}, {error:e}");
+        }
+        #[cfg(not(feature = "xprec"))]
+        let _ = (b_lo, lo);
+    }
+    // `x / b` overflows, and `m > 200`: the value is outside the range, not NaN.
+    #[cfg(feature = "xprec")]
+    assert_eq!(
+        tsci_specials::hyperu(Df64::from(-250.0), Df64::from(-5e-324), Df64::from(1e-20)).hi(),
+        f64::NEG_INFINITY
+    );
+}

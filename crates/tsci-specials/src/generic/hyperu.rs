@@ -7,8 +7,8 @@
 //! (`x <= 5`, `a >= 1`, 30-point quadrature) is used.
 //!
 //! * `x = 0`: DLMF 13.2.16–13.2.21, with xsf's conventions for `b >= 1`.
-//! * `a = -m` (13.2.7) and `1 + a - b = -m` (13.2.40) are polynomials: the exact finite sum
-//!   `U(-m, b, x) = (-1)^m Σ_k (-m)_k (b+k)_(m-k) x^k / k!`.
+//! * `a = -m` (13.2.7) and `1 + a - b = -m` (13.2.40) are polynomials: the recurrence in the degree,
+//!   and for `b < 0` also the finite sum and the recurrence in `b` ([`polynomial`]).
 //! * `x` large: `U ~ x^(-a) Σ (a)_s (a-b+1)_s / (s! (-x)^s)`, used from `x >= 40` when the terms
 //!   reach `Float::epsilon()` before they grow.
 //! * otherwise the expansion at the origin: for non-integer `b` the two Kummer series of
@@ -33,8 +33,10 @@
 
 use super::digamma::digamma;
 use super::gamma::rgamma;
-use super::hyp1f1::{hyp1f1_positive_sc, laguerre_recurrence};
-use super::hyp2f1::{exp_sc, gamma_quotient, is_nonpos_int, log2_sum, pow_sc, Sc, MAX_TERMS};
+use super::hyp1f1::{common, hyp1f1_positive_sc, laguerre_recurrence, MAX_DEGREE};
+use super::hyp2f1::{
+    exp_sc, gamma_quotient, is_nonpos_int, log2_sum, pow_sc, rescale, Sc, MAX_TERMS,
+};
 use super::hyperu_near_integer::near_integer_b;
 use super::tables::EULER_GAMMA;
 use super::{div, ldexp, ln, mul};
@@ -132,25 +134,266 @@ fn polynomial_sum<T: Real>(m: usize, b: T, x: T) -> Sc<T> {
     }
 }
 
-/// `U(-m, b, x) = (-1)^m (b)_m M(-m, b, x)` (DLMF 13.2.7), `M` by the Laguerre recurrence in the
-/// degree; the finite sum where `b` is a non-positive integer (`(b)_m` vanishes, the sum does not).
+/// Largest cancellation of [`kummer_sum`] accepted by [`polynomial`].
+const SUM_CANCELLATION: f64 = 16.0;
+
+/// `U(-m, b, x)` for `m >= 0`, `x > 0` (DLMF 13.2.7).
+///
+/// With `b < 0` the recurrence in the degree is not stable for every `x`: for `n < -b` its other
+/// solution can outgrow `U(-n, b, x)`, by up to `binomial(m, -b)` for a small `x` (#362). Hence:
+///
+/// * `b >= 0`, or `-b <= x`, where `U` is the dominant solution up to the degree `-b` and neither
+///   solution dominates in the oscillatory region after it: [`degree_recurrence`].
+/// * `b` an integer in `-m < b <= 0`: `x^(1-b) U(1 - m - b, 2 - b, x)` (13.2.40), which has the lower
+///   degree `m + b - 1` and a positive `2 - b`.
+/// * the finite sum where its terms do not cancel. For `b < 1 - m` they all have one sign.
+/// * otherwise, for `x < -b`, [`recurrence_in_b`], and [`expansion_at_integer`] next to an integer `b`.
 fn polynomial<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
-    if let Some(mm) = laguerre_recurrence(m, b, x) {
-        let mut p = Sc::new(T::one());
-        for j in 0..m {
-            p = p.mul(Sc::new(b + k::<T>(j as f64)));
+    let one = T::one();
+    if b <= T::zero() {
+        if b == b.floor() && -b < k(m as f64) {
+            let n = (one - b).approx_f64() as usize;
+            let (m, b) = (m - n, one + one - b);
+            // For a small `x` the sum has fewer rounding errors than the recurrence.
+            let p = match kummer_sum(m, b, x) {
+                Some((sum, c)) if c <= SUM_CANCELLATION => sum.mul(signed_rising(m, b)),
+                _ => polynomial(m, b, x)?,
+            };
+            return Some(p.mul(pow_int(x, n)));
         }
-        let v = p.mul(mm);
-        return Some(if m % 2 == 1 {
-            Sc { m: -v.m, e: v.e }
-        } else {
-            v
-        });
+        if let Some((sum, cancellation)) = kummer_sum(m, b, x)
+            && cancellation <= SUM_CANCELLATION
+        {
+            return Some(sum.mul(signed_rising(m, b)));
+        }
+        if x < -b
+            && -b < k(m as f64)
+            && let Some(v) = expansion_at_integer(m, b, x).or_else(|| recurrence_in_b(m, b, x))
+        {
+            return Some(v);
+        }
+    }
+    if let Some(v) = degree_recurrence(m, b, x) {
+        return Some(v);
     }
     if m as f64 <= MAX_N {
         return Some(polynomial_sum(m, b, x));
     }
     None
+}
+
+/// `(-1)^m (b)_m`.
+fn signed_rising<T: Real>(m: usize, b: T) -> Sc<T> {
+    let mut p = Sc::new(T::one());
+    for j in 0..m {
+        // `Sc::new`: next to an integer `b` a factor can be as small as `2^-1074`.
+        p = p.mul(Sc::new(-(b + k::<T>(j as f64))));
+    }
+    p
+}
+
+/// Largest `x` and `|b|` of [`degree_recurrence`] for `b < TINY`.
+const MAX_ARGUMENT: f64 = 1e150;
+/// `x / b` can overflow or lose its low word for a smaller `b`.
+const TINY: f64 = f64::from_bits((1023 - 900) << 52); // 2^-900
+
+/// `U(-m, b, x)` by the recurrence in the degree. For `b >= TINY` it is `(-1)^m (b)_m M(-m, b, x)`, `M` by
+/// the Laguerre recurrence. That one divides by `b + n`, which can be tiny for a negative `b`; there
+/// the recurrence of `U` itself is used, which has no division (DLMF 13.3.7):
+/// `U(-n - 1, b, x) = (x - b - 2n) U(-n, b, x) - n (b + n - 1) U(1 - n, b, x)`.
+fn degree_recurrence<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
+    if b >= k(TINY) {
+        return Some(laguerre_recurrence(m, b, x)?.mul(signed_rising(m, b)));
+    }
+    if m > MAX_DEGREE || x > k(MAX_ARGUMENT) || b < k(-MAX_ARGUMENT) {
+        return None;
+    }
+    let one = T::one();
+    if m == 0 {
+        return Some(Sc::new(one));
+    }
+    let (mut u0, mut u1, mut e) = (one, x - b, 0i64);
+    for n in 1..m {
+        let nf = k::<T>(n as f64);
+        let u = mul(x - b - (nf + nf), u1) - mul(mul(nf, b + (nf - one)), u0);
+        u0 = u1;
+        u1 = u;
+        if !u1.is_finite() {
+            return None;
+        }
+        rescale(&mut u0, &mut u1, &mut e);
+    }
+    Some(Sc { m: u1, e }.norm())
+}
+
+/// `M(-m, b, x)` for a `b` with `(b)_m != 0` as its finite sum, and the cancellation of the sum
+/// (the sum of the absolute terms over the absolute sum).
+/// The divisors and `x` are scaled: next to an integer `b` a divisor can be as small as `2^-1074`.
+fn kummer_sum<T: Real>(m: usize, b: T, x: T) -> Option<(Sc<T>, f64)> {
+    let mf = k::<T>(m as f64);
+    let xs = Sc::new(x);
+    let mut term = Sc::new(T::one());
+    let mut sum = term;
+    let mut abs = term;
+    for j in 0..m {
+        let jf = k::<T>(j as f64);
+        let den = b + jf;
+        let d = Sc::new(den);
+        let ratio = div(mul(jf - mf, xs.m), mul(d.m, jf + T::one()));
+        term = Sc {
+            m: mul(term.m, ratio),
+            e: term.e + xs.e - d.e,
+        }
+        .norm();
+        if !term.m.is_finite() {
+            return None;
+        }
+        sum = sum.add(term);
+        abs = abs.add(Sc {
+            m: term.m.abs(),
+            e: term.e,
+        });
+        // The ratios decrease in magnitude once `b + j > 0`; before that a small term can be
+        // followed by large ones.
+        if den > T::zero()
+            && mul(mf - jf, x) <= mul(den, jf + T::one()) * k(0.5)
+            && ratio_mag(term, abs) <= T::epsilon().approx_f64() / 64.0
+        {
+            break;
+        }
+    }
+    if sum.m == T::zero() {
+        return None;
+    }
+    Some((sum, ratio_mag(abs, sum)))
+}
+
+/// `U(-m, b, x)` for a non-integer `b < 0`, `0 < x < -b < m`, by the recurrence in `b` (DLMF 13.3.8),
+/// `(m + b' - 1) U(-m, b' - 1, x) = (b' - 1 + x) U(-m, b', x) - x U(-m, b' + 1, x)`,
+/// run downwards from `b' = b + n` in `[1/2, 3/2)`, where [`degree_recurrence`] is stable.
+///
+/// Both solutions oscillate for `x` between the turning points `x1 < x2` of Kummer's equation,
+/// `x1 x2 = b' (b' - 2)` and `x1 + x2 = 2 (2m + b')`. Below `x1`, `U` is the dominant one towards
+/// smaller `b'`, and `x` stays below `x2` for every `b'` passed. All the divisors are above 1.
+fn recurrence_in_b<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
+    let one = T::one();
+    let n = (k::<T>(1.5) - b).floor().approx_f64() as usize;
+    let start = b + k::<T>(n as f64);
+    let (mut u0, mut u1, mut e) = common(
+        degree_recurrence(m, start, x)?,
+        degree_recurrence(m, start + one, x)?,
+    );
+    for j in (0..n).rev() {
+        let next = b + k::<T>(j as f64); // b' - 1
+        let u = div(mul(next + x, u0) - mul(x, u1), next + k::<T>(m as f64));
+        u1 = u0;
+        u0 = u;
+        if !u0.is_finite() {
+            return None;
+        }
+        rescale(&mut u0, &mut u1, &mut e);
+    }
+    Some(Sc { m: u0, e }.norm())
+}
+
+/// Largest distance of `b` from an integer for [`expansion_at_integer`].
+const NEAR: f64 = 1.0 / 256.0;
+
+/// `U(-m, b, x)` for `b = -n + d` with an integer `0 <= n < m`, `|d| <= NEAR` and `0 < x < -b`, as its
+/// Taylor series in `d`. `None` elsewhere, or where the series does not converge.
+///
+/// At `d = 0`, `U` is the solution of the recurrence in `b` that the other one outgrows, so near it
+/// [`recurrence_in_b`] loses up to `1 / |d|`. Here the value at `d = 0` comes from the reduction to
+/// a positive `2 - b` ([`polynomial`]); the higher coefficients contain the other solution, and the
+/// recurrences in the degree and in `b`, applied to the series, give them without that loss.
+fn expansion_at_integer<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
+    let near = (k::<T>(0.5) - b).floor();
+    let d = b + near;
+    if near >= k(m as f64) || d.abs() > k(NEAR) || m > MAX_DEGREE {
+        return None;
+    }
+    let n = near.approx_f64() as usize;
+    let at_integer = polynomial(m, -near, x)?;
+    if d == T::zero() {
+        return Some(at_integer);
+    }
+    // The coefficients grow by less than about 16 from one to the next.
+    let bits = -T::epsilon().approx_f64().log2();
+    let gain = -Sc::new(d).e as f64 - 5.0;
+    let len = (bits / gain).ceil() as usize + 3;
+    let (mut u0, e0) = degree_series(m, 1.0, x, len);
+    let (mut u1, e1) = degree_series(m, 2.0, x, len);
+    for v in &mut u1 {
+        *v = ldexp(*v, (e1 - e0).clamp(-2000, 2000) as i32);
+    }
+    let mut e = e0;
+    for j in (0..=n).rev() {
+        // From `b'` and `b' + 1` to `b' - 1`, with `b' - 1 = j - n`.
+        let i = n - j;
+        let next = -k::<T>(i as f64);
+        let den = k::<T>((m - i) as f64);
+        let mut u = Vec::with_capacity(len);
+        for s in 0..len {
+            let mut v = mul(next + x, u0[s]) - mul(x, u1[s]);
+            if s > 0 {
+                v = v + u0[s - 1] - u[s - 1];
+            }
+            u.push(v / den);
+        }
+        u1 = u0;
+        u0 = u;
+        rescale_series(&mut u0, &mut u1, &mut e);
+    }
+    let mut sum = T::zero();
+    for &c in u0[1..].iter().rev() {
+        sum = mul(sum, d) + c;
+    }
+    let last = u0[len - 1].abs().approx_f64() * d.abs().approx_f64().powi(len as i32 - 2);
+    if !sum.is_finite() || last > T::epsilon().approx_f64() * sum.abs().approx_f64() {
+        return None;
+    }
+    Some(at_integer.add(Sc { m: sum, e }.norm().mul(Sc::new(d))))
+}
+
+/// The first `len` Taylor coefficients of `U(-m, b0 + d, x)` in `d`, as numbers times `2^e`, by the
+/// recurrence of [`degree_recurrence`] without division.
+fn degree_series<T: Real>(m: usize, b0: f64, x: T, len: usize) -> (Vec<T>, i64) {
+    let mut u0 = vec![T::zero(); len];
+    let mut u1 = u0.clone();
+    u1[0] = T::one();
+    let mut e = 0;
+    for n in 0..m {
+        let nf = k::<T>(n as f64);
+        let slope = x - k(b0 + 2.0 * n as f64);
+        let back = nf * k(b0 + n as f64 - 1.0);
+        let mut u = Vec::with_capacity(len);
+        for s in 0..len {
+            let mut v = mul(slope, u1[s]) - mul(back, u0[s]);
+            if s > 0 {
+                v = v - u1[s - 1] - mul(nf, u0[s - 1]);
+            }
+            u.push(v);
+        }
+        u0 = u1;
+        u1 = u;
+        rescale_series(&mut u0, &mut u1, &mut e);
+    }
+    (u1, e)
+}
+
+/// [`rescale`] for two series with one exponent.
+fn rescale_series<T: Real>(f0: &mut [T], f1: &mut [T], e: &mut i64) {
+    let h = f0
+        .iter()
+        .chain(f1.iter())
+        .fold(0.0, |h: f64, v| h.max(v.approx_f64().abs()));
+    if h > 1e100 || (h < 1e-100 && h > 0.0) {
+        let ex = h.log2().floor() as i32;
+        for v in f0.iter_mut().chain(f1.iter_mut()) {
+            *v = ldexp(*v, -ex);
+        }
+        *e += i64::from(ex);
+    }
 }
 
 /// `x^n` as a scaled number, by repeated squaring on the mantissa.
