@@ -102,8 +102,10 @@ pub fn shichi<T: Real>(z: Complex<T>) -> (Complex<T>, Complex<T>) {
 /// Where the terms of every transformation cancel, the function is continued along a path in `z`
 /// with extended precision, which takes milliseconds. That needs parameters up to 2,000 in
 /// magnitude and a `z` that is neither huge (about `1e13`) nor next to 1 (about `1e-22`). Beyond,
-/// a series in `z` or `z / (z - 1)` is summed to its last term with up to 2,048 bits, which can take
-/// seconds. Where that fails too and more than about five of the sixteen digits are lost, the
+/// a series in `z` or `z / (z - 1)` is summed to its last term with up to 2,048 bits. The slowest of
+/// 290 random calls with parameters up to 30,000 took 2.1 s, one in ten more than 0.2 s;
+/// with parameters up to 250 and an integer `c - a - b` or `a - b` the slowest of 150 took 0.9 s.
+/// Other points can take several times as long. Where that fails too and more than about five of the sixteen digits are lost, the
 /// result is **NaN**.
 ///
 /// With `xprec`, this is an **f64 fallback**: **all three real parameters and
