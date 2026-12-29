@@ -1717,3 +1717,42 @@ fn hyp2f1_extreme_parameters_issue367() {
         }
     }
 }
+
+/// Review of PR #382: `b - x` overflowed for `a = -1`, and the recurrence was not used for a larger `-a`.
+#[test]
+fn polynomials_with_huge_arguments_f64() {
+    let big = 1.5e308;
+    assert_eq!(tsci_specials::hyp1f1(-1.0, big, -big), 2.0);
+    assert_eq!(tsci_specials::hyp1f1(-1.0, -big, big), 2.0);
+    assert_eq!(tsci_specials::hyp1f1(-2.0, big, -big), 4.0);
+    assert_eq!(tsci_specials::hyp1f1(-2.0, -big, big), 4.0);
+    // Next to `x = b`: `1 - x / b = 2^-53`.
+    let b = 2.0_f64.powi(1023);
+    let ulp = 2.0_f64.powi(-53);
+    assert_eq!(tsci_specials::hyp1f1(-1.0, b, b.next_down()), ulp);
+    assert_eq!(tsci_specials::hyp1f1(-1.0, -b, -b.next_down()), ulp);
+    // Out of range, with the sign of `(-1)^m (x / b)^m`.
+    assert_eq!(tsci_specials::hyp1f1(-2.0, 0.5, big), f64::INFINITY);
+    assert_eq!(tsci_specials::hyp1f1(-5.0, 0.5, big), f64::NEG_INFINITY);
+    assert_eq!(tsci_specials::hyp1f1(-5.0, 0.5, -big), f64::INFINITY);
+    // `U(-1, b, x) = x - b`.
+    assert_eq!(tsci_specials::hyperu(-1.0, 4.5e250, f64::MAX), f64::MAX);
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn polynomials_with_huge_arguments_df64() {
+    let d = xprec::Df64::from;
+    let h = |a: f64, b: f64, x: f64| tsci_specials::hyp1f1(d(a), d(b), d(x));
+    let big = 1.5e308;
+    for (a, value) in [(-1.0, 2.0), (-2.0, 4.0)] {
+        for b in [big, -big] {
+            let v = h(a, b, -b);
+            assert!((v - d(value)).abs().hi() < 1e-30, "a {a}, b {b}: {v:?}");
+        }
+    }
+    let b = 2.0_f64.powi(1023);
+    assert_eq!(h(-1.0, b, b.next_down()).hi(), 2.0_f64.powi(-53));
+    assert_eq!(h(-2.0, 0.5, big).hi(), f64::INFINITY);
+    assert_eq!(h(-5.0, 0.5, big).hi(), f64::NEG_INFINITY);
+}

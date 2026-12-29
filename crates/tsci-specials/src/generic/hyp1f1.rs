@@ -29,18 +29,27 @@
 
 use super::elementary::cospi;
 use super::hyp2f1::{exp_sc, gamma_quotient, is_nonpos_int, pow_sc, rescale, Sc, MAX_TERMS};
-use super::hyperu::kummer_polynomial;
+use super::hyperu::{kummer_polynomial, kummer_sum, SUM_CANCELLATION};
 use super::{div, ldexp, mul, sqrt};
 use crate::real::{k, Real};
 
 /// Longest degree of [`laguerre_recurrence`] (work `O(m)`).
 pub(crate) const MAX_DEGREE: usize = 1 << 22;
 
+/// Arguments above this are huge: sums and products of a few of them can overflow.
+const HUGE: f64 = 1e150;
+/// The unit of the coefficients of [`laguerre_recurrence`] for huge arguments.
+const UNIT: f64 = f64::from_bits((1023 - 600) << 52); // 2^-600
+
+fn is_huge<T: Real>(x: T) -> bool {
+    x.abs().approx_f64() > HUGE
+}
+
 /// `M(-m, b, x)` for a non-negative integer `m` by the Laguerre recurrence in the degree,
 /// `(b + n) M_(n+1) = (2n + b - x) M_n - n M_(n-1)` (DLMF 18.9.1 with `L_n^(b-1)(x) = (b)_n / n!
 /// M_n`), `M_0 = 1`, `M_1 = 1 - x / b`: stable where the Kummer series cancels (work `O(m)`).
 pub(crate) fn laguerre_recurrence<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
-    if m > MAX_DEGREE || x.abs().approx_f64() > 1e150 || b.abs().approx_f64() > 1e150 {
+    if m > MAX_DEGREE {
         return None;
     }
     let one = T::one();
@@ -49,7 +58,17 @@ pub(crate) fn laguerre_recurrence<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>
     }
     let mut e = 0i64;
     let mut f0 = one;
-    let mut f1 = one - x / b;
+    // For huge arguments all coefficients in units of `1 / unit`: `b - x` can overflow (review of PR #382).
+    let huge = is_huge(b) || is_huge(x);
+    let unit = if huge { k::<T>(UNIT) } else { one };
+    let difference = b * unit - x * unit;
+    // `b - x` first where it can cancel: `1 - x / b` would lose the digits of an `x` next to `b`.
+    let cancels = b.abs() > k(4.0 * m as f64);
+    let mut f1 = if huge || cancels {
+        div(difference, b * unit)
+    } else {
+        one - x / b
+    };
     if !f1.is_finite() {
         return None; // `b = 0` (review of PR #115: `M_1` was returned as `-inf`)
     }
@@ -59,7 +78,20 @@ pub(crate) fn laguerre_recurrence<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>
         if den == T::zero() {
             return None;
         }
-        let f2 = (mul(nf + nf + b - x, f1) - mul(nf, f0)) / den;
+        let f2 = if huge {
+            let nu = nf * unit;
+            let v = Sc::new(mul(nu + nu + difference, f1) - mul(nu, f0));
+            let v = v.over(Sc::new(den * unit));
+            // The quotient can be as small as `1 / b`, a subnormal number.
+            let up = (-v.e).clamp(0, 500);
+            f1 = ldexp(f1, up as i32);
+            e -= up;
+            ldexp(v.m, (v.e + up).clamp(-3000, 3000) as i32)
+        } else if cancels {
+            (mul(nf + nf + difference, f1) - mul(nf, f0)) / den
+        } else {
+            (mul(nf + nf + b - x, f1) - mul(nf, f0)) / den
+        };
         f0 = f1;
         f1 = f2;
         if !f1.is_finite() {
@@ -74,12 +106,24 @@ pub(crate) fn laguerre_recurrence<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>
 /// of a run with a perturbation of one unit in every step, with fixed pseudo-random signs.
 pub(super) fn laguerre_recurrence_checked<T: Real>(m: usize, b: T, x: T) -> Option<(Sc<T>, f64)> {
     let (bf, xf) = (b.approx_f64(), x.approx_f64());
-    let (mut f0, mut f1) = (1.0, 1.0 - xf / bf);
-    let (mut d0, mut d1) = (0.0, 1.0 + (xf / bf).abs());
+    // Here `b` and `x` are negative: `b - x` does not overflow.
+    let (mut f0, mut f1) = (1.0, (bf - xf) / bf);
+    let cancels = bf.abs() > 4.0 * m as f64;
+    let first = if cancels {
+        f1.abs()
+    } else {
+        1.0 + (xf / bf).abs()
+    };
+    let (mut d0, mut d1) = (0.0, first);
     let mut seed = 1_u32;
     for n in 1..m {
         let nf = n as f64;
-        let (p, q) = ((2.0 * nf + bf - xf) / (bf + nf), nf / (bf + nf));
+        let sum = if cancels {
+            2.0 * nf + (bf - xf)
+        } else {
+            2.0 * nf + bf - xf
+        };
+        let (p, q) = (sum / (bf + nf), nf / (bf + nf));
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let sign = if seed >> 31 == 0 { 1.0 } else { -1.0 };
         let size = (p * f1).abs() + (q * f0).abs();
@@ -102,7 +146,16 @@ pub(super) fn laguerre_recurrence_checked<T: Real>(m: usize, b: T, x: T) -> Opti
 fn polynomial<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
     if m == 1 && b != T::zero() {
         // `1 - x / b` would lose the digits of an `x` next to `b`.
-        return Some(Sc::new(div(b - x, b)));
+        let (b, x) = (Sc::new(b), Sc::new(-x));
+        return Some(b.add(x).over(b));
+    }
+    // For huge arguments, also relative to `b`, the terms often do not cancel.
+    if (is_huge(b) || is_huge(x) || !(x / b).abs().is_finite())
+        && !is_nonpos_int(b)
+        && let Some((sum, cancellation)) = kummer_sum(m, b, x)
+        && cancellation <= SUM_CANCELLATION
+    {
+        return Some(sum);
     }
     // For an integer `b >= -m` the polynomial ends before the pole only if `b = -m`.
     if b < T::zero() && !(is_nonpos_int(b) && -b <= k(m as f64)) {

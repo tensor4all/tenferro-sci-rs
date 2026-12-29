@@ -137,7 +137,7 @@ fn polynomial_sum<T: Real>(m: usize, b: T, x: T) -> Sc<T> {
 }
 
 /// Largest cancellation of [`kummer_sum`] accepted by [`polynomial`].
-const SUM_CANCELLATION: f64 = 16.0;
+pub(super) const SUM_CANCELLATION: f64 = 16.0;
 
 /// `U(-m, b, x)` for `m >= 0`, `x > 0` (DLMF 13.2.7).
 ///
@@ -152,6 +152,9 @@ const SUM_CANCELLATION: f64 = 16.0;
 /// * otherwise, for `x < -b`, [`recurrence_in_b`], and [`expansion_at_integer`] next to an integer `b`.
 fn polynomial<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
     let one = T::one();
+    if m == 1 {
+        return Some(Sc::new(x).add(Sc::new(-b)));
+    }
     if b <= T::zero() {
         if b == b.floor() && -b < k(m as f64) {
             let n = (one - b).approx_f64() as usize;
@@ -230,7 +233,7 @@ fn degree_recurrence<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
 
 /// `M(-m, b, x)` for a `b` with `(b)_m != 0` as its finite sum, and the cancellation of the sum
 /// (the sum of the absolute terms over the absolute sum).
-fn kummer_sum<T: Real>(m: usize, b: T, x: T) -> Option<(Sc<T>, f64)> {
+pub(super) fn kummer_sum<T: Real>(m: usize, b: T, x: T) -> Option<(Sc<T>, f64)> {
     scaled_series(-k::<T>(m as f64), b, x, m)
 }
 
