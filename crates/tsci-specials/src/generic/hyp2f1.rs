@@ -93,7 +93,21 @@ impl<T: Real> Sc<T> {
         .norm()
     }
 
+    /// `self / o`, `o` not 0: in range also where the plain quotient or `1 / o` is not.
+    pub fn over(self, o: Self) -> Self {
+        let o = o.norm();
+        Sc {
+            m: div(self.m, o.m),
+            e: self.e - o.e,
+        }
+        .norm()
+    }
+
     pub fn scale(self, f: T) -> Self {
+        if f.abs().approx_f64() < 1e-270 {
+            // `f` scaled first: the product with a tiny one is subnormal, short of digits.
+            return self.mul(Sc::new(f));
+        }
         Sc {
             m: mul(self.m, f),
             e: self.e,
@@ -265,13 +279,12 @@ pub(crate) fn gauss_series<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(T, T)> {
     );
     for n in 0..MAX_TERMS {
         let nf = k::<T>(n as f64);
-        let num = (a + nf) * (b + nf);
-        if num == T::zero() {
+        let (p, q) = (a + nf, b + nf);
+        if p == T::zero() || q == T::zero() {
             // The series terminates (a non-positive integer a or b).
             return Some((sum, abs));
         }
-        let den = (c_ + nf) * (nf + one);
-        let ratio = num / den * z;
+        let ratio = term_ratio(p, q, c_ + nf, nf + one, z);
         t = t * ratio;
         sum = sum + t;
         abs = abs + t.abs();
@@ -368,12 +381,19 @@ pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>
             break; // a polynomial: the series ends
         }
         let ratio = term_ratio(p, q, c_ + nf, nf + one, z);
+        let before = t;
         t = t * ratio;
+        if !t.is_finite() || !ratio.is_finite() {
+            // Beyond the range: from the last term, scaled.
+            let last = Sc { m: before, e: te };
+            let term = last.mul(term_ratio_sc(p, q, c_ + nf, nf + one, z));
+            if !term.m.is_finite() {
+                return None;
+            }
+            (t, te) = (term.m, term.e);
+        }
         if t == T::zero() {
             break;
-        }
-        if !t.is_finite() {
-            return None;
         }
         let th = t.approx_f64().abs();
         if !(2f64.powi(-500)..=2f64.powi(500)).contains(&th) {
@@ -419,17 +439,24 @@ pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>
     Some((Sc { m: sum, e }.norm(), cancellation))
 }
 
-/// `p q z / (r s)`, the ratio of two terms of a Gauss series: the product `p q` first, or the two
-/// quotients where that product leaves the range (`p = q = 1e-162`, `r = 1e-323`: the product
-/// underflows to zero, which ended the series as if it were a polynomial; review of PR #115).
+/// `p q z / (r s)`, the ratio of two terms of a Gauss series: plainly, or scaled where a product
+/// leaves the normal range (`p = q = 1e-162`, `r = 1e-323`: `p q` underflows to zero, which ended
+/// the series as if it were a polynomial; review of PR #115).
 fn term_ratio<T: Real>(p: T, q: T, r: T, s: T, z: T) -> T {
-    let num = p * q;
-    let an = num.abs().approx_f64();
-    if an > 1e-290 && an < 1e290 {
-        num / (r * s) * z
+    let (num, den) = (p * q, r * s);
+    let quotient = num / den;
+    let normal = |v: T| (1e-270..1e270).contains(&v.abs().approx_f64());
+    if normal(num) && normal(den) && normal(quotient) {
+        quotient * z
     } else {
-        div(p, r) * div(q, s) * z
+        term_ratio_sc(p, q, r, s, z).value()
     }
+}
+
+/// [`term_ratio`] as a scaled number.
+fn term_ratio_sc<T: Real>(p: T, q: T, r: T, s: T, z: T) -> Sc<T> {
+    let num = Sc::new(p).scale(q).scale(z);
+    num.over(Sc::new(r)).over(Sc::new(s))
 }
 
 /// `2F1(a, b; c; x)` for `|x| < 1` by the best of the Gauss series in `x`, Euler's form
@@ -704,11 +731,19 @@ pub(crate) fn gamma_quotient<T: Real>(num: &[T], den: &[T]) -> Sc<T> {
     }
     let mut l = T::zero();
     let mut sign = T::one();
-    for &n in num {
+    // Equal arguments cancel: `ln Γ(1e300)` would swallow the logarithms of the others.
+    let count = |v: &[T], x: T| v.iter().filter(|&&y| y == x).count();
+    for (i, &n) in num.iter().enumerate() {
+        if count(&num[..i], n) < count(den, n) {
+            continue;
+        }
         l = l + lgamma(n);
         sign = sign * gammasgn(n);
     }
-    for &d in den {
+    for (i, &d) in den.iter().enumerate() {
+        if count(&den[..i], d) < count(num, d) {
+            continue;
+        }
         l = l - lgamma(d);
         sign = sign * gammasgn(d);
     }
@@ -724,10 +759,14 @@ pub(crate) fn gamma_quotient<T: Real>(num: &[T], den: &[T]) -> Sc<T> {
 /// only: it makes [`hyp2f1`] look for a series that is as good without these quotients first.
 fn gamma_rounding<T: Real>(args: &[T], lim: f64) -> f64 {
     let m = args.iter().fold(1.0f64, |m, v| m.max(v.abs().approx_f64()));
-    if m <= 40.0 || lim > MILD_LOSS {
+    let lost = m * m.ln() / 4.0;
+    if lost * T::epsilon().approx_f64() > 1e-3 {
+        // No digits left (`c = 1e300`), whatever the caller accepts.
+        f64::INFINITY
+    } else if m <= 40.0 || lim > MILD_LOSS {
         1.0
     } else {
-        m * m.ln() / 4.0
+        lost
     }
 }
 
@@ -772,7 +811,7 @@ pub(crate) fn pow_sc<T: Real>(w: T, p: T) -> Sc<T> {
 }
 
 /// `v = u - w` and its rounding error: the difference is `v.0 + v.1`.
-fn difference<T: Real>(u: T, w: T) -> (T, T) {
+pub(super) fn difference<T: Real>(u: T, w: T) -> (T, T) {
     let v = u - w;
     let low = if u.abs() >= w.abs() {
         (u - v) - w
@@ -827,12 +866,24 @@ struct Params<T> {
     ca: (T, T),
     cb: (T, T),
     d: (T, T),
-    /// The larger of the two parameters of `2F1` as given (not a difference): its size, and whether
-    /// it is `b` or `c - b` here (else `a` or `c - a`).
+    /// The size of the larger of the two parameters of `2F1` as given (not a difference).
     largest: T,
-    largest_is_b: bool,
+    /// The given parameter that [`Self::at_integer`] moves is `b` or `c - b` here (else `a` or
+    /// `c - a`).
+    moves_b: bool,
     /// The caller multiplies by `w^a`.
     power_a: bool,
+}
+
+/// Whether of the given parameters `p` and `q` the second moves where `c - p - q` (or `q - p`) is
+/// taken for an integer: the larger, whose rounding error that is; but next to a pole of `c` not one
+/// next to a zero of its own factors `(p)_n`, whose distance to it the value is proportional to.
+fn moves_second<T: Real>(p: T, q: T, c: T) -> bool {
+    let near = |v: T| off_pole(v).is_some_and(|r| r.abs() < k(1e-3));
+    let q_larger = q.abs() > p.abs();
+    let (large, small) = if q_larger { (q, p) } else { (p, q) };
+    let other = near(c) && near(large) && !near(small) && small.abs() * k(16.0) >= large.abs();
+    q_larger != other
 }
 
 impl<T: Real> Params<T> {
@@ -846,7 +897,7 @@ impl<T: Real> Params<T> {
             cb,
             d: plus_low(difference(ca.0, b), ca.1),
             largest: a.abs().max(b.abs()),
-            largest_is_b: b.abs() > a.abs(),
+            moves_b: moves_second(a, b, c),
             power_a: false,
         }
     }
@@ -861,7 +912,7 @@ impl<T: Real> Params<T> {
             cb: (q, T::zero()),
             d: difference(q, p),
             largest: p.abs().max(q.abs()),
-            largest_is_b: q.abs() > p.abs(),
+            moves_b: moves_second(p, q, c),
             power_a: true,
         }
     }
@@ -904,13 +955,13 @@ impl<T: Real> Params<T> {
         self.off_integer().abs() < k::<T>(1e-17) * scale
     }
 
-    /// The parameters with `c - a - b` exactly the nearest integer: the larger given one moves by
-    /// [`Self::off_integer`].
+    /// The parameters with `c - a - b` exactly the nearest integer: one of the given ones
+    /// ([`moves_second`]) moves by [`Self::off_integer`].
     fn at_integer(self) -> Self {
         let delta = self.off_integer();
         let mut v = self;
         v.d = (self.d.0.round(), T::zero());
-        let (p, q) = if v.largest_is_b {
+        let (p, q) = if v.moves_b {
             (&mut v.b, &mut v.cb)
         } else {
             (&mut v.a, &mut v.ca)
@@ -950,11 +1001,13 @@ fn series_two<T: Real>(p: (T, T), q: (T, T), r: (T, T), z: T, lim: f64) -> Optio
     }
     let at = |v: (T, T), n: T| (v.0 + n) + v.1;
     let past = (-p.0).max(-q.0).max(-r.0).approx_f64().max(0.0) + 1.0;
-    let (mut term, mut sum, mut sum_abs) = (T::one(), T::one(), T::one());
+    // The terms scaled: after a tiny denominator a term can be larger than one that underflows.
+    let (mut scaled, mut sum, mut sum_abs) = (Sc::new(T::one()), T::one(), T::one());
     for n in 0..MAX_TERMS {
         let nf = k::<T>(n as f64);
-        let ratio = at(p, nf) * at(q, nf) / (at(r, nf) * (nf + T::one())) * z;
-        term = term * ratio;
+        let ratio = term_ratio_sc(at(p, nf), at(q, nf), at(r, nf), nf + T::one(), z);
+        scaled = scaled.mul(ratio);
+        let (term, ratio) = (scaled.value(), ratio.value());
         sum = sum + term;
         sum_abs = sum_abs + term.abs();
         if !sum_abs.is_finite() {
@@ -1080,7 +1133,7 @@ fn unit_at_integer<T: Real>(given: Params<T>, z: T, w: T, lim: f64) -> Option<Sc
         unit(v.euler(), z, w, lim)?.mul(pow_sc(w, d))
     };
     // `w^a` belongs to the moved `a`.
-    Some(if v.power_a && !v.largest_is_b {
+    Some(if v.power_a && !v.moves_b {
         s.mul(pow_sc(w, given.off_integer()))
     } else {
         s
@@ -1192,8 +1245,8 @@ fn chu_vandermonde<T: Real>(m: T, cb: (T, T), c_: T) -> Sc<T> {
     let mut v = Sc::new(T::one());
     for j in 0..(m.approx_f64() as usize) {
         let jf = k::<T>(j as f64);
-        // Apart: the quotient of a tiny `c - b` underflows.
-        v = v.mul(Sc::new((cb.0 + jf) + cb.1)).scale((c_ + jf).recip());
+        // Scaled apart: a tiny `c - b` or the reciprocal of a tiny `c` leaves the range.
+        v = v.mul(Sc::new((cb.0 + jf) + cb.1).over(Sc::new(c_ + jf)));
     }
     v
 }
@@ -1316,10 +1369,15 @@ fn log_case<T: Real>(a: (T, T), b: (T, T), c_: T, m: T, w: T, lim: f64) -> Optio
 
 /// `2F1(a, b; c; x)` for `x < 1`, `f64`-fallback `None` outside the algorithm's range.
 fn below_one<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<T> {
+    below_one_sc(a, b, c_, x, lim).map(|v| v.value())
+}
+
+/// [`below_one`] as a scaled number.
+fn below_one_sc<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<Sc<T>> {
     let one = T::one();
     if x >= T::zero() {
         let w = one - x;
-        return Some(unit(Params::new(a, b, c_), x, w, lim)?.value());
+        return unit(Params::new(a, b, c_), x, w, lim);
     }
     // Pfaff (DLMF 15.8.1); keep the parameter that terminates a polynomial, else the smaller one.
     let sx = one - x; // 1 - x > 1
@@ -1345,7 +1403,7 @@ fn below_one<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<T> {
     let (p, q) = if keep_a { (a, b) } else { (b, a) };
     let s = unit(Params::pfaff(p, q, c_), z, w, lim)?;
     let pref = one_minus_pow(x, -p);
-    Some(pref.mul(s).value())
+    Some(pref.mul(s))
 }
 
 /// `2F1(a, b; c; x)` for `c > 0` (`c + 1` or `c + 2` in the small-`|c|` contiguous relation)
@@ -1387,6 +1445,16 @@ pub(crate) fn hyp2f1_small_c_term_f64(a: f64, b: f64, c_: f64, x: f64) -> f64 {
         .unwrap_or_else(|| crate::xsf::hyp2f1::hyp2f1(a, b, c_, x))
 }
 
+/// One of `a` and `b` so small that `2F1(a, b; c; x)`, `x < 1`, is 1. For `0 <= b <= c` the
+/// derivative in `a` at 0 is the mean of `-ln(1 - x t)` over `0 <= t <= 1` (DLMF 15.6.1), at most
+/// 710 for `f64` arguments; a tiny `b` of either sign gives its square at most. Next to a pole of
+/// `c`, or for a negative `b`, it can be anything.
+pub(crate) fn is_one_for_tiny<T: Real>(a: T, b: T, c_: T) -> bool {
+    let tiny = |v: T| v.abs().approx_f64() < 2.0_f64.powi(-300);
+    let mild = |v: T| tiny(v) || (v >= T::zero() && v <= c_);
+    c_ >= k(crate::xsf::hyp_f64::SMALL_C) && ((tiny(a) && mild(b)) || (tiny(b) && mild(a)))
+}
+
 /// `f(p) = 1 + p g`, the value of `2F1` for a parameter `p` so small that it is linear in it, from a
 /// larger `p`: products and quotients with one below `2^-900` leave the range (`c` is not small, else
 /// `p / c` is what counts). `None` for a larger
@@ -1426,6 +1494,9 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
         return one;
     }
     if x < one && c_.abs() >= k(crate::xsf::hyp_f64::SMALL_C) && !is_nonpos_int(c_) {
+        if is_one_for_tiny(a, b, c_) {
+            return one;
+        }
         for (p, q) in [(a, b), (b, a)] {
             if let Some(v) = linear_in_tiny(p, |p| hyp2f1(p, q, c_, x)) {
                 return v;
@@ -1463,6 +1534,8 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
     if x < one
         && c_ != zero
         && c_.abs() < k(TINY_C)
+        && a != c_
+        && b != c_
         && let Some(v) = tiny_c(a, b, c_, x)
     {
         return v;
@@ -1474,8 +1547,8 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
         // times the polynomial `2F1(c + m, -n; c; x)` of degree `n` (`b = c`: `(1 - x)^m`). There the
         // polynomial is the minimal solution of the recurrence in the degree (review of PR #115:
         // `2F1(-50, 1.5; 1.5; 0.8)` came out `-4.0e-19` for `0.2^50`).
-        let co = c_ - other;
-        if x < one && !is_nonpos_int(c_) && is_nonpos_int(co) && -co < m {
+        let (co, low) = difference(c_, other);
+        if x < one && !is_nonpos_int(c_) && is_nonpos_int(co) && low == zero && -co < m {
             let inner = hyp2f1(c_ + m, co, c_, x);
             return one_minus_pow(x, m + co).mul(Sc::new(inner)).value();
         }
@@ -1495,7 +1568,7 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
         }
         // Where the recurrence's error check fails: the transformations of `unit` (DLMF 15.8.7
         // past 1/2, Pfaff below 0), then the series, each with its cancellation check.
-        return match recurrence {
+        let v = match recurrence {
             Some((v, lost)) if lost <= SERIES_LOSS.max(8.0 * m.approx_f64()) => v.value(),
             _ => {
                 let series = |lim: f64| {
@@ -1524,6 +1597,14 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
                     .or_else(|| precise.and_then(|p| p.with_bits(f64::INFINITY)))
                     .unwrap_or_else(f64_kernel)
             }
+        };
+        if v.is_finite() {
+            return v;
+        }
+        // An intermediate number left the range, or the value does: its sign from the scaled sum.
+        return match gauss_series_sc(a, b, c_, x) {
+            Some((s, lost)) if lost <= LAST_LOSS => s.value(),
+            _ => v,
         };
     }
     if x > one {
@@ -1683,32 +1764,41 @@ fn by_c_or_series<T: Real>(
         .or_else(|| direct.pick(lim).map(|v| v.value()).filter(|v| !v.is_nan()))
 }
 
-/// Below this `abs(c)` the first term `a b x / c` of the series can overflow: [`tiny_c`] answers.
-const TINY_C: f64 = 9.332636185032189e-302; // 2^-1000
+/// Below this `abs(c)` [`tiny_c`] answers: `c + 1` is 1 for every type.
+const TINY_C: f64 = 5.527147875260445e-76; // 2^-250
 
-/// `2F1(a, b; c; x)` for `0 < abs(c) < 2^-1000` and `x < 1`: `c (F - 1)` is analytic in `c` with
-/// the value `a b x 2F1(a + 1, b + 1; 2; x)` at `c = 0` (the terms `(a)_n (b)_n x^n / (n! (c)_n)`
-/// with `(c)_n = c (c + 1)_(n-1)`), so `F = h(0) / c (1 + O(c / h(0)))`, beyond the range of the
-/// type or near it. `None` where `abs(h(0)) < 2^-100` (the neglected `1 + h'(0)` could matter) or
-/// it is NaN. Without it the series' first term overflows and the f64 kernel's `+inf` (its
-/// pole of `c` within `1e-13` of `0`) was returned, of the wrong sign for `a b x / c < 0`.
+/// `2F1(a, b; c; x)` for `0 < abs(c) < 2^-250` and `x < 1`: Gauss's contiguous relation
+/// `F(a, b; c) = F(a, b; c + 1) + a b x / (c (c + 1)) F(a + 1, b + 1; c + 2)` with `c + 1 = 1` and
+/// `c + 2 = 2`. The first part, which can overflow, is left out where `a b x F(a + 1, b + 1; 2)` is
+/// at least `2^-100`: its quotient by `c` is `2^150` or more. `None` for a NaN, or where
+/// `F(a + 1, b + 1; 2)` is below the range. Without it the first term `a b x / c` of the series
+/// overflows and the f64 kernel's `+inf` (its pole of `c` within `1e-13` of `0`) was returned, of
+/// the wrong sign for `a b x / c < 0`.
 fn tiny_c<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
     let one = T::one();
-    let f = hyp2f1(a + one, b + one, k(2.0), x);
-    let h0 = Sc::new(f).scale(a).scale(b).scale(x);
+    let two = k::<T>(2.0);
+    let plain = hyp2f1(a + one, b + one, two, x);
+    let f = if (1e-270..1e270).contains(&plain.abs().approx_f64()) {
+        Sc::new(plain)
+    } else {
+        // Out of the range, or short of digits: `2F1(2, 2; 2; -1e300)`.
+        let scaled = below_one_sc(a + one, b + one, two, x, SERIES_LOSS);
+        scaled.or_else(|| plain.is_infinite().then(|| Sc::new(plain)))?
+    };
+    let h0 = f.scale(a).scale(b).scale(x);
     let hf = h0.value_rel(Sc::new(one));
-    // An infinite `hf` is an `h(0)` beyond the range: `F` is too, with its sign (review of PR #115:
-    // `2F1(1000, 1000; -1e-305; 0.95) = -9.95e3498`).
-    if hf.is_nan() || hf < 2.0_f64.powi(-100) {
+    if hf.is_nan() {
         return None;
     }
-    let c = Sc::new(c_);
-    let inv = Sc {
-        m: one / c.m,
-        e: -c.e,
-    }
-    .norm();
-    Some(h0.mul(inv).value())
+    let pole = h0.over(Sc::new(c_));
+    // An infinite `hf` is an `h(0)` beyond the range: `F` is too, with its sign (review of PR #115:
+    // `2F1(1000, 1000; -1e-305; 0.95) = -9.95e3498`).
+    let v = if hf < 2.0_f64.powi(-100) {
+        pole.add(Sc::new(hyp2f1(a, b, one, x))).value()
+    } else {
+        pole.value()
+    };
+    (!v.is_nan()).then_some(v)
 }
 
 /// A series whose terms cancel by less than this loses at most this many `epsilon`: used without

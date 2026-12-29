@@ -80,6 +80,9 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
         return 1.0;
     }
     if x < 1.0 && c.abs() >= SMALL_C && !nonpos_int(c) {
+        if generic::hyp2f1::is_one_for_tiny(a, b, c) {
+            return 1.0;
+        }
         for (p, q) in [(a, b), (b, a)] {
             if let Some(v) = generic::hyp2f1::linear_in_tiny(p, |p| hyp2f1_f64(p, q, c, x)) {
                 return v;
@@ -87,10 +90,9 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
         }
     }
     if c != 0.0 && c.abs() < 2.0_f64.powi(-1000) && x < 1.0 {
-        // `c` next to 0: the limit `a b x 2F1(a+1, b+1; 2; x) / c` of `generic` handles cases
-        // where `F(a, b; 1; x)` and `F(a+1, b+1; 2; x)` both overflow (e.g. `a = b = 1000`).
-        // Where `tiny_c` declines (e.g. `a = b = 1e-162`, `c = 1e-323`), fall through to the
-        // contiguous relation below.
+        // `c` next to 0: `tiny_c` of `generic` handles cases where `F(a, b; 1; x)` and
+        // `F(a+1, b+1; 2; x)` both overflow (e.g. `a = b = 1000`). Where it declines, fall through
+        // to the contiguous relation below.
         let v = generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
         if !v.is_nan() && (v != 1.0 || a.abs().min(b.abs()) == 0.0) {
             return v;

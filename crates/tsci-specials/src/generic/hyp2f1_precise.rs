@@ -11,7 +11,7 @@
 //! `z = x / (x - 1)`, are compared by the size of their largest term, factor included (their sums are
 //! the same number, so the smallest cancels least), and the best one is summed in
 //! `astro-float-num`. The bits left are checked against the result.
-use super::hyp2f1::{one_minus_pow, MAX_TERMS};
+use super::hyp2f1::{difference, one_minus_pow, MAX_TERMS};
 use super::phase::{input, to_scalar};
 use crate::real::{c as constant, Real};
 use crate::xsf::two_word::{fast_two_sum, tw_add, tw_mul, tw_mul_f64, two_sum, TwoWord};
@@ -205,7 +205,20 @@ pub(super) struct PreciseSeries<T> {
 impl<T: Real> PreciseSeries<T> {
     pub(super) fn new(a: T, b: T, c: T, x: T) -> Self {
         let [af, bf, cf, xf] = [a, b, c, x].map(|v| v.approx_f64());
-        let (ca, cb) = ((c - a).approx_f64(), (c - b).approx_f64());
+        // A difference that only rounds to an integer does not end the series.
+        let minus = |v: T| {
+            let (d, low) = difference(c, v);
+            let h = d.approx_f64();
+            let rest = (d - constant((h, 0.0))) + low;
+            if h != h.round() || rest == T::zero() {
+                h
+            } else if rest > T::zero() {
+                h.next_up()
+            } else {
+                h.next_down()
+            }
+        };
+        let (ca, cb) = (minus(a), minus(b));
         let zf = xf / (xf - 1.0);
         let approx = [
             [af, bf, cf, xf],

@@ -1502,3 +1502,53 @@ fn hyperu_polynomial_next_to_a_negative_integer_b() {
         f64::NEG_INFINITY
     );
 }
+
+/// The prefactor `(c - b)_m / (c)_m` of a polynomial at `x = 1` with a subnormal `c`, whose
+/// reciprocal is infinite, and the sign of an overflowing value where a denominator of the series
+/// in `1 / (1 - x)` is subnormal (review of PR #365). References: the product of DLMF 15.4.24 for
+/// `x = 1`; Arb and mpmath 1.4.1 for the others, `-2.43e901`, `2.43e901` and `-1.43e593`.
+#[test]
+fn hyp2f1_subnormal_denominators() {
+    fn check<T: Real>() {
+        let f = |a: f64, b: f64, c: f64, x: f64| {
+            let t = |v| T::from_dd(v, 0.0);
+            tsci_specials::hyp2f1(t(a), t(b), t(c), t(x)).approx_f64()
+        };
+        let tiny = f64::from_bits(1);
+        for c in [tiny, f64::MIN_POSITIVE / 4.0, f64::MIN_POSITIVE] {
+            // (c - b) / c is 1, -1 and -2, the other factors 1 within 1e-300.
+            assert_eq!(f(-21.0, 2.0 * c, c, 1.0), -1.0, "c = {c:e}");
+            assert_eq!(f(-21.0, 2.0 * c, -c, 1.0), 3.0, "c = -{c:e}");
+            assert_eq!(f(-2.0, 3.0 * c, c, 1.0), -2.0, "c = {c:e}");
+        }
+        let (inf, x) = (f64::INFINITY, -1.7e308);
+        for (a, b, c, want) in [
+            ((-3.0_f64).next_up(), tiny, -1e-300, -inf),
+            ((-3.0_f64).next_down(), tiny, -1e-300, -inf),
+            ((-3.0_f64).next_up(), -tiny, -1e-300, inf),
+            ((-3.0_f64).next_up(), tiny, 1e-300, inf),
+            ((-2.0_f64).next_up(), tiny, -1e-300, -inf),
+        ] {
+            assert_eq!(f(a, b, c, x), want, "({a:?}, {b:e}; {c:e}; {x:e})");
+            assert_eq!(f(b, a, c, x), want, "({b:e}, {a:?}; {c:e}; {x:e})");
+        }
+        // `a` and `c` next to -1, `b = 1`: finite, and not proportional to a rounded `a + 1`.
+        // Arb: -3.000000000000461e300 and -29999999997.000163.
+        let (a, c) = ((-1.0_f64).next_down(), (-1.0_f64).next_up());
+        for (x, want) in [
+            (-1e300, -3.000000000000461e300),
+            (-1e10, -29999999997.000163),
+        ] {
+            let got = f(a, 1.0, c, x);
+            assert!((got / want - 1.0).abs() < 1e-12, "{x:e}: {got:e}");
+        }
+        // A difference `c - b` that rounds to an integer; both parameters tiny; a huge `c`.
+        let got = f(-7.0, (-1.0_f64).next_down(), (-3.0_f64).next_down(), -0.7);
+        assert!((got / 6.75945183333333 - 1.0).abs() < 1e-12, "{got:e}");
+        assert_eq!(f(-1e-305, -1e-300, 1e300, -1e300), 1.0);
+        assert_eq!(f(1e-310, 1.0, 1e300, -1e300), 1.0);
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
