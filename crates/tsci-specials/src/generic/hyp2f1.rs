@@ -43,7 +43,7 @@
 use super::digamma::digamma;
 use super::gamma::{gamma, gammasgn, lgamma, rgamma};
 use super::hyp2f1_precise::{PreciseSeries, SHORT};
-use super::{add, div, ldexp, ln, mul};
+use super::{add, div, ldexp, ln, mul, sinpi};
 use crate::real::{c, k, Real};
 
 /// Largest number of terms of any series.
@@ -322,69 +322,76 @@ pub(crate) fn gauss_series<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(T, T)> {
 /// non-positive integer `a` or `b` ends the polynomial. Above `past` every factor is at least 2 from
 /// its zero and the ratio is a smooth quotient of quadratics; it is checked at 64 points spaced
 /// geometrically from `past` to the cap.
-fn never_ends<T: Real>(a: T, b: T, c_: T, z: T, past: f64, r: f64) -> bool {
-    let cap = MAX_TERMS as f64;
-    let ends_poly = |p: T| is_nonpos_int(p) && -p.approx_f64() < cap;
-    if ends_poly(a) || ends_poly(b) {
-        return false;
-    }
-    if past.is_nan() || past + 1.0 >= cap {
-        return true;
-    }
-    let (af, bf, cf, zf) = (
-        a.approx_f64(),
-        b.approx_f64(),
-        c_.approx_f64(),
-        z.approx_f64().abs(),
-    );
-    let lo = past.max(0.0) + 1.0;
-    // A margin for the f64 evaluation of a ratio near `r`.
-    let above =
-        |n: f64| ((n + af) * (n + bf) * zf / ((n + cf) * (n + 1.0))).abs() > r * (1.0 + 1e-6);
-    // The first point alone decides for ordinary parameters: before the logarithm and the powers.
-    if !above(lo.min(cap - 1.0)) {
-        return false;
-    }
-    let q = (cap / lo).ln() / 63.0;
-    (1..64).all(|j| above((lo * (q * f64::from(j)).exp()).min(cap - 1.0)))
+/// The Gauss series of `2F1(a, b; c; z)`, `|z| < 1`, as a scaled number with its cancellation
+/// `Σ|t| / |Σ t|`.
+pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>, f64)> {
+    gauss_series_sc_inner(a, b, c_, z, MAX_TERMS, false, None)
 }
 
-/// The Gauss series of `2F1(a, b; c; z)`, `|z| < 1`, as a scaled number with its cancellation
-/// `Σ|t| / |Σ t|`. The term and the sums carry their own binary exponents, so terms that pass far
-/// beyond the range of the type (a large negative `c`: the factors `c + n` near zero) are summed.
-/// It is not ended before every factor has its final sign (`n > past`), and then once a term is
-/// below `epsilon` of the sum with the ratio under `(1 + |z|) / 2`, which bounds the tail. `None`
-/// if it does not converge within [`MAX_TERMS`] terms.
-pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>, f64)> {
+fn gauss_series_sc_inner<T: Real>(
+    a: T,
+    b: T,
+    c_: T,
+    z: T,
+    max_terms: usize,
+    allow_early: bool,
+    overflow_e: Option<i64>,
+) -> Option<(Sc<T>, f64)> {
     let eps = T::epsilon();
     let one = T::one();
+    let zero = T::zero();
     let mut t = one;
     let mut te = 0i64;
     let mut sum = one;
     let mut abs = one;
     let mut e = 0i64;
-    let past = (-a).max(-b).max(-c_).approx_f64().max(0.0) + 2.0;
+    let past = if allow_early {
+        let small_c = if c_ > k(-200.0) {
+            (-c_).approx_f64()
+        } else {
+            0.0
+        };
+        (-a).approx_f64().max(small_c).max(0.0) + 2.0
+    } else {
+        (-a).max(-b).max(-c_).approx_f64().max(0.0) + 2.0
+    };
     let r = ((one + z.abs()) * k(0.5)).max(k(0.6));
     let tiny = eps * k(1.0 / 256.0) * (one - r);
-    if never_ends(a, b, c_, z, past, r.approx_f64()) {
+    let all_positive = (a > zero && b > zero && c_ > zero && z > zero)
+        || ((is_nonpos_int(a) || is_nonpos_int(b))
+            && z < zero
+            && c_ > zero
+            && (if is_nonpos_int(a) && (!is_nonpos_int(b) || a >= b) {
+                b > zero
+            } else {
+                a > zero
+            }));
+    if !allow_early
+        && !all_positive
+        && never_ends_with(a, b, c_, z, past, r.approx_f64(), max_terms)
+    {
         return None;
     }
-    let pass = ratio_must_pass(
-        a.approx_f64(),
-        b.approx_f64(),
-        c_.approx_f64(),
-        z.approx_f64(),
-        r.approx_f64(),
-        past,
-    );
-    if pass + 1.0 >= MAX_TERMS as f64 {
+    let pass = if allow_early {
+        0.0
+    } else {
+        ratio_must_pass(
+            a.approx_f64(),
+            b.approx_f64(),
+            c_.approx_f64(),
+            z.approx_f64(),
+            r.approx_f64(),
+            past,
+        )
+    };
+    if !allow_early && !all_positive && pass + 1.0 >= max_terms as f64 {
         return None;
     }
     let plain = ratios_in_range(a, b, c_);
-    for n in 0..MAX_TERMS {
+    for n in 0..max_terms {
         let nf = k::<T>(n as f64);
         let (p, q) = (a + nf, b + nf);
-        if p == T::zero() || q == T::zero() {
+        if p == zero || q == zero {
             break; // a polynomial: the series ends
         }
         let ratio = if plain {
@@ -403,7 +410,7 @@ pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>
             }
             (t, te) = (term.m, term.e);
         }
-        if t == T::zero() {
+        if t == zero {
             break;
         }
         let th = t.approx_f64().abs();
@@ -423,7 +430,7 @@ pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>
             d = 0;
         }
         let contrib = if d < -1100 {
-            T::zero()
+            zero
         } else {
             ldexp(t, d.min(1100) as i32)
         };
@@ -439,15 +446,43 @@ pub(crate) fn gauss_series_sc<T: Real>(a: T, b: T, c_: T, z: T) -> Option<(Sc<T>
             abs = ldexp(abs, -ex);
             e += i64::from(ex);
         }
+        if all_positive && overflow_e.is_some_and(|lim_e| e > lim_e) {
+            return Some((Sc { m: one, e }, 1.0));
+        }
         if (n as f64) > past.max(pass) && ratio.abs() <= r && contrib.abs() <= tiny * sum.abs() {
             break;
         }
-        if n + 1 == MAX_TERMS {
+        if n + 1 == max_terms {
             return None;
         }
     }
     let cancellation = (abs / sum.abs()).approx_f64();
     Some((Sc { m: sum, e }.norm(), cancellation))
+}
+
+fn never_ends_with<T: Real>(a: T, b: T, c_: T, z: T, past: f64, r: f64, max_terms: usize) -> bool {
+    let cap = max_terms as f64;
+    let ends_poly = |p: T| is_nonpos_int(p) && -p.approx_f64() < cap;
+    if ends_poly(a) || ends_poly(b) {
+        return false;
+    }
+    if past.is_nan() || past + 1.0 >= cap {
+        return true;
+    }
+    let (af, bf, cf, zf) = (
+        a.approx_f64(),
+        b.approx_f64(),
+        c_.approx_f64(),
+        z.approx_f64().abs(),
+    );
+    let lo = past.max(0.0) + 1.0;
+    let above =
+        |n: f64| ((n + af) * (n + bf) * zf / ((n + cf) * (n + 1.0))).abs() > r * (1.0 + 1e-6);
+    if !above(lo.min(cap - 1.0)) {
+        return false;
+    }
+    let q = (cap / lo).ln() / 63.0;
+    (1..64).all(|j| above((lo * (q * f64::from(j)).exp()).min(cap - 1.0)))
 }
 
 /// `p q z / (r s)`, the ratio of two terms of a Gauss series: plainly, or scaled where a product
@@ -533,17 +568,22 @@ impl<T: Real> DirectSeries<T> {
 
     /// The parameters and argument of form `i`, if it applies.
     fn form(&self, i: usize) -> Option<(T, T, T, T)> {
+        self.form_within(i, k(0.99))
+    }
+
+    fn form_within(&self, i: usize, near: T) -> Option<(T, T, T, T)> {
         let (a, b, c_, x) = (self.a, self.b, self.c, self.x);
-        let near = k::<T>(0.99);
         match i {
             0 if x.abs() <= near => Some((a, b, c_, x)),
             // Euler (DLMF 15.8.1): `(1 - x)^(c - a - b) 2F1(c - a, c - b; c; x)`. A large negative
             // `c` with `a` below it makes `c - a` positive and `c - b` follow `c`: no cancelling head.
-            1 if x.abs() <= near => Some((c_ - a, c_ - b, c_, x)),
+            1 if x.abs() <= near && !diff_spoiled(c_, a) && !diff_spoiled(c_, b) => {
+                Some((c_ - a, c_ - b, c_, x))
+            }
             2 | 3 if x < T::zero() => {
                 let z = div(-x, T::one() - x);
                 let (p, q) = if i == 2 { (a, b) } else { (b, a) };
-                (z <= near).then_some((p, c_ - q, c_, z))
+                (z <= near && !diff_spoiled(c_, q)).then_some((p, c_ - q, c_, z))
             }
             _ => None,
         }
@@ -575,15 +615,57 @@ impl<T: Real> DirectSeries<T> {
             if let Some(Some((s, canc))) = self.sums[i]
                 && canc <= lim
             {
-                let x = self.x;
-                return Some(match i {
-                    0 => s,
-                    1 => one_minus_pow(x, self.c - self.a - self.b).mul(s),
-                    _ => one_minus_pow(x, -(if i == 2 { self.a } else { self.b })).mul(s),
-                });
+                return Some(self.with_prefactor(i, s));
             }
         }
         None
+    }
+
+    /// Slow fallback for `0.99 < |z| <= 0.998` or series needing up to `80_000` terms (used only in
+    /// [`last_round`]).
+    fn pick_slow(&mut self, lim: f64) -> Option<Sc<T>> {
+        const SLOW_TERMS: usize = 80_000;
+        let near = k::<T>(0.998);
+        for i in 0..4 {
+            let Some((p, q, c_, z)) = self.form_within(i, near) else {
+                continue;
+            };
+            let est = *self.estimates[i].get_or_insert_with(|| {
+                if T::epsilon().approx_f64() >= f64::EPSILON {
+                    None
+                } else {
+                    gauss_series_sc_inner(
+                        p.approx_f64(),
+                        q.approx_f64(),
+                        c_.approx_f64(),
+                        z.approx_f64(),
+                        SLOW_TERMS,
+                        false,
+                        None,
+                    )
+                    .map(|(_, canc)| canc)
+                    .filter(|c| !c.is_nan())
+                }
+            });
+            if est.is_some_and(|e| e > 2.0 * lim) {
+                continue;
+            }
+            if let Some((s, canc)) = gauss_series_sc_inner(p, q, c_, z, SLOW_TERMS, false, None)
+                && canc <= lim
+            {
+                return Some(self.with_prefactor(i, s));
+            }
+        }
+        None
+    }
+
+    fn with_prefactor(&self, i: usize, s: Sc<T>) -> Sc<T> {
+        let x = self.x;
+        match i {
+            0 => s,
+            1 => one_minus_pow(x, self.c - self.a - self.b).mul(s),
+            _ => one_minus_pow(x, -(if i == 2 { self.a } else { self.b })).mul(s),
+        }
     }
 }
 
@@ -734,6 +816,63 @@ fn series_checked_sc<T: Real>(a: T, b: T, c_: T, z: T, lim: f64) -> Option<Sc<T>
     Some(s)
 }
 
+/// `Γ(u) / Γ(v)` for `u, v >= 20` with `|u - v| <= 0.5 * min(u, v)`, avoiding `u ln u - v ln v`.
+fn gamma_ratio_stirling<T: Real>(u: T, v: T) -> Sc<T> {
+    let d = u - v;
+    let t = div(d, v);
+    let ln1p_t = t.ln_1p();
+    let ln1p_minus_t = if t.abs() < k(0.05) {
+        let mut term = -t * t;
+        let mut sum = term * k(0.5);
+        for j in 3..48usize {
+            term = term * (-t);
+            let add_t = term / k(j as f64);
+            sum = sum + add_t;
+            if add_t.abs() <= T::epsilon() * sum.abs() {
+                break;
+            }
+        }
+        sum
+    } else {
+        ln1p_t - t
+    };
+    let (a, b) = (u.recip(), v.recip());
+    let (a2, b2) = (a * a, b * b);
+    let d1 = div(-d, mul(u, v));
+    let d2 = mul(d1, a + b);
+    let mut dk = d1;
+    let mut bk = b;
+    let mut s_diff = T::zero();
+    let eps = T::epsilon();
+    for (idx, &cf) in super::tables::STIRLING.iter().enumerate() {
+        if idx > 0 {
+            dk = a2 * dk + bk * d2;
+            bk = bk * b2;
+        }
+        let term = c::<T>(cf) * dk;
+        s_diff = s_diff + term;
+        if term.abs() <= eps * s_diff.abs() {
+            break;
+        }
+    }
+    let rest = mul(v, ln1p_minus_t) + mul(d - k(0.5), ln1p_t) + s_diff;
+    pow_sc(v, d).mul(exp_sc(rest))
+}
+
+fn can_pair_gamma<T: Real>(u: T, v: T) -> bool {
+    let twenty: T = k(20.0);
+    let half: T = k(0.5);
+    if u >= twenty && v >= twenty {
+        (u - v).abs() <= half * u.min(v)
+    } else if u <= -twenty && v <= -twenty {
+        (u - v).abs() <= half * (-u).min(-v)
+            && (u - u.round()).abs() > k(1e-3)
+            && (v - v.round()).abs() > k(1e-3)
+    } else {
+        false
+    }
+}
+
 /// `Γ(num..) / Γ(den..)` as a scaled number (zero if a denominator argument is a pole).
 pub(crate) fn gamma_quotient<T: Real>(num: &[T], den: &[T]) -> Sc<T> {
     if den.iter().any(|&d| is_nonpos_int(d)) {
@@ -762,29 +901,70 @@ pub(crate) fn gamma_quotient<T: Real>(num: &[T], den: &[T]) -> Sc<T> {
             return Sc::new(v);
         }
     }
+    let mut num_used = [false; 8];
+    let mut den_used = [false; 8];
+    let mut prod = Sc::new(T::one());
+    if num.len() <= 8 && den.len() <= 8 {
+        // Cancel equal arguments first (`ln Γ(1e300)` would swallow the logarithms of the others).
+        for (i, &n) in num.iter().enumerate() {
+            if let Some(j) = den
+                .iter()
+                .enumerate()
+                .position(|(j, &d)| !den_used[j] && d == n)
+            {
+                num_used[i] = true;
+                den_used[j] = true;
+            }
+        }
+        // Pair close large arguments without subtracting `ln Γ(u) - ln Γ(v)`.
+        for (i, &n) in num.iter().enumerate() {
+            if num_used[i] {
+                continue;
+            }
+            let best = den
+                .iter()
+                .enumerate()
+                .filter(|&(j, &d)| !den_used[j] && can_pair_gamma(n, d))
+                .min_by(|&(_, &a), &(_, &b)| {
+                    (n - a)
+                        .abs()
+                        .approx_f64()
+                        .total_cmp(&(n - b).abs().approx_f64())
+                });
+            if let Some((j, &d)) = best {
+                num_used[i] = true;
+                den_used[j] = true;
+                let ratio = if n >= k(20.0) {
+                    gamma_ratio_stirling(n, d)
+                } else {
+                    let one = T::one();
+                    gamma_ratio_stirling(one - d, one - n).scale(div(sinpi(d), sinpi(n)))
+                };
+                prod = prod.mul(ratio);
+            }
+        }
+    }
     let mut l = T::zero();
     let mut sign = T::one();
-    // Equal arguments cancel: `ln Γ(1e300)` would swallow the logarithms of the others.
-    let count = |v: &[T], x: T| v.iter().filter(|&&y| y == x).count();
     for (i, &n) in num.iter().enumerate() {
-        if count(&num[..i], n) < count(den, n) {
+        if i < 8 && num_used[i] {
             continue;
         }
         l = l + lgamma(n);
         sign = sign * gammasgn(n);
     }
     for (i, &d) in den.iter().enumerate() {
-        if count(&den[..i], d) < count(num, d) {
+        if i < 8 && den_used[i] {
             continue;
         }
         l = l - lgamma(d);
         sign = sign * gammasgn(d);
     }
     let e = exp_sc(l);
-    Sc {
+    prod.mul(Sc {
         m: e.m * sign,
         e: e.e,
-    }
+    })
 }
 
 /// The rounding error of [`gamma_quotient`] in units of 4 `epsilon`, at least 1: `ln Γ(v)` is of the
@@ -803,27 +983,19 @@ fn gamma_rounding<T: Real>(args: &[T], lim: f64) -> f64 {
     }
 }
 
-/// `w^p` for `w > 0`, as a scaled number.
-pub(crate) fn pow_sc<T: Real>(w: T, p: T) -> Sc<T> {
-    if p == T::zero() {
-        return Sc::new(T::one());
-    }
-    // `powf` of `f64` (libm: under one ulp); in double-double `exp(p ln w)` keeps `|p ln w|` ulps of
-    // 2^-104, below the `powf` of `xprec`.
-    if T::epsilon() < k(1e-20) {
-        return exp_sc(mul(p, ln(w)));
-    }
-    let v = w.powf(p);
-    if v.is_finite() && v.abs() >= k(1e-300) {
-        return Sc::new(v);
-    }
-    // Out of range: `w^n w^f` with `n = floor(p)` by squaring (about `2 log2 |n|` roundings) and the
-    // fraction `0 <= f < 1` by `powf`; `exp(p ln w)` would lose `|p ln w|` ulps.
+/// `base^p` by squaring the integer part `n = floor(p)` when `|n| <= 1_048_576` and evaluating
+/// the fractional remainder `0 <= f < 1` via `frac(base, f)`.
+fn pow_sc_squaring<T: Real>(
+    base_sc: Sc<T>,
+    p: T,
+    frac: impl FnOnce(T) -> Sc<T>,
+    fallback: impl FnOnce() -> Sc<T>,
+) -> Sc<T> {
     let n = p.floor();
-    if w > T::zero() && w.is_finite() && n.abs() <= k(1_048_576.0) {
+    if base_sc.m > T::zero() && base_sc.m.is_finite() && n.abs() <= k(1_048_576.0) {
         let mut e = n.abs().approx_f64() as u64;
         let mut result = Sc::new(T::one());
-        let mut base = Sc::new(w);
+        let mut base = base_sc;
         while e > 0 {
             if e & 1 == 1 {
                 result = result.mul(base);
@@ -838,9 +1010,73 @@ pub(crate) fn pow_sc<T: Real>(w: T, p: T) -> Sc<T> {
             }
             .norm();
         }
-        return result.mul(Sc::new(w.powf(p - n)));
+        let f = p - n;
+        let rem = if f == T::zero() {
+            Sc::new(T::one())
+        } else {
+            frac(f)
+        };
+        return result.mul(rem);
     }
-    exp_sc(mul(p, ln(w)))
+    fallback()
+}
+
+/// `w^p` for `w > 0`, as a scaled number.
+pub(crate) fn pow_sc<T: Real>(w: T, p: T) -> Sc<T> {
+    if p == T::zero() || w == T::one() {
+        return Sc::new(T::one());
+    }
+    if T::epsilon() >= k(1e-20) {
+        let v = w.powf(p);
+        if v.is_finite() && v.abs() >= k(1e-300) {
+            return Sc::new(v);
+        }
+    }
+    // Near `w = 1` (`|ln w| <= 1`), `exp(p ln w)` loses `~ |p ln w|` ulps whereas repeated
+    // squaring accumulates `~ |p|` ulps.
+    if w >= k(1.0 / std::f64::consts::E) && w <= k(std::f64::consts::E) {
+        return exp_sc(mul(p, ln(w)));
+    }
+    pow_sc_squaring(
+        Sc::new(w),
+        p,
+        |f| {
+            if T::epsilon() < k(1e-20) {
+                exp_sc(mul(f, ln(w)))
+            } else {
+                Sc::new(w.powf(f))
+            }
+        },
+        || exp_sc(mul(p, ln(w))),
+    )
+}
+
+/// `ln(w)` for `w` given as a scaled number `m 2^e`.
+fn ln_sc<T: Real>(w: Sc<T>) -> T {
+    let w = w.norm();
+    if w.e == 0 {
+        ln(w.m)
+    } else {
+        ln(w.m) + mul(k::<T>(w.e as f64), T::LN_2())
+    }
+}
+
+/// `w^p` for `w > 0` given as a scaled number `m 2^e`, preserving full precision when `w` would
+/// be subnormal as a scalar.
+fn pow_sc_sc<T: Real>(w: Sc<T>, p: T) -> Sc<T> {
+    let w = w.norm();
+    if w.e.abs() < 900 {
+        return pow_sc(w.value(), p);
+    }
+    if p == T::zero() {
+        return Sc::new(T::one());
+    }
+    pow_sc_squaring(
+        w,
+        p,
+        |f| exp_sc(mul(f, ln_sc(w))),
+        || exp_sc(mul(p, ln_sc(w))),
+    )
 }
 
 /// `v = u - w` and its rounding error: the difference is `v.0 + v.1`.
@@ -1016,6 +1252,13 @@ fn spoils<T: Real>(low: T, c: T) -> bool {
     low != T::zero() && off_pole(c).is_some_and(|r| low.abs() > r.abs() * T::epsilon() * k(SPOILED))
 }
 
+/// Whether `c_ - v` rounds onto or too close to a non-positive integer (pole of `Γ`) for a
+/// plain `T` difference to retain its distance to the pole.
+fn diff_spoiled<T: Real>(c_: T, v: T) -> bool {
+    let d = difference(c_, v);
+    d.1 != T::zero() && off_pole(d.0).is_some_and(|r| d.1.abs() * k(256.0) > r.abs())
+}
+
 /// Rounding errors of a parameter that [`spoils`] accepts, in units of `epsilon`.
 const SPOILED: f64 = 8.0;
 
@@ -1056,14 +1299,15 @@ fn series_two<T: Real>(p: (T, T), q: (T, T), r: (T, T), z: T, lim: f64) -> Optio
     None
 }
 
-/// `2F1(a, b; c; z)` for `0 <= z < 1` with `w = 1 - z` given separately, as a scaled number and the
-/// largest cancellation ratio met, or `None` for the `f64` fallback.
-fn unit<T: Real>(v: Params<T>, z: T, w: T, lim: f64) -> Option<Sc<T>> {
+/// `2F1(a, b; c; z)` for `0 <= z < 1` with `w_sc = 1 - z` given as a scaled number, or `None`
+/// for the `f64` fallback.
+fn unit<T: Real>(v: Params<T>, z: T, w_sc: Sc<T>, lim: f64) -> Option<Sc<T>> {
+    let w = w_sc.value();
     let (a, b, c_) = (v.a.0, v.b.0, v.c);
+    let zero = T::zero();
     // Exact integers only: a difference that rounds to one is not a polynomial's parameter.
-    let is_nonpos_int = |p: T| {
-        is_nonpos_int(p) && !((p == a && v.a.1 != T::zero()) || (p == b && v.b.1 != T::zero()))
-    };
+    let is_nonpos_int =
+        |p: T| is_nonpos_int(p) && !((p == a && v.a.1 != zero) || (p == b && v.b.1 != zero));
     let spoiled = v.series_spoiled();
     let series_checked_z = |lim: f64| {
         if spoiled {
@@ -1086,15 +1330,45 @@ fn unit<T: Real>(v: Params<T>, z: T, w: T, lim: f64) -> Option<Sc<T>> {
         } else {
             (-b, v.a, v.ca)
         };
-        if z > half && m <= k(MAX_INTEGER_D) {
+        if z > half {
             // `1 - m - (c - b)`.
             let c2 = plus_low(difference(T::one() - m, c_other.0), -c_other.1);
-            if !(is_nonpos_int(c2.0) && c2.1 == T::zero() && c2.0 >= -m) {
-                // Scaled: `(c - b)_m / (c)_m` can pass the range of the type while the value does
-                // not (`2F1(2000.5, 1501.5; 1.5; -1e6)` after Pfaff: `10^484` times a tiny sum).
-                let pref = chu_vandermonde(m, c_other, c_);
-                if let Some(s) = series_two((-m, T::zero()), other, c2, w, lim) {
-                    return Some(s.mul(pref));
+            let pole_before_end = is_nonpos_int(c2.0) && c2.1 == zero && c2.0 > -m;
+            if pole_before_end
+                && !is_nonpos_int(c_)
+                && is_nonpos_int(c_other.0)
+                && c_other.1 == zero
+                && -c_other.0 < m
+            {
+                let d_e = v.d;
+                if let Some(inner) = unit(v.euler(), z, w_sc, lim) {
+                    let pow = if d_e.1 == zero {
+                        pow_sc_sc(w_sc, d_e.0)
+                    } else {
+                        pow_sc_sc(w_sc, d_e.0).mul(pow_sc_sc(w_sc, d_e.1))
+                    };
+                    return Some(pow.mul(inner));
+                }
+            }
+            if !pole_before_end {
+                let pref = if m <= k(MAX_INTEGER_D) {
+                    Some(chu_vandermonde(m, c_other, c_))
+                } else {
+                    chu_vandermonde_large(m, c_other, c_)
+                };
+                if let Some(pref) = pref {
+                    if c2.0 == -m && c2.1 == zero {
+                        // `(-m)_k / (-m)_k = 1` for all `0 <= k <= m`: sum `(other)_k / k! w^k`.
+                        if let Some(s) = poly_unit_denom_sum(m, other.0, w, lim) {
+                            return Some(s.mul(pref));
+                        }
+                    } else if m <= k(MAX_INTEGER_D) {
+                        if let Some(s) = series_two((-m, zero), other, c2, w, lim) {
+                            return Some(s.mul(pref));
+                        }
+                    } else if let Some(s) = series_poly_large(m, other.0, c2.0, c_, w, lim) {
+                        return Some(s.mul(pref));
+                    }
                 }
             }
         }
@@ -1117,9 +1391,9 @@ fn unit<T: Real>(v: Params<T>, z: T, w: T, lim: f64) -> Option<Sc<T>> {
     // within 0.1 of an integer, where the two terms of 15.8.4 cancel.
     let d = v.d.0;
     let dist = ((d - d.round()) + v.d.1).abs();
-    if a > T::zero()
-        && b > T::zero()
-        && c_ > T::zero()
+    if a > zero
+        && b > zero
+        && c_ > zero
         && z <= k(0.99)
         && (z <= k(0.92) || dist < k(0.1))
         && let Some(s) = series_checked_z(lim)
@@ -1133,7 +1407,7 @@ fn unit<T: Real>(v: Params<T>, z: T, w: T, lim: f64) -> Option<Sc<T>> {
     {
         return Some(s);
     }
-    if dist != T::zero() && !(na || nb) {
+    if dist != zero && !(na || nb) {
         // Next to an integer the two terms of DLMF 15.8.4 carry 1/sin(pi d) and cancel: the
         // direct series (|z| below 0.99, at most about 7,300 terms) does not.
         let zf = z.approx_f64();
@@ -1143,38 +1417,203 @@ fn unit<T: Real>(v: Params<T>, z: T, w: T, lim: f64) -> Option<Sc<T>> {
             return Some(s);
         }
     }
-    // Next to an integer the two terms of 15.8.4 carry 1/sin(pi d): they cancel by it, except with
-    // small parameters. Then the integer's formula, with a parameter moved by the distance.
-    if v.is_integer() {
-        return unit_at_integer(v, z, w, lim);
+    if v.off_integer() == zero || v.almost_integer() {
+        return unit_at_integer(v, z, w_sc, lim);
     }
-    unit_two_terms(v, w, lim).or_else(|| {
-        v.almost_integer()
-            .then(|| unit_at_integer(v, z, w, lim))
+    unit_two_terms(v, w_sc, lim).or_else(|| {
+        v.is_integer()
+            .then(|| unit_at_integer(v, z, w_sc, lim))
             .flatten()
     })
 }
 
+/// First-order adjustment `exp(Σ_num lo_i ψ(v_i) - Σ_den lo_j ψ(v_j))` for the low words
+/// dropped by [`gamma_quotient`] away from poles where [`shift_off_pole`] already carries them.
+fn gamma_low_corr<T: Real>(num: &[(T, T)], den: &[(T, T)]) -> Sc<T> {
+    let zero = T::zero();
+    let mut dl = zero;
+    for &(v, lo) in num {
+        if lo != zero && (v > zero || off_pole(v).is_none()) {
+            dl = dl + mul(lo, digamma(v));
+        }
+    }
+    for &(v, lo) in den {
+        if lo != zero && (v > zero || off_pole(v).is_none()) {
+            dl = dl - mul(lo, digamma(v));
+        }
+    }
+    if dl == zero {
+        Sc::new(T::one())
+    } else {
+        exp_sc(dl)
+    }
+}
+
+/// `(c_other)_m / (c_)_m` via [`gamma_quotient`] for large integer `m > MAX_INTEGER_D`.
+fn chu_vandermonde_large<T: Real>(m: T, c_other: (T, T), c_: T) -> Option<Sc<T>> {
+    let zero = T::zero();
+    let one = T::one();
+    let half = k::<T>(0.5);
+    if is_nonpos_int(c_other.0) && c_other.1 == zero && c_other.0 > -m {
+        return Some(Sc::zero());
+    }
+    if is_nonpos_int(c_) && c_ > -m {
+        return None;
+    }
+    let cm = plus_low(difference(c_other.0, -m), c_other.1);
+    let cm2 = difference(c_, -m);
+    if c_other.0 >= half && c_ >= half {
+        let corr = gamma_low_corr(&[cm], &[c_other, cm2]);
+        return Some(gamma_quotient(&[cm.0, c_], &[c_other.0, cm2.0]).mul(corr));
+    }
+    let mut num = Vec::with_capacity(4);
+    let mut den = Vec::with_capacity(4);
+    let mut num_p = Vec::with_capacity(4);
+    let mut den_p = Vec::with_capacity(4);
+    let mut factor = Sc::new(one);
+    let even_m = (m * half).fract() == zero;
+    let sinpi_cut = (T::epsilon().approx_f64() * 0.1).sqrt();
+    let sinpi_over_pi = |r: T| {
+        if r.abs().approx_f64() <= sinpi_cut {
+            Sc::new(r)
+        } else {
+            Sc::new(div(sinpi(r), T::PI()))
+        }
+    };
+    let sinpi_pair_over_pi = |x: (T, T)| {
+        let n = x.0.round();
+        let frac = (x.0 - n) + x.1;
+        let s = sinpi_over_pi(frac);
+        if (n * half).fract() == zero {
+            s
+        } else {
+            Sc { m: -s.m, e: s.e }
+        }
+    };
+    let one_minus_pair = |p: (T, T)| plus_low(difference(one, p.0), -p.1);
+    if c_other.0 >= half {
+        num.push(cm.0);
+        num_p.push(cm);
+        den.push(c_other.0);
+        den_p.push(c_other);
+    } else if cm.0 >= half {
+        let om = one_minus_pair(c_other);
+        num.push(cm.0);
+        num_p.push(cm);
+        num.push(om.0);
+        num_p.push(om);
+        factor = factor.mul(sinpi_pair_over_pi(c_other));
+    } else {
+        let om_co = one_minus_pair(c_other);
+        let om_cm = one_minus_pair(cm);
+        num.push(om_co.0);
+        num_p.push(om_co);
+        den.push(om_cm.0);
+        den_p.push(om_cm);
+        if !even_m {
+            factor.m = -factor.m;
+        }
+    }
+    if c_ >= half {
+        num.push(c_);
+        den.push(cm2.0);
+        den_p.push(cm2);
+    } else if cm2.0 >= half {
+        let om_c = difference(one, c_);
+        den.push(cm2.0);
+        den_p.push(cm2);
+        den.push(om_c.0);
+        den_p.push(om_c);
+        factor = factor.over(sinpi_over_pi(c_));
+    } else {
+        let om_c = difference(one, c_);
+        let om_cm2 = one_minus_pair(cm2);
+        den.push(om_c.0);
+        den_p.push(om_c);
+        num.push(om_cm2.0);
+        num_p.push(om_cm2);
+        if !even_m {
+            factor.m = -factor.m;
+        }
+    }
+    if !factor.m.is_finite() {
+        return None;
+    }
+    let corr = gamma_low_corr(&num_p, &den_p);
+    Some(gamma_quotient(&num, &den).mul(factor).mul(corr))
+}
+
+/// `Σ_{k=0}^m (other)_k / k! w^k` (the DLMF 15.8.7 sum when `c2 = -m`).
+fn poly_unit_denom_sum<T: Real>(m: T, other: T, w: T, lim: f64) -> Option<Sc<T>> {
+    let one = T::one();
+    let max_n = (m.approx_f64() as usize).min(80_000);
+    let past = (-other).approx_f64().max(0.0) + 2.0;
+    let r = ((one + w.abs()) * k(0.5)).max(k(0.6));
+    let tiny = T::epsilon() * k(1.0 / 256.0) * (one - r);
+    let (mut term, mut sum, mut abs) = (Sc::new(one), one, one);
+    for n in 0..max_n {
+        let nf = k::<T>(n as f64);
+        let p = other + nf;
+        if p == T::zero() {
+            break;
+        }
+        let ratio = term_ratio_sc(p, one, nf + one, one, w);
+        term = term.mul(ratio);
+        let tv = term.value();
+        sum = sum + tv;
+        abs = abs + tv.abs();
+        if !abs.is_finite() {
+            return None;
+        }
+        if (n as f64) > past && ratio.value().abs() <= r && tv.abs() <= tiny * sum.abs() {
+            return (abs.approx_f64() <= lim * sum.abs().approx_f64()).then(|| Sc::new(sum));
+        }
+        if n + 1 == max_n && (max_n as f64) < m.approx_f64() {
+            return None;
+        }
+    }
+    (abs.approx_f64() <= lim * sum.abs().approx_f64()).then(|| Sc::new(sum))
+}
+
+/// `2F1(-m, other; c2; w)` for `m > MAX_INTEGER_D` when convergence occurs long before `m`.
+fn series_poly_large<T: Real>(m: T, other: T, c2: T, c_: T, w: T, lim: f64) -> Option<Sc<T>> {
+    let mf = m.approx_f64();
+    let wf = w.approx_f64().abs();
+    let ok = (c2 < -m && other > T::zero())
+        || (mf * (other.abs().approx_f64() + mf) * wf < 0.5)
+        || (c2 < k::<T>(-200.0)
+            && (-c2).min(m).approx_f64() * (-wf.ln().min(0.0))
+                > 300.0
+                    + (2.0 * other.abs().approx_f64() + c_.abs().approx_f64()) * mf.ln().max(1.0));
+    if !ok {
+        return None;
+    }
+    let bound = ((mf * 0.25) as usize).min(MAX_TERMS);
+    let (s, canc) = gauss_series_sc_inner(other, -m, c2, w, bound, true, None)?;
+    (canc <= lim).then_some(s)
+}
+
 /// [`unit`] for `c - a - b` next to an integer, which it is moved to.
-fn unit_at_integer<T: Real>(given: Params<T>, z: T, w: T, lim: f64) -> Option<Sc<T>> {
+fn unit_at_integer<T: Real>(given: Params<T>, z: T, w_sc: Sc<T>, lim: f64) -> Option<Sc<T>> {
     let v = given.at_integer();
     let d = v.d.0;
     let s = if d >= T::zero() {
-        log_case(v.a, v.b, v.c, d, w, lim)?
+        log_case(v.a, v.b, v.c, d, w_sc, lim)?
     } else {
         // Euler's transformation (DLMF 15.8.1): 2F1(a, b; c; z) = w^d 2F1(c - a, c - b; c; z).
-        unit(v.euler(), z, w, lim)?.mul(pow_sc(w, d))
+        unit(v.euler(), z, w_sc, lim)?.mul(pow_sc_sc(w_sc, d))
     };
     // `w^a` belongs to the moved `a`.
     Some(if v.power_a && !v.moves_b {
-        s.mul(pow_sc(w, given.off_integer()))
+        s.mul(pow_sc_sc(w_sc, given.off_integer()))
     } else {
         s
     })
 }
 
 /// [`unit`] by DLMF 15.8.4, `c - a - b` not an integer.
-fn unit_two_terms<T: Real>(v: Params<T>, w: T, lim: f64) -> Option<Sc<T>> {
+fn unit_two_terms<T: Real>(v: Params<T>, w_sc: Sc<T>, lim: f64) -> Option<Sc<T>> {
+    let w = w_sc.value();
     let (a, b, c_) = (v.a.0, v.b.0, v.c);
     let d = v.d.0;
     let one_plus = |d: (T, T)| plus_low(difference(d.0, -T::one()), d.1);
@@ -1188,7 +1627,7 @@ fn unit_two_terms<T: Real>(v: Params<T>, w: T, lim: f64) -> Option<Sc<T>> {
         .mul(s1);
     let t2 = gamma_quotient_two(&[c_, mu], v.a, v.b)
         .scale(mf.recip())
-        .mul(pow_sc(w, d))
+        .mul(pow_sc_sc(w_sc, d))
         .mul(s2);
     // The two terms can cancel each other (with large parameters by far more than the
     // `1/sin(pi d)` they both carry): that cancellation multiplies their rounding errors too.
@@ -1284,13 +1723,14 @@ fn chu_vandermonde<T: Real>(m: T, cb: (T, T), c_: T) -> Sc<T> {
     v
 }
 
-/// The logarithmic case `c = a + b + m`, `m >= 0` an integer (DLMF 15.8.10, times `Γ(c)`), `w = 1 - z`.
+/// The logarithmic case `c = a + b + m`, `m >= 0` an integer (DLMF 15.8.10, times `Γ(c)`), `w_sc = 1 - z`.
 /// `None` where a part is not finite or the two parts and their terms cancel by more than `lim`.
 /// `a` and `b` in two parts.
-fn log_case<T: Real>(a: (T, T), b: (T, T), c_: T, m: T, w: T, lim: f64) -> Option<Sc<T>> {
+fn log_case<T: Real>(a: (T, T), b: (T, T), c_: T, m: T, w_sc: Sc<T>, lim: f64) -> Option<Sc<T>> {
     if m > k(MAX_INTEGER_D) {
         return None;
     }
+    let w = w_sc.value();
     let mi = m.approx_f64() as usize;
     let one = T::one();
     let eps = T::epsilon();
@@ -1326,7 +1766,7 @@ fn log_case<T: Real>(a: (T, T), b: (T, T), c_: T, m: T, w: T, lim: f64) -> Optio
     }
     // Second part: -(-1)^m Γ(c) / (Γ(a) Γ(b)) Σ_k u_k w^(k+m) (ln w - ψ(k+1) - ψ(k+m+1) + ψ(a+k+m) + ψ(b+k+m)),
     // u_k = (a+m)_k (b+m)_k / (k! (k+m)!).
-    let lw = ln(w);
+    let lw = ln_sc(w_sc);
     let mut psi_k1 = -c::<T>(super::tables::EULER_GAMMA); // ψ(1)
     let mut psi_km1 = psi_k1; // ψ(m+1) = ψ(1) + H_m
     for j in 1..=mi {
@@ -1340,7 +1780,7 @@ fn log_case<T: Real>(a: (T, T), b: (T, T), c_: T, m: T, w: T, lim: f64) -> Optio
     let mut psi_b = psi(bm);
     // u_0 w^m = w^m / m!: the `1 / m!` is in the Gamma quotient below (`m!` itself overflows from
     // `m = 171`, which zeroed every term of this sum; review of PR #115).
-    let wm = pow_sc(w, m);
+    let wm = pow_sc_sc(w_sc, m);
     let mut u = one; // times w^m / m! (kept in `coef`)
     let mut sum = T::zero();
     let mut sum_abs = T::zero();
@@ -1409,12 +1849,12 @@ fn below_one<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<T> {
 fn below_one_sc<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<Sc<T>> {
     let one = T::one();
     if x >= T::zero() {
-        let w = one - x;
-        return unit(Params::new(a, b, c_), x, w, lim);
+        return unit(Params::new(a, b, c_), x, Sc::new(one - x), lim);
     }
     // Pfaff (DLMF 15.8.1); keep the parameter that terminates a polynomial, else the smaller one.
     let sx = one - x; // 1 - x > 1
-    let w = div(one, sx);
+    let w_sc = Sc::new(one).over(Sc::new(sx));
+    let w = w_sc.value();
     let z = mul(-x, w);
     let keep_a = if is_nonpos_int(a) && is_nonpos_int(b) {
         // both terminate the series: the one nearer to zero does first (as in cephes)
@@ -1423,6 +1863,10 @@ fn below_one_sc<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<Sc<T>> {
         true
     } else if is_nonpos_int(b) {
         false
+    } else if z > k(0.99) {
+        // Past 0.99 `unit` always transforms to `w = 1 - z`; keeping the smaller |p| avoids
+        // multiplying `(1 - x)^(-p)` by `w^(q - p)` of huge opposite exponents.
+        a.abs() <= b.abs()
     } else {
         // `(a, c - b)` or `(b, c - a)` become the parameters: all positive gives a series without
         // cancellation, so avoid a negative one.
@@ -1434,7 +1878,7 @@ fn below_one_sc<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<Sc<T>> {
         }
     };
     let (p, q) = if keep_a { (a, b) } else { (b, a) };
-    let s = unit(Params::pfaff(p, q, c_), z, w, lim)?;
+    let s = unit(Params::pfaff(p, q, c_), z, w_sc, lim)?;
     let pref = one_minus_pow(x, -p);
     Some(pref.mul(s))
 }
@@ -1485,7 +1929,7 @@ pub(crate) fn hyp2f1_small_c_term_f64(a: f64, b: f64, c_: f64, x: f64) -> f64 {
 pub(crate) fn is_one_for_tiny<T: Real>(a: T, b: T, c_: T) -> bool {
     let tiny = |v: T| v.abs().approx_f64() < 2.0_f64.powi(-300);
     let mild = |v: T| tiny(v) || (v >= T::zero() && v <= c_);
-    c_ >= k(crate::xsf::hyp_f64::SMALL_C) && ((tiny(a) && mild(b)) || (tiny(b) && mild(a)))
+    c_ >= k(2.0_f64.powi(-100)) && ((tiny(a) && mild(b)) || (tiny(b) && mild(a)))
 }
 
 /// `f(p) = 1 + p g`, the value of `2F1` for a parameter `p` so small that it is linear in it, from a
@@ -1568,7 +2012,7 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
     {
         return v;
     }
-    if x < one && c_.abs() >= k(crate::xsf::hyp_f64::SMALL_C) && !is_nonpos_int(c_) {
+    if x < one && c_.abs() >= k(2.0_f64.powi(-100)) && !is_nonpos_int(c_) {
         if is_one_for_tiny(a, b, c_) {
             return one;
         }
@@ -1683,7 +2127,7 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
             return v;
         }
         // An intermediate number left the range, or the value does: its sign from the scaled sum.
-        return match gauss_series_sc(a, b, c_, x) {
+        return match gauss_series_sc_inner(a, b, c_, x, MAX_TERMS, false, Some(1030)) {
             Some((s, lost)) if lost <= LAST_LOSS => s.value(),
             _ => v,
         };
@@ -1714,16 +2158,23 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
             // Chu–Vandermonde (DLMF 15.4.24): (c - b)_m / (c)_m, scaled (the partial products of
             // `2F1(-2000, -600.25; -1200.5; 1) = 2.4e53` underflow).
             let (m, other) = terminating(a, b);
-            if m > k(MAX_INTEGER_D * 10.0) {
-                return f64_kernel();
+            if m <= k(MAX_INTEGER_D) {
+                return chu_vandermonde(m, difference(c_, other), c_).value();
             }
-            return chu_vandermonde(m, difference(c_, other), c_).value();
+            if m <= k(1e9)
+                && let Some(v) = chu_vandermonde_large(m, difference(c_, other), c_)
+            {
+                return v.value();
+            }
+            return f64_kernel();
         }
-        let d = c_ - a - b;
-        if d <= zero {
+        let v = Params::new(a, b, c_);
+        if v.d.0 < zero || (v.d.0 == zero && v.d.1 <= zero) {
             return T::infinity();
         }
-        return gamma_quotient(&[c_, d], &[c_ - a, c_ - b]).value();
+        return gamma_quotient_two(&[c_, v.d.0], v.ca, v.cb)
+            .mul(gamma_low_corr(&[v.d], &[v.ca, v.cb]))
+            .value();
     }
     // x < 1.
     if b == c_ && !is_nonpos_int(c_) {
@@ -1779,6 +2230,46 @@ pub(crate) fn hyp2f1<T: Real>(a: T, b: T, c_: T, x: T) -> T {
     last_round(a, b, c_, x, &mut direct, &series, integrated).unwrap_or_else(f64_kernel)
 }
 
+/// Asymptotic `1 / (1 - x)` expansion (DLMF 15.8.4 `t1`) for `x < 0` and large `b - a > 200`
+/// where `w^(b - a)` is far below the working precision (`< 2^-300` times `t1`).
+fn large_b_asymptotic<T: Real>(a: T, b: T, c_: T, x: T, lim: f64) -> Option<T> {
+    if x >= T::zero() || is_nonpos_int(c_) {
+        return None;
+    }
+    let (p, q) = if a <= b { (a, b) } else { (b, a) };
+    let v = Params::pfaff(p, q, c_);
+    let df = v.d.0.approx_f64();
+    if q <= k(200.0) || df <= 200.0 {
+        return None;
+    }
+    let bound_f = if c_ < q {
+        ((q - c_).approx_f64() * 0.25).min(df * 0.25)
+    } else {
+        df * 0.25
+    };
+    if bound_f < 200.0 {
+        return None;
+    }
+    let neg_ln_w = (-x.approx_f64()).ln_1p();
+    if df * neg_ln_w
+        <= 300.0 + (2.0 * p.abs().approx_f64() + c_.abs().approx_f64()) * df.ln().max(1.0)
+    {
+        return None;
+    }
+    let w = div(T::one(), T::one() - x);
+    let one_plus_minus_d = plus_low(difference(-v.d.0, -T::one()), -v.d.1);
+    let bound = (bound_f as usize).min(MAX_TERMS);
+    let (s1, canc) = gauss_series_sc_inner(v.a.0, v.b.0, one_plus_minus_d.0, w, bound, true, None)?;
+    if canc.is_nan() || canc > lim {
+        return None;
+    }
+    let gq = gamma_quotient_two(&[c_, v.d.0], v.ca, v.cb);
+    let om = one_minus_pow(x, -p);
+    let pref = om.mul(gq);
+    let res = pref.mul(s1).value();
+    (!res.is_nan()).then_some(res)
+}
+
 /// Where every algorithm lost more than [`Pass::Strict`] allows: a short [`PreciseSeries`], the same
 /// algorithms with [`Pass::Last`] (`integrated` is the value of [`ode_with_loss`]), a long one.
 fn last_round<T: Real>(
@@ -1792,16 +2283,33 @@ fn last_round<T: Real>(
 ) -> Option<T> {
     let bits = -T::epsilon().approx_f64().log2();
     let as_f64 = f64::EPSILON / T::epsilon().approx_f64();
+    let zero = T::zero();
     series
         .with_bits(SHORT)
         .or_else(|| by_recurrence(a, b, c_, x, Pass::Last))
         .or_else(|| by_c_or_series(a, b, c_, x, direct, Pass::Last))
+        .or_else(|| large_b_asymptotic(a, b, c_, x, LAST_LOSS))
         .or_else(|| {
             integrated
                 .filter(|&(_, lost)| lost <= bits - keep_bits::<T>())
                 .map(|(v, _)| v)
         })
         .or_else(|| series.with_bits(f64::INFINITY))
+        .or_else(|| {
+            direct
+                .pick_slow(LAST_LOSS)
+                .map(|v| v.value())
+                .filter(|v| !v.is_nan())
+        })
+        .or_else(|| {
+            (a > zero && b > zero && c_ > zero && x > zero && x < T::one())
+                .then(|| {
+                    gauss_series_sc_inner(a, b, c_, x, MAX_TERMS, false, Some(1030))
+                        .map(|(s, _)| s.value())
+                })
+                .flatten()
+                .filter(|v| !v.is_nan())
+        })
         // For a type more precise than f64: still at least the digits of the f64 kernel.
         .or_else(|| {
             (as_f64 > 1.0)
@@ -1821,7 +2329,7 @@ fn by_recurrence<T: Real>(a: T, b: T, c_: T, x: T, pass: Pass) -> Option<T> {
     // Euler's form (DLMF 15.8.1) for `0 < x < 1`: a negative `a` with a large positive `b` becomes a
     // positive `c - a` and a negative `c - b`, whose recurrence starts from series without
     // cancellation; the factor `(1 - x)^(c - a - b)` carries the exponential decay of `F`.
-    if x <= T::zero() {
+    if x <= T::zero() || diff_spoiled(c_, a) || diff_spoiled(c_, b) {
         return None;
     }
     let v = negative_parameter_recurrence_sc(c_ - a, c_ - b, c_, x, pass)?;
@@ -1857,14 +2365,27 @@ const TINY_C: f64 = 5.527147875260445e-76; // 2^-250
 /// the wrong sign for `a b x / c < 0`.
 fn tiny_c<T: Real>(a: T, b: T, c_: T, x: T) -> Option<T> {
     let one = T::one();
+    let zero = T::zero();
     let two = k::<T>(2.0);
-    let plain = hyp2f1(a + one, b + one, two, x);
-    let f = if (1e-270..1e270).contains(&plain.abs().approx_f64()) {
-        Sc::new(plain)
+    let (a1, la) = difference(one, -a);
+    let (b1, lb) = difference(one, -b);
+    let f = if (a1 == two && la != zero) || (b1 == two && lb != zero) {
+        // Adding 1 rounded `a` or `b` onto `c = 2`, hiding `1 - a` or `1 - b`. Euler's
+        // transformation (DLMF 15.8.1) evaluates `(1 - x)^(-a - b) 2F1(1 - a, 1 - b; 2; x)`
+        // without adding 1.
+        let e1 = one_minus_pow(x, -a);
+        let e2 = one_minus_pow(x, -b);
+        e1.mul(e2)
+            .mul(below_one_sc(one - a, one - b, two, x, LAST_LOSS)?)
     } else {
-        // Out of the range, or short of digits: `2F1(2, 2; 2; -1e300)`.
-        let scaled = below_one_sc(a + one, b + one, two, x, SERIES_LOSS);
-        scaled.or_else(|| plain.is_infinite().then(|| Sc::new(plain)))?
+        let plain = hyp2f1(a + one, b + one, two, x);
+        if (1e-270..1e270).contains(&plain.abs().approx_f64()) {
+            Sc::new(plain)
+        } else {
+            // Out of the range, or short of digits: `2F1(2, 2; 2; -1e300)`.
+            let scaled = below_one_sc(a + one, b + one, two, x, SERIES_LOSS);
+            scaled.or_else(|| plain.is_infinite().then(|| Sc::new(plain)))?
+        }
     };
     let h0 = f.scale(a).scale(b).scale(x);
     let hf = h0.value_rel(Sc::new(one));

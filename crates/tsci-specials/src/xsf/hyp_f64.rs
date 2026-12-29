@@ -79,7 +79,7 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
     if x == 0.0 || ((a == 0.0 || b == 0.0) && c != 0.0) {
         return 1.0;
     }
-    if x < 1.0 && c.abs() >= SMALL_C && !nonpos_int(c) {
+    if x < 1.0 && c.abs() >= 2.0_f64.powi(-100) && !nonpos_int(c) {
         if generic::hyp2f1::is_one_for_tiny(a, b, c) {
             return 1.0;
         }
@@ -129,6 +129,11 @@ pub(crate) fn hyp2f1_f64(a: f64, b: f64, c: f64, x: f64) -> f64 {
         // (`hyp2f1(9.921, 11.276, 19.033, -2.158)`), and with parameters of any sign 5% of 693 with
         // `-1 < x < 0.9` (#137; by 48% at `hyp2f1(-30.5, -5.5, 40.5, -1.25)`). With positive
         // parameters none of 775 points with `-1 < x < 0` did.
+        return generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
+    }
+    if a.abs().min(b.abs()) < 1e-12 {
+        // xsf's `hys2f1` breaks at `k = 0` when `|a * b * x / c| <= MACHEP`, even if subsequent
+        // terms grow past `1` (`hyp2f1(1e-17, 20, 1, 0.9.next_down()) = 6.8845`, #367).
         return generic::hyp2f1::hyp2f1::<f64>(a, b, c, x);
     }
     let v = hyp2f1::hyp2f1(a, b, c, x);
