@@ -9,16 +9,24 @@
 //! `(n!)^2 P_n = sum_m [n! / (n - m)!] [prod_(i<m) (alpha + n - i) w] [n! / m!] [prod_(i>m) (beta + i) z]`,
 //!
 //! `z = (x - 1)/2`, `w = (x + 1)/2`, and every floating-point number is an integer times a power of 2. So the
-//! sum is formed in integer arithmetic. Only its value is rounded.
+//! sum is formed in integer arithmetic. After each step only a number of leading limbs is kept, with a
+//! bound of the error. If the bound is not small compared with the result, the number is doubled, at the
+//! latest until nothing is dropped.
 
+use super::div;
 use super::orthogonal::Sc;
 use super::orthogonal_real::normalized;
 use crate::real::{k, Real};
 use std::cmp::Ordering;
 
-/// Largest degree of [`jacobi`]. The time is proportional to its square and, for tiny offsets, to the
-/// square of their number of bits.
-pub(super) const DEGREE_MAX: i64 = 128;
+/// Largest number of products of two limbs in one evaluation (a few tenths of a second).
+const WORK_MAX: f64 = (1_u64 << 28) as f64;
+
+/// The first number of limbs.
+const LIMBS: usize = 4;
+
+/// Bits of the result that the error bound must leave.
+const ACCURATE: f64 = 112.0;
 
 /// How close to a negative integer a parameter must be for [`jacobi`].
 const NEXT: f64 = 1.0 / 1024.0;
@@ -150,6 +158,30 @@ impl Exact {
         )
     }
 
+    /// The binary logarithm of the size, from above.
+    fn log2(&self) -> f64 {
+        let Some(&top) = self.limbs.last() else {
+            return f64::NEG_INFINITY;
+        };
+        let next = self.limb(self.end() - 2);
+        let top = top as f64 + next as f64 * 2.0_f64.powi(-64);
+        64.0 * (self.end() - 1) as f64 + top.log2() + ROUNDING
+    }
+
+    /// The leading `limbs` limbs, and an upper bound of the logarithm of the rest.
+    fn leading(mut self, limbs: usize) -> (Self, f64) {
+        if self.limbs.len() <= limbs {
+            return (self, f64::NEG_INFINITY);
+        }
+        let drop = self.limbs.len() - limbs;
+        let start = self.exponent + drop as i64;
+        self.limbs.drain(..drop);
+        (
+            Self::new(self.negative, self.limbs, start),
+            64.0 * start as f64,
+        )
+    }
+
     /// The value rounded to `T`, from the last three limbs: at least 129 bits.
     fn rounded<T: Real>(&self) -> Sc<T> {
         let half = k::<T>(4_294_967_296.0);
@@ -184,6 +216,48 @@ impl Exact {
     }
 }
 
+/// Added to a logarithm for its rounding errors.
+const ROUNDING: f64 = 1e-6;
+
+/// An upper bound of `log2(2^a + 2^b)`.
+fn log2_sum(a: f64, b: f64) -> f64 {
+    let (a, b) = (a.max(b), a.min(b));
+    if b == f64::NEG_INFINITY {
+        return a;
+    }
+    a + (b - a).exp2().ln_1p() / std::f64::consts::LN_2 + ROUNDING
+}
+
+/// The leading limbs of a number, with an upper bound of the logarithm of the error.
+#[derive(Clone)]
+struct Approximate {
+    value: Exact,
+    error: f64,
+}
+
+impl Approximate {
+    fn leading(value: Exact, error: f64, limbs: usize) -> Self {
+        let (value, dropped) = value.leading(limbs);
+        Approximate {
+            value,
+            error: log2_sum(error, dropped),
+        }
+    }
+
+    fn times(&self, factor: &Self, limbs: usize) -> Self {
+        // `(v + e) (f + g) - v f = e (f + g) + v g`
+        let size = log2_sum(factor.value.log2(), factor.error);
+        let error = log2_sum(self.error + size, self.value.log2() + factor.error);
+        // Two numbers of at most `limbs` limbs.
+        Self::leading(self.value.times(&factor.value), error, limbs)
+    }
+
+    fn plus(&self, other: &Self, limbs: usize) -> Self {
+        let error = log2_sum(self.error, other.error);
+        Self::leading(self.value.plus(&other.value), error, limbs)
+    }
+}
+
 /// Whether a parameter is next to or at an integer in `[-n, -1]`. With [`has_offset`] a cheap test before
 /// [`jacobi`].
 pub(super) fn may_apply<T: Real>(n: i64, alpha: T, beta: T) -> bool {
@@ -209,13 +283,15 @@ pub(super) fn multiple_of_half<T: Real>(a: T) -> bool {
 
 /// `P_n^(alpha,beta)(x)` with `z2 = x - 1`, `w2 = x + 1`, correct to the precision of `T`, where one parameter
 /// is next to an integer in `[-n, -1]`, and one of them or `x` is next to a multiple of 1/2 without being
-/// equal to it. The other methods may lose that offset. `None` for other arguments.
+/// equal to it. The other methods may lose that offset. `None` for other arguments. Below `2^smallest` the
+/// result has only a small absolute error. NaN where the value cannot be resolved with [`WORK_MAX`].
 pub(super) fn jacobi<T: Real>(
     n: i64,
     alpha: &Exact,
     beta: &Exact,
     z2: &Exact,
     w2: &Exact,
+    smallest: f64,
 ) -> Option<Sc<T>> {
     let offsets = [alpha.offset(), beta.offset()];
     let negative =
@@ -224,23 +300,56 @@ pub(super) fn jacobi<T: Real>(
     if !offsets.iter().any(negative) || !(offsets.iter().any(beside) || beside(&z2.offset())) {
         return None;
     }
+    // `(n!)^2 2^n`
+    let exactly = |value: Exact| Approximate::leading(value, f64::NEG_INFINITY, LIMBS);
+    let mut scale = exactly(Exact::word(1.0));
+    for m in 1..=n {
+        let m = Exact::word(m as f64);
+        scale = scale.times(&exactly(m.times(&m)), LIMBS);
+    }
+    let size = scale.value.log2() + n as f64;
+    let widest = [alpha, beta, z2, w2]
+        .into_iter()
+        .filter(|a| !a.limbs.is_empty())
+        .map(|a| (a.end().max(1) - a.exponent.min(0)) as usize)
+        .max()
+        .unwrap_or(1);
+    let mut limbs = LIMBS;
+    loop {
+        let p = sum(n, [alpha, beta, z2, w2], limbs);
+        let error = p.error - size;
+        if p.value.log2() - p.error > ACCURATE || error < smallest {
+            let (p, scale) = (p.value.rounded::<T>(), scale.value.rounded::<T>());
+            return Some(normalized(Sc {
+                m: div(p.m, scale.m),
+                e: p.e - scale.e - n,
+            }));
+        }
+        limbs *= 2;
+        if 4.0 * n as f64 * limbs as f64 * limbs.min(widest) as f64 > WORK_MAX {
+            return Some(Sc { m: T::nan(), e: 0 });
+        }
+    }
+}
+
+/// `(n!)^2 2^n P_n` with `limbs` limbs.
+fn sum(n: i64, [alpha, beta, z2, w2]: [&Exact; 4], limbs: usize) -> Approximate {
+    let leading = |value: Exact| Approximate::leading(value, f64::NEG_INFINITY, limbs);
     // `p` is the sum up to the term `m`, a multiple of the factors with `z2` that follow, and `t` the factors
     // of that term without `beta`.
-    let mut p = Exact::word(1.0);
+    let mut p = leading(Exact::word(1.0));
     let mut t = p.clone();
     for m in 1..=n {
         let (i, m) = (Exact::word((n - m + 1) as f64), Exact::word(m as f64));
-        t = t.times(&alpha.plus(&i)).times(&w2.times(&i));
-        p = p.times(&beta.plus(&m)).times(&z2.times(&m)).plus(&t);
+        t = t
+            .times(&leading(alpha.plus(&i)), limbs)
+            .times(&leading(w2.times(&i)), limbs);
+        p = p
+            .times(&leading(beta.plus(&m)), limbs)
+            .times(&leading(z2.times(&m)), limbs)
+            .plus(&t, limbs);
     }
-    let mut r = p.rounded();
-    r.e -= n;
-    for m in 1..=n {
-        let m = k::<T>(m as f64);
-        r = normalized(r);
-        r.m = r.m / (m * m);
-    }
-    Some(normalized(r))
+    p
 }
 
 #[cfg(test)]

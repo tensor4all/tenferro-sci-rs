@@ -26,7 +26,7 @@
 //! The Gegenbauer recurrence is unstable for `a < -1/2`. Those parameters, all Jacobi polynomials,
 //! and in `f64` the Laguerre polynomials take [`orthogonal_integer`](super::orthogonal_integer).
 
-use super::jacobi_exact::{self, Exact, DEGREE_MAX};
+use super::jacobi_exact::{self, Exact};
 use super::orthogonal_real::{normalized, product};
 use super::{ldexp, mul, orthogonal_integer};
 use crate::real::{k, Real, Strategy};
@@ -133,35 +133,8 @@ fn positive_zero<T: Real>(x: T) -> T {
     }
 }
 
-/// `f(arguments)`, or NaN if one of the arguments differs from an ordinary number by less than `2^-200` and
-/// that decides the result: `f` may have lost such an offset. For Jacobi polynomials next to a negative
-/// integer parameter, above the degree of [`jacobi_exact`].
-fn resolved<T: Real>(arguments: [T; 3], f: impl Fn([T; 3]) -> Sc<T>) -> Sc<T> {
-    let nan = Sc { m: T::nan(), e: 0 };
-    let r = f(arguments);
-    for i in 0..arguments.len() {
-        let hi = k::<T>(arguments[i].approx_f64());
-        let tiny = |v: T| v.approx_f64().abs() < 2.0_f64.powi(-200);
-        let ordinary = if tiny(hi) { T::zero() } else { hi };
-        let offset = arguments[i] - ordinary;
-        if offset == T::zero() || !tiny(offset) {
-            continue;
-        }
-        let mut without = arguments;
-        without[i] = ordinary;
-        let r0 = f(without);
-        if r.m == T::zero() {
-            return nan;
-        }
-        let shift = (r0.e - r.e).clamp(-3000, 3000) as i32;
-        let ratio = ldexp(super::div(r0.m, r.m), shift);
-        let change = (ratio - T::one()).approx_f64().abs();
-        if change.is_nan() || change > 2.0_f64.powi(-60) {
-            return nan;
-        }
-    }
-    r
-}
+/// The binary logarithm of an error that does not change a rounded `f64` or low word.
+const SMALLEST: f64 = -1085.0;
 
 /// `P_n^(α,β)(x)`.
 pub(crate) fn jacobi<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
@@ -169,25 +142,24 @@ pub(crate) fn jacobi<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
     let near = jacobi_exact::may_apply(n, alpha, beta)
         && arguments.into_iter().any(jacobi_exact::has_offset)
         && arguments.into_iter().all(|v| v.approx_f64().is_finite());
-    if near && n <= DEGREE_MAX {
+    if near {
         let (x, one) = (Exact::of(x), Exact::word(1.0));
         let (z2, w2) = (x.minus(&one), x.plus(&one));
         let (a, b) = (Exact::of(alpha), Exact::of(beta));
-        if let Some(r) = jacobi_exact::jacobi::<T>(n, &a, &b, &z2, &w2) {
-            return positive_zero(r.value());
+        if let Some(r) = jacobi_exact::jacobi::<T>(n, &a, &b, &z2, &w2, SMALLEST) {
+            if !r.m.is_nan() {
+                return positive_zero(r.value());
+            }
+            let q = orthogonal_integer::Parameters::new(alpha, beta);
+            let (z, w) = super::orthogonal_real::halves(arguments[2]);
+            return orthogonal_integer::jacobi_confirmed(n, q, arguments[2], z, w).value();
         }
     }
-    let polynomial = |[alpha, beta, x]: [T; 3]| {
-        let q = orthogonal_integer::Parameters::new(alpha, beta);
+    let q = orthogonal_integer::Parameters::new(alpha, beta);
+    let eval = |x: T| {
         let (z, w) = super::orthogonal_real::halves(x);
-        orthogonal_integer::jacobi(n, q, x, z, w)
+        positive_zero(orthogonal_integer::jacobi(n, q, x, z, w).value())
     };
-    // At the ends there is only one term, and for `α = β` a small `x` is kept.
-    let small = |x: T| x.abs().approx_f64() < 0.25;
-    if near && x.abs() != T::one() && !(alpha == beta && small(x)) {
-        return positive_zero(resolved(arguments, polynomial).value());
-    }
-    let eval = |x: T| positive_zero(polynomial([alpha, beta, x]).value());
     resolve(eval(x), x, n, eval)
 }
 
@@ -201,7 +173,7 @@ pub(crate) fn sh_jacobi<T: Real>(n: i64, p: T, q: T, x: T) -> T {
         && !arguments.into_iter().all(jacobi_exact::multiple_of_half)
         && arguments.into_iter().all(|v| v.approx_f64().is_finite());
     let exact = || {
-        if !near || n > DEGREE_MAX {
+        if !near {
             return None;
         }
         let (p, q, x) = (Exact::of(p), Exact::of(q), Exact::of(x));
@@ -209,20 +181,20 @@ pub(crate) fn sh_jacobi<T: Real>(n: i64, p: T, q: T, x: T) -> T {
         let w2 = x.plus(&x);
         let z2 = w2.minus(&Exact::word(2.0));
         let (alpha, beta) = (p.minus(&q), q.minus(&Exact::word(1.0)));
-        jacobi_exact::jacobi::<T>(n, &alpha, &beta, &z2, &w2)
+        // Relative to the divisor, which may be 0.
+        let size = normalized(den).m.approx_f64().abs().log2() + normalized(den).e as f64;
+        let smallest = SMALLEST + size.max(-3000.0);
+        jacobi_exact::jacobi::<T>(n, &alpha, &beta, &z2, &w2, smallest)
     };
-    let polynomial = |[p, q, x]: [T; 3]| {
-        let parameters = orthogonal_integer::Parameters::shifted(p, q);
-        let y = two::<T>() * x - one;
-        orthogonal_integer::jacobi(n, parameters, y, one - x, x)
-    };
-    let num = exact().unwrap_or_else(|| {
-        if near && x != one && x != T::zero() {
-            resolved(arguments, polynomial)
-        } else {
-            polynomial(arguments)
+    let parameters = orthogonal_integer::Parameters::shifted(p, q);
+    let y = two::<T>() * x - one;
+    let num = match exact() {
+        None => orthogonal_integer::jacobi(n, parameters, y, one - x, x),
+        Some(r) if r.m.is_nan() => {
+            orthogonal_integer::jacobi_confirmed(n, parameters, y, one - x, x)
         }
-    });
+        Some(r) => r,
+    };
     Sc {
         m: super::div(num.m, den.m),
         e: num.e - den.e,

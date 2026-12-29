@@ -29,8 +29,8 @@ where the implementation has a distance exactly:
 - the shifted Jacobi polynomial: the parameters are `p - q` and `q - 1`, whose
   own rounding is `eps max(|p|, |q|)`.
 
-Next to negative integers the Jacobi polynomials are evaluated without rounding errors up to degree
-128, however small the distance is. The references of `exact_rows` are rational numbers, the arguments
+Next to negative integers the Jacobi polynomials are evaluated with a bound of the error, however small
+the distance is. The references of `exact_rows` are rational numbers, the arguments
 are taken as exact (`kappa = 0`), and an argument with a low word is written `hi:lo` (`Df64` only).
 
 Columns: function, n, a1, a2, a3 (unused empty), ref_hi, ref_lo, tol_f64,
@@ -359,6 +359,10 @@ def exact_rows():
         *((32, (-31.0, i * t), (-65.0, j * t), (3.0, l * t)) for i, j, l in ((0, 1, 1), (0, 1, -1), (0, 1, 4), (1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, 3, 2))),
         *((32, (-65.0, j * t), (-31.0, i * t), (-3.0, l * t)) for i, j, l in ((0, 1, 1), (1, 0, 0), (0, 0, -1))),
         (128, (-126.0, t), (-254.0, 0.0), (3.0, 0.0)), (127, (-126.0, 0.0), (-256.0, -t), (3.0, 3 * t)),
+        # High degrees: the offset decides the value, or it is identically zero.
+        (130, (-1.0, 0.0), (1.0, 2.0**-201), (0.0, 0.0)), (129, (-100.0, 0.0), (-100.0, 0.0), (0.5, 2.0**-201)), (129, (-100.0, d), (-100.0, -d), (0.5, 0.0)),
+        (138, (-135.0, 2.0**-900), (-134.0, 2.0**-560), (-3.0, 0.0)), (300, (-150.0, t), (-150.0, -t), (2.0**-201, 0.0)), (1000, (-3.0, d), (2.5, 0.0), (0.3, 0.0)),
+        (165, (164.0, 0.0), (-164.0, -(2.0**-454)), (0.0, 0.0)), (257, (-200.0, d), (-3.0, 0.0), (0.0, 0.0)),
         # Without low words, for f64.
         *((n, (a, 0.0), (b, 0.0), (x, 0.0)) for n, a, b, x in (
             (2, -2 + 2.0**-51, -2 - 2.0**-51, 0.0), (2, -1 + 2.0**-52, 5.0, 0.5), (34, -33 + 2.0**-36, -33 - 2.0**-36, 0.0),

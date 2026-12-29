@@ -17,9 +17,8 @@
 //!   degree is proportional to `x`. A parameter that is a negative integer `-k`
 //!   with `k <= n` is reduced first by
 //!   `C(n, k) P_n^(-k,b)(x) = C(n + b, k) ((x - 1)/2)^k P_(n-k)^(k,b)(x)`
-//!   (Szego, Orthogonal Polynomials, 4.22.2), and by its mirror image for `beta`. For a parameter that
-//!   differs from `-k` only by a tiny low word, the terms proportional to that difference are added; up to
-//!   degree 128 [`jacobi_exact`](super::jacobi_exact) replaces this, also for larger differences.
+//!   (Szego, Orthogonal Polynomials, 4.22.2), and by its mirror image for `beta`. Next to an
+//!   integer the sums of [`jacobi_exact`](super::jacobi_exact) are used before.
 //!
 //! The argument of the Jacobi polynomials is `x` with the pair `z = (1 - x)/2`, `w = (1 + x)/2`. Next to
 //! `x = 0`, and for parameters above `-1` (`-1/2` for Gegenbauer), the recurrence in `x` itself is used.
@@ -145,17 +144,6 @@ fn binom_ratio_power<T: Real>(n: i64, q: Parameters<T>, m: i64, f: T) -> Sc<T> {
 fn negative_integer<T: Real>(a: T, n: i64) -> Option<i64> {
     let af = a.approx_f64();
     (a <= -T::one() && a == a.floor() && -af <= n as f64).then_some(-af as i64)
-}
-
-/// `(m, a + m)` if `a` differs from the negative integer `-m`, `m <= n`, by less than `2^-300`. Only the
-/// low word of a double-double can hold such a difference.
-fn next_to_negative_integer<T: Real>(a: T, n: i64) -> Option<(i64, T)> {
-    let af = a.approx_f64();
-    if !(af <= -1.0 && -af <= n as f64 && af == af.floor()) {
-        return None;
-    }
-    let d = a - k::<T>(af);
-    (d != T::zero() && d.approx_f64().abs() < 2.0_f64.powi(-300)).then_some((-af as i64, d))
 }
 
 /// The polynomial `2F1(-n, b; c; z)` for `z <= w = 1 - z`, where `c` is not an integer in
@@ -354,17 +342,6 @@ impl<T: Real> Parameters<T> {
         }
     }
 
-    /// The parameters `alpha - d`, `beta + d`, for a tiny `d`; `alpha - d` is an integer.
-    fn moved(self, d: T) -> Self {
-        let (alpha, beta) = (k::<T>(self.values.0.approx_f64()), self.values.1 + d);
-        Parameters {
-            alpha: alpha * self.unit,
-            beta: beta * self.unit,
-            values: (alpha, beta),
-            ..self
-        }
-    }
-
     /// `C(n + alpha, n)`
     fn binom(self, n: i64) -> Sc<T> {
         let (one, a1) = (T::one(), self.alpha + self.unit);
@@ -496,52 +473,6 @@ fn jacobi_at_integer<T: Real>(n: i64, q: Parameters<T>, m: i64, x: T, z: T, w: T
     product(binom_ratio_power(n, q, m, -z), r)
 }
 
-/// [`jacobi`] for `alpha = d - m` with `m <= n` and a tiny `d`. In DLMF 18.5.7 the terms below `z^m` are
-/// proportional to `d`. The others give the polynomial at `d = 0` with the same `alpha + beta`, up to
-/// a relative `O(d)`. The recurrences and the other sums would divide by `d`. NaN where these parts
-/// cancel. (Up to a moderate degree [`jacobi_exact`](super::jacobi_exact) is used instead.)
-fn jacobi_next_to_integer<T: Real>(
-    n: i64,
-    q: Parameters<T>,
-    m: i64,
-    d: T,
-    x: T,
-    z: T,
-    w: T,
-) -> Sc<T> {
-    let (one, nt, mt, u) = (T::one(), k::<T>(n as f64), k::<T>(m as f64), q.unit);
-    // `C(n + alpha, n) = (-1)^(m-1) d / (m C(n, m))`
-    let c = binom_degree(mt, k::<T>((n - m + 1) as f64));
-    let first = product(
-        normalized(Sc { m: d, e: 0 }),
-        normalized(Sc {
-            m: one / mul(mt, c.m),
-            e: -c.e,
-        }),
-    );
-    let b = (nt - one) * u + q.sum2;
-    let below = Sum::new(
-        alternate(m - 1, first),
-        m - 1,
-        |j| {
-            let mut r = quotient(&[j - nt, b + j * u, z], &[j + one, j + one - mt]);
-            r.e += q.shift;
-            r
-        },
-        Some,
-    );
-    let rest = jacobi_at_integer(n, q.moved(d), m, x, z, w);
-    let r = sum(below.f, rest);
-    // At `z = 0` only the first term is not zero. Elsewhere the value is of the order of the terms
-    // neglected here if the rest vanishes or cancels.
-    let (r1, rest) = (normalized(r), normalized(rest));
-    let cancels = rest.m == T::zero() || r1.m == T::zero() || r1.e < rest.e - 60;
-    if z != T::zero() && cancels {
-        return Sc { m: T::nan(), e: 0 };
-    }
-    r
-}
-
 /// Whether [`jacobi_middle`] is accurate at every degree: for `alpha`, `beta > -1`, and also closely
 /// below `-1`, where it is continuous. There `alpha + beta + 2` must not cancel, because it is a divisor.
 fn middle_is_stable<T: Real>(q: Parameters<T>) -> bool {
@@ -578,24 +509,10 @@ fn middle_step<T: Real, const HUGE: bool>(q: Parameters<T>, x: T, j: T) -> (T, T
     (slope + shift, back)
 }
 
-/// Whether a parameter is so close to `-1` that only a low word can hold the difference.
-fn almost_minus_one<T: Real>(a: T) -> bool {
-    (a + T::one()).approx_f64().abs() < 2.0_f64.powi(-300)
-}
-
 /// `P_n^(alpha,beta)(x)` by the recurrence of [`middle_step`].
 fn jacobi_middle<T: Real, const HUGE: bool>(n: i64, q: Parameters<T>, x: T) -> Sc<T> {
-    let (one, half) = (T::one(), k::<T>(0.5));
     let first = ((q.alpha - q.beta) + mul(q.sum2, x)) / two::<T>();
-    let from_second = almost_minus_one(q.values.0) && almost_minus_one(q.values.1);
-    let mut r = recur(n, one, first, |j, pm, p| {
-        if from_second && j == one {
-            // The first step divides by `alpha + beta + 2`: `P_2` by DLMF 18.5.8.
-            let (a1, b1) = (q.alpha + one, q.beta + one);
-            let (z, w) = (half * (one - x), half * (one + x));
-            let ends = a1 * (a1 + one) * half * mul(w, w) + b1 * (b1 + one) * half * mul(z, z);
-            return ends - mul(mul(a1 + one, b1 + one), mul(z, w));
-        }
+    let mut r = recur(n, T::one(), first, |j, pm, p| {
         let (a, b) = middle_step::<T, HUGE>(q, x, j);
         mul(a, p) - mul(b, pm)
     });
@@ -683,7 +600,8 @@ fn jacobi_differences<T: Real, const HUGE: bool>(n: i64, q: Parameters<T>, z: T)
     })
 }
 
-/// `P_n^(alpha,beta)(x)` for finite arguments and `n >= 0`, as a scaled value.
+/// `P_n^(alpha,beta)(x)` for finite arguments and `n >= 0`, as a scaled value. A parameter next to an integer
+/// in `[-n, -1]`, but not equal to it, belongs to [`jacobi_exact`](super::jacobi_exact).
 pub(crate) fn jacobi<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
     let one = T::one();
     let (alpha, beta) = q.values;
@@ -703,18 +621,9 @@ pub(crate) fn jacobi<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<
         r.e -= if n % 2 == 0 { 0 } else { 400 };
         return r;
     }
-    let (near_a, near_b) = (
-        next_to_negative_integer(alpha, n),
-        next_to_negative_integer(beta, n),
-    );
-    if near_a.is_some() && alpha == beta && size < 0.5 {
-        return symmetric_from_zero(n, alpha, x);
-    }
     // For `alpha = beta` an odd degree is proportional to `x`, which `z` and `w` do not resolve near 0.
     // The recurrence keeps the parity, and in the last case all its terms have the same sign.
-    let both_almost =
-        (near_a.is_some() || near_b.is_some()) && almost_minus_one(alpha) && almost_minus_one(beta);
-    if ((both_almost || middle_is_stable(q)) && size < MIDDLE)
+    if (middle_is_stable(q) && size < MIDDLE)
         || (alpha == beta && alpha < -one && x.abs() < one && stable_below(n, q))
     {
         return if huge(&[alpha, beta]) {
@@ -726,18 +635,9 @@ pub(crate) fn jacobi<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<
     if let Some(m) = negative_integer(alpha, n) {
         return jacobi_at_integer(n, q, m, x, z, w);
     }
-    if let Some((m, d)) = near_a {
-        return jacobi_next_to_integer(n, q, m, d, x, z, w);
-    }
-    // From here on `alpha` is not next to an integer: `z <= w`, so the polynomial is not small where
-    // the terms of [`jacobi_next_to_integer`] in `w` are added.
     if let Some(m) = negative_integer(beta, n) {
         let r = jacobi(n - m, q.mirrored().negated_alpha().mirrored(), x, z, w);
         return product(binom_ratio_power(n, q.mirrored(), m, w), r);
-    }
-    if let Some((m, d)) = near_b {
-        let r = jacobi_next_to_integer(n, q.mirrored(), m, d, -x, w, z);
-        return alternate(n, r);
     }
     if n == 1 {
         let (a1, s) = (q.alpha + q.unit, q.sum2);
@@ -761,6 +661,21 @@ pub(crate) fn jacobi<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<
         jacobi_differences::<T, false>(n, q, z)
     };
     product(q.binom(n), p)
+}
+
+/// [`jacobi`], if the recurrence in the degree gives the same value, otherwise NaN: for arguments with
+/// offsets that one of these independent methods may lose, where
+/// [`jacobi_exact`](super::jacobi_exact) needs too much work.
+pub(crate) fn jacobi_confirmed<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
+    let r = normalized(jacobi(n, q, x, z, w));
+    let other = normalized(jacobi_middle::<T, true>(n, q, x));
+    let shift = (other.e - r.e).clamp(-3000, 3000) as i32;
+    let change = (div(ldexp(other.m, shift), r.m) - T::one()).abs();
+    if change.approx_f64() <= T::epsilon().approx_f64().powf(2.0 / 3.0) {
+        r
+    } else {
+        Sc { m: T::nan(), e: 0 }
+    }
 }
 
 /// `C_n^(alpha)(x)` for an `alpha` near the largest number, where `2 alpha` may
