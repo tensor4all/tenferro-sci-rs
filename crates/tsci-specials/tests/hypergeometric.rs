@@ -1428,3 +1428,17 @@ fn issue139_hyp2f1_small_c_f64() {
         f64::INFINITY
     );
 }
+
+/// `b` so close to 0 that `1 / b` overflows: the finite sum is not used (#362).
+#[test]
+fn hyperu_polynomial_with_a_tiny_negative_b() {
+    let (a, b, x) = (-5.0, -5e-324, 1e-20);
+    let hi = 1.2e-18;
+    assert!(((tsci_specials::hyperu(a, b, x) - hi) / hi).abs() < 1e-15);
+    #[cfg(feature = "xprec")]
+    {
+        let lo = -3.6135186457260675e-35;
+        let v = tsci_specials::hyperu(Df64::from(a), Df64::from(b), Df64::from(x));
+        assert!((((v.hi() - hi) + (v.lo() - lo)) / hi).abs() < 1e-30);
+    }
+}

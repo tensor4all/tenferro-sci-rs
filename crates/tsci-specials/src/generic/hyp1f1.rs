@@ -353,7 +353,7 @@ pub(crate) fn series_sc<T: Real>(a: T, b: T, x: T) -> Option<(Sc<T>, f64)> {
 }
 
 /// Brings two scaled numbers to the exponent of the larger: `(m0, m1, e)`.
-fn common<T: Real>(f0: Sc<T>, f1: Sc<T>) -> (T, T, i64) {
+pub(super) fn common<T: Real>(f0: Sc<T>, f1: Sc<T>) -> (T, T, i64) {
     let e = if f0.m == T::zero() {
         f1.e
     } else if f1.m == T::zero() {

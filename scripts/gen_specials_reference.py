@@ -3471,6 +3471,20 @@ HYP_NEAR_INTEGER_HU = [
     (-30.25, 7.0625, 3.5), (-75.5, 3.96875, 1.25), (-40.125, -9.03125, 2.0),
     (5.125, ("dd", mp.mpf(1) + mp.mpf(10) ** -25), 1.25e-4), (0.75, ("dd", mp.mpf(-2) - mp.mpf(10) ** -20), 3e-5),
 ]
+# #362: a negative integer `a` with `b < 0`, where the recurrence in the degree is not stable. The points of
+# the issue; both sides of the switches of `polynomial` (`x = -b`, `a = b`, an integer `b`); `b` next to an
+# integer; a tiny `b`; and the same for a negative integer `a - b + 1`.
+HYP_POLYNOMIAL_HU = [
+    (-41.0, -21.0390625, 0.09414663461840565), (-77.0, -30.046875, 1.411641539183024), (-42.9375, 8.0625, 0.27178727176933526),
+    *((-30.0, -12.5, x) for x in (0.01, _hnext(12.5, -1), 12.5, _hnext(12.5, 1), 60.0)),
+    *((-30.0, b, 3.0) for b in (-28.9375, -29.0, -29.0625, -30.0, -30.5, -45.25)),
+    (-90.0, -45.03125, 20.0), (-90.0, -45.03125, 60.0), (-90.0, -45.03125, 1e-5), (-150.0, -40.5, 1e-6), (-120.0, -119.5, 1.0),
+    (-140.0, -70.25, 8.0), (-25.0, -0.75, 0.5), (-60.0, -10.0 - 2.0**-30, 0.01), (-60.0, -10.0 + 2.0**-30, 2.0), (-60.0, -1.0 + 2.0**-40, 0.3),
+    (-60.0, -10.0, 2.0), (-100.0, -3.0, 50.0), (-120.0, -80.0, 1e-3), (-20.0, -20.0, 3.0), (-21.0, -20.0, 3.0), (-1.0, 0.0, 2.5), (-9.0, 0.0, 2.5),
+    (-20.0, -1e-20, 1e-21), (-20.0, -1e-20, 1e-3), (-1.0, -0.5, 0.25), (-2.0, -1.5, 0.25),
+    *((b - 1.0 - m, b, x) for m, b, x in ((60, 32.25, 0.5), (60, 32.25, 45.0), (40, 45.5, 2.0), (35, 9.0 + 2.0**-20, 0.125))),
+    (-35.0, ("dd", mp.mpf(-9) - mp.mpf(10) ** -20), 0.125), (-35.0, ("dd", mp.mpf(-1) + mp.mpf(10) ** -25), 0.125),
+]
 # `hyp1f1`: the recurrences in `b` stepped down from `b + m`, which rounds the distance of `b` from 0
 # or a negative integer away. The points of the issue, and the same for `b` next to -1, -2, -3 and -9.
 HYP_NEAR_INTEGER_H1 = [
@@ -3726,6 +3740,7 @@ def _hu_points():
     pts += [("benchmark", *p) for p in HYP_BENCH_HU]
     pts += [("review", *p) for p in HYP_REVIEW_HU]
     pts += [("near-integer", *p) for p in HYP_NEAR_INTEGER_HU]
+    pts += [("polynomial", *p) for p in HYP_POLYNOMIAL_HU]
     return pts
 
 

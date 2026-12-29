@@ -7,8 +7,8 @@
 //! (`x <= 5`, `a >= 1`, 30-point quadrature) is used.
 //!
 //! * `x = 0`: DLMF 13.2.16–13.2.21, with xsf's conventions for `b >= 1`.
-//! * `a = -m` (13.2.7) and `1 + a - b = -m` (13.2.40) are polynomials: the exact finite sum
-//!   `U(-m, b, x) = (-1)^m Σ_k (-m)_k (b+k)_(m-k) x^k / k!`.
+//! * `a = -m` (13.2.7) and `1 + a - b = -m` (13.2.40) are polynomials: the recurrence in the degree,
+//!   and for `b < 0` also the finite sum and the recurrence in `b` ([`polynomial`]).
 //! * `x` large: `U ~ x^(-a) Σ (a)_s (a-b+1)_s / (s! (-x)^s)`, used from `x >= 40` when the terms
 //!   reach `Float::epsilon()` before they grow.
 //! * otherwise the expansion at the origin: for non-integer `b` the two Kummer series of
@@ -33,8 +33,10 @@
 
 use super::digamma::digamma;
 use super::gamma::rgamma;
-use super::hyp1f1::{hyp1f1_positive_sc, laguerre_recurrence};
-use super::hyp2f1::{exp_sc, gamma_quotient, is_nonpos_int, log2_sum, pow_sc, Sc, MAX_TERMS};
+use super::hyp1f1::{common, hyp1f1_positive_sc, laguerre_recurrence};
+use super::hyp2f1::{
+    exp_sc, gamma_quotient, is_nonpos_int, log2_sum, pow_sc, rescale, Sc, MAX_TERMS,
+};
 use super::hyperu_near_integer::near_integer_b;
 use super::tables::EULER_GAMMA;
 use super::{div, ldexp, ln, mul};
@@ -132,25 +134,124 @@ fn polynomial_sum<T: Real>(m: usize, b: T, x: T) -> Sc<T> {
     }
 }
 
-/// `U(-m, b, x) = (-1)^m (b)_m M(-m, b, x)` (DLMF 13.2.7), `M` by the Laguerre recurrence in the
-/// degree; the finite sum where `b` is a non-positive integer (`(b)_m` vanishes, the sum does not).
+/// Largest cancellation of [`kummer_sum`] accepted by [`polynomial`].
+const SUM_CANCELLATION: f64 = 16.0;
+
+/// `U(-m, b, x)` for `m >= 0`, `x > 0` (DLMF 13.2.7).
+///
+/// With `b < 0` the recurrence in the degree is not stable for every `x`: for `n < -b` its other
+/// solution can outgrow `U(-n, b, x)`, by up to `binomial(m, -b)` for a small `x` (#362). Hence:
+///
+/// * `b >= 0`, or `-b <= x`, where `U` is the dominant solution up to the degree `-b` and neither
+///   solution dominates in the oscillatory region after it: [`degree_recurrence`].
+/// * `b` an integer in `-m < b <= 0`: `x^(1-b) U(1 - m - b, 2 - b, x)` (13.2.40), which has the lower
+///   degree `m + b - 1` and a positive `2 - b`.
+/// * the finite sum where its terms do not cancel. For `b < 1 - m` they all have one sign.
+/// * otherwise [`recurrence_in_b`], stable for `0 < x < -b < m`.
 fn polynomial<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
-    if let Some(mm) = laguerre_recurrence(m, b, x) {
-        let mut p = Sc::new(T::one());
-        for j in 0..m {
-            p = p.mul(Sc::new(b + k::<T>(j as f64)));
+    let one = T::one();
+    if b <= T::zero() {
+        if b == b.floor() && -b < k(m as f64) {
+            let n = (one - b).approx_f64() as usize;
+            let p = polynomial(m - n, one + one - b, x)?;
+            return Some(p.mul(pow_int(x, n)));
         }
-        let v = p.mul(mm);
-        return Some(if m % 2 == 1 {
-            Sc { m: -v.m, e: v.e }
-        } else {
-            v
-        });
+        if let Some((sum, cancellation)) = kummer_sum(m, b, x)
+            && cancellation <= SUM_CANCELLATION
+        {
+            return Some(sum.mul(signed_rising(m, b)));
+        }
+        if x < -b {
+            return recurrence_in_b(m, b, x);
+        }
+    }
+    if let Some(v) = degree_recurrence(m, b, x) {
+        return Some(v);
     }
     if m as f64 <= MAX_N {
         return Some(polynomial_sum(m, b, x));
     }
     None
+}
+
+/// `(-1)^m (b)_m`.
+fn signed_rising<T: Real>(m: usize, b: T) -> Sc<T> {
+    let mut p = Sc::new(T::one());
+    for j in 0..m {
+        p = p.scale(-(b + k::<T>(j as f64)));
+    }
+    p
+}
+
+/// `U(-m, b, x) = (-1)^m (b)_m M(-m, b, x)`, `M` by the Laguerre recurrence in the degree.
+fn degree_recurrence<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
+    Some(laguerre_recurrence(m, b, x)?.mul(signed_rising(m, b)))
+}
+
+/// `M(-m, b, x)` for a `b < 0` with `(b)_m != 0` as its finite sum, and the cancellation of the sum
+/// (the sum of the absolute terms over the absolute sum). `None` where `b` is too close to an integer.
+fn kummer_sum<T: Real>(m: usize, b: T, x: T) -> Option<(Sc<T>, f64)> {
+    let mut term = Sc::new(T::one());
+    let mut sum = term;
+    let mut abs = term;
+    for j in 0..m {
+        let jf = k::<T>(j as f64);
+        let den = b + jf;
+        if den.abs().approx_f64() < 2.0_f64.powi(-900) {
+            // `1 / den` would lose its low word.
+            return None;
+        }
+        let ratio = div(mul(jf - k(m as f64), x), mul(den, jf + T::one()));
+        term = term.scale(ratio);
+        if !term.m.is_finite() {
+            return None;
+        }
+        sum = sum.add(term);
+        abs = abs.add(Sc {
+            m: term.m.abs(),
+            e: term.e,
+        });
+        // The ratios decrease in magnitude once `b + j > 0`; before that a small term can be
+        // followed by large ones.
+        if den > T::zero()
+            && ratio.abs() <= k(0.5)
+            && ratio_mag(term, abs) <= T::epsilon().approx_f64() / 64.0
+        {
+            break;
+        }
+    }
+    if sum.m == T::zero() {
+        return None;
+    }
+    Some((sum, ratio_mag(abs, sum)))
+}
+
+/// `U(-m, b, x)` for a non-integer `b < 0`, `0 < x < -b < m`, by the recurrence in `b` (DLMF 13.3.8),
+/// `(m + b' - 1) U(-m, b' - 1, x) = (b' - 1 + x) U(-m, b', x) - x U(-m, b' + 1, x)`,
+/// run downwards from `b' = b + n` in `(0, 1]`, where [`degree_recurrence`] is stable.
+///
+/// Both solutions oscillate for `x` between the turning points `x1 < x2` of Kummer's equation,
+/// `x1 x2 = b' (b' - 2)` and `x1 + x2 = 2 (2m + b')`. Below `x1`, `U` is the dominant one towards
+/// smaller `b'`, and `x` stays below `x2` for every `b'` passed. All the divisors are above 1.
+fn recurrence_in_b<T: Real>(m: usize, b: T, x: T) -> Option<Sc<T>> {
+    let one = T::one();
+    let n = (-b).approx_f64().ceil() as usize;
+    let start = b + k::<T>(n as f64);
+    let (mut u0, mut u1, mut e) = common(
+        degree_recurrence(m, start, x)?,
+        degree_recurrence(m, start + one, x)?,
+    );
+    for j in (0..n).rev() {
+        let next = b + k::<T>(j as f64); // b' - 1
+        let u = div(mul(next + x, u0) - mul(x, u1), next + k::<T>(m as f64));
+        u1 = u0;
+        u0 = u;
+        if !u0.is_finite() {
+            return None;
+        }
+        rescale(&mut u0, &mut u1, &mut e);
+    }
+    Some(Sc { m: u0, e }.norm())
 }
 
 /// `x^n` as a scaled number, by repeated squaring on the mantissa.
