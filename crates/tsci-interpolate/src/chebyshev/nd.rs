@@ -10,7 +10,7 @@ use super::grid::{
     check_degree, checked_byte_len, checked_grid_elements, checked_mul, coefficients_to_values,
     finite, values_to_coefficients, Interval,
 };
-use super::scaled::Scaled;
+use super::scaled::{Scaled, ScaledF64};
 use super::{batch_size, ChebyshevError};
 use crate::Scalar;
 
@@ -170,7 +170,7 @@ pub(super) fn gradient_work_elements(ndim: usize, batch: usize) -> Result<usize,
 struct EvalPoint<'a> {
     degrees: &'a [usize],
     strides: &'a [usize],
-    t: &'a [f64],
+    t: &'a [ScaledF64],
     batch: usize,
 }
 
@@ -185,7 +185,7 @@ fn eval_value_rec<T: Scalar>(
     let stride = point.strides[axis];
     let batch = point.batch;
     let one_t = point.t[axis];
-    let two_t = 2.0 * one_t;
+    let two_t = one_t.with_exp_shift(1);
     let (b1, rest) = work.split_at_mut(batch);
     let (b2, rest) = rest.split_at_mut(batch);
     b1.fill(Scaled::<T>::ZERO);
@@ -197,7 +197,7 @@ fn eval_value_rec<T: Scalar>(
             for i in 0..batch {
                 let old = b1[i];
                 b1[i] = Scaled::from_scalar(row[i])
-                    .add(old.mul_real(two_t))
+                    .add(old.mul_scaled(two_t))
                     .sub(b2[i]);
                 b2[i] = old;
             }
@@ -205,7 +205,7 @@ fn eval_value_rec<T: Scalar>(
         let row0 = &coeffs[..batch];
         for i in 0..batch {
             out[i] = Scaled::from_scalar(row0[i])
-                .add(b1[i].mul_real(one_t))
+                .add(b1[i].mul_scaled(one_t))
                 .sub(b2[i]);
         }
     } else {
@@ -220,13 +220,13 @@ fn eval_value_rec<T: Scalar>(
             );
             for i in 0..batch {
                 let old = b1[i];
-                b1[i] = child_out[i].add(old.mul_real(two_t)).sub(b2[i]);
+                b1[i] = child_out[i].add(old.mul_scaled(two_t)).sub(b2[i]);
                 b2[i] = old;
             }
         }
         eval_value_rec(axis + 1, point, &coeffs[..stride], child_out, child_work);
         for i in 0..batch {
-            out[i] = child_out[i].add(b1[i].mul_real(one_t)).sub(b2[i]);
+            out[i] = child_out[i].add(b1[i].mul_scaled(one_t)).sub(b2[i]);
         }
     }
 }
@@ -248,7 +248,7 @@ fn eval_grad_rec<T: Scalar>(
     let n = point.degrees[axis];
     let stride = point.strides[axis];
     let one_t = point.t[axis];
-    let two_t = 2.0 * one_t;
+    let two_t = one_t.with_exp_shift(1);
 
     let (b1, rest) = work.split_at_mut(state_len);
     let (b2, rest) = rest.split_at_mut(state_len);
@@ -266,19 +266,22 @@ fn eval_grad_rec<T: Scalar>(
                 let old_b1 = b1[i];
                 let old_d1 = d1[i];
                 b1[i] = Scaled::from_scalar(row[i])
-                    .add(old_b1.mul_real(two_t))
+                    .add(old_b1.mul_scaled(two_t))
                     .sub(b2[i]);
                 b2[i] = old_b1;
-                d1[i] = old_b1.mul_real(2.0).add(old_d1.mul_real(two_t)).sub(d2[i]);
+                d1[i] = old_b1
+                    .mul_real(2.0)
+                    .add(old_d1.mul_scaled(two_t))
+                    .sub(d2[i]);
                 d2[i] = old_d1;
             }
         }
         let row0 = &coeffs[..batch];
         for i in 0..batch {
             out[i] = Scaled::from_scalar(row0[i])
-                .add(b1[i].mul_real(one_t))
+                .add(b1[i].mul_scaled(one_t))
                 .sub(b2[i]);
-            out[batch + i] = b1[i].add(d1[i].mul_real(one_t)).sub(d2[i]);
+            out[batch + i] = b1[i].add(d1[i].mul_scaled(one_t)).sub(d2[i]);
         }
     } else {
         let (child_out, child_work) = rest.split_at_mut(state_len);
@@ -293,24 +296,27 @@ fn eval_grad_rec<T: Scalar>(
             for i in 0..batch {
                 let old_b1 = b1[i];
                 let old_d1 = d1[i];
-                b1[i] = child_out[i].add(old_b1.mul_real(two_t)).sub(b2[i]);
+                b1[i] = child_out[i].add(old_b1.mul_scaled(two_t)).sub(b2[i]);
                 b2[i] = old_b1;
-                d1[i] = old_b1.mul_real(2.0).add(old_d1.mul_real(two_t)).sub(d2[i]);
+                d1[i] = old_b1
+                    .mul_real(2.0)
+                    .add(old_d1.mul_scaled(two_t))
+                    .sub(d2[i]);
                 d2[i] = old_d1;
             }
             for i in batch..state_len {
                 let old_b1 = b1[i];
-                b1[i] = child_out[i].add(old_b1.mul_real(two_t)).sub(b2[i]);
+                b1[i] = child_out[i].add(old_b1.mul_scaled(two_t)).sub(b2[i]);
                 b2[i] = old_b1;
             }
         }
         eval_grad_rec(axis + 1, point, &coeffs[..stride], child_out, child_work);
         for i in 0..batch {
-            out[i] = child_out[i].add(b1[i].mul_real(one_t)).sub(b2[i]);
-            out[batch + i] = b1[i].add(d1[i].mul_real(one_t)).sub(d2[i]);
+            out[i] = child_out[i].add(b1[i].mul_scaled(one_t)).sub(b2[i]);
+            out[batch + i] = b1[i].add(d1[i].mul_scaled(one_t)).sub(d2[i]);
         }
         for i in batch..state_len {
-            out[batch + i] = child_out[i].add(b1[i].mul_real(one_t)).sub(b2[i]);
+            out[batch + i] = child_out[i].add(b1[i].mul_scaled(one_t)).sub(b2[i]);
         }
     }
 }
@@ -648,9 +654,9 @@ impl<T: Scalar> ChebyshevSeriesNd<T> {
         &self,
         points: &[&[f64]],
         active_axes: &[usize],
-    ) -> Result<Vec<f64>, ChebyshevError> {
+    ) -> Result<Vec<ScaledF64>, ChebyshevError> {
         let ndim = self.ndim();
-        let t_len = checked_byte_len::<f64>(
+        let t_len = checked_byte_len::<ScaledF64>(
             checked_mul(points.len(), active_axes.len(), "point coordinates")?,
             "point coordinates",
         )?;
@@ -677,7 +683,7 @@ impl<T: Scalar> ChebyshevSeriesNd<T> {
         let mut unit_coords = Vec::with_capacity(t_len);
         for point in points {
             for &ax in active_axes {
-                unit_coords.push(self.intervals[ax].to_unit(point[ax])?);
+                unit_coords.push(self.intervals[ax].to_unit_scaled(point[ax])?);
             }
         }
         Ok(unit_coords)
@@ -730,7 +736,8 @@ impl<T: Scalar> ChebyshevSeriesNd<T> {
         let strides = axis_strides(&self.degrees, self.batch);
         let active_degrees: Vec<usize> = active_axes.iter().map(|&ax| self.degrees[ax]).collect();
         let active_strides: Vec<usize> = active_axes.iter().map(|&ax| strides[ax]).collect();
-        let mut scaled_out = vec![Scaled::<T>::ZERO; self.batch];
+        let scaled_out_len = checked_byte_len::<Scaled<T>>(self.batch, "work buffer")?;
+        let mut scaled_out = vec![Scaled::<T>::ZERO; scaled_out_len];
         let mut work = vec![Scaled::<T>::ZERO; work_len];
         for (p, t) in unit_coords.chunks_exact(active_ndim).enumerate() {
             let pt = EvalPoint {

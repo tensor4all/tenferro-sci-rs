@@ -543,20 +543,20 @@ impl<T: Scalar> ChebyshevSeries<T> {
         let mut out = Vec::with_capacity(out_len);
         let mut state = vec![(Scaled::<T>::ZERO, Scaled::<T>::ZERO); work_len];
         for &x in x {
-            let t = self.interval.to_unit(x)?;
-            let (one, two) = (t, 2.0 * t);
+            let t = self.interval.to_unit_scaled(x)?;
+            let (one, two) = (t, t.with_exp_shift(1));
             state.fill((Scaled::<T>::ZERO, Scaled::<T>::ZERO));
             let mut rows = self.coefficients.chunks_exact(self.batch).rev();
             for row in rows.by_ref().take(self.degree()) {
                 for ((b1, b2), &c) in state.iter_mut().zip(row) {
-                    let next = Scaled::<T>::from_scalar(c).add(b1.mul_real(two)).sub(*b2);
+                    let next = Scaled::<T>::from_scalar(c).add(b1.mul_scaled(two)).sub(*b2);
                     (*b1, *b2) = (next, *b1);
                 }
             }
             for (&(b1, b2), &c) in state.iter().zip(rows.flatten()) {
                 out.push(
                     Scaled::<T>::from_scalar(c)
-                        .add(b1.mul_real(one))
+                        .add(b1.mul_scaled(one))
                         .sub(b2)
                         .to_scalar(),
                 );

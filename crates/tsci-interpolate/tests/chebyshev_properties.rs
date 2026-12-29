@@ -748,4 +748,34 @@ fn one_dimensional_preserves_dynamic_range() {
             c64::new(sub, c),
         ]
     );
+
+    // 7. Coordinate normalization preserves tiny midpoint residuals on wide intervals and 1-ulp/subnormal intervals
+    let s_lin = ChebyshevSeries::from_coefficients(-c, c, &[0.0, c], &[]).unwrap();
+    assert_eq!(
+        s_lin.eval(&[2.0_f64.powi(-100), sub]).unwrap(),
+        [2.0_f64.powi(-100), sub]
+    );
+
+    let s_asym = ChebyshevSeries::from_coefficients(1.0, 1e300, &[0.0, 1e300], &[]).unwrap();
+    let got_asym = s_asym.eval(&[0.5e300]).unwrap()[0];
+    assert!((got_asym - (-1.0)).abs() <= 4.0 * f64::EPSILON);
+
+    let s_ulp =
+        ChebyshevSeries::from_coefficients(1.0, 1.0 + f64::EPSILON, &[2.0, 3.0], &[]).unwrap();
+    assert_eq!(s_ulp.eval(&[1.0, 1.0 + f64::EPSILON]).unwrap(), [-1.0, 5.0]);
+
+    let s_sub_int =
+        ChebyshevSeries::from_coefficients(sub, f64::from_bits(3), &[0.0, sub], &[]).unwrap();
+    assert_eq!(
+        s_sub_int
+            .eval(&[sub, f64::from_bits(2), f64::from_bits(3)])
+            .unwrap(),
+        [-sub, 0.0, sub]
+    );
+    let s_sub_ulp =
+        ChebyshevSeries::from_coefficients(sub, f64::from_bits(2), &[0.0, sub], &[]).unwrap();
+    assert_eq!(
+        s_sub_ulp.eval(&[sub, f64::from_bits(2)]).unwrap(),
+        [-sub, sub]
+    );
 }

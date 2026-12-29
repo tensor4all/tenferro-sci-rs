@@ -34,6 +34,7 @@ impl<T: Scalar> ChebyshevSeries<T> {
         if order == 0 {
             return Ok(self.with_coefficients(self.coefficients.clone()));
         }
+        let _ = checked_byte_len::<Scaled<T>>(self.coefficients.len(), "derivative work buffer")?;
         let hw = self.interval.half_width_scaled();
         let mut c: Vec<Scaled<T>> = self
             .coefficients
@@ -143,7 +144,8 @@ impl<T: Scalar> ChebyshevSeries<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`ChebyshevError::NonFiniteResult`] if the integral overflows.
+    /// Returns [`ChebyshevError::NonFiniteResult`] if the integral overflows, and
+    /// [`ChebyshevError::SizeOverflow`] if the work buffer exceeds the host allocation limit.
     ///
     /// ```
     /// use tsci_interpolate::ChebyshevSeries;
@@ -152,9 +154,12 @@ impl<T: Scalar> ChebyshevSeries<T> {
     /// assert!((f.integral().unwrap()[0] - (1.0_f64.exp() - 1.0)).abs() < 1e-15);
     /// ```
     pub fn integral(&self) -> Result<Vec<T>, ChebyshevError> {
+        let sum_len = checked_byte_len::<Scaled<T>>(self.batch, "integral work buffer")?;
         // the integral of T_k over [-1, 1] is 2 / (1 - k^2) for even k; the interval adds (b - a) / 2
         let width = self.interval.width_scaled();
-        let mut sums = vec![Scaled::<T>::ZERO; self.batch];
+        let mut sums = vec![Scaled::<T>::ZERO; sum_len];
+        // contraction-kernel-ok: Clenshaw-Curtis weight accumulation uses Scaled<T> extended-exponent arithmetic to avoid
+        // subnormal underflow and intermediate overflow before interval-width scaling; colmat's matmul operates only on f64/c64.
         for k in (0..=self.degree()).step_by(2) {
             let k2 = (k as f64) * (k as f64);
             let weight = 1.0 / (1.0 - k2);

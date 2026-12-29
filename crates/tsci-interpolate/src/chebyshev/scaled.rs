@@ -128,6 +128,50 @@ impl ScaledF64 {
         }
     }
 
+    /// Error-free two-term sum `(hi, lo)` such that `hi + lo == self + rhs` for finite operands.
+    pub(super) fn two_sum(self, rhs: Self) -> (Self, Self) {
+        if self.m == 0.0 {
+            return (rhs, Self::ZERO);
+        }
+        if rhs.m == 0.0 {
+            return (self, Self::ZERO);
+        }
+        if !self.m.is_finite() || !rhs.m.is_finite() {
+            return (Self::normalize(self.m + rhs.m, 0), Self::ZERO);
+        }
+        let (hi, lo) = if self.e >= rhs.e {
+            (self, rhs)
+        } else {
+            (rhs, self)
+        };
+        let diff = hi.e.saturating_sub(lo.e);
+        if diff > 60 {
+            return (hi, lo);
+        }
+        // |lo.m * 2^(-diff)| has exponent >= -61, well inside normal binary64 range.
+        let lo_shifted = lo.m * power_of_two(-diff);
+        let sum = hi.m + lo_shifted;
+        let b_virt = sum - hi.m;
+        let a_virt = sum - b_virt;
+        let err = (hi.m - a_virt) + (lo_shifted - b_virt);
+        (Self::normalize(sum, hi.e), Self::normalize(err, hi.e))
+    }
+
+    /// Clamps a finite value into `[-1.0, 1.0]`.
+    pub(super) fn clamp_unit(self) -> Self {
+        if self.m == 0.0 || !self.m.is_finite() {
+            return self;
+        }
+        if self.e > 1 || (self.e == 1 && self.m.abs() > 0.5) {
+            Self {
+                m: if self.m.is_sign_negative() { -0.5 } else { 0.5 },
+                e: 1,
+            }
+        } else {
+            self
+        }
+    }
+
     pub(super) fn mul_f64(self, scale: f64) -> Self {
         if self.m == 0.0 || scale == 0.0 || !self.m.is_finite() || !scale.is_finite() {
             return Self::normalize(self.m * scale, 0);

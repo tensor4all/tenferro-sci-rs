@@ -3,6 +3,7 @@
 use super::fit::{adapt, standard_chop};
 use super::grid::{checked_byte_len, checked_grid_elements, Interval};
 use super::nd::{gradient_work_elements, value_work_elements};
+use super::scaled::{Scaled, ScaledF64};
 use super::{ChebyshevConfig, ChebyshevError};
 use crate::c64;
 
@@ -114,4 +115,71 @@ fn checked_byte_limits_match_isize_max() {
             ..
         })
     ));
+
+    // Scaled<T> buffers (derivative, integral, ND scaled_out) and ScaledF64 coordinate buffers
+    let max_scaled = (isize::MAX as usize) / core::mem::size_of::<Scaled<f64>>();
+    assert_eq!(
+        checked_byte_len::<Scaled<f64>>(max_scaled, "derivative work buffer"),
+        Ok(max_scaled)
+    );
+    assert!(matches!(
+        checked_byte_len::<Scaled<f64>>(max_scaled + 1, "derivative work buffer"),
+        Err(ChebyshevError::SizeOverflow {
+            subject: "derivative work buffer",
+            ..
+        })
+    ));
+    assert!(matches!(
+        checked_byte_len::<Scaled<f64>>(max_scaled + 1, "integral work buffer"),
+        Err(ChebyshevError::SizeOverflow {
+            subject: "integral work buffer",
+            ..
+        })
+    ));
+    let max_coord = (isize::MAX as usize) / core::mem::size_of::<ScaledF64>();
+    assert_eq!(
+        checked_byte_len::<ScaledF64>(max_coord, "point coordinates"),
+        Ok(max_coord)
+    );
+    assert!(matches!(
+        checked_byte_len::<ScaledF64>(max_coord + 1, "point coordinates"),
+        Err(ChebyshevError::SizeOverflow {
+            subject: "point coordinates",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn to_unit_scaled_preserves_extreme_coordinates() {
+    let c = 2.0_f64.powi(1023);
+    let sub = f64::from_bits(1);
+
+    // Wide symmetric interval with tiny x
+    let iv_wide = Interval::new(-c, c).unwrap();
+    let t = iv_wide.to_unit_scaled(2.0_f64.powi(-100)).unwrap();
+    assert_eq!(t.mul_f64(c).to_f64(), 2.0_f64.powi(-100));
+    assert_eq!(iv_wide.to_unit_scaled(0.0).unwrap().to_f64(), 0.0);
+    assert_eq!(iv_wide.to_unit_scaled(-c).unwrap().to_f64(), -1.0);
+    assert_eq!(iv_wide.to_unit_scaled(c).unwrap().to_f64(), 1.0);
+
+    // 1-ulp apart intervals at normal and subnormal scales
+    let iv_ulp = Interval::new(1.0, 1.0 + f64::EPSILON).unwrap();
+    assert_eq!(iv_ulp.to_unit_scaled(1.0).unwrap().to_f64(), -1.0);
+    assert_eq!(
+        iv_ulp.to_unit_scaled(1.0 + f64::EPSILON).unwrap().to_f64(),
+        1.0
+    );
+
+    let iv_sub = Interval::new(sub, f64::from_bits(2)).unwrap();
+    assert_eq!(iv_sub.to_unit_scaled(sub).unwrap().to_f64(), -1.0);
+    assert_eq!(
+        iv_sub.to_unit_scaled(f64::from_bits(2)).unwrap().to_f64(),
+        1.0
+    );
+
+    // TwoSum preserves exact (hi, lo) for non-overlapping and adjacent values
+    let (hi, lo) = ScaledF64::from_f64(1.0).two_sum(ScaledF64::from_f64(2.0_f64.powi(-100)));
+    assert_eq!(hi.to_f64(), 1.0);
+    assert_eq!(lo.to_f64(), 2.0_f64.powi(-100));
 }

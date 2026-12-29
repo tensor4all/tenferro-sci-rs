@@ -356,6 +356,111 @@ fn gradient_preserves_dynamic_range_across_scales() {
     ));
 }
 
+/// Systematic sweep of extreme coordinate normalizations (wide symmetric/asymmetric, narrow,
+/// 1-ulp endpoints, and subnormals) for both values and gradients.
+#[test]
+fn extreme_coordinate_normalization_sweep() {
+    let c = 2.0_f64.powi(1023);
+    let sub = f64::from_bits(1);
+
+    // 1. Reviewer reproducer: [0, 0, 0, c] on [(-c, c), (-1, 1)] => p(x, y) = x * y.
+    //    At (2^-100, 0.5), t_0 = 2^-1123 underflows binary64, yet exact value = 2^-101 and grad = [0.5, 2^-100].
+    let s_prod = ChebyshevSeriesNd::from_coefficients(
+        &[(-c, c), (-1.0, 1.0)],
+        &[0.0, 0.0, 0.0, c],
+        &[1, 1],
+        &[],
+    )
+    .unwrap();
+    let x0_tiny = 2.0_f64.powi(-100);
+    let (v, g) = s_prod.eval_with_gradient(&[&[x0_tiny, 0.5]]).unwrap();
+    assert_eq!(v, [0.5 * x0_tiny]);
+    assert_eq!(g, [0.5, x0_tiny]);
+    assert_eq!(s_prod.eval(&[&[x0_tiny, 0.5]]).unwrap(), [0.5 * x0_tiny]);
+
+    // Even at subnormal x_0 = 2^-1074, t_0 = 2^-2097 still yields exact value and gradient.
+    let (v_sub_x, g_sub_x) = s_prod.eval_with_gradient(&[&[sub, 1.0]]).unwrap();
+    assert_eq!(v_sub_x, [sub]);
+    assert_eq!(g_sub_x, [1.0, sub]);
+
+    // 2. Degree-2 on wide symmetric box [-c, c]: p(x) = c * T_2(x / c) = 2 x^2 / c - c => dp/dx = 4 x / c.
+    //    At x = 2^-40, value = -c and dp/dx = 2^-1061 (representable subnormal).
+    let s_deg2 =
+        ChebyshevSeriesNd::from_coefficients(&[(-c, c)], &[0.0, 0.0, c], &[2], &[]).unwrap();
+    let x_q = 2.0_f64.powi(-40);
+    let (v2, g2) = s_deg2.eval_with_gradient(&[&[x_q]]).unwrap();
+    assert_eq!(v2, [-c]);
+    assert_eq!(g2, [f64::from_bits(1 << 13)]);
+
+    // 3. Wide asymmetric box [1.0, 1e300] x [-1.0, 1.0]: p(x, y) = 1e300 * T_1(t_0) * T_1(y).
+    //    At x = 0.5e300, 2x - (a + b) = -1.0, so t_0 = -1 / (1e300 - 1) and grad_y = -1e300 / (1e300 - 1) = -1.0.
+    let s_asym = ChebyshevSeriesNd::from_coefficients(
+        &[(1.0, 1e300), (-1.0, 1.0)],
+        &[0.0, 0.0, 0.0, 1e300],
+        &[1, 1],
+        &[],
+    )
+    .unwrap();
+    let (va, ga) = s_asym.eval_with_gradient(&[&[0.5e300, 0.5]]).unwrap();
+    assert!((va[0] - (-0.5)).abs() <= 4.0 * f64::EPSILON);
+    assert!((ga[0] - 1.0).abs() <= 4.0 * f64::EPSILON);
+    assert!((ga[1] - (-1.0)).abs() <= 4.0 * f64::EPSILON);
+
+    // 4. Narrow box and endpoints 1 ulp apart:
+    //    [(1.0, 1.0 + eps), (sub, 2*sub)] -> p(x, y) = 1.0 * T_1(t_0) + 1.0 * T_1(t_1).
+    let eps = f64::EPSILON;
+    let two_sub = f64::from_bits(2);
+    let s_ulp = ChebyshevSeriesNd::from_coefficients(
+        &[(1.0, 1.0 + eps), (sub, two_sub)],
+        &[0.0, sub, eps * 0.5, 0.0],
+        &[1, 1],
+        &[],
+    )
+    .unwrap();
+    // Note: t_0 = (x - (1 + eps/2)) / (eps/2), so (eps/2) * T_1(t_0) has derivative 1.0;
+    // t_1 = (y - 1.5*sub) / (0.5*sub), so sub * T_1(t_1) has derivative 2.0.
+    let (vu, gu) = s_ulp
+        .eval_with_gradient(&[&[1.0, sub], &[1.0 + eps, two_sub]])
+        .unwrap();
+    assert_eq!(vu, [-eps * 0.5 - sub, eps * 0.5 + sub]);
+    assert_eq!(gu, [1.0, 2.0, 1.0, 2.0]);
+
+    // 5. Subnormal midpoint and 1-ulp near f64::MAX:
+    let max_ulp = f64::MAX - f64::from_bits(f64::MAX.to_bits() - 1);
+    let a_max = f64::MAX - 2.0 * max_ulp;
+    let b_max = f64::MAX;
+    let mid_max = f64::MAX - max_ulp;
+    let s_max_finite = ChebyshevSeriesNd::from_coefficients(
+        &[(a_max, b_max), (sub, f64::from_bits(3))],
+        &[0.0, sub, max_ulp, 0.0],
+        &[1, 1],
+        &[],
+    )
+    .unwrap();
+    let (vm, gm) = s_max_finite
+        .eval_with_gradient(&[&[mid_max, two_sub], &[b_max, f64::from_bits(3)]])
+        .unwrap();
+    assert_eq!(vm[0], 0.0);
+    assert_eq!(gm[0..2], [1.0, 1.0]);
+    assert!((vm[1] - (max_ulp + sub)).abs() <= 4.0 * f64::EPSILON * max_ulp);
+    assert_eq!(gm[2..4], [1.0, 1.0]);
+
+    // 6. Narrow normal interval [1.0, 1.0 + 2^-40] away from endpoints
+    let h_narrow = 2.0_f64.powi(-41);
+    let s_narrow = ChebyshevSeriesNd::from_coefficients(
+        &[(1.0, 1.0 + 2.0 * h_narrow), (10.0, 10.0 + 2.0 * h_narrow)],
+        &[0.0, h_narrow, h_narrow, 0.0],
+        &[1, 1],
+        &[],
+    )
+    .unwrap();
+    let x_n = 1.0 + h_narrow + 2.0_f64.powi(-45);
+    let y_n = 10.0 + h_narrow - 2.0_f64.powi(-45);
+    let (vn, gn) = s_narrow.eval_with_gradient(&[&[x_n, y_n]]).unwrap();
+    assert_eq!(vn, [0.0]);
+    assert_eq!(gn, [1.0, 1.0]);
+}
+
 /// High-rank series with many degree-zero axes must not overflow a bounded stack or overflow workspace sizing.
 #[test]
 fn high_rank_degree_zero_series_runs_on_bounded_stack() {

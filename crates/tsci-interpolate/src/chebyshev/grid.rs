@@ -37,30 +37,35 @@ impl Interval {
         self.a * ((1.0 - t) / 2.0) + self.b * ((1.0 + t) / 2.0)
     }
 
-    /// `t` in `[-1, 1]` for `x`, or an error if `x` is NaN or outside.
-    pub(super) fn to_unit(self, x: f64) -> Result<f64, ChebyshevError> {
+    /// `t` in `[-1, 1]` for `x` in extended-exponent representation, or an error if `x` is NaN or outside.
+    ///
+    /// Computes `2x - (a + b)` via an error-free `TwoSum` before dividing by `b - a`, preserving tiny midpoint
+    /// residuals on wide intervals and avoiding endpoint rounding when `a` and `b` are adjacent floats or subnormals.
+    pub(super) fn to_unit_scaled(self, x: f64) -> Result<ScaledF64, ChebyshevError> {
         let Self { a, b } = self;
         if !(a <= x && x <= b) {
             return Err(ChebyshevError::OutsideInterval { x, a, b });
         }
-        let t = if (b - a).is_finite() {
-            ((x - a) - (b - x)) / (b - a)
-        } else {
-            // only for ends near the largest f64, where halving is exact
-            let (a, b, x) = (a / 2.0, b / 2.0, x / 2.0);
-            ((x - a) - (b - x)) / (b - a)
-        };
-        Ok(t.clamp(-1.0, 1.0))
+        if x == a {
+            return Ok(ScaledF64::from_f64(-1.0));
+        }
+        if x == b {
+            return Ok(ScaledF64::from_f64(1.0));
+        }
+        let a_s = ScaledF64::from_f64(a);
+        let b_s = ScaledF64::from_f64(b);
+        let x_s = ScaledF64::from_f64(x);
+        let (sum_hi, sum_lo) = a_s.two_sum(b_s);
+        let two_x = x_s.with_exp_shift(1);
+        let (diff_hi, diff_lo) = two_x.two_sum(sum_hi.neg());
+        let num = diff_hi.add(diff_lo.sub(sum_lo));
+        let den = b_s.sub(a_s);
+        Ok(num.div_scaled(den).clamp_unit())
     }
 
-    /// `b - a` in range-preserving representation without overflowing `f64`.
+    /// `b - a` in range-preserving representation without overflowing `f64` or underflowing subnormals.
     pub(super) fn width_scaled(self) -> ScaledF64 {
-        let width = self.b - self.a;
-        if width.is_finite() {
-            ScaledF64::from_f64(width)
-        } else {
-            ScaledF64::from_f64(self.b / 2.0 - self.a / 2.0).with_exp_shift(1)
-        }
+        ScaledF64::from_f64(self.b).sub(ScaledF64::from_f64(self.a))
     }
 
     /// `(b - a) / 2` in range-preserving representation without overflowing `f64` or underflowing subnormals.
