@@ -3652,7 +3652,9 @@ pub fn lqn<T: Real>(n: usize, x: T) -> (Vec<T>, Vec<T>) {
 /// At `x = ±∞` every value and derivative returns signed zero (`(-1)^i 0` and `(-1)^(i+1) 0` at
 /// `+∞`; `(-1)^(j+1) 0` for both at `-∞`), and `NaN` propagates everywhere.
 ///
-/// `f64` uses xsf's kernel for finite `abs(x) < 0.5` and `generic::legendre::lqmn` for finite
+/// `f64` uses xsf's kernel for finite `abs(x) < 0.5` while values and derivatives stay within
+/// `2^400` (falling back to `generic::legendre::lqmn` when a term exceeds `2^400`, avoiding `NaN`
+/// or spurious infinities on overflow), and `generic::legendre::lqmn` for all finite
 /// `abs(x) >= 0.5`: for `1 <= abs(x) <= 1.1` xsf uses forward recurrence below `1.0001` or too
 /// short a backward recurrence up to `1.1`, and near `abs(x) = 1` on both sides `1 - x * x`
 /// cancels (`docs/upstream-issues.md`). `Df64` uses `generic::legendre::lqmn` for all finite
