@@ -154,18 +154,26 @@ fn finish(what: &str, worst: &[(&str, Worst)], fails: &[String]) {
 const BAD_REFERENCE: f64 = 1e-13;
 
 /// xsf's criterion on every row of every table: `extended_relative_error <=
-/// adjust_tolerance(tol)` with xsref's `gcc-linux-x86_64` tolerance.
+/// adjust_tolerance(tol)` with xsref's `gcc-linux-x86_64` tolerance. The exception is `voigt_profile`
+/// at `|x| = |γ| = 10`, `γ/σ < 0`, where xsref holds xsf's value with the rounding of its phase `2 x y`,
+/// 8.6e-15 from mpmath's (#355): there the result has to be closer to mpmath than xsref is.
 #[test]
 fn f64_matches_xsref() {
     let mut worst = vec![];
     let mut fails = vec![];
-    let mut flagged = 0;
+    let (mut flagged, mut closer) = (0, 0);
     for name in XSREF_NAMES {
         let mut w = Worst::default();
         for r in xsref_rows(name) {
             let got = eval::<f64>(name, &r.args);
             let e = extended_relative_error(got, r.desired);
             let tol = adjust_tolerance(r.tol);
+            if let (true, true, Some(d)) = (name == "voigt_profile", e > tol, r.dd) {
+                if error(got, d, 0.0) < error(r.desired, d, 0.0) {
+                    closer += 1;
+                    continue;
+                }
+            }
             if r.tol < BAD_REFERENCE {
                 w.add(e, tol, &r.args);
             } else {
@@ -182,6 +190,7 @@ fn f64_matches_xsref() {
     }
     println!("rows with an xsref tolerance >= {BAD_REFERENCE:e}: {flagged}");
     finish("f64 against xsref", &worst, &fails);
+    assert_eq!(closer, 4, "voigt_profile rows closer to mpmath than xsref");
 }
 
 /// `owens_t` and `voigt_profile` have no `Df64` version, so their general case is checked

@@ -11,7 +11,7 @@ Run ``uv run scripts/gen_erf_kolmogorov_range.py`` to write
 regenerated values.
 
 - Error functions: Arb (python-flint) at 2700 bits, with its rigorous error bound below 2^-200
-  relative in each component.
+  relative in each component; for |z| > 1000 the asymptotic series in Arb arithmetic.
 - Kolmogorov: the two series of the distribution (``exp(-2 k^2 x^2)`` and
   ``exp(-(2k-1)^2 pi^2 / (8 x^2))``) at 3000 bits, which must agree to 2^-200.
 - Smirnov: the two Birnbaum-Tingey sums, over ``j <= n (1 - x)`` and over the other ``j``, and
@@ -68,9 +68,57 @@ def from_arb(x: flint.arb):
     return mp.ldexp(mp.mpf(int(man)), int(exp))
 
 
+def far_out(name: str, x: float, y: float):
+    """The error functions for ``|z| > 1000``, where Arb's own can fail, from the asymptotic series of
+    ``exp(z^2) erfc(z)`` (DLMF 7.12.1; its error, about ``e^(-|z|^2)``, is far below the last bit) and
+    ``exp(-z^2)`` with the exact phase. ``y^2 - x^2`` is cut at +-3000, beyond every result."""
+    arb, acb = flint.arb, flint.acb
+
+    def scaled_erfc(x, y):  # x >= 0
+        z = acb(arb(x), arb(y))
+        term = total = acb(1)
+        for k in range(1, 400):
+            term *= -(2 * k - 1) / (2 * z * z)
+            total += term
+            if abs(term) < arb(2) ** -2000:
+                break
+        return total / (z * arb.pi().sqrt())
+
+    def exp_neg_z2(x, y):
+        e, t = arb(y) ** 2 - arb(x) ** 2, -2 * arb(x) * arb(y)
+        e = arb(3000) if e > 3000 else arb(-3000) if e < -3000 else e
+        return acb(t.cos(), t.sin()) * e.exp()
+
+    def erfc(x, y):
+        return exp_neg_z2(x, y) * scaled_erfc(x, y) if x >= 0 else 2 - erfc(-x, -y)
+
+    def erf(x, y):
+        return 1 - erfc(x, y) if x >= 0 else -erf(-x, -y)
+
+    def wofz(x, y):
+        return scaled_erfc(y, -x) if y >= 0 else 2 * exp_neg_z2(x, y) - scaled_erfc(-y, x)
+
+    if name == "erf":
+        return erf(x, y)
+    if name == "erfc":
+        return erfc(x, y)
+    if name == "erfi":
+        return -acb(0, 1) * erf(-y, x)
+    if name == "erfcx":
+        return wofz(-y, x)
+    if name == "wofz":
+        return wofz(x, y)
+    if y < 0:
+        return -far_out(name, -x, -y)
+    return acb(0, 1) * arb.pi().sqrt() / 2 * (exp_neg_z2(x, y) - wofz(x, y))
+
+
 def error_function(name: str, x: float, y: float):
     """Both components at ``x + i y``."""
     flint.ctx.prec = 2700
+    if abs(complex(x / 2, y / 2)) > 500:
+        v = far_out(name, x, y)
+        return from_arb(v.real), from_arb(v.imag)
     z, i = flint.acb(x, y), flint.acb(0, 1)
     if name == "erf":
         v = z.erf()
@@ -85,6 +133,16 @@ def error_function(name: str, x: float, y: float):
     else:
         v = flint.arb.pi().sqrt() / 2 * (-z * z).exp() * z.erfi()
     return from_arb(v.real), from_arb(v.imag)
+
+
+def check_far_out() -> None:
+    """``far_out`` agrees with Arb's functions where both work."""
+    flint.ctx.prec = 2700
+    for name in ERRORS:
+        for x, y in ((40.5, 41.25), (-45.0, 30.0), (60.0, -61.5)):
+            a, b = far_out(name, x, y), error_function(name, x, y)
+            for v, w in zip((a.real, a.imag), b):
+                agree(w, from_arb(v), (name, x, y))
 
 
 def agree(a, b, what) -> object:
@@ -173,8 +231,23 @@ def next_to_zeros(name: str) -> list[tuple[float, float]]:
     return out
 
 
+def large_phases(r: random.Random) -> list[tuple[float, float]]:
+    """Points where half a unit of ``2 x y`` is not small, or ``2 x y`` overflows."""
+    x, y = float.fromhex("0x1.e0db2ba9868ecp27"), float.fromhex("0x1.e0db2ba98691cp27")
+    out = [(x, math.nextafter(y, 0)), (x, y), (x, math.nextafter(y, math.inf))]
+    for e in (-700.0, -20.0, 0.0, 20.0, 650.0, 705.0, 720.0):
+        for _ in range(4):
+            x = 10 ** r.uniform(1.5, 9)
+            y = math.sqrt(x * x + e)
+            out.append((r.choice((-1, 1)) * x, r.choice((-1, 1)) * y))
+    out += [(x, x) for x in (10000000001.0, 1e16, 1e60, 1e154, 1e200, 1.7e308)]
+    out += [(-2.4e156, -1.9e14), (3e200, 5e100), (1.9e14, 2.4e30)]
+    return out
+
+
 def error_inputs() -> list[tuple[str, float, float, str]]:
     r = random.Random(355)
+    phases = random.Random(356)
     out = [
         ("erf", 0.0, 26.65, "issue"),
         ("erfc", 0.0, 26.65, "issue"),
@@ -211,6 +284,8 @@ def error_inputs() -> list[tuple[str, float, float, str]]:
         for x, y in next_to_zeros(name):
             add(x, y, "zero")
         add(0.11643525246105457, 27.0, "zero")
+        for x, y in large_phases(phases):
+            add(x, y, "phase")
         for x in (2.0**-500, math.nextafter(2.0**-500, 0.0), 1.5e-310, 5e-324):
             for y in (0.3, 2.1, 5.0, 5.5, 6.05, 7.3, 15.2, 20.3, 26.4, 26.5, 27.3, -28.0, 37.0, 38.5):
                 add(x, y, "subnormal")
@@ -219,9 +294,9 @@ def error_inputs() -> list[tuple[str, float, float, str]]:
 
 
 def well_conditioned(x: float, y: float, value) -> bool:
-    """False next to a zero of the sine or cosine of ``2 x y`` for ``y^2 - x^2 < 700``, where the f64
-    kernels round the argument. Above, where a component can overflow, every point counts."""
-    if abs(x * y) < 0.005 or abs(y * y - x * x) > 700:
+    """False next to a zero of the sine or cosine of ``2 x y`` for ``y^2 - x^2 < 700`` and a phase
+    below 200, where the f64 kernels round the argument. Elsewhere every point counts."""
+    if abs(x * y) < 0.005 or abs(x * y) > 100 or abs(y * y - x * x) > 700:
         return True
     big = max(abs(value[0]), abs(value[1]))
     return min(abs(value[0]), abs(value[1])) > big / 100
@@ -255,6 +330,7 @@ def render() -> str:
         "# distributions:   func,n,x,ref_hi,ref_lo,0,0,kind\n",
     ]
     mp.mp.prec = 2800
+    check_far_out()
     for name, x, y, kind in error_inputs():
         v = error_function(name, x, y)
         if well_conditioned(x, y, v):

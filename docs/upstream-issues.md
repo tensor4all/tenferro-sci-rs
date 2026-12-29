@@ -1385,15 +1385,18 @@ These are limits of the `f64` path only. The `Df64` path
 - **Cause:** the results are `exp(y² - x²)` times a factor that can be small (`w ≈ 1/(√π y)`, `√π/2`, or
   the sine or cosine of `2 x y`). The exponential is formed first and overflows at 709.78, and the
   imaginary axis is cut at `y² > 720`. Next to the axis `2 x y` is subnormal and rounded, and
-  `exp(y² - x²)` brings that error into the normal range.
+  `exp(y² - x²)` brings that error into the normal range. A large `2 x y` is rounded too: its error
+  is an absolute error of the phase, of order 1 from about 1e16, and `2 x y = ∞` gives NaN.
 - **Example:** `erf(26.65i)` is `inf i` (exact 5.91217e306 i), and `dawsn(2+26.75i)` has the real part
   `inf` (exact 1.74530e308). `dawsn(5e-324+26.4i)` has the real part 1.12587e-19 (exact 1.12162e-19).
+  `wofz(10000000001-10000000001i)` has the wrong phase, although `exp(y² - x²)` is 1.
 - **Upstream:** not reported.
 - **Here:** `xsf/faddeeva.rs` applies the exponential in parts, for each component by itself, where its
-  exponent is above 700. The rounding errors of `y² - x²` and `2 x y` are carried along there, and a
-  component far smaller than the other is computed in more precision. Next to the imaginary axis
+  exponent is above 700. The rounding error of `y² - x²` is carried along there, and a component far
+  smaller than the other is computed in more precision. The phase is reduced exactly there and
+  wherever `2 x y` is above 100. Next to the imaginary axis
   (`|x| < 1e-150`; `Df64`: `2^-500`) the component that is proportional to `x` comes from the
-  derivative. Elsewhere below 700 nothing changed. `Df64` does the same. `tests/erf_kolmogorov_range.rs` (#355).
+  derivative. Elsewhere nothing changed. `Df64` does the same. `tests/erf_kolmogorov_range.rs` (#355).
 
 ## scipy/xsf: the Kolmogorov and Smirnov densities are 0 where they are subnormal
 

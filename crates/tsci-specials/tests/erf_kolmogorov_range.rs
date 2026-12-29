@@ -91,6 +91,7 @@ fn expected_kinds() -> BTreeMap<&'static str, usize> {
         ("axis", 72),
         ("edge", 300),
         ("issue", 9),
+        ("phase", 240),
         ("small", 300),
         ("subnormal", 672),
         ("switch", 72),

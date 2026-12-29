@@ -47,7 +47,7 @@ use num_complex::Complex;
 use super::helpers::{cabs, cadd, cdiv, cis_finite, cis_nan, cmul, cnan, crecip, cscale, csub};
 use crate::generic::erf as real_erf;
 use crate::generic::phase;
-use crate::generic::reduce::reduce_2pi;
+use crate::generic::reduce::{cis_neg_2xy, reduce_2pi};
 use crate::generic::{add, div, ldexp, mul};
 use crate::real::{c, k, Real, Strategy};
 
@@ -307,31 +307,47 @@ fn exp_mul_real<T: Real>(re: T, prod: Complex<T>) -> Complex<T> {
 }
 
 /// `exp(-z^2) c` for a real `c`, or, for `erfc`, `exp(-z^2) w` for `w = w(i z)` (`Re z >= 0`) or `w(-i z)`.
-/// Where the exponential can overflow, a component that is finite next to an infinite one keeps its
-/// accuracy.
+/// Where the exponential can overflow or the phase `2 x y` is large, each component keeps its own
+/// relative accuracy, up to any phase.
 fn exp_neg_z2_mul<T: Real>(z: Complex<T>, w: Complex<T>, erfc: bool) -> Complex<T> {
     let (re, im) = neg_z2_parts(z);
-    let large = re.approx_f64() > 700.0 && re.is_finite() && im.is_finite() && !cis_nan(w);
-    if !large || im == T::zero() {
+    let t = im.abs().approx_f64();
+    let finite = z.re.is_finite() && z.im.is_finite() && !cis_nan(w);
+    let r = re.approx_f64();
+    if finite && r < -800.0 {
+        return Complex::new(T::zero(), T::zero());
+    }
+    if !finite || im == T::zero() || (r <= 700.0 && t <= 100.0) {
         return exp_mul_c(re, im, w);
     }
-    let (cs, sn) = cos_sin_real(im);
-    let mut prod = cmul(Complex::new(cs, sn), w);
-    if im.abs().approx_f64() > 1e-3 && phase::cancels(prod.re, prod.im) {
-        let (a, b) = phase::exp_neg_z2(z.re, z.im, erfc);
-        prod = if erfc {
-            Complex::new(a, b)
-        } else {
-            Complex::new(mul(a, w.re), mul(b, w.re))
-        };
+    let (cs, sn) = if t < 0.5 {
+        cos_sin_real(im)
+    } else {
+        cis_neg_2xy(z.re, z.im)
+    };
+    let prod = cmul(Complex::new(cs, sn), w);
+    // the absolute error of the phase is 2^-126; that of the product with `w` is 2^-106
+    let ratio = if erfc { 1e-3 } else { 1e-8 };
+    if t < 1e-3 || !phase::cancels(prod.re, prod.im, ratio) {
+        return exp_mul_real(re, prod);
     }
+    let (a, b) = phase::exp_neg_z2(z.re, z.im, erfc);
+    let prod = if erfc {
+        Complex::new(a, b)
+    } else {
+        Complex::new(mul(a, w.re), mul(b, w.re))
+    };
     exp_mul_real(re, prod)
 }
 
 /// `Re(-z^2) = y^2 - x^2 = (y - x)(x + y)` and `Im(-z^2) = -2 x y`.
 #[inline]
 fn neg_z2_parts<T: Real>(z: Complex<T>) -> (T, T) {
-    let re = mul(add(z.im, -z.re), add(z.re, z.im));
+    let re = if z.re.abs() == z.im.abs() && z.re.is_finite() {
+        T::zero() // x + y can overflow
+    } else {
+        mul(add(z.im, -z.re), add(z.re, z.im))
+    };
     let im = -ldexp(mul(z.re, z.im), 1);
     (re, im)
 }
@@ -441,6 +457,29 @@ fn dawsn_use_asymptotic<T: Real>(ax: T, ay: T) -> bool {
     ax >= k::<T>(9.5) && ay <= T::one() && ax > ay
 }
 
+/// `a / z` for a real `a` of ordinary size and a large `z`, each component accurate also where the other
+/// is far larger (`cdiv` scales `a` with `z`, and then a small product underflows).
+fn real_over_large<T: Real>(a: T, z: Complex<T>) -> Complex<T> {
+    let shift = if z.re.abs().max(z.im.abs()).approx_f64() > 2.0_f64.powi(500) {
+        -600
+    } else {
+        0
+    };
+    let (x, y) = (ldexp(z.re, shift), ldexp(z.im, shift));
+    let parts = |large: T, small: T| {
+        let r = div(small, large);
+        let v = div(a, add(large, mul(small, r)));
+        (ldexp(v, shift), ldexp(mul(v, r), shift))
+    };
+    if x.abs() >= y.abs() {
+        let (re, im) = parts(x, y);
+        Complex::new(re, -im)
+    } else {
+        let (im, re) = parts(y, x);
+        Complex::new(re, -im)
+    }
+}
+
 /// Laplace continued fraction for `w(z)` (DLMF 7.9.2) in Q1 (`x > 0, y > 0`),
 /// evaluated via the modified Lentz method:
 /// `w(z) = (i / √π) / (z - (1/2) / (z - 1 / (z - (3/2) / ...)))`.
@@ -448,7 +487,8 @@ fn wofz_cf_q1<T: Real>(x: T, y: T) -> Complex<T> {
     let z = Complex::new(x, y);
     if use_1term_large_z(x, y) {
         // 1-term asymptotic: w(z) = (i / sqrt(pi)) / z, error < 1/(2|z|^2) < 2^-109
-        return cdiv(Complex::new(T::zero(), frac_1_sqrt_pi()), z);
+        let v = real_over_large(frac_1_sqrt_pi(), z);
+        return Complex::new(-v.im, v.re);
     }
     let eps = T::epsilon();
     let tiny = Complex::new(k::<T>(1e-300), T::zero());
@@ -898,10 +938,10 @@ fn dawsn_taylor_real_axis<T: Real>(x: T, y: T) -> Complex<T> {
 /// Asymptotic series for `dawsn(z)` near the real axis (`|x| >= 9.5, |y| <= 1`,
 /// `|x| > |y|`), DLMF 7.12.1: `D(z) ~ (1 / (2 z)) Σ (2n - 1)!! / (2 z^2)^n`.
 fn dawsn_asymptotic_real_axis<T: Real>(z: Complex<T>) -> Complex<T> {
-    let inv_2z = cdiv(Complex::new(k::<T>(0.5), T::zero()), z);
     if use_1term_large_z(z.re.abs(), z.im.abs()) {
-        return inv_2z;
+        return real_over_large(k::<T>(0.5), z);
     }
+    let inv_2z = cdiv(Complex::new(k::<T>(0.5), T::zero()), z);
     let eps = T::epsilon();
     // u = 1 / (2 z^2) = 2 * (1 / (2z))^2
     let u = cscale(cmul(inv_2z, inv_2z), k::<T>(2.0));
@@ -982,7 +1022,7 @@ pub(crate) fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
     } else {
         (z, false)
     };
-    let (re_m, im_m) = neg_z2_parts(zp);
+    let (re_m, _) = neg_z2_parts(zp);
     let spi2 = sqrt_pi_over_2::<T>();
     let wz = wofz(zp);
     // i * spi2 * (exp(-z^2) - w(z)) = -Im(diff) + i Re(diff)
@@ -991,7 +1031,7 @@ pub(crate) fn dawsn<T: Real>(z: Complex<T>) -> Complex<T> {
         let exp_mz2 = exp_neg_z2_mul(zp, Complex::new(spi2, T::zero()), false);
         csub(exp_mz2, cscale(wz, spi2))
     } else {
-        let exp_mz2 = exp_mul_c(re_m, im_m, Complex::new(T::one(), T::zero()));
+        let exp_mz2 = exp_neg_z2_mul(zp, Complex::new(T::one(), T::zero()), false);
         cscale(csub(exp_mz2, wz), spi2)
     };
     let out = Complex::new(-diff.im, diff.re);

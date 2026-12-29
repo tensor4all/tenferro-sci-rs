@@ -3,7 +3,7 @@
 //! functions next to a zero of one component. Only these
 //! use astro-float-num's pure Rust arithmetic; the cache is local to
 //! the call, and no global precision or mutable state is installed.
-use crate::real::Real;
+use crate::real::{Real, Strategy};
 use astro_float_num::{BigFloat as B, Consts, Radix, RoundingMode as R, Sign};
 
 fn input<T: Real>(x: T, p: usize) -> B {
@@ -82,17 +82,22 @@ pub(super) fn to_scalar<T: Real>(value: &B, cc: &mut Consts) -> T {
 
 /// `exp(-2 i x y)`, and with `erfc` also times `w(i z') = exp(z'^2) erfc(z')` for `z' = z` or `-z`
 /// with a positive real part: `(re, im)`, each component to its own relative accuracy. For finite
-/// `z = x + i y` with `y^2 - x^2 > 700`.
+/// `z = x + i y`, and with `erfc` for `|z|^2 > 100`.
 ///
 /// Next to a zero of one component, the products of a sine and cosine with the parts of `w` cancel, and
 /// a component that is `r` times the other loses `1/r` of the accuracy of the factors. Here the phase
-/// is exact and `w` is its asymptotic series (DLMF 7.12.1), whose smallest term is below `e^-700`. With
-/// `p = ceil(log2(x y)) + 320` bits, the absolute error is below `2^-300`. The series lacks the constant 1
-/// of `erf`, which matters only where a component is below `1e13 e^(x^2 - y^2)`: not for
-/// `|2 x y| > 1e-3`, as no pair of doubles comes that close to a zero.
+/// is exact, with 192 (`f64`) or 320 bits after the point, and `w` is its asymptotic series (DLMF 7.12.1) up to
+/// its smallest term, an error of about `e^(-|z|^2)`, below 1e-43. (Next to the imaginary axis that
+/// is the constant 1 of `erf`.)
 pub(crate) fn exp_neg_z2<T: Real>(x: T, y: T, erfc: bool) -> (T, T) {
+    // two doubles come within about 2^-110 of a zero, two pairs of words within 2^-220
+    let guard = if T::STRATEGY == Strategy::F64Kernels {
+        192
+    } else {
+        320
+    };
     let log2 = |v: T| ((v.approx_f64().to_bits() >> 52) & 0x7ff) as i32 - 1022;
-    let p = ((log2(x) + log2(y)).max(0) + 320) as usize;
+    let p = ((log2(x) + log2(y)).max(0) + guard) as usize;
     let Ok(mut cc) = Consts::new() else {
         return (T::nan(), T::nan());
     };
@@ -129,7 +134,9 @@ pub(crate) fn exp_neg_z2<T: Real>(x: T, y: T, erfc: bool) -> (T, T) {
         let ratio = (mul(&square.0, &half), mul(&square.1, &half));
         let mut term = (num(1.0), num(0.0));
         let mut sum = term.clone();
-        for k in 1..700 {
+        // the terms decrease while 2 k - 1 < 2 |z|^2
+        let terms = (norm_f64(x, y) as u32).min(700);
+        for k in 1..terms {
             let factor = num(f64::from(2 * k - 1));
             term = cmul(&term, &ratio);
             term = (mul(&term.0, &factor), mul(&term.1, &factor));
@@ -149,9 +156,15 @@ pub(crate) fn exp_neg_z2<T: Real>(x: T, y: T, erfc: bool) -> (T, T) {
     (to_scalar(&out.0, &mut cc), to_scalar(&out.1, &mut cc))
 }
 
-/// Whether a component of `exp(-z^2)` times a number of ordinary size, `re` or `im`, is so much smaller
-/// than the other that it needs [`exp_neg_z2`].
-pub(crate) fn cancels<T: Real>(re: T, im: T) -> bool {
+/// `|z|^2`, infinite if it overflows.
+fn norm_f64<T: Real>(x: T, y: T) -> f64 {
+    let (x, y) = (x.approx_f64(), y.approx_f64());
+    x * x + y * y
+}
+
+/// Whether a component of `exp(-z^2)` times a number of ordinary size, `re` or `im`, is smaller than
+/// `ratio` times the other, so that it needs [`exp_neg_z2`].
+pub(crate) fn cancels<T: Real>(re: T, im: T, ratio: f64) -> bool {
     let (a, b) = (re.abs(), im.abs());
-    a.min(b) < a.max(b) * T::from_dd(1e-3, 0.0)
+    a.min(b) < a.max(b) * T::from_dd(ratio, 0.0)
 }
