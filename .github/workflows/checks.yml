@@ -74,31 +74,31 @@ jobs:
           cargo test --profile ci $LOCKED -p tenferro-nn -p tenferro-special
           --no-default-features --features tenferro-cpu/dtype-f64
 
-      # Migrated tenferro extension crates keep `autodiff` and `tropical-gemm` opt-in.
+      # `tenferro-krylov` and the migrated tenferro extension crates keep `autodiff` and `tropical-gemm` opt-in.
       # Test and clippy them explicitly so AD rules, eager sessions, and optional tropical GEMM stay green.
-      - name: cargo clippy migrated extensions (autodiff, tropical-gemm)
+      - name: cargo clippy opt-in extension features (autodiff, tropical-gemm)
         if: steps.ws.outputs.present == 'true'
         run: >-
           cargo clippy $LOCKED
-          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
-          --features tenferro-fft/autodiff,tenferro-einsum/autodiff,tenferro-ext-tropical/autodiff,tenferro-ext-tropical/tropical-gemm
+          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical -p tenferro-krylov
+          --features tenferro-fft/autodiff,tenferro-einsum/autodiff,tenferro-ext-tropical/autodiff,tenferro-ext-tropical/tropical-gemm,tenferro-krylov/autodiff
           --all-targets -- -D warnings
 
-      - name: cargo test migrated extensions (autodiff, tropical-gemm)
+      - name: cargo test opt-in extension features (autodiff, tropical-gemm)
         if: steps.ws.outputs.present == 'true'
         run: >-
           cargo test --profile ci $LOCKED
-          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
-          --features tenferro-fft/autodiff,tenferro-einsum/autodiff,tenferro-ext-tropical/autodiff,tenferro-ext-tropical/tropical-gemm
+          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical -p tenferro-krylov
+          --features tenferro-fft/autodiff,tenferro-einsum/autodiff,tenferro-ext-tropical/autodiff,tenferro-ext-tropical/tropical-gemm,tenferro-krylov/autodiff
 
-      - name: cargo doc migrated extensions (autodiff, tropical-gemm)
+      - name: cargo doc opt-in extension features (autodiff, tropical-gemm)
         if: steps.ws.outputs.present == 'true'
         env:
           RUSTDOCFLAGS: -D warnings
         run: >-
           cargo doc $LOCKED
-          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical
-          --features tenferro-fft/autodiff,tenferro-einsum/autodiff,tenferro-ext-tropical/autodiff,tenferro-ext-tropical/tropical-gemm
+          -p tenferro-fft -p tenferro-einsum -p tenferro-ext-tropical -p tenferro-krylov
+          --features tenferro-fft/autodiff,tenferro-einsum/autodiff,tenferro-ext-tropical/autodiff,tenferro-ext-tropical/tropical-gemm,tenferro-krylov/autodiff
           --no-deps
 
       # `xprec` (double-double `Df64`) is opt-in, so the steps above do not build it. These keep the optional path from rotting, inside

@@ -11,9 +11,9 @@ use std::marker::PhantomData;
 use krylov::{Basis, LinearMap, MatRef, Vector, Workspace};
 use num_complex::Complex64;
 use tenferro_runtime::{ErrorPhase, ExecutionEngine, ExtensionExecutionContext};
-use tenferro_tensor::{DType, Tensor, TensorRead};
+use tenferro_tensor::{DType, Tensor, TensorRead, TensorScalar};
 
-use crate::ops::{Eigsolve, KrylovOp, Linsolve};
+use crate::ops::{Eigsolve, KrylovOp, Linsolve, RequireConverged};
 use crate::vector::host_scalar;
 use crate::{Error, KrylovScalar, LinearAlgorithm, TensorBasis, TensorVec, Unconverged};
 
@@ -220,11 +220,35 @@ fn solve<S: KrylovScalar>(
             };
             linsolve(op, &mut map, &start, a0, a1, cx)
         }
+        KrylovOp::RequireConverged(op) => {
+            require_converged(op, &own[1..], cx)?;
+            Ok(vec![start.vec.into_tensor()])
+        }
     }
 }
 
+/// Fails unless the solve with these convergence data (residual norm,
+/// converged, iterations) converged.
+fn require_converged(
+    op: &RequireConverged,
+    info: &[TensorRead<'_>],
+    cx: &mut SolveContext<'_, '_>,
+) -> Result<(), Error> {
+    if scalar::<i64>(&info[1], cx)? > 0 {
+        return Ok(());
+    }
+    Err(Error::NotConverged {
+        converged: 0,
+        requested: 1,
+        residual_norm: scalar(&info[0], cx)?,
+        tolerance: op.tol,
+        // `count` made it from a `usize`.
+        iterations: usize::try_from(scalar::<i64>(&info[2], cx)?).unwrap_or(usize::MAX),
+    })
+}
+
 /// The value of a rank-0 operand.
-fn scalar<S: KrylovScalar>(
+fn scalar<S: TensorScalar>(
     operand: &TensorRead<'_>,
     cx: &mut SolveContext<'_, '_>,
 ) -> Result<S, Error> {

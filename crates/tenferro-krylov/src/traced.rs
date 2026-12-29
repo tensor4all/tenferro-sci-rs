@@ -48,7 +48,9 @@ pub struct TracedSolveInfo {
 /// this crate's [`extension_module`](crate::extension_module) and those of the
 /// operations inside the operator.
 ///
-/// Limits: CPU engines, and no derivatives yet (tenferro-sci-rs#3).
+/// Limits: CPU engines. The linear solves are differentiable with the rules of
+/// `semantic_ad_rules` (feature `autodiff`), the eigensolve not yet
+/// (tenferro-sci-rs#3).
 ///
 /// # Errors at run time
 ///

@@ -11,8 +11,13 @@
 //! For a solve inside a traced program, [`KrylovOperator::record`] records an
 //! operator `A(θ)·x`, written with tenferro traced operations, once for all
 //! sizes, and [`TracedKrylovOps`] adds an eigensolve or a linear solve of it to
-//! a trace. Traced solves run on the CPU engine. They have no autodiff rule
-//! yet, and there is no eager entry (tenferro-sci-rs#3).
+//! a trace. Traced solves run on the CPU engine; there is no eager entry
+//! (tenferro-sci-rs#3).
+//!
+//! With the feature `autodiff`, `semantic_ad_rules` returns the rules that
+//! differentiate the traced linear solves by implicit differentiation, in the
+//! right-hand side, the parameters and the shift. The eigensolve has no rule
+//! yet.
 //!
 //! The scalar type `S` is `f64` or `Complex64` ([`KrylovScalar`]). Tested on
 //! the CPU engine.
@@ -83,6 +88,8 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+#[cfg(feature = "autodiff")]
+mod ad;
 mod basis;
 mod error;
 mod execute;
@@ -93,6 +100,8 @@ mod scalar;
 mod traced;
 mod vector;
 
+#[cfg(feature = "autodiff")]
+pub use ad::semantic_ad_rules;
 pub use basis::TensorBasis;
 
 /// The execution context krylov passes to every vector, basis and map

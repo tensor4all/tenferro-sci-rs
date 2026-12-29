@@ -9,10 +9,19 @@ license = "MIT OR Apache-2.0"
 keywords = ["krylov", "lanczos", "gmres", "tensor", "scipy"]
 categories = ["mathematics", "science"]
 
+[package.metadata.docs.rs]
+features = ["autodiff"]
+
+[features]
+# Autodiff rules of the traced solves, with the kernels of the two dtypes of this crate, `F64` and
+# `C64`: tenferro-ad does not build without any.
+autodiff = ["dep:tenferro-ad", "tenferro-ad/autodiff", "tenferro-ad/dtype-f64", "tenferro-ad/dtype-c64"]
+
 [dependencies]
 krylov.workspace = true
 num-complex.workspace = true
 num-traits.workspace = true
+tenferro-ad = { workspace = true, optional = true }
 tenferro-runtime.workspace = true
 tenferro-tensor.workspace = true
 thiserror.workspace = true
@@ -21,3 +30,7 @@ thiserror.workspace = true
 tenferro-ad = { workspace = true, default-features = true }
 tenferro-cpu = { workspace = true, default-features = true }
 tenferro-einsum = { workspace = true, features = ["autodiff"] }
+
+[[test]]
+name = "linsolve_ad"
+required-features = ["autodiff"]
