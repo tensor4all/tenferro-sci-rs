@@ -51,9 +51,14 @@ use super::psi::digamma;
 use super::specfun::{cgama_ln, MAX_RECURRENCE, MAX_TERMINATING};
 use super::unity::{cosm1, expm1};
 
+mod continuation;
+use continuation::continued;
+
 const EPS: f64 = 1e-15;
 // xsf increased the older 500/1500-term limits to 3000 based on its test data.
 const MAXITER: usize = 3000;
+/// Bits of the sums of [`long_series`].
+const PRECISIONS: &[usize] = &[256, 512, 1024, 2048];
 const ZERO: Complex<f64> = Complex::new(0.0, 0.0);
 const ONE: Complex<f64> = Complex::new(1.0, 0.0);
 
@@ -94,16 +99,19 @@ fn series_eval(mut g: impl FnMut() -> Complex<f64>) -> Complex<f64> {
     cnan()
 }
 
-fn series_fixed(mut g: impl FnMut() -> Complex<f64>, n: f64) -> Complex<f64> {
+/// The sum of `n` terms and the largest of their norms.
+fn series_fixed_with_peak(mut g: impl FnMut() -> Complex<f64>, n: f64) -> (Complex<f64>, f64) {
     // INVARIANT: every cast/parameter-dependent loop is bounded before conversion.
     if !n.is_finite() || !(0.0..=f64::from(MAX_TERMINATING)).contains(&n) {
-        return cnan();
+        return (cnan(), 0.0);
     }
-    let mut result = ZERO;
+    let (mut result, mut peak) = (ZERO, 0.0_f64);
     for _ in 0..n as i32 {
-        result += g();
+        let term = g();
+        peak = peak.max(term.norm());
+        result += term;
     }
-    result
+    (result, peak)
 }
 
 /// Maclaurin terms, in the same multiplication order as xsf's generator.
@@ -134,6 +142,46 @@ impl HypergeometricSeries {
         self.term = self.term * (self.a + k) * (self.b + k) / ((k + 1.0) * (self.c + k)) * self.z;
         self.k += 1.0;
         output
+    }
+
+    /// Whether a term after the current one exceeds `floor`. Where a parameter is negative the terms
+    /// can fall below the last digit of the sum and rise again, at a small factor `c + k` or past the
+    /// last change of sign, until their ratio is below 1. Looks at the terms up to 100,000.
+    fn rises_above(&self, floor: f64) -> bool {
+        self.rises_above_ln(floor.ln())
+    }
+
+    /// [`Self::rises_above`] for the logarithm of `floor`.
+    fn rises_above_ln(&self, floor: f64) -> bool {
+        let mut log = self.term.norm().ln();
+        let z = self.z.norm().ln();
+        let past = (-self.a).max(-self.b).max(-self.c) + 1.0;
+        let mut k = self.k;
+        while k < 1e5 {
+            if log > floor {
+                return true;
+            }
+            let step = ((self.a + k) * (self.b + k) / ((k + 1.0) * (self.c + k)))
+                .abs()
+                .ln()
+                + z;
+            if k > past && step < 0.0 {
+                return false;
+            }
+            log += step;
+            k += 1.0;
+        }
+        false
+    }
+
+    /// The sum and the largest term; a NaN and an infinity where it does not converge or a later term
+    /// counts.
+    fn sum(mut self) -> (Complex<f64>, f64) {
+        let (sum, peak) = series_eval_with_peak(|| self.next());
+        if self.rises_above(sum.norm() * EPS) {
+            return (cnan(), f64::INFINITY);
+        }
+        (sum, peak)
     }
 }
 
@@ -378,6 +426,7 @@ fn precise_series_wide(
         }
     }
     for &p in precisions {
+        let mut ended = false;
         let (aa, bb, cc, zz) = inputs(p);
         let mut term = WideComplex::new(ONE, p);
         let mut sum = term.clone();
@@ -390,6 +439,7 @@ fn precise_series_wide(
                 if sum.exponent() + p as i32 > largest + 80 {
                     return Some(sum);
                 }
+                ended = true;
                 break;
             }
             let denominator =
@@ -428,8 +478,13 @@ fn precise_series_wide(
                 if sum.exponent() + p as i32 > largest + 80 {
                     return Some(sum);
                 }
+                ended = true;
                 break;
             }
+        }
+        if !ended {
+            // More bits only make the sum smaller, and the series longer.
+            return None;
         }
     }
     None
@@ -538,42 +593,49 @@ fn four_gammas_lanczos(u: f64, v: f64, w: f64, x: f64) -> f64 {
     if (w == w.trunc() && w <= 0.0) || (x == x.trunc() && x <= 0.0) {
         return 0.0;
     }
-    let mut result = 1.0;
+    let mut result = 1.0_f64;
     let (ugh, up) = lanczos_factor(&mut result, u, true);
     let (vgh, vp) = lanczos_factor(&mut result, v, true);
     let (wgh, wp) = lanczos_factor(&mut result, w, false);
     let (xgh, xp) = lanczos_factor(&mut result, x, false);
+    // A subnormal product has lost digits, also where a later factor brings it back: NaN.
+    let mut times = |factor: f64| {
+        result *= factor;
+        if result.abs() < f64::MIN_POSITIVE {
+            result = f64::NAN;
+        }
+    };
     if u.abs() >= w.abs() {
         if ((vp - up) * (v - 0.5)).abs() < 100.0 * ugh && v > 100.0 {
-            result *= ((v - 0.5) * ((vp - up) / ugh).ln_1p()).exp();
+            times(((v - 0.5) * ((vp - up) / ugh).ln_1p()).exp());
         } else {
-            result *= (vgh / ugh).powf(v - 0.5);
+            times((vgh / ugh).powf(v - 0.5));
         }
         if ((up - wp) * (w - 0.5)).abs() < 100.0 * wgh && u > 100.0 {
-            result *= ((w - 0.5) * ((up - wp) / wgh).ln_1p()).exp();
+            times(((w - 0.5) * ((up - wp) / wgh).ln_1p()).exp());
         } else {
-            result *= (ugh / wgh).powf(w - 0.5);
+            times((ugh / wgh).powf(w - 0.5));
         }
         if ((up - xp) * (x - 0.5)).abs() < 100.0 * xgh && u > 100.0 {
-            result *= ((x - 0.5) * ((up - xp) / xgh).ln_1p()).exp();
+            times(((x - 0.5) * ((up - xp) / xgh).ln_1p()).exp());
         } else {
-            result *= (ugh / xgh).powf(x - 0.5);
+            times((ugh / xgh).powf(x - 0.5));
         }
     } else {
         if ((up - wp) * (u - 0.5)).abs() < 100.0 * wgh && u > 100.0 {
-            result *= ((u - 0.5) * ((up - wp) / wgh).ln_1p()).exp();
+            times(((u - 0.5) * ((up - wp) / wgh).ln_1p()).exp());
         } else {
-            result *= (ugh / wgh).powf(u - 0.5);
+            times((ugh / wgh).powf(u - 0.5));
         }
         if ((vp - wp) * (v - 0.5)).abs() < 100.0 * wgh && v > 100.0 {
-            result *= ((v - 0.5) * ((vp - wp) / wgh).ln_1p()).exp();
+            times(((v - 0.5) * ((vp - wp) / wgh).ln_1p()).exp());
         } else {
-            result *= (vgh / wgh).powf(v - 0.5);
+            times((vgh / wgh).powf(v - 0.5));
         }
         if ((wp - xp) * (x - 0.5)).abs() < 100.0 * xgh && x > 100.0 {
-            result *= ((x - 0.5) * ((wp - xp) / xgh).ln_1p()).exp();
+            times(((x - 0.5) * ((wp - xp) / xgh).ln_1p()).exp());
         } else {
-            result *= (wgh / xgh).powf(x - 0.5);
+            times((wgh / xgh).powf(x - 0.5));
         }
     }
     result
@@ -618,15 +680,93 @@ fn four_gammas(mut u: f64, mut v: f64, mut w: f64, mut x: f64) -> f64 {
 fn transform1(a: f64, b: f64, c: f64, z: Complex<f64>) -> Complex<f64> {
     let factor1 = four_gammas(c, c - a - b, c - a, c - b);
     let factor2 = four_gammas(c, a + b - c, a, b) * cpow(one_minus(z), c - a - b);
-    let mut g1 = HypergeometricSeries::new(a, b, a + b - c + 1.0, one_minus(z));
-    let mut g2 = HypergeometricSeries::new(c - a, c - b, c - a - b + 1.0, one_minus(z));
-    let (sum, peak) = series_eval_with_peak(|| factor1 * g1.next() + factor2 * g2.next());
-    if (peak > 1e3 * sum.norm() || sum.re.is_nan() || sum.im.is_nan())
-        && let Some(value) = precise_2f1_fallback(a, b, c, z)
-    {
-        return value;
+    let g1 = HypergeometricSeries::new(a, b, a + b - c + 1.0, one_minus(z));
+    let g2 = HypergeometricSeries::new(c - a, c - b, c - a - b + 1.0, one_minus(z));
+    let (sum, peak) = two_series(
+        (factor1.into(), ln_four_gammas(c, c - a - b, c - a, c - b)),
+        g1,
+        (
+            factor2,
+            ln_four_gammas(c, a + b - c, a, b) + (c - a - b) * one_minus(z).norm().ln(),
+        ),
+        g2,
+    );
+    checked_gamma_sum(sum, peak, || precise_2f1_fallback(a, b, c, z))
+}
+
+/// `sum` where it is at most `RETRY` times smaller than `size`, the largest of the numbers added; else
+/// the value of `fallback`. Without one, `sum` if it keeps ten digits (`KEEP`), or NaN (#353).
+fn checked_sum(
+    sum: Complex<f64>,
+    size: f64,
+    fallback: impl FnOnce() -> Option<Complex<f64>>,
+) -> Complex<f64> {
+    checked_sum_from(1e3, sum, size, fallback)
+}
+
+/// [`checked_sum`] of terms with gamma functions for factors, which are themselves good to about 1e-14.
+fn checked_gamma_sum(
+    sum: Complex<f64>,
+    size: f64,
+    fallback: impl FnOnce() -> Option<Complex<f64>>,
+) -> Complex<f64> {
+    checked_sum_from(32.0, sum, size, fallback)
+}
+
+fn checked_sum_from(
+    retry: f64,
+    sum: Complex<f64>,
+    size: f64,
+    fallback: impl FnOnce() -> Option<Complex<f64>>,
+) -> Complex<f64> {
+    const KEEP: f64 = 1e5;
+    let within = |limit: f64| size <= limit * sum.norm() && !sum.re.is_nan() && !sum.im.is_nan();
+    if within(retry) {
+        return sum;
     }
-    sum
+    match fallback() {
+        Some(value) => value,
+        None if within(KEEP) => sum,
+        // The value itself overflows.
+        None if sum.norm() == f64::INFINITY && !sum.re.is_nan() && !sum.im.is_nan() => sum,
+        None => cnan(),
+    }
+}
+
+/// The sum of two series, each times a factor given with the logarithm of its modulus, and the
+/// largest term of either, since the terms of one can cancel those of the other. As
+/// [`HypergeometricSeries::sum`] where a later term counts, or a term whose factor underflows.
+fn two_series(
+    (factor1, ln1): (Complex<f64>, f64),
+    mut g1: HypergeometricSeries,
+    (factor2, ln2): (Complex<f64>, f64),
+    mut g2: HypergeometricSeries,
+) -> (Complex<f64>, f64) {
+    let mut largest = 0.0_f64;
+    let (sum, _) = series_eval_with_peak(|| {
+        let (u, v) = (factor1 * g1.next(), factor2 * g2.next());
+        largest = largest.max(u.norm()).max(v.norm());
+        u + v
+    });
+    let floor = (sum.norm() * EPS).ln();
+    let counts = |factor: Complex<f64>, ln: f64, g: HypergeometricSeries| {
+        let size = factor.norm();
+        if size.is_normal() {
+            g.rises_above_ln(floor - size.ln())
+        } else {
+            // Out of range: none of its terms is in the sum with its digits.
+            HypergeometricSeries::new(g.a, g.b, g.c, g.z).rises_above_ln(floor - ln)
+        }
+    };
+    if counts(factor1, ln1, g1) || counts(factor2, ln2, g2) {
+        return (cnan(), f64::INFINITY);
+    }
+    (sum, largest)
+}
+
+/// `ln abs(Γ(u) Γ(v) / (Γ(w) Γ(x)))`.
+fn ln_four_gammas(u: f64, v: f64, w: f64, x: f64) -> f64 {
+    gammaln(u) + gammaln(v) - gammaln(w) - gammaln(x)
 }
 
 /// Sum the generator as `series_eval` does, also returning the largest term
@@ -759,15 +899,36 @@ fn pfaff_precise(
                 zz.div(&denominator, p),
             )
         },
-        &[256, 512, 1024],
+        PRECISIONS,
         max_iter,
     )?;
     pow_one_minus_times_wide(z, -a, &sum)
 }
 
-/// Fallback for `2F1` when a transformation suffers heavy cancellation or
-/// gamma overflow: try the direct series on `|z| < 1` or Pfaff on `|z/(z-1)| < 0.98`.
-fn precise_2f1_fallback(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Complex<f64>> {
+/// `(1 - z)^power * value` checked by [`checked_sum`] for a sum `value` with the largest term `peak`.
+fn checked_product(
+    z: Complex<f64>,
+    power: f64,
+    value: Complex<f64>,
+    peak: f64,
+    fallback: impl FnOnce() -> Option<Complex<f64>>,
+) -> Complex<f64> {
+    // The check is that of the sum: the factor can leave the range.
+    let sum = checked_sum(value, peak, || None);
+    if (sum.re.is_nan() || sum.im.is_nan() || peak > 1e3 * value.norm())
+        && let Some(value) = fallback()
+    {
+        return value;
+    }
+    let product = cpow(one_minus(z), power) * sum;
+    if (product.re.is_nan() || product.im.is_nan()) && sum.re.is_finite() && sum.im.is_finite() {
+        return pow_one_minus_times(z, power, sum);
+    }
+    product
+}
+/// The defining series, or the one in `z / (z - 1)`, to its last term. Where a parameter is below about
+/// -1000 the terms can fall below the last digit of the sum, grow to `1e400` and cancel again.
+fn long_series(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Complex<f64>> {
     const FALLBACK_ITER: usize = 20_000;
     if z.norm() < 1.0
         && let Some(sum) = precise_series_wide(
@@ -783,13 +944,51 @@ fn precise_2f1_fallback(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Compl
                     WideComplex::new(z, p),
                 )
             },
-            &[256, 512, 1024],
+            PRECISIONS,
             FALLBACK_ITER,
         )
     {
         return Some(sum.value());
     }
     pfaff_precise(a, b, c, z, FALLBACK_ITER)
+}
+
+/// Fallback for `2F1` when a transformation suffers heavy cancellation or
+/// gamma overflow: try the direct series on `|z| < 1` or Pfaff on `|z/(z-1)| < 0.98`.
+fn precise_2f1_fallback(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Complex<f64>> {
+    long_series(a, b, c, z).or_else(|| continued(a, b, c, z))
+}
+
+/// [`precise_2f1_fallback`], where the first 3,000 terms of the defining series were not enough.
+fn continued_or_long(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Complex<f64>> {
+    continued(a, b, c, z).or_else(|| long_series(a, b, c, z))
+}
+
+/// Fallback of the `1/z` transforms: Pfaff's series, or the continuation.
+fn pfaff_or_continued(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Complex<f64>> {
+    pfaff_precise(a, b, c, z, 20_000).or_else(|| continued(a, b, c, z))
+}
+
+/// The largest number added in a sum of a finite part and an infinite one, each a factor times a
+/// series with the given largest term.
+fn limit_size(
+    finite_part: Complex<f64>,
+    finite: Complex<f64>,
+    finite_peak: f64,
+    tail: Complex<f64>,
+    series: Complex<f64>,
+    series_peak: f64,
+) -> f64 {
+    let part = |value: Complex<f64>, sum: Complex<f64>, peak: f64| {
+        let size = value.norm() * (peak / sum.norm()).max(1.0);
+        // No such part, or `0 * inf`.
+        if size.is_nan() {
+            0.0
+        } else {
+            size
+        }
+    };
+    part(finite_part, finite, finite_peak).max(part(tail, series, series_peak))
 }
 
 /// Infinite part of the 1-z transform at integer c-a-b.
@@ -825,11 +1024,11 @@ fn transform1_limit(a: f64, b: f64, c: f64, m: f64, z: Complex<f64>) -> Complex<
     };
     let sign_m = (-1.0_f64).powf(m + 1.0);
     if m >= 0.0 {
-        let finite = if m != 0.0 {
+        let (finite, finite_peak) = if m != 0.0 {
             let mut g = HypergeometricSeries::new(a, b, 1.0 - m, omz);
-            series_fixed(|| g.next(), m)
+            series_fixed_with_peak(|| g.next(), m)
         } else {
-            ZERO
+            (ZERO, 0.0)
         };
         let finite_part = if m != 0.0 {
             let prod = four_gammas(m, c, a + m, b + m) * finite;
@@ -894,18 +1093,11 @@ fn transform1_limit(a: f64, b: f64, c: f64, m: f64, z: Complex<f64>) -> Complex<
             let w2 = series * (sign_m * gammasgn(c) * gammasgn(a) * gammasgn(b));
             sum = add_exp_terms(e1, w1, e2, w2);
         }
-        if (series_peak > 1e3 * series.norm()
-            || (m != 0.0 && finite_part.norm() > 1e3 * sum.norm())
-            || sum.re.is_nan()
-            || sum.im.is_nan())
-            && let Some(value) = precise_2f1_fallback(a, b, c, z)
-        {
-            return value;
-        }
-        sum
+        let size = limit_size(finite_part, finite, finite_peak, tail, series, series_peak);
+        checked_gamma_sum(sum, size, || precise_2f1_fallback(a, b, c, z))
     } else {
         let mut g = HypergeometricSeries::new(a + m, b + m, 1.0 + m, omz);
-        let finite = series_fixed(|| g.next(), -m);
+        let (finite, finite_peak) = series_fixed_with_peak(|| g.next(), -m);
         let mut finite_part = four_gammas(-m, c, a, b) * cpow(omz, m) * finite;
         if (finite_part.re.is_nan() || finite_part.im.is_nan())
             && finite.re.is_finite()
@@ -958,15 +1150,8 @@ fn transform1_limit(a: f64, b: f64, c: f64, m: f64, z: Complex<f64>) -> Complex<
             let w2 = series * (sign_m * gammasgn(c) * gammasgn(a + m) * gammasgn(b + m));
             sum = add_exp_terms(e1, w1, e2, w2);
         }
-        if (series_peak > 1e3 * series.norm()
-            || finite_part.norm() > 1e3 * sum.norm()
-            || sum.re.is_nan()
-            || sum.im.is_nan())
-            && let Some(value) = precise_2f1_fallback(a, b, c, z)
-        {
-            return value;
-        }
-        sum
+        let size = limit_size(finite_part, finite, finite_peak, tail, series, series_peak);
+        checked_gamma_sum(sum, size, || precise_2f1_fallback(a, b, c, z))
     }
 }
 
@@ -982,7 +1167,10 @@ fn transform2(a: f64, b: f64, c: f64, z: Complex<f64>) -> Complex<f64> {
         let t1 = factor1 * s1;
         let t2 = factor2 * s2;
         let mut sum = t1 + t2;
-        if (sum.re.is_nan() || sum.im.is_nan())
+        let mut size = t1.norm().max(t2.norm());
+        // A factor out of range: from the logarithms.
+        let small = |t: Complex<f64>| t.norm() < f64::MIN_POSITIVE;
+        if (sum.re.is_nan() || sum.im.is_nan() || small(t1) || small(t2))
             && s1.re.is_finite()
             && s1.im.is_finite()
             && s2.re.is_finite()
@@ -1011,23 +1199,26 @@ fn transform2(a: f64, b: f64, c: f64, z: Complex<f64>) -> Complex<f64> {
             ) - b * log_neg_z;
             let w2 = s2 * (gammasgn(c) * gammasgn(a - b) * gammasgn(a) * gammasgn(c - b));
             sum = add_exp_terms(e1, w1, e2, w2);
+            // The terms themselves can be in range where a factor is not.
+            size = (e1.re + w1.norm().ln()).max(e2.re + w2.norm().ln()).exp();
         }
-        if (t1.norm() > 1e3 * sum.norm() || sum.re.is_nan() || sum.im.is_nan())
-            && let Some(value) = pfaff_precise(a, b, c, z, 20_000)
-        {
-            return value;
-        }
-        return sum;
+        return checked_gamma_sum(sum, size, || pfaff_or_continued(a, b, c, z));
     }
-    let mut g1 = HypergeometricSeries::new(a, a - c + 1.0, a - b + 1.0, iz);
-    let mut g2 = HypergeometricSeries::new(b, b - c + 1.0, b - a + 1.0, iz);
-    let (sum, peak) = series_eval_with_peak(|| factor1 * g1.next() + factor2 * g2.next());
-    if (peak > 1e3 * sum.norm() || sum.re.is_nan() || sum.im.is_nan())
-        && let Some(value) = pfaff_precise(a, b, c, z, 20_000)
-    {
-        return value;
-    }
-    sum
+    let g1 = HypergeometricSeries::new(a, a - c + 1.0, a - b + 1.0, iz);
+    let g2 = HypergeometricSeries::new(b, b - c + 1.0, b - a + 1.0, iz);
+    let (sum, peak) = two_series(
+        (
+            factor1,
+            ln_four_gammas(c, b - a, b, c - a) - a * z.norm().ln(),
+        ),
+        g1,
+        (
+            factor2,
+            ln_four_gammas(c, a - b, a, c - b) - b * z.norm().ln(),
+        ),
+        g2,
+    );
+    checked_gamma_sum(sum, peak, || pfaff_or_continued(a, b, c, z))
 }
 
 fn precise_inverse_series(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Complex<f64>> {
@@ -1114,10 +1305,10 @@ fn transform2_limit(a: f64, b: f64, c: f64, m: f64, z: Complex<f64>) -> Complex<
     } else {
         cln(-z)
     };
-    let finite = if m != 0.0 {
+    let (finite, finite_peak) = if m != 0.0 {
         let mut term = Complex::new(gamma(m) * rgamma(c - b), 0.0);
         let mut k = 0.0;
-        series_fixed(
+        series_fixed_with_peak(
             || {
                 let output = term;
                 term = cdiv(
@@ -1130,7 +1321,7 @@ fn transform2_limit(a: f64, b: f64, c: f64, m: f64, z: Complex<f64>) -> Complex<
             m,
         )
     } else {
-        ZERO
+        (ZERO, 0.0)
     };
     let finite_part = if m != 0.0 {
         let prod = gamma(c) * rgamma(a) * cpow(-z, -b) * finite;
@@ -1185,28 +1376,21 @@ fn transform2_limit(a: f64, b: f64, c: f64, m: f64, z: Complex<f64>) -> Complex<
         let w2 = series * (gammasgn(c) * gammasgn(a) * gammasgn(c - b));
         sum = add_exp_terms(e1, w1, e2, w2);
     }
-    if (series_peak > 1e3 * series.norm()
-        || (m != 0.0 && finite_part.norm() > 1e3 * sum.norm())
-        || sum.re.is_nan()
-        || sum.im.is_nan())
-        && let Some(value) = pfaff_precise(a, b, c, z, 20_000)
-    {
-        return value;
-    }
-    sum
+    let size = limit_size(finite_part, finite, finite_peak, tail, series, series_peak);
+    checked_gamma_sum(sum, size, || pfaff_or_continued(a, b, c, z))
 }
 
 /// López–Temme expansion (2013), covering the regions around exp(±iπ/3)
-/// outside all the standard transformations.
-fn lopez_temme(a: f64, b: f64, c: f64, z: Complex<f64>) -> Complex<f64> {
+/// outside all the standard transformations. With the largest term, or 0 from the precise sum.
+fn lopez_temme(a: f64, b: f64, c: f64, z: Complex<f64>) -> (Complex<f64>, f64) {
     if let Some(value) = precise_lopez_temme(a, b, c, z) {
-        return value;
+        return (value, 0.0);
     }
     let mut n = 0.0;
     let mut phi_previous = 1.0;
     let mut phi = 1.0 - 2.0 * b / c;
     let mut big_z = cdiv(a * z, z - 2.0);
-    series_eval(|| {
+    series_eval_with_peak(|| {
         if n == 0.0 {
             n += 1.0;
             return ONE;
@@ -1273,7 +1457,8 @@ pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex
             b.abs()
         };
         let mut g = HypergeometricSeries::new(a, b, c, z);
-        return series_fixed(|| g.next(), degree + 1.0);
+        let (sum, peak) = series_fixed_with_peak(|| g.next(), degree + 1.0);
+        return checked_sum(sum, peak, || continued_or_long(a, b, c, z));
     }
     // Kummer's theorem, DLMF 15.4.26.
     if (z + 1.0).norm() < EPS && (1.0 + a - b - c).abs() < EPS && !c_non_pos_int {
@@ -1327,12 +1512,8 @@ pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex
             return value;
         }
         let mut g = HypergeometricSeries::new(ca, cb, c, z);
-        let value = series_fixed(|| g.next(), degree + 2.0);
-        let prod = cpow(one_minus(z), c - a - b) * value;
-        if (prod.re.is_nan() || prod.im.is_nan()) && value.re.is_finite() && value.im.is_finite() {
-            return pow_one_minus_times(z, c - a - b, value);
-        }
-        return prod;
+        let (value, peak) = series_fixed_with_peak(|| g.next(), degree + 2.0);
+        return checked_product(z, c - a - b, value, peak, || continued_or_long(a, b, c, z));
     }
     // Gauss's summation theorem, DLMF 15.4.20.
     if z == ONE && c - a - b > 0.0 && !c_non_pos_int {
@@ -1340,19 +1521,25 @@ pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex
     }
     if z_abs < 0.9 && z.re >= 0.0 {
         if ca < a && cb < b {
-            let mut g = HypergeometricSeries::new(ca, cb, c, z);
-            return cpow(one_minus(z), c - a - b) * series_eval(|| g.next());
+            let (value, peak) = HypergeometricSeries::new(ca, cb, c, z).sum();
+            return checked_product(z, c - a - b, value, peak, || continued_or_long(a, b, c, z));
         }
-        let mut g = HypergeometricSeries::new(a, b, c, z);
-        return series_eval(|| g.next());
+        let (sum, peak) = HypergeometricSeries::new(a, b, c, z).sum();
+        return checked_sum(sum, peak, || continued_or_long(a, b, c, z));
     }
     if (0.9..1.1).contains(&z_abs) && one_minus(z).norm() >= 0.9 && z.re >= 0.0 {
         if (ca <= a && cb < b) || (ca < a && cb <= b) {
+            let (value, peak) = lopez_temme(ca, cb, c, z);
             let mut result = cpow(one_minus(0.5 * z), a - c);
-            result *= lopez_temme(ca, cb, c, z);
-            return cpow(one_minus(z), c - a - b) * result;
+            result *= value;
+            let result = cpow(one_minus(z), c - a - b) * result;
+            let size = peak / value.norm() * result.norm();
+            return checked_sum(result, size, || precise_2f1_fallback(a, b, c, z));
         }
-        return cpow(one_minus(0.5 * z), -a) * lopez_temme(a, b, c, z);
+        let (value, peak) = lopez_temme(a, b, c, z);
+        let result = cpow(one_minus(0.5 * z), -a) * value;
+        let size = peak / value.norm() * result.norm();
+        return checked_sum(result, size, || precise_2f1_fallback(a, b, c, z));
     }
     // Pfaff's z/(z-1) transformation avoids cancellation for Re(z) < 0.
     if z_abs < 1.1 && z.re < 0.0 {
@@ -1367,6 +1554,12 @@ pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex
             absolute_sum += term.norm();
             term
         });
+        let value = if g.rises_above(value.norm() * EPS) {
+            absolute_sum = f64::INFINITY;
+            cnan()
+        } else {
+            value
+        };
         // Retain xsf's order in well-conditioned sums (some parity rows
         // allow just four epsilons), but not after cancellation ate digits
         // or when `(1 - z)^(-a)` overflows/underflows.
@@ -1405,11 +1598,7 @@ pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex
         {
             return result;
         }
-        let prod = prefactor * value;
-        if (prod.re.is_nan() || prod.im.is_nan()) && value.re.is_finite() && value.im.is_finite() {
-            return pow_one_minus_times(z, -a, value);
-        }
-        return prod;
+        return checked_product(z, -a, value, absolute_sum, || continued_or_long(a, b, c, z));
     }
     if (0.9..1.1).contains(&z_abs) {
         let m = c - a - b;

@@ -315,7 +315,7 @@
 //! | `expi(z)` | [`complex::expi`] | f64 kernel; `Df64` f64 fallback |
 //! | `sici(z)` | [`complex::sici`] | f64 kernel; `Df64` f64 fallback |
 //! | `shichi(z)` | [`complex::shichi`] | f64 kernel; `Df64` f64 fallback |
-//! | `hyp2f1(a,b,c,z)` | [`complex::hyp2f1`] | f64 output, cancellation-aware series; `Df64` f64 fallback |
+//! | `hyp2f1(a,b,c,z)` | [`complex::hyp2f1`] | f64 output, cancellation-aware series, else analytic continuation along a path in `z` with extended precision (DLMF 15.10.1; parameters up to 2,000), else NaN where more than about five digits cancel (#353); `Df64` f64 fallback |
 //! | `hyp1f1(a,b,z)` | [`complex::hyp1f1`] | f64 output, cancellation-aware series; `Df64` f64 fallback |
 //!
 //! These complex APIs pass all 29,084 pinned xsref rows at the original GCC

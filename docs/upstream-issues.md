@@ -24,6 +24,13 @@ SciPy's AI policy asks that issues there be written by a human.
   transformed/terminating sums use bounded extra precision from the existing
   `astro-float-num` dependency. Series tails and cancellation are checked;
   parameters of transformed sums are reconstructed at working precision.
+- **Every transformation cancels (#353):** for parameters above about 5 and
+  `|z|` around 1, the two terms of DLMF 15.8.2 and 15.8.4 can be `1e15` times
+  the result and more. For `(9,15.5;39.25;0.75-0.75i)` SciPy 1.16.3 returns
+  `1.23e26+2.03e26i`; the value is `-5.69759+5.24405i`. scipy/xsf#463
+  collects failures of this kind. Here the function is then continued from
+  the Gauss series along a path in `z` (`xsf/complex_hypergeom/continuation.rs`)
+  and is NaN where that declines and the digits are lost.
 - **Kummer recurrence/asymptotics:** the upstream complex 1F1 path gives
   approximately `-0.2930789517695113-1.791715379466666i` for
   `(a,b,z)=(10,250,10-15i)` instead of

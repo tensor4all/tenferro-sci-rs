@@ -99,6 +99,13 @@ pub fn shichi<T: Real>(z: Complex<T>) -> (Complex<T>, Complex<T>) {
 /// Uses the principal continuation with a cut along `[1, ∞)`. Singular
 /// parameter values return the xsf special values rather than an error flag.
 ///
+/// Where the terms of every transformation cancel, the function is continued along a path in `z`
+/// with extended precision, which takes milliseconds. That needs parameters up to 2,000 in
+/// magnitude and a `z` that is neither huge (about `1e13`) nor next to 1 (about `1e-22`). Beyond,
+/// a series in `z` or `z / (z - 1)` is summed to its last term with up to 2,048 bits, which can take
+/// seconds. Where that fails too and more than about five of the sixteen digits are lost, the
+/// result is **NaN**.
+///
 /// With `xprec`, this is an **f64 fallback**: **all three real parameters and
 /// both components of z** are converted using [`Real::approx_f64`]. The f64
 /// result is converted back; low-word distances from poles/cuts are lost,

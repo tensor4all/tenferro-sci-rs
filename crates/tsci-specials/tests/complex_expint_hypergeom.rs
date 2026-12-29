@@ -1041,3 +1041,46 @@ xsf_complex_cases! {
     xsf_shichi_negative_real_axis_test => xsf_shichi_negative_real_axis,
     xsf_sici_imaginary_axis_test => xsf_sici_imaginary_axis,
 }
+
+/// Parameters in the hundreds and thousands (#353): terms that rise again after they fell below the last
+/// digit of the sum, factors out of range, and gamma factors that cancel. Against Arb, from the
+/// defining function and from Euler's transformation of it (12,000 and 16,000 bits).
+#[test]
+fn hyp2f1_sums_every_term_that_counts() {
+    #[rustfmt::skip]
+    let points = [
+        // The terms grow to 1e438 after the sum has converged; they cancel again.
+        ([2.25, -6598.25, -1747.5, 0.125, 0.0625], 2.002130731297915, 2.781642141866342),
+        ([-415.5, 0.1875, 734.5, 1.5625, -2.5], 0.8452412942685598, 0.1026743166589105),
+        ([-268.75, 17.4375, 2206.5, -3.75, -0.625], -14192.373944046272, 19834.614119928494),
+        ([628.25, 1282.0625, 1481.75, -0.3125, 3.3125], -5.205978479591153e-306, -1.771607878717948e-305),
+        ([339.8125, 405.1875, 0.625, -1.0, 7.125], -1.707986905452306e-253, -5.21805221446887e-253),
+        // One factor underflows, and its term is negligible.
+        ([3250.9375, -0.5, -2.125, 4.1875, 3.125], -64.15165192109528, 193.2549473486055),
+    ];
+    for ([a, b, c, x, y], re, im) in points {
+        let got = complex::hyp2f1(a, b, c, Complex::new(x, y));
+        // Relative to the modulus, which the subnormal range of a square would spoil.
+        let size = f64::max(f64::abs(re), f64::abs(im));
+        let error = f64::max((got.re - re).abs(), (got.im - im).abs()) / size;
+        assert!(
+            error < 1e-11,
+            "2F1({a}, {b}; {c}; {x}{y:+}i) = {got:?}: {error:e}"
+        );
+    }
+}
+
+/// No method keeps the digits, with a parameter above the 2,000 of the continuation: NaN, not the sum
+/// that is left (#353). The value is about 8e294, and the sum stopped at 4.4.
+#[test]
+fn hyp2f1_is_nan_where_no_method_keeps_the_digits() {
+    fn check<T: Real>() {
+        let t = |v| T::from_dd(v, 0.0);
+        let z = Complex::new(t(1.4375), t(0.5625));
+        let value = complex::hyp2f1(t(-0.25), t(2000.375), t(-0.4375), z);
+        assert!(value.re.is_nan() && value.im.is_nan(), "{value:?}");
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
