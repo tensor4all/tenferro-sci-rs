@@ -472,3 +472,168 @@ fn constructors_reject_invalid_lengths_and_knots_with_typed_errors() {
     let err = PchipInterpolator::new(&[0.0, 1.0, 2.0], &[1.0, 2.0]).unwrap_err();
     assert!(matches!(err, PiecewiseError::SampleLength { .. }));
 }
+
+#[test]
+fn ppoly_batch_eval_matches_single_point_across_sorted_unsorted_and_edge_knots() {
+    use tsci_interpolate::CubicSpline;
+
+    // Cubic spline (>= 16 intervals, >= 4 queries exercises the adaptive interval hint).
+    let knots: Vec<f64> = (0..=24).map(|i| i as f64 * 0.4).collect();
+    let vals: Vec<f64> = knots
+        .iter()
+        .map(|&x| x.sin() + 0.3 * (2.5 * x).cos())
+        .collect();
+    let cs = CubicSpline::new(&knots, &vals).unwrap();
+    let cs_clone = cs.clone();
+    let sorted: Vec<f64> = (0..64).map(|i| -0.5 + (i as f64) * 0.17).collect();
+    let mut unsorted = Vec::with_capacity(sorted.len());
+    for i in 0..sorted.len() {
+        unsorted.push(sorted[(i * 23 + 5) % sorted.len()]);
+    }
+    let got_sorted = cs.eval(&sorted);
+    let got_unsorted = cs.eval(&unsorted);
+    assert_eq!(cs, cs_clone, "PartialEq must remain invariant across eval");
+    assert_eq!(
+        format!("{cs:?}"),
+        format!("{cs_clone:?}"),
+        "Debug must remain invariant across eval"
+    );
+    for (i, &q) in sorted.iter().enumerate() {
+        assert_eq!(
+            got_sorted[i].to_bits(),
+            cs_clone.eval(&[q])[0].to_bits(),
+            "sorted cubic spline query {i} at {q}"
+        );
+    }
+    for (i, &q) in unsorted.iter().enumerate() {
+        assert_eq!(
+            got_unsorted[i].to_bits(),
+            cs_clone.eval(&[q])[0].to_bits(),
+            "unsorted cubic spline query {i} at {q}"
+        );
+    }
+
+    // Scalar (batch_shape = &[]) Disabled and non-cubic fast-path coverage (>= 16 queries, >= 16 intervals).
+    let scalar_knots: Vec<f64> = (0..=40).map(|i| i as f64 * 0.25).collect();
+    let scalar_intervals = scalar_knots.len() - 1;
+    let scalar_queries: Vec<f64> = (0..80)
+        .map(|i| {
+            if i % 11 == 0 {
+                f64::NAN
+            } else {
+                -0.5 + (i as f64) * 0.14
+            }
+        })
+        .collect();
+    let scalar_unsorted: Vec<f64> = (0..scalar_queries.len())
+        .map(|i| scalar_queries[(i * 29 + 7) % scalar_queries.len()])
+        .collect();
+    for degree in [0usize, 1, 2, 5] {
+        let coeffs: Vec<f64> = (0..(degree + 1) * scalar_intervals)
+            .map(|idx| ((idx * 13 + 5) % 31) as f64 * 0.125 - 1.5)
+            .collect();
+        for extrapolate in [Extrapolate::Enabled, Extrapolate::Disabled] {
+            let p = PPoly::new(
+                coeffs.clone(),
+                degree,
+                scalar_knots.clone(),
+                &[],
+                extrapolate,
+            )
+            .unwrap();
+            let p_ref = p.clone();
+            let sorted_out = p.eval(&scalar_queries);
+            let unsorted_out = p.eval(&scalar_unsorted);
+            assert_eq!(p, p_ref);
+            assert_eq!(format!("{p:?}"), format!("{p_ref:?}"));
+            for (i, &q) in scalar_queries.iter().enumerate() {
+                assert_eq!(
+                    sorted_out[i].to_bits(),
+                    p_ref.eval(&[q])[0].to_bits(),
+                    "scalar degree={degree} {extrapolate:?} sorted {i}"
+                );
+            }
+            for (i, &q) in scalar_unsorted.iter().enumerate() {
+                assert_eq!(
+                    unsorted_out[i].to_bits(),
+                    p_ref.eval(&[q])[0].to_bits(),
+                    "scalar degree={degree} {extrapolate:?} unsorted {i}"
+                );
+            }
+        }
+    }
+
+    // Duplicate knots (ascending & descending), batched output, and all extrapolation policies.
+    let asc_knots = vec![0.0, 1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let intervals = asc_knots.len() - 1;
+    let batch_len = 2;
+    let coeffs: Vec<f64> = (0..3 * intervals * batch_len)
+        .map(|idx| ((idx * 7 + 3) % 19) as f64 * 0.25 - 1.5)
+        .collect();
+    let queries = vec![
+        -0.5,
+        0.0,
+        0.5,
+        1.0,
+        1.5,
+        2.0,
+        2.0,
+        2.5,
+        3.0,
+        f64::NAN,
+        7.9,
+        8.0,
+        8.5,
+        5.5,
+        2.0,
+        0.25,
+        7.5,
+        1.0,
+    ];
+    for extrapolate in [
+        Extrapolate::Enabled,
+        Extrapolate::Disabled,
+        Extrapolate::Periodic,
+    ] {
+        let p_asc = PPoly::new(
+            coeffs.clone(),
+            2,
+            asc_knots.clone(),
+            &[batch_len],
+            extrapolate,
+        )
+        .unwrap();
+        let p_asc_ref = p_asc.clone();
+        let batch_out = p_asc.eval(&queries);
+        assert_eq!(p_asc, p_asc_ref);
+        for (i, &q) in queries.iter().enumerate() {
+            let single = p_asc_ref.eval(&[q]);
+            for b in 0..batch_len {
+                let got = batch_out[i * batch_len + b];
+                let want = single[b];
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "asc {extrapolate:?} q[{i}]={q} batch {b}"
+                );
+            }
+        }
+
+        let desc_knots: Vec<f64> = asc_knots.iter().copied().rev().collect();
+        let p_desc = PPoly::new(coeffs.clone(), 2, desc_knots, &[batch_len], extrapolate).unwrap();
+        let p_desc_ref = p_desc.clone();
+        let desc_out = p_desc.eval(&queries);
+        for (i, &q) in queries.iter().enumerate() {
+            let single = p_desc_ref.eval(&[q]);
+            for b in 0..batch_len {
+                let got = desc_out[i * batch_len + b];
+                let want = single[b];
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "desc {extrapolate:?} q[{i}]={q} batch {b}"
+                );
+            }
+        }
+    }
+}
