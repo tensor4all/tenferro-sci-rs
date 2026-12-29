@@ -642,3 +642,39 @@ fn points_and_weights_fit_the_barycentric_interpolator() {
     let q = grid(a, b, 50);
     close(&p.eval(&q).unwrap(), &s.eval(&q).unwrap(), 1e-14);
 }
+
+/// Regression test for shinaoka's comment on #309: `[0, 1e308]` on `[-1, 1]` has constant
+/// derivative `1e308`, which used to overflow `(1e308 / 2) * 4` before halving `c'_0`.
+#[test]
+fn derivative_avoids_intermediate_overflow_before_halving() {
+    let s = ChebyshevSeries::from_coefficients(-1.0, 1.0, &[0.0, 1e308], &[]).unwrap();
+    let d = s.derivative(1).unwrap();
+    assert_eq!(d.degree(), 0);
+    assert_eq!(d.coefficients(), [1e308]);
+    assert_eq!(d.eval(&[-1.0, 0.0, 1.0]).unwrap(), [1e308, 1e308, 1e308]);
+
+    // Shifted interval [-2, 2] has analytic derivative 1e308 / 2 = 5e307
+    let s2 = ChebyshevSeries::from_coefficients(-2.0, 2.0, &[1e308, 1e308], &[]).unwrap();
+    let d2 = s2.derivative(1).unwrap();
+    assert_eq!(d2.coefficients(), [5e307]);
+
+    // Complex coefficients
+    let sc = ChebyshevSeries::from_coefficients(
+        -1.0,
+        1.0,
+        &[c64::new(0.0, 0.0), c64::new(1e308, -1e308)],
+        &[],
+    )
+    .unwrap();
+    let dc = sc.derivative(1).unwrap();
+    assert_eq!(dc.coefficients(), [c64::new(1e308, -1e308)]);
+
+    // Oversized batch buffer in 1D is rejected before sampling
+    let huge_batch = (isize::MAX as usize) / std::mem::size_of::<f64>() + 1;
+    let err = ChebyshevSeries::<f64>::interpolate_batch(|_, _| {}, -1.0, 1.0, &[huge_batch], 1)
+        .unwrap_err();
+    assert!(
+        matches!(err, ChebyshevError::SizeOverflow { .. }),
+        "{err:?}"
+    );
+}

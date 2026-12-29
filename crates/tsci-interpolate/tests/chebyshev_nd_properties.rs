@@ -1,0 +1,427 @@
+//! Properties of `ChebyshevSeriesNd`: polynomial exactness in 1D–4D, 1D agreement, edge cases,
+//! finite gradients with large intermediate values, and byte-size allocation guards.
+
+use std::cell::Cell;
+
+use tsci_interpolate::{
+    c64, chebyshev_lobatto_points, ChebyshevError, ChebyshevSeries, ChebyshevSeriesNd,
+};
+
+const EPS: f64 = f64::EPSILON;
+
+fn eval_t(k: usize, t: f64) -> f64 {
+    match k {
+        0 => 1.0,
+        1 => t,
+        _ => {
+            let (mut t0, mut t1) = (1.0, t);
+            for _ in 2..=k {
+                let next = 2.0 * t * t1 - t0;
+                t0 = t1;
+                t1 = next;
+            }
+            t1
+        }
+    }
+}
+
+/// Polynomial exactness for d = 1..=4: coefficients, values, and gradient.
+#[test]
+fn polynomials_are_exact_1d_to_4d() {
+    // 1D: p(x) = 1 - 2 x + 3 x^2 - 0.5 x^3 on [0.5, 2.5]
+    let p1 = |x: &[f64]| 1.0 - 2.0 * x[0] + 3.0 * x[0] * x[0] - 0.5 * x[0].powi(3);
+    let dp1 = |x: &[f64]| [-2.0 + 6.0 * x[0] - 1.5 * x[0] * x[0]];
+    let s1 = ChebyshevSeriesNd::interpolate(p1, &[(0.5, 2.5)], &[3]).unwrap();
+    let q1 = [&[0.5][..], &[1.2][..], &[2.5][..]];
+    let (v1, g1) = s1.eval_with_gradient(&q1).unwrap();
+    for (i, pt) in q1.iter().enumerate() {
+        assert!((v1[i] - p1(pt)).abs() < 64.0 * EPS);
+        assert!((g1[i] - dp1(pt)[0]).abs() < 256.0 * EPS);
+    }
+
+    // 2D: non-separable polynomial of degree (3, 2) on [-1, 2] x [0, 3]
+    let p2 = |x: &[f64]| {
+        2.0 + x[0] - 0.5 * x[1] + 1.25 * x[0] * x[1] + 0.3 * x[0].powi(3) * x[1].powi(2)
+    };
+    let dp2 = |x: &[f64]| {
+        [
+            1.0 + 1.25 * x[1] + 0.9 * x[0].powi(2) * x[1].powi(2),
+            -0.5 + 1.25 * x[0] + 0.6 * x[0].powi(3) * x[1],
+        ]
+    };
+    let s2 = ChebyshevSeriesNd::interpolate(p2, &[(-1.0, 2.0), (0.0, 3.0)], &[3, 2]).unwrap();
+    let q2 = [&[-1.0, 0.0][..], &[0.3, 1.7][..], &[2.0, 3.0][..]];
+    let (v2, g2) = s2.eval_with_gradient(&q2).unwrap();
+    assert_eq!(s2.eval(&q2).unwrap(), v2);
+    for (i, pt) in q2.iter().enumerate() {
+        assert!((v2[i] - p2(pt)).abs() < 512.0 * EPS);
+        let grad = dp2(pt);
+        for ax in 0..2 {
+            assert!((g2[2 * i + ax] - grad[ax]).abs() < 2048.0 * EPS);
+        }
+    }
+
+    // 3D: degree (2, 3, 1) on [-1, 1] x [1, 3] x [-2, 0]
+    let p3 = |x: &[f64]| {
+        1.5 - x[0] + 2.0 * x[1] * x[2] + 0.4 * x[0] * x[0] * x[1].powi(3) - 0.7 * x[1] * x[1] * x[2]
+    };
+    let dp3 = |x: &[f64]| {
+        [
+            -1.0 + 0.8 * x[0] * x[1].powi(3),
+            2.0 * x[2] + 1.2 * x[0] * x[0] * x[1] * x[1] - 1.4 * x[1] * x[2],
+            2.0 * x[1] - 0.7 * x[1] * x[1],
+        ]
+    };
+    let s3 =
+        ChebyshevSeriesNd::interpolate(p3, &[(-1.0, 1.0), (1.0, 3.0), (-2.0, 0.0)], &[2, 3, 1])
+            .unwrap();
+    let q3 = [&[-0.5, 1.5, -1.2][..], &[0.8, 2.7, -0.1][..]];
+    let (v3, g3) = s3.eval_with_gradient(&q3).unwrap();
+    for (i, pt) in q3.iter().enumerate() {
+        assert!((v3[i] - p3(pt)).abs() < 4096.0 * EPS);
+        let grad = dp3(pt);
+        for ax in 0..3 {
+            assert!((g3[3 * i + ax] - grad[ax]).abs() < 16384.0 * EPS);
+        }
+    }
+
+    // 4D: degree (2, 1, 2, 1) on [-1, 1] x [0, 2] x [-2, 2] x [1, 4]
+    let p4 =
+        |x: &[f64]| 0.5 + x[0] * x[0] * x[1] + 0.25 * x[2] * x[2] * x[3] - 0.3 * x[0] * x[2] * x[3];
+    let dp4 = |x: &[f64]| {
+        [
+            2.0 * x[0] * x[1] - 0.3 * x[2] * x[3],
+            x[0] * x[0],
+            0.5 * x[2] * x[3] - 0.3 * x[0] * x[3],
+            0.25 * x[2] * x[2] - 0.3 * x[0] * x[2],
+        ]
+    };
+    let s4 = ChebyshevSeriesNd::interpolate(
+        p4,
+        &[(-1.0, 1.0), (0.0, 2.0), (-2.0, 2.0), (1.0, 4.0)],
+        &[2, 1, 2, 1],
+    )
+    .unwrap();
+    // Exact coefficient reproduction check on 4D tensor Chebyshev basis:
+    // T_2(t_0) * T_1(t_1) + 0.5 T_0(t_0)... check round-trip via lobatto_values & reconstructed sum
+    let pts0 = chebyshev_lobatto_points(-1.0, 1.0, 2).unwrap();
+    let pts1 = chebyshev_lobatto_points(0.0, 2.0, 1).unwrap();
+    let pts2 = chebyshev_lobatto_points(-2.0, 2.0, 2).unwrap();
+    let pts3 = chebyshev_lobatto_points(1.0, 4.0, 1).unwrap();
+    let mut expected_vals = Vec::new();
+    for &x0 in &pts0 {
+        for &x1 in &pts1 {
+            for &x2 in &pts2 {
+                for &x3 in &pts3 {
+                    expected_vals.push(p4(&[x0, x1, x2, x3]));
+                }
+            }
+        }
+    }
+    let got_vals = s4.lobatto_values().unwrap();
+    for (g, w) in got_vals.iter().zip(&expected_vals) {
+        assert!((g - w).abs() < 256.0 * EPS);
+    }
+    let q4 = [&[0.2, 1.3, -0.7, 2.8][..], &[-0.9, 0.1, 1.9, 1.2][..]];
+    let (v4, g4) = s4.eval_with_gradient(&q4).unwrap();
+    for (i, pt) in q4.iter().enumerate() {
+        assert!((v4[i] - p4(pt)).abs() < 1024.0 * EPS);
+        let grad = dp4(pt);
+        for ax in 0..4 {
+            assert!((g4[4 * i + ax] - grad[ax]).abs() < 4096.0 * EPS);
+        }
+    }
+
+    // Direct Chebyshev coefficient exactness for 4D: c_{1,0,2,1} = 2.5 on [-1,1]^4
+    let mut c4 = vec![0.0; 2 * 2 * 3 * 2];
+    // shape [2, 2, 3, 2], index (1, 0, 2, 1) -> (((1 * 2 + 0) * 3 + 2) * 2 + 1) = 17
+    c4[17] = 2.5;
+    let t4 =
+        ChebyshevSeriesNd::from_coefficients(&[(-1.0, 1.0); 4], &c4, &[1, 1, 2, 1], &[]).unwrap();
+    let roundtrip = ChebyshevSeriesNd::from_values(
+        &[(-1.0, 1.0); 4],
+        &t4.lobatto_values().unwrap(),
+        &[1, 1, 2, 1],
+        &[],
+    )
+    .unwrap();
+    for (g, w) in roundtrip.coefficients().iter().zip(&c4) {
+        assert!((g - w).abs() < 64.0 * EPS);
+    }
+    let x = [0.3, -0.4, 0.6, -0.2];
+    let (vt, gt) = t4.eval_with_gradient(&[&x]).unwrap();
+    let want_v = 2.5 * eval_t(1, x[0]) * eval_t(0, x[1]) * eval_t(2, x[2]) * eval_t(1, x[3]);
+    assert!((vt[0] - want_v).abs() < 32.0 * EPS);
+    let want_g = [
+        2.5 * 1.0 * eval_t(0, x[1]) * eval_t(2, x[2]) * eval_t(1, x[3]),
+        0.0,
+        2.5 * eval_t(1, x[0]) * eval_t(0, x[1]) * (4.0 * x[2]) * eval_t(1, x[3]),
+        2.5 * eval_t(1, x[0]) * eval_t(0, x[1]) * eval_t(2, x[2]) * 1.0,
+    ];
+    for ax in 0..4 {
+        assert!((gt[ax] - want_g[ax]).abs() < 64.0 * EPS);
+    }
+}
+
+/// For d = 1, values and gradient agree with `ChebyshevSeries::eval` and `derivative(1)`.
+#[test]
+fn one_dimension_agrees_with_1d_series() {
+    let f = |x: f64, out: &mut [c64]| {
+        out[0] = c64::new((3.0 * x).sin(), (2.0 * x).cos());
+        out[1] = c64::new(x.exp(), (-x).exp());
+    };
+    let (a, b, deg) = (-0.5, 2.0, 24);
+    let s1 = ChebyshevSeries::interpolate_batch(f, a, b, &[2], deg).unwrap();
+    let s_nd =
+        ChebyshevSeriesNd::interpolate_batch(|pt, out| f(pt[0], out), &[(a, b)], &[deg], &[2])
+            .unwrap();
+    for (c_nd, c_1) in s_nd.coefficients().iter().zip(s1.coefficients()) {
+        assert!((*c_nd - *c_1).norm() < 64.0 * EPS);
+    }
+    let xs = [-0.5, -0.1, 0.7, 1.4, 2.0];
+    let q_refs: Vec<&[f64]> = xs.iter().map(std::slice::from_ref).collect();
+    let (vals, grads) = s_nd.eval_with_gradient(&q_refs).unwrap();
+    let vals_1d = s1.eval(&xs).unwrap();
+    let deriv_1d = s1.derivative(1).unwrap().eval(&xs).unwrap();
+    for (g, w) in vals.iter().zip(&vals_1d) {
+        assert!((*g - *w).norm() < 64.0 * EPS);
+    }
+    for (g, w) in grads.iter().zip(&deriv_1d) {
+        assert!((*g - *w).norm() < 1e-11, "{g} vs {w}");
+    }
+}
+
+/// Shinaoka's criterion 1: finite gradient despite large intermediate values, checked analytically.
+#[test]
+fn finite_gradient_with_large_coefficients() {
+    // [-1, 1]^2 with p(x, y) = 1e308 * x: c_{1,0} = 1e308 -> grad = [1e308, 0]
+    let s = ChebyshevSeriesNd::from_coefficients(
+        &[(-1.0, 1.0), (-1.0, 1.0)],
+        &[0.0, 0.0, 1e308, 0.0],
+        &[1, 1],
+        &[],
+    )
+    .unwrap();
+    let (val, grad) = s
+        .eval_with_gradient(&[&[0.25, -0.5], &[-1.0, 1.0]])
+        .unwrap();
+    assert_eq!(val, [0.25e308, -1.0e308]);
+    assert_eq!(grad, [1e308, 0.0, 1e308, 0.0]);
+
+    // 1D via ChebyshevSeriesNd: coefficients [0, 1e308] on [-1, 1], analytic derivative is constant 1e308
+    let s1 =
+        ChebyshevSeriesNd::from_coefficients(&[(-1.0, 1.0)], &[0.0, 1e308], &[1], &[]).unwrap();
+    let (v1, g1) = s1.eval_with_gradient(&[&[-1.0], &[0.0], &[1.0]]).unwrap();
+    assert_eq!(v1, [-1e308, 0.0, 1e308]);
+    assert_eq!(g1, [1e308, 1e308, 1e308]);
+
+    // Non-unit interval [-2, 2]: p(x, y) = 1e308 * (x / 2) + 1e308 * (y / 2) -> grad = [5e307, 5e307]
+    let s2 = ChebyshevSeriesNd::from_coefficients(
+        &[(-2.0, 2.0), (-2.0, 2.0)],
+        &[0.0, 1e308, 1e308, 0.0],
+        &[1, 1],
+        &[],
+    )
+    .unwrap();
+    let (v2, g2) = s2.eval_with_gradient(&[&[1.0, -1.0]]).unwrap();
+    assert_eq!(v2, [0.0]);
+    assert_eq!(g2, [5e307, 5e307]);
+}
+
+/// Shinaoka's criterion 2: allocation size in bytes rejected before sampling or allocating.
+#[test]
+fn oversized_byte_allocations_are_rejected_before_sampling() {
+    let calls = Cell::new(0usize);
+    // Five axes of degree 4095 => 4096^5 = 2^60 samples => 2^63 bytes for f64 > isize::MAX
+    let err = ChebyshevSeriesNd::interpolate(
+        |_| {
+            calls.set(calls.get() + 1);
+            0.0
+        },
+        &[(-1.0, 1.0); 5],
+        &[4095; 5],
+    )
+    .unwrap_err();
+    assert_eq!(calls.get(), 0);
+    assert!(
+        matches!(err, ChebyshevError::SizeOverflow { .. }),
+        "{err:?}"
+    );
+
+    // Same for interpolate_batch, from_values, from_coefficients
+    let err = ChebyshevSeriesNd::interpolate_batch(
+        |_, out: &mut [f64]| {
+            calls.set(calls.get() + 1);
+            out[0] = 0.0;
+        },
+        &[(-1.0, 1.0); 5],
+        &[4095; 5],
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(calls.get(), 0);
+    assert!(matches!(err, ChebyshevError::SizeOverflow { .. }));
+
+    assert!(matches!(
+        ChebyshevSeriesNd::from_values(&[(-1.0, 1.0); 5], &[0.0], &[4095; 5], &[]),
+        Err(ChebyshevError::SizeOverflow { .. })
+    ));
+    assert!(matches!(
+        ChebyshevSeriesNd::from_coefficients(&[(-1.0, 1.0); 5], &[0.0], &[4095; 5], &[]),
+        Err(ChebyshevError::SizeOverflow { .. })
+    ));
+
+    // Batch dimension whose byte size exceeds isize::MAX (fits in usize on 64-bit)
+    let huge_batch = (isize::MAX as usize) / std::mem::size_of::<f64>() + 1;
+    let err = ChebyshevSeriesNd::interpolate_batch(
+        |_, _: &mut [f64]| {
+            calls.set(calls.get() + 1);
+        },
+        &[(-1.0, 1.0)],
+        &[1],
+        &[huge_batch],
+    )
+    .unwrap_err();
+    assert_eq!(calls.get(), 0);
+    assert!(
+        matches!(err, ChebyshevError::SizeOverflow { .. }),
+        "{err:?}"
+    );
+
+    // Complex batch dimension exceeding isize::MAX bytes (even when f64 count would fit)
+    let huge_c64_batch = (isize::MAX as usize) / std::mem::size_of::<c64>() + 1;
+    let err = ChebyshevSeriesNd::<c64>::interpolate_batch(
+        |_, _| {
+            calls.set(calls.get() + 1);
+        },
+        &[(-1.0, 1.0)],
+        &[1],
+        &[huge_c64_batch],
+    )
+    .unwrap_err();
+    assert_eq!(calls.get(), 0);
+    assert!(
+        matches!(err, ChebyshevError::SizeOverflow { .. }),
+        "{err:?}"
+    );
+
+    // Batch dimension product exceeding usize still gives InvalidBatchShape
+    assert_eq!(
+        ChebyshevSeriesNd::<f64>::from_values(&[(-1.0, 1.0)], &[0.0], &[0], &[usize::MAX, 2])
+            .unwrap_err(),
+        ChebyshevError::InvalidBatchShape(vec![usize::MAX, 2])
+    );
+}
+
+#[test]
+fn low_degrees_and_edge_cases() {
+    // Degree 0 and 1 mixed
+    let s =
+        ChebyshevSeriesNd::interpolate(|x| 3.0 + 2.0 * x[1], &[(-1.0, 1.0), (0.0, 4.0)], &[0, 1])
+            .unwrap();
+    let (v, g) = s.eval_with_gradient(&[&[0.4, 2.5]]).unwrap();
+    assert!((v[0] - 8.0).abs() < 16.0 * EPS);
+    assert!((g[0] - 0.0).abs() < 16.0 * EPS);
+    assert!((g[1] - 2.0).abs() < 16.0 * EPS);
+
+    // Empty points
+    assert!(s.eval(&[]).unwrap().is_empty());
+    let (ev, eg) = s.eval_with_gradient(&[]).unwrap();
+    assert!(ev.is_empty() && eg.is_empty());
+
+    // Empty box
+    assert_eq!(
+        ChebyshevSeriesNd::<f64>::from_coefficients(&[], &[1.0], &[], &[]).unwrap_err(),
+        ChebyshevError::EmptyBox
+    );
+
+    // Mismatched interval/degree count
+    assert_eq!(
+        ChebyshevSeriesNd::<f64>::from_coefficients(&[(-1.0, 1.0)], &[1.0], &[0, 0], &[])
+            .unwrap_err(),
+        ChebyshevError::AxisCountMismatch {
+            intervals: 1,
+            degrees: 2
+        }
+    );
+
+    // Invalid interval
+    assert_eq!(
+        ChebyshevSeriesNd::interpolate(|_| 0.0, &[(1.0, 1.0)], &[1]).unwrap_err(),
+        ChebyshevError::InvalidInterval { a: 1.0, b: 1.0 }
+    );
+
+    // Degree above 4096
+    assert_eq!(
+        ChebyshevSeriesNd::interpolate(|_| 0.0, &[(-1.0, 1.0), (-1.0, 1.0)], &[2, 4097])
+            .unwrap_err(),
+        ChebyshevError::DegreeTooLarge {
+            degree: 4097,
+            limit: 4096
+        }
+    );
+
+    // Wrong number of values
+    assert_eq!(
+        ChebyshevSeriesNd::from_values(&[(-1.0, 1.0), (-1.0, 1.0)], &[1.0, 2.0], &[1, 1], &[])
+            .unwrap_err(),
+        ChebyshevError::ShapeLengthMismatch {
+            actual: 2,
+            expected: 4
+        }
+    );
+
+    // Non-finite input
+    assert_eq!(
+        ChebyshevSeriesNd::from_values(
+            &[(-1.0, 1.0), (-1.0, 1.0)],
+            &[1.0, f64::NAN, 2.0, 3.0],
+            &[1, 1],
+            &[],
+        )
+        .unwrap_err(),
+        ChebyshevError::NonFiniteInput { index: 1 }
+    );
+
+    // Non-finite sample
+    let err = ChebyshevSeriesNd::interpolate(
+        |x| 1.0 / (x[0] + x[1]),
+        &[(-1.0, 1.0), (-1.0, 1.0)],
+        &[2, 2],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, ChebyshevError::NonFiniteSampleNd { .. }),
+        "{err:?}"
+    );
+
+    // Wrong coordinate count in query
+    assert_eq!(
+        s.eval(&[&[0.0]]).unwrap_err(),
+        ChebyshevError::PointDimensionMismatch {
+            point: 0,
+            expected: 2,
+            actual: 1
+        }
+    );
+
+    // Point outside box or NaN
+    assert!(matches!(
+        s.eval(&[&[0.0, 4.1]]),
+        Err(ChebyshevError::OutsideBox {
+            point: 0,
+            axis: 1,
+            a: 0.0,
+            b: 4.0,
+            ..
+        })
+    ));
+    assert!(matches!(
+        s.eval_with_gradient(&[&[f64::NAN, 1.0]]),
+        Err(ChebyshevError::OutsideBox {
+            point: 0,
+            axis: 0,
+            ..
+        })
+    ));
+}

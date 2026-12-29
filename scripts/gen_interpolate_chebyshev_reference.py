@@ -41,6 +41,13 @@ FUNCTION_COLUMNS = [
 ]
 ROOT_COLUMNS = ["id", "a", "b", "roots"]
 NUMPY_COLUMNS = ["id", "coef", "x", "chebval", "chebder1", "chebder2", "chebint", "interp_degree", "chebinterpolate"]
+ND_FUNCTION_COLUMNS = [
+    "id", "dtype", "a", "b", "degrees", "grid_coef_re", "grid_coef_im",
+    "tail_val", "tail_grad", "points", "f_re", "f_im", "grad_re", "grad_im",
+]
+ND_NUMPY_COLUMNS = [
+    "id", "ndim", "a", "b", "degrees", "coef", "points", "val", "grad",
+]
 
 
 def functions():
@@ -174,14 +181,296 @@ def numpy_rows() -> list[dict[str, object]]:
     ]
 
 
+def _nd_axis_nodes(lo, hi, n: int):
+    """Chebyshev-Lobatto nodes on [lo, hi] in increasing order (matching chebyshev_lobatto_points)."""
+    if n == 0:
+        return [(lo + hi) / 2]
+    out = []
+    for j in range(n + 1):
+        t = mp.sin(mp.pi * (2 * j - n) / (2 * n))
+        out.append(lo * ((1 - t) / 2) + hi * ((1 + t) / 2))
+    return out
+
+
+def _nd_dct1_axis(data: list, shape: list[int], axis: int) -> list:
+    """Apply 1D Lobatto values->coefficients DCT-I along `axis` of a row-major flat array."""
+    n = shape[axis] - 1
+    if n == 0:
+        return list(data)
+    cosines = [mp.cos(mp.pi * m / n) for m in range(2 * n)]
+    outer = 1
+    for s in shape[:axis]:
+        outer *= s
+    inner = 1
+    for s in shape[axis + 1:]:
+        inner *= s
+    points = n + 1
+    out = [mp.mpc(0)] * len(data)
+    for o in range(outer):
+        base = o * points * inner
+        for i in range(inner):
+            vals = [data[base + j * inner + i] for j in range(points)]
+            vals[0] /= 2
+            vals[n] /= 2
+            for k in range(points):
+                # T_k(t_j) with t_j = -cos(pi j / n) is cos(pi k (n - j) / n)
+                c = 2 * mp.fsum(vals[j] * cosines[(k * (n - j)) % (2 * n)] for j in range(points)) / n
+                if k == 0 or k == n:
+                    c /= 2
+                out[base + k * inner + i] = c
+    return out
+
+
+def interpolant_nd(f, lo_list, hi_list, degrees: list[int]) -> list:
+    """Exact tensor-product Chebyshev coefficients on [a_1, b_1] x ... x [a_d, b_d], row-major."""
+    axes = [_nd_axis_nodes(lo, hi, n) for lo, hi, n in zip(lo_list, hi_list, degrees)]
+    shape = [n + 1 for n in degrees]
+    total = 1
+    for s in shape:
+        total *= s
+    values = []
+    for flat in range(total):
+        rem = flat
+        coords = [None] * len(degrees)
+        for ax in range(len(degrees) - 1, -1, -1):
+            coords[ax] = axes[ax][rem % shape[ax]]
+            rem //= shape[ax]
+        values.append(f(coords))
+    coeffs = values
+    for ax in range(len(degrees)):
+        coeffs = _nd_dct1_axis(coeffs, shape, ax)
+    return coeffs
+
+
+def _nd_query_points(a_list: list[float], b_list: list[float]) -> list[list[float]]:
+    """Deterministic points on the box: corners, face centers, and interior points in binary64."""
+    d = len(a_list)
+    def at(ax: int, s: float) -> float:
+        a, b = a_list[ax], b_list[ax]
+        return min(max(a * (1.0 - s) + b * s, a), b)
+    fracs = [0.0, 0.13, 0.37, 0.5, 0.71, 0.89, 1.0]
+    pts = [
+        [at(ax, 0.0) for ax in range(d)],
+        [at(ax, 1.0) for ax in range(d)],
+        [at(ax, 0.5) for ax in range(d)],
+    ]
+    for k in range(10):
+        pts.append([at(ax, fracs[(k * (ax + 2) + ax) % len(fracs)]) for ax in range(d)])
+    return pts
+
+
+def nd_cases():
+    """id, dtype, a, b, degrees, fine_degrees, f, grad."""
+    big = mp.mpf(1e300)
+    tiny = mp.mpf(2) ** 1000
+    short = mp.mpf(2) ** 30
+    return [
+        (
+            "2d_separable_real", "real", [-1.0, 0.5], [1.0, 2.5], [8, 10], [20, 22],
+            lambda x: mp.exp(x[0]) * mp.cos(2 * x[1]),
+            lambda x: [mp.exp(x[0]) * mp.cos(2 * x[1]), -2 * mp.exp(x[0]) * mp.sin(2 * x[1])],
+        ),
+        (
+            "2d_nonseparable_real", "real", [-1.0, -0.5], [1.5, 1.0], [14, 16], [28, 30],
+            lambda x: 1 / (1 + x[0] ** 2 + 2 * x[1] ** 2),
+            lambda x: [
+                -2 * x[0] / (1 + x[0] ** 2 + 2 * x[1] ** 2) ** 2,
+                -4 * x[1] / (1 + x[0] ** 2 + 2 * x[1] ** 2) ** 2,
+            ],
+        ),
+        (
+            "2d_complex", "complex", [-0.8, -0.7], [0.9, 0.6], [10, 12], [22, 24],
+            lambda x: mp.exp(mp.mpc(2, 3) * x[0] + mp.mpc(-1, 4) * x[1]) / (mp.mpf("2.5") + x[0] * x[1]),
+            lambda x: [
+                mp.exp(mp.mpc(2, 3) * x[0] + mp.mpc(-1, 4) * x[1])
+                * (mp.mpc(2, 3) * (mp.mpf("2.5") + x[0] * x[1]) - x[1])
+                / (mp.mpf("2.5") + x[0] * x[1]) ** 2,
+                mp.exp(mp.mpc(2, 3) * x[0] + mp.mpc(-1, 4) * x[1])
+                * (mp.mpc(-1, 4) * (mp.mpf("2.5") + x[0] * x[1]) - x[0])
+                / (mp.mpf("2.5") + x[0] * x[1]) ** 2,
+            ],
+        ),
+        (
+            "3d_nonseparable_real", "real", [0.0, -1.0, 2.0], [1.2, 0.5, 4.0], [6, 7, 8], [14, 15, 16],
+            lambda x: mp.sin(2 * x[0] + x[1] * x[2]) + mp.exp(mp.mpf("0.3") * x[0] - mp.mpf("0.5") * x[1] + mp.mpf("0.2") * x[2]),
+            lambda x: [
+                2 * mp.cos(2 * x[0] + x[1] * x[2]) + mp.mpf("0.3") * mp.exp(mp.mpf("0.3") * x[0] - mp.mpf("0.5") * x[1] + mp.mpf("0.2") * x[2]),
+                x[2] * mp.cos(2 * x[0] + x[1] * x[2]) - mp.mpf("0.5") * mp.exp(mp.mpf("0.3") * x[0] - mp.mpf("0.5") * x[1] + mp.mpf("0.2") * x[2]),
+                x[1] * mp.cos(2 * x[0] + x[1] * x[2]) + mp.mpf("0.2") * mp.exp(mp.mpf("0.3") * x[0] - mp.mpf("0.5") * x[1] + mp.mpf("0.2") * x[2]),
+            ],
+        ),
+        (
+            "2d_extreme_long_short", "real", [-1e300, 0.0], [1e300, 2.0 ** -1000], [8, 6], [18, 16],
+            lambda x: mp.cos(2 * x[0] / big) * mp.exp(x[1] * tiny) + mp.sin(x[0] / big + x[1] * tiny),
+            lambda x: [
+                (-2 / big) * mp.sin(2 * x[0] / big) * mp.exp(x[1] * tiny) + (1 / big) * mp.cos(x[0] / big + x[1] * tiny),
+                tiny * mp.cos(2 * x[0] / big) * mp.exp(x[1] * tiny) + tiny * mp.cos(x[0] / big + x[1] * tiny),
+            ],
+        ),
+        (
+            "2d_short_shifted", "real", [1.0, 100.0], [1.0 + 2.0 ** -30, 110.0], [6, 8], [16, 18],
+            lambda x: mp.exp((x[0] - 1) * short) * mp.cos(mp.mpf("0.3") * (x[1] - 100)),
+            lambda x: [
+                short * mp.exp((x[0] - 1) * short) * mp.cos(mp.mpf("0.3") * (x[1] - 100)),
+                -mp.mpf("0.3") * mp.exp((x[0] - 1) * short) * mp.sin(mp.mpf("0.3") * (x[1] - 100)),
+            ],
+        ),
+        (
+            "3d_complex_deg01", "complex", [1.0, -1.0, 0.0], [3.0, 1.0, 2.0], [0, 8, 1], [0, 18, 1],
+            lambda x: mp.mpc(1, 2) * (3 + x[2]) * mp.exp(mp.mpc(0, 1) * x[1]),
+            lambda x: [
+                mp.mpc(0),
+                mp.mpc(1, 2) * (3 + x[2]) * mp.mpc(0, 1) * mp.exp(mp.mpc(0, 1) * x[1]),
+                mp.mpc(1, 2) * mp.exp(mp.mpc(0, 1) * x[1]),
+            ],
+        ),
+    ]
+
+
+def nd_function_row(case) -> dict[str, list]:
+    name, dtype, a, b, degrees, fine_degrees, f, grad = case
+    lo = [mp.mpf(v) for v in a]
+    hi = [mp.mpf(v) for v in b]
+    grid_coef = interpolant_nd(f, lo, hi, degrees)
+    fine_coef = interpolant_nd(f, lo, hi, fine_degrees)
+    fine_shape = [n + 1 for n in fine_degrees]
+    d = len(degrees)
+    tail_val = mp.mpf(0)
+    tail_grad = [mp.mpf(0)] * d
+    for flat, c in enumerate(fine_coef):
+        rem = flat
+        idx = [0] * d
+        for ax in range(d - 1, -1, -1):
+            idx[ax] = rem % fine_shape[ax]
+            rem //= fine_shape[ax]
+        if any(idx[ax] > degrees[ax] for ax in range(d)):
+            mag = abs(c)
+            tail_val += mag
+            for ax in range(d):
+                tail_grad[ax] += mag * (idx[ax] ** 2)
+    pts = _nd_query_points(a, b)
+    f_vals = [f([mp.mpf(v) for v in p]) for p in pts]
+    g_vals = []
+    for p in pts:
+        g_vals.extend(grad([mp.mpf(v) for v in p]))
+    return {
+        "id": name, "dtype": dtype, "a": a, "b": b, "degrees": degrees,
+        "grid_coef": grid_coef,
+        "tail_val": [tail_val],
+        "tail_grad": tail_grad,
+        "points": [v for p in pts for v in p],
+        "f": f_vals,
+        "grad": g_vals,
+    }
+
+
+def nd_function_rows() -> list[dict[str, object]]:
+    runs = []
+    for digits in DIGITS:
+        mp.mp.dps = digits
+        runs.append([nd_function_row(case) for case in nd_cases()])
+    rows = []
+    for low, high in zip(*runs):
+        row = {
+            "id": high["id"],
+            "dtype": high["dtype"],
+            "a": high["a"],
+            "b": high["b"],
+            "degrees": ";".join(str(d) for d in high["degrees"]),
+            "points": high["points"],
+        }
+        for key in ("grid_coef", "f", "grad"):
+            agree(f"nd.{high['id']}.{key}", low[key], high[key])
+            row[f"{key}_re"] = [float(mp.re(v)) for v in high[key]]
+            row[f"{key}_im"] = [float(mp.im(v)) for v in high[key]]
+        for key in ("tail_val", "tail_grad"):
+            # tail sums can be 0 for exact low-degree axes
+            scale = max((abs(v) for v in high[key]), default=mp.mpf(0))
+            if scale > 0:
+                agree(f"nd.{high['id']}.{key}", low[key], high[key])
+            row[key] = [float(v) for v in high[key]]
+        rows.append(row)
+    return rows
+
+
+def nd_numpy_rows() -> list[dict[str, object]]:
+    """NumPy chebval2d / chebval3d / chebder parity cases."""
+    # 2D on [-1, 1]^2
+    c2 = np.array([
+        [1.0, -0.5, 0.25, 0.125],
+        [0.3, 0.7, -0.2, 0.05],
+        [-0.4, 0.1, 0.6, -0.15],
+    ])
+    pts2 = np.array([[-1.0, -1.0], [-0.4, 0.7], [0.0, 0.0], [0.25, -0.8], [1.0, 1.0]])
+    val2 = npc.chebval2d(pts2[:, 0], pts2[:, 1], c2)
+    dc2_dx = npc.chebder(c2, axis=0)
+    dc2_dy = npc.chebder(c2, axis=1)
+    grad2 = np.column_stack([
+        npc.chebval2d(pts2[:, 0], pts2[:, 1], dc2_dx),
+        npc.chebval2d(pts2[:, 0], pts2[:, 1], dc2_dy),
+    ])
+
+    # 3D on [-1, 1]^3
+    rng_vals = np.cos(np.arange(2 * 3 * 4) * 1.1 + 0.2).reshape((2, 3, 4)) * 0.5
+    pts3 = np.array([
+        [-1.0, 1.0, -1.0],
+        [-0.3, 0.4, 0.8],
+        [0.0, 0.0, 0.0],
+        [0.6, -0.7, 0.2],
+        [1.0, -1.0, 1.0],
+    ])
+    val3 = npc.chebval3d(pts3[:, 0], pts3[:, 1], pts3[:, 2], rng_vals)
+    dc3_dx = npc.chebder(rng_vals, axis=0)
+    dc3_dy = npc.chebder(rng_vals, axis=1)
+    dc3_dz = npc.chebder(rng_vals, axis=2)
+    grad3 = np.column_stack([
+        npc.chebval3d(pts3[:, 0], pts3[:, 1], pts3[:, 2], dc3_dx),
+        npc.chebval3d(pts3[:, 0], pts3[:, 1], pts3[:, 2], dc3_dy),
+        npc.chebval3d(pts3[:, 0], pts3[:, 1], pts3[:, 2], dc3_dz),
+    ])
+
+    # 2D on shifted box [0.5, 2.5] x [-3.0, 1.0] (scaled derivative 2 / (b - a))
+    a2s, b2s = [0.5, -3.0], [2.5, 1.0]
+    pts2s = np.array([[0.5, -3.0], [1.0, -1.0], [2.0, 0.5], [2.5, 1.0]])
+    t2s = np.column_stack([
+        (2.0 * pts2s[:, 0] - (a2s[0] + b2s[0])) / (b2s[0] - a2s[0]),
+        (2.0 * pts2s[:, 1] - (a2s[1] + b2s[1])) / (b2s[1] - a2s[1]),
+    ])
+    val2s = npc.chebval2d(t2s[:, 0], t2s[:, 1], c2)
+    grad2s = np.column_stack([
+        npc.chebval2d(t2s[:, 0], t2s[:, 1], dc2_dx) * (2.0 / (b2s[0] - a2s[0])),
+        npc.chebval2d(t2s[:, 0], t2s[:, 1], dc2_dy) * (2.0 / (b2s[1] - a2s[1])),
+    ])
+
+    return [
+        {
+            "id": "2d_unit", "ndim": 2, "a": [-1.0, -1.0], "b": [1.0, 1.0],
+            "degrees": ";".join(str(s - 1) for s in c2.shape),
+            "coef": c2.ravel(), "points": pts2.ravel(), "val": val2, "grad": grad2.ravel(),
+        },
+        {
+            "id": "3d_unit", "ndim": 3, "a": [-1.0, -1.0, -1.0], "b": [1.0, 1.0, 1.0],
+            "degrees": ";".join(str(s - 1) for s in rng_vals.shape),
+            "coef": rng_vals.ravel(), "points": pts3.ravel(), "val": val3, "grad": grad3.ravel(),
+        },
+        {
+            "id": "2d_shifted", "ndim": 2, "a": a2s, "b": b2s,
+            "degrees": ";".join(str(s - 1) for s in c2.shape),
+            "coef": c2.ravel(), "points": pts2s.ravel(), "val": val2s, "grad": grad2s.ravel(),
+        },
+    ]
+
+
 def render() -> dict[str, str]:
     python = platform.python_version()
     exact = reference_data.header(SCRIPT, mpmath=mp.__version__, python=python)
+    np_header = reference_data.header(SCRIPT, numpy=np.__version__, python=python)
     return {
         "functions.csv": reference_data.write_csv(None, FUNCTION_COLUMNS, function_rows(), preamble=exact),
         "roots.csv": reference_data.write_csv(None, ROOT_COLUMNS, root_rows(), preamble=exact),
-        "numpy.csv": reference_data.write_csv(
-            None, NUMPY_COLUMNS, numpy_rows(), preamble=reference_data.header(SCRIPT, numpy=np.__version__, python=python)),
+        "numpy.csv": reference_data.write_csv(None, NUMPY_COLUMNS, numpy_rows(), preamble=np_header),
+        "nd_functions.csv": reference_data.write_csv(None, ND_FUNCTION_COLUMNS, nd_function_rows(), preamble=exact),
+        "nd_numpy.csv": reference_data.write_csv(None, ND_NUMPY_COLUMNS, nd_numpy_rows(), preamble=np_header),
     }
 
 
@@ -189,7 +478,7 @@ def same(file: str, column: str, old: str, new: str) -> bool:
     """mpmath cells are deterministic; NumPy cells may differ by rounding."""
     if old == new:
         return True
-    if file != "numpy.csv" or column in ("id", "interp_degree"):
+    if file not in ("numpy.csv", "nd_numpy.csv") or column in ("id", "interp_degree", "ndim", "degrees"):
         return False
     p, q = ([float(v) for v in cell.split(";")] for cell in (old, new))
     scale = max((abs(v) for v in p), default=0.0)
