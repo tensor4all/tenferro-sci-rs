@@ -26,7 +26,7 @@
 //! The Gegenbauer recurrence is unstable for `a < -1/2`. Those parameters, all Jacobi polynomials,
 //! and in `f64` the Laguerre polynomials take [`orthogonal_integer`](super::orthogonal_integer).
 
-use super::jacobi_exact::{self, Exact, WORK_MAX};
+use super::jacobi_exact::{self, Arguments, Exact, WORK_MAX};
 use super::orthogonal_real::{normalized, product};
 use super::{ldexp, mul, orthogonal_integer};
 use crate::real::{k, Real, Strategy};
@@ -142,25 +142,37 @@ pub(crate) fn jacobi<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
     let near = jacobi_exact::may_apply(n, alpha, beta)
         && arguments.into_iter().any(jacobi_exact::has_offset)
         && arguments.into_iter().all(|v| v.approx_f64().is_finite());
-    if near {
-        let (x, one) = (Exact::of(x), Exact::word(1.0));
-        let (z2, w2) = (x.minus(&one), x.plus(&one));
-        let (a, b) = (Exact::of(alpha), Exact::of(beta));
-        if let Some(r) = jacobi_exact::jacobi::<T>(n, &a, &b, &z2, &w2, SMALLEST, WORK_MAX) {
-            if !r.m.is_nan() {
-                return positive_zero(r.value());
-            }
-            let q = orthogonal_integer::Parameters::new(alpha, beta);
-            let (z, w) = super::orthogonal_real::halves(arguments[2]);
-            return orthogonal_integer::jacobi_confirmed(n, q, arguments[2], z, w).value();
-        }
-    }
     let q = orthogonal_integer::Parameters::new(alpha, beta);
+    if near {
+        return positive_zero(
+            jacobi_next_to_integer(n, alpha, beta, x, q, &mut { WORK_MAX }).value(),
+        );
+    }
     let eval = |x: T| {
         let (z, w) = super::orthogonal_real::halves(x);
         positive_zero(orthogonal_integer::jacobi(n, q, x, z, w).value())
     };
     resolve(eval(x), x, n, eval)
+}
+
+/// [`jacobi`] by [`orthogonal_integer::jacobi_with_offsets`].
+fn jacobi_next_to_integer<T: Real>(
+    n: i64,
+    alpha: T,
+    beta: T,
+    x: T,
+    q: orthogonal_integer::Parameters<T>,
+    work: &mut f64,
+) -> Sc<T> {
+    let (ex, one) = (Exact::of(x), Exact::word(1.0));
+    let e = Arguments {
+        alpha: Exact::of(alpha),
+        beta: Exact::of(beta),
+        z2: ex.minus(&one),
+        w2: ex.plus(&one),
+    };
+    let (z, w) = super::orthogonal_real::halves(x);
+    orthogonal_integer::jacobi_with_offsets(n, e, q, (x, z, w), SMALLEST, work)
 }
 
 /// The shifted Jacobi polynomial `G_n(p, q, x) = P_n^(p-q, q-1)(2x - 1) / C(2n + p - 1, n)`.
@@ -172,28 +184,25 @@ pub(crate) fn sh_jacobi<T: Real>(n: i64, p: T, q: T, x: T) -> T {
     let near = jacobi_exact::may_apply(n, p - q, q - one)
         && !arguments.into_iter().all(jacobi_exact::multiple_of_half)
         && arguments.into_iter().all(|v| v.approx_f64().is_finite());
-    let exact = || {
-        if !near {
-            return None;
-        }
-        let (p, q, x) = (Exact::of(p), Exact::of(q), Exact::of(x));
+    let parameters = orthogonal_integer::Parameters::shifted(p, q);
+    let y = two::<T>() * x - one;
+    let num = if near {
+        let (p, q, ex) = (Exact::of(p), Exact::of(q), Exact::of(x));
         // `y - 1` and `y + 1`
-        let w2 = x.plus(&x);
-        let z2 = w2.minus(&Exact::word(2.0));
-        let (alpha, beta) = (p.minus(&q), q.minus(&Exact::word(1.0)));
+        let w2 = ex.plus(&ex);
+        let e = Arguments {
+            alpha: p.minus(&q),
+            beta: q.minus(&Exact::word(1.0)),
+            z2: w2.minus(&Exact::word(2.0)),
+            w2,
+        };
         // Relative to the divisor, which may be 0.
         let size = normalized(den).m.approx_f64().abs().log2() + normalized(den).e as f64;
         let smallest = SMALLEST + size.max(-3000.0);
-        jacobi_exact::jacobi::<T>(n, &alpha, &beta, &z2, &w2, smallest, WORK_MAX)
-    };
-    let parameters = orthogonal_integer::Parameters::shifted(p, q);
-    let y = two::<T>() * x - one;
-    let num = match exact() {
-        None => orthogonal_integer::jacobi(n, parameters, y, one - x, x),
-        Some(r) if r.m.is_nan() => {
-            orthogonal_integer::jacobi_confirmed(n, parameters, y, one - x, x)
-        }
-        Some(r) => r,
+        let xzw = (y, one - x, x);
+        orthogonal_integer::jacobi_with_offsets(n, e, parameters, xzw, smallest, &mut { WORK_MAX })
+    } else {
+        orthogonal_integer::jacobi(n, parameters, y, one - x, x)
     };
     Sc {
         m: super::div(num.m, den.m),

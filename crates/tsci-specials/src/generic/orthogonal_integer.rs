@@ -18,11 +18,14 @@
 //!   with `k <= n` is reduced first by
 //!   `C(n, k) P_n^(-k,b)(x) = C(n + b, k) ((x - 1)/2)^k P_(n-k)^(k,b)(x)`
 //!   (Szego, Orthogonal Polynomials, 4.22.2), and by its mirror image for `beta`. Next to an
-//!   integer the sums of [`jacobi_exact`](super::jacobi_exact) are used before.
+//!   integer the sums of [`jacobi_exact`](super::jacobi_exact) are used before. Where they need too much
+//!   work, the recurrence in the degree is used with a bound of its error ([`jacobi_bounded`]).
 //!
 //! The argument of the Jacobi polynomials is `x` with the pair `z = (1 - x)/2`, `w = (1 + x)/2`. Next to
 //! `x = 0`, and for parameters above `-1` (`-1/2` for Gegenbauer), the recurrence in `x` itself is used.
 
+use super::jacobi_bounded;
+use super::jacobi_exact::{self, Arguments, Exact};
 use super::orthogonal::{recur, Sc};
 use super::orthogonal_real::{binom_degree, halves, normalized, product};
 use super::regular_solution::{hyp2f1_negative, hyp2f1_unit};
@@ -663,46 +666,108 @@ pub(crate) fn jacobi<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<
     product(q.binom(n), p)
 }
 
-/// `P_n^(alpha,beta)(x)` where two of three recurrences in the degree agree to `eps^(2/3)`, otherwise NaN:
-/// for a parameter next to a negative integer, where each of them may lose the offset and
-/// [`jacobi_exact`](super::jacobi_exact) needs too much work. The time is that of the recurrences.
-pub(crate) fn jacobi_confirmed<T: Real>(n: i64, q: Parameters<T>, x: T, z: T, w: T) -> Sc<T> {
-    if z > w {
-        return alternate(n, jacobi_confirmed(n, q.mirrored(), -x, w, z));
+/// `P_n^(alpha,beta)(x)` for arguments with an offset where the integer sums need too much work: [`jacobi`]
+/// for parameters above `-1`, where that is stable, and for very large ones the recurrence with the bound of
+/// [`jacobi_middle_checked`], otherwise [`jacobi_bounded`].
+fn linear_time<T: Real>(
+    n: i64,
+    e: &Arguments,
+    q: Parameters<T>,
+    (x, z, w): (T, T, T),
+    work: &mut f64,
+) -> Sc<T> {
+    if q.alpha > -q.unit && q.beta > -q.unit {
+        jacobi(n, q, x, z, w)
+    } else if q.shift != 0 || huge_above(&[q.alpha, q.beta, x], 100) {
+        let nan = Sc { m: T::nan(), e: 0 };
+        jacobi_middle_checked(n, q, x, LARGEST_MIDDLE_ERROR).unwrap_or(nan)
+    } else {
+        jacobi_bounded::jacobi(n, e, work)
     }
-    let scaled = huge(&[q.values.0, q.values.1, x]);
-    let from_end = |q: Parameters<T>, z: T| {
-        // `1 / (alpha + 1)` may overflow.
-        let tiny = (q.alpha + q.unit).approx_f64().abs() < 2.0_f64.powi(-250);
-        let p = if tiny || scaled {
-            jacobi_differences::<T, true>(n, q, z)
+}
+
+/// [`jacobi`] where an argument has an offset from an integer or half-integer that the other methods may
+/// lose. This is the only entry for such arguments. In this order:
+///
+/// 1. a parameter that is an integer in `[-n, -1]` is reduced exactly (Szego 4.22.2);
+/// 2. a factor 0 of that reduction gives an exact 0: the polynomial vanishes identically;
+/// 3. the integer sums of [`jacobi_exact`](super::jacobi_exact), within `work`;
+/// 4. [`linear_time`]: a recurrence with a bound of its error, or NaN.
+///
+/// Steps 3 and 4 only if an offset is left. `e` are the exact arguments, `q`, `x`, `z`, `w` the same rounded.
+pub(super) fn jacobi_with_offsets<T: Real>(
+    mut n: i64,
+    mut e: Arguments,
+    mut q: Parameters<T>,
+    (x, z, w): (T, T, T),
+    smallest: f64,
+    work: &mut f64,
+) -> Sc<T> {
+    let mut factor = Sc { m: T::one(), e: 0 };
+    let mut reduced = false;
+    loop {
+        if let Some(m) = e.alpha.negative_integer(n) {
+            factor = product(factor, exact_ratio_power(n, q, &e.beta, m, &e.z2));
+            (q, e.alpha) = (q.negated_alpha(), e.alpha.negated());
+            n -= m;
+        } else if let Some(m) = e.beta.negative_integer(n) {
+            factor = product(
+                factor,
+                exact_ratio_power(n, q.mirrored(), &e.alpha, m, &e.w2),
+            );
+            q = q.mirrored().negated_alpha().mirrored();
+            e.beta = e.beta.negated();
+            n -= m;
         } else {
-            jacobi_differences::<T, false>(n, q, z)
+            break;
+        }
+        factor = normalized(factor);
+        reduced = true;
+        if factor.m == T::zero() {
+            return factor;
+        }
+    }
+    if n == 0 {
+        return factor;
+    }
+    let r = if e.has_offset_to_lose(n, reduced) {
+        let size = factor.m.approx_f64().abs().log2() + factor.e as f64;
+        let r = jacobi_exact::jacobi::<T>(n, &e, smallest - size, work);
+        if r.m.is_nan() {
+            linear_time(n, &e, q, (x, z, w), work)
+        } else {
+            r
+        }
+    } else {
+        jacobi(n, q, x, z, w)
+    };
+    product(factor, r)
+}
+
+/// [`binom_ratio_power`] for `f = f2 / 2`, with the exact `beta` in the factor that it can make tiny or 0.
+fn exact_ratio_power<T: Real>(n: i64, q: Parameters<T>, beta: &Exact, m: i64, f2: &Exact) -> Sc<T> {
+    let mut f = normalized(f2.rounded::<T>());
+    f.e -= 1;
+    let nearest = -q.values.1.approx_f64().round();
+    let mut s = Sc { m: T::one(), e: 0 };
+    for j in 1..=m {
+        let i = (n - m + j) as f64;
+        let mut factor = if i == nearest {
+            let sum = beta.plus(&Exact::word(i));
+            let sum = normalized(sum.rounded::<T>());
+            Sc {
+                m: div(sum.m, k::<T>(i)),
+                e: sum.e,
+            }
+        } else {
+            let mut r = quotient(&[k::<T>(i) * q.unit + q.beta], &[k::<T>(i)]);
+            r.e += q.shift;
+            r
         };
-        normalized(product(q.binom(n), p))
-    };
-    let agree = |a: Sc<T>, b: Sc<T>| {
-        let shift = (b.e - a.e).clamp(-3000, 3000) as i32;
-        let change = (div(ldexp(b.m, shift), a.m) - T::one()).abs();
-        change.approx_f64() <= T::epsilon().approx_f64().powf(2.0 / 3.0)
-    };
-    let near = from_end(q, z);
-    let middle = normalized(if scaled {
-        jacobi_middle::<T, true>(n, q, x)
-    } else {
-        jacobi_middle::<T, false>(n, q, x)
-    });
-    if agree(near, middle) {
-        return near;
+        factor = product(factor, f);
+        s = normalized(product(s, normalized(factor)));
     }
-    let far = alternate(n, from_end(q.mirrored(), w));
-    if agree(near, far) {
-        near
-    } else if agree(middle, far) {
-        middle
-    } else {
-        Sc { m: T::nan(), e: 0 }
-    }
+    s
 }
 
 /// `C_n^(alpha)(x)` for an `alpha` near the largest number, where `2 alpha` may
@@ -934,4 +999,69 @@ pub(crate) fn genlaguerre<T: Real>(n: i64, alpha: T, x: T) -> T {
         genlaguerre_differences::<T, false>(n, a1, x)
     };
     product(binom_degree(k::<T>(n as f64), a1), p).value()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::jacobi_exact::WORK_MAX;
+    use super::*;
+
+    fn evaluate(n: i64, alpha: f64, beta: f64, x: f64, mut work: f64) -> f64 {
+        let of = Exact::word;
+        let e = Arguments {
+            alpha: of(alpha),
+            beta: of(beta),
+            z2: of(x).minus(&of(1.0)),
+            w2: of(x).plus(&of(1.0)),
+        };
+        let q = Parameters::new(alpha, beta);
+        let (z, w) = super::super::orthogonal_real::halves(x);
+        jacobi_with_offsets(n, e, q, (x, z, w), -1085.0, &mut work).value()
+    }
+
+    /// Without work for the exact sums the result is the same or NaN.
+    #[test]
+    fn a_result_without_work_is_confirmed_or_nan() {
+        let (mut finite, mut nan) = (0, 0);
+        for n in [2, 3, 5, 9, 20, 41] {
+            for a in [-1.0, -2.0, -3.0, -7.0, -15.0, 1.0] {
+                for b in [-1.0, -3.0, -8.0, 0.5, 2.0] {
+                    for d in [0.0, 2.0_f64.powi(-50), -(2.0_f64.powi(-30))] {
+                        for x in [-2.0, -1.0, -0.375, 0.0, 0.5, 1.0, 3.0] {
+                            let args = (a * (1.0 + d), b * (1.0 - d));
+                            let [all, none] =
+                                [WORK_MAX, 0.0].map(|work| evaluate(n, args.0, args.1, x, work));
+                            assert!(all.is_finite(), "{n} {args:?} {x}");
+                            if none.is_nan() {
+                                nan += 1;
+                                assert!(d != 0.0, "{n} {args:?} {x}");
+                                continue;
+                            }
+                            finite += 1;
+                            let bound = 1e-10 * all.abs();
+                            assert!(
+                                (none - all).abs() <= bound,
+                                "{n} {args:?} {x}: {none} {all}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(finite > 1000 && nan > 100, "{finite} {nan}");
+    }
+
+    /// The recurrence divides by about `2^-50` at the start, but not from the exact terms on.
+    #[test]
+    fn the_recurrence_starts_from_exact_terms() {
+        let (alpha, beta) = (1.0, -3.0 - 2.0_f64.powi(-50));
+        let work = 2.0_f64.powi(17);
+        let expected = evaluate(500, alpha, beta, 0.5, WORK_MAX);
+        assert!(evaluate(500, alpha, beta, 0.5, 0.0).is_nan());
+        let value = evaluate(500, alpha, beta, 0.5, work);
+        assert!(
+            (value - expected).abs() <= 1e-12 * expected.abs(),
+            "{value} {expected}"
+        );
+    }
 }

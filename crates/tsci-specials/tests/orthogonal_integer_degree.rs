@@ -253,3 +253,20 @@ fn low_words_next_to_a_negative_integer() {
     let (alpha, x) = (pair((-0.5, -5e-324)), pair((1.0, 7.59e-321)));
     assert_eq!(eval_gegenbauer_int(34, alpha, x).hi(), -7.59e-321);
 }
+
+/// Review of PR #366: above the work allowed for the integer sums, exact reductions still apply.
+#[test]
+fn negative_integers_at_a_very_high_degree() {
+    let f = tsci_specials::eval_jacobi_int::<f64>;
+    // `P_n^(-n,0)(x) = ((x - 1) / 2)^n`
+    for (n, value) in [
+        (650_000, 2.8661437348992066e34),
+        (660_000, 9.71427161914635e34),
+    ] {
+        let v = f(n, -(n as f64), 0.0, 3.0 + 2.0_f64.powi(-12));
+        assert!((v / value - 1.0).abs() < 1e-9, "{n}: {v}");
+    }
+    // Every term of the sum vanishes.
+    let v = f(660_000, -400_000.0, -400_000.0, 0.5 + 2.0_f64.powi(-12));
+    assert_eq!(v, 0.0);
+}

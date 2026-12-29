@@ -17,6 +17,7 @@ use super::div;
 use super::orthogonal::Sc;
 use super::orthogonal_real::normalized;
 use crate::real::{k, Real};
+use crate::xsf::two_word::{fast_two_sum, TwoWord};
 use std::cmp::Ordering;
 
 /// The work allowed for one evaluation, in products of two limbs (about half a second).
@@ -26,10 +27,14 @@ pub(super) const WORK_MAX: f64 = (1_u64 << 29) as f64;
 const WORK_PRODUCT: f64 = 128.0;
 
 /// Takes the work of `products` products of numbers with `a` and `b` limbs from `left`. False, before any
-/// of it is done, if it is more than that.
+/// of it is done and without taking it, if it is more than that.
 fn afford(left: &mut f64, products: f64, a: usize, b: usize) -> bool {
-    *left -= products * (a as f64 * b as f64 + WORK_PRODUCT);
-    *left >= 0.0
+    let work = products * (a as f64 * b as f64 + WORK_PRODUCT);
+    let enough = work <= *left;
+    if enough {
+        *left -= work;
+    }
+    enough
 }
 
 /// The first number of limbs.
@@ -144,13 +149,25 @@ impl Exact {
         Self::new(large.negative, limbs, low)
     }
 
+    pub(super) fn negated(&self) -> Self {
+        let mut r = self.clone();
+        r.negative = !r.negative;
+        r
+    }
+
+    /// `m` if the number is the integer `-m` in `[-n, -1]`.
+    pub(super) fn negative_integer(&self, n: i64) -> Option<i64> {
+        let (h, d) = self.offset();
+        (d == 0.0 && h == h.floor() && h <= -1.0 && h >= -(n as f64)).then_some(-h as i64)
+    }
+
     pub(super) fn minus(&self, other: &Self) -> Self {
-        let mut other = other.clone();
-        other.negative = !other.negative;
-        self.plus(&other)
+        self.plus(&other.negated())
     }
 
     fn times(&self, other: &Self) -> Self {
+        #[cfg(test)]
+        tests::count_product(self.limbs.len(), other.limbs.len());
         let mut limbs = vec![0_u64; self.limbs.len() + other.limbs.len()];
         for (i, &a) in other.limbs.iter().enumerate() {
             let mut carry = 0;
@@ -199,7 +216,7 @@ impl Exact {
     }
 
     /// The value rounded to `T`, from the last three limbs: at least 129 bits.
-    fn rounded<T: Real>(&self) -> Sc<T> {
+    pub(super) fn rounded<T: Real>(&self) -> Sc<T> {
         let half = k::<T>(4_294_967_296.0);
         let mut m = T::zero();
         for i in (self.end() - 3..self.end()).rev() {
@@ -303,30 +320,79 @@ pub(super) fn multiple_of_half<T: Real>(a: T) -> bool {
     a2 == a2.floor()
 }
 
-/// `P_n^(alpha,beta)(x)` with `z2 = x - 1`, `w2 = x + 1`, correct to the precision of `T`, where one parameter
-/// is next to an integer in `[-n, -1]`, and one of them or `x` is next to a multiple of 1/2 without being
-/// equal to it. The other methods may lose that offset. `None` for other arguments. Below `2^smallest` the
-/// result has only a small absolute error. NaN where the value cannot be resolved with
-/// `work`, which covers the factorial and every repetition of the sum.
-pub(super) fn jacobi<T: Real>(
-    n: i64,
-    alpha: &Exact,
-    beta: &Exact,
-    z2: &Exact,
-    w2: &Exact,
-    smallest: f64,
-    mut work: f64,
-) -> Option<Sc<T>> {
-    let offsets = [alpha.offset(), beta.offset()];
-    let negative =
-        |&(h, d): &(f64, f64)| h == h.floor() && h <= -1.0 && h >= -(n as f64) && d < NEXT;
-    let beside = |&(_, d): &(f64, f64)| d != 0.0 && d < NEXT;
-    if !offsets.iter().any(negative) || !(offsets.iter().any(beside) || beside(&z2.offset())) {
-        return None;
+/// The arguments of a Jacobi polynomial.
+#[derive(Clone)]
+pub(super) struct Arguments {
+    pub alpha: Exact,
+    pub beta: Exact,
+    /// `x - 1`
+    pub z2: Exact,
+    /// `x + 1`
+    pub w2: Exact,
+}
+
+impl Arguments {
+    /// Whether one of the arguments is next to a multiple of 1/2 without being equal to it, and a parameter is
+    /// next to an integer in `[-n, -1]`, or was one before a reduction (`reduced`). The other methods may
+    /// lose that offset.
+    pub(super) fn has_offset_to_lose(&self, n: i64, reduced: bool) -> bool {
+        let offsets = [self.alpha.offset(), self.beta.offset()];
+        let negative =
+            |&(h, d): &(f64, f64)| h == h.floor() && h <= -1.0 && h >= -(n as f64) && d < NEXT;
+        let beside = |&(_, d): &(f64, f64)| d != 0.0 && d < NEXT;
+        (reduced || offsets.iter().any(negative))
+            && (offsets.iter().any(beside) || beside(&self.z2.offset()))
     }
-    let nan = Some(Sc { m: T::nan(), e: 0 });
-    if !afford(&mut work, 2.0 * n as f64, LIMBS, 2) {
-        return nan;
+}
+
+/// `P_n^(alpha,beta)(x)`, correct to the precision of `T`. Below `2^smallest` the result has only a small
+/// absolute error. NaN where the value cannot be resolved with `work`, which covers the factorial and every
+/// repetition of the sum, and is reduced by what was used.
+pub(super) fn jacobi<T: Real>(n: i64, e: &Arguments, smallest: f64, work: &mut f64) -> Sc<T> {
+    let Some((p, scale)) = fraction(n, e, smallest, work) else {
+        return Sc { m: T::nan(), e: 0 };
+    };
+    let (p, scale) = (p.rounded::<T>(), scale.rounded::<T>());
+    normalized(Sc {
+        m: div(p.m, scale.m),
+        e: p.e - scale.e - n,
+    })
+}
+
+/// The same as `m 2^e` with `m` in two words.
+pub(super) fn two_words(
+    n: i64,
+    e: &Arguments,
+    smallest: f64,
+    work: &mut f64,
+) -> Option<(TwoWord, i64)> {
+    let (mut p, mut scale) = fraction(n, e, smallest, work)?;
+    if p.is_zero() {
+        return Some(((0.0, 0.0), 0));
+    }
+    let exponent = 64 * (p.end() - scale.end()) - n;
+    // Both between `2^-64` and 1.
+    (p.exponent, scale.exponent) = (p.exponent - p.end(), scale.exponent - scale.end());
+    let first = |a: &Exact| a.rounded::<f64>().value();
+    let divisor = first(&scale);
+    let high = first(&p) / divisor;
+    let rest = p.minus(&Exact::word(high).times(&scale));
+    let (high, low) = fast_two_sum(high, first(&rest) / divisor);
+    let by = high.abs().log2().floor() as i32;
+    let factor = 2.0_f64.powi(-by);
+    Some(((high * factor, low * factor), exponent + i64::from(by)))
+}
+
+/// The numerator and the denominator of `2^n P_n`.
+fn fraction(n: i64, e: &Arguments, smallest: f64, work: &mut f64) -> Option<(Exact, Exact)> {
+    let Arguments {
+        alpha,
+        beta,
+        z2,
+        w2,
+    } = e;
+    if !afford(work, 2.0 * n as f64, LIMBS, 2) {
+        return None;
     }
     // `(n!)^2 2^n`
     let exactly = |value: Exact| Approximate::leading(value, f64::NEG_INFINITY, LIMBS);
@@ -343,19 +409,18 @@ pub(super) fn jacobi<T: Real>(
         .max()
         .unwrap_or(1);
     let mut limbs = LIMBS;
-    while afford(&mut work, 4.0 * n as f64, limbs, limbs.min(widest)) {
+    // Every step makes two factors `x - 1` and `x + 1` times an integer, and multiplies by four factors.
+    while afford(work, 2.0 * n as f64, widest, 1)
+        && afford(work, 4.0 * n as f64, limbs, limbs.min(widest + 1))
+    {
         let p = sum(n, [alpha, beta, z2, w2], limbs);
         let error = p.error - size;
         if p.value.log2() - p.error > ACCURATE || error < smallest {
-            let (p, scale) = (p.value.rounded::<T>(), scale.value.rounded::<T>());
-            return Some(normalized(Sc {
-                m: div(p.m, scale.m),
-                e: p.e - scale.e - n,
-            }));
+            return Some((p.value, scale.value));
         }
         limbs *= 2;
     }
-    nan
+    None
 }
 
 /// `(n!)^2 2^n P_n` with `limbs` limbs.
@@ -380,7 +445,7 @@ fn sum(n: i64, [alpha, beta, z2, w2]: [&Exact; 4], limbs: usize) -> Approximate 
 
 #[cfg(test)]
 mod tests {
-    use super::{afford, jacobi, Approximate, Exact, LIMBS, WORK_MAX};
+    use super::{afford, jacobi, Approximate, Arguments, Exact, LIMBS, WORK_MAX, WORK_PRODUCT};
 
     #[test]
     fn a_sum_of_very_different_sizes_is_short() {
@@ -401,30 +466,76 @@ mod tests {
         assert_eq!(small.plus(&zero, LIMBS).error, f64::NEG_INFINITY);
     }
 
+    thread_local! {
+        /// The work of the products made so far in this thread.
+        static DONE: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    }
+
+    /// Called by every product.
+    pub(super) fn count_product(a: usize, b: usize) {
+        DONE.with(|d| d.set(d.get() + a as f64 * b as f64 + WORK_PRODUCT));
+    }
+
+    #[test]
+    fn all_products_are_charged() {
+        let tiny = 2.0_f64.powi(-1074);
+        let offsets = [0.0, 2.0_f64.powi(-11), -(2.0_f64.powi(-201)), tiny];
+        let word = |hi: f64, lo: f64| Exact::word(hi).plus(&Exact::word(lo));
+        let mut repeated = 0;
+        for n in [1, 2, 7, 33, 130] {
+            for (a, b, x) in [
+                (-1.0, 1.0, 0.0),
+                (-(n as f64), 2.4, 0.5),
+                (-1.0, -(n as f64), 3.0),
+            ] {
+                for (da, dx) in offsets.iter().flat_map(|a| offsets.map(|x| (*a, x))) {
+                    let (alpha, beta) = (word(a, da), word(b, dx));
+                    let e = arguments(alpha, beta, word(x - 1.0, dx), word(x + 1.0, dx));
+                    // Refused at different points.
+                    for budget in [1e3, 1e5, 1e6, 1e7, WORK_MAX] {
+                        let mut left = budget;
+                        DONE.set(0.0);
+                        jacobi::<f64>(n, &e, -1085.0, &mut left);
+                        // A refused charge is not used.
+                        let done = DONE.get();
+                        assert!(
+                            done <= budget.min(budget - left),
+                            "{n} {a} {b} {x} {da} {dx}: {done}"
+                        );
+                        repeated += usize::from(done > 1500.0 * n as f64);
+                    }
+                }
+            }
+        }
+        assert!(repeated > 10, "{repeated}");
+    }
+
+    fn arguments(alpha: Exact, beta: Exact, z2: Exact, w2: Exact) -> Arguments {
+        Arguments {
+            alpha,
+            beta,
+            z2,
+            w2,
+        }
+    }
+
     /// `P_n^(-1,1+d)(0)` with a tiny `d` needs several repetitions of the sum.
     fn evaluate(n: i64, work: f64) -> f64 {
         let one = Exact::word(1.0);
         let beta = one.plus(&Exact::word(2.0_f64.powi(-201)));
-        let r = jacobi::<f64>(
-            n,
-            &Exact::word(-1.0),
-            &beta,
-            &Exact::word(-1.0),
-            &one,
-            -1085.0,
-            work,
-        );
-        r.expect("next to an integer").value()
+        let e = arguments(Exact::word(-1.0), beta, Exact::word(-1.0), one);
+        jacobi::<f64>(n, &e, -1085.0, &mut { work }).value()
     }
 
-    /// The work of the factorial, and of the sum with `limbs` limbs of which a factor has at most 5.
+    /// The work of the factorial, and of the sum with `limbs` limbs of which a factor has at most 6.
     fn costs(n: i64, limbs: usize) -> (f64, f64) {
         let cost = |products: i64, a, b| {
-            let mut left = 0.0;
-            assert!(!afford(&mut left, products as f64, a, b));
-            -left
+            let mut left = WORK_MAX;
+            assert!(afford(&mut left, products as f64, a, b));
+            WORK_MAX - left
         };
-        (cost(2 * n, LIMBS, 2), cost(4 * n, limbs, limbs.min(5)))
+        let sum = cost(2 * n, 5, 1) + cost(4 * n, limbs, limbs.min(6));
+        (cost(2 * n, LIMBS, 2), sum)
     }
 
     #[test]
@@ -433,16 +544,8 @@ mod tests {
         let one_sum = |n, work| {
             let word = Exact::word;
             let alpha = word(-1.0 + 2.0_f64.powi(-11));
-            let r = jacobi::<f64>(
-                n,
-                &alpha,
-                &word(0.0),
-                &word(-0.5),
-                &word(1.5),
-                -1085.0,
-                work,
-            );
-            r.expect("next to an integer").value()
+            let e = arguments(alpha, word(0.0), word(-0.5), word(1.5));
+            jacobi::<f64>(n, &e, -1085.0, &mut { work }).value()
         };
         let (factorial, first) = costs(10, LIMBS);
         assert!(one_sum(10, factorial - 1.0).is_nan());

@@ -34,6 +34,7 @@ pub(crate) mod hyp2f1;
 mod hyp2f1_precise;
 pub(crate) mod hyperu;
 mod hyperu_near_integer;
+mod jacobi_bounded;
 mod jacobi_exact;
 pub(crate) mod kelvin;
 pub(crate) mod kolmogorov;
