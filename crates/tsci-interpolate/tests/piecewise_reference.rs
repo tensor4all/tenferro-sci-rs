@@ -493,6 +493,11 @@ fn ppoly_batch_eval_matches_single_point_across_sorted_unsorted_and_edge_knots()
     let got_sorted = cs.eval(&sorted);
     let got_unsorted = cs.eval(&unsorted);
     assert_eq!(cs, cs_clone, "PartialEq must ignore internal packed cache");
+    assert_eq!(
+        format!("{cs:?}"),
+        format!("{cs_clone:?}"),
+        "Debug must omit internal packed cache"
+    );
     for (i, &q) in sorted.iter().enumerate() {
         assert_eq!(
             got_sorted[i].to_bits(),
@@ -506,6 +511,56 @@ fn ppoly_batch_eval_matches_single_point_across_sorted_unsorted_and_edge_knots()
             cs_clone.eval(&[q])[0].to_bits(),
             "unsorted cubic spline query {i} at {q}"
         );
+    }
+
+    // Scalar (batch_shape = &[]) Disabled and non-cubic fast-path coverage (>= 16 queries, >= 16 intervals).
+    let scalar_knots: Vec<f64> = (0..=40).map(|i| i as f64 * 0.25).collect();
+    let scalar_intervals = scalar_knots.len() - 1;
+    let scalar_queries: Vec<f64> = (0..80)
+        .map(|i| {
+            if i % 11 == 0 {
+                f64::NAN
+            } else {
+                -0.5 + (i as f64) * 0.14
+            }
+        })
+        .collect();
+    let scalar_unsorted: Vec<f64> = (0..scalar_queries.len())
+        .map(|i| scalar_queries[(i * 29 + 7) % scalar_queries.len()])
+        .collect();
+    for degree in [0usize, 1, 2, 5] {
+        let coeffs: Vec<f64> = (0..(degree + 1) * scalar_intervals)
+            .map(|idx| ((idx * 13 + 5) % 31) as f64 * 0.125 - 1.5)
+            .collect();
+        for extrapolate in [Extrapolate::Enabled, Extrapolate::Disabled] {
+            let p = PPoly::new(
+                coeffs.clone(),
+                degree,
+                scalar_knots.clone(),
+                &[],
+                extrapolate,
+            )
+            .unwrap();
+            let p_ref = p.clone();
+            let sorted_out = p.eval(&scalar_queries);
+            let unsorted_out = p.eval(&scalar_unsorted);
+            assert_eq!(p, p_ref);
+            assert_eq!(format!("{p:?}"), format!("{p_ref:?}"));
+            for (i, &q) in scalar_queries.iter().enumerate() {
+                assert_eq!(
+                    sorted_out[i].to_bits(),
+                    p_ref.eval(&[q])[0].to_bits(),
+                    "scalar degree={degree} {extrapolate:?} sorted {i}"
+                );
+            }
+            for (i, &q) in scalar_unsorted.iter().enumerate() {
+                assert_eq!(
+                    unsorted_out[i].to_bits(),
+                    p_ref.eval(&[q])[0].to_bits(),
+                    "scalar degree={degree} {extrapolate:?} unsorted {i}"
+                );
+            }
+        }
     }
 
     // Duplicate knots (ascending & descending), batched output, and all extrapolation policies.

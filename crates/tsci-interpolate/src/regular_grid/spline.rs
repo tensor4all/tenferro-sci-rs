@@ -198,7 +198,7 @@ impl<T: Scalar> SplineModel<T> {
         point_index: usize,
         point: &[f64],
         orders: &[usize],
-        scratch: Option<&mut TensorEvalScratch<T>>,
+        scratch: &mut Option<TensorEvalScratch<T>>,
         output: &mut [T],
     ) -> Result<(), GridInterpolationError> {
         match self {
@@ -208,20 +208,9 @@ impl<T: Scalar> SplineModel<T> {
                 knots,
                 coefficients,
             } => {
-                if let Some(scratch) = scratch {
-                    evaluate_tensor(*degree, knots, coefficients, point, orders, scratch, output);
-                } else {
-                    let mut local = TensorEvalScratch::new(*degree, knots, output.len());
-                    evaluate_tensor(
-                        *degree,
-                        knots,
-                        coefficients,
-                        point,
-                        orders,
-                        &mut local,
-                        output,
-                    );
-                }
+                let scratch = scratch
+                    .get_or_insert_with(|| TensorEvalScratch::new(*degree, knots, output.len()));
+                evaluate_tensor(*degree, knots, coefficients, point, orders, scratch, output);
                 Ok(())
             }
             Self::Recursive {

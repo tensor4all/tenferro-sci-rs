@@ -787,7 +787,7 @@ impl<T: Scalar> RegularGridInterpolator<T> {
                             point_index,
                             point,
                             orders,
-                            spline_scratch.as_mut(),
+                            &mut spline_scratch,
                             output_values,
                         )?;
                     }

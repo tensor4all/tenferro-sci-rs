@@ -1,8 +1,6 @@
 //! Local power bases, with the interval conventions of SciPy's `PPoly`.
 //! See the parent module for the reference revision and eigenvalue backend.
 
-use std::sync::OnceLock;
-
 use num_complex::Complex;
 
 use super::{batch_len, validate_knots, Extrapolate, PiecewiseError};
@@ -25,28 +23,15 @@ use crate::Scalar;
 /// let p = PPoly::new(vec![2.0, 3.0, 1.0, 3.0], 1, vec![0.0, 1.0, 2.0], &[], Extrapolate::Enabled).unwrap();
 /// assert_eq!(p.eval(&[0.5, 1.5]), vec![2.0, 4.5]);
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PPoly<T: Scalar> {
     coefficients: Vec<T>,
-    packed_coefficients: OnceLock<Vec<T>>,
     knots: Vec<f64>,
     degree: usize,
     batch_shape: Vec<usize>,
     batch_len: usize,
     ascending: bool,
     extrapolate: Extrapolate,
-}
-
-impl<T: Scalar> PartialEq for PPoly<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.coefficients == other.coefficients
-            && self.knots == other.knots
-            && self.degree == other.degree
-            && self.batch_shape == other.batch_shape
-            && self.batch_len == other.batch_len
-            && self.ascending == other.ascending
-            && self.extrapolate == other.extrapolate
-    }
 }
 
 impl<T: Scalar> PPoly<T> {
@@ -92,7 +77,6 @@ impl<T: Scalar> PPoly<T> {
         }
         Ok(Self {
             coefficients,
-            packed_coefficients: OnceLock::new(),
             knots,
             degree,
             batch_shape: batch_shape.to_vec(),
@@ -167,9 +151,6 @@ impl<T: Scalar> PPoly<T> {
     /// For a disabled extrapolation policy, out-of-range queries return NaN. For periodic extrapolation, every query is wrapped
     /// into the full knot interval before interval lookup.
     ///
-    /// Large evaluations (`query.len() >= 16` with at least 8 intervals) lazily populate an internal per-instance cache of
-    /// interval-contiguous coefficients (`coefficients.len() * size_of::<T>()` bytes) owned by `self` and dropped with it.
-    ///
     /// ```
     /// use tsci_interpolate::{Extrapolate, PPoly};
     ///
@@ -183,56 +164,70 @@ impl<T: Scalar> PPoly<T> {
         }
         let mut output = Vec::with_capacity(output_len);
         let intervals = self.knots.len() - 1;
-        let use_packed =
-            self.packed_coefficients.get().is_some() || (query.len() >= 16 && intervals >= 8);
-        let packed = if use_packed {
-            Some(self.packed_coefficients())
-        } else {
-            None
-        };
-        if let Some(packed) = packed
-            && self.ascending
-            && self.batch_len == 1
-            && self.extrapolate != Extrapolate::Periodic
-        {
-            match (self.extrapolate == Extrapolate::Disabled, self.degree == 3) {
-                (false, true) => self.eval_fast_asc::<false, true>(query, packed, &mut output),
-                (false, false) => self.eval_fast_asc::<false, false>(query, packed, &mut output),
-                (true, true) => self.eval_fast_asc::<true, true>(query, packed, &mut output),
-                (true, false) => self.eval_fast_asc::<true, false>(query, packed, &mut output),
-            }
-            if output.iter().any(|value| !value.is_finite()) {
-                self.recover_eval_overflow(query, &mut output);
-            }
-            return output;
-        }
-        let mut prev_interval = 0usize;
-        let mut misses = 0u8;
-        let mut probe = 0u8;
-        for &value in query {
-            let x = if self.extrapolate == Extrapolate::Periodic {
-                self.prepare_query(value)
-            } else {
-                value
-            };
-            let try_hint = misses < 8 || (probe & 31) == 0;
-            probe = probe.wrapping_add(1);
-            let Some((interval, hit)) = self.interval_index_hint(x, prev_interval, try_hint) else {
-                output.extend(std::iter::repeat_n(T::from_real(f64::NAN), self.batch_len));
-                continue;
-            };
-            misses = if hit { 0 } else { misses.saturating_add(1) };
-            prev_interval = interval;
-            let dx = x - self.knots[interval];
-            if let Some(packed) = packed {
-                if self.batch_len == 1 {
-                    let k = self.degree + 1;
-                    let base = interval * k;
-                    output.push(Self::eval_packed_poly(&packed[base..base + k], dx));
-                } else {
-                    self.eval_interval_packed(packed, interval, dx, &mut output);
+        if self.ascending && self.batch_len == 1 && self.extrapolate != Extrapolate::Periodic {
+            let disabled = self.extrapolate == Extrapolate::Disabled;
+            let cubic = self.degree == 3;
+            let use_hint = intervals >= 16 && query.len() >= 4;
+            match (disabled, cubic, use_hint) {
+                (false, true, true) => self.eval_fast_asc::<false, true, true>(query, &mut output),
+                (false, true, false) => {
+                    self.eval_fast_asc::<false, true, false>(query, &mut output)
                 }
-            } else {
+                (false, false, true) => {
+                    self.eval_fast_asc::<false, false, true>(query, &mut output)
+                }
+                (false, false, false) => {
+                    self.eval_fast_asc::<false, false, false>(query, &mut output)
+                }
+                (true, true, true) => self.eval_fast_asc::<true, true, true>(query, &mut output),
+                (true, true, false) => self.eval_fast_asc::<true, true, false>(query, &mut output),
+                (true, false, true) => self.eval_fast_asc::<true, false, true>(query, &mut output),
+                (true, false, false) => {
+                    self.eval_fast_asc::<true, false, false>(query, &mut output)
+                }
+            }
+        } else if intervals < 16 || query.len() < 4 {
+            for &value in query {
+                let x = self.prepare_query(value);
+                let Some(interval) = self.interval_index(x) else {
+                    output.extend(std::iter::repeat_n(T::from_real(f64::NAN), self.batch_len));
+                    continue;
+                };
+                let dx = x - self.knots[interval];
+                for batch in 0..self.batch_len {
+                    output.push(self.eval_interval(interval, batch, dx));
+                }
+            }
+        } else {
+            let mut prev_interval = 0usize;
+            let mut budget = 2i8;
+            let mut cooldown = 1u8;
+            for &value in query {
+                let x = self.prepare_query(value);
+                let try_hint = if cooldown > 0 {
+                    cooldown -= 1;
+                    false
+                } else {
+                    true
+                };
+                let Some((interval, hit)) = self.interval_index_hint(x, prev_interval, try_hint)
+                else {
+                    output.extend(std::iter::repeat_n(T::from_real(f64::NAN), self.batch_len));
+                    continue;
+                };
+                if try_hint {
+                    if hit {
+                        budget = (budget + 1).min(8);
+                    } else {
+                        budget -= 2;
+                        if budget <= 0 {
+                            budget = 2;
+                            cooldown = 63;
+                        }
+                    }
+                }
+                prev_interval = interval;
+                let dx = x - self.knots[interval];
                 for batch in 0..self.batch_len {
                     output.push(self.eval_interval(interval, batch, dx));
                 }
@@ -276,7 +271,6 @@ impl<T: Scalar> PPoly<T> {
         }
         Self {
             coefficients,
-            packed_coefficients: OnceLock::new(),
             knots: self.knots.clone(),
             degree: new_degree,
             batch_shape: self.batch_shape.clone(),
@@ -335,7 +329,6 @@ impl<T: Scalar> PPoly<T> {
         }
         Ok(Self {
             coefficients,
-            packed_coefficients: OnceLock::new(),
             knots: self.knots.clone(),
             degree: new_degree,
             batch_shape: self.batch_shape.clone(),
@@ -404,50 +397,21 @@ impl<T: Scalar> PPoly<T> {
         }
     }
 
-    fn packed_coefficients(&self) -> &[T] {
-        self.packed_coefficients.get_or_init(|| {
-            let intervals = self.knots.len() - 1;
-            let k = self.degree + 1;
-            let stride = intervals * self.batch_len;
-            let mut packed = vec![T::zero(); self.coefficients.len()];
-            if self.batch_len == 1 {
-                for interval in 0..intervals {
-                    let dst = &mut packed[interval * k..(interval + 1) * k];
-                    for (row, entry) in dst.iter_mut().enumerate() {
-                        *entry = self.coefficients[row * intervals + interval];
-                    }
-                }
-            } else {
-                for interval in 0..intervals {
-                    for batch in 0..self.batch_len {
-                        let base = (interval * self.batch_len + batch) * k;
-                        let dst = &mut packed[base..base + k];
-                        for (row, entry) in dst.iter_mut().enumerate() {
-                            *entry =
-                                self.coefficients[row * stride + interval * self.batch_len + batch];
-                        }
-                    }
-                }
-            }
-            packed
-        })
-    }
-
-    fn eval_fast_asc<const DISABLED: bool, const CUBIC: bool>(
+    fn eval_fast_asc<const DISABLED: bool, const CUBIC: bool, const HINT: bool>(
         &self,
         query: &[f64],
-        packed: &[T],
         output: &mut Vec<T>,
     ) {
         let knots = &self.knots;
+        let coeffs = &self.coefficients;
         let intervals = knots.len() - 1;
         let k_first = knots[0];
         let k_last = knots[intervals];
         let k = if CUBIC { 4 } else { self.degree + 1 };
         let nan = T::from_real(f64::NAN);
         let mut prev = 0usize;
-        let mut misses = 0u8;
-        let mut probe = 0u8;
+        let mut budget = 2i8;
+        let mut cooldown = 1u8;
         for &x in query {
             if DISABLED {
                 if !(x >= k_first && x <= k_last) {
@@ -458,31 +422,46 @@ impl<T: Scalar> PPoly<T> {
                 output.push(nan);
                 continue;
             }
-            let try_hint = misses < 8 || (probe & 31) == 0;
-            probe = probe.wrapping_add(1);
-            let mut interval = if try_hint {
-                Self::hint_interval_asc(knots, intervals, x, prev)
+            let interval = if HINT {
+                let try_hint = if cooldown > 0 {
+                    cooldown -= 1;
+                    false
+                } else {
+                    true
+                };
+                if try_hint {
+                    if let Some(hit) = Self::hint_interval_asc(knots, intervals, x, prev) {
+                        budget = (budget + 1).min(8);
+                        hit
+                    } else {
+                        budget -= 2;
+                        if budget <= 0 {
+                            budget = 2;
+                            cooldown = 63;
+                        }
+                        let insertion = knots.partition_point(|&knot| knot <= x);
+                        insertion.saturating_sub(1).min(intervals - 1)
+                    }
+                } else {
+                    let insertion = knots.partition_point(|&knot| knot <= x);
+                    insertion.saturating_sub(1).min(intervals - 1)
+                }
             } else {
-                None
-            };
-            if interval.is_some() {
-                misses = 0;
-            } else {
-                misses = misses.saturating_add(1);
                 let insertion = knots.partition_point(|&knot| knot <= x);
-                interval = Some(insertion.saturating_sub(1).min(intervals - 1));
-            }
-            let interval = interval.unwrap_or(0);
+                insertion.saturating_sub(1).min(intervals - 1)
+            };
             prev = interval;
             let dx_scalar = T::from_real(x - knots[interval]);
-            let base = interval * k;
-            let coefs = &packed[base..base + k];
             let value = if CUBIC {
-                ((coefs[0] * dx_scalar + coefs[1]) * dx_scalar + coefs[2]) * dx_scalar + coefs[3]
+                let c0 = coeffs[interval];
+                let c1 = coeffs[intervals + interval];
+                let c2 = coeffs[2 * intervals + interval];
+                let c3 = coeffs[3 * intervals + interval];
+                ((c0 * dx_scalar + c1) * dx_scalar + c2) * dx_scalar + c3
             } else {
-                let mut acc = coefs[0];
-                for &coef in &coefs[1..] {
-                    acc = acc * dx_scalar + coef;
+                let mut acc = coeffs[interval];
+                for row in 1..k {
+                    acc = acc * dx_scalar + coeffs[row * intervals + interval];
                 }
                 acc
             };
@@ -562,30 +541,6 @@ impl<T: Scalar> PPoly<T> {
             }
             let insertion = self.knots.partition_point(|&knot| knot >= query);
             Some((insertion.saturating_sub(1).min(intervals - 1), false))
-        }
-    }
-
-    #[inline(always)]
-    fn eval_packed_poly(coefs: &[T], dx: f64) -> T {
-        let dx_scalar = T::from_real(dx);
-        if coefs.len() == 4 {
-            ((coefs[0] * dx_scalar + coefs[1]) * dx_scalar + coefs[2]) * dx_scalar + coefs[3]
-        } else {
-            let mut acc = coefs[0];
-            for &coef in &coefs[1..] {
-                acc = acc * dx_scalar + coef;
-            }
-            acc
-        }
-    }
-
-    #[inline]
-    fn eval_interval_packed(&self, packed: &[T], interval: usize, dx: f64, output: &mut Vec<T>) {
-        let k = self.degree + 1;
-        let mut base = interval * self.batch_len * k;
-        for _ in 0..self.batch_len {
-            output.push(Self::eval_packed_poly(&packed[base..base + k], dx));
-            base += k;
         }
     }
 
