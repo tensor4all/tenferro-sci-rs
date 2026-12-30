@@ -379,6 +379,9 @@ pub fn erfi<T: Real>(z: Complex<T>) -> Complex<T> {
 /// `|Im(z)| <= 1`, and `(√π / 2) i (exp(-z^2) - w(z))` elsewhere) to
 /// `2e-29 + 8 ε |z|^2` (`ε = 2^-106`) relative where `exp(-z^2)` is active and
 /// `2e-29` in the asymptotic regime.
+/// The `f64` near-real-axis path evaluates `F'(x)` with a Padé approximation
+/// to its asymptotic series for `|x| >= 18`, avoiding cancellation in
+/// `1 - 2 x F(x)`.
 ///
 /// For an infinite or NaN component, both types return the special values of
 /// SciPy (the `xsf` port), signs of zero included.

@@ -156,7 +156,7 @@
 //! | `erfi(x)` | [`erfi`] | 3e-30; `f64`: a few `ε`, see [`erfi`] for the overflow boundary |
 //! | `erfi(z)` (complex) | [`complex::erfi`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29 + 8 ε abs(z)^2` (`ε = 2^-106`) relative where `exp(z^2)` is active, `2e-29` in the asymptotic regime |
 //! | `dawsn(x)` | [`dawsn`] | 2e-30 |
-//! | `dawsn(z)` (complex) | [`complex::dawsn`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29 + 8 ε abs(z)^2` (`ε = 2^-106`) relative where `exp(-z^2)` is active, `2e-29` in the asymptotic regime |
+//! | `dawsn(z)` (complex) | [`complex::dawsn`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`), plus `1e-12` relative for the imaginary part near the real axis; `Df64`: `2e-29 + 8 ε abs(z)^2` (`ε = 2^-106`) relative where `exp(-z^2)` is active, `2e-29` in the asymptotic regime |
 //! | `wofz(z)` (complex) | [`complex::wofz`] | `f64`: xsref `cd-cd` (`gcc-linux-x86_64`); `Df64`: `2e-29` relative for `Im(z) >= 0`, `2e-29 + 8 ε abs(z)^2` (`ε = 2^-106`) for `Im(z) < 0` where `exp(-z^2)` is active |
 //! | `ndtr(x)` | [`ndtr`] | 5e-30 |
 //! | `log_ndtr(x)` | [`log_ndtr`] | 5e-30 |
