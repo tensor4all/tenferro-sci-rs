@@ -2,14 +2,15 @@
 # requires-python = ">=3.11"
 # dependencies = ["mpmath==1.3.0", "scipy==1.16.3"]
 # ///
-"""Generate and check Df64-specific complex reference fixtures for the complex erf family (#174).
+"""Generate and check complex reference fixtures for the complex erf family (#174).
 
 Run with ``uv run scripts/gen_complex_erf_reference.py`` to write
 ``crates/tsci-specials/tests/data/complex_erf_df64.csv``, or pass ``--check``
 to verify that the committed CSV matches regenerated values.
 
 Every mathematical value is evaluated with mpmath at increasing working
-precisions until two consecutive precisions agree to 2^-150.
+precisions until two consecutive precisions agree to 2^-150, componentwise
+for the near-real-axis Dawson cases in issue #380.
 """
 
 from __future__ import annotations
@@ -24,9 +25,11 @@ from pathlib import Path
 
 import mpmath as mp
 import scipy
+from scipy import special as sc
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "crates" / "tsci-specials" / "tests" / "data" / "complex_erf_df64.csv"
+SCIPY_OUT = ROOT / "crates" / "tsci-specials" / "tests" / "data" / "complex_dawsn_near_real_axis_scipy.csv"
 BASE_PREC = 256
 
 
@@ -118,6 +121,37 @@ def ref_dawsn(z):
     return mp.sqrt(mp.pi) / 2 * mp.exp(-z * z) * (-1j * mp.erf(1j * z))
 
 
+def ref_dawsn_hypergeometric(z):
+    """Use 1F1 for D(x), then resolve the tiny transverse component by ODE."""
+    x, y = mp.re(z), mp.im(z)
+    c0 = x * mp.hyp1f1(1, mp.mpf(3) / 2, -x * x)
+    return _ref_dawsn_ode_from_realaxis(x, y, c0)
+
+
+def _ref_dawsn_ode_from_realaxis(x, y, c0):
+    c_prev = c0
+    c_curr = 1 - 2 * x * c_prev
+    result = mp.mpc(c_prev, 0)
+    power = mp.mpc(1, 0)
+    eps = mp.mpf(2) ** (-(mp.mp.prec + 16))
+    for n in range(1, 100):
+        power *= mp.mpc(0, y)
+        term = c_curr * power
+        result += term
+        if n >= 8 and abs(term) <= abs(result) * eps:
+            break
+        c_next = (-2 * x * c_curr - 2 * c_prev) / (n + 1)
+        c_prev, c_curr = c_curr, c_next
+    return result
+
+
+def ref_dawsn_ode_realaxis(z):
+    """Taylor-expand from exp(-x^2) erfi(x) using D' = 1 - 2 z D."""
+    x, y = mp.re(z), mp.im(z)
+    c0 = mp.sqrt(mp.pi) / 2 * mp.exp(-x * x) * mp.erfi(x)
+    return _ref_dawsn_ode_from_realaxis(x, y, c0)
+
+
 def stable_complex(f, re_dd: tuple[float, float], im_dd: tuple[float, float]):
     prev = None
     for prec in (256, 640, 1600, 4000):
@@ -135,6 +169,30 @@ def stable_complex(f, re_dd: tuple[float, float], im_dd: tuple[float, float]):
                 return v
         prev = v
     raise RuntimeError(f"reference did not converge: {f.__name__}({re_dd}, {im_dd})")
+
+
+def stable_complex_componentwise(f, re_dd: tuple[float, float], im_dd: tuple[float, float]):
+    prev = None
+    for prec in (256, 640, 1600, 4000):
+        with mp.workprec(prec):
+            zr = mp.mpf(re_dd[0]) + mp.mpf(re_dd[1])
+            zi = mp.mpf(im_dd[0]) + mp.mpf(im_dd[1])
+            v = f(mp.mpc(zr, zi))
+            v = mp.mpc(+mp.re(v), +mp.im(v))
+        parts = (mp.re(v), mp.im(v))
+        if not all(mp.isfinite(part) for part in parts):
+            return v
+        if prev is not None:
+            converged = True
+            for part, old in zip(parts, prev):
+                scale = max(abs(part), abs(old))
+                if part != old and (scale == 0 or abs(part - old) > scale * mp.mpf(2) ** -150):
+                    converged = False
+                    break
+            if converged:
+                return v
+        prev = parts
+    raise RuntimeError(f"componentwise reference did not converge: {f.__name__}({re_dd}, {im_dd})")
 
 
 def fmt(x: float) -> str:
@@ -305,6 +363,48 @@ def build_cases() -> list[tuple[str, tuple[float, float], tuple[float, float], s
     for r, i, kind in dawsn_cases:
         add("dawsn", r, i, kind)
 
+    # 5a. Issue #380: the imaginary part next to the real axis, including
+    # exact issue inputs, a fixed dense scan, and the x=18 and x=40 switches.
+    issue_380_points = [
+        (39.99, 1e-20, "issue380_real_axis_issue_39p99"),
+        (-32.65460699931202, 2.5353262129577414e-18, "issue380_real_axis_issue_neg32p65"),
+        (24.01616824655296, 4.319277644191603e-112, "issue380_real_axis_issue_24p02"),
+    ]
+    for x, y, kind in issue_380_points:
+        add("dawsn", (x, 0.0), (y, 0.0), kind)
+
+    for x in (-20.0, 20.0):
+        add("dawsn", (x, 0.0), (0.0, 0.0), f"issue380_real_axis_yzero_{'neg' if x < 0 else 'pos'}")
+
+    y_scan = (1e-250, 1e-112, 1e-20, 1e-6)
+    x_scan = (10.125 + 0.25 * xi for xi in range(120))
+    for xi, x_abs in enumerate(x_scan):
+        for yi, y_abs in enumerate(y_scan):
+            x = x_abs if (xi + yi) % 2 == 0 else -x_abs
+            y = y_abs if yi % 2 == 0 else -y_abs
+            add("dawsn", (x, 0.0), (y, 0.0), f"issue380_real_axis_grid_{xi:03}_{yi}")
+
+    for switch, label in ((18.0, "x18"), (40.0, "x40")):
+        for side, x in (
+            ("below", math.nextafter(switch, -math.inf)),
+            ("at", switch),
+            ("above", math.nextafter(switch, math.inf)),
+        ):
+            for sign in (-1.0, 1.0):
+                for yi, y in enumerate((1e-250, -1e-20, 1e-6)):
+                    add(
+                        "dawsn",
+                        (sign * x, 0.0),
+                        (y, 0.0),
+                        f"issue380_real_axis_switch_{label}_{side}_{'neg' if sign < 0 else 'pos'}_{yi}",
+                    )
+
+    # Imaginary-axis and rotated-erfcx probes audit the other nearby Faddeeva
+    # formulas. They are Df64-only references; the f64 public path is xsf.
+    add("dawsn", (0.009, 0.0), (26.5, 0.0), "axis_audit_dawsn_y26p5")
+    add("wofz", (0.009, 0.0), (-26.5, 0.0), "axis_audit_wofz_yneg26p5")
+    add("erfcx", (-26.5, 0.0), (0.009, 0.0), "axis_audit_erfcx_xneg26p5")
+
     # 6. Fixed-seed random double-double complex points across all 4 quadrants
     rng = random.Random(20261212)
     for fn in ("erf", "erfc", "erfcx", "erfi", "dawsn", "wofz"):
@@ -341,7 +441,27 @@ def render() -> str:
         "# columns: func,arg_re_hi,arg_re_lo,arg_im_hi,arg_im_lo,ref_re_hi,ref_re_lo,ref_im_hi,ref_im_lo,kind\n",
     ]
     for fn, re_dd, im_dd, kind in cases:
-        v = stable_complex(funcs[fn], re_dd, im_dd)
+        ref_fn = (
+            ref_dawsn_ode_realaxis
+            if fn == "dawsn" and kind.startswith("issue380_real_axis_")
+            else funcs[fn]
+        )
+        v = (
+            stable_complex_componentwise(ref_fn, re_dd, im_dd)
+            if fn == "dawsn" and kind.startswith("issue380_real_axis_")
+            else stable_complex(ref_fn, re_dd, im_dd)
+        )
+        if fn == "dawsn" and kind.startswith("issue380_real_axis_"):
+            other = stable_complex_componentwise(ref_dawsn_hypergeometric, re_dd, im_dd)
+            for component, a, b in (
+                ("real", mp.re(v), mp.re(other)),
+                ("imaginary", mp.im(v), mp.im(other)),
+            ):
+                scale = max(abs(a), abs(b))
+                if a != b and (scale == 0 or abs(a - b) > scale * mp.mpf(2) ** -100):
+                    raise RuntimeError(
+                        f"issue #380 {component} references disagree for {kind}: {a} vs {b}"
+                    )
         r_re = dd(mp.re(v))
         r_im = dd(mp.im(v))
         cells = [
@@ -360,31 +480,62 @@ def render() -> str:
     return "".join(lines)
 
 
+def render_scipy() -> str:
+    cases = [case for case in build_cases() if case[3].startswith("issue380_real_axis_")]
+    lines = [
+        f"# generated by scripts/gen_complex_erf_reference.py on {datetime.date.today().isoformat()}\n",
+        f"# scipy {scipy.__version__}, python {platform.python_version()}\n",
+        "# columns: kind,arg_re,arg_im,scipy_re,scipy_im,tol_re,tol_im\n",
+    ]
+    for _, re_dd, im_dd, kind in cases:
+        value = sc.dawsn(complex(re_dd[0] + re_dd[1], im_dd[0] + im_dd[1]))
+        lines.append(
+            ",".join(
+                (
+                    kind,
+                    fmt(re_dd[0] + re_dd[1]),
+                    fmt(im_dd[0] + im_dd[1]),
+                    fmt(value.real),
+                    fmt(value.imag),
+                    "5e-14",
+                    "1e-11",
+                )
+            )
+            + "\n"
+        )
+    return "".join(lines)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--check", action="store_true", help="compare without writing")
     args = ap.parse_args()
     text = render()
+    scipy_text = render_scipy()
     if args.check:
-        if not OUT.exists():
-            print(f"missing {OUT}", file=sys.stderr)
-            return 1
-        existing = OUT.read_text()
-
         def body(s: str) -> str:
             return "\n".join(
                 l
                 for l in s.splitlines()
-                if not l.startswith("# generated by ") and not l.startswith("# mpmath ")
+                if not l.startswith("# generated by ")
+                and not l.startswith("# mpmath ")
+                and not l.startswith("# scipy ")
+                and not l.startswith("# python ")
             )
 
-        if body(existing) != body(text):
-            print(f"{OUT} differs from regenerated data", file=sys.stderr)
-            return 1
-        print(f"OK: {OUT} matches regenerated data ({len(text.splitlines()) - 3} rows)")
+        for path, generated in ((OUT, text), (SCIPY_OUT, scipy_text)):
+            if not path.exists():
+                print(f"missing {path}", file=sys.stderr)
+                return 1
+            if body(path.read_text()) != body(generated):
+                print(f"{path} differs from regenerated data", file=sys.stderr)
+                return 1
+            print(f"OK: {path} matches regenerated data ({len(generated.splitlines()) - 3} rows)")
         return 0
     OUT.write_text(text)
     print(f"wrote {len(text.splitlines()) - 3} rows to {OUT}")
+    SCIPY_OUT.write_text(scipy_text)
+    print(f"wrote {len(scipy_text.splitlines()) - 3} rows to {SCIPY_OUT}")
     return 0
 
 

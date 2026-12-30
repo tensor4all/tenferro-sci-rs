@@ -3889,12 +3889,23 @@ fn dawsn_complex_taylor_realaxis(x: f64, y: f64) -> Complex<f64> {
         )
     } else {
         let d = SPI2 * w_im(x);
+        // On the real axis F'(x) = 1 - 2 x F(x). For large x, those terms
+        // nearly cancel; approximate its asymptotic series with a [3/3] Padé
+        // form. Its first omitted term is about 1e-15 relative at x = 18.
+        let d1 = if x2 >= 324.0 {
+            let q = 0.5 / x2;
+            let numerator = 1.0 + q * (-24.0 + q * (123.0 - 48.0 * q));
+            let denominator = 1.0 + q * (-27.0 + q * (189.0 - 315.0 * q));
+            -q * numerator / denominator
+        } else {
+            1.0 - 2.0 * d * x
+        };
         Complex::new(
             d + y2 * (d + x - 2.0 * d * x2)
                 + y2 * y2
                     * (d * (0.5 - x2 * (2.0 - 0.66666666666666666667 * x2))
                         + x * (0.83333333333333333333 - 0.33333333333333333333 * x2)),
-            y * (1.0 - 2.0 * d * x
+            y * (d1
                 + y2 * 0.66666666666666666667 * (1.0 - x2 - d * x * (3.0 - 2.0 * x2))
                 + y2 * y2
                     * (0.26666666666666666667

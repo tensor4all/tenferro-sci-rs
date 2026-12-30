@@ -24,9 +24,12 @@
 mod refdata;
 
 use num_complex::Complex;
-use refdata::{adjust_tolerance, complex_xsref_rows, extended_relative_error_complex};
 #[cfg(feature = "xprec")]
-use refdata::{complex_erf_df64_rows, error, error_complex};
+use refdata::error_complex;
+use refdata::{
+    adjust_tolerance, complex_erf_df64_rows, complex_xsref_rows, error,
+    extended_relative_error_complex,
+};
 use tsci_specials::complex;
 use tsci_specials::Real;
 #[cfg(feature = "xprec")]
@@ -283,19 +286,22 @@ fn df64_matches_mpmath_on_df64_specific_points() {
         }
         // For tiny-component near-axis probes, also verify BOTH real and imaginary
         // components individually (modulus-relative error alone would mask a lost small part).
-        if matches!(
-            r.kind.as_str(),
-            "tiny_x_1e_10"
-                | "tiny_x_1e_25"
-                | "tiny_y_1e_25"
-                | "x15_tiny_y_1e_100"
-                | "imag_axis_tinyx_y2"
-                | "imag_axis_1e10_y5"
-                | "imag_axis_1e10_y26p5"
-                | "ode_x9p4_tiny_y"
-                | "asy_x10_tiny_y"
-                | "asy_x10_y1e100"
-        ) {
+        if r.kind.starts_with("issue380_real_axis_")
+            || r.kind.starts_with("axis_audit_")
+            || matches!(
+                r.kind.as_str(),
+                "tiny_x_1e_10"
+                    | "tiny_x_1e_25"
+                    | "tiny_y_1e_25"
+                    | "x15_tiny_y_1e_100"
+                    | "imag_axis_tinyx_y2"
+                    | "imag_axis_1e10_y5"
+                    | "imag_axis_1e10_y26p5"
+                    | "ode_x9p4_tiny_y"
+                    | "asy_x10_tiny_y"
+                    | "asy_x10_y1e100"
+            )
+        {
             let e_re = error(got.re, r.ref_re, 0.0);
             let e_im = error(got.im, r.ref_im, 0.0);
             if e_re.is_nan() || e_re > tol || e_im.is_nan() || e_im > tol {
@@ -587,4 +593,116 @@ fn nonfinite_comparator_rejects_bad_results() {
     assert!(!same_class(1e-300, 0.0));
     assert!(!same_class(f64::MAX, inf));
     assert!(!same_class(1.0 + 4e-15, 1.0));
+}
+
+#[test]
+fn issue_380_complex_dawsn_imaginary_part_is_accurate() {
+    let rows: Vec<_> = complex_erf_df64_rows()
+        .into_iter()
+        .filter(|r| r.func == "dawsn" && r.kind.starts_with("issue380_real_axis_"))
+        .collect();
+    assert!(rows.len() >= 100, "expected the #380 dense reference grid");
+    let mut failures = Vec::new();
+    let mut worst_im = 0.0_f64;
+    let mut worst_kind = String::new();
+    for r in rows {
+        assert!(
+            r.is_f64(),
+            "#380 reference input must be an f64: {}",
+            r.kind
+        );
+        let z = Complex::new(r.arg_re.0, r.arg_im.0);
+        let got = complex::dawsn(z);
+        let e_re = error(got.re, r.ref_re, 5e-14);
+        let e_im = error(got.im, r.ref_im, 0.0);
+        if e_im > worst_im {
+            worst_im = e_im;
+            worst_kind.clone_from(&r.kind);
+        }
+        if e_re > 5e-14 || e_im > 1e-12 {
+            failures.push(format!(
+                "{} z=({:e},{:e}) got=({:e},{:e}) ref=({:e},{:e}) errors=({e_re:e},{e_im:e})",
+                r.kind, z.re, z.im, got.re, got.im, r.ref_re.0, r.ref_im.0
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "issue #380 mpmath regression:\n{}",
+        failures.join("\n")
+    );
+    println!(
+        "#380 mpmath rows pass; worst imaginary relative error {worst_im:.3e} at {worst_kind}"
+    );
+}
+
+#[test]
+fn dawsn_unchanged_region_is_bitwise_stable() {
+    let cases = [
+        (5.0, 1e-3, 0x3fba257559d540c8, 0xbef6609cb55d746f),
+        (9.0, 1e-5, 0x3fac9f9616b96940, 0xbe70e308758f31d5),
+        (20.0, 0.0, 0x3f99a1d2aa78e151, 0x8000000000000000),
+        (41.0, 1e-5, 0x3f88fba8d97e44e8, 0xbe2992a9f9b52fc1),
+        (1.0, 2.0, 0xc02ac7217b31a160, 0xc027a84d5899d068),
+        (0.0, 1.0, 0x0000000000000000, 0x40003d99c7ceed1d),
+    ];
+    for (x, y, re_bits, im_bits) in cases {
+        let out = complex::dawsn(Complex::new(x, y));
+        assert_eq!(out.re.to_bits(), re_bits, "real bits at ({x},{y})");
+        assert_eq!(out.im.to_bits(), im_bits, "imaginary bits at ({x},{y})");
+    }
+}
+
+#[test]
+fn issue_380_complex_dawsn_matches_scipy() {
+    let rows: Vec<_> = include_str!("data/complex_dawsn_near_real_axis_scipy.csv")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| {
+            let f: Vec<_> = l.split(',').collect();
+            assert_eq!(f.len(), 7, "bad SciPy reference row: {l}");
+            (
+                f[0],
+                f[1].parse::<f64>().unwrap(),
+                f[2].parse::<f64>().unwrap(),
+                f[3].parse::<f64>().unwrap(),
+                f[4].parse::<f64>().unwrap(),
+                f[5].parse::<f64>().unwrap(),
+                f[6].parse::<f64>().unwrap(),
+            )
+        })
+        .collect();
+    assert!(rows.len() >= 100, "expected the #380 SciPy grid");
+    let mut failures = Vec::new();
+    for (kind, x, y, ref_re, ref_im, tol_re, tol_im) in rows {
+        let got = complex::dawsn(Complex::new(x, y));
+        let rel_re = if ref_re == 0.0 {
+            if got.re == 0.0 {
+                0.0
+            } else {
+                f64::INFINITY
+            }
+        } else {
+            (got.re - ref_re).abs() / ref_re.abs()
+        };
+        let rel_im = if ref_im == 0.0 {
+            if got.im == 0.0 {
+                0.0
+            } else {
+                f64::INFINITY
+            }
+        } else {
+            (got.im - ref_im).abs() / ref_im.abs()
+        };
+        if rel_re > tol_re || rel_im > tol_im {
+            failures.push(format!(
+                "{kind} z=({x:e},{y:e}) errors=({rel_re:e},{rel_im:e}) tolerances=({tol_re:e},{tol_im:e})"
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "issue #380 SciPy parity:\n{}",
+        failures.join("\n")
+    );
 }
