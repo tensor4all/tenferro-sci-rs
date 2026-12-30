@@ -575,16 +575,14 @@ fn contiguous_c2c_output_runs_rustfft_on_the_destination() {
                         "{context}: no batched call"
                     );
                 } else {
-                    // One scratch call per block of neighbouring lines.
-                    assert_eq!(calls.len(), shape[2], "{context}");
+                    assert_eq!(calls.len(), shape[0] * shape[2], "{context}");
                     let start = output.as_ptr() as usize;
                     let end = start + output.len() * std::mem::size_of::<Complex<T>>();
                     assert!(
                         calls
                             .iter()
-                            .all(|&(ptr, len)| len == shape[0] * fft_len
-                                && !(start..end).contains(&ptr)),
-                        "{context}: expected one scratch call per block"
+                            .all(|&(ptr, len)| len == fft_len && !(start..end).contains(&ptr)),
+                        "{context}: expected one scratch call per lane"
                     );
                 }
                 assert!(
@@ -700,17 +698,14 @@ fn contiguous_in_place_executes_directly_on_caller_lines_without_scratch_copies(
         );
     }
 
-    // Strided lines always use pooled scratch. A pass puts several complete
-    // neighbouring lines of one block in each RustFFT call.
-    for (shape, norm, passes) in [
-        ([2usize, 32, 8], FftNorm::Backward, &[2][..]),
-        ([3, 32, 8], FftNorm::Backward, &[2, 1]),
-        ([2, 32, 8], FftNorm::Forward, &[2]),
-        ([2, 32, 1], FftNorm::Backward, &[2]),
-        ([4, 2048, 1], FftNorm::Backward, &[4]),
-        ([43, 32, 2], FftNorm::Ortho, &[16, 16, 8, 2, 1]),
-        ([16, 512, 1], FftNorm::Backward, &[8, 8]),
-        ([4, 32 * 1024, 1], FftNorm::Backward, &[1, 1, 1, 1]),
+    // Strided lines always use pooled scratch. Only eligible unscaled
+    // transforms may put two complete lines in each RustFFT call.
+    for (shape, norm, width) in [
+        ([2usize, 32, 8], FftNorm::Backward, 2),
+        ([3, 32, 8], FftNorm::Backward, 1),
+        ([2, 32, 8], FftNorm::Forward, 1),
+        ([2, 32, 1], FftNorm::Backward, 1),
+        ([4, 2048, 1], FftNorm::Backward, 1),
     ] {
         let total: usize = shape.iter().product();
         let mut output: Vec<MaybeUninit<Complex32>> = (0..total)
@@ -736,11 +731,11 @@ fn contiguous_in_place_executes_directly_on_caller_lines_without_scratch_copies(
             .unwrap();
         }
         let calls = plans.take_calls();
-        assert_eq!(calls.len(), passes.len() * shape[2], "{shape:?}, {norm:?}");
+        assert_eq!(calls.len() * width * shape[1], total, "{shape:?}, {norm:?}");
         let start = output.as_ptr() as usize;
         let end = start + total * std::mem::size_of::<Complex32>();
-        for ((ptr, len), lines) in calls.into_iter().zip(passes.iter().cycle()) {
-            assert_eq!(len, lines * shape[1], "{shape:?}, {norm:?}");
+        for (ptr, len) in calls {
+            assert_eq!(len, width * shape[1], "{shape:?}, {norm:?}");
             assert!(
                 ptr < start || ptr >= end,
                 "strided negative control unexpectedly executed inside caller buffer"

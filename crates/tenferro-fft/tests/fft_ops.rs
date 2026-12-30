@@ -279,7 +279,7 @@ fn fft_cpu_execution_reuses_cached_rustfft_plans() {
 fn fft_cpu_execution_uses_explicit_plan_provider() {
     let source = include_str!("../src/cpu/lanes.rs");
     assert!(source.contains("cached_fft_plan::<T, _>(plans"));
-    assert!(source.contains("plan.process_with_scratch(gathered, scratch)"));
+    assert!(source.contains("plan.process_with_scratch(lane, scratch)"));
     assert!(
         source.find("scratch_storage.fill").unwrap() < source.find("for pass in passes(").unwrap(),
         "scratch must be reused across each job's lanes"

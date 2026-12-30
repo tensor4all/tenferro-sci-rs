@@ -97,3 +97,50 @@ pub(super) fn copy_lines(rows: usize, lines: usize, copy: impl Fn(usize, usize))
         _ => unreachable!("passes yields powers of two up to MAX_LINES"),
     }
 }
+
+/// Copy `rows` elements of `lines` neighbouring strided lines into contiguous
+/// lanes of `lane_len` elements.
+///
+/// The elements are copied as untyped words: a `Complex<f32>` passed by value
+/// is split into two floats, which costs up to a tenth of a whole transform.
+///
+/// # Safety
+/// For every `row < rows` and `line < lines`, `source[row * stride + line]`
+/// must be readable and `lanes[line * lane_len + row]` writable, without overlap.
+pub(super) unsafe fn gather_lines<T: Copy>(
+    source: *const T,
+    stride: usize,
+    lanes: *mut T,
+    lane_len: usize,
+    rows: usize,
+    lines: usize,
+) {
+    copy_lines(rows, lines, |row, line| {
+        // SAFETY: the caller proves both elements.
+        unsafe {
+            let source = source.add(row * stride + line);
+            std::ptr::copy_nonoverlapping(source, lanes.add(line * lane_len + row), 1);
+        }
+    });
+}
+
+/// The inverse copy of [`gather_lines`].
+///
+/// # Safety
+/// As for [`gather_lines`], with readable `lanes` and writable `target`.
+pub(super) unsafe fn scatter_lines<T: Copy>(
+    lanes: *const T,
+    lane_len: usize,
+    target: *mut T,
+    stride: usize,
+    rows: usize,
+    lines: usize,
+) {
+    copy_lines(rows, lines, |row, line| {
+        // SAFETY: the caller proves both elements.
+        unsafe {
+            let target = target.add(row * stride + line);
+            std::ptr::copy_nonoverlapping(lanes.add(line * lane_len + row), target, 1);
+        }
+    });
+}

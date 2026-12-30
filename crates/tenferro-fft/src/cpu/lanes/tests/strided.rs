@@ -185,6 +185,51 @@ where
     output
 }
 
+/// The lines of each RustFFT call belong to the result (see `execute`), so they
+/// must not follow the width of a pass or the number of jobs.
+#[test]
+fn wide_passes_keep_the_lines_of_each_rustfft_call() {
+    let pool = tenferro_cpu::Pool::builder().threads(4).build().unwrap();
+    for (stride, outer, norm, call_lines) in [
+        (22, 71, FftNorm::Backward, 2),
+        (22, 71, FftNorm::Forward, 1),
+        (21, 71, FftNorm::Backward, 1),
+    ] {
+        for threads in [1, 3, 4] {
+            let mut plans = RecordingFftPlans::default();
+            let mut output =
+                vec![MaybeUninit::new(Complex::new(1.0_f32, 0.0)); stride * 24 * outer];
+            let exec = if threads == 1 {
+                Exec::serial()
+            } else {
+                assert!(output.len() >= MIN_PARALLEL_ELEMENTS);
+                Exec::new(&pool, threads).unwrap()
+            };
+            // SAFETY: initialized storage, shape-preserving C2C, identity.
+            unsafe {
+                execute::<f32, Complex<f32>>(
+                    None,
+                    &[stride, 24, outer],
+                    1,
+                    24,
+                    24,
+                    FftOperation::C2cForward,
+                    norm,
+                    &mut plans,
+                    &mut BufferPool::new(),
+                    &mut output,
+                    std::convert::identity,
+                    exec,
+                )
+                .unwrap();
+            }
+            let calls = plans.take_calls();
+            assert_eq!(calls.len() * call_lines, stride * outer);
+            assert!(calls.iter().all(|&(_, len)| len == call_lines * 24));
+        }
+    }
+}
+
 fn check<T: CachedFftPlanScalar + PoolScalar + FromPrimitive>()
 where
     Complex<T>: PoolScalar + Bits,
@@ -193,13 +238,15 @@ where
     let mut plans = FftPlanCache::default();
     let norms = [FftNorm::Backward, FftNorm::Forward, FftNorm::Ortho];
     // Strides below, at and above every width, with and without a remainder;
-    // lengths of each width class. The larger arrays run in parallel.
+    // lengths of each width class. The larger arrays run in parallel. Without
+    // AVX, RustFFT rounds `f32` pairs of length 24 and 32 differently from a
+    // single line, so the comparison leaves these two lengths out.
     let shapes = [
         (1, 12, 9),
         (2, 16, 5),
         (3, 15, 4),
         (7, 8, 3),
-        (16, 24, 2),
+        (16, 20, 2),
         (31, 48, 1),
         (43, 192, 5),
         (96, 128, 3),

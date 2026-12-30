@@ -2,7 +2,8 @@
 //!
 //! It uses released API only, so the same file times an older checkout: build
 //! it in both and alternate the binaries (A B B A). One line per case gives the
-//! minimum and the median in ns per element of the complex grid.
+//! minimum and the median in ns per element of the complex grid, and a hash of
+//! the results of round zero.
 //!
 //! ```text
 //! taskset -c 4 cargo bench -p tenferro-fft --bench fft_cubes -- \
@@ -15,6 +16,31 @@ use std::time::Instant;
 use tenferro_cpu::{CpuEngine, Pool};
 use tenferro_fft::{FftExecutor, FftnOptions};
 use tenferro_tensor::{Dest, Tensor, TensorWrite};
+
+/// FNV-1a over the bits of a result, to compare two checkouts.
+fn hash(state: &mut u64, tensor: &Tensor) {
+    let mut feed = |bits: u64| *state = (*state ^ bits).wrapping_mul(0x0100_0000_01b3);
+    if let Ok(values) = tensor.as_slice::<Complex64>() {
+        values.iter().for_each(|x| {
+            [x.re, x.im]
+                .map(f64::to_bits)
+                .into_iter()
+                .for_each(&mut feed)
+        });
+    } else if let Ok(values) = tensor.as_slice::<Complex32>() {
+        values.iter().for_each(|x| {
+            [x.re, x.im]
+                .map(|x| x.to_bits().into())
+                .into_iter()
+                .for_each(&mut feed)
+        });
+    } else if let Ok(values) = tensor.as_slice::<f64>() {
+        values.iter().for_each(|x| feed(x.to_bits()));
+    } else {
+        let values = tensor.as_slice::<f32>().unwrap();
+        values.iter().for_each(|x| feed(x.to_bits().into()));
+    }
+}
 
 fn main() {
     let mut sizes = vec![48usize, 96, 128, 189, 192, 200, 256];
@@ -99,6 +125,7 @@ fn main() {
             };
             let mut executor = FftExecutor::default();
             let mut times = [const { Vec::new() }; 6];
+            let mut bits = 0xcbf2_9ce4_8422_2325;
             for round in 0..=rounds {
                 let mut arm = 0;
                 macro_rules! time {
@@ -128,6 +155,17 @@ fn main() {
                 let dest = Dest::overwrite(&mut real);
                 time!(executor.irfftn_into(&spectrum, &lengths, &mut engine, dest));
                 assert_eq!(arm, times.len());
+                if round == 0 {
+                    for tensor in [&grid, &output, &spectrum, &real] {
+                        hash(&mut bits, tensor);
+                    }
+                    // The inverse replaced the forward result; repeat that one.
+                    let dest = Dest::overwrite(&mut output);
+                    executor
+                        .fftn_into(&input, &options, &mut engine, dest)
+                        .unwrap();
+                    hash(&mut bits, &output);
+                }
             }
             print!("{dtype} n={n} threads={threads}");
             let names = ["fft!", "ifft!", "fft", "ifft", "rfft", "irfft"];
@@ -135,7 +173,7 @@ fn main() {
                 times.sort_by(f64::total_cmp);
                 print!("  {name} {:.3}/{:.3}", times[0], times[times.len() / 2]);
             }
-            println!();
+            println!("  bits={bits:016x}");
         }
     }
 }

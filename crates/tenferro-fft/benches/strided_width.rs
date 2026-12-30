@@ -47,7 +47,7 @@ impl Options {
             axes: vec![1, 2],
             threads: vec![1],
             rounds: 7,
-            rows: 2,
+            rows: 1,
             offset: 16,
             model: false,
         };
@@ -212,10 +212,7 @@ fn huge_page_kib() -> usize {
         .unwrap_or(0)
 }
 
-fn time<T: FftNum>(name: &str, options: &Options, value: impl Fn(usize) -> Complex<T>)
-where
-    Complex<T>: PartialEq,
-{
+fn time<T: FftNum>(name: &str, options: &Options, value: impl Fn(usize) -> Complex<T>) {
     let bytes = std::mem::size_of::<Complex<T>>();
     for &threads in &options.threads {
         let pool = tenferro_cpu::Pool::builder()
@@ -231,55 +228,53 @@ where
                 .find(|&i| (storage[i..].as_ptr() as usize) % 64 == options.offset)
                 .expect("the offset is a multiple of the element size");
             let data = &mut storage[skip..skip + len];
-            {
-                let mut times = vec![Vec::new(); options.widths.len()];
-                let mut expected: Option<Vec<Complex<T>>> = None;
-                for round in 0..=options.rounds {
-                    for (&width, times) in options.widths.iter().zip(&mut times) {
-                        let mut slots: Vec<_> = (0..threads)
-                            .map(|_| {
-                                let len = width * n + plan.get_inplace_scratch_len();
-                                vec![Complex::new(T::zero(), T::zero()); len]
-                            })
-                            .collect();
-                        data.copy_from_slice(&seed);
-                        let exec = Exec::new(&pool, threads).unwrap();
-                        let start = Instant::now();
-                        pass(
-                            black_box(&mut *data),
-                            n,
-                            stride,
-                            width,
-                            options.rows,
-                            plan.as_ref(),
-                            &mut slots,
-                            exec,
-                        );
-                        let elapsed = start.elapsed().as_secs_f64();
-                        // Round zero warms the caches and checks the values.
-                        if round > 0 {
-                            times.push(elapsed * 1e9 / data.len() as f64);
-                        } else {
-                            let expected = expected.get_or_insert_with(|| data.to_vec());
-                            // SAFETY: Complex<f32> and Complex<f64> have no padding.
-                            let bits = |x: &[Complex<T>]| unsafe {
-                                std::slice::from_raw_parts(
-                                    x.as_ptr().cast::<u32>(),
-                                    std::mem::size_of_val(x) / 4,
-                                )
-                                .to_vec()
-                            };
-                            assert!(bits(data) == bits(expected), "width {width} changed bits");
-                        }
+            let mut times = vec![Vec::new(); options.widths.len()];
+            let mut expected: Option<Vec<Complex<T>>> = None;
+            for round in 0..=options.rounds {
+                for (&width, times) in options.widths.iter().zip(&mut times) {
+                    let mut slots: Vec<_> = (0..threads)
+                        .map(|_| {
+                            let len = width * n + plan.get_inplace_scratch_len();
+                            vec![Complex::new(T::zero(), T::zero()); len]
+                        })
+                        .collect();
+                    data.copy_from_slice(&seed);
+                    let exec = Exec::new(&pool, threads).unwrap();
+                    let start = Instant::now();
+                    pass(
+                        black_box(&mut *data),
+                        n,
+                        stride,
+                        width,
+                        options.rows,
+                        plan.as_ref(),
+                        &mut slots,
+                        exec,
+                    );
+                    let elapsed = start.elapsed().as_secs_f64();
+                    // Round zero warms the caches and checks the values.
+                    if round > 0 {
+                        times.push(elapsed * 1e9 / data.len() as f64);
+                    } else {
+                        let expected = expected.get_or_insert_with(|| data.to_vec());
+                        // SAFETY: Complex<f32> and Complex<f64> have no padding.
+                        let bits = |x: &[Complex<T>]| unsafe {
+                            std::slice::from_raw_parts(
+                                x.as_ptr().cast::<u32>(),
+                                std::mem::size_of_val(x) / 4,
+                            )
+                            .to_vec()
+                        };
+                        assert!(bits(data) == bits(expected), "width {width} changed bits");
                     }
                 }
-                print!("time {name} {stride}:{n}:{outer} threads={threads} ns/element");
-                for (width, times) in options.widths.iter().zip(&mut times) {
-                    times.sort_by(f64::total_cmp);
-                    print!("  {width}: {:.3}/{:.3}", times[0], times[times.len() / 2]);
-                }
-                println!("  hugeKiB={}", huge_page_kib());
             }
+            print!("time {name} {stride}:{n}:{outer} threads={threads} ns/element");
+            for (width, times) in options.widths.iter().zip(&mut times) {
+                times.sort_by(f64::total_cmp);
+                print!("  {width}: {:.3}/{:.3}", times[0], times[times.len() / 2]);
+            }
+            println!("  hugeKiB={}", huge_page_kib());
         }
     }
 }
@@ -313,7 +308,7 @@ impl Cache {
     }
 }
 
-/// Misses per element of one single-threaded pass over an `n`-cube.
+/// L1 and L2 misses per element of one single-threaded pass over an array.
 ///
 /// The transform is modelled as two sweeps over each gathered line and the
 /// vendor scratch. With 4 KiB pages the L2 index uses a pseudo-random frame.
@@ -373,16 +368,14 @@ fn main() {
         for (name, bytes) in [("c64", 16), ("c32", 8)] {
             for &shape in &options.shapes {
                 let [stride, n, outer] = shape;
-                {
-                    for huge in [false, true] {
-                        let pages = if huge { "2M" } else { "4K" };
-                        print!("model {name} {stride}:{n}:{outer} pages={pages} L1/L2 per element");
-                        for &width in &options.widths {
-                            let [l1, l2] = model(bytes, shape, width, options.offset, huge);
-                            print!("  {width}: {l1:.3}/{l2:.3}");
-                        }
-                        println!();
+                for huge in [false, true] {
+                    let pages = if huge { "2M" } else { "4K" };
+                    print!("model {name} {stride}:{n}:{outer} pages={pages} L1/L2 per element");
+                    for &width in &options.widths {
+                        let [l1, l2] = model(bytes, shape, width, options.offset, huge);
+                        print!("  {width}: {l1:.3}/{l2:.3}");
                     }
+                    println!();
                 }
             }
         }
