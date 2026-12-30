@@ -146,7 +146,7 @@ where
                 plans,
                 buffers,
                 &mut output,
-                identity,
+                ComplexIdentity,
                 exec,
             )
         }
@@ -317,4 +317,75 @@ fn blocks_of_f32_lines_match_single_lines_bit_for_bit() {
 #[test]
 fn blocks_of_f64_lines_match_single_lines_bit_for_bit() {
     check::<f64>();
+}
+
+/// A pass with `inner > 0` has no output element at its base when the output
+/// axis is empty, so not even the address may be formed with `ptr::add`.
+#[test]
+fn empty_output_axis_accepts_every_pass() {
+    fn check(project: impl Projection<f64, Complex<f64>>, norm: FftNorm) {
+        // 21 lines per block: passes start at the lines 0, 16 and 20.
+        let input = vec![Complex::new(1.0, -1.0); 21 * 8 * 2];
+        let mut output: Vec<MaybeUninit<Complex<f64>>> = Vec::new();
+        // SAFETY: the transform is out of place.
+        unsafe {
+            execute(
+                Some(Input::Complex(&input)),
+                &[21, 8, 2],
+                1,
+                8,
+                0,
+                FftOperation::C2cForward,
+                norm,
+                &mut FftPlanCache::default(),
+                &mut BufferPool::new(),
+                &mut output,
+                project,
+                Exec::serial(),
+            )
+        }
+        .unwrap();
+    }
+    for norm in [FftNorm::Backward, FftNorm::Forward] {
+        check(ComplexIdentity, norm);
+        check(std::convert::identity::<Complex<f64>>, norm);
+    }
+}
+
+/// A safe `Projection` may return any span; only the output itself is used.
+#[test]
+fn a_projection_cannot_redirect_the_output() {
+    /// Returns the output without its last element.
+    struct Shorter;
+    impl Projection<f64, Complex<f64>> for Shorter {
+        fn project(&self, value: Complex<f64>) -> Complex<f64> {
+            value
+        }
+        fn as_complex_output<'a>(
+            &self,
+            output: &'a mut [MaybeUninit<Complex<f64>>],
+        ) -> Option<&'a mut [MaybeUninit<Complex<f64>>]> {
+            output.split_last_mut().map(|(_, rest)| rest)
+        }
+    }
+    /// Returns another span of the same length.
+    struct Elsewhere;
+    impl Projection<f64, Complex<f64>> for Elsewhere {
+        fn project(&self, value: Complex<f64>) -> Complex<f64> {
+            value
+        }
+        fn as_complex_output<'a>(
+            &self,
+            output: &'a mut [MaybeUninit<Complex<f64>>],
+        ) -> Option<&'a mut [MaybeUninit<Complex<f64>>]> {
+            Some(vec![MaybeUninit::uninit(); output.len()].leak())
+        }
+    }
+    let mut output = vec![MaybeUninit::new(Complex::zero()); 6];
+    let start = output.as_ptr();
+    assert!(complex_output(&Shorter, &mut output).is_none());
+    assert!(complex_output(&Elsewhere, &mut output).is_none());
+    assert!(complex_output(&std::convert::identity::<Complex<f64>>, &mut output).is_none());
+    let complex = complex_output(&ComplexIdentity, &mut output).unwrap();
+    assert_eq!((complex.as_ptr(), complex.len()), (start, 6));
 }

@@ -50,21 +50,32 @@ pub(super) enum Input<'a, T> {
 pub(super) trait Projection<T, O>: Sync {
     fn project(&self, value: Complex<T>) -> O;
 
-    /// Returns `true` when `O` is `Complex<T>` and the projection returns its
-    /// argument, so that values may be copied without calling `project`.
-    fn is_contiguous_identity(&self) -> bool {
-        false
-    }
-
-    /// For an identity projection, initialize the entire output and return that
-    /// same span as complex values. Returning None leaves the output untouched.
-    fn initialize_contiguous<'a>(
+    /// For an identity projection, return the same output span as complex
+    /// values, which may then be written without calling `project`.
+    ///
+    /// The return type makes the compiler check that `O` is `Complex<T>`. Use
+    /// [`complex_output`], which also checks that the span is the same.
+    fn as_complex_output<'a>(
         &self,
-        _source: &[Complex<T>],
         _output: &'a mut [MaybeUninit<O>],
-    ) -> Option<&'a mut [Complex<T>]> {
+    ) -> Option<&'a mut [MaybeUninit<Complex<T>>]> {
         None
     }
+}
+
+/// The whole `output` as complex values if `project` is an identity.
+///
+/// `Projection` is a safe trait, so unsafe code must not rely on an
+/// implementation returning the span it was given: any other span counts as
+/// "not an identity".
+fn complex_output<'a, T, O>(
+    project: &impl Projection<T, O>,
+    output: &'a mut [MaybeUninit<O>],
+) -> Option<&'a mut [MaybeUninit<Complex<T>>]> {
+    let (start, len) = (output.as_ptr().cast::<()>(), output.len());
+    project
+        .as_complex_output(output)
+        .filter(|complex| complex.as_ptr().cast::<()>() == start && complex.len() == len)
 }
 
 impl<T, O, F: Fn(Complex<T>) -> O + Sync> Projection<T, O> for F {
@@ -83,17 +94,11 @@ impl<T: Copy> Projection<T, Complex<T>> for ComplexIdentity {
     }
 
     #[inline]
-    fn is_contiguous_identity(&self) -> bool {
-        true
-    }
-
-    #[inline]
-    fn initialize_contiguous<'a>(
+    fn as_complex_output<'a>(
         &self,
-        source: &[Complex<T>],
         output: &'a mut [MaybeUninit<Complex<T>>],
-    ) -> Option<&'a mut [Complex<T>]> {
-        Some(output.write_copy_of_slice(source))
+    ) -> Option<&'a mut [MaybeUninit<Complex<T>>]> {
+        Some(output)
     }
 }
 
@@ -393,7 +398,8 @@ where
             FftOperation::C2cForward | FftOperation::C2cInverse
         )
         && (input.is_none()
-            || (matches!(input, Some(Input::Complex(_))) && project.is_contiguous_identity()));
+            || (matches!(input, Some(Input::Complex(_)))
+                && complex_output(&project, output).is_some()));
     if contiguous_c2c {
         let per_job = lanes.div_ceil(jobs);
         #[cfg(feature = "fftw")]
@@ -450,7 +456,7 @@ where
                 // INVARIANT: equal axis lengths and the checked layout and span
                 // lengths above ensure source and output have the same length.
                 // Planning completed above, preserving validation-before-write.
-                project.initialize_contiguous(source, output)
+                complex_output(&project, output).map(|output| output.write_copy_of_slice(source))
             }
             _ => None,
         };
@@ -495,11 +501,28 @@ where
     let scratch_len = plan
         .as_ref()
         .map_or(0, |plan| plan.get_inplace_scratch_len());
+    // Destination of values that need neither scaling nor projection.
+    let unprojected = if scale != T::one() {
+        None
+    } else if input.is_none() {
+        // The in-place caller proves O=Complex<T>.
+        Some(output.as_mut_ptr().cast::<MaybeUninit<Complex<T>>>())
+    } else {
+        complex_output(&project, output).map(<[_]>::as_mut_ptr)
+    };
+    let unprojected = unprojected.map(|pointer| Output {
+        pointer,
+        _borrow: PhantomData,
+    });
     let out = Output {
-        pointer: output.as_mut_ptr(),
+        // Both pointers cover the same span. Borrowing `output` again would
+        // invalidate the first one, so derive the second from it.
+        pointer: match &unprojected {
+            Some(complex) => complex.pointer.cast::<MaybeUninit<O>>(),
+            None => output.as_mut_ptr(),
+        },
         _borrow: PhantomData,
     };
-    let unprojected = scale == T::one() && (input.is_none() || project.is_contiguous_identity());
     // Lines per RustFFT call. Its SSE `f32` kernels round a pair of lines and a
     // single line differently (lengths 24 and 32), so this rule, unlike the
     // width of a pass, is part of the result: pairs for unscaled in-place lines
@@ -600,6 +623,7 @@ where
             // SAFETY: gather plus padding/mirroring initialized every lane.
             let gathered = unsafe { gathered.assume_init_mut() };
             if let Some(plan) = &plan {
+                debug_assert!(pass.count.is_multiple_of(call_lines));
                 for lane in gathered.chunks_exact_mut(call_lines * fft_len) {
                     plan.process_with_scratch(lane, scratch);
                 }
@@ -610,13 +634,17 @@ where
                     plan.complex(lane);
                 }
             }
-            if unprojected {
+            if let Some(complex) = &unprojected {
+                // An empty output axis has no element at `output_base`.
+                let target = complex
+                    .pointer
+                    .cast::<Complex<T>>()
+                    .wrapping_add(output_base);
+                let lanes = gathered.as_ptr();
                 // SAFETY: each lane owns base + k*stride, k < out_axis_len.
                 // Unique (outer, inner + line) pairs tile the checked output,
-                // and an identity projection proves O=Complex<T>.
+                // which `complex` covers completely.
                 unsafe {
-                    let target = out.pointer.cast::<Complex<T>>().add(output_base);
-                    let lanes = gathered.as_ptr();
                     scatter_lines(lanes, fft_len, target, stride, out_axis_len, pass.count);
                 }
                 continue;
