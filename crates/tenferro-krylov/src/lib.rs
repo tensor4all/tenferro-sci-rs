@@ -16,8 +16,8 @@
 //!
 //! With the feature `autodiff`, `semantic_ad_rules` returns the rules that
 //! differentiate the traced solves by implicit differentiation: the linear
-//! solves in the right-hand side, the parameters and the shift, the Hermitian
-//! eigensolve in the parameters.
+//! solves in the right-hand side, parameters, shift coefficients and operator
+//! captures, and the Hermitian eigensolve in its parameters and captures.
 //!
 //! The scalar type `S` is `f64` or `Complex64` ([`KrylovScalar`]). Tested on
 //! the CPU engine.

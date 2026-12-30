@@ -1,0 +1,1 @@
+- `tenferro-krylov`: implicit linear-solve derivatives now use a scale-relative convergence bound, so small tangent and cotangent seeds no longer silently produce zero derivatives. The original traced `linsolve` keeps its absolute residual tolerance.

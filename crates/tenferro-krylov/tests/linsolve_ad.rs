@@ -330,6 +330,85 @@ fn hvp_matches_finite_differences<S: TestScalar>() {
     }
 }
 
+/// A linear solve's derivative must stay homogeneous in both the tangent and cotangent seed.
+fn assert_derivatives_scale_with_seeds<S: TestScalar>(
+    program: &FrozenProgram,
+    at: &[Data],
+    direction: &[Data],
+) {
+    let ad = ad_context();
+    let active = vec![true; at.len()];
+    let jvp = ad.jvp_program(program, &active).unwrap();
+    let tangent = derivative::<S>(&jvp, &[at, direction]);
+    assert!(inner(&tangent, &tangent).re > 1e-8);
+
+    let seed = [entries::<S>(N * COLUMNS, 42)];
+    let vjp = ad.vjp_program(program, &active, &OUTPUT).unwrap();
+    let cotangent = derivative::<S>(&vjp, &[at, &seed]);
+    assert!(inner(&cotangent, &cotangent).re > 1e-8);
+
+    let assert_scaled = |label: &str, actual: &[Data], base: &[Data], scale: f64| {
+        let expected: Vec<_> = base
+            .iter()
+            .map(|vector| vector.iter().map(|value| value * scale).collect())
+            .collect();
+        let error = moved(actual, &expected, -1.0);
+        let error_norm = inner(&error, &error).re.sqrt();
+        let expected_norm = inner(&expected, &expected).re.sqrt();
+        assert!(
+            error_norm <= 1e-8 * expected_norm,
+            "{label}, scale {scale:e}: error {error_norm:e} > {:e}",
+            1e-8 * expected_norm
+        );
+    };
+
+    for scale in [1e-8, 1e-12, 1e8] {
+        let scaled_direction: Vec<_> = direction
+            .iter()
+            .map(|vector| vector.iter().map(|value| value * scale).collect())
+            .collect();
+        let actual_tangent = derivative::<S>(&jvp, &[at, &scaled_direction]);
+        assert_scaled("JVP", &actual_tangent, &tangent, scale);
+
+        let scaled_seed: Vec<_> = seed
+            .iter()
+            .map(|vector| vector.iter().map(|value| value * scale).collect())
+            .collect();
+        let actual_cotangent = derivative::<S>(&vjp, &[at, &scaled_seed]);
+        assert_scaled("VJP", &actual_cotangent, &cotangent, scale);
+    }
+}
+
+fn derivatives_scale_with_seeds<S: TestScalar>() {
+    let gmres_problem = gmres();
+    let gmres_program = gmres_problem.program::<S>(&general::<S>());
+    let gmres_at = base::<S>(gmres_problem);
+    let gmres_direction: Vec<_> = gmres_at
+        .iter()
+        .enumerate()
+        .map(|(index, value)| entries::<S>(value.len(), 41 + index as u64))
+        .collect();
+    assert_derivatives_scale_with_seeds::<S>(&gmres_program, &gmres_at, &gmres_direction);
+
+    let cg_problem = Problem {
+        algorithm: Cg::new(100, TOL).into(),
+        ..gmres()
+    };
+    let cg_program = cg_problem.program::<S>(&positive::<S>());
+    let mut at = base::<S>(cg_problem);
+    at[1] = vec![Complex64::new(0.5, 0.0)];
+    at[2] = vec![Complex64::new(1.25, 0.0)];
+    at.truncate(4);
+    let mut direction: Vec<_> = at
+        .iter()
+        .enumerate()
+        .map(|(index, value)| entries::<S>(value.len(), 51 + index as u64))
+        .collect();
+    direction[1] = vec![Complex64::new(0.5, 0.0)];
+    direction[2] = vec![Complex64::new(-0.25, 0.0)];
+    assert_derivatives_scale_with_seeds::<S>(&cg_program, &at, &direction);
+}
+
 /// With `A = 0` and `a₀ = 1` the solution is `b`: both derivatives in `b` are the identity, and
 /// nothing depends on `θ`.
 fn a_zero_operator_has_the_identity_as_derivative<S: TestScalar>() {
@@ -359,6 +438,7 @@ real_and_complex!(
     vjp_is_the_adjoint_of_jvp,
     cg_derivatives_match_finite_differences,
     hvp_matches_finite_differences,
+    derivatives_scale_with_seeds,
     a_zero_operator_has_the_identity_as_derivative,
 );
 
