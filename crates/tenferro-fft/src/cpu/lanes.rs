@@ -1,6 +1,8 @@
 //! CPU FFT lane execution over disjoint output index sets.
+mod strided;
 #[cfg(test)]
 mod tests;
+use self::strided::{copy_lines, lines_per_pass, passes};
 use super::{lane_scratch, scale_for, zeroed_lane_scratch, LaneLayout};
 use crate::cache::{
     cached_fft_plan, cached_real_plan, CachedFftPlanScalar, FftPlanProvider, RealPlan,
@@ -105,7 +107,7 @@ unsafe impl<T: Send> Send for Output<'_, T> {}
 // SAFETY: shared access is used only for the disjoint writes proven above.
 unsafe impl<T: Send> Sync for Output<'_, T> {}
 impl<T> Output<'_, T> {
-    unsafe fn read_complex<U>(&self, index: usize) -> Complex<U> {
+    unsafe fn read_complex<U: Copy>(&self, index: usize) -> Complex<U> {
         // SAFETY: the in-place caller proves T=Complex<U>, initialized storage,
         // and that this bounded index belongs exclusively to the current lane.
         unsafe { self.pointer.cast::<Complex<U>>().add(index).read() }
@@ -118,6 +120,38 @@ impl<T> Output<'_, T> {
             self.pointer.add(index).write(MaybeUninit::new(value));
         }
     }
+
+    /// Write `project(read(row, line) * scale)` for the lines of one pass.
+    ///
+    /// # Safety
+    /// `base + row * stride + line` must be in the output span and uniquely
+    /// assigned to the current job for every `row < rows` and `line < lines`.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    unsafe fn scatter<U: num_traits::Float>(
+        &self,
+        base: usize,
+        stride: usize,
+        rows: usize,
+        lines: usize,
+        scale: U,
+        read: impl Fn(usize, usize) -> Complex<U>,
+        project: impl Fn(Complex<U>) -> T,
+    ) {
+        let write = |row: usize, line: usize, value| {
+            // SAFETY: the caller proves the index for every copied element.
+            unsafe { self.write(base + row * stride + line, project(value)) };
+        };
+        // Dispatch before the scatter loop. Selecting per element can emit
+        // an unconditional complex multiply and a mask even for unit scale.
+        if scale == U::one() {
+            copy_lines(rows, lines, |row, line| write(row, line, read(row, line)));
+        } else {
+            copy_lines(rows, lines, |row, line| {
+                write(row, line, read(row, line) * scale);
+            });
+        }
+    }
 }
 
 // FFT work includes gather/scatter and the transform, unlike elementwise maps.
@@ -125,7 +159,7 @@ impl<T> Output<'_, T> {
 pub(super) const MIN_PARALLEL_ELEMENTS: usize = 32 * 1024;
 
 // L1-friendly working set (in complex elements) for scaling contiguous
-// batches and packing adjacent strided lines in place.
+// batches.
 const IN_PLACE_BLOCK_ELEMENTS: usize = 2048;
 
 // L2-friendly working set (in complex elements) for contiguous FFTW
@@ -471,23 +505,10 @@ where
         pointer: output.as_mut_ptr(),
         _borrow: PhantomData,
     };
-    // Adjacent strided lines share cache lines. Pack pairs when they fit in
-    // the same block and the existing cache-sized working-set bound. Keep
-    // at least one pair per job and never pack the whole grid.
-    let pair_plan = plan.as_deref().filter(|_| {
-        input.is_none()
-            && scale == T::one()
-            && stride.is_multiple_of(2)
-            && fft_len <= IN_PLACE_BLOCK_ELEMENTS / 2
-            && lanes > 2
-            && lanes / 2 >= jobs
-    });
-    let width = if pair_plan.is_some() { 2 } else { 1 };
-    // INVARIANT: width two is bounded above and divides both stride and lanes.
-    let lane_len = width * fft_len;
-    let groups = lanes / width;
-    let groups_per_block = stride / width;
-    let per_job = groups.div_ceil(jobs);
+    // The split into jobs counts lines, so it does not depend on the width.
+    let per_job = lanes.div_ceil(jobs);
+    let width = lines_per_pass(fft_len, stride, per_job);
+    let lane_len = super::checked_mul("fft", "lane storage", width, fft_len)?;
     let job_len = lane_len.checked_add(scratch_len).ok_or_else(|| {
         tenferro_tensor::Error::invalid_argument("fft", "scratch length", "overflows usize")
     })?;
@@ -514,138 +535,85 @@ where
             )
         };
         let start = job * per_job;
-        let end = start.saturating_add(per_job).min(groups);
-        if start >= end {
-            return;
-        }
-        // INVARIANT: nonzero lanes and the width check give at least one
-        // group per block. Job boundaries may fall inside a block.
-        let mut outer_index = start / groups_per_block;
-        let mut inner = (start % groups_per_block) * width;
-        if let Some(plan) = pair_plan {
-            for _ in start..end {
-                let base = outer_index * in_block + inner;
-                let offsets = (base..).step_by(stride);
-                let (a, b) = lane_storage.split_at_mut(fft_len);
-                for ((x, y), i) in a.iter_mut().zip(b).zip(offsets.clone()) {
-                    // SAFETY: the even stride keeps both lines in this block.
-                    // Jobs own disjoint pairs of initialized in-place C2C lines.
-                    unsafe {
-                        x.write(out.read_complex::<T>(i));
-                        y.write(out.read_complex::<T>(i + 1));
-                    }
-                }
-                // SAFETY: the gather filled both complete lines.
-                let lines = unsafe { lane_storage.assume_init_mut() };
-                plan.process_with_scratch(lines, scratch);
-                let (a, b) = lines.split_at(fft_len);
-                for ((&x, &y), i) in a.iter().zip(b).zip(offsets) {
-                    // SAFETY: scatter writes only the pair gathered above.
-                    unsafe {
-                        out.write(i, project.project(x));
-                        out.write(i + 1, project.project(y));
-                    }
-                }
-                inner += 2;
-                if inner == stride {
-                    inner = 0;
-                    outer_index += 1;
-                }
-            }
-            return;
-        }
-        let mut input_base = outer_index * in_block + inner;
-        let mut output_base = outer_index * out_block + inner;
+        let end = start.saturating_add(per_job).min(lanes);
         let copy_len = in_len.min(fft_len);
-        for _ in start..end {
-            match &input {
-                None => {
-                    for (slot, offset) in lane_storage
-                        .iter_mut()
-                        .zip((input_base..).step_by(stride))
-                        .take(copy_len)
-                    {
-                        // SAFETY: the in-place caller proves O=Complex<T> and
-                        // initialized input. Jobs read/write only their own lane;
-                        // gather completes before that lane is overwritten.
-                        slot.write(unsafe { out.read_complex::<T>(offset) });
-                    }
-                }
-                Some(Input::Complex(values)) => {
-                    for (slot, offset) in lane_storage
-                        .iter_mut()
-                        .zip((input_base..).step_by(stride))
-                        .take(copy_len)
-                    {
-                        slot.write(values[offset]);
-                    }
-                }
-                Some(Input::Real(values)) => {
-                    for (slot, offset) in lane_storage
-                        .iter_mut()
-                        .zip((input_base..).step_by(stride))
-                        .take(copy_len)
-                    {
-                        slot.write(Complex::new(values[offset], T::zero()));
-                    }
-                }
-            }
-            if operation == FftOperation::C2r {
-                for k in copy_len..fft_len {
-                    // SAFETY: the spectrum prefix is gathered above; later
-                    // mirrored indices refer only to that initialized prefix.
-                    let mirrored = unsafe { lane_storage[fft_len - k].assume_init() }.conj();
-                    lane_storage[k].write(mirrored);
-                }
-            } else {
-                // INVARIANT: only missing input positions are padding; the
-                // gathered slots were written above, including real-input
-                // imaginary parts.
-                lane_storage[copy_len..].fill(MaybeUninit::new(Complex::zero()));
-            }
-            // SAFETY: gather plus padding/mirroring initialized the entire lane.
-            let lane = unsafe {
-                std::slice::from_raw_parts_mut(
-                    lane_storage.as_mut_ptr().cast::<Complex<T>>(),
-                    fft_len,
-                )
+        for pass in passes(start, end, stride, width) {
+            let input_base = pass.outer * in_block + pass.inner;
+            let output_base = pass.outer * out_block + pass.inner;
+            let gathered = &mut lane_storage[..pass.count * fft_len];
+            let slots = JobSlots(gathered.as_mut_ptr());
+            let gather = |row: usize, line: usize, value: Complex<T>| {
+                // SAFETY: row < copy_len <= fft_len and line < pass.count stay
+                // inside the exclusively borrowed `gathered` slice.
+                unsafe {
+                    slots
+                        .at(line * fft_len + row)
+                        .write(MaybeUninit::new(value))
+                };
             };
+            match &input {
+                None => copy_lines(copy_len, pass.count, |row, line| {
+                    // SAFETY: the in-place caller proves O=Complex<T> and
+                    // initialized input. Jobs read/write only their own lanes;
+                    // the gather completes before they are overwritten.
+                    let value = unsafe { out.read_complex::<T>(input_base + row * stride + line) };
+                    gather(row, line, value);
+                }),
+                Some(Input::Complex(values)) => copy_lines(copy_len, pass.count, |row, line| {
+                    // SAFETY: the pass lies in one block of the checked input
+                    // span: row < in_len and inner + line < stride.
+                    let value = unsafe { *values.get_unchecked(input_base + row * stride + line) };
+                    gather(row, line, value);
+                }),
+                Some(Input::Real(values)) => copy_lines(copy_len, pass.count, |row, line| {
+                    // SAFETY: as for the complex input.
+                    let value = unsafe { *values.get_unchecked(input_base + row * stride + line) };
+                    gather(row, line, Complex::new(value, T::zero()));
+                }),
+            }
+            for lane_storage in gathered.chunks_exact_mut(fft_len) {
+                if operation == FftOperation::C2r {
+                    for k in copy_len..fft_len {
+                        // SAFETY: the spectrum prefix is gathered above; later
+                        // mirrored indices refer only to that initialized prefix.
+                        let mirrored = unsafe { lane_storage[fft_len - k].assume_init() }.conj();
+                        lane_storage[k].write(mirrored);
+                    }
+                } else {
+                    // INVARIANT: only missing input positions are padding; the
+                    // gathered slots were written above, including real-input
+                    // imaginary parts.
+                    lane_storage[copy_len..].fill(MaybeUninit::new(Complex::zero()));
+                }
+            }
+            // SAFETY: gather plus padding/mirroring initialized every lane.
+            let gathered = unsafe { gathered.assume_init_mut() };
             if let Some(plan) = &plan {
-                plan.process_with_scratch(lane, scratch);
+                plan.process_with_scratch(gathered, scratch);
             }
             #[cfg(feature = "fftw")]
             if let Some(plan) = &fftw {
-                plan.complex(lane);
+                for lane in gathered.chunks_exact_mut(fft_len) {
+                    plan.complex(lane);
+                }
             }
-            // Dispatch before the scatter loop. Selecting per element can emit
-            // an unconditional complex multiply and a mask even for unit scale.
-            let values = &lane[..out_axis_len];
-            let offsets = (output_base..).step_by(stride);
-            let write = |offset, value| {
-                // SAFETY: each lane owns base + k*stride, k < out_axis_len.
-                // Unique (outer_index, inner) pairs tile the checked output.
-                unsafe { out.write(offset, project.project(value)) };
+            let gathered = &*gathered;
+            let read = |row: usize, line: usize| {
+                // SAFETY: row < out_axis_len <= fft_len and line < pass.count.
+                unsafe { *gathered.get_unchecked(line * fft_len + row) }
             };
-            if scale == T::one() {
-                for (&value, offset) in values.iter().zip(offsets) {
-                    write(offset, value);
-                }
-            } else {
-                for (&value, offset) in values.iter().zip(offsets) {
-                    write(offset, value * scale);
-                }
-            }
-            inner += 1;
-            if inner == stride {
-                inner = 0;
-                outer_index += 1;
-                // INVARIANT: advancing after the last lane reaches at most
-                // the checked input/output length, never a dereferenced offset.
-                input_base = outer_index * in_block;
-                output_base = outer_index * out_block;
-            } else {
-                input_base += 1;
-                output_base += 1;
+            // SAFETY: each lane owns base + k*stride, k < out_axis_len. Unique
+            // (outer, inner + line) pairs tile the checked output.
+            unsafe {
+                out.scatter(
+                    output_base,
+                    stride,
+                    out_axis_len,
+                    pass.count,
+                    scale,
+                    read,
+                    |x| project.project(x),
+                );
             }
         }
     };
@@ -903,10 +871,13 @@ where
         Some(RealPlan::Inverse(plan)) => plan.get_scratch_len(),
         None => 0,
     };
-    let complex_job_len = complex_len.checked_add(scratch_len).ok_or_else(|| {
+    let width = lines_per_pass(fft_len, stride, per_job);
+    let complex_lanes_len = super::checked_mul("fft", "complex lanes", width, complex_len)?;
+    let complex_job_len = complex_lanes_len.checked_add(scratch_len).ok_or_else(|| {
         tenferro_tensor::Error::invalid_argument("fft", "scratch length", "overflows usize")
     })?;
-    let real_total = super::checked_mul("fft", "parallel real lanes", jobs, real_len)?;
+    let real_job_len = super::checked_mul("fft", "real lanes", width, real_len)?;
+    let real_total = super::checked_mul("fft", "parallel real lanes", jobs, real_job_len)?;
     let complex_total = super::checked_mul("fft", "parallel complex lanes", jobs, complex_job_len)?;
     // INVARIANT: realfft's safe API requires initialized mutable output and
     // scratch slices. Initialize each pooled slab once; per-lane gathering
@@ -914,141 +885,152 @@ where
     let mut real_lanes = zeroed_lane_scratch::<T>(buffers, real_total);
     let mut complex_lanes = zeroed_lane_scratch::<Complex<T>>(buffers, complex_total);
     let run = |job: usize,
-               real_lane: &mut [T],
+               real_storage: &mut [T],
                complex_storage: &mut [Complex<T>]|
      -> tenferro_tensor::Result<()> {
-        let (complex_lane, scratch) = complex_storage.split_at_mut(complex_len);
+        let (complex_storage, scratch) = complex_storage.split_at_mut(complex_lanes_len);
         let start = job * per_job;
         let end = start.saturating_add(per_job).min(lanes);
-        if start >= end {
-            return Ok(());
-        }
-        let mut outer_index = start / stride;
-        let mut inner = start % stride;
-        let mut input_base = outer_index * in_block + inner;
-        let mut output_base = outer_index * out_block + inner;
-        let copy_len = in_len.min(real_len);
-        for _ in start..end {
+        for pass in passes(start, end, stride, width) {
+            let input_base = pass.outer * in_block + pass.inner;
+            let output_base = pass.outer * out_block + pass.inner;
+            let real_lanes = &mut real_storage[..pass.count * real_len];
+            let complex_lanes = &mut complex_storage[..pass.count * complex_len];
             match (&input, operation) {
                 (Some(Input::Real(values)), FftOperation::R2cFull | FftOperation::R2cOnesided) => {
-                    // Only missing input samples are semantic padding. Every
-                    // spectrum value is overwritten by realfft or mirroring.
-                    real_lane[copy_len..].fill(T::zero());
-                    for (slot, offset) in real_lane
-                        .iter_mut()
-                        .zip((input_base..).step_by(stride))
-                        .take(copy_len)
-                    {
-                        *slot = values[offset];
-                    }
-                    if let Some(RealPlan::Forward(plan)) = &plan {
-                        plan.process_with_scratch(
-                            real_lane,
-                            complex_lane[..spectrum_len].as_mut(),
-                            scratch,
-                        )
-                        .map_err(|error| {
-                            tenferro_tensor::Error::runtime_state(
-                                "fft",
-                                format!("real-to-complex plan rejected the lane buffers: {error}"),
-                            )
-                        })?;
-                    }
-                    #[cfg(feature = "fftw")]
-                    if let Some(plan) = &fftw {
-                        plan.real(real_lane, &mut complex_lane[..spectrum_len]);
-                    }
-                    // Fill the negative-frequency half only when the caller
-                    // asked for the full spectrum; the one-sided output already
-                    // holds every requested bin.
-                    if out_axis_len > spectrum_len {
-                        for k in 1..mirror_end {
-                            let mirrored = complex_lane[k].conj();
-                            complex_lane[out_axis_len - k] = mirrored;
-                        }
-                    }
-                    for (value, offset) in complex_lane
-                        .iter()
-                        .take(out_axis_len)
-                        .zip((output_base..).step_by(stride))
-                    {
-                        let value = if scale == T::one() {
-                            *value
-                        } else {
-                            *value * scale
-                        };
-                        // SAFETY: each lane owns indices base + k*stride,
-                        // k<out_axis_len; the jobs tile the checked output.
+                    let copy_len = in_len.min(real_len);
+                    let slots = JobSlots(real_lanes.as_mut_ptr());
+                    copy_lines(copy_len, pass.count, |row, line| {
+                        // SAFETY: row < copy_len and line < pass.count stay in
+                        // the exclusively borrowed real lanes and in one block
+                        // of the checked input span.
                         unsafe {
-                            out.write(offset, project(value));
+                            *slots.at(line * real_len + row) =
+                                *values.get_unchecked(input_base + row * stride + line);
                         }
-                    }
-                }
-                (Some(Input::Complex(values)), FftOperation::C2r) => {
-                    complex_lane[copy_len.min(spectrum_len)..].fill(Complex::zero());
-                    for (slot, offset) in complex_lane
-                        .iter_mut()
-                        .zip((input_base..).step_by(stride))
-                        .take(copy_len.min(spectrum_len))
+                    });
+                    for (real_lane, complex_lane) in real_lanes
+                        .chunks_exact_mut(real_len)
+                        .zip(complex_lanes.chunks_exact_mut(complex_len))
                     {
-                        *slot = values[offset];
-                    }
-                    // A real inverse transform treats the one-sided spectrum as
-                    // Hermitian: DC is real for every length. A Nyquist bin
-                    // exists only for even lengths; the final odd-length bin
-                    // keeps its imaginary component.
-                    if spectrum_len > 0 {
-                        complex_lane[0] = Complex::new(complex_lane[0].re, T::zero());
-                        if even_length {
-                            let last = spectrum_len - 1;
-                            complex_lane[last] = Complex::new(complex_lane[last].re, T::zero());
-                        }
-                    }
-                    if let Some(RealPlan::Inverse(plan)) = &plan {
-                        plan.process_with_scratch(complex_lane, real_lane, scratch)
+                        // Only missing input samples are semantic padding. Every
+                        // spectrum value is overwritten by realfft or mirroring.
+                        real_lane[copy_len..].fill(T::zero());
+                        if let Some(RealPlan::Forward(plan)) = &plan {
+                            plan.process_with_scratch(
+                                real_lane,
+                                complex_lane[..spectrum_len].as_mut(),
+                                scratch,
+                            )
                             .map_err(|error| {
                                 tenferro_tensor::Error::runtime_state(
                                     "fft",
                                     format!(
-                                        "complex-to-real plan rejected the lane buffers: {error}"
+                                        "real-to-complex plan rejected the lane buffers: {error}"
                                     ),
                                 )
                             })?;
-                    }
-                    #[cfg(feature = "fftw")]
-                    if let Some(plan) = &fftw {
-                        plan.real(real_lane, complex_lane);
-                    }
-                    for (value, offset) in real_lane
-                        .iter()
-                        .take(out_axis_len)
-                        .zip((output_base..).step_by(stride))
-                    {
-                        let value = if scale == T::one() {
-                            *value
-                        } else {
-                            *value * scale
-                        };
-                        // SAFETY: each lane owns indices base + k*stride,
-                        // k<out_axis_len; the jobs tile the checked output.
-                        unsafe {
-                            out.write(offset, project(Complex::new(value, T::zero())));
                         }
+                        #[cfg(feature = "fftw")]
+                        if let Some(plan) = &fftw {
+                            plan.real(real_lane, &mut complex_lane[..spectrum_len]);
+                        }
+                        // Fill the negative-frequency half only when the caller
+                        // asked for the full spectrum; the one-sided output already
+                        // holds every requested bin.
+                        if out_axis_len > spectrum_len {
+                            for k in 1..mirror_end {
+                                let mirrored = complex_lane[k].conj();
+                                complex_lane[out_axis_len - k] = mirrored;
+                            }
+                        }
+                    }
+                    let complex_lanes = &*complex_lanes;
+                    let read = |row: usize, line: usize| {
+                        // SAFETY: row < out_axis_len <= complex_len and
+                        // line < pass.count.
+                        unsafe { *complex_lanes.get_unchecked(line * complex_len + row) }
+                    };
+                    // SAFETY: each lane owns indices base + k*stride,
+                    // k<out_axis_len; the jobs tile the checked output.
+                    unsafe {
+                        out.scatter(
+                            output_base,
+                            stride,
+                            out_axis_len,
+                            pass.count,
+                            scale,
+                            read,
+                            &project,
+                        );
+                    }
+                }
+                (Some(Input::Complex(values)), FftOperation::C2r) => {
+                    let copy_len = in_len.min(spectrum_len);
+                    let slots = JobSlots(complex_lanes.as_mut_ptr());
+                    copy_lines(copy_len, pass.count, |row, line| {
+                        // SAFETY: as for the real gather, with complex lanes.
+                        unsafe {
+                            *slots.at(line * complex_len + row) =
+                                *values.get_unchecked(input_base + row * stride + line);
+                        }
+                    });
+                    for (real_lane, complex_lane) in real_lanes
+                        .chunks_exact_mut(real_len)
+                        .zip(complex_lanes.chunks_exact_mut(complex_len))
+                    {
+                        complex_lane[copy_len..].fill(Complex::zero());
+                        // A real inverse transform treats the one-sided spectrum as
+                        // Hermitian: DC is real for every length. A Nyquist bin
+                        // exists only for even lengths; the final odd-length bin
+                        // keeps its imaginary component.
+                        if spectrum_len > 0 {
+                            complex_lane[0] = Complex::new(complex_lane[0].re, T::zero());
+                            if even_length {
+                                let last = spectrum_len - 1;
+                                complex_lane[last] = Complex::new(complex_lane[last].re, T::zero());
+                            }
+                        }
+                        if let Some(RealPlan::Inverse(plan)) = &plan {
+                            plan.process_with_scratch(complex_lane, real_lane, scratch)
+                                .map_err(|error| {
+                                    tenferro_tensor::Error::runtime_state(
+                                        "fft",
+                                        format!(
+                                            "complex-to-real plan rejected the lane buffers: {error}"
+                                        ),
+                                    )
+                                })?;
+                        }
+                        #[cfg(feature = "fftw")]
+                        if let Some(plan) = &fftw {
+                            plan.real(real_lane, complex_lane);
+                        }
+                    }
+                    let real_lanes = &*real_lanes;
+                    let read = |row: usize, line: usize| {
+                        // SAFETY: row < out_axis_len <= real_len and
+                        // line < pass.count.
+                        let value = unsafe { *real_lanes.get_unchecked(line * real_len + row) };
+                        Complex::new(value, T::zero())
+                    };
+                    // SAFETY: each lane owns indices base + k*stride,
+                    // k<out_axis_len; the jobs tile the checked output.
+                    unsafe {
+                        out.scatter(
+                            output_base,
+                            stride,
+                            out_axis_len,
+                            pass.count,
+                            scale,
+                            read,
+                            &project,
+                        );
                     }
                 }
                 _ => {
                     return Ok(());
                 }
-            }
-            inner += 1;
-            if inner == stride {
-                inner = 0;
-                outer_index += 1;
-                input_base = outer_index * in_block;
-                output_base = outer_index * out_block;
-            } else {
-                input_base += 1;
-                output_base += 1;
             }
         }
         Ok(())
@@ -1069,7 +1051,7 @@ where
             // SAFETY: each job owns one checked, disjoint range of each slab.
             let outcome = run(
                 job,
-                unsafe { real_slots.slice(job * real_len, real_len) },
+                unsafe { real_slots.slice(job * real_job_len, real_job_len) },
                 unsafe { complex_slots.slice(job * complex_job_len, complex_job_len) },
             );
             if let Err(error) = outcome {

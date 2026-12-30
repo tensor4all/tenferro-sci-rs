@@ -74,6 +74,11 @@ path = "benches/fft_ndim.rs"
 harness = false
 
 [[bench]]
+name = "fft_cubes"
+path = "benches/fft_cubes.rs"
+harness = false
+
+[[bench]]
 name = "strided_width"
 path = "benches/strided_width.rs"
 harness = false

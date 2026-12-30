@@ -24,10 +24,14 @@ use tenferro_cpu::threadteam::Exec;
 
 struct Options {
     sizes: Vec<usize>,
+    /// Explicit `stride:length:outer` arrays instead of the cubes.
+    shapes: Vec<[usize; 3]>,
     widths: Vec<usize>,
     axes: Vec<usize>,
     threads: Vec<usize>,
     rounds: usize,
+    /// Elements of one line copied before the next line of the pass.
+    rows: usize,
     /// Byte offset of the array from a cache line. glibc returns 16 for a large
     /// allocation, which it maps directly.
     offset: usize,
@@ -38,10 +42,12 @@ impl Options {
     fn parse() -> Self {
         let mut options = Self {
             sizes: vec![48, 96, 128, 192, 200, 256],
+            shapes: Vec::new(),
             widths: vec![1, 2, 4, 8, 16],
             axes: vec![1, 2],
             threads: vec![1],
             rounds: 7,
+            rows: 2,
             offset: 16,
             model: false,
         };
@@ -50,14 +56,33 @@ impl Options {
             let list = || value.split(',').map(|x| x.parse().unwrap()).collect();
             match key {
                 "sizes" => options.sizes = list(),
+                "shapes" => {
+                    options.shapes = value
+                        .split(',')
+                        .map(|shape| {
+                            let lengths: Vec<_> =
+                                shape.split(':').map(|x| x.parse().unwrap()).collect();
+                            lengths.try_into().unwrap()
+                        })
+                        .collect();
+                }
                 "widths" => options.widths = list(),
                 "axes" => options.axes = list(),
                 "threads" => options.threads = list(),
                 "rounds" => options.rounds = value.parse().unwrap(),
+                "rows" => options.rows = value.parse().unwrap(),
                 "offset" => options.offset = value.parse().unwrap(),
                 "model" => options.model = true,
                 "--bench" => {}
                 _ => panic!("unknown argument {argument}"),
+            }
+        }
+        if options.shapes.is_empty() {
+            for &n in &options.sizes {
+                for &axis in &options.axes {
+                    let stride = n.pow(axis as u32);
+                    options.shapes.push([stride, n, n * n / stride]);
+                }
             }
         }
         options
@@ -86,17 +111,62 @@ fn passes(
         let count = (width - inner % width)
             .min(stride - inner)
             .min(lines.end.checked_sub(line)?);
+        // Power-of-two passes keep the constant copy tiles for a remainder.
+        let count = 1 << count.checked_ilog2()?;
         let first = line;
         line += count;
-        (count > 0).then_some((first, count))
+        Some((first, count))
     })
 }
 
+/// Visit `lines` lines of `n` elements in tiles of `rows` elements per line.
+/// Constant tile shapes let the compiler unroll the copy of one tile.
+#[inline(always)]
+fn copy_lines(rows: usize, n: usize, lines: usize, copy: impl Fn(usize, usize)) {
+    #[inline(always)]
+    fn tiles<const ROWS: usize>(n: usize, lines: usize, copy: impl Fn(usize, usize)) {
+        let whole = n - n % ROWS;
+        for first in (0..whole).step_by(ROWS) {
+            for line in 0..lines {
+                for row in 0..ROWS {
+                    copy(first + row, line);
+                }
+            }
+        }
+        for row in whole..n {
+            for line in 0..lines {
+                copy(row, line);
+            }
+        }
+    }
+    macro_rules! widths {
+        ($rows:literal) => {
+            match lines {
+                1 => tiles::<1>(n, 1, copy),
+                2 => tiles::<$rows>(n, 2, copy),
+                4 => tiles::<$rows>(n, 4, copy),
+                8 => tiles::<$rows>(n, 8, copy),
+                16 => tiles::<$rows>(n, 16, copy),
+                32 => tiles::<$rows>(n, 32, copy),
+                _ => tiles::<$rows>(n, lines, copy),
+            }
+        };
+    }
+    match rows {
+        1 => widths!(1),
+        2 => widths!(2),
+        4 => widths!(4),
+        _ => panic!("unsupported tile"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn pass<T: FftNum>(
     data: &mut [Complex<T>],
     n: usize,
     stride: usize,
     width: usize,
+    rows: usize,
     plan: &dyn Fft<T>,
     storage: &mut [Vec<Complex<T>>],
     exec: Exec<'_>,
@@ -117,37 +187,19 @@ fn pass<T: FftNum>(
             // the array, and no other job reads or writes them.
             let source = unsafe { array.get().add(base) };
             let buffer = &mut buffer[..count * n];
-            // A constant width lets the compiler unroll the copy of one row.
-            macro_rules! run {
-                ($width:expr) => {{
-                    let width = $width;
-                    for k in 0..n {
-                        for j in 0..width {
-                            // SAFETY: as above; j < count and k < n.
-                            unsafe {
-                                *buffer.get_unchecked_mut(j * n + k) = *source.add(k * stride + j);
-                            }
-                        }
-                    }
-                    plan.process_with_scratch(buffer, scratch);
-                    for k in 0..n {
-                        for j in 0..width {
-                            // SAFETY: as above.
-                            unsafe {
-                                *source.add(k * stride + j) = *buffer.get_unchecked(j * n + k);
-                            }
-                        }
-                    }
-                }};
-            }
-            match count {
-                1 => run!(1),
-                2 => run!(2),
-                4 => run!(4),
-                8 => run!(8),
-                16 => run!(16),
-                _ => run!(count),
-            }
+            let gathered = buffer.as_mut_ptr();
+            // SAFETY: as above, for every row k < n and line j < count.
+            let gather = |k: usize, j: usize| unsafe {
+                *gathered.add(j * n + k) = *source.add(k * stride + j);
+            };
+            copy_lines(rows, n, count, gather);
+            plan.process_with_scratch(buffer, scratch);
+            let gathered = buffer.as_ptr();
+            // SAFETY: as above.
+            let scatter = |k: usize, j: usize| unsafe {
+                *source.add(k * stride + j) = *gathered.add(j * n + k);
+            };
+            copy_lines(rows, n, count, scatter);
         }
     });
 }
@@ -170,16 +222,16 @@ where
             .threads(threads)
             .build()
             .unwrap();
-        for &n in &options.sizes {
+        for &[stride, n, outer] in &options.shapes {
             let plan = FftPlanner::<T>::new().plan_fft_forward(n);
-            let seed: Vec<_> = (0..n * n * n).map(&value).collect();
-            let mut storage = vec![Complex::new(T::zero(), T::zero()); n * n * n + 128 / bytes];
+            let len = stride * n * outer;
+            let seed: Vec<_> = (0..len).map(&value).collect();
+            let mut storage = vec![Complex::new(T::zero(), T::zero()); len + 128 / bytes];
             let skip = (0..64 / bytes)
                 .find(|&i| (storage[i..].as_ptr() as usize) % 64 == options.offset)
                 .expect("the offset is a multiple of the element size");
-            let data = &mut storage[skip..skip + n * n * n];
-            for &axis in &options.axes {
-                let stride = n.pow(axis as u32);
+            let data = &mut storage[skip..skip + len];
+            {
                 let mut times = vec![Vec::new(); options.widths.len()];
                 let mut expected: Option<Vec<Complex<T>>> = None;
                 for round in 0..=options.rounds {
@@ -198,6 +250,7 @@ where
                             n,
                             stride,
                             width,
+                            options.rows,
                             plan.as_ref(),
                             &mut slots,
                             exec,
@@ -220,7 +273,7 @@ where
                         }
                     }
                 }
-                print!("time {name} n={n} axis={axis} threads={threads} ns/element");
+                print!("time {name} {stride}:{n}:{outer} threads={threads} ns/element");
                 for (width, times) in options.widths.iter().zip(&mut times) {
                     times.sort_by(f64::total_cmp);
                     print!("  {width}: {:.3}/{:.3}", times[0], times[times.len() / 2]);
@@ -264,7 +317,13 @@ impl Cache {
 ///
 /// The transform is modelled as two sweeps over each gathered line and the
 /// vendor scratch. With 4 KiB pages the L2 index uses a pseudo-random frame.
-fn model(bytes: usize, n: usize, axis: usize, width: usize, offset: usize, huge: bool) -> [f64; 2] {
+fn model(
+    bytes: usize,
+    [stride, n, outer]: [usize; 3],
+    width: usize,
+    offset: usize,
+    huge: bool,
+) -> [f64; 2] {
     // Zen 5: 48 KiB 12-way L1d and 1 MiB 16-way L2.
     let mut l1 = Cache::new(48 << 10, 12);
     let mut l2 = Cache::new(1 << 20, 16);
@@ -280,10 +339,9 @@ fn model(bytes: usize, n: usize, axis: usize, width: usize, offset: usize, huge:
             });
         }
     };
-    let stride = n.pow(axis as u32);
     let buffer = 1 << 40;
-    // Two outer blocks of axis 1 repeat identically; one slab is enough there.
-    let lines = if axis == 1 { 32 * n } else { n * n };
+    // Outer blocks repeat; 32 of them reach the steady state.
+    let lines = stride * outer.min(32);
     for (line, count) in passes(0..lines, stride, width) {
         let base = offset + ((line / stride) * stride * n + line % stride) * bytes;
         let copy = |touch: &mut dyn FnMut(usize)| {
@@ -313,13 +371,14 @@ fn main() {
     let options = Options::parse();
     if options.model {
         for (name, bytes) in [("c64", 16), ("c32", 8)] {
-            for &n in &options.sizes {
-                for &axis in &options.axes {
+            for &shape in &options.shapes {
+                let [stride, n, outer] = shape;
+                {
                     for huge in [false, true] {
                         let pages = if huge { "2M" } else { "4K" };
-                        print!("model {name} n={n} axis={axis} pages={pages} L1/L2 per element");
+                        print!("model {name} {stride}:{n}:{outer} pages={pages} L1/L2 per element");
                         for &width in &options.widths {
-                            let [l1, l2] = model(bytes, n, axis, width, options.offset, huge);
+                            let [l1, l2] = model(bytes, shape, width, options.offset, huge);
                             print!("  {width}: {l1:.3}/{l2:.3}");
                         }
                         println!();
