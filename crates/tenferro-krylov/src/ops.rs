@@ -1,5 +1,7 @@
-//! The extension operations `Eigsolve` and `Linsolve`: payload, identity and
-//! shape inference. `crate::execute` runs them, `crate::traced` builds them.
+//! The extension operations `Eigsolve` and `Linsolve`, and the check
+//! `RequireConverged` of their derivatives: payload, identity and shape
+//! inference. `crate::execute` runs them; `crate::traced` builds the solves,
+//! `crate::ad` their derivatives.
 
 use std::any::Any;
 use std::hash::{Hash, Hasher};
@@ -24,12 +26,16 @@ use crate::{LinearAlgorithm, Unconverged};
 /// ```
 pub const KRYLOV_EXTENSION_FAMILY_ID: &str = "tenferro-krylov.solve.v1";
 
-/// One solve. Its operands are the leading ones, then the parameters `θ`; the
-/// captures of the operator follow. Sub-program 0 is `(x, θ) ↦ A(θ)·x`.
+/// One solve, or the check of one. The operands of a solve are the leading
+/// ones, then the parameters `θ`; the captures of the operator follow.
+/// Sub-program 0 is `(x, θ) ↦ A(θ)·x`.
 #[derive(Clone, Debug)]
 pub(crate) enum KrylovOp {
     Eigsolve(Eigsolve),
     Linsolve(Linsolve),
+    /// Emitted by the autodiff rules only.
+    #[cfg_attr(not(feature = "autodiff"), allow(dead_code))]
+    RequireConverged(RequireConverged),
 }
 
 /// `(x0, θ...) ↦ (values, vectors, residual norms, converged, iterations,
@@ -53,11 +59,44 @@ pub(crate) struct Linsolve {
     pub(crate) unconverged: Unconverged,
 }
 
+impl Linsolve {
+    /// Number of operands before the parameters.
+    pub(crate) fn leading_operands(&self) -> usize {
+        if self.shifted {
+            3
+        } else {
+            1
+        }
+    }
+}
+
+/// `(y, residual norm, converged, iterations) ↦ y`, or
+/// [`Error::NotConverged`](crate::Error::NotConverged) when the linear solve
+/// with this convergence data did not converge. Linear in `y`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RequireConverged {
+    /// The absolute tolerance of the solve, for the error.
+    pub(crate) tol: f64,
+}
+
+impl RequireConverged {
+    /// The convergence data are outputs `1..INPUTS` of a [`Linsolve`].
+    pub(crate) const INPUTS: usize = 4;
+}
+
+impl From<&Linsolve> for RequireConverged {
+    fn from(op: &Linsolve) -> Self {
+        Self {
+            tol: op.algorithm.tol(),
+        }
+    }
+}
+
 impl KrylovOp {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Eigsolve(_) => "eigsolve",
-            Self::Linsolve(_) => "linsolve",
+            Self::Linsolve(_) | Self::RequireConverged(_) => "linsolve",
         }
     }
 
@@ -65,14 +104,16 @@ impl KrylovOp {
         match self {
             Self::Eigsolve(op) => op.parameters,
             Self::Linsolve(op) => op.parameters,
+            Self::RequireConverged(_) => 0,
         }
     }
 
     /// Number of operands before the parameters.
     pub(crate) fn leading_operands(&self) -> usize {
         match self {
-            Self::Linsolve(Linsolve { shifted: true, .. }) => 3,
-            _ => 1,
+            Self::Eigsolve(_) => 1,
+            Self::Linsolve(op) => op.leading_operands(),
+            Self::RequireConverged(_) => RequireConverged::INPUTS,
         }
     }
 
@@ -132,6 +173,7 @@ impl KrylovOp {
                 identity[4..].copy_from_slice(&tail);
                 identity
             }
+            Self::RequireConverged(op) => [2, op.tol.to_bits(), 0, 0, 0, 0, 0, 0, 0, 0, 0],
         }
     }
 }
@@ -180,11 +222,15 @@ impl ExtensionOp for KrylovOp {
         match self {
             Self::Eigsolve(_) => 6,
             Self::Linsolve(_) => 5,
+            Self::RequireConverged(_) => 1,
         }
     }
 
     fn subprogram_count(&self) -> usize {
-        1
+        match self {
+            Self::Eigsolve(_) | Self::Linsolve(_) => 1,
+            Self::RequireConverged(_) => 0,
+        }
     }
 
     fn infer_subprogram_inputs(
@@ -206,13 +252,15 @@ impl ExtensionOp for KrylovOp {
         let shape = ctx.input_shape(0)?.to_vec();
         // `KrylovOperator::record` checked the dtype and the rank of `A(θ)·x`;
         // its extents become guards.
-        let image: Vec<SymDim> = ctx
-            .subprogram_outputs(0)?
-            .iter()
-            .flat_map(|(_, shape)| shape.iter().cloned())
-            .collect();
-        for (extent, expected) in image.into_iter().zip(&shape) {
-            ctx.require_equal(extent, expected.clone())?;
+        if self.subprogram_count() > 0 {
+            let image: Vec<SymDim> = ctx
+                .subprogram_outputs(0)?
+                .iter()
+                .flat_map(|(_, shape)| shape.iter().cloned())
+                .collect();
+            for (extent, expected) in image.into_iter().zip(&shape) {
+                ctx.require_equal(extent, expected.clone())?;
+            }
         }
 
         let count = || (DType::I64, vec![]);
@@ -230,6 +278,7 @@ impl ExtensionOp for KrylovOp {
                     count(),
                 ]
             }
+            Self::RequireConverged(_) => vec![(dtype, shape)],
             Self::Linsolve(_) => vec![
                 (dtype, shape),
                 (DType::F64, vec![]),
@@ -294,6 +343,14 @@ mod tests {
         if let KrylovOp::Eigsolve(op) = &mut parameters {
             op.parameters = 2;
         }
+        let linsolve_with = |parameters, unconverged| {
+            KrylovOp::Linsolve(Linsolve {
+                parameters,
+                shifted: false,
+                algorithm: gmres.into(),
+                unconverged,
+            })
+        };
         let ops = [
             eigsolve(2, Which::SmallestReal, lanczos),
             unconverged,
@@ -308,6 +365,8 @@ mod tests {
             eigsolve(2, Which::SmallestReal, lanczos.eager(true)),
             linsolve(false, gmres.into()),
             linsolve(true, gmres.into()),
+            linsolve_with(2, Unconverged::Error),
+            linsolve_with(1, Unconverged::Return),
             linsolve(false, Gmres::new(21, 100, 1e-10).into()),
             linsolve(false, Gmres::new(20, 101, 1e-10).into()),
             linsolve(false, Gmres::new(20, 100, 1e-11).into()),
@@ -319,6 +378,8 @@ mod tests {
             linsolve(false, Cg::new(100, 1e-10).into()),
             linsolve(false, Cg::new(101, 1e-10).into()),
             linsolve(false, Cg::new(100, 1e-11).into()),
+            KrylovOp::RequireConverged(RequireConverged { tol: 1e-10 }),
+            KrylovOp::RequireConverged(RequireConverged { tol: 1e-11 }),
         ];
         for (i, a) in ops.iter().enumerate() {
             for (j, b) in ops.iter().enumerate() {

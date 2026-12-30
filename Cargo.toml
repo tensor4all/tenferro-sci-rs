@@ -55,12 +55,14 @@ xprec = "0.2.3"
 # `residual_mask_for_op` used by `tenferro-special` (tensor4all/tenferro-rs#3281).
 # 0.19.0 adds the public fusible-body builder used by `tenferro-nn` and sub-program calls of
 # extension operations (tensor4all/tenferro-rs#3395).
-tenferro-ad = { version = "0.19.0", default-features = false }
-tenferro-cpu = { version = "0.19.0", default-features = false }
-tenferro-gpu = { version = "0.19.0", default-features = false }
-tenferro-runtime = { version = "0.19.0", default-features = false }
-tenferro-tensor = { version = "0.19.0", default-features = false }
-tenferro-xla = { version = "0.19.0", default-features = false }
+# 0.19.1 adds derivatives through sub-programs, used by the autodiff rules of `tenferro-krylov`
+# (tensor4all/tenferro-rs#3456).
+tenferro-ad = { version = "0.19.1", default-features = false }
+tenferro-cpu = { version = "0.19.1", default-features = false }
+tenferro-gpu = { version = "0.19.1", default-features = false }
+tenferro-runtime = { version = "0.19.1", default-features = false }
+tenferro-tensor = { version = "0.19.1", default-features = false }
+tenferro-xla = { version = "0.19.1", default-features = false }
 
 # No default profile carries debug info (tensor4all-agent-rules, rules/rust/performance.md,
 # "Build Profiles And Target Hygiene"); `debug-assertions` and `overflow-checks` stay on.
