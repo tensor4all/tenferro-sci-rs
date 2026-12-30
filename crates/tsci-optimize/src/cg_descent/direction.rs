@@ -11,7 +11,7 @@ pub(super) fn update_into<V: Vector>(
     y: &mut V,
     new_direction: &mut V,
     eta: f64,
-) -> Result<(), DirectionFailure> {
+) -> Result<f64, DirectionFailure> {
     y.clone_from(new_gradient);
     y.axpy(ctx, -1.0, old_gradient);
     let s = old_direction.dot(ctx, y);
@@ -63,7 +63,8 @@ pub(super) fn update_into<V: Vector>(
     if !direction_norm.is_finite() {
         return Err(DirectionFailure::NonFiniteArithmetic);
     }
-    verify_descent(ctx, new_gradient, new_direction)
+    verify_descent(ctx, new_gradient, new_direction)?;
+    Ok(beta)
 }
 
 fn verify_descent<V: Vector>(

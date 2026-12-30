@@ -461,6 +461,8 @@ pub struct HagerZhang {
     phase: Phase,
     #[cfg(test)]
     bracket_snapshots: Vec<(Point, Point)>,
+    #[cfg(test)]
+    u3_snapshots: Vec<(Point, Point)>,
 }
 
 impl HagerZhang {
@@ -520,6 +522,8 @@ impl HagerZhang {
             phase: Phase::Ready,
             #[cfg(test)]
             bracket_snapshots: Vec::new(),
+            #[cfg(test)]
+            u3_snapshots: Vec::new(),
         };
         if !(phi0.is_finite() && dphi0.is_finite()) {
             this.finish(HagerZhangReason::NonFiniteValue, None);
@@ -841,6 +845,8 @@ impl HagerZhang {
                     self.request_or_reuse(c, Action::Update { a, b, after }, cfg);
                 }
                 Phase::U3 { a, b, after } => {
+                    #[cfg(test)]
+                    self.u3_snapshots.push((a, b));
                     // U3 bisects the interval at its configured theta fraction.
                     let midpoint = (1.0 - cfg.theta) * a.alpha + cfg.theta * b.alpha;
                     if !midpoint.is_finite() {

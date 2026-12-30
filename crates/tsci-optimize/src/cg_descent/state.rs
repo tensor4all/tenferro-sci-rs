@@ -729,7 +729,7 @@ impl<V: Vector> CgDescentState<V> {
             &mut self.direction_next,
             cfg.eta,
         ) {
-            Ok(()) => {
+            Ok(_) => {
                 self.grad.clone_from(&self.grad_trial);
                 std::mem::swap(&mut self.direction, &mut self.direction_next);
                 self.start_next_search(cfg, ctx);
