@@ -3607,3 +3607,37 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
 - **Upstream:** scipy/scipy#24770.
 - **Here:** next to the branch point `W + 1` is computed from `sqrt(2 (e z + 1))`, with `z + 1/e`
   formed exactly, in `f64` and `Df64` (#354, `tests/complex_lambertw_zeta.rs`).
+
+## Julia SpecialFunctions: real `expint(x)` returns NaN for very large finite inputs
+
+- **Affects:** SpecialFunctions.jl 2.9.2, real `Float64` `expint`
+  ([`src/expint.jl`](https://github.com/JuliaMath/SpecialFunctions.jl/blob/v2.9.2/src/expint.jl#L78-L104)).
+- **Reproducer:** Evaluating the tag's scalar `expint_opt` implementation at `1e100`, `1e300`,
+  and `Inf` under Julia 1.12.7 returns NaN, NaN, and positive zero. For finite positive `x`,
+  `0 < E₁(x) < exp(-x)/x`. Already at `x = 746` the upper bound is below half the smallest
+  positive `Float64` subnormal, so both finite results must round to positive zero.
+- **Cause:** for `x >= 200` the unscaled path multiplies `exp(-x)` by a rational function
+  evaluated as polynomials in `x`. Both polynomials overflow in the reproducer, and their ratio
+  is NaN even though the exponential has underflowed to zero.
+- **Upstream:** no report was sent as part of this audit.
+
+## GSL: unscaled `gsl_sf_expint_E1(x)` drops representable subnormals
+
+- **Affects:** GSL 2.8, `specfunc/expint.c`, `expint_E1_impl` with `scale = 0`.
+- **Reproducer:** at `x = 708`, the GSL 2.8 source path returns underflow and writes zero.
+  Arb and mpmath agree that the value rounds to `0x0.00896739ffe53p-1022` (about `4.6651e-311`).
+- **Cause:** the upper cutoff is computed from the minimum normal number, through
+  `xmaxt = -GSL_LOG_DBL_MIN` and `xmax = xmaxt - log(xmaxt)`.
+- **Upstream:** no report was sent as part of this audit.
+
+## Boost.Math: `lambert_w0` loses accuracy next to the real branch point
+
+- **Affects:** Boost.Math 1.92.0
+  ([`lambert_w.hpp`](https://github.com/boostorg/math/blob/boost-1.92.0/include/boost/math/special_functions/lambert_w.hpp#L1625-L1629)),
+  the `double` principal branch.
+- **Reproducer:** Evaluating the branch-point seed and series path from the v1.92.0 source in
+  `double` at `z = -0x1.78b56362cef37p-2` gives `-0x1.ffffff4afb0cep-1`. The Arb and mpmath
+  reference rounds to `-0x1.ffffff7c8996ep-1`, a difference of 51,964,064 ULP.
+- **Cause:** the branch series takes the square root of `2 * (e*x + 1)`. Rounding the product
+  and cancelling against 1 loses a large fraction of the small branch-point distance.
+- **Upstream:** no report was sent as part of this audit.
