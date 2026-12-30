@@ -7,12 +7,13 @@
 //! them from contiguous storage and scatters them together.
 
 /// Most lines gathered in one pass: four 64-byte cache lines of `c64` per row,
-/// two of `c32`. The stated line counts are measured choices, see
-/// `benches/strided_width.rs`; 32 lines were slower for every length.
+/// two of `c32`. The line counts here are measured choices for lengths up to
+/// 4096, see `benches/strided_width.rs`; 32 lines were slower for `c64`.
 const MAX_LINES: usize = 16;
 
-/// Most elements of a pass of [`MAX_LINES`] lines (64 KiB of `c64`). Longer
-/// lines leave L1 either way and gain nothing from more than [`LONG_LINES`].
+/// Most elements of a pass of [`MAX_LINES`] lines (64 KiB of `c64`). With longer
+/// lines, 16 of them were slower than [`LONG_LINES`] for `c32` and for strides
+/// without set conflicts.
 const SHORT_PASS_ELEMENTS: usize = 4 * 1024;
 
 /// Most lines of a longer pass: still at least one full cache line per row.
