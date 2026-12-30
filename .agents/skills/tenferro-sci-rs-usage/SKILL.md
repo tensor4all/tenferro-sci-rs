@@ -39,10 +39,12 @@ Cargo package names use hyphens; Rust crate identifiers use underscores:
 - `tsci-specials` uses `f64` by default. Add the `xprec` feature to use
   `xprec::Df64`; without it, `Df64` does not implement the crate's `Real`
   trait.
-- `tsci-optimize` provides unconstrained L-BFGS (`lbfgs`) and BFGS (`bfgs`),
-  bounded L-BFGS-B (`lbfgsb`, on host `f64` slices), and the Moré–Thuente
-  (`wolfe1`) and zoom (`wolfe2`) strong-Wolfe line searches. `Vec<f64>`
-  implements its `Vector` trait.
+- `tsci-optimize` provides unconstrained L-BFGS (`lbfgs`), BFGS (`bfgs`),
+  SciPy-style Polak–Ribière+ CG (`cg`), and independent Hager–Zhang CG_DESCENT
+  (`cg_descent`, V2 approximate-Wolfe or V3 strong-Wolfe). Its scalar
+  Hager–Zhang and Moré–Thuente (`wolfe1`) and zoom (`wolfe2`) line searches are
+  under `linesearch`. Bounded L-BFGS-B (`lbfgsb`) uses host `f64` slices.
+  `Vec<f64>` implements the optimizer `Vector` trait.
 - AAA, `BarycentricInterpolator`, and `FloaterHormannInterpolator` use the
   same scalar type for nodes and values, either `f64` or `Complex<f64>`.
   Convert real nodes to complex when the values are complex. Use

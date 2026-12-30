@@ -13,6 +13,8 @@
 //! entry point because the Hessian-vector callback does not fit the [`Optimizer`]
 //! closure signature. For the methods that do fit, [`minimize`] selects the algorithm
 //! by the type of its configuration ([`Optimizer`]); there is no method enum.
+//! [`cg_descent`] provides the independent Hager–Zhang CG_DESCENT method with V2 approximate-Wolfe and V3 strong-Wolfe
+//! policies; it is separate from the SciPy-style [`cg`] Polak–Ribière+ method and has no SciPy counterpart.
 //! [`powell`] adds Powell's derivative-free direction-set method (bounds, `direc`, and a nested scalar line
 //! search); [`tnc`] translates SciPy's C TNC truncated-Newton solver with its MIT notice. The crate depends
 //! on `thiserror`, `colmat`, and `num-complex` (pure Rust, `std` feature only).
@@ -39,6 +41,7 @@
 //! | `minimize(method="BFGS")` (`_optimize._minimize_bfgs`, `_line_search_wolfe12`) | [`bfgs::BfgsState`], [`bfgs::minimize`], [`bfgs::BfgsConfig::scipy_default`] | Evaluation and iteration counts and termination equal and requested points within the tolerance of `tests/data/bfgs/README.md` on the runs where `wolfe2` never fires; on the recorded fallback runs per run, as `tests/data/bfgs/README.md` states (`exact`, `outcome` or `divergence`) |
 //! | `optimize.bracket`, `minimize_scalar` (`brent`, `golden`, `bounded`) and `fminbound` | [`minimize_scalar`] | Recorded requests and results replay within the tolerances documented in `tests/data/minimize_scalar/README.md`; counts and statuses match on those runs. Explicit method selection is used, and `fminbound` returns a report rather than only `x`. |
 //! | `minimize(method="CG")`, `fmin_cg` (`_optimize._minimize_cg, _line_search_wolfe12`) | [`cg::CgState`], [`cg::minimize`], [`cg::fmin_cg`], [`cg::CgConfig::scipy_default`] | Recorded analytic runs replay accepted points, nfev, njev, termination and PR+ Wolfe decisions; 71 numerical corner starts replay with default epsilon; see tests/data/cg/README.md |
+//! | No `scipy.optimize` counterpart | [`cg_descent::CgDescentState`], [`cg_descent::minimize`], [`cg_descent::CgDescentConfig`] | Independent Hager–Zhang CG_DESCENT implementation; no SciPy parity claim |
 //! | `minimize(method="trust-ncg")` (`_trustregion._minimize_trust_region`, `_trustregion_ncg.CGSteihaugSubproblem`) | [`trust_region::TrustRegionState`], [`trust_region::minimize`], [`trust_region::TrustRegionConfig::scipy_default`] | Final `x`, `fun`, `nit`, `nfev`, `njev` and termination match SciPy 1.16.3 within a few ulps on 5 problems; `nhev` = SciPy's − 1 (SciPy's `ScalarFunction` init adds one FD Hessian evaluation); `hessp` and `hess` variants give identical paths; SciPy's `test_trustregion.py` starts and `tol=1e-8` with the same tolerances (`tests/data/trust_region_ncg/README.md`) |
 //! | `minimize(method="dogleg")` (`_trustregion._minimize_trust_region`, `_trustregion_dogleg.DoglegSubproblem`) | [`trust_region::DoglegState`], [`trust_region::minimize_dogleg`], [`trust_region::TrustRegionConfig::scipy_default`] | Final `x`, `fun`, `nit`, `nfev`, `njev`, `nhev` and termination match SciPy 1.16.3 within a few ulps on 6 runs (4 converging, 2 non-convex starts reporting `LinalgError`); dense Hessian via colmat Cholesky; SciPy's `test_trustregion.py` starts and `tol=1e-8` with the same tolerances, `nhev = 0` at a start at the optimum (SciPy 1) (`tests/data/dogleg/README.md`) |
 //! | `minimize(method="trust-exact")` (`_trustregion._minimize_trust_region`, `_trustregion_exact.IterativeSubproblem`) | [`trust_region::TrustExactState`], [`trust_region::minimize_trust_exact`], [`trust_region::TrustRegionConfig::scipy_default`] | Final `x`, `fun`, `nit`, `nfev`, `njev`, `nhev` and termination match SciPy 1.16.3 within a few ulps on 5 runs including indefinite-Hessian start (himmelblau) and the hard case; dense Hessian via colmat; SciPy's `test_trustregion.py` cases and all of `test_trustregion_exact.py` at SciPy's tolerances, random steps within `1.5e-6` of SciPy's apart from the named rows (`tests/data/trust_exact/README.md`) |
@@ -153,6 +156,7 @@
 
 pub mod bfgs;
 pub mod cg;
+pub mod cg_descent;
 pub mod curve_fit;
 pub mod finite_diff;
 pub mod lbfgs;

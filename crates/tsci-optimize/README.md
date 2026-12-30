@@ -66,10 +66,15 @@ contains the notice of the ported file.
 
 ## Nonlinear conjugate gradient
 
-The crate also implements unconstrained Polak–Ribière+ nonlinear conjugate
-gradient, following SciPy 1.16.3. The resumable state and analytic-gradient
-and default numerical-gradient drivers are under `tsci_optimize::cg`; the
-top-level `minimize` dispatches on `CgConfig`. The source mapping, measured
-parity, and differences are documented in the API and in
-`tests/data/cg/README.md`. The provenance policy records SciPy’s source file and
-commit and the original algorithm references.
+The crate implements unconstrained Polak–Ribière+ nonlinear conjugate gradient,
+following SciPy 1.16.3, under `tsci_optimize::cg`. Its resumable state and
+analytic-gradient and numerical-gradient drivers dispatch from `CgConfig`.
+The source mapping and parity checks are documented in the API and in
+`tests/data/cg/README.md`.
+
+The separate `tsci_optimize::cg_descent` module implements Hager–Zhang
+CG_DESCENT with V2 approximate-Wolfe and V3 strong-Wolfe policies, plus the
+Hager–Zhang scalar line search under `tsci_optimize::linesearch`. It has no
+SciPy counterpart. Both optimizers can be selected through the top-level
+`minimize` by their configuration type. Paper references and acceptance
+criteria are documented in the module APIs.

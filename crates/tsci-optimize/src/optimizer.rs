@@ -4,11 +4,14 @@
 //! algorithm at compile time, through an associated report type. `tsci_optimize::minimize(f, x0, &cfg, ctx)` therefore
 //! returns an [`lbfgs::Report`](crate::lbfgs::Report) for an [`LbfgsConfig`], a
 //! [`bfgs::Report`](crate::bfgs::Report) for a [`BfgsConfig`], a [`cg::Report`] for a [`CgConfig`],
-//! and a `Result<lbfgsb::Report, lbfgsb::BoundsError>` for an [`LbfgsbConfig`].
+//! a [`cg_descent::CgDescentReport`](crate::cg_descent::CgDescentReport) for a
+//! [`CgDescentConfig`](crate::cg_descent::CgDescentConfig), and a
+//! `Result<lbfgsb::Report, lbfgsb::BoundsError>` for an [`LbfgsbConfig`].
 //! Each algorithm also has a module driver.
 
 use crate::bfgs::{self, BfgsConfig};
 use crate::cg::{self, CgConfig};
+use crate::cg_descent::{self, CgDescentConfig};
 use crate::lbfgs::{self, LbfgsConfig};
 use crate::lbfgsb::{self, LbfgsbConfig};
 use crate::Vector;
@@ -85,6 +88,17 @@ impl<V: Vector> Optimizer<V> for CgConfig {
         F: FnMut(&mut V::Ctx, &V, &mut V) -> f64,
     {
         cg::minimize(f, x0, self, ctx)
+    }
+}
+
+impl<V: Vector> Optimizer<V> for CgDescentConfig {
+    type Report = cg_descent::CgDescentReport<V>;
+
+    fn minimize<F>(&self, f: F, x0: V, ctx: &mut V::Ctx) -> Self::Report
+    where
+        F: FnMut(&mut V::Ctx, &V, &mut V) -> f64,
+    {
+        cg_descent::minimize(f, x0, self, ctx)
     }
 }
 
