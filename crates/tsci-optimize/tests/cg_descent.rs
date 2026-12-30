@@ -3,9 +3,13 @@ use tsci_optimize::cg_descent::{
 };
 use tsci_optimize::linesearch::{HagerZhangConfig, HagerZhangReason};
 
-fn quadratic(_: &mut (), x: &Vec<f64>, g: &mut Vec<f64>) -> f64 {
-    g[0] = x[0] - 3.0;
-    0.5 * (x[0] - 3.0).powi(2)
+fn quadratic<V>(_: &mut (), x: &V, g: &mut V) -> f64
+where
+    V: AsRef<[f64]> + AsMut<[f64]>,
+{
+    let displacement = x.as_ref()[0] - 3.0;
+    g.as_mut()[0] = displacement;
+    0.5 * displacement.powi(2)
 }
 
 #[test]

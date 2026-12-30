@@ -235,7 +235,7 @@ impl CgDescentConfig {
         if !delta.is_finite() {
             return Err(CgDescentConfigError::NonFinite);
         }
-        if !(0.0 <= delta && delta <= 1.0) {
+        if !(0.0..=1.0).contains(&delta) {
             return Err(CgDescentConfigError::InvalidParameter);
         }
         self.history_decay = delta;
@@ -276,7 +276,7 @@ impl CgDescentConfig {
         if !omega.is_finite() {
             return Err(CgDescentConfigError::NonFinite);
         }
-        if !(0.0 <= omega && omega <= 1.0) {
+        if !(0.0..=1.0).contains(&omega) {
             return Err(CgDescentConfigError::InvalidParameter);
         }
         self.omega = omega;

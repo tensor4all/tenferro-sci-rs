@@ -699,14 +699,14 @@ impl HagerZhang {
                     self.finish_updated(a, point, after);
                 } else if point.phi <= self.threshold {
                     let width = b.alpha - point.alpha;
-                    if !(width > 0.0) {
+                    if width.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
                         self.finish(HagerZhangReason::Stagnation, Some(point));
                     } else {
                         self.phase = Phase::U3 { a: point, b, after };
                     }
                 } else {
                     let width = point.alpha - a.alpha;
-                    if !(width > 0.0) {
+                    if width.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
                         self.finish(HagerZhangReason::Stagnation, Some(point));
                     } else {
                         self.phase = Phase::U3 { a, b: point, after };
