@@ -258,7 +258,7 @@ fn complex_coulomb_regressions_from_0_2_4() {
         (
             "coulomb::h_minus_complex(integer ell)",
             coulomb::h_minus_complex(ell_integer, eta_integer, rho_integer),
-            Complex64::new(0.5330994372951782, 0.21121946696453438),
+            Complex64::new(0.5330994372951782, 0.211_219_466_964_534_4),
         ),
         (
             "coulomb::f_imag_complex(integer ell)",
