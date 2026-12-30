@@ -1,3 +1,5 @@
+mod strided;
+
 use super::*;
 use crate::FftPlanCache;
 use num_complex::Complex64;
