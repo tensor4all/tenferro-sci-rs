@@ -59,9 +59,11 @@ pub(crate) struct Eigsolve {
 pub(crate) struct Linsolve {
     pub(crate) parameters: usize,
     pub(crate) shifted: bool,
-    /// `tol` bounds the residual norm divided by the norm of the solution, as
-    /// in an eigensolve, instead of the residual norm. The solve is then
-    /// homogeneous in `b`. Only the derivative of an eigensolve sets this.
+    /// The algorithm's numeric `tol` bounds the residual norm divided by the
+    /// norm of the solution, with an additional `1e-6` bound relative to the
+    /// right-hand side. This makes the solve homogeneous in `b`. Derivative
+    /// solves set this; the original traced `linsolve` uses the absolute
+    /// residual bound.
     pub(crate) relative: bool,
     pub(crate) algorithm: LinearAlgorithm,
     pub(crate) unconverged: Unconverged,

@@ -74,10 +74,11 @@ impl KrylovOperator {
     ///
     /// - Extents are symbolic, so the closure cannot branch on them:
     ///   `concrete_shape()` on an input is an error.
-    /// - A tensor that needs a gradient is passed as a parameter. A concrete
-    ///   tensor the closure puts on the trace (for example with
-    ///   [`TraceContext::from_tensor_concrete_shape`]) is a constant of the
-    ///   operator.
+    /// - A tensor used by the operator can be passed as a parameter or
+    ///   captured by the closure. A concrete tensor the closure puts on the
+    ///   trace (for example with [`TraceContext::from_tensor_concrete_shape`])
+    ///   is recorded as a capture, not a parameter. Captures are operands of a
+    ///   traced solve and can receive gradients just like parameters.
     /// - A traced value of another trace is rejected.
     ///
     /// Whether the output has the shape of `x` can depend on the extents, so

@@ -232,7 +232,7 @@ fn vjp_program_matches_direct_einsum_c64() {
 }
 
 #[test]
-fn the_closure_runs_once_on_symbolic_shapes_and_a_captured_tensor_is_a_constant() {
+fn the_closure_runs_once_on_symbolic_shapes_and_records_its_captures() {
     let mut calls = 0;
     // A·x = θ∘x + d∘x with a captured diagonal d.
     let operator = KrylovOperator::record(DType::F64, 1, &[1], |t, x, p| {

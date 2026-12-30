@@ -51,14 +51,15 @@ use crate::{Unconverged, KRYLOV_EXTENSION_FAMILY_ID};
 ///
 /// [`linsolve`](crate::TracedKrylovOps::linsolve) and
 /// [`shifted_linsolve`](crate::TracedKrylovOps::shifted_linsolve) are
-/// differentiable in the right-hand side, the parameters and the shift
-/// coefficients, forward, reverse and to higher order. Tensors that the
-/// operator captured are constants. Each first-order derivative, forward or
-/// reverse, needs one more solve, with the same algorithm, limits and absolute
-/// tolerance as the original one; it always fails when it does not converge.
-/// The tolerance is not scaled to the right-hand side of that solve. If a
-/// small tangent or cotangent makes the right-hand side small, the derivative
-/// can have a larger relative error than the solution.
+/// differentiable in the right-hand side, the parameters, the shift
+/// coefficients and the operator's captures, forward, reverse and to higher
+/// order. Each first-order derivative, forward or reverse, needs one more
+/// solve with the same algorithm and limits as the original one. The original
+/// solve uses the algorithm's absolute residual tolerance. A derivative solve
+/// instead interprets the same numeric tolerance as an operator-scale bound,
+/// `tol·‖x‖`, and also requires `1e-6·‖rhs‖`. This makes its result scale with
+/// a tangent or cotangent seed. A derivative solve fails when it does not
+/// converge.
 ///
 /// The rules differentiate the exact solution. If
 /// [`Unconverged::Return`] let a solve return an iterate that has not
@@ -71,8 +72,8 @@ use crate::{Unconverged, KRYLOV_EXTENSION_FAMILY_ID};
 /// # Eigensolve
 ///
 /// [`eigsolve`](crate::TracedKrylovOps::eigsolve) is differentiable in the
-/// parameters; the start vector counts as constant. The parameters must keep
-/// the operator Hermitian.
+/// parameters and the operator's captures; the start vector counts as
+/// constant. The parameters and captures must keep the operator Hermitian.
 ///
 /// - Among the requested eigenpairs the derivative agrees with that of
 ///   tenferro-linalg's `eigh`, with its regularization
@@ -430,6 +431,9 @@ fn solve(
 ) -> Result<ProgramValue, SemanticAdError> {
     let op = KrylovOp::Linsolve(Linsolve {
         parameters,
+        // A tangent or cotangent is a linear seed. An absolute residual cutoff
+        // would make the derivative return zero for sufficiently small seeds.
+        relative: true,
         unconverged: Unconverged::Error,
         ..op.clone()
     });
