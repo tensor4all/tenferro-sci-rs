@@ -48,9 +48,9 @@ pub struct TracedSolveInfo {
 /// this crate's [`extension_module`](crate::extension_module) and those of the
 /// operations inside the operator.
 ///
-/// Limits: CPU engines. The linear solves are differentiable with the rules of
-/// `semantic_ad_rules` (feature `autodiff`), the eigensolve not yet
-/// (tenferro-sci-rs#3).
+/// Limits: CPU engines. The solves are differentiable with the rules of
+/// `semantic_ad_rules` (feature `autodiff`), whose documentation states the
+/// conditions.
 ///
 /// # Errors at run time
 ///
@@ -393,6 +393,7 @@ fn linsolve(
     let op = KrylovOp::Linsolve(Linsolve {
         parameters: parameters.len(),
         shifted: leading.len() > 1,
+        relative: false,
         algorithm: options.algorithm,
         unconverged: options.unconverged,
     });

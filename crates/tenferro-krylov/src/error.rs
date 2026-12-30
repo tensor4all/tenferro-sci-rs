@@ -158,6 +158,24 @@ pub enum Error {
         /// The number of eigenpairs of the Krylov space.
         found: usize,
     },
+    /// The cotangent of an eigenvector depends on the phase of the vector,
+    /// which is arbitrary, so the derivative of the eigensolve is not defined.
+    /// The loss must not change when an eigenvector is multiplied by a phase.
+    #[error(
+        "the loss depends on the arbitrary phase of eigenvector {index}: its cotangent has the \
+         component {component:e} along it, tolerance {tolerance:e}"
+    )]
+    PhaseDependentCotangent {
+        /// The eigenvector, counted from 0 in the order of the result.
+        index: usize,
+        /// `|Im⟨v, v̄⟩|` for the eigenvector `v` and its cotangent `v̄`.
+        component: f64,
+        /// The largest value taken for an error of the calculation. It scales
+        /// with the cotangents: `1e-8` plus the tolerance of the eigensolve (at
+        /// most `1e-4`) times `‖v̄‖`, plus `1e-14` times the norm of the
+        /// cotangents of all eigenvectors together.
+        tolerance: f64,
+    },
     /// krylov rejected the arguments of a traced solve, or its iteration broke
     /// down.
     #[error(transparent)]
