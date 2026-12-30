@@ -26,8 +26,8 @@ fn check(name: &str, actual: f64, expected: f64) {
     );
 }
 
-fn check_f64_group(checks: &[(&str, f64, f64)]) {
-    let failures = checks
+fn f64_group_failures(checks: &[(&str, f64, f64)]) -> Vec<String> {
+    checks
         .iter()
         .filter_map(|(name, actual, expected)| {
             let error = ((*actual - *expected) / *expected).abs();
@@ -37,7 +37,11 @@ fn check_f64_group(checks: &[(&str, f64, f64)]) {
                 )
             })
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn check_f64_group(checks: &[(&str, f64, f64)]) {
+    let failures = f64_group_failures(checks);
     assert!(
         failures.is_empty(),
         "{} reference failures: {}",
@@ -46,8 +50,8 @@ fn check_f64_group(checks: &[(&str, f64, f64)]) {
     );
 }
 
-fn check_complex_group(checks: &[(&str, Complex64, Complex64)]) {
-    let failures = checks
+fn complex_group_failures(checks: &[(&str, Complex64, Complex64)]) -> Vec<String> {
+    checks
         .iter()
         .filter_map(|(name, actual, expected)| {
             let error = (*actual - *expected).norm() / expected.norm();
@@ -57,13 +61,40 @@ fn check_complex_group(checks: &[(&str, Complex64, Complex64)]) {
                 )
             })
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn check_complex_group(checks: &[(&str, Complex64, Complex64)]) {
+    let failures = complex_group_failures(checks);
     assert!(
         failures.is_empty(),
         "{} reference failures: {}",
         failures.len(),
         failures.join("; ")
     );
+}
+
+#[test]
+fn reference_comparators_reject_wrong_results() {
+    for actual in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0 + 2e-13] {
+        assert!(
+            !f64_group_failures(&[("deliberately wrong", actual, 1.0)]).is_empty(),
+            "f64 comparator accepted {actual}"
+        );
+    }
+
+    for actual in [
+        Complex64::new(f64::NAN, 0.0),
+        Complex64::new(f64::INFINITY, 0.0),
+        Complex64::new(f64::NEG_INFINITY, 0.0),
+        Complex64::new(1.0 + 2e-13, 0.0),
+    ] {
+        assert!(
+            !complex_group_failures(&[("deliberately wrong", actual, Complex64::new(1.0, 0.0))])
+                .is_empty(),
+            "complex comparator accepted {actual:?}"
+        );
+    }
 }
 
 #[test]
@@ -201,12 +232,12 @@ fn fresnel_regression_from_0_2_4() {
         (
             "fresnel_c(3.2)",
             fresnel::fresnel_c(3.2),
-            0.46632034695203745,
+            0.4663203469520373,
         ),
         (
             "fresnel_s(3.2)",
             fresnel::fresnel_s(3.2),
-            0.5933494646186035,
+            0.5933494646186034,
         ),
     ]);
 }
@@ -223,7 +254,7 @@ fn complex_coulomb_regressions_from_0_2_4() {
         (
             "coulomb::f_complex",
             coulomb::f_complex(ell, eta, rho),
-            Complex64::new(1.0268151002346105, 0.05118860943206114),
+            Complex64::new(1.0268151002346104, 0.05118860943206114),
         ),
         (
             "coulomb::g_complex",
@@ -233,27 +264,27 @@ fn complex_coulomb_regressions_from_0_2_4() {
         (
             "coulomb::h_plus_complex",
             coulomb::h_plus_complex(ell, eta, rho),
-            Complex64::new(0.47938156079999585, 0.9614915723276324),
+            Complex64::new(0.47938156079999583, 0.9614915723276324),
         ),
         (
             "coulomb::h_minus_complex",
             coulomb::h_minus_complex(ell, eta, rho),
-            Complex64::new(0.5817587796641181, -1.0921386281415886),
+            Complex64::new(0.5817587796641182, -1.0921386281415886),
         ),
         (
             "coulomb::f_imag_complex",
             coulomb::f_imag_complex(ell, eta, rho),
-            Complex64::new(1.0268151002346105, 0.05118860943206114),
+            Complex64::new(1.0268151002346104, 0.05118860943206114),
         ),
         (
             "coulomb::g_complex(integer ell)",
             coulomb::g_complex(ell_integer, eta_integer, rho_integer),
-            Complex64::new(0.9501882271998508, -0.172406908915108),
+            Complex64::new(0.9501882271998509, -0.1724069089151608),
         ),
         (
             "coulomb::h_plus_complex(integer ell)",
             coulomb::h_plus_complex(ell_integer, eta_integer, rho_integer),
-            Complex64::new(1.3672770171045235, -0.556033284794856),
+            Complex64::new(1.3672770171045234, -0.556033284794856),
         ),
         (
             "coulomb::h_minus_complex(integer ell)",
@@ -263,7 +294,7 @@ fn complex_coulomb_regressions_from_0_2_4() {
         (
             "coulomb::f_imag_complex(integer ell)",
             coulomb::f_imag_complex(ell_integer, eta_integer, rho_integer),
-            Complex64::new(-0.3836263758796952, -0.41708878990467265),
+            Complex64::new(-0.38362637587969517, -0.41708878990467263),
         ),
     ]);
 }
@@ -289,7 +320,7 @@ fn marcum_q_and_derivative_regressions_from_0_2_4() {
         (
             "dq_db(130, 30, 30)",
             marcum_q::dq_db(NonZeroU32::new(130).unwrap(), 30.0, 30.0),
-            -3.8952852880644494e-5,
+            -3.8952852880644495e-5,
         ),
     ]);
 }

@@ -2907,7 +2907,8 @@ CPython 3.12. None is reported upstream.
   - #14: `fresnel_c(3.2)` and `fresnel_s(3.2)` differ from their mpmath values
     by about 2e-8 and 7e-9 relative.
   - #15: complex Coulomb functions lose digits for integer and half-integer
-    orders; the regression uses `ell = 0`, `eta = 0.5 + 0.1i`, `rho = 2 + 0.3i`.
+    orders; regressions use `ell = 0`, `eta = 0.5 + 0.1i`, `rho = 2 + 0.3i`
+    and `ell = 1`, `eta = -1.2`, `rho = 5 - 0.4i`.
   - #17: `marcum_q(9.5, 8, 10)` returns `0.16950169167056098` instead of
     `0.15978517388812877`; near `b = a`, `marcum_q(0.5, 8, next_down(8))`
     returns `1.5` instead of `0.5000000000000003`. `dq_db(100, 0.01, 20)`
