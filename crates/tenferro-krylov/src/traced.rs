@@ -393,6 +393,7 @@ fn linsolve(
     let op = KrylovOp::Linsolve(Linsolve {
         parameters: parameters.len(),
         shifted: leading.len() > 1,
+        relative: false,
         algorithm: options.algorithm,
         unconverged: options.unconverged,
     });

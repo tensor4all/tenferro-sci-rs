@@ -170,8 +170,10 @@ pub enum Error {
         index: usize,
         /// `|Im⟨v, v̄⟩|` for the eigenvector `v` and its cotangent `v̄`.
         component: f64,
-        /// The largest value taken for rounding: the absolute tolerance of the
-        /// eigensolve plus `1e-8` times the norm of all the cotangents.
+        /// The largest value taken for an error of the calculation. It scales
+        /// with the cotangents: `1e-8` plus the tolerance of the eigensolve (at
+        /// most `1e-4`) times `‖v̄‖`, plus `1e-14` times the norm of the
+        /// cotangents of all eigenvectors together.
         tolerance: f64,
     },
     /// krylov rejected the arguments of a traced solve, or its iteration broke

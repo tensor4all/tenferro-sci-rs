@@ -20,7 +20,8 @@
 //! - `ε̇ᵢ = Re Mᵢᵢ`;
 //! - `V̇ = V·(F∘M) + P·W`, where `Fᵢⱼ = Δ/(Δ² + η²)` with `Δ = εⱼ − εᵢ`, and
 //!   `Fᵢᵢ = 0`, is the pair weight of tenferro-linalg's `eigh`, and
-//!   `(P·A·P − εᵢ)·wᵢ = −P·sᵢ`.
+//!   `(P·(A − εᵢ)·P + V·Vᴴ)·wᵢ = −P·sᵢ`; the term `V·Vᴴ` keeps the operator
+//!   regular and does not change `wᵢ`.
 //!
 //! The VJP is the transpose of this linear map from `θ̇` to `(ε̇, V̇)`, built as
 //! a program and differentiated with the rules of its operations.
@@ -78,12 +79,16 @@ use crate::{Unconverged, KRYLOV_EXTENSION_FAMILY_ID};
 ///   `Δ/(Δ² + η²)`, `η = 1e-12`, of the inverse gaps `Δ`. As there,
 ///   derivatives of the eigenvectors of equal eigenvalues are meaningless.
 /// - The other eigenvectors enter through one linear solve per eigenpair, by
-///   GMRES with the Krylov dimension, iteration limit and tolerance of the
-///   eigensolve. It fails with
-///   [`Error::NotConverged`](crate::Error::NotConverged) if it does not reach
-///   the tolerance, for example when an eigenvalue that was not requested is
-///   too close to a requested one. A derivative of the eigenvalues alone needs
-///   no solve.
+///   GMRES with the Krylov dimension and iteration limit of the eigensolve.
+///   Its residual norm must reach the tolerance of the eigensolve times the
+///   norm of the solution, and `1e-6` times that of the right-hand side, so
+///   the accuracy does not depend on the scale of a tangent or cotangent. A
+///   derivative of the eigenvalues alone needs no solve.
+/// - If this solve does not converge, the derivative fails with
+///   [`Error::NotConverged`](crate::Error::NotConverged). An eigenvalue that
+///   was not requested and equals a requested one can cause this, but the
+///   error only says that the solve failed: equal eigenvalues are not
+///   detected.
 /// - The phase of a complex eigenvector is arbitrary. The reverse derivative
 ///   of a loss that depends on it fails with
 ///   [`Error::PhaseDependentCotangent`](crate::Error::PhaseDependentCotangent).
@@ -566,8 +571,10 @@ fn require_phase_free(
     let axes: Vec<usize> = (0..last).collect();
     let conjugate = builder.add_op(CoreSemanticOp::Conj, &[vectors])?[0];
     let components = dot(builder, (conjugate, &axes), (cotangent, &axes), &[last])?;
+    let conjugate = builder.add_op(CoreSemanticOp::Conj, &[cotangent])?[0];
+    let squares = dot(builder, (conjugate, &axes), (cotangent, &axes), &[last])?;
     let op = Arc::new(KrylovOp::RequirePhaseFree(phase));
-    Ok(builder.add_extension(op, &[cotangent, components])?[0])
+    Ok(builder.add_extension(op, &[cotangent, components, squares])?[0])
 }
 
 /// `η` in the pair weight of the eigensolve: `DEFAULT_DECOMPOSITION_DERIVATIVE_EPS`
@@ -638,12 +645,16 @@ impl EigenTangents<'_> {
             let rotation = builder.add_op(CoreSemanticOp::Mul, &[weights, projected])?[0];
             let inside = combine(builder, vectors, rotation)?;
 
+            // Twice: what is left of an image almost inside the span is
+            // rounding error, and only the second projection makes it orthogonal.
             let right_hand_sides = remove_span(builder, vectors, images)?;
+            let right_hand_sides = remove_span(builder, vectors, right_hand_sides)?;
             let restricted = self.restricted_operator(dtype)?;
             let algorithm = &self.op.algorithm;
             let solver = Linsolve {
-                parameters: self.operands.len() + 1,
-                shifted: true,
+                parameters: self.operands.len() + 2,
+                shifted: false,
+                relative: true,
                 algorithm: Gmres::new(
                     algorithm.get_krylovdim(),
                     algorithm.get_maxiter(),
@@ -653,24 +664,22 @@ impl EigenTangents<'_> {
                 .into(),
                 unconverged: Unconverged::Error,
             };
-            let one = constant(builder, 1.0, dtype)?;
             let mut columns = Vec::with_capacity(howmany);
             for index in 0..howmany {
                 let right_hand_side = column(builder, right_hand_sides, index, howmany)?;
                 let right_hand_side = builder.add_op(CoreSemanticOp::Neg, &[right_hand_side])?[0];
                 let value = column(builder, values, index, howmany)?;
                 let value = convert(builder, value, dtype)?;
-                let shift = builder.add_op(CoreSemanticOp::Neg, &[value])?[0];
-                let mut operands = vec![right_hand_side, shift, one];
+                let mut operands = vec![right_hand_side];
                 operands.extend_from_slice(self.operands);
-                operands.push(vectors);
+                operands.extend([vectors, value]);
                 let parameters = solver.parameters;
                 columns.push(solve(builder, &solver, parameters, &operands, &restricted)?);
             }
-            // The solutions lie in the complement already. The projection is for the
-            // transpose: it keeps the components of a cotangent along `V`, where the
-            // operator is `−εᵢ`, out of the adjoint solve.
+            // The solutions lie in the complement already. The projections are for the
+            // transpose, where they prepare the right-hand sides as above.
             let outside = stack(builder, &columns)?;
+            let outside = remove_span(builder, vectors, outside)?;
             let outside = remove_span(builder, vectors, outside)?;
             let mut tangent = builder.add_op(CoreSemanticOp::Add, &[inside, outside])?[0];
             if dtype == DType::C64 {
@@ -683,11 +692,14 @@ impl EigenTangents<'_> {
         Ok(result)
     }
 
-    /// `(x, θ, captures, V) ↦ P·A(θ)·P·x`, all of them parameters.
+    /// `(x, θ, captures, V, ε) ↦ P·(A(θ) − ε)·P·x + V·Vᴴ·x`, all of them
+    /// parameters. The last term does not change a solution in the complement
+    /// of `V`; without it the operator would be singular on the span, where
+    /// rounding errors have components.
     fn restricted_operator(&self, dtype: DType) -> Result<Subprogram, SemanticAdTransformError> {
         let program = self.operator.program();
         let mut builder = SemanticProgramBuilder::new();
-        // `V` comes last, so that the shapes of the others keep their meaning.
+        // `V` and `ε` come last, so that the shapes of the others keep their meaning.
         let mut inputs = program
             .inputs()
             .iter()
@@ -698,9 +710,16 @@ impl EigenTangents<'_> {
             .collect::<Result<Vec<_>, SemanticAdTransformError>>()?;
         let rank = builder.value_metadata(inputs[0])?.shape().len();
         let vectors = stacked_input(&mut builder, dtype, inputs.len(), rank, self.op.howmany)?;
-        inputs[0] = remove_span(&mut builder, vectors, inputs[0])?;
+        let value = builder.input(ProgramInputSpec::new(dtype, vec![]))?;
+        let x = inputs[0];
+        let outside = remove_span(&mut builder, vectors, x)?;
+        let inside = builder.add_op(CoreSemanticOp::Sub, &[x, outside])?[0];
+        inputs[0] = outside;
         let image = builder.inline(self.operator, &inputs)?[0];
-        let output = remove_span(&mut builder, vectors, image)?;
+        let shifted = scale(&mut builder, value, outside)?;
+        let image = builder.add_op(CoreSemanticOp::Sub, &[image, shifted])?[0];
+        let image = remove_span(&mut builder, vectors, image)?;
+        let output = builder.add_op(CoreSemanticOp::Add, &[image, inside])?[0];
         let recorded = Subprogram::close(builder.finish(&[output])?)?;
         Ok(recorded.subprogram().clone())
     }

@@ -59,6 +59,10 @@ pub(crate) struct Eigsolve {
 pub(crate) struct Linsolve {
     pub(crate) parameters: usize,
     pub(crate) shifted: bool,
+    /// `tol` bounds the residual norm divided by the norm of the solution, as
+    /// in an eigensolve, instead of the residual norm. The solve is then
+    /// homogeneous in `b`. Only the derivative of an eigensolve sets this.
+    pub(crate) relative: bool,
     pub(crate) algorithm: LinearAlgorithm,
     pub(crate) unconverged: Unconverged,
 }
@@ -110,9 +114,9 @@ impl From<&Eigsolve> for RequireConverged {
 /// The payload of two operations that return their first operand.
 ///
 /// `PhaseFree` is `(V̇, V) ↦ V̇` on the tangent of complex eigenvectors. Its
-/// transpose emits `RequirePhaseFree`, `(V̄, c) ↦ V̄` with `cᵢ = ⟨vᵢ, v̄ᵢ⟩`,
-/// which is [`Error::PhaseDependentCotangent`](crate::Error::PhaseDependentCotangent)
-/// when an `Im cᵢ` is not negligible.
+/// transpose emits `RequirePhaseFree`, `(V̄, c, n) ↦ V̄` with `cᵢ = ⟨vᵢ, v̄ᵢ⟩`
+/// and `nᵢ = ⟨v̄ᵢ, v̄ᵢ⟩`, which is [`Error::PhaseDependentCotangent`](crate::Error::PhaseDependentCotangent)
+/// when an `Im cᵢ` is not negligible relative to `‖v̄ᵢ‖`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Phase {
     /// The absolute tolerance of the eigensolve.
@@ -142,7 +146,8 @@ impl KrylovOp {
             Self::Eigsolve(_) => 1,
             Self::Linsolve(op) => op.leading_operands(),
             Self::RequireConverged(_) => RequireConverged::INPUTS,
-            Self::PhaseFree(_) | Self::RequirePhaseFree(_) => 2,
+            Self::PhaseFree(_) => 2,
+            Self::RequirePhaseFree(_) => 3,
         }
     }
 
@@ -200,6 +205,7 @@ impl KrylovOp {
                 let mut identity = [0; 11];
                 identity[..4].copy_from_slice(&head);
                 identity[4..].copy_from_slice(&tail);
+                identity[10] = u64::from(op.relative);
                 identity
             }
             Self::RequireConverged(op) => {
@@ -360,6 +366,7 @@ mod tests {
         KrylovOp::Linsolve(Linsolve {
             parameters: 1,
             shifted,
+            relative: false,
             algorithm,
             unconverged: Unconverged::Error,
         })
@@ -383,10 +390,15 @@ mod tests {
             KrylovOp::Linsolve(Linsolve {
                 parameters,
                 shifted: false,
+                relative: false,
                 algorithm: gmres.into(),
                 unconverged,
             })
         };
+        let mut relative = linsolve(false, gmres.into());
+        if let KrylovOp::Linsolve(op) = &mut relative {
+            op.relative = true;
+        }
         let require_converged =
             |requested, tol| KrylovOp::RequireConverged(RequireConverged { requested, tol });
         let ops = [
@@ -403,6 +415,7 @@ mod tests {
             eigsolve(2, Which::SmallestReal, lanczos.eager(true)),
             linsolve(false, gmres.into()),
             linsolve(true, gmres.into()),
+            relative,
             linsolve_with(2, Unconverged::Error),
             linsolve_with(1, Unconverged::Return),
             linsolve(false, Gmres::new(21, 100, 1e-10).into()),

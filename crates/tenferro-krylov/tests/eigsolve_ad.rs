@@ -46,7 +46,7 @@ enum Loss {
     Values,
     /// `Σ cᵢ·εᵢ + Σ wᵢ·Re(vᵢᴴ·B·vᵢ)`.
     Invariant,
-    /// `Σ Re(V)`, which depends on the phases of the eigenvectors.
+    /// `Σ cᵢ·Re(Σ vᵢ) + Σ wᵢ·Re(vᵢᴴ·B·vᵢ)`: the first term depends on the phases of the eigenvectors.
     Phase,
 }
 
@@ -114,10 +114,18 @@ fn program<S: TestScalar>(solver: Solver, loss: Loss, c: &Data) -> FrozenProgram
                 (values, vectors)
             }
         };
-        let in_values = values.mul(&v[3])?.reduce_sum(None)?;
+        let axes: &[isize] = match solver {
+            Solver::Dense => &[0],
+            Solver::Krylov { .. } => &[0, 1],
+        };
+        let first = match loss {
+            Loss::Values | Loss::Invariant => values,
+            Loss::Phase => vectors.reduce_sum(Some(axes))?.cast(DType::F64)?,
+        };
+        let first = first.mul(&v[3])?.reduce_sum(None)?;
         let loss = match loss {
-            Loss::Values => in_values,
-            Loss::Invariant => {
+            Loss::Values => first,
+            Loss::Invariant | Loss::Phase => {
                 let config = DotGeneralConfig {
                     lhs_contracting_dims: [1].as_slice().into(),
                     rhs_contracting_dims: [0].as_slice().into(),
@@ -125,15 +133,10 @@ fn program<S: TestScalar>(solver: Solver, loss: Loss, c: &Data) -> FrozenProgram
                     rhs_batch_dims: [].as_slice().into(),
                 };
                 let image = v[2].dot_general(&vectors, config)?;
-                let axes: &[isize] = match solver {
-                    Solver::Dense => &[0],
-                    Solver::Krylov { .. } => &[0, 1],
-                };
                 let forms = vectors.conj()?.mul(&image)?.reduce_sum(Some(axes))?;
                 let forms = forms.cast(DType::F64)?;
-                forms.mul(&v[4])?.reduce_sum(None)?.add(&in_values)?
+                forms.mul(&v[4])?.reduce_sum(None)?.add(&first)?
             }
-            Loss::Phase => vectors.reduce_sum(None)?.cast(DType::F64)?,
         };
         Ok(vec![loss])
     })
@@ -234,10 +237,19 @@ fn one() -> Tensor {
 /// The cotangents of `θ` and `C` for the cotangent 1 of the loss.
 fn gradient<S: TestScalar>(
     program: &FrozenProgram,
+    inputs: Vec<Tensor>,
+) -> tenferro_runtime::Result<Vec<Data>> {
+    pullback::<S>(program, inputs, 1.0)
+}
+
+/// The cotangents of `θ` and `C` for a cotangent of the loss.
+fn pullback<S: TestScalar>(
+    program: &FrozenProgram,
     mut inputs: Vec<Tensor>,
+    cotangent: f64,
 ) -> tenferro_runtime::Result<Vec<Data>> {
     let vjp = ad_context().vjp_program(program, &ACTIVE, &[true]).unwrap();
-    inputs.push(one());
+    inputs.push(tensor(vec![], vec![cotangent]));
     derivative::<S>(&vjp, &inputs)
 }
 
@@ -291,12 +303,20 @@ fn gradients_match_for_a_close_pair<S: TestScalar>() {
     assert!(size > 1e3, "the pair does not matter: {size}");
 }
 
-/// With `ε₀ = 0` the operator of the inner solve is zero on the span of the eigenvectors.
+/// `A − ε₀` with `ε₀ = 0` is zero on the span of the eigenvectors, and for all pairs only rounding
+/// errors are left outside it: the inner solve must not fail on them.
 fn gradients_match_for_a_zero_eigenvalue<S: TestScalar>() {
     let zero = [0.0, 0.75, 1.5, 2.25, 3.0, 4.0];
-    for howmany in [1, 2] {
+    for howmany in [1, 2, N] {
         check_gradient::<S>(zero, howmany, Which::SmallestReal, Loss::Invariant, 1e-10);
     }
+}
+
+/// GMRES reaches a relative residual of `1e-6` after two steps, because the other eigenvalues are close
+/// together: the solve must go on to the tolerance of the eigensolve.
+fn gradients_match_for_a_cluster_outside<S: TestScalar>() {
+    let cluster = [-2.5, 0.998, 0.999, 1.0, 1.001, 1.002];
+    check_gradient::<S>(cluster, 1, Which::SmallestReal, Loss::Invariant, 1e-10);
 }
 
 fn tangents<S: TestScalar>() -> [Data; 2] {
@@ -358,7 +378,35 @@ fn jvp_matches_finite_differences<S: TestScalar>() {
     }
 }
 
-/// The JVP of the gradient against differences of the gradient.
+/// Both modes are linear, also far below and above the tolerance of the solves, and stay each other's
+/// transpose when only one of them is scaled.
+fn derivatives_scale_with_their_seeds<S: TestScalar>() {
+    let (theta, c) = (zeros(N * N), matrix_with::<S>(SPREAD));
+    let direction = tangents::<S>();
+    let program = program::<S>(lanczos(2, Which::SmallestReal), Loss::Invariant, &c);
+    let at = || point::<S>(&theta, &c, weights(2));
+    let jvp = ad_context().jvp_program(&program, &ACTIVE).unwrap();
+    let forward = |scale: f64| {
+        let scaled = moved(&[zeros(N * N), zeros(N * N)], &direction, scale);
+        let mut inputs = at();
+        inputs.extend(scaled.iter().map(|d| square::<S>(d)));
+        derivative::<S>(&jvp, &inputs).unwrap()[0][0].re
+    };
+    let gradient = gradient::<S>(&program, at()).unwrap();
+    let size = inner(&gradient, &gradient).re.sqrt();
+    let paired = inner(&gradient, &direction).re;
+    assert!(paired.abs() > 0.1, "trivial: {paired}");
+    for scale in [1e-30, 1e-13, 1.0, 1e13, 1e30] {
+        let pulled = pullback::<S>(&program, at(), scale).unwrap();
+        let unscaled = moved(&[zeros(N * N), zeros(N * N)], &pulled, 1.0 / scale);
+        assert_close(&unscaled, &gradient, 1e-10 * size);
+        let pushed = forward(scale) / scale;
+        assert!((pushed - paired).abs() <= 1e-10 * size, "{pushed} {paired}");
+    }
+}
+
+/// The JVP of the gradient against differences of the gradient, and its VJP, which is the same
+/// because the second derivative is symmetric.
 fn hvp_matches_finite_differences<S: TestScalar>() {
     let ad = ad_context();
     let (theta, c) = (zeros(N * N), matrix_with::<S>(SPREAD));
@@ -379,13 +427,26 @@ fn hvp_matches_finite_differences<S: TestScalar>() {
     inputs.extend(direction.iter().map(|d| square::<S>(d)));
     let actual = derivative::<S>(&hvp, &inputs).unwrap();
     assert_close(&actual, &expected, 1e-6 * size);
+
+    let mut outputs = vec![false; vjp.frozen().program.outputs().len()];
+    for &index in vjp.derivative_output_indices().iter().flatten() {
+        outputs[index] = true;
+    }
+    let reverse = ad.vjp_program(vjp.frozen(), &active, &outputs).unwrap();
+    let mut inputs = point::<S>(&theta, &c, weights(3));
+    inputs.push(one());
+    inputs.extend(direction.iter().map(|d| square::<S>(d)));
+    let reverse = derivative::<S>(&reverse, &inputs).unwrap();
+    assert_close(&reverse, &actual, 1e-9 * size);
 }
 
 real_and_complex!(
     gradients_match_dense_eigh,
     gradients_match_for_a_close_pair,
     gradients_match_for_a_zero_eigenvalue,
+    gradients_match_for_a_cluster_outside,
     jvp_matches_finite_differences,
+    derivatives_scale_with_their_seeds,
     hvp_matches_finite_differences,
 );
 
@@ -411,8 +472,37 @@ fn a_loss_that_depends_on_the_phase_is_an_error() {
     }
 }
 
-/// An eigenvalue that was not requested equals a requested one: the vector has no derivative, and
-/// the inner solve cannot converge.
+/// Each eigenvector is checked at its own scale: a large cotangent of another one hides nothing, and
+/// neither does a small seed. The same weights without the phase are accepted.
+#[test]
+fn the_phase_check_follows_the_scale_of_each_cotangent() {
+    let c = matrix_with::<Complex64>(SPREAD);
+    let solver = lanczos(2, Which::SmallestReal);
+    let program = program::<Complex64>(solver, Loss::Phase, &c);
+    let pull = |weights: [Vec<f64>; 2], seed| {
+        let at = point::<Complex64>(&zeros(N * N), &c, weights);
+        pullback::<Complex64>(&program, at, seed)
+    };
+    for seed in [1e-30, 1e-13, 1.0, 1e13] {
+        for (phase, form) in [
+            ([1.0, 0.0], [0.0, 0.0]),
+            ([1.0, 0.0], [0.0, 1e9]),
+            ([0.0, 1.0], [1e9, 0.0]),
+        ] {
+            let error = pull([phase.to_vec(), form.to_vec()], seed).unwrap_err();
+            let expected = usize::from(phase[1] != 0.0);
+            match krylov_error(&error) {
+                Error::PhaseDependentCotangent { index, .. } => assert_eq!(*index, expected),
+                other => panic!("{other:?}"),
+            }
+            pull([vec![0.0; 2], form.to_vec()], seed).unwrap();
+        }
+        pull([vec![0.0; 2], vec![1.0, 1e9]], seed).unwrap();
+    }
+}
+
+/// An eigenvalue that was not requested equals a requested one: the vector has no derivative. Here
+/// the inner solve has no solution, so it fails; equal eigenvalues as such are not detected.
 #[test]
 fn an_unrequested_equal_eigenvalue_is_an_error() {
     let c = matrix_with::<f64>([-2.5, -2.5, 0.5, 1.5, 2.75, 4.0]);
