@@ -2888,6 +2888,49 @@ CPython 3.12. None is reported upstream.
 - **Here:** the re-export is unchanged; [`lmbda`](../crates/tsci-specials/src/lmbda.rs)
   does not use it.
 
+## few_special_functions 0.2.3: numerical regressions fixed by 0.2.4 (#388)
+
+- **Dependency:** `tsci-specials` pins `few_special_functions` exactly to 0.2.4.
+- **Sources:** the reported defects are tracked in upstream issues
+  [#14](https://github.com/MartinMikkelsen/few_special_functions/issues/14),
+  [#15](https://github.com/MartinMikkelsen/few_special_functions/issues/15),
+  [#17](https://github.com/MartinMikkelsen/few_special_functions/issues/17),
+  [#18](https://github.com/MartinMikkelsen/few_special_functions/issues/18),
+  [#20](https://github.com/MartinMikkelsen/few_special_functions/issues/20),
+  [#22](https://github.com/MartinMikkelsen/few_special_functions/issues/22),
+  [#26](https://github.com/MartinMikkelsen/few_special_functions/issues/26) and
+  [#27](https://github.com/MartinMikkelsen/few_special_functions/issues/27).
+  Expected values are from the upstream 0.2.4 reference tables, generated with
+  mpmath 1.3.0 at 50 digits in release commit
+  [`6c1af68`](https://github.com/MartinMikkelsen/few_special_functions/tree/6c1af68c67d01e1a915014a47d0aba5017baa6da).
+- **Examples that failed with 0.2.3:**
+  - #14: `fresnel_c(3.2)` and `fresnel_s(3.2)` differ from their mpmath values
+    by about 2e-8 and 7e-9 relative.
+  - #15: complex Coulomb functions lose digits for integer and half-integer
+    orders; the regression uses `ell = 0`, `eta = 0.5 + 0.1i`, `rho = 2 + 0.3i`.
+  - #17: `marcum_q(9.5, 8, 10)` returns `0.16950169167056098` instead of
+    `0.15978517388812877`; near `b = a`, `marcum_q(0.5, 8, next_down(8))`
+    returns `1.5` instead of `0.5000000000000003`. `dq_db(100, 0.01, 20)`
+    returns `-∞` instead of `-1.879841555125038e-14`.
+  - #18: `struve_h(0.75, 20)`, `parabolic_cylinder_d(0.996, 1.5)` and
+    `whittaker_w(0.495, 0, 0.1)` return NaN; `debye_function(2, 1.98, 1)`
+    returns NaN and `debye_function(2, 2.9999, 1)` has about 4.1e-5 relative
+    error.
+  - #20: `clausen(ClausenOrder::Two, -1e-8)` and `ci_complex(-i)` are wrong;
+    `clausen(ClausenOrder::One, 1e-15)` returns infinity instead of a finite
+    logarithmic value.
+  - #22: `struve_h(-2.49999999, 2)` and `struve_l(-2.49999999, 2)` have about
+    2.6e-9 relative error; real Coulomb `f` and `g` near `ell = -1` are also
+    inaccurate.
+  - #26: `dq_db(130, 30, 30)` returns `3.289223693259718` instead of
+    `-3.8952852880644494e-5`.
+  - #27: Coulomb `f(-0.5, 0.5, 0.2)` and `g(-0.5, 0.5, 0.2)` have about 2%
+    and 0.55% relative error.
+- **Here:** `tests/few_special_functions.rs` exercises each listed regression
+  through the `tsci-specials` re-exports. Further Whittaker and Marcum-Q fixes
+  under upstream review are not part of the 0.2.4 release and are not claimed
+  here.
+
 ## SciPy 1.16.3 / scipy/xsf: accuracy of the Box-Cox inverses and tiny `lmbda` (#20)
 
 - **Sources:** SciPy v1.16.3 `scipy/special/_boxcox.pxd`; xsf
@@ -3017,7 +3060,7 @@ CPython 3.12. None is reported upstream.
   `L_{-3/2}(x) = I_{3/2}(x)` (DLMF 11.4.3-4), which are 0 at `x = 0`.
 - **Upstream:** not reported.
 - **Here:** `struve::struve_h`, `struve::struve_l` and `modstruve` return the limit 0
-  (`few_special_functions` 0.2.3; checked in `tests/struve.rs`).
+  (`few_special_functions` 0.2.4; checked in `tests/struve.rs`).
 
 ## SciPy 1.16.3: `riccati_jn` and `riccati_yn` return stand-ins, NaN or unset memory
 

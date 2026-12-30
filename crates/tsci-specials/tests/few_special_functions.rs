@@ -1,9 +1,13 @@
-//! The families re-exported from `few_special_functions`, one mpmath value
-//! each. The values come from the reference tables of `few_special_functions`
-//! 0.2.3 (`tests/reference/*.tsv`, mpmath 1.3.0 at 50 digits), rounded to the
-//! nearest `f64`. Each family is validated in full there; these cases check
-//! that every re-export resolves to the pinned implementation.
+//! The families re-exported from `few_special_functions`, with one mpmath
+//! value each plus regressions for fixes in 0.2.4. The table values come from
+//! `few_special_functions` 0.2.4 at
+//! <https://github.com/MartinMikkelsen/few_special_functions/tree/6c1af68c67d01e1a915014a47d0aba5017baa6da/tests/reference>:
+//! mpmath 1.3.0 at 50 digits, rounded to the nearest `f64`. Each family is
+//! validated in full upstream; the regression cases below also pin examples
+//! that failed with 0.2.3.
 
+use num_complex::Complex64;
+use std::num::NonZeroU32;
 use tsci_specials::{
     bose_einstein, clausen, coulomb, dawson, debye, fermi_dirac, fresnel, jahnke_emden, marcum_q,
     mathieu, parabolic_cylinder, struve, voigt, whittaker,
@@ -19,6 +23,46 @@ fn check(name: &str, actual: f64, expected: f64) {
     assert!(
         error <= TOLERANCE,
         "{name}: expected {expected:e}, got {actual:e} (relative error {error:.1e})"
+    );
+}
+
+fn check_f64_group(checks: &[(&str, f64, f64)]) {
+    let failures = checks
+        .iter()
+        .filter_map(|(name, actual, expected)| {
+            let error = ((*actual - *expected) / *expected).abs();
+            (!error.is_finite() || error > TOLERANCE).then(|| {
+                format!(
+                    "{name}: expected {expected:e}, got {actual:e} (relative error {error:.1e})"
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        failures.is_empty(),
+        "{} reference failures: {}",
+        failures.len(),
+        failures.join("; ")
+    );
+}
+
+fn check_complex_group(checks: &[(&str, Complex64, Complex64)]) {
+    let failures = checks
+        .iter()
+        .filter_map(|(name, actual, expected)| {
+            let error = (*actual - *expected).norm() / expected.norm();
+            (!error.is_finite() || error > TOLERANCE).then(|| {
+                format!(
+                    "{name}: expected {expected:?}, got {actual:?} (relative error {error:.1e})"
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        failures.is_empty(),
+        "{} reference failures: {}",
+        failures.len(),
+        failures.join("; ")
     );
 }
 
@@ -146,4 +190,186 @@ fn special_error_is_re_exported() {
     let error: Result<f64, tsci_specials::SpecialError> =
         fermi_dirac::fermi_dirac_integral_checked(0.5, 1.0);
     assert_eq!(error, Ok(fermi_dirac::fermi_dirac_integral(0.5, 1.0)));
+}
+
+// Regressions correspond to the fixes in upstream issues #14, #15, #17, #18,
+// #20, #22, #26 and #27. Values are from the upstream 0.2.4 mpmath reference
+// tables cited above (50 decimal digits, rounded here to binary64).
+#[test]
+fn fresnel_regression_from_0_2_4() {
+    check_f64_group(&[
+        (
+            "fresnel_c(3.2)",
+            fresnel::fresnel_c(3.2),
+            0.46632034695203745,
+        ),
+        (
+            "fresnel_s(3.2)",
+            fresnel::fresnel_s(3.2),
+            0.5933494646186035,
+        ),
+    ]);
+}
+
+#[test]
+fn complex_coulomb_regressions_from_0_2_4() {
+    let ell = Complex64::new(0.0, 0.0);
+    let eta = Complex64::new(0.5, 0.1);
+    let rho = Complex64::new(2.0, 0.3);
+    let ell_integer = Complex64::new(1.0, 0.0);
+    let eta_integer = Complex64::new(-1.2, 0.0);
+    let rho_integer = Complex64::new(5.0, -0.4);
+    check_complex_group(&[
+        (
+            "coulomb::f_complex",
+            coulomb::f_complex(ell, eta, rho),
+            Complex64::new(1.0268151002346105, 0.05118860943206114),
+        ),
+        (
+            "coulomb::g_complex",
+            coulomb::g_complex(ell, eta, rho),
+            Complex64::new(0.530570170232057, -0.0653235279069781),
+        ),
+        (
+            "coulomb::h_plus_complex",
+            coulomb::h_plus_complex(ell, eta, rho),
+            Complex64::new(0.47938156079999585, 0.9614915723276324),
+        ),
+        (
+            "coulomb::h_minus_complex",
+            coulomb::h_minus_complex(ell, eta, rho),
+            Complex64::new(0.5817587796641181, -1.0921386281415886),
+        ),
+        (
+            "coulomb::f_imag_complex",
+            coulomb::f_imag_complex(ell, eta, rho),
+            Complex64::new(1.0268151002346105, 0.05118860943206114),
+        ),
+        (
+            "coulomb::g_complex(integer ell)",
+            coulomb::g_complex(ell_integer, eta_integer, rho_integer),
+            Complex64::new(0.9501882271998508, -0.172406908915108),
+        ),
+        (
+            "coulomb::h_plus_complex(integer ell)",
+            coulomb::h_plus_complex(ell_integer, eta_integer, rho_integer),
+            Complex64::new(1.3672770171045235, -0.556033284794856),
+        ),
+        (
+            "coulomb::h_minus_complex(integer ell)",
+            coulomb::h_minus_complex(ell_integer, eta_integer, rho_integer),
+            Complex64::new(0.5330994372951782, 0.21121946696453438),
+        ),
+        (
+            "coulomb::f_imag_complex(integer ell)",
+            coulomb::f_imag_complex(ell_integer, eta_integer, rho_integer),
+            Complex64::new(-0.3836263758796952, -0.41708878990467265),
+        ),
+    ]);
+}
+
+#[test]
+fn marcum_q_and_derivative_regressions_from_0_2_4() {
+    check_f64_group(&[
+        (
+            "marcum_q(9.5, 8, 10)",
+            marcum_q::marcum_q(9.5, 8.0, 10.0),
+            0.15978517388812877,
+        ),
+        (
+            "marcum_q(0.5, 8, next_down(8))",
+            marcum_q::marcum_q(0.5, 8.0, f64::from_bits(8.0_f64.to_bits() - 1)),
+            0.5000000000000003,
+        ),
+        (
+            "dq_db(100, 0.01, 20)",
+            marcum_q::dq_db(NonZeroU32::new(100).unwrap(), 0.01, 20.0),
+            -1.879841555125038e-14,
+        ),
+        (
+            "dq_db(130, 30, 30)",
+            marcum_q::dq_db(NonZeroU32::new(130).unwrap(), 30.0, 30.0),
+            -3.8952852880644494e-5,
+        ),
+    ]);
+}
+
+#[test]
+fn special_function_edge_regressions_from_0_2_4() {
+    check_f64_group(&[
+        (
+            "struve_h(0.75, 20)",
+            struve::struve_h(0.75, 20.0),
+            0.2218009298893288,
+        ),
+        (
+            "debye_function(2, 1.98, 1)",
+            debye::debye_function(2.0, 1.98, 1.0),
+            1.2125381621424713,
+        ),
+        (
+            "debye_function(2, 2.9999, 1)",
+            debye::debye_function(2.0, 2.9999, 1.0),
+            19997.787112795304,
+        ),
+        (
+            "parabolic_cylinder_d(0.996, 1.5)",
+            parabolic_cylinder::parabolic_cylinder_d(0.996, 1.5),
+            0.8539420145339839,
+        ),
+        (
+            "whittaker_w(0.495, 0, 0.1)",
+            whittaker::whittaker_w(0.495, 0.0, 0.1),
+            0.3042613312923499,
+        ),
+        (
+            "Cl_2(-1e-8)",
+            clausen::clausen(clausen::ClausenOrder::Two, -1e-8),
+            -1.9420680743952365e-7,
+        ),
+        (
+            "Cl_1(1e-15)",
+            clausen::clausen(clausen::ClausenOrder::One, 1e-15),
+            34.538776394910684,
+        ),
+        (
+            "struve_h(-2.49999999, 2)",
+            struve::struve_h(-2.49999999, 2.0),
+            0.22392451468171828,
+        ),
+        (
+            "struve_l(-2.49999999, 2)",
+            struve::struve_l(-2.49999999, 2.0),
+            0.397027077655734,
+        ),
+        (
+            "coulomb::f(-0.99999999, 0.5, 2)",
+            coulomb::f(-0.99999999, 0.5, 2.0),
+            1.0211202283468943,
+        ),
+        (
+            "coulomb::g(-0.99999999, 0.5, 2)",
+            coulomb::g(-0.99999999, 0.5, 2.0),
+            0.5322111963836332,
+        ),
+        (
+            "coulomb::f(-0.5, 0.5, 0.2)",
+            coulomb::f(-0.5, 0.5, 0.2),
+            0.19345099312043293,
+        ),
+        (
+            "coulomb::g(-0.5, 0.5, 0.2)",
+            coulomb::g(-0.5, 0.5, 0.2),
+            1.4546478654875734,
+        ),
+    ]);
+}
+
+#[test]
+fn complex_cosine_integral_regression_from_0_2_4() {
+    check_complex_group(&[(
+        "ci_complex(-i)",
+        clausen::ci_complex(Complex64::new(0.0, -1.0)),
+        Complex64::new(0.8378669409802082, -std::f64::consts::FRAC_PI_2),
+    )]);
 }
