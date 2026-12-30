@@ -342,7 +342,7 @@
 //! [`voigt`], [`parabolic_cylinder`], [`struve`], [`jahnke_emden`] and [`mathieu`]
 //! are re-exported from
 //! [`few_special_functions`](https://crates.io/crates/few_special_functions)
-//! 0.2.3, pinned exactly in the workspace manifest. They take `f64` (some also
+//! 0.2.4, pinned exactly in the workspace manifest. They take `f64` (some also
 //! `Complex64` from `num-complex` 0.4) and have no `Df64` form. Domain errors
 //! give NaN, as above. Each function that iterates also has a `*_checked` form
 //! that returns [`SpecialError`] when an iteration reaches its cap; the plain
@@ -353,25 +353,39 @@
 //! `voigt::voigt(x, y)` is the Voigt function `K(x, y) = Re w(x + iy)`, not the profile.
 //!
 //! These families are validated against mpmath in `few_special_functions`
-//! itself. Maximum relative errors measured there:
+//! itself. The figures below come from the 0.2.4 reference tables, generated
+//! with mpmath 1.3.0 at 50 digits in upstream release commit
+//! [`6c1af68`](https://github.com/MartinMikkelsen/few_special_functions/tree/6c1af68c67d01e1a915014a47d0aba5017baa6da).
+//! Maximum relative errors measured there:
 //!
 //! | Module | Functions | Points | Max relative error |
 //! | --- | --- | --- | --- |
 //! | [`fermi_dirac`] | `F_j(x)`, `F_j(x)/Γ(j+1)` | 323 | 8.1e-15 |
 //! | [`bose_einstein`] | `Γ(k+1) Li_{k+1}(e^η)`, `Li_{k+1}(e^η)` | 70, 110 | 1.1e-15 |
-//! | [`clausen`] | `Cl_n(θ)`, n = 1..=6 | 120 | 1.1e-14 |
-//! | [`debye`] | `D_n(β, x)` | 216 | 4.8e-16 |
-//! | [`coulomb`] | `F`, `G`, `H±` | 1092 | 4.7e-13 |
+//! | [`clausen`] | `Cl_n(θ)`, n = 1..=6 | 186 | 1.1e-14 |
+//! | [`clausen`] | `ci_complex` | 69 | 2.9e-15 |
+//! | [`debye`] | `D_n(β, x)` | 336 | 1.4e-15 |
+//! | [`debye`] | large-order `D_n(β, x)` | 112 | 7.2e-15 |
+//! | [`coulomb`] | `F`, `G`, `H±` | 1092 | 3.6e-13 |
+//! | [`coulomb`] | low-order `F`, `G`, including `ℓ ≈ -1` and `ℓ = -1/2` | 260 | 1.5e-13 |
+//! | [`coulomb`] | complex `H±`, `G` | 490 | 7.2e-14 |
 //! | [`coulomb`] | `phi_dot`, `psi`, `i` | 61 | 2.0e-10 (cancellation in Φ at ρ = 5; median 2e-14) |
-//! | [`whittaker`] | `M`, `W` and their `z`-derivatives | 1188 | 2.9e-13 |
-//! | [`marcum_q`] | `Q_μ(a, b)`, `dQ_M/db` | 392, 120 | 3.3e-14 |
+//! | [`coulomb`] | complex `psi`, `i` | 12 | 2.7e-14 |
+//! | [`whittaker`] | `M`, `dM/dz` | 1224 | 2.9e-13 |
+//! | [`whittaker`] | `W`, `dW/dz` | 1224 | 4.4e-13 |
+//! | [`whittaker`] | complex `M`, `W` | 6 | 4.7e-14 |
+//! | [`marcum_q`] | `Q_μ(a, b)` | 484 | 5.0e-14 |
+//! | [`marcum_q`] | `dQ_M/db` | 269 | 3.4e-13 |
 //! | [`dawson`] | `D(x)` | 27 | 9.5e-16 |
-//! | [`fresnel`](mod@fresnel) | `C(x)`, `S(x)` | 16 | 2.2e-12 |
+//! | [`fresnel`](mod@fresnel) | `C(x)`, `S(x)` | 40 | 7.1e-14 |
+//! | [`fresnel`](mod@fresnel) | complex `C`, `S`, `E` | 129 | 3.7e-14 |
 //! | [`voigt`] | `K(x, y)` | 400 | 1.2e-15 |
-//! | [`parabolic_cylinder`] | `U`, `V`, `D_ν` and derivatives | 176, 54 | 1.8e-13 |
+//! | [`parabolic_cylinder`] | `U`, `V` and derivatives | 188 | 1.8e-13 |
+//! | [`parabolic_cylinder`] | `D_ν` and derivative | 66 | 7.6e-15 |
 //! | [`parabolic_cylinder`] | `W` and its derivative | 48 | 4.6e-11 |
-//! | [`struve`] | `H_ν(x)`, `L_ν(x)` of real order | 162, 150 | 3.7e-13 (6.6e-14 for \|ν\| ≤ 50) |
-//! | [`struve`] | the same for `100 < \|ν\| ≤ 10000` | 50, 50 | 1.4e-11 |
+//! | [`struve`] | `H_ν(x)`, `L_ν(x)` of real order | 252 | 6.6e-14 |
+//! | [`struve`] | `H_ν(x)` for low positive order | 40 | 5.6e-14 |
+//! | [`struve`] | `H_ν(x)`, `L_ν(x)` for large order | 50, 50 | 3.7e-13 |
 //! | [`jahnke_emden`] | `Λ_ν(x)` and its derivative | 124 | 1.4e-13 |
 //! | [`mathieu`] | `a_m(q)`, `b_m(q)` (error / max(\|a\|, m², \|q\|)) | 936 | 6.7e-16 |
 //! | [`mathieu`] | `ce_m`, `se_m` (error / max(\|value\|, 1)) and derivatives | 936 | 9.5e-15, 2.4e-14 |
@@ -383,7 +397,10 @@
 //! [`struve::struve_l`], also exported as [`modstruve`].
 //!
 //! `tests/few_special_functions.rs` checks one mpmath value per family through
-//! these re-exports, and `tests/struve.rs` checks xsref's `struve_h` and
+//! these re-exports and 0.2.4 regressions for upstream issues #14, #15, #17,
+//! #18, #20, #22, #26 and #27. The regression cases include examples that
+//! failed with 0.2.3. Further Whittaker and Marcum-Q fixes still under upstream
+//! review are not included in 0.2.4. `tests/struve.rs` checks xsref's `struve_h` and
 //! `struve_l` tables (1,149 rows, `f64` only) to `1e-12` relative; measured
 //! maxima 7.6e-13 and 1.8e-13.
 //!
