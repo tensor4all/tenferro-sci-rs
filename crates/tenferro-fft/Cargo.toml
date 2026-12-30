@@ -73,6 +73,11 @@ name = "fft_ndim"
 path = "benches/fft_ndim.rs"
 harness = false
 
+[[bench]]
+name = "strided_width"
+path = "benches/strided_width.rs"
+harness = false
+
 [[example]]
 name = "cuda_fft"
 required-features = ["cuda"]
