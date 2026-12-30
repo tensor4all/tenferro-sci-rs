@@ -13,7 +13,8 @@ fn objective_history_matches_the_c_and_q_recursions() {
     assert!((state.history_q - 17.0 / 10.0).abs() < 2.0 * f64::EPSILON);
     assert!((state.history_c - 7.0 / 17.0).abs() < 2.0 * f64::EPSILON);
 
-    assert!(state.update_history(&cfg, 0.25));
+    // The objective history uses |f|, so the negative second nonzero value is significant.
+    assert!(state.update_history(&cfg, -0.25));
     assert!((state.history_q - 219.0 / 100.0).abs() < 2.0 * f64::EPSILON);
     assert!((state.history_c - 74.0 / 219.0).abs() < 2.0 * f64::EPSILON);
 }
@@ -115,6 +116,42 @@ fn i0_override_and_rejected_i1_probe_select_the_expected_trials() {
     };
     assert_eq!(x, &vec![0.1 + 0.2 * direction]);
     assert!(matches!(state.phase, Phase::Hager { .. }));
+}
+
+#[test]
+fn accepted_i1_probe_precedes_an_overflowing_quad_step_in_v2_and_v3() {
+    for (mode, probe_f) in [(CgDescentMode::V2, 1.0), (CgDescentMode::V3, 1.0 - 2e-11)] {
+        let cfg = CgDescentConfig::default()
+            .with_mode(mode)
+            .with_gradient_tolerances(0.0, 0.0)
+            .unwrap();
+        let mut ctx = ();
+        let mut state = CgDescentState::new(&cfg, &mut ctx, vec![0.0]);
+        let r = 1e-160;
+        state.f = 1.0;
+        state.history_c = 1.0;
+        state.grad = vec![-1e75];
+        state.direction = vec![1e75];
+        state.previous_alpha = Some(1e-159);
+        let trial_grad = vec![-8.5e74];
+        state.grad_trial.clone_from(&trial_grad);
+
+        assert!(matches!(
+            state.quad_initial(&cfg, &mut ctx, r, probe_f),
+            Err(HagerZhangReason::NonFiniteArithmetic)
+        ));
+        state.tell_probe(&cfg, &mut ctx, r, probe_f, &trial_grad, true);
+
+        assert_eq!(state.iterations, 1, "{mode:?} did not accept its I1 probe");
+        assert_eq!(state.f, probe_f, "{mode:?} did not keep the accepted value");
+        assert!(matches!(state.phase, Phase::Probe { .. }));
+        if mode == CgDescentMode::V3 {
+            assert!(
+                state.approximate_mode,
+                "V3 should switch after this tiny decrease"
+            );
+        }
+    }
 }
 
 fn accept_test_point(

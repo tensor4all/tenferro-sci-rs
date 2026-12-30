@@ -410,18 +410,6 @@ impl<V: Vector> CgDescentState<V> {
             self.fail_hager(HagerZhangReason::NonFiniteValue);
             return;
         }
-        let initial = match self.quad_initial(cfg, ctx, r, f) {
-            Ok(Some(alpha)) => alpha,
-            Ok(None) => cfg.psi2 * self.previous_alpha.unwrap_or(f64::NAN),
-            Err(reason) => {
-                self.fail_hager(reason);
-                return;
-            }
-        };
-        if !(initial.is_finite() && initial > 0.0) {
-            self.fail_hager(HagerZhangReason::NonFiniteArithmetic);
-            return;
-        }
         if !self.approximate_mode {
             match strong_wolfe(
                 cfg.line_search_config(),
@@ -439,6 +427,42 @@ impl<V: Vector> CgDescentState<V> {
                     return;
                 }
             }
+        } else {
+            let dphi0 = self.grad.dot(ctx, &self.direction);
+            let allowance = cfg.epsilon * self.history_c;
+            if !allowance.is_finite() {
+                self.fail_hager(HagerZhangReason::NonFiniteArithmetic);
+                return;
+            }
+            match HagerZhang::seed_acceptance(
+                cfg.line_search_config(),
+                self.f,
+                dphi0,
+                allowance,
+                seed,
+            ) {
+                Ok(Some(_)) => {
+                    self.accept(cfg, ctx, seed);
+                    return;
+                }
+                Ok(None) => {}
+                Err(reason) => {
+                    self.fail_hager(reason);
+                    return;
+                }
+            }
+        }
+        let initial = match self.quad_initial(cfg, ctx, r, f) {
+            Ok(Some(alpha)) => alpha,
+            Ok(None) => cfg.psi2 * self.previous_alpha.unwrap_or(f64::NAN),
+            Err(reason) => {
+                self.fail_hager(reason);
+                return;
+            }
+        };
+        if !(initial.is_finite() && initial > 0.0) {
+            self.fail_hager(HagerZhangReason::NonFiniteArithmetic);
+            return;
         }
         self.begin_search(cfg, ctx, initial, Some(seed));
     }

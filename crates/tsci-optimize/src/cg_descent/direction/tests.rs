@@ -320,6 +320,15 @@ fn exact_spd_line_minimizers_converge_within_the_dimension() {
                 beta_star.lo,
                 beta_star.hi,
             );
+            let compensated_descent = compensated_dot(&next_gradient, &next);
+            let compensated_norm_sq = compensated_dot(&next_gradient, &next_gradient);
+            let compensated_rhs = up(up(-0.875 * compensated_norm_sq) + tau);
+            assert!(
+                compensated_descent <= compensated_rhs,
+                "dimension {dimension}: compensated g.d <= -(7/8)||g||^2 + tau failed: lhs={compensated_descent} rhs={compensated_rhs} tau={tau} beta_hat={beta_hat} beta*=[{}, {}]",
+                beta_star.lo,
+                beta_star.hi,
+            );
 
             gradient = next_gradient;
             std::mem::swap(&mut direction, &mut next);

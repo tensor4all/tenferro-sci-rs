@@ -640,10 +640,50 @@ impl HagerZhang {
         cfg: &HagerZhangConfig,
         point: Point,
     ) -> Result<Option<HagerZhangReason>, HagerZhangReason> {
-        let decrease = point.phi - self.phi0;
-        let wolfe_rhs = cfg.delta * point.alpha * self.dphi0;
-        let slope_lower = cfg.sigma * self.dphi0;
-        let slope_upper = (2.0 * cfg.delta - 1.0) * self.dphi0;
+        Self::acceptance_with_threshold(cfg, self.phi0, self.dphi0, self.threshold, point)
+    }
+
+    pub(crate) fn seed_acceptance(
+        cfg: &HagerZhangConfig,
+        phi0: f64,
+        dphi0: f64,
+        error_allowance: f64,
+        point: Point,
+    ) -> Result<Option<HagerZhangReason>, HagerZhangReason> {
+        if !(phi0.is_finite() && dphi0.is_finite()) {
+            return Err(HagerZhangReason::NonFiniteValue);
+        }
+        if dphi0 >= 0.0 {
+            return Err(HagerZhangReason::NonDescent);
+        }
+        if !(error_allowance.is_finite() && error_allowance >= 0.0) {
+            return Err(HagerZhangReason::InvalidAllowance);
+        }
+        if !(point.alpha.is_finite()
+            && point.alpha > 0.0
+            && point.phi.is_finite()
+            && point.dphi.is_finite())
+        {
+            return Err(HagerZhangReason::NonFiniteValue);
+        }
+        let threshold = phi0 + error_allowance;
+        if !threshold.is_finite() {
+            return Err(HagerZhangReason::NonFiniteArithmetic);
+        }
+        Self::acceptance_with_threshold(cfg, phi0, dphi0, threshold, point)
+    }
+
+    fn acceptance_with_threshold(
+        cfg: &HagerZhangConfig,
+        phi0: f64,
+        dphi0: f64,
+        threshold: f64,
+        point: Point,
+    ) -> Result<Option<HagerZhangReason>, HagerZhangReason> {
+        let decrease = point.phi - phi0;
+        let wolfe_rhs = cfg.delta * point.alpha * dphi0;
+        let slope_lower = cfg.sigma * dphi0;
+        let slope_upper = (2.0 * cfg.delta - 1.0) * dphi0;
         if !(decrease.is_finite()
             && wolfe_rhs.is_finite()
             && slope_lower.is_finite()
@@ -654,7 +694,7 @@ impl HagerZhang {
         if decrease <= wolfe_rhs && point.dphi >= slope_lower {
             return Ok(Some(HagerZhangReason::T1));
         }
-        if slope_lower <= point.dphi && point.dphi <= slope_upper && point.phi <= self.threshold {
+        if slope_lower <= point.dphi && point.dphi <= slope_upper && point.phi <= threshold {
             return Ok(Some(HagerZhangReason::T2));
         }
         Ok(None)

@@ -1,3 +1,5 @@
+mod common;
+
 use tsci_optimize::linesearch::{scalar_search_hager_zhang, HagerZhangConfig, HagerZhangReason};
 
 fn run_quadratic(initial: f64) -> (f64, Vec<f64>, usize) {
@@ -84,4 +86,61 @@ fn invalid_starts_and_nonfinite_trials_have_typed_terminations() {
     let nonfinite = scalar_search_hager_zhang(|_| f64::NAN, |_| -1.0, 0.0, -1.0, 1.0, 0.0, &cfg);
     assert_eq!(nonfinite.reason, HagerZhangReason::NonFiniteValue);
     assert_eq!(nonfinite.evaluations, 1);
+}
+
+#[test]
+fn more_thuente_test_functions_have_accepted_hager_zhang_steps() {
+    let cfg = HagerZhangConfig::default();
+    for name in ["mt1", "mt2", "mt3", "mt4", "mt5", "mt6"] {
+        let (phi0, dphi0) = common::eval(name, &[], 0.0);
+        assert!(dphi0 < 0.0, "{name} must start in a descent direction");
+        let epsilon_k = 1e-6 * phi0.abs();
+        let mut phi_steps = Vec::new();
+        let mut dphi_steps = Vec::new();
+        let report = scalar_search_hager_zhang(
+            |alpha| {
+                phi_steps.push(alpha);
+                common::phi_of(name, &[], alpha)
+            },
+            |alpha| {
+                dphi_steps.push(alpha);
+                common::dphi_of(name, &[], alpha)
+            },
+            phi0,
+            dphi0,
+            1.0,
+            epsilon_k,
+            &cfg,
+        );
+        assert!(
+            matches!(report.reason, HagerZhangReason::T1 | HagerZhangReason::T2),
+            "{name}: expected an accepted Wolfe point, got {:?} after {} evaluations",
+            report.reason,
+            report.evaluations,
+        );
+        let point = report.point.expect("an accepted Hager–Zhang point");
+        let decrease = point.phi - phi0;
+        let t1 = decrease <= cfg.delta() * point.alpha * dphi0 && point.dphi >= cfg.sigma() * dphi0;
+        let t2 = cfg.sigma() * dphi0 <= point.dphi
+            && point.dphi <= (2.0 * cfg.delta() - 1.0) * dphi0
+            && point.phi <= phi0 + epsilon_k;
+        let accepted = match report.reason {
+            HagerZhangReason::T1 => t1,
+            HagerZhangReason::T2 => t2,
+            _ => false,
+        };
+        assert!(
+            accepted,
+            "{name}: returned point does not satisfy its acceptance test"
+        );
+        assert_eq!(
+            phi_steps, dphi_steps,
+            "{name}: φ and φ' trial traces differ"
+        );
+        assert_eq!(
+            report.evaluations,
+            phi_steps.len(),
+            "{name}: trial count differs"
+        );
+    }
 }

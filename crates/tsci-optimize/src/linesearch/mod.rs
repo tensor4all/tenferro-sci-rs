@@ -1,8 +1,12 @@
-//! Moré–Thuente strong-Wolfe line search.
+//! Scalar line searches: Moré–Thuente strong Wolfe and Hager–Zhang approximate Wolfe.
 //!
-//! Given a descent direction, i.e. a function φ(α) of the step α ≥ 0 with φ'(0) < 0, the search
-//! looks for a step satisfying the strong Wolfe conditions (Nocedal & Wright, *Numerical
-//! Optimization*, 2nd ed., §3.1; Moré & Thuente (1.1)–(1.2)):
+//! [`MoreThuente`] and [`scalar_search_wolfe1`] provide the MINPACK-2 search and SciPy-style
+//! scalar driver. [`HagerZhang`] and [`scalar_search_hager_zhang`] provide the independent
+//! Hager–Zhang search used by CG_DESCENT; SciPy has no counterpart for this algorithm.
+//!
+//! Given a descent direction, i.e. a function φ(α) of the step α ≥ 0 with φ'(0) < 0,
+//! [`MoreThuente`] looks for a step satisfying the strong Wolfe conditions (Nocedal & Wright,
+//! *Numerical Optimization*, 2nd ed., §3.1; Moré & Thuente (1.1)–(1.2)):
 //!
 //! ```text
 //! (1.1)  φ(α) ≤ φ(0) + μ α φ'(0)          sufficient decrease        (μ = ftol)
@@ -29,6 +33,11 @@
 //!   [`MoreThuenteConfig`] holds the validated parameters and is passed to every call.
 //! * [`scalar_search_wolfe1`] is the loop around it for closures, with the semantics of SciPy's
 //!   function of the same name.
+//! * [`HagerZhang`] is an ask/tell state machine and [`scalar_search_hager_zhang`] is its scalar
+//!   closure driver. It checks ordinary Wolfe acceptance (T1) and approximate Wolfe acceptance
+//!   (T2) at each trial; the caller supplies the value-error allowance `epsilon_k`. This
+//!   independent algorithm has no `scipy.optimize` counterpart. Its implementation and parameter
+//!   defaults follow the Hager–Zhang papers below.
 //!
 //! ```
 //! use tsci_optimize::linesearch::{MoreThuente, MoreThuenteConfig, Step};
@@ -55,6 +64,12 @@
 //!   University of Minnesota), through SciPy's translation `scipy/optimize/_dcsrch.py`.
 //! - J. Nocedal and S. J. Wright, *Numerical Optimization*, 2nd ed., Springer, 2006, §3.1
 //!   (the strong Wolfe conditions).
+//! - W. W. Hager and H. Zhang, “A New Conjugate Gradient Method with Guaranteed Descent and an
+//!   Efficient Line Search,” *SIAM Journal on Optimization* 16(1), 170–192 (2005),
+//!   [doi:10.1137/030601880](https://doi.org/10.1137/030601880).
+//! - W. W. Hager and H. Zhang, “Algorithm 851: CG_DESCENT, a Conjugate Gradient Method with
+//!   Guaranteed Descent,” *ACM Transactions on Mathematical Software* 32(1), 113–137 (2006),
+//!   [doi:10.1145/1132973.1132979](https://doi.org/10.1145/1132973.1132979).
 
 mod config;
 mod dcstep;
