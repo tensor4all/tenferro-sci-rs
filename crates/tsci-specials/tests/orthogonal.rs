@@ -181,48 +181,16 @@ const INT_TOL: [(&str, f64, f64, f64, f64, f64); 15] = [
     ("eval_hermitenorm", 1e-11, 1e-11, 1e-29, 100.0, 100.0),
 ];
 
-/// The Jacobi parameters `(alpha, beta)` of a Jacobi or shifted Jacobi row.
-fn jacobi_parameters(name: &str, a: &[f64]) -> Option<(f64, f64)> {
-    match name {
-        "eval_jacobi_int" => Some((a[1], a[2])),
-        "eval_sh_jacobi_int" => Some((a[1] - a[2], a[2] - 1.0)),
-        _ => None,
-    }
-}
-
-/// A documented limit of xsf's `f64` kernel at this row, with its reason
-/// (`docs/upstream-issues.md`); `None` where the kernel is accurate.
-///
-/// * Jacobi: xsf's recurrence divides by `alpha + 1`; at `alpha = -1` that is
-///   NaN unless `abs(beta) = 1` (a special case), and within 1e-6 of `-1` the
-///   difference form loses all digits.
-/// * Jacobi and generalized Laguerre: the result is `binom(n + alpha, n)` times a
-///   normalized recurrence; where that binomial coefficient overflows the product
-///   is not finite although the polynomial is.
-fn f64_limit(name: &str, a: &[f64]) -> Option<&'static str> {
-    if let Some((alpha, beta)) = jacobi_parameters(name, a) {
-        if alpha == -1.0 && beta.abs() != 1.0 {
-            return Some("alpha = -1 with abs(beta) != 1");
-        }
-        if alpha != -1.0 && (alpha + 1.0).abs() < 1e-6 {
-            return Some("alpha within 1e-6 of -1");
-        }
-    }
-    let alpha = match name {
-        "eval_genlaguerre_int" => Some(a[1]),
-        "eval_jacobi_int" => Some(a[1]),
-        _ => None,
-    };
-    if alpha.is_some_and(|alpha| tsci_specials::binom(a[0] + alpha, a[0]).is_infinite()) {
-        return Some("binom(n + alpha, n) overflows");
-    }
-    None
-}
-
-/// SciPy 1.16.3 predates xsf's fix for `alpha` next to -1 in `eval_genlaguerre`
-/// (gh-457), so the parity column is not compared there.
+/// Rows where SciPy 1.16.3 is accurate enough to compare with: not next to `alpha = -1`, where it
+/// predates xsf's fix of `eval_genlaguerre` (gh-457) and where the recurrence of `eval_jacobi`
+/// divides by `alpha + 1` (`docs/upstream-issues.md`).
 fn scipy_comparable(name: &str, a: &[f64]) -> bool {
-    !(name == "eval_genlaguerre_int" && (a[1] + 1.0).abs() < 1e-6)
+    let alpha = match name {
+        "eval_genlaguerre_int" | "eval_jacobi_int" => a[1],
+        "eval_sh_jacobi_int" => a[1] - a[2],
+        _ => return true,
+    };
+    (alpha + 1.0).abs() >= 1e-6
 }
 
 #[test]
@@ -234,13 +202,6 @@ fn integer_degree_f64_matches_mpmath_and_scipy() {
         for r in all.iter().filter(|r| r.is_f64()) {
             let a: Vec<f64> = r.args_as();
             let got = eval(name, &a);
-            if let Some(reason) = f64_limit(name, &a) {
-                // Where the normalization overflows the product is not finite.
-                if reason == "binom(n + alpha, n) overflows" {
-                    assert!(!got.is_finite(), "{name}{a:?}: {got:e}");
-                }
-                continue;
-            }
             checked += 1;
             // The error of the recurrence next to x = +-1 grows like n^2 eps.
             let tol_mp = f64::max(tol_mp, degree(r).powi(2) * f64::EPSILON / 2.0);
@@ -548,30 +509,14 @@ fn q_row(name: &str, r: &Row) -> (f64, f64, f64, f64) {
     (m, n, x.0 + x.1, one_minus_x2.abs())
 }
 
-/// The relative tolerance of an `f64` second-kind row: 1e-12 for `lqn` with `abs(x) > 1`. For
-/// `lqmn` with `1 < abs(x) <= 1.021` the error may grow like that of a forward recurrence,
-/// `exp(2 n acosh abs(x))`, and its backward recurrence starts `km = (40 + m + n) floor(-1 - 1.8 ln(abs(x) - 1))`
-/// terms above the order for `abs(x) <= 1.1`, leaving `exp(-2 km acosh abs(x))`.
+/// The relative tolerance of an `f64` second-kind row: `1e-12` for `abs(x) > 1`, `1e-9` for `abs(x) < 1`.
 fn q_f64_tolerance(name: &str, r: &Row) -> f64 {
-    let (m, n, x, _) = q_row(name, r);
-    let ax = x.abs();
-    if name.starts_with("lqn") && ax > 1.0 {
-        return 1e-12;
-    }
-    let acosh = if ax > 1.0 {
-        (ax + (ax * ax - 1.0).sqrt()).ln()
+    let (_, _, x, _) = q_row(name, r);
+    if x.abs() > 1.0 {
+        1e-12
     } else {
-        0.0
-    };
-    let mut tol = 1e-9;
-    if ax > 1.0 && ax <= 1.021 {
-        tol = f64::max(tol, 4.0 * f64::EPSILON * (2.0 * n * acosh).exp());
+        1e-9
     }
-    if name.starts_with("lqmn") && (1.0001..=1.1).contains(&ax) {
-        let km = (40.0 + m + n) * (-1.0 - 1.8 * (ax - 1.0).ln()).floor();
-        tol = f64::max(tol, 4.0 * (-2.0 * km * acosh).exp());
-    }
-    tol
 }
 
 /// The absolute floor of a second-kind row, as `floor` of `error`:
@@ -725,18 +670,6 @@ fn second_kind_at_the_endpoints() {
 /// value where the double-double recurrence has one.
 #[test]
 fn f64_limits_are_the_documented_ones() {
-    // eval_jacobi: the recurrence divides by alpha + 1.
-    assert!(tsci_specials::eval_jacobi_int(2, -1.0_f64, 0.5, -0.75).is_nan());
-    assert_eq!(
-        tsci_specials::eval_jacobi_int(2, -1.0 + 2.0_f64.powi(-52), 0.5_f64, -0.75),
-        0.0
-    );
-    // eval_jacobi and eval_genlaguerre: the normalization binom(n + alpha, n) overflows.
-    assert_eq!(
-        tsci_specials::eval_genlaguerre_int(1000, 1000.0_f64, 1000.0),
-        f64::INFINITY
-    );
-    assert!(tsci_specials::eval_jacobi_int(1000, 1000.0_f64, 0.0, -1.0).is_nan());
     // pmv: 1 + r cancels next to the zero of an odd polynomial.
     assert_eq!(
         tsci_specials::pmv(0.0_f64, 1.0, 1e-15),
@@ -832,9 +765,6 @@ fn overflow_is_a_signed_infinity_in_df64_and_xsfs_nan_in_f64() {
             f64::INFINITY
         );
         // a documented NaN of finite arguments stays NaN
-        assert!(tsci_specials::eval_jacobi_int(3, d(-1.5), d(-0.5), d(0.3))
-            .hi()
-            .is_nan());
         assert!(tsci_specials::eval_genlaguerre_int(2, d(-2.0), d(0.3))
             .hi()
             .is_nan());

@@ -88,6 +88,16 @@ pub(crate) mod sealed {
         /// `lhs (rows x k) * rhs (k x cols)`, all column-major.
         fn matmul(lhs: &[Self], rows: usize, k: usize, rhs: &[Self], cols: usize) -> Vec<Self>;
 
+        /// `lhs (rows x k) * rhs (k x cols)` into caller-supplied column-major `out`.
+        fn matmul_into(
+            lhs: &[Self],
+            rows: usize,
+            k: usize,
+            rhs: &[Self],
+            cols: usize,
+            out: &mut [Self],
+        );
+
         /// Singular values (non-increasing, `min(rows, cols)` of them) and the right singular vectors as the columns of a
         /// `cols x cols` column-major matrix (`V` of `A = U S V^H`). `rows` must be at least 1.
         fn svd_right(
@@ -246,6 +256,9 @@ impl sealed::Sealed for f64 {
     fn matmul(lhs: &[f64], rows: usize, k: usize, rhs: &[f64], cols: usize) -> Vec<f64> {
         linalg::matmul_generic::<f64>(lhs, rows, k, rhs, cols)
     }
+    fn matmul_into(lhs: &[f64], rows: usize, k: usize, rhs: &[f64], cols: usize, out: &mut [f64]) {
+        linalg::matmul_into_generic::<f64>(lhs, rows, k, rhs, cols, out);
+    }
     fn svd_right(
         a: &[f64],
         rows: usize,
@@ -272,6 +285,9 @@ impl sealed::Sealed for c64 {
 
     fn matmul(lhs: &[c64], rows: usize, k: usize, rhs: &[c64], cols: usize) -> Vec<c64> {
         linalg::matmul_generic::<c64>(lhs, rows, k, rhs, cols)
+    }
+    fn matmul_into(lhs: &[c64], rows: usize, k: usize, rhs: &[c64], cols: usize, out: &mut [c64]) {
+        linalg::matmul_into_generic::<c64>(lhs, rows, k, rhs, cols, out);
     }
     fn svd_right(
         a: &[c64],

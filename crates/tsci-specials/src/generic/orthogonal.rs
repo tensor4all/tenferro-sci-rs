@@ -22,17 +22,14 @@
 //! * SciPy's shifted Jacobi polynomial is `G_n(p, q, x) =
 //!   P_n^(p-q, q-1)(2x - 1) / C(2n + p - 1, n)`; the binomial coefficient is the
 //!   product `prod_(j=1..n) (n + p - 1 + j) / j`.
-//! * At `a = -1` the first coefficient of the Jacobi recurrence vanishes; the
-//!   relation `P_n^(-1,b)(x) = (n + b) / (2n) (x - 1) P_(n-1)^(1,b)(x)` (Szego,
-//!   Orthogonal Polynomials, 4.22.2) replaces it, and `P_n^(a,-1)(x) = (-1)^n
-//!   P_n^(-1,a)(-x)` handles `b = -1`.
 //!
-//! The Jacobi recurrence divides by `2 (j + 1)(j + a + b + 1)(2j + a + b)`;
-//! where that is zero (`a + b` a negative integer below `-1`) the result is
-//! not finite.
+//! The Gegenbauer recurrence is unstable for `a < -1/2`. Those parameters, all Jacobi polynomials,
+//! and in `f64` the Laguerre polynomials take [`orthogonal_integer`](super::orthogonal_integer).
 
-use super::{ldexp, mul};
-use crate::real::{k, Real};
+use super::jacobi_exact::{self, Arguments, Exact, WORK_MAX};
+use super::orthogonal_real::{normalized, product};
+use super::{ldexp, mul, orthogonal_integer};
+use crate::real::{k, Real, Strategy};
 
 /// Two consecutive terms `(a, b)` of a recurrence, with the common factor
 /// `2^e`.
@@ -54,6 +51,17 @@ impl<T: Real> Pair<T> {
         self.a = self.b;
         self.b = next;
         self.renorm();
+    }
+
+    /// Move the larger term to about `2^-200`.
+    fn shrink(&mut self) {
+        let big = self.a.abs().max(self.b.abs()).approx_f64();
+        if big.is_finite() && big != 0.0 {
+            let ex = big.log2().floor() as i32 + 200;
+            self.a = ldexp(self.a, -ex);
+            self.b = ldexp(self.b, -ex);
+            self.e += i64::from(ex);
+        }
     }
 
     /// Keep the larger term's exponent near zero.
@@ -79,12 +87,19 @@ pub(crate) struct Sc<T> {
 
 impl<T: Real> Sc<T> {
     pub(crate) fn value(self) -> T {
-        ldexp(self.m, self.e.clamp(-3000, 3000) as i32)
+        let v = ldexp(self.m, self.e.clamp(-3000, 3000) as i32);
+        if v.is_nan() && self.m.approx_f64().is_finite() {
+            // `Df64` beyond the range of `f64`
+            let sign = 1.0_f64.copysign(self.m.approx_f64());
+            return k::<T>(sign) * T::infinity();
+        }
+        v
     }
 }
 
-/// `p_n` of the recurrence `p_(j+1) = step(j, p_(j-1), p_j)` from `p_0`, `p_1`.
-fn recur<T: Real>(n: i64, p0: T, p1: T, step: impl Fn(T, T, T) -> T) -> Sc<T> {
+/// `p_n` of the recurrence `p_(j+1) = step(j, p_(j-1), p_j)` from `p_0`, `p_1`. The coefficients in
+/// `step` must be finite; their products with the terms may overflow.
+pub(crate) fn recur<T: Real>(n: i64, p0: T, p1: T, step: impl Fn(T, T, T) -> T) -> Sc<T> {
     if n == 0 {
         return Sc { m: p0, e: 0 };
     }
@@ -93,7 +108,13 @@ fn recur<T: Real>(n: i64, p0: T, p1: T, step: impl Fn(T, T, T) -> T) -> Sc<T> {
     }
     let mut s = Pair::new(p0, p1);
     for j in 1..n {
-        let next = step(k::<T>(j as f64), s.a, s.b);
+        let j = k::<T>(j as f64);
+        let mut next = step(j, s.a, s.b);
+        if !next.approx_f64().is_finite() {
+            // A product with a coefficient near the largest number: make the terms smaller.
+            s.shrink();
+            next = step(j, s.a, s.b);
+        }
         s.push(next);
     }
     Sc { m: s.b, e: s.e }
@@ -103,78 +124,131 @@ fn two<T: Real>() -> T {
     k::<T>(2.0)
 }
 
-/// `P_n^(α,β)(x)` as a scaled value, `n >= 0`.
-fn jacobi_scaled<T: Real>(n: i64, alpha: T, beta: T, x: T) -> Sc<T> {
-    let one = T::one();
-    if n == 0 {
-        return Sc { m: one, e: 0 };
+/// `x`, with `+0` for `-0`, which a factor that vanishes may give.
+fn positive_zero<T: Real>(x: T) -> T {
+    if x == T::zero() {
+        T::zero()
+    } else {
+        x
     }
-    // Where the first coefficient of the recurrence vanishes (DLMF 18.9.2 at
-    // alpha = -1) or the weight has a singular endpoint.
-    if alpha == -one {
-        let q = jacobi_scaled(n - 1, one, beta, x);
-        let f = (k::<T>(n as f64) + beta) / (two::<T>() * k::<T>(n as f64)) * (x - one);
-        return Sc {
-            m: mul(f, q.m),
-            e: q.e,
-        };
-    }
-    if beta == -one {
-        let q = jacobi_scaled(n, beta, alpha, -x);
-        return Sc {
-            m: if n % 2 == 0 { q.m } else { -q.m },
-            e: q.e,
-        };
-    }
-    let a1 = alpha + one;
-    let p1 = (two::<T>() * a1 + (alpha + beta + two::<T>()) * (x - one)) / two::<T>();
-    let ab = alpha + beta;
-    let a2b2 = (alpha - beta) * ab;
-    recur(n, one, p1, |j, pm, p| {
-        let t = two::<T>() * j + ab;
-        let den = two::<T>() * (j + one) * (j + ab + one) * t;
-        let num_p = (t + one) * ((t + two::<T>()) * t * x + a2b2);
-        let num_m = two::<T>() * (j + alpha) * (j + beta) * (t + two::<T>());
-        (mul(num_p, p) - mul(num_m, pm)) / den
-    })
 }
+
+/// The binary logarithm of an error that does not change a rounded `f64` or low word.
+const SMALLEST: f64 = -1085.0;
 
 /// `P_n^(α,β)(x)`.
 pub(crate) fn jacobi<T: Real>(n: i64, alpha: T, beta: T, x: T) -> T {
-    let r = jacobi_scaled(n, alpha, beta, x).value();
-    resolve(r, x, n, |xb| jacobi_scaled(n, alpha, beta, xb).value())
-}
-
-/// `C(2n + p - 1, n) = prod_(j=1..n) (n + p - 1 + j) / j`, as a scaled value.
-fn binom_2n<T: Real>(n: i64, p: T) -> Sc<T> {
-    let mut s = Sc { m: T::one(), e: 0 };
-    let base = k::<T>(n as f64) + p - T::one();
-    for j in 1..=n {
-        let jf = k::<T>(j as f64);
-        s.m = mul(s.m, (base + jf) / jf);
-        let big = s.m.abs().approx_f64();
-        if big.is_finite() && big != 0.0 && !(2.0_f64.powi(-200)..=2.0_f64.powi(200)).contains(&big)
-        {
-            let ex = big.log2().floor() as i64;
-            s.m = ldexp(s.m, (-ex) as i32);
-            s.e += ex;
+    let arguments = [alpha, beta, x];
+    let near = jacobi_exact::may_apply(n, alpha, beta)
+        && arguments.into_iter().any(jacobi_exact::has_offset)
+        && jacobi_exact::finite(&arguments);
+    let exact = |work: &mut f64| {
+        let e = exact_arguments(alpha, beta, x);
+        positive_zero(jacobi_exact::jacobi::<T>(n, &e, SMALLEST, work).value())
+    };
+    let mut work = WORK_MAX;
+    if n >= 1 && jacobi_exact::extreme(&arguments) {
+        let r = exact(&mut work);
+        if !r.is_nan() {
+            return r;
         }
     }
-    s
+    let q = orthogonal_integer::Parameters::new(alpha, beta);
+    let r = if near {
+        positive_zero(jacobi_next_to_integer(n, alpha, beta, x, q, &mut work).value())
+    } else {
+        let eval = |x: T| {
+            let (z, w) = super::orthogonal_real::halves(x);
+            positive_zero(orthogonal_integer::jacobi(n, q, x, z, w).value())
+        };
+        resolve(eval(x), x, n, eval)
+    };
+    confirmed(r, &arguments, || exact(&mut work))
+}
+
+/// `r`, or the value of `exact` if `r` is not finite, which may be the overflow of a term, and `exact` has one.
+fn confirmed<T: Real>(r: T, arguments: &[T], exact: impl FnOnce() -> T) -> T {
+    if r.approx_f64().is_finite() || !jacobi_exact::finite(arguments) {
+        return r;
+    }
+    let v = exact();
+    if v.is_nan() {
+        r
+    } else {
+        v
+    }
+}
+
+fn exact_arguments<T: Real>(alpha: T, beta: T, x: T) -> Arguments {
+    let (x, one) = (Exact::of(x), Exact::word(1.0));
+    Arguments {
+        alpha: Exact::of(alpha),
+        beta: Exact::of(beta),
+        z2: x.minus(&one),
+        w2: x.plus(&one),
+    }
+}
+
+/// [`jacobi`] by [`orthogonal_integer::jacobi_with_offsets`].
+fn jacobi_next_to_integer<T: Real>(
+    n: i64,
+    alpha: T,
+    beta: T,
+    x: T,
+    q: orthogonal_integer::Parameters<T>,
+    work: &mut f64,
+) -> Sc<T> {
+    let e = exact_arguments(alpha, beta, x);
+    let (z, w) = super::orthogonal_real::halves(x);
+    orthogonal_integer::jacobi_with_offsets(n, e, q, (x, z, w), SMALLEST, work)
 }
 
 /// The shifted Jacobi polynomial `G_n(p, q, x) = P_n^(p-q, q-1)(2x - 1) / C(2n + p - 1, n)`.
 pub(crate) fn sh_jacobi<T: Real>(n: i64, p: T, q: T, x: T) -> T {
-    let (alpha, beta, y) = (p - q, q - T::one(), two::<T>() * x - T::one());
-    let num = jacobi_scaled(n, alpha, beta, y);
+    let (one, nt) = (T::one(), k::<T>(n as f64));
+    let den = super::orthogonal_real::binom_degree(nt, nt + p);
+    let arguments = [p, q, x];
+    // The offset of `p - q` may be the rounding error of this difference.
+    let near = jacobi_exact::may_apply(n, p - q, q - one)
+        && !arguments.into_iter().all(jacobi_exact::multiple_of_half)
+        && jacobi_exact::finite(&arguments);
+    let parameters = orthogonal_integer::Parameters::shifted(p, q);
+    let y = two::<T>() * x - one;
+    let exact_arguments = || {
+        let (p, q, x) = (Exact::of(p), Exact::of(q), Exact::of(x));
+        // `y - 1` and `y + 1`
+        let w2 = x.plus(&x);
+        Arguments {
+            alpha: p.minus(&q),
+            beta: q.minus(&Exact::word(1.0)),
+            z2: w2.minus(&Exact::word(2.0)),
+            w2,
+        }
+    };
+    // Relative to the divisor, which may be 0.
+    let size = normalized(den).m.approx_f64().abs().log2() + normalized(den).e as f64;
+    let smallest = SMALLEST + size.max(-3000.0);
+    let mut work = WORK_MAX;
+    let exact = |work: &mut f64| jacobi_exact::jacobi(n, &exact_arguments(), smallest, work);
+    let nan = Sc { m: T::nan(), e: 0 };
+    let mut num = if n >= 1 && jacobi_exact::extreme(&arguments) {
+        exact(&mut work)
+    } else {
+        nan
+    };
     if num.m.is_nan() {
-        // an overflow inside the recurrence: the infinity of the numerator
-        return jacobi(n, alpha, beta, y) / binom_2n(n, p).value();
+        num = if near {
+            let (e, xzw) = (exact_arguments(), (y, one - x, x));
+            orthogonal_integer::jacobi_with_offsets(n, e, parameters, xzw, smallest, &mut work)
+        } else {
+            orthogonal_integer::jacobi(n, parameters, y, one - x, x)
+        };
     }
-    let den = binom_2n(n, p);
-    let r = super::div(num.m, den.m);
+    if !num.m.approx_f64().is_finite() && jacobi_exact::finite(&arguments) {
+        num = exact(&mut work);
+    }
     Sc {
-        m: r,
+        m: super::div(num.m, den.m),
         e: num.e - den.e,
     }
     .value()
@@ -185,11 +259,60 @@ pub(crate) fn gegenbauer<T: Real>(n: i64, alpha: T, x: T) -> T {
     if alpha == T::zero() || n < 0 {
         return T::zero();
     }
+    let mut work = WORK_MAX;
+    let mut exact =
+        || positive_zero(jacobi_exact::gegenbauer(n, alpha, x, SMALLEST, &mut work).value());
+    if n >= 1 && jacobi_exact::extreme(&[alpha, x]) {
+        let r = exact();
+        if !r.is_nan() {
+            return r;
+        }
+    }
+    confirmed(gegenbauer_inexact(n, alpha, x), &[alpha, x], exact)
+}
+
+/// [`gegenbauer`] for `alpha != 0`, `n >= 0` in floating-point arithmetic.
+fn gegenbauer_inexact<T: Real>(n: i64, alpha: T, x: T) -> T {
+    if let Some(r) = orthogonal_integer::gegenbauer_largest(n, alpha, x) {
+        return r.value();
+    }
+    let a2 = two::<T>() * alpha;
+    // For a large `-α` the polynomial is the dominant solution of the recurrence, and the methods for
+    // `α <= -1/2` would need steps of the size `1 / α`.
+    let dominant = a2.approx_f64() < -1e3_f64.max(4.0 * n as f64);
+    if n >= 2 && a2 <= -T::one() && !dominant && x.abs().approx_f64() < 2.0_f64.powi(500) {
+        let r = orthogonal_integer::gegenbauer(n, alpha, x.abs());
+        let r = positive_zero(r);
+        return if x < T::zero() && n % 2 != 0 { -r } else { r };
+    }
+    if n >= 1 && alpha.abs().approx_f64() < 2.0_f64.powi(-200) {
+        // `2 α / n T_n(x)` to a relative error of order `α`; the recurrence would start from numbers
+        // without a low word.
+        let factor = ldexp(alpha, 900) * two::<T>() / k::<T>(n as f64);
+        let factor = normalized(Sc { m: factor, e: -900 });
+        let eval = |x: T| product(factor, normalized(chebyt_scaled(n, x))).value();
+        return resolve(eval(x), x, n, eval);
+    }
+    let (xf, size) = (x.abs().approx_f64(), n as f64 + alpha.abs().approx_f64());
+    if n >= 1 && xf < 2.0_f64.powi(-300) && xf * size < 2.0_f64.powi(-60) {
+        // The products of the recurrence would lose the low word.
+        return orthogonal_integer::gegenbauer_from_zero(n, alpha, x).value();
+    }
+    if n >= 1 && xf > 1.0 && xf * size > 2.0_f64.powi(500) {
+        // The recurrence of `C_j / x^j`, whose coefficients are finite.
+        let y = super::div(T::one(), x);
+        let y2 = mul(y, y);
+        let q = recur(n, T::one(), two::<T>() * alpha, |j, pm, p| {
+            let back = mul((j - T::one()) + two::<T>() * alpha, y2);
+            (mul(two::<T>() * (j + alpha), p) - mul(back, pm)) / (j + T::one())
+        });
+        return orthogonal_integer::times_power(q, x, n).value();
+    }
     let eval = |x: T| {
         let one = T::one();
         recur(n, one, two::<T>() * alpha * x, |j, pm, p| {
             let a = mul(two::<T>() * (j + alpha), x);
-            (mul(a, p) - mul(j + two::<T>() * alpha - one, pm)) / (j + one)
+            (mul(a, p) - mul((j - one) + two::<T>() * alpha, pm)) / (j + one)
         })
         .value()
     };
@@ -210,10 +333,15 @@ pub(crate) fn legendre<T: Real>(n: i64, x: T) -> T {
     resolve(eval(x), x, n, eval)
 }
 
+/// `T_n(x)` for `n >= 0` as a scaled value.
+fn chebyt_scaled<T: Real>(n: i64, x: T) -> Sc<T> {
+    recur(n, T::one(), x, |_, pm, p| mul(two::<T>() * x, p) - pm)
+}
+
 /// `T_n(x)`, with `T_(-n) = T_n`.
 pub(crate) fn chebyt<T: Real>(n: i64, x: T) -> T {
     let n = n.abs();
-    let eval = |x: T| recur(n, T::one(), x, |_, pm, p| mul(two::<T>() * x, p) - pm).value();
+    let eval = |x: T| chebyt_scaled(n, x).value();
     resolve(eval(x), x, n, eval)
 }
 
@@ -270,6 +398,10 @@ pub(crate) fn genlaguerre<T: Real>(n: i64, alpha: T, x: T) -> T {
     }
     if n < 0 {
         return T::zero();
+    }
+    if T::STRATEGY == Strategy::F64Kernels {
+        let eval = |x: T| orthogonal_integer::genlaguerre(n, alpha, x);
+        return resolve(eval(x), x, n, eval);
     }
     let eval = |x: T| {
         recur(n, one, one + alpha - x, |j, pm, p| {

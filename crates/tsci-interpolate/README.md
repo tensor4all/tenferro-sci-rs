@@ -47,7 +47,9 @@ come from `colmat`'s banded LU, one axis at a time.
 `ChebyshevSeries` approximates a smooth function on an interval `[a, b]`, for real, complex or batched values. `fit` doubles
 the grid of Chebyshev points until the coefficients have decayed (chebfun's rule) and cuts the tail; `interpolate` and
 `from_values` use a fixed degree. The series gives values, derivatives, the antiderivative, the integral and, for real
-series, the roots in the interval. Three limits to know: the tolerance is not an error bound, a peak narrower than the grid
+series, the roots in the interval. `ChebyshevSeriesNd` provides fixed-degree tensor-product Chebyshev interpolation on a
+box `[a_1, b_1] x ... x [a_d, b_d]` with values and gradients in one pass (row-major `[n_1 + 1, ..., n_d + 1, batch...]`).
+Three limits to know: the tolerance of `ChebyshevSeries::fit` is not an error bound, a peak narrower than the grid
 can be missed (raise `min_degree`), and `real_roots` may return a double root as nothing or as two close roots, depending on
 rounding (`complex_roots` always shows both). SciPy has no counterpart.
 

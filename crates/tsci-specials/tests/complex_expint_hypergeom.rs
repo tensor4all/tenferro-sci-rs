@@ -446,7 +446,7 @@ fn generated_switch_cut_and_transformation_probes() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 328, "missing boundary probes");
+    assert_eq!(checked, 341, "missing boundary probes");
 }
 
 #[test]
@@ -1040,4 +1040,64 @@ xsf_complex_cases! {
     xsf_hyp1f1_one_two_near_zero_test => xsf_hyp1f1_one_two_near_zero,
     xsf_shichi_negative_real_axis_test => xsf_shichi_negative_real_axis,
     xsf_sici_imaginary_axis_test => xsf_sici_imaginary_axis,
+}
+
+/// Parameters in the hundreds and thousands (#353): terms that rise again after they fell below the last
+/// digit of the sum, factors out of range, and gamma factors that cancel. Against Arb, from the
+/// defining function and from Euler's transformation of it, or from the sum of 60,000 terms.
+#[test]
+fn hyp2f1_sums_every_term_that_counts() {
+    #[rustfmt::skip]
+    let points = [
+        // The terms grow to 1e438 after the sum has converged; they cancel again.
+        ([2.25, -6598.25, -1747.5, 0.125, 0.0625], 2.002130731297915, 2.781642141866342),
+        ([-415.5, 0.1875, 734.5, 1.5625, -2.5], 0.8452412942685598, 0.1026743166589105),
+        ([-268.75, 17.4375, 2206.5, -3.75, -0.625], -14192.373944046272, 19834.614119928494),
+        ([628.25, 1282.0625, 1481.75, -0.3125, 3.3125], -5.205978479591153e-306, -1.771607878717948e-305),
+        ([339.8125, 405.1875, 0.625, -1.0, 7.125], -1.707986905452306e-253, -5.21805221446887e-253),
+        // One factor underflows, and its term is negligible.
+        ([3250.9375, -0.5, -2.125, 4.1875, 3.125], -64.15165192109528, 193.2549473486055),
+        // `a` one ulp below -1 and -2: the ratio of the terms falls below 1 and rises again, and the
+        // reflection of the gamma function needs the distance to the pole.
+        ([-1.0 - f64::EPSILON, -15000.5, 10000.0, -0.99, 0.0], 6.902235662775622e187, 0.0),
+        ([-1.0 - f64::EPSILON, 25000.5, 10000.0, 0.5, 0.0], 1.9678636446521027e198, 0.0),
+        ([-2.0 - 2.0 * f64::EPSILON, 58.65625, -56.359375, 0.9921875, 0.65625], 6.383681738383291e38, 3.112716245417021e39),
+        // An integer `c - a - b` or `a - b`, with gamma factors that underflow, overflow or cancel.
+        ([180.25, -150.25, 30.0, 0.99, 0.0], 6.984502230855558e-35, 0.0),
+        ([-58.75, 231.5, 163.75, 0.984375, 0.0], -5.513079804263249e-52, 0.0),
+        ([51.0, 178.0, 232.0, 1.0, 0.0625], 2.574623632081835e37, 2.1915919666541455e37),
+        ([245.75, 184.0, 446.75, 0.703125, 0.625], -4.597089996381382e22, 5.626839515922869e22),
+        ([-136.5, -158.5, 95.75, -1.0625, -1.375], 6.62552477021664e30, -2.6086550565535354e31),
+        ([133.5, 151.5, 158.0, -5.5, -2.8125], -1.9285613906199677e-110, -2.7232582535687204e-111),
+    ];
+    for ([a, b, c, x, y], re, im) in points {
+        let got = complex::hyp2f1(a, b, c, Complex::new(x, y));
+        // Relative to the modulus, which the subnormal range of a square would spoil.
+        let size = f64::max(f64::abs(re), f64::abs(im));
+        let error = f64::max((got.re - re).abs(), (got.im - im).abs()) / size;
+        assert!(
+            error < 1e-11,
+            "2F1({a}, {b}; {c}; {x}{y:+}i) = {got:?}: {error:e}"
+        );
+    }
+}
+
+/// No method keeps the digits, with a parameter above the 2,000 of the continuation: NaN, not the sum
+/// that is left (#353). The value is about 8e294, and the sum stopped at 4.4.
+#[test]
+fn hyp2f1_is_nan_where_no_method_keeps_the_digits() {
+    fn check<T: Real>() {
+        let t = |v| T::from_dd(v, 0.0);
+        let z = Complex::new(t(1.4375), t(0.5625));
+        let value = complex::hyp2f1(t(-0.25), t(2000.375), t(-0.4375), z);
+        assert!(value.re.is_nan() && value.im.is_nan(), "{value:?}");
+        // About 2.9e1098. The sum stopped where its modulus overflowed, with both components finite.
+        let z = Complex::new(t(9.265833548462112), t(-1.9384434552949206));
+        let (a, b, c) = (56.6311181399131, 33.99291343026333, -19206.422580699695);
+        let value = complex::hyp2f1(t(a), t(b), t(c), z);
+        assert!(!value.re.is_finite(), "{value:?}");
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
 }

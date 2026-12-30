@@ -158,17 +158,110 @@ impl<T: Scalar> PPoly<T> {
     /// assert_eq!(p.eval(&[0.0, 0.5, 1.0]), vec![1.0, 2.0, 3.0]);
     /// ```
     pub fn eval(&self, query: &[f64]) -> Vec<T> {
-        let mut output = Vec::with_capacity(query.len().saturating_mul(self.batch_len));
+        if self.batch_len == 0 || query.is_empty() {
+            return Vec::new();
+        }
+        if self.ascending && self.batch_len == 1 && self.extrapolate != Extrapolate::Periodic {
+            return self.eval_scalar_asc(query);
+        }
+        if query.len() == 1 {
+            return self.eval_single(query);
+        }
+        if self.batch_len > 1 {
+            return self.eval_multi(query);
+        }
+        self.eval_fallback_scalar(query)
+    }
+
+    #[inline]
+    fn eval_single(&self, query: &[f64]) -> Vec<T> {
+        let batch_len = self.batch_len;
+        let x = self.prepare_query(query[0]);
+        let Some(interval) = self.interval_index(x) else {
+            return vec![T::from_real(f64::NAN); batch_len];
+        };
+        let stride = (self.knots.len() - 1) * batch_len;
+        let dx = T::from_real(x - self.knots[interval]);
+        let mut output = Vec::with_capacity(batch_len);
+        self.eval_interval_strided(interval, stride, dx, &mut output);
+        if output.iter().any(|value| !value.is_finite()) {
+            self.recover_eval_overflow(query, &mut output);
+        }
+        output
+    }
+
+    #[inline(never)]
+    fn eval_fallback_scalar(&self, query: &[f64]) -> Vec<T> {
+        let mut output = Vec::with_capacity(query.len());
         for &value in query {
             let x = self.prepare_query(value);
             let Some(interval) = self.interval_index(x) else {
-                output.extend(std::iter::repeat_n(T::from_real(f64::NAN), self.batch_len));
+                output.push(T::from_real(f64::NAN));
                 continue;
             };
             let dx = x - self.knots[interval];
-            for batch in 0..self.batch_len {
-                output.push(self.eval_interval(interval, batch, dx));
+            output.push(self.eval_interval(interval, 0, dx));
+        }
+        if output.iter().any(|value| !value.is_finite()) {
+            self.recover_eval_overflow(query, &mut output);
+        }
+        output
+    }
+
+    #[inline(never)]
+    fn eval_multi(&self, query: &[f64]) -> Vec<T> {
+        let intervals = self.knots.len() - 1;
+        let batch_len = self.batch_len;
+        let stride = intervals * batch_len;
+        let mut output = Vec::with_capacity(query.len().saturating_mul(batch_len));
+        for &value in query {
+            let x = self.prepare_query(value);
+            let Some(interval) = self.interval_index(x) else {
+                output.extend(std::iter::repeat_n(T::from_real(f64::NAN), batch_len));
+                continue;
+            };
+            let dx = T::from_real(x - self.knots[interval]);
+            self.eval_interval_strided(interval, stride, dx, &mut output);
+        }
+        if output.iter().any(|value| !value.is_finite()) {
+            self.recover_eval_overflow(query, &mut output);
+        }
+        output
+    }
+
+    #[inline(always)]
+    fn eval_interval_strided(&self, interval: usize, stride: usize, dx: T, output: &mut Vec<T>) {
+        let batch_len = self.batch_len;
+        let base = interval * batch_len;
+        for batch in 0..batch_len {
+            let idx = base + batch;
+            let mut acc = self.coefficients[idx];
+            for row in 1..=self.degree {
+                acc = acc * dx + self.coefficients[row * stride + idx];
             }
+            output.push(acc);
+        }
+    }
+
+    #[inline(never)]
+    fn eval_scalar_asc(&self, query: &[f64]) -> Vec<T> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let mut output = Vec::with_capacity(query.len());
+        let intervals = self.knots.len() - 1;
+        let disabled = self.extrapolate == Extrapolate::Disabled;
+        let cubic = self.degree == 3;
+        let use_hint = intervals >= 16 && query.len() >= 4;
+        match (disabled, cubic, use_hint) {
+            (false, true, true) => self.eval_fast_asc::<false, true, true>(query, &mut output),
+            (false, true, false) => self.eval_fast_asc::<false, true, false>(query, &mut output),
+            (false, false, true) => self.eval_fast_asc::<false, false, true>(query, &mut output),
+            (false, false, false) => self.eval_fast_asc::<false, false, false>(query, &mut output),
+            (true, true, true) => self.eval_fast_asc::<true, true, true>(query, &mut output),
+            (true, true, false) => self.eval_fast_asc::<true, true, false>(query, &mut output),
+            (true, false, true) => self.eval_fast_asc::<true, false, true>(query, &mut output),
+            (true, false, false) => self.eval_fast_asc::<true, false, false>(query, &mut output),
         }
         if output.iter().any(|value| !value.is_finite()) {
             self.recover_eval_overflow(query, &mut output);
@@ -332,6 +425,102 @@ impl<T: Scalar> PPoly<T> {
         } else {
             first - offset
         }
+    }
+
+    fn eval_fast_asc<const DISABLED: bool, const CUBIC: bool, const HINT: bool>(
+        &self,
+        query: &[f64],
+        output: &mut Vec<T>,
+    ) {
+        let knots = &self.knots;
+        let coeffs = &self.coefficients;
+        let intervals = knots.len() - 1;
+        let k_first = knots[0];
+        let k_last = knots[intervals];
+        let k = if CUBIC { 4 } else { self.degree + 1 };
+        let nan = T::from_real(f64::NAN);
+        let mut prev = 0usize;
+        let mut budget = 2i8;
+        let mut cooldown = 1u8;
+        for &x in query {
+            if DISABLED {
+                if !(x >= k_first && x <= k_last) {
+                    output.push(nan);
+                    continue;
+                }
+            } else if x.is_nan() {
+                output.push(nan);
+                continue;
+            }
+            let interval = if HINT {
+                let try_hint = if cooldown > 0 {
+                    cooldown -= 1;
+                    false
+                } else {
+                    true
+                };
+                if try_hint {
+                    if let Some(hit) = Self::hint_interval_asc(knots, intervals, x, prev) {
+                        budget = (budget + 1).min(8);
+                        hit
+                    } else {
+                        budget -= 2;
+                        if budget <= 0 {
+                            budget = 2;
+                            cooldown = 63;
+                        }
+                        let insertion = knots.partition_point(|&knot| knot <= x);
+                        insertion.saturating_sub(1).min(intervals - 1)
+                    }
+                } else {
+                    let insertion = knots.partition_point(|&knot| knot <= x);
+                    insertion.saturating_sub(1).min(intervals - 1)
+                }
+            } else {
+                let insertion = knots.partition_point(|&knot| knot <= x);
+                insertion.saturating_sub(1).min(intervals - 1)
+            };
+            prev = interval;
+            let dx_scalar = T::from_real(x - knots[interval]);
+            let value = if CUBIC {
+                let c0 = coeffs[interval];
+                let c1 = coeffs[intervals + interval];
+                let c2 = coeffs[2 * intervals + interval];
+                let c3 = coeffs[3 * intervals + interval];
+                ((c0 * dx_scalar + c1) * dx_scalar + c2) * dx_scalar + c3
+            } else {
+                let mut acc = coeffs[interval];
+                for row in 1..k {
+                    acc = acc * dx_scalar + coeffs[row * intervals + interval];
+                }
+                acc
+            };
+            output.push(value);
+        }
+    }
+
+    #[inline(always)]
+    fn hint_interval_asc(
+        knots: &[f64],
+        intervals: usize,
+        query: f64,
+        prev: usize,
+    ) -> Option<usize> {
+        if prev + 1 < intervals {
+            let k0 = knots[prev];
+            let k2 = knots[prev + 2];
+            if (query >= k0) & (query < k2) {
+                let k1 = knots[prev + 1];
+                if query < k1 {
+                    return Some(prev);
+                } else if k1 < k2 {
+                    return Some(prev + 1);
+                }
+            }
+        } else if (query >= knots[prev]) & (query < knots[prev + 1]) {
+            return Some(prev);
+        }
+        None
     }
 
     fn interval_index(&self, query: f64) -> Option<usize> {

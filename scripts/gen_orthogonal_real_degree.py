@@ -20,8 +20,9 @@ Tolerance, stated in the documentation of the functions: an error of at most
 effect of rounding them), `eps` = 2^-52 for f64 and 2^-104 for Df64. An
 integer-valued degree has no derivative in the degree here and takes the
 integer-degree functions, whose f64 kernels are less accurate: 1e-12 times
-`|f| + kappa` is allowed in f64. At the end `x = -1` the derivative in `x` does
-not exist and is left out of `kappa`. For `x > 1` the path from 1 to `x` has the
+`|f| + kappa` is allowed in f64. For `x` the distance from the nearer end of the
+interval replaces `|x|` where it is smaller, because the implementation has it
+exactly; an end itself is exact. For `x > 1` the path from 1 to `x` has the
 length `ln x`, and `|f|` counts `1 + ln x` times.
 
 Columns: function, a0, a1, a2, a3 (unused empty; `hi|lo` for a double-double
@@ -84,6 +85,8 @@ FUNCTIONS = {
 }
 
 # Argument of the base polynomial.
+# The upper end of the interval where it is not 1; the lower one is minus that, or 0 (shifted).
+END = {"eval_chebyc": 2, "eval_chebys": 2}
 BASE_X = {
     "eval_chebyc": lambda x: x / 2,
     "eval_chebys": lambda x: x / 2,
@@ -174,16 +177,22 @@ def row(case):
         if second_form(name, args, v) > mpf(10) ** -30:
             raise ValueError(f"the second formula disagrees for {name}{args}")
         integral = args[0] == mp.floor(args[0]) and args[0] >= 0
-        end = BASE_X.get(name, lambda x: x)(args[-1]) == -1
         h, kappa = mpf(2) ** -300, mpf(0)
-        for i in range(1 if integral else 0, len(args) - (1 if end else 0)):
+        sizes = [abs(mpf(a)) for a in args]
+        if "laguerre" not in name:
+            sizes[-1] = min(sizes[-1], abs(END.get(name, 1) - sizes[-1]))
+        for i in range(1 if integral else 0, len(args)):
+            if sizes[i] == 0:
+                continue
             moved = [mpf(a) for a in args]
-            moved[i] *= 1 + h
+            moved[i] += sizes[i] * h
             kappa += abs(mp.re(FUNCTIONS[name](*moved)) - v) / h
         size = 1 + kappa / abs(v)
         if "laguerre" not in name and args[-1] > 1:
             size += mp.log(args[-1])
         tol64 = float(size * (mpf("1e-12") if integral else 64 * mpf(2) ** -52))
+        if not tol64 < 0.01:
+            raise ValueError(f"the tolerance of {name}{args} accepts a wrong value")
         toldd = float(size * 64 * mpf(2) ** -104)
         hi = float(v)
         lo = float(v - mpf(hi))

@@ -179,6 +179,17 @@ fn reverse_axes<T: Scalar>(data: &[T], axes: &[Vec<f64>], components: usize) -> 
 }
 
 impl<T: Scalar> SplineModel<T> {
+    pub(super) fn new_eval_scratch(&self, components: usize) -> Option<TensorEvalScratch<T>> {
+        match self {
+            Self::Tensor {
+                degree,
+                knots,
+                coefficients: _,
+            } => Some(TensorEvalScratch::new(*degree, knots, components)),
+            Self::Empty | Self::Recursive { .. } => None,
+        }
+    }
+
     /// Write the value, or for `orders` the partial derivative, at a finite point into `output`.
     ///
     /// `orders` is empty or has one entry per axis, and is only non-empty for a tensor-product model.
@@ -187,6 +198,7 @@ impl<T: Scalar> SplineModel<T> {
         point_index: usize,
         point: &[f64],
         orders: &[usize],
+        scratch: &mut Option<TensorEvalScratch<T>>,
         output: &mut [T],
     ) -> Result<(), GridInterpolationError> {
         match self {
@@ -196,7 +208,9 @@ impl<T: Scalar> SplineModel<T> {
                 knots,
                 coefficients,
             } => {
-                evaluate_tensor(*degree, knots, coefficients, point, orders, output);
+                let scratch = scratch
+                    .get_or_insert_with(|| TensorEvalScratch::new(*degree, knots, output.len()));
+                evaluate_tensor(*degree, knots, coefficients, point, orders, scratch, output);
                 Ok(())
             }
             Self::Recursive {
@@ -222,6 +236,63 @@ impl<T: Scalar> SplineModel<T> {
     }
 }
 
+/// Reusable workspace for [`SplineModel::Tensor`] evaluation across all query points of a call.
+pub(super) struct TensorEvalScratch<T: Scalar> {
+    work: Vec<f64>,
+    weights: Vec<T>,
+    starts: Vec<usize>,
+    strides: Vec<usize>,
+    prev_intervals: Vec<usize>,
+    index: Vec<usize>,
+    buf_a: Vec<T>,
+    buf_b: Vec<T>,
+}
+
+impl<T: Scalar> TensorEvalScratch<T> {
+    fn new(degree: usize, knots: &[Vec<f64>], components: usize) -> Self {
+        let rank = knots.len();
+        let support = degree + 1;
+        let mut strides = vec![0usize; rank];
+        let mut stride = components;
+        for (axis, t) in knots.iter().enumerate().rev() {
+            strides[axis] = stride;
+            stride *= t.len() - support;
+        }
+        let total = support
+            .checked_pow(rank as u32)
+            .and_then(|n| n.checked_mul(components))
+            .unwrap_or(0);
+        let first_contract = total / support;
+        Self {
+            work: vec![0.0; 2 * degree + 2],
+            weights: vec![T::zero(); rank * support],
+            starts: vec![0usize; rank],
+            strides,
+            prev_intervals: knots.iter().map(|_| degree).collect(),
+            index: vec![0usize; rank.saturating_sub(1)],
+            buf_a: Vec::with_capacity(total),
+            buf_b: vec![T::zero(); first_contract],
+        }
+    }
+}
+
+#[inline]
+fn find_interval_hint(t: &[f64], k: usize, x: f64, prev: usize) -> Option<usize> {
+    if x.is_nan() {
+        return None;
+    }
+    let n = t.len() - k - 1;
+    if prev >= k && prev < n {
+        if x >= t[prev] && x < t[prev + 1] {
+            return Some(prev);
+        }
+        if prev + 1 < n && x >= t[prev + 1] && x < t[prev + 2] {
+            return Some(prev + 1);
+        }
+    }
+    find_interval(t, k, x, true)
+}
+
 /// `sum_{i_0..i_{N-1}} c[i_0, ..., i_{N-1}] prod_d B_{i_d}(x_d)`: gather the `(k + 1)^N` coefficients that are nonzero at
 /// the point, then contract one axis at a time with colmat.
 fn evaluate_tensor<T: Scalar>(
@@ -230,55 +301,98 @@ fn evaluate_tensor<T: Scalar>(
     coefficients: &[T],
     point: &[f64],
     orders: &[usize],
+    scratch: &mut TensorEvalScratch<T>,
     output: &mut [T],
 ) {
     let support = degree + 1;
     let rank = knots.len();
     let components = output.len();
-    let mut work = vec![0.0; 2 * degree + 2];
-    let mut weights = Vec::with_capacity(rank);
-    let mut starts = Vec::with_capacity(rank);
     for (axis, (t, &x)) in knots.iter().zip(point).enumerate() {
         let nu = orders.get(axis).copied().unwrap_or(0);
         // a finite point always has an interval when extrapolating
-        let interval = find_interval(t, degree, x, true);
+        let interval = find_interval_hint(t, degree, x, scratch.prev_intervals[axis]);
         let (Some(interval), true) = (interval, nu <= degree) else {
             output.fill(T::zero());
             return;
         };
-        de_boor(t, x, degree, interval, nu, &mut work);
-        weights.push(
-            work[..support]
-                .iter()
-                .map(|&w| T::from_real(w))
-                .collect::<Vec<T>>(),
-        );
-        starts.push(interval - degree);
+        scratch.prev_intervals[axis] = interval;
+        de_boor(t, x, degree, interval, nu, &mut scratch.work);
+        let dst = &mut scratch.weights[axis * support..(axis + 1) * support];
+        for (slot, &w) in dst.iter_mut().zip(&scratch.work[..support]) {
+            *slot = T::from_real(w);
+        }
+        scratch.starts[axis] = interval - degree;
     }
 
-    let lengths: Vec<usize> = knots.iter().map(|t| t.len() - support).collect();
-    let mut block = Vec::new();
-    let mut index = vec![0; rank];
-    'gather: loop {
-        let offset = index
-            .iter()
-            .zip(&starts)
-            .zip(&lengths)
-            .fold(0, |offset, ((&i, &start), &n)| offset * n + start + i);
-        block.extend_from_slice(&coefficients[offset * components..(offset + 1) * components]);
-        for i in index.iter_mut().rev() {
-            *i += 1;
-            if *i < support {
-                continue 'gather;
+    let base_offset = scratch
+        .starts
+        .iter()
+        .zip(&scratch.strides)
+        .fold(0, |offset, (&start, &stride)| offset + start * stride);
+    let inner_len = support * components;
+    scratch.buf_a.clear();
+    if rank == 1 {
+        scratch
+            .buf_a
+            .extend_from_slice(&coefficients[base_offset..base_offset + inner_len]);
+    } else {
+        scratch.index.fill(0);
+        'gather: loop {
+            let extra = scratch
+                .index
+                .iter()
+                .zip(&scratch.strides[..rank - 1])
+                .fold(0, |offset, (&i, &stride)| offset + i * stride);
+            let offset = base_offset + extra;
+            scratch
+                .buf_a
+                .extend_from_slice(&coefficients[offset..offset + inner_len]);
+            for i in scratch.index.iter_mut().rev() {
+                *i += 1;
+                if *i < support {
+                    continue 'gather;
+                }
+                *i = 0;
             }
-            *i = 0;
+            break;
         }
-        break;
     }
+
     // Row-major `[support, rest]` is column-major `rest x support`, so contracting the leading axis is one product.
-    for weight in &weights {
-        let rest = block.len() / support;
-        block = T::matmul(&block, rest, support, weight, 1);
+    let mut cur_len = scratch.buf_a.len();
+    let mut src_is_a = true;
+    for axis in 0..rank {
+        let rest = cur_len / support;
+        let weight = &scratch.weights[axis * support..(axis + 1) * support];
+        if axis + 1 == rank {
+            let src = if src_is_a {
+                &scratch.buf_a[..cur_len]
+            } else {
+                &scratch.buf_b[..cur_len]
+            };
+            T::matmul_into(src, rest, support, weight, 1, output);
+        } else {
+            if src_is_a {
+                T::matmul_into(
+                    &scratch.buf_a[..cur_len],
+                    rest,
+                    support,
+                    weight,
+                    1,
+                    &mut scratch.buf_b[..rest],
+                );
+            } else {
+                T::matmul_into(
+                    &scratch.buf_b[..cur_len],
+                    rest,
+                    support,
+                    weight,
+                    1,
+                    &mut scratch.buf_a[..rest],
+                );
+            }
+            src_is_a = !src_is_a;
+            cur_len = rest;
+        }
     }
-    output.copy_from_slice(&block);
 }

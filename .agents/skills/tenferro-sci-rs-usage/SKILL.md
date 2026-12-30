@@ -54,8 +54,10 @@ Cargo package names use hyphens; Rust crate identifiers use underscores:
   spline wrappers expose the shared `PPoly` representation.
 - `ChebyshevSeries` approximates a function you can call at any point of an
   interval, with values, derivatives, integral and roots. Use `fit` for an
-  adaptive degree; its tolerance is not an error bound. For given samples at
-  arbitrary points use one of the interpolators above.
+  adaptive degree; its tolerance is not an error bound. `ChebyshevSeriesNd`
+  provides fixed-degree tensor-product interpolation on a box with values and
+  gradients (`eval_with_gradient`). For given samples at arbitrary points use
+  one of the interpolators above.
 - Grid interpolation uses `f64` axes and `f64` or `Complex<f64>` values. Pass
   the full `values_shape`; the leading dimensions match the axes and trailing
   dimensions are value components. Both the input buffer and returned values

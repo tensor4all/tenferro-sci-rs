@@ -13,6 +13,10 @@
 //!   scaled powers) is an `i64` as well, so `n` above `2^31 - 1` follows the
 //!   same algorithm instead of being narrowed. `n` above `2^53` is rounded to
 //!   `f64` where it enters floating-point arithmetic.
+//! - `kolmogorov_probs` and `smirnov_probs` apply the exponential or the power
+//!   in parts, with its exponent in two words, so that subnormal results are
+//!   not flushed to 0 (xsf returns 0 where the exponential underflows before a
+//!   large factor is applied; `docs/upstream-issues.md`, #355).
 //! - Domain errors and slow convergence return the same values (NaN, or the
 //!   last iterate) without `sf_error`.
 
@@ -36,8 +40,12 @@ const SMIRNOV_MAX_COMPUTE_N: i64 = 1_000_000;
 const SM_UPPER_MAX_TERMS: i64 = 3;
 const SM_UPPERSUM_MIN_N: i64 = 10;
 
-/// `exp` of anything below this is 0.
-const MIN_EXPABLE: f64 = (-708 - 38) as f64;
+/// Below this exponent of the lower tail, its density (the exponential times at most 3e6) is 0.
+/// xsf stops at -746, where the exponential itself is 0.
+const MIN_EXPABLE: f64 = -800.0;
+
+/// `π²` in two words.
+const PI_SQ: DD = DD::new(9.869604401089358, 6.265295508739711e-16);
 
 const LOGSQRT2PI: f64 = 9.189385332046727417803297364056176398614E-1;
 const SCIPY_EL: f64 = 2.718281828459045235360287471352662498;
@@ -77,6 +85,26 @@ fn fmax0(x: f64) -> f64 {
     }
 }
 
+/// `exp(e)` for `e = hi + lo`, kept as the square of `half = exp(hi/2)` times `1 + lo`.
+struct SplitExp {
+    half: f64,
+    lo: f64,
+}
+
+impl SplitExp {
+    fn new(hi: f64, lo: f64) -> Self {
+        Self {
+            half: (0.5 * hi).exp(),
+            lo,
+        }
+    }
+
+    /// `exp(e) f`, for `f` up to `e^(-e/2)`: accurate also where `exp(e)` alone underflows.
+    fn mul(&self, f: f64) -> f64 {
+        f * self.half * (1.0 + self.lo) * self.half
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Kolmogorov: two-sided
 
@@ -97,7 +125,6 @@ pub(crate) fn kolmogorov_probs(x: f64) -> ThreeProbs {
             pdf: 0.0,
         };
     }
-    // x <= 0.040611972203751713
     if x <= PI / (-MIN_EXPABLE * 8.0).sqrt() {
         return ThreeProbs {
             sf: 1.0,
@@ -111,35 +138,39 @@ pub(crate) fn kolmogorov_probs(x: f64) -> ThreeProbs {
         // u = e^(-pi^2/(8x^2)), w = sqrt(2pi)/x,
         // P = w u (1 + u^8 + u^24 + u^48 + ...)
         let w = (2.0 * PI).sqrt() / x;
-        let logu8 = -PI * PI / (x * x); // log(u^8)
-        let u = (logu8 / 8.0).exp();
-        if u == 0.0 {
-            // P = w u, but u < 1e-308 and w > 1, so compute in logarithms.
-            let log_p = logu8 / 8.0 + w.ln();
-            p = log_p.exp();
-        } else {
-            // Unroll the loop, 3 iterations.
-            let u8 = logu8.exp();
-            let u8cub = u8.powi(3);
-            p = 1.0 + u8cub * p;
-            d = 5.0 * 5.0 + u8cub * d;
-            p = 1.0 + u8 * u8 * p;
-            d = 3.0 * 3.0 + u8 * u8 * d;
-            p = 1.0 + u8 * p;
-            d = 1.0 * 1.0 + u8 * d;
+        // log(u) and its rounding error, from the remainder of the division
+        let (xsq, xsq_lo) = (x * x, x.mul_add(x, -(x * x)));
+        let logu = -PI_SQ.hi / (8.0 * xsq);
+        let rest = logu.mul_add(8.0 * xsq, PI_SQ.hi) + PI_SQ.lo + 8.0 * logu * xsq_lo;
+        let u = SplitExp::new(logu, -rest / (8.0 * xsq));
+        // u^8 < 5e-7, so its relative error does not matter.
+        // Unroll the loop, 3 iterations.
+        let u8 = u.half.powi(16);
+        let u8cub = u8.powi(3);
+        p = 1.0 + u8cub * p;
+        d = 5.0 * 5.0 + u8cub * d;
+        p = 1.0 + u8 * u8 * p;
+        d = 3.0 * 3.0 + u8 * u8 * d;
+        p = 1.0 + u8 * p;
+        d = 1.0 * 1.0 + u8 * d;
 
-            d = PI * PI / 4.0 / (x * x) * d - p;
-            d *= w * u / x;
-            p *= w * u;
-        }
-        cdf = p;
-        sf = 1.0 - p;
-        pdf = d;
+        d = -2.0 * logu * d - p;
+        cdf = u.mul(p * w);
+        sf = 1.0 - cdf;
+        pdf = u.mul(d * (w / x));
     } else {
         // v = e^(-2x^2), P = 2 (v - v^4 + v^9 - v^16 + ...)
         //   = 2v(1 - v^3 (1 - v^5 (1 - v^7 (1 - ...))))
-        let logv = -2.0 * x * x;
-        let v = logv.exp();
+        if x > 30.0 {
+            return ThreeProbs {
+                sf: 0.0,
+                cdf: 1.0,
+                pdf: 0.0,
+            };
+        }
+        let xsq = x * x;
+        let split = SplitExp::new(-2.0 * xsq, -2.0 * x.mul_add(x, -xsq));
+        let v = split.half * split.half;
         // With KOLMOG_CUTOVER ~ 0.82, k <= 5. Unroll the loop, 5 iterations.
         let vsq = v * v;
         let v3 = v.powi(3);
@@ -160,11 +191,9 @@ pub(crate) fn kolmogorov_probs(x: f64) -> ThreeProbs {
         p = 1.0 - vpwr * p;
         d = 1.0 * 1.0 - vpwr * d;
 
-        p *= 2.0 * v;
-        d *= 8.0 * v * x;
-        sf = p;
+        sf = split.mul(2.0 * p);
         cdf = 1.0 - sf;
-        pdf = d;
+        pdf = split.mul(8.0 * x * d);
     }
     ThreeProbs {
         sf: clamp(sf, 0.0, 1.0),
@@ -461,14 +490,15 @@ fn logpow4(a: f64, b: f64, c: f64, d: f64, m: i64) -> f64 {
     (ans * m as f64).hi
 }
 
-/// One term of the sum, `A_v(n, x) = C(n, v) (1 - x - v/n)^(n-v) (x + v/n)^(v-1)`.
-fn compute_av(n: i64, x: f64, v: i64, cman: DD, cexpt: i64) -> DD {
+/// One term of the sum, `A_v(n, x) = C(n, v) (1 - x - v/n)^(n-v) (x + v/n)^(v-1)`, times
+/// `2^shift`.
+fn compute_av(n: i64, x: f64, v: i64, cman: DD, cexpt: i64, shift: i32) -> DD {
     let t2x = DD::from((n - v) as f64) / (n as f64) - x; // 1 - x - v/n
     let (t2, t2_e) = pow2_scaled_d(t2x, n - v);
     let t1x = DD::from(v as f64) / (n as f64) + x; // x + v/n
     let (t1, t1_e) = pow2_scaled_d(t1x, v - 1);
     let ans = t1 * t2 * cman;
-    let ans_e = cexpt + t1_e + t2_e;
+    let ans_e = cexpt + t1_e + t2_e + i64::from(shift);
     ans.ldexp(ans_e.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
 }
 
@@ -524,8 +554,9 @@ pub(crate) fn smirnov_probs(n: i64, x: f64) -> ThreeProbs {
         }
         return ThreeProbs { sf, cdf, pdf };
     }
-    // Special case: x so big that the survival function underflows.
-    if -2.0 * n as f64 * x * x < MINLOG {
+    // Special case: x so big that the density, below 4 n^2 e^(-2 n x^2), underflows.
+    let log_tail = -2.0 * n as f64 * x * x;
+    if log_tail + 2.0 * (2.0 * n as f64).ln() < MINLOG {
         return ThreeProbs {
             sf: 0.0,
             cdf: 1.0,
@@ -534,9 +565,12 @@ pub(crate) fn smirnov_probs(n: i64, x: f64) -> ThreeProbs {
     }
     // Special case: x >= 1 - 1/n.
     if nxfl >= n - 1 {
+        // (1 - x)^n and n (1 - x)^(n - 1); the second can be normal where the first is not
         let sf = pow2(1.0, -x, n);
         let cdf = 1.0 - sf;
-        let pdf = n as f64 * sf / (1.0 - x);
+        let (m, e) = pow2_scaled_d(DD::from(1.0) + -x, n - 1);
+        let e = e.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        let pdf = ldexp_f64((m * n as f64).hi, e);
         return ThreeProbs { sf, cdf, pdf };
     }
     // Special case: n so big that the sum would take too long.
@@ -544,16 +578,18 @@ pub(crate) fn smirnov_probs(n: i64, x: f64) -> ThreeProbs {
         // p ~ e^(-(6nx+1)^2 / 18n)
         let nf = n as f64;
         let logp = -(6.0 * nf * x + 1.0).powi(2) / 18.0 / nf;
-        let (sf, cdf);
+        let (sf, cdf, pdf);
+        let slope = (6.0 * nf * x + 1.0) * 2.0 / 3.0;
         // Maximise the precision of a small p-value.
         if logp < -LN_2 {
             sf = logp.exp();
             cdf = 1.0 - sf;
+            pdf = SplitExp::new(logp, 0.0).mul(slope);
         } else {
             cdf = -expm1(logp);
             sf = 1.0 - cdf;
+            pdf = slope * sf;
         }
-        let pdf = (6.0 * nf * x + 1.0) * 2.0 * sf / 3.0;
         return ThreeProbs { sf, cdf, pdf };
     }
 
@@ -576,6 +612,14 @@ pub(crate) fn smirnov_probs(n: i64, x: f64) -> ThreeProbs {
     let one_over_x = DD::from(1.0) / x;
     let mut aj;
     let mut daj_coeff;
+    // Near the end of the range the lower sum is formed 2^shift times larger, as its terms
+    // underflow before the density does. The bound e^log_tail is far above the sum for x near 1,
+    // where the first term (1 - x)^n shows its size.
+    let shift = if !use_upper_sum && log_tail < -250.0 && n as f64 * (-x).ln_1p() < -500.0 {
+        256
+    } else {
+        0
+    };
 
     if use_upper_sum {
         start = n;
@@ -588,7 +632,13 @@ pub(crate) fn smirnov_probs(n: i64, x: f64) -> ThreeProbs {
         start = 0;
         step = 1;
         n_terms = n1mxfl + 1;
-        let t2 = pow4_d(1.0, -x, 1.0, 0.0, n);
+        let t2 = if shift == 0 {
+            pow4_d(1.0, -x, 1.0, 0.0, n)
+        } else {
+            let (m, e) = pow2_scaled_d(DD::from(1.0) + -x, n);
+            let e = (e + i64::from(shift)).clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+            m.ldexp(e as i32)
+        };
         aj = t2 / x;
         daj_coeff = (-1.0 - DD::from((n - 1) as f64) * x) / (DD::from(1.0) - x);
         daj_coeff = daj_coeff / x;
@@ -604,7 +654,7 @@ pub(crate) fn smirnov_probs(n: i64, x: f64) -> ThreeProbs {
     let mut j = 1;
     while j < n_terms {
         let v = start + j * step;
-        aj = compute_av(n, x, v, cman, cexpt);
+        aj = compute_av(n, x, v, cman, cexpt, shift);
 
         if aj.is_finite() && !aj.eq_f64(0.0) {
             // coeff = 1/x + (j-1)/(x+j/n) - (n-j)/(1-x-j/n)
@@ -630,8 +680,12 @@ pub(crate) fn smirnov_probs(n: i64, x: f64) -> ThreeProbs {
         j += 1;
     }
 
-    let deriv = (daj_sum * x).hi;
-    let prob = (aj_sum * x).hi;
+    let mut deriv = (daj_sum * x).hi;
+    let mut prob = (aj_sum * x).hi;
+    if shift != 0 {
+        deriv = ldexp_f64(deriv, -shift);
+        prob = ldexp_f64(prob, -shift);
+    }
     let (sf, cdf, pdf) = if step < 0 {
         (1.0 - prob, prob, deriv)
     } else {

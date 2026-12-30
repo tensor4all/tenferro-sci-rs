@@ -195,7 +195,7 @@ fn f64_region(name: &str, a: &[f64]) -> Option<(&'static str, f64, bool)> {
     let dist = |d: f64| (d - d.round()).abs();
     match name {
         "hyp2f1" => {
-            let (x, d1, d2) = (a[3], dist(a[2] - a[0] - a[1]), dist(a[1] - a[0]));
+            let (x, d1) = (a[3], dist(a[2] - a[0] - a[1]));
             if x > 0.5 && x < 1.0 && d1 > 0.0 && d1 < 0.05 {
                 // The two terms of 15.3.6 have poles in `d1` that cancel: `2^-52 / d1`.
                 Some((
@@ -203,28 +203,9 @@ fn f64_region(name: &str, a: &[f64]) -> Option<(&'static str, f64, bool)> {
                     (2.0_f64.powi(-52) / d1).min(1e-6),
                     false,
                 ))
-            } else if x < -1.0 && d2 < 0.05 {
-                // Likewise for `b - a` and 15.8.2: `2^-52 / d2`, and 1e-7 at `b - a` an integer.
-                Some((
-                    "x<-1, b-a near an integer",
-                    if d2 > 0.0 {
-                        (2.0_f64.powi(-52) / d2).min(1e-6)
-                    } else {
-                        1e-7
-                    },
-                    false,
-                ))
-            } else if x < 0.0
-                && a[0] < -5.0
-                && a[1] < -5.0
-                && a[0] != a[0].round()
-                && a[1] != a[1].round()
-            {
-                // The oscillating region: xsf's transformations cancel, relative to the condition
-                // scale of the row (the error is a multiple of `scale`, not of `abs(f)`).
-                Some(("a, b below -5, x<0", 1e-9, true))
-            } else if x > 0.9 && x < 1.0 {
-                Some(("0.9<x<1", 1e-12, false))
+            } else if (x > 0.9 && x < 1.0) || x < -9.0 {
+                // Pfaff's `x / (x - 1)` is above 0.9 for `x < -9`.
+                Some(("0.9<x<1 or x<-9", 1e-12, false))
             } else {
                 None
             }
@@ -233,8 +214,6 @@ fn f64_region(name: &str, a: &[f64]) -> Option<(&'static str, f64, bool)> {
     }
 }
 
-#[cfg(feature = "xprec")]
-use common_hyp::df64_fallback;
 use common_hyp::recurrence_steps;
 
 /// The comparison: `got` against the double-double `reference`, absolute tolerance `tol`.
@@ -362,48 +341,18 @@ fn f64_matches_mpmath() {
 #[test]
 fn df64_matches_mpmath() {
     let mut report = Report::default();
-    let mut fallbacks: std::collections::BTreeMap<String, usize> = Default::default();
     let mut checked = 0;
     for name in NAMES {
         for row in rows(name) {
             checked += 1;
             let a: Vec<Df64> = row.args.iter().map(|&(h, l)| Df64::from_dd(h, l)).collect();
             let got = eval::<Df64>(name, &a);
-            if let Some(region) = df64_fallback(name, &row.hi()) {
-                // A declared fallback: the f64 kernel's value, bit for bit (`f64_matches_mpmath`
-                // holds that value to its tolerance for the rows that are doubles), or the
-                // recurrence's value within 1e-16 relative.
-                let k = eval::<f64>(name, &row.hi());
-                let same = got.lo() == 0.0
-                    && (got.approx_f64().to_bits() == k.to_bits() || (got.is_nan() && k.is_nan()));
-                *fallbacks.entry(format!("{name}/{region}")).or_insert(0) += 1;
-                let res = if same && !row.is_f64() {
-                    // Not a double row, so `f64_matches_mpmath` never sees it: the kernel's value
-                    // (at the `hi` parts) is held to the f64 bound against the reference here.
-                    compare(k, row.reference, f64_tol(name, &row)).map_err(|e| {
-                        format!("a fallback row's f64 kernel value is outside the f64 bound: {e}")
-                    })
-                } else if same {
-                    Ok(0.0)
-                } else {
-                    compare(got, row.reference, 1e-16 * row.reference.0.abs()).map_err(|e| {
-                        format!("a fallback row is neither the f64 kernel's value nor within 1e-16: {e}")
-                    })
-                };
-                report.add(format!("{name}/fallback {region}"), &row, name, res);
-                continue;
-            }
             report.add(
                 name.to_string(),
                 &row,
                 name,
                 compare(got, row.reference, df64_tol(name, &row)),
             );
-        }
-    }
-    if std::env::var("HYP_REPORT").is_ok() {
-        for (k, v) in &fallbacks {
-            println!("fallback rows {k}: {v}");
         }
     }
     assert!(checked > 0, "no row selected");
@@ -1427,4 +1376,383 @@ fn issue139_hyp2f1_small_c_f64() {
         tsci_specials::hyp2f1(0.25_f64, 0.75, 1e-14, 1.5),
         f64::INFINITY
     );
+}
+
+/// `b` so close to 0 that `1 / b` overflows: the finite sum is not used (#362).
+#[test]
+fn hyperu_polynomial_with_a_tiny_negative_b() {
+    let (a, b, x) = (-5.0, -5e-324, 1e-20);
+    let hi = 1.2e-18;
+    assert!(((tsci_specials::hyperu(a, b, x) - hi) / hi).abs() < 1e-15);
+    #[cfg(feature = "xprec")]
+    {
+        let lo = -3.6135186457260675e-35;
+        let v = tsci_specials::hyperu(Df64::from(a), Df64::from(b), Df64::from(x));
+        assert!((((v.hi() - hi) + (v.lo() - lo)) / hi).abs() < 1e-30);
+    }
+}
+
+/// `U(-m, b, x)` for `b` next to a negative integer, down to a distance of `2^-1074`, as `(a, b, low word
+/// of b, x, value, low word of the value)`; references by mpmath at 4000 bits (review of PR #377).
+#[test]
+fn hyperu_polynomial_next_to_a_negative_integer_b() {
+    let points: [(f64, f64, f64, f64, f64, f64); 10] = [
+        (
+            -35.0,
+            -10.0,
+            -5e-324,
+            5.0,
+            -8.986589856742528e+35,
+            5.077562138326932e+19,
+        ),
+        (
+            -35.0,
+            -10.0,
+            5e-324,
+            5.0,
+            -8.986589856742528e+35,
+            5.077562138326932e+19,
+        ),
+        (
+            -35.0,
+            -10.0,
+            -1e-310,
+            5.0,
+            -8.986589856742528e+35,
+            5.077562138326932e+19,
+        ),
+        (
+            -35.0,
+            -10.0,
+            1e-310,
+            5.0,
+            -8.986589856742528e+35,
+            5.077562138326932e+19,
+        ),
+        (
+            -130.0,
+            -123.0,
+            5.293955920339377e-23,
+            45.71375007267838,
+            1.881601977001594e+217,
+            2.7667313974871865e+200,
+        ),
+        (
+            -77.0,
+            -69.0,
+            -3.2311742677852644e-27,
+            21.896013412247775,
+            -5.772619294772042e+105,
+            -3.0687387079351925e+89,
+        ),
+        (
+            -130.0,
+            -71.0,
+            4.243991582e-314,
+            9.577153481744958,
+            7.2412505457226e+182,
+            -4.746645152646056e+166,
+        ),
+        (
+            -205.0,
+            -100.0,
+            5e-324,
+            1.0,
+            1.0297999577845927e+226,
+            -2.9408576023057257e+209,
+        ),
+        (
+            -205.0,
+            -100.0,
+            -5e-324,
+            0.5,
+            6.814915558090412e+195,
+            1.3501016321698673e+179,
+        ),
+        (
+            -130.0,
+            -3.0,
+            0.0,
+            4.226031016819031e-06,
+            8.593426846018662e+196,
+            -1.545218769269305e+180,
+        ),
+    ];
+    for (a, b, b_lo, x, hi, lo) in points {
+        // In `f64` the low word is lost and `b` is the integer; the value there is the same only for a
+        // tiny low word.
+        if b_lo.abs() < 1e-300 {
+            let v = tsci_specials::hyperu(a, b, x);
+            assert!(((v - hi) / hi).abs() < 1e-14, "f64 {a} {b} {x}: {v:e}");
+        }
+        #[cfg(feature = "xprec")]
+        {
+            let b = Df64::from(b) + Df64::from(b_lo);
+            let v = tsci_specials::hyperu(Df64::from(a), b, Df64::from(x));
+            let error = ((v.hi() - hi) + (v.lo() - lo)) / hi;
+            assert!(error.abs() < 1e-29, "Df64 {a} {b:?} {x}: {v:?}, {error:e}");
+        }
+        #[cfg(not(feature = "xprec"))]
+        let _ = (b_lo, lo);
+    }
+    // `x / b` overflows, and `m > 200`: the value is outside the range, not NaN.
+    #[cfg(feature = "xprec")]
+    assert_eq!(
+        tsci_specials::hyperu(Df64::from(-250.0), Df64::from(-5e-324), Df64::from(1e-20)).hi(),
+        f64::NEG_INFINITY
+    );
+}
+
+/// The prefactor `(c - b)_m / (c)_m` of a polynomial at `x = 1` with a subnormal `c`, whose
+/// reciprocal is infinite, and the sign of an overflowing value where a denominator of the series
+/// in `1 / (1 - x)` is subnormal (review of PR #365). References: the product of DLMF 15.4.24 for
+/// `x = 1`; Arb and mpmath 1.4.1 for the others, `-2.43e901`, `2.43e901` and `-1.43e593`.
+#[test]
+fn hyp2f1_subnormal_denominators() {
+    fn check<T: Real>() {
+        let f = |a: f64, b: f64, c: f64, x: f64| {
+            let t = |v| T::from_dd(v, 0.0);
+            tsci_specials::hyp2f1(t(a), t(b), t(c), t(x)).approx_f64()
+        };
+        let tiny = f64::from_bits(1);
+        for c in [tiny, f64::MIN_POSITIVE / 4.0, f64::MIN_POSITIVE] {
+            // (c - b) / c is 1, -1 and -2, the other factors 1 within 1e-300.
+            assert_eq!(f(-21.0, 2.0 * c, c, 1.0), -1.0, "c = {c:e}");
+            assert_eq!(f(-21.0, 2.0 * c, -c, 1.0), 3.0, "c = -{c:e}");
+            assert_eq!(f(-2.0, 3.0 * c, c, 1.0), -2.0, "c = {c:e}");
+        }
+        let (inf, x) = (f64::INFINITY, -1.7e308);
+        for (a, b, c, want) in [
+            ((-3.0_f64).next_up(), tiny, -1e-300, -inf),
+            ((-3.0_f64).next_down(), tiny, -1e-300, -inf),
+            ((-3.0_f64).next_up(), -tiny, -1e-300, inf),
+            ((-3.0_f64).next_up(), tiny, 1e-300, inf),
+            ((-2.0_f64).next_up(), tiny, -1e-300, -inf),
+        ] {
+            assert_eq!(f(a, b, c, x), want, "({a:?}, {b:e}; {c:e}; {x:e})");
+            assert_eq!(f(b, a, c, x), want, "({b:e}, {a:?}; {c:e}; {x:e})");
+        }
+        // `a` and `c` next to -1, `b = 1`: finite, and not proportional to a rounded `a + 1`.
+        // Arb: -3.000000000000461e300 and -29999999997.000163.
+        let (a, c) = ((-1.0_f64).next_down(), (-1.0_f64).next_up());
+        for (x, want) in [
+            (-1e300, -3.000000000000461e300),
+            (-1e10, -29999999997.000163),
+        ] {
+            let got = f(a, 1.0, c, x);
+            assert!((got / want - 1.0).abs() < 1e-12, "{x:e}: {got:e}");
+        }
+        // A difference `c - b` that rounds to an integer; both parameters tiny; a huge `c`.
+        let got = f(-7.0, (-1.0_f64).next_down(), (-3.0_f64).next_down(), -0.7);
+        assert!((got / 6.75945183333333 - 1.0).abs() < 1e-12, "{got:e}");
+        assert_eq!(f(-1e-305, -1e-300, 1e300, -1e300), 1.0);
+        assert_eq!(f(1e-310, 1.0, 1e300, -1e300), 1.0);
+        // A huge `c`: 1 within 1e-7, 1 + 1e-2 and `(1 - x / 2)^(-3 / 2)` within 1e-300.
+        let huge = 2.0_f64.powi(1022);
+        for (a, b, c, x, want) in [
+            (0.5, -2.25, huge, -1e300, 1.0 + 0.5 * 2.25 * (1e300 / huge)),
+            (0.5, 1.5, 1.7e308, 0.999, 1.0),
+            (1.5, -0.5 * huge, -huge, 0.0625, 0.96875_f64.powf(-1.5)),
+            (1.5, 0.5 * huge, huge, -0.75, 1.375_f64.powf(-1.5)),
+        ] {
+            for got in [f(a, b, c, x), f(b, a, c, x)] {
+                assert!(
+                    (got / want - 1.0).abs() < 1e-13,
+                    "({a}, {b:e}; {c:e}; {x:e}): {got:e}"
+                );
+            }
+        }
+        // `b = 2 c` next to the largest number, where `1.5 b` overflows: `(1 - 2 x)^(-a)` within 3e-310.
+        for c in [7.0 * 2.0_f64.powi(1020), 2.0_f64.powi(1022)] {
+            for got in [f(1.5, 2.0 * c, c, 0.0625), f(2.0 * c, 1.5, c, 0.0625)] {
+                assert!(
+                    (got / 1.22176567731394 - 1.0).abs() < 1e-13,
+                    "{c:e}: {got:e}"
+                );
+            }
+        }
+    }
+    check::<f64>();
+    #[cfg(feature = "xprec")]
+    check::<Df64>();
+}
+
+/// Regression tests for real `hyp2f1` extreme parameters (tensor4all/tenferro-sci-rs#367):
+/// tiny `a` where `xsf::hyp_f64` took the `a -> 0` limit at `x < 1`, near-integer differences
+/// around `-3` and `1` at `x < -1` and `x == 1`, `tiny_c` when `a + 1` rounds onto `2`, large `b`
+/// at negative `x`, large negative-integer polynomials (`m = 10^6`), slow `PickSlow` series, and
+/// positive-term overflow. References cross-checked with both Arb and mpmath.
+#[test]
+fn hyp2f1_extreme_parameters_issue367() {
+    let sub = f64::from_bits(1);
+    let cases = [
+        (
+            (1e-17, 20.0, 1.0, 0.8999999999999999),
+            6.884_533_702_744_568_6_f64,
+        ),
+        ((-2.9999999999999996, 1.0, 1e6, -1e8), 6_060_282.940_042_044),
+        (
+            (20.0, 20.000000000000004, 1000.5, -225.0),
+            2.488_777_893_902_949e-12,
+        ),
+        ((1.0, 1e6, 2.5, -0.5), 2.999_999_999_991e-6),
+        ((0.5, 2.5, 1e6, -1e8), 0.074_861_228_451_340_04),
+        (
+            (0.9999999999999999, 20.0, f64::MIN_POSITIVE, -1e8),
+            -2.626_105_673_358_322_3e282,
+        ),
+        (
+            (0.9999999999999999, 20.000000000000004, sub, -1e300),
+            -1_182_692.851_883_193_2,
+        ),
+        (
+            (-1000.5, 20.000000000000004, -2.9999999999999996, 1.0),
+            -3.919_641_986_643_536_5e-38,
+        ),
+        (
+            (-1000.5, 20.0, 1.0000000000000002, 1.0),
+            -3.237_492_709_696_295_7e-59,
+        ),
+        (
+            (1e-17, 1.0, 1.0000000000000002, 1.0),
+            1.047_159_888_852_326_6,
+        ),
+        (
+            (-1e6, 20.0, 1e6, 0.8999999999999999),
+            2.660_033_177_149_888_7e-6,
+        ),
+        (
+            (-1e6, 20.000000000000004, sub, 1.0),
+            -1.749_811_919_589_628e207,
+        ),
+    ];
+    for ((a, b, c, x), want) in cases {
+        let got = tsci_specials::hyp2f1(a, b, c, x);
+        let rel = (got - want).abs() / want.abs();
+        assert!(
+            rel < 1e-12,
+            "f64 ({a}, {b}, {c}, {x}): got {got:e}, want {want:e}, rel={rel:e}"
+        );
+        #[cfg(feature = "xprec")]
+        {
+            let got_d =
+                tsci_specials::hyp2f1(Df64::from(a), Df64::from(b), Df64::from(c), Df64::from(x));
+            let rel_d = (got_d.hi() - want).abs() / want.abs();
+            assert!(
+                rel_d < 1e-14,
+                "Df64 ({a}, {b}, {c}, {x}): got {got_d:?}, want {want:e}"
+            );
+        }
+    }
+    for (a, b, c, x) in [(-1e6, 20.0, 1000.5, -0.5), (1e6, 20.0, 1000.5, 0.99999)] {
+        assert_eq!(
+            tsci_specials::hyp2f1(a, b, c, x),
+            f64::INFINITY,
+            "ovf ({a}, {b}, {c}, {x})"
+        );
+        #[cfg(feature = "xprec")]
+        assert_eq!(
+            tsci_specials::hyp2f1(Df64::from(a), Df64::from(b), Df64::from(c), Df64::from(x)).hi(),
+            f64::INFINITY
+        );
+    }
+    #[cfg(feature = "xprec")]
+    {
+        // Double-double low word of `2^-1074` next to -3 keeps the logarithmic branch instead of
+        // cancelling in DLMF 15.8.4 `unit_two_terms`.
+        let a = Df64::from(-3.0) + Df64::from(sub);
+        let got =
+            tsci_specials::hyp2f1(a, Df64::from(20.0), Df64::from(1000.5), Df64::from(-225.0));
+        let want = Df64::from(182.93065996275283) + Df64::from(1.1824438637035965e-14);
+        let err = (got - want).abs().approx_f64() / want.abs().approx_f64();
+        assert!(
+            err < 1e-28,
+            "Df64 (-3 + 2^-1074): got {got:?}, want {want:?}, rel={err:e}"
+        );
+
+        // #383 review cases: sinpi threshold in `chu_vandermonde_large`, `pow_sc` near `w = 1`,
+        // and `x = 1` low-word retention (`c + m`, `c - b + m`, `c - a`, `c - b`, `c - a - b`).
+        let review_cases = [
+            (
+                (-3000.0, 2.25, 6e-11, 1.0),
+                (-143.7487672156435, 1.3302019646618627e-14),
+            ),
+            (
+                (-1e6, 1.5, 5e-11, 1.0),
+                (8.462859620532054, 6.792046413004545e-16),
+            ),
+            (
+                (1000000.5, 2000000.5, 2000000.5, -1e-8),
+                (0.9900498288484214, 3.525943389107211e-18),
+            ),
+            (
+                (-20000.0, 1.3, 2.7, 1.0),
+                (4.460716759340464e-06, 3.19335174317181e-22),
+            ),
+            (
+                (
+                    -10.823882575514354,
+                    10.397718559623364,
+                    76664.35094223073,
+                    1.0,
+                ),
+                (0.9985330660556645, 1.6839668016081366e-17),
+            ),
+        ];
+        for ((a, b, c, x), (whi, wlo)) in review_cases {
+            let want = Df64::from(whi) + Df64::from(wlo);
+            let got_f = tsci_specials::hyp2f1(a, b, c, x);
+            let rel_f = (got_f - whi).abs() / whi.abs();
+            assert!(
+                rel_f < 1e-14,
+                "f64 review ({a}, {b}, {c}, {x}): got {got_f:e}, want {whi:e}, rel={rel_f:e}"
+            );
+            let got_d =
+                tsci_specials::hyp2f1(Df64::from(a), Df64::from(b), Df64::from(c), Df64::from(x));
+            let rel_d = (got_d - want).abs().approx_f64() / want.abs().approx_f64();
+            assert!(
+                rel_d < 1e-29,
+                "Df64 review ({a}, {b}, {c}, {x}): got {got_d:?}, want {want:?}, rel={rel_d:e}"
+            );
+        }
+    }
+}
+
+/// Review of PR #382: `b - x` overflowed for `a = -1`, and the recurrence was not used for a larger `-a`.
+#[test]
+fn polynomials_with_huge_arguments_f64() {
+    let big = 1.5e308;
+    assert_eq!(tsci_specials::hyp1f1(-1.0, big, -big), 2.0);
+    assert_eq!(tsci_specials::hyp1f1(-1.0, -big, big), 2.0);
+    assert_eq!(tsci_specials::hyp1f1(-2.0, big, -big), 4.0);
+    assert_eq!(tsci_specials::hyp1f1(-2.0, -big, big), 4.0);
+    // Next to `x = b`: `1 - x / b = 2^-53`.
+    let b = 2.0_f64.powi(1023);
+    let ulp = 2.0_f64.powi(-53);
+    assert_eq!(tsci_specials::hyp1f1(-1.0, b, b.next_down()), ulp);
+    assert_eq!(tsci_specials::hyp1f1(-1.0, -b, -b.next_down()), ulp);
+    // Out of range, with the sign of `(-1)^m (x / b)^m`.
+    assert_eq!(tsci_specials::hyp1f1(-2.0, 0.5, big), f64::INFINITY);
+    assert_eq!(tsci_specials::hyp1f1(-5.0, 0.5, big), f64::NEG_INFINITY);
+    assert_eq!(tsci_specials::hyp1f1(-5.0, 0.5, -big), f64::INFINITY);
+    // `U(-1, b, x) = x - b`.
+    assert_eq!(tsci_specials::hyperu(-1.0, 4.5e250, f64::MAX), f64::MAX);
+}
+
+#[cfg(feature = "xprec")]
+#[test]
+fn polynomials_with_huge_arguments_df64() {
+    let d = xprec::Df64::from;
+    let h = |a: f64, b: f64, x: f64| tsci_specials::hyp1f1(d(a), d(b), d(x));
+    let big = 1.5e308;
+    for (a, value) in [(-1.0, 2.0), (-2.0, 4.0)] {
+        for b in [big, -big] {
+            let v = h(a, b, -b);
+            assert!((v - d(value)).abs().hi() < 1e-30, "a {a}, b {b}: {v:?}");
+        }
+    }
+    let b = 2.0_f64.powi(1023);
+    assert_eq!(h(-1.0, b, b.next_down()).hi(), 2.0_f64.powi(-53));
+    assert_eq!(h(-2.0, 0.5, big).hi(), f64::INFINITY);
+    assert_eq!(h(-5.0, 0.5, big).hi(), f64::NEG_INFINITY);
 }

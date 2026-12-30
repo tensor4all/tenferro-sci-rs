@@ -4,7 +4,8 @@
 //! interpolants share [`BarycentricRational`].
 //! Local piecewise-polynomial interpolation uses [`PPoly`], [`CubicHermiteSpline`], [`CubicSpline`], [`PchipInterpolator`] and
 //! [`Akima1DInterpolator`]. Rectilinear-grid interpolation uses [`RegularGridInterpolator`] and [`interpn`].
-//! [`ChebyshevSeries`] approximates a function that can be evaluated anywhere on an interval, at a degree chosen from its samples.
+//! [`ChebyshevSeries`] approximates a function that can be evaluated anywhere on an interval, at a degree chosen from its samples;
+//! [`ChebyshevSeriesNd`] provides fixed-degree tensor-product Chebyshev interpolation on a box with values and gradients.
 //!
 //! The crate is an independent core: it depends on no tenferro crate, takes plain slices (`&[f64]` or `&[Complex<f64>]`) and
 //! returns `Vec`s. The planned `tenferro-interpolate` layer adds tensor, autodiff and device integration. The linear algebra (the SVD that
@@ -79,13 +80,14 @@
 //! | `make_interp_spline(x, y, k, t, bc_type, axis, check_finite)` | [`make_interp_spline`], [`InterpBc`], [`SplineEnd`] | Not-a-knot, user knots, clamped, natural, prescribed derivatives and periodic, degrees 0 to 5, real or complex batched `y`: coefficients within `16 eps cond_1(A) \|c\|_1`, values within the same times the absolute basis sum, knots bitwise equal, on 167 recorded runs (worst measured: 0.028 of the bound) |
 //! | `make_lsq_spline(x, y, t, k, w, axis, check_finite, method)` | [`make_lsq_spline`], [`LsqMethod`] | `method="norm-eq"` (the default here) and `method="qr"` (SciPy's default). `norm-eq`: coefficients and values within `16 eps (cond_1(N) \|c\|_1 + \|N^-1\|_1 \|A^T W^2 \|y\| \|_1)` of the banded normal equations `N = A^T W^2 A`, degrees 0 to 5, weighted, real or complex batched `y`, `cond_1(N)` up to `5e12`, on 42 recorded fits (worst measured: 0.018 of the bound); the 17 recorded error cases give the same error kind. `qr`: coefficients within `16 eps (cond_2(A) \|c\|_2 + (\|b\|_2 + cond_2(A) \|r\|_2) / sigma_min(A))` of 80-digit mpmath solutions (`A = W B` with `B` the collocation matrix, `b = W y`, `r = b - A c`), and within twice that of SciPy (values: times the basis sum), degrees 0 to 5, weighted, repeated `x`, real or complex batched `y`, `cond_2(A)` up to `8.3e9`, on 66 recorded fits (worst measured: 0.064 of the bound); the 23 recorded error cases include 8 rank-deficient problems that are errors here |
 //! | `make_smoothing_spline(x, y, w, lam, axis)` | [`make_smoothing_spline`], [`smoothing_spline_gcv_lambda`] | Fixed `lam`: coefficients within `64 (n eps + s)`, relative to the largest one, of high-precision solutions on 118 recorded cases, with `s` the recorded change under an input change of one unit in the last place (largest relative error `2.2e-12`), for any size of `lam`; agreement with SciPy within the rounding error of SciPy's system, `16 eps cond_1(M) \|c\|_1` times the norm of the map to the B-spline basis, `M = X + lam W^-1 E`. GCV `lam`: 15 fits against the minimizer of the exact criterion, and 11 recorded SciPy fits (5 of them batched) within Brent's tolerance plus the width where SciPy's own criterion varies by less than its rounding noise. Real `y` only; 10 recorded error cases give the same error kind, and 3 fits on which SciPy's GCV search fails succeed |
-//! | no counterpart in SciPy | [`ChebyshevSeries`], [`ChebyshevConfig`], [`ChebyshevReport`], [`chebyshev_lobatto_points`], [`chebyshev_lobatto_weights`] | See below |
+//! | no counterpart in SciPy | [`ChebyshevSeries`], [`ChebyshevSeriesNd`], [`ChebyshevConfig`], [`ChebyshevReport`], [`chebyshev_lobatto_points`], [`chebyshev_lobatto_weights`] | See below |
 //!
 //! # Chebyshev approximation
 //!
 //! SciPy has the Chebyshev polynomials and quadrature rules but no Chebyshev approximation of a function. [`ChebyshevSeries`]
-//! follows chebfun instead: the stopping rule, the points, the derivative and integral, and the colleague matrix. NumPy has
-//! some of the operations at a fixed degree:
+//! follows chebfun instead: the stopping rule, the points, the derivative and integral, and the colleague matrix. [`ChebyshevSeriesNd`]
+//! extends fixed-degree interpolation to boxes `[a_1, b_1] x ... x [a_d, b_d]` with a combined value-and-gradient pass
+//! ported from `FastChebInterp.jl` (`Jevaluate`). NumPy has some of the operations at a fixed degree:
 //!
 //! | `numpy.polynomial.chebyshev` | `tsci-interpolate` | Agreement |
 //! |---|---|---|
@@ -93,9 +95,10 @@
 //! | `chebder`, `chebint(lbnd=a)` | [`ChebyshevSeries::derivative`], [`ChebyshevSeries::antiderivative`] | Coefficients within `16 eps sum (k + 1) \|c_k\|` (first derivative) and `8 eps sum \|c_k\|` (integral) |
 //! | `chebinterpolate(f, n)` | [`ChebyshevSeries::interpolate`] | Up to aliasing: NumPy samples at the points of the first kind, this crate at those of the second kind |
 //! | `chebroots` | [`ChebyshevSeries::complex_roots`], [`ChebyshevSeries::real_roots`] | Not compared; checked against mpmath roots |
+//! | `chebval2d`, `chebval3d`, `chebder(..., axis=...)` | [`ChebyshevSeriesNd::eval`], [`ChebyshevSeriesNd::eval_with_gradient`] | Values within `64 eps sum \|c\|` and gradients within `128 eps n_i^2 sum \|c\| / h_i` on recorded 2-D/3-D boxes; a point outside the box is an error |
 //!
-//! Values, derivatives, integrals and coefficients are checked against mpmath on ten functions within bounds computed from
-//! the degree, the size of the coefficients and the rounding of the samples (`tests/data/chebyshev/README.md`).
+//! Values, derivatives, integrals, gradients and coefficients are checked against mpmath within bounds computed from
+//! the degrees, the size of the coefficients and the rounding of the samples (`tests/data/chebyshev/README.md`).
 //!
 //! # How a caller learns that the fit did not converge
 //!
@@ -205,7 +208,7 @@ pub use bspline::{
 };
 pub use chebyshev::{
     chebyshev_lobatto_points, chebyshev_lobatto_weights, ChebyshevConfig, ChebyshevError,
-    ChebyshevReport, ChebyshevSeries,
+    ChebyshevReport, ChebyshevSeries, ChebyshevSeriesNd,
 };
 pub use floater_hormann::FloaterHormannInterpolator;
 pub use interpolation::InterpolationError;

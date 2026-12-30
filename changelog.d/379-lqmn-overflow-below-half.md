@@ -1,0 +1,1 @@
+Fixed `f64` `lqmn` for `|x| < 0.5` at large orders and degrees where unscaled intermediate or final values overflowed to `NaN` or spurious infinities by falling back to `generic::legendre::lqmn` with binary-exponent scaling when any row becomes non-finite (#379).

@@ -12,7 +12,9 @@
 
 use super::consts::SCIPY_EULER;
 use super::polevl::polevl;
-use super::zeta::cephes_sum;
+use super::psi_negroot_coefficients::{
+    DIGAMMA_NEGROOT, DIGAMMA_NEGROOTVAL, DIGAMMA_NEGROOT_COEFFS,
+};
 
 const PSI_A: [f64; 7] = [
     8.33333333333333333333E-2,
@@ -116,28 +118,29 @@ pub(crate) fn psi(mut x: f64) -> f64 {
     y + psi_asy(x)
 }
 
-/// Location of the negative zero near -0.504, and ψ there (computed with mpmath upstream).
-const DIGAMMA_NEGROOT: f64 = -0.504083008264455409;
-const DIGAMMA_NEGROOTVAL: f64 = 7.2897639029768949e-17;
-
-fn digamma_zeta_series(z: f64, root: f64, rootval: f64) -> f64 {
-    let mut res = rootval;
-    let mut coeff = -1.0;
-    let z = z - root;
-    for n in 1..100 {
-        coeff *= -z;
-        let term = coeff * cephes_sum(f64::from(n + 1), root);
-        res += term;
-        if term.abs() < f64::EPSILON * res.abs() {
-            break;
-        }
+fn digamma_zeta_series(z: f64) -> f64 {
+    let dz = z - DIGAMMA_NEGROOT;
+    let adz = dz.abs();
+    // Truncate by |dz| so the first omitted term is <= ~1.5e-20 (at |dz| = 0.12)
+    // and <= ~9e-20 across the rest of the interval (<= ~3.5e-20 relative to
+    // the leading linear term).
+    let count = if adz <= 0.03 {
+        16
+    } else if adz <= 0.12 {
+        32
+    } else {
+        DIGAMMA_NEGROOT_COEFFS.len()
+    };
+    let mut poly = 0.0;
+    for &c in DIGAMMA_NEGROOT_COEFFS[..count].iter().rev() {
+        poly = poly * dz + c;
     }
-    res
+    DIGAMMA_NEGROOTVAL + dz * poly
 }
 
 pub(crate) fn digamma(z: f64) -> f64 {
     if (z - DIGAMMA_NEGROOT).abs() < 0.3 {
-        return digamma_zeta_series(z, DIGAMMA_NEGROOT, DIGAMMA_NEGROOTVAL);
+        return digamma_zeta_series(z);
     }
     psi(z)
 }

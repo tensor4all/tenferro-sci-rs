@@ -275,8 +275,9 @@ pub(crate) fn gammasgn(x: f64) -> f64 {
     if x - fx == 0.0 {
         return f64::NAN;
     }
-    // The sign of Γ on (-n, -n+1) is (-1)^n.
-    if fx % 2.0 != 0.0 {
+    // The sign of Γ on (-n, -n+1) is (-1)^n. Since `x - fx != 0.0`,
+    // `|x| < 2^52`, so `fx` converts to `i64` losslessly.
+    if (fx as i64) & 1 != 0 {
         -1.0
     } else {
         1.0

@@ -22,6 +22,7 @@ use super::binom::binom;
 use super::gamma::gamma;
 use super::hyp2f1::hyp2f1;
 use super::specfun::hyp1f1;
+use crate::generic;
 
 /// `binom(n + alpha, n) = 1 / (n B(alpha + 1, n))` (DLMF 5.12.1), keeping the
 /// digits of `alpha + 1` for `alpha` near -1.
@@ -193,16 +194,17 @@ pub(crate) fn eval_gegenbauer_l(n: i64, alpha: f64, mut x: f64) -> f64 {
     // `(k+1) C_(k+1) = 2 (k + alpha) x C_k - (k + 2 alpha - 1) C_(k-1)`
     // (DLMF 18.9.8) has no division by zero.
     let alpha2 = 2.0 * alpha;
-    if alpha2 == alpha2.floor() && alpha2 <= -1.0 && alpha2 >= 1.0 - n as f64 {
-        let mut prev = 1.0;
-        let mut cur = 2.0 * alpha * x;
-        for kk in 1..n {
-            let k = kk as f64;
-            let next = (2.0 * (k + alpha) * x * cur - (k + alpha2 - 1.0) * prev) / (k + 1.0);
-            prev = cur;
-            cur = next;
-        }
-        return cur;
+    let ordinary = |a: f64| a.abs() <= 2.0_f64.powi(50);
+    if alpha2 <= -1.0
+        || (1e-5..0.25).contains(&x.abs())
+        || alpha.abs() < 1e-300
+        || (x.abs() < 1e-5 && n as f64 * (alpha + n as f64) * x * x > 0.1)
+        || !(ordinary(alpha) && ordinary(x))
+    {
+        // Below -1 any other value is evaluated without the recurrence, which is unstable there.
+        // Next to x = 0 the recurrence below, in 1 - x, rounds x. For a tiny or a huge alpha or x the terms
+        // below leave the range of f64. The terms of the power series cancel if n (n + alpha) x^2 is large.
+        return generic::orthogonal::gegenbauer(n, alpha, x);
     }
 
     // Symmetry property: C_n^alpha(-x) = (-1)^n C_n^alpha(x) for integer n
@@ -238,19 +240,7 @@ pub(crate) fn eval_gegenbauer_l(n: i64, alpha: f64, mut x: f64) -> f64 {
         return sign * p;
     }
 
-    let mut d = x - 1.0;
-    let mut p = x;
-    for kk in 0..n - 1 {
-        let k = kk as f64 + 1.0;
-        d = (2.0 * (k + alpha) / (k + 2.0 * alpha)) * (x - 1.0) * p + (k / (k + 2.0 * alpha)) * d;
-        p += d;
-    }
-
-    if (alpha / nf).abs() < 1e-8 {
-        // avoid loss of precision
-        return sign * 2.0 * alpha / nf * p;
-    }
-    sign * binom(nf + 2.0 * alpha - 1.0, nf) * p
+    sign * generic::orthogonal_integer::gegenbauer(n, alpha, x)
 }
 
 /// `C_n^(alpha)(x)` for a real degree (the integer-valued ones below 1e10 take

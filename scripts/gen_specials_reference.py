@@ -3216,13 +3216,53 @@ def mp_hyp2f1_ref(a, b, c, x):
         raise ValueError("pole of c")
     if x == 1 and not (_hneg_int(a) or _hneg_int(b)) and c - a - b <= 0:
         raise ValueError("divergent at x = 1")
+    if not _hneg_int(c) and (a == c or b == c):
+        with mp.workprec(mp.mp.prec + _extra_bits(a, b, c, x, 1) + 64):
+            return +mp.power(1 - x, -(b if a == c else a))
     with mp.workprec(mp.mp.prec + _extra_bits(a, b, c, x, 1)):
         # Both terminate: the one nearer to zero ends the series first (and before a pole of c).
         for p, q in sorted(((a, b), (b, a)), key=lambda pq: -pq[0]):
-            if _hneg_int(p) and -p <= 4000:
-                # The terminating sum: exact zeros (mpmath's hypsum cannot return one) and no hypsum failures.
+            if _hneg_int(p):
                 m = int(-p)
-                return _cancelling_fsum(lambda j: mp.rf(-m, j) * mp.rf(q, j) / (mp.rf(c, j) * mp.factorial(j)) * x**j, m + 1)
+                if x == 1 and (m > 4000 or (m > 200 and not _hneg_int(c))):
+                    if c - q + m <= 0 and c - q + m == mp.floor(c - q + m):
+                        return +((-1) ** m * mp.gamma(c) * mp.rgamma(c + m) * mp.gamma(1 - (c - q)) * mp.rgamma(1 - (c - q) - m))
+                    return +(mp.gamma(c) * mp.rgamma(c + m) * mp.rgamma(c - q) * mp.gamma(c - q + m))
+                if m <= 4000:
+                    # The terminating sum: exact zeros (mpmath's hypsum cannot return one) and no hypsum failures.
+                    return _cancelling_fsum(lambda j: mp.rf(-m, j) * mp.rf(q, j) / (mp.rf(c, j) * mp.factorial(j)) * x**j, m + 1)
+                if 0.5 < x < 1:
+                    if c - q + m <= 0 and c - q + m == mp.floor(c - q + m):
+                        pref = (-1) ** m * mp.gamma(c) * mp.rgamma(c + m) * mp.gamma(1 - (c - q)) * mp.rgamma(1 - (c - q) - m)
+                    else:
+                        pref = mp.gamma(c) * mp.rgamma(c + m) * mp.rgamma(c - q) * mp.gamma(c - q + m)
+                    if pref == 0:
+                        return pref
+                    c2 = 1 - m - (c - q)
+                    w = 1 - x
+                    s = t = mp.mpf(1)
+                    for n in range(1, 1000):
+                        if c2 + n - 1 == 0:
+                            break
+                        t = t * (q + n - 1) * (-m + n - 1) / ((c2 + n - 1) * n) * w
+                        s += t
+                        if n > 2 and (-c2 >= 200 or n > -c2 + 2) and abs(t) < abs(s) * mp.mpf(2)**(-(mp.mp.prec + 16)):
+                            return +(pref * s)
+        # Large positive b with c > a > 0 and x < 0: Euler's integral avoids slow Gauss summation
+        # when `|q x / c|` is not already small.
+        for p, q in ((a, b), (b, a)):
+            if (
+                q > p
+                and c > p > 0
+                and q > 1e4
+                and x < 0
+                and abs(q * x / c) >= 0.5
+                and not (_hneg_int(p) or _hneg_int(q))
+            ):
+                u_cut = min(mp.mpf(1), mp.mpf(500) / (q * (-x)))
+                pref = mp.gamma(c) / (mp.gamma(p) * mp.gamma(c - p))
+                val = mp.quad(lambda s: 2 * s * (u_cut * s**2)**(p - 1) * (1 - u_cut * s**2)**(c - p - 1) * (1 - x * u_cut * s**2)**(-q) * u_cut, [0, 1])
+                return +(pref * val)
         return +mp.hyp2f1(a, b, c, x, maxprec=60000, maxterms=2 * 10**6)
 
 
@@ -3408,6 +3448,53 @@ HYP_BENCH3_H2 = [
     (-794.2653234782119, 234.6406635884343, 0.798955671598632, 0.8636350354464819),
 ]
 
+# `c` next to a pole with `a` or `b` near 0 (review of PR #365): `c - a` and `c - b` round by more
+# than the value allows. Both sides of `a`, `b` = 2^-53 for a far `x`, a `c` between the poles, and
+# `x` on both sides of 0 up to 1.
+HYP_NEAR_POLE_H2 = [
+    (-2.0**-54, b, -1.0 - 2.0**-52, x)
+    for b in (2.0**-53 - 2.0**-106, 2.0**-53, 2.0**-53 + 2.0**-105)
+    for x in (-(2.0**40), -9.5, 0.9921875)
+] + [
+    (1e-17, -1e-17, -2.0 - 2.0**-51, -1e8), (9.5e-16, -9.6e-15, -12.581013340130124, -386963.75),
+    (1.2e-15, -7e-18, -1.908131773153209, -127175147.0), (0.5, 1e-15, -1.0 - 1e-10, -3.0),
+    (-1.5e-10, -7e-10, -2.000000000000001, -408923.0), (1e-15, 1e-15, -3.0 + 2.0**-48, -1e4),
+    (1.2e-16, -8.8e-14, -1.0000000000000013, 0.99182), (2.2e-17, 9.7e-18, -1.0000000000000004, 0.99996),
+    (2.1e-19, 7.9e-19, -3.000000000000057, 0.999994), (6.6e-16, -2.8e-18, -2.999999999999996, 0.9999875),
+    # `c - a - b` next to an integer, and `a` or `b` at the end of the range.
+    (5e-324, 1.0, -3.0 - 2.0**-51, 0.99999), (-3.0 + 2.0**-51, 5e-324, -3.0 - 2.0**-51, -1e8),
+    (5e-324, 200.25, -200.25, 0.9 - 2.0**-53), (-1e-17, 20.0, 2.5, -225.0), (5e-324, 0.5, 5e-324, -9.0),
+]
+
+# #137: points where every algorithm of `hyp2f1` cancelled and the f64 kernel's value was returned,
+# wrong in both types (the first seven, the six of the issue and one of its first version, for
+# parameters above 20 as in the mid-size benchmark of #15); xsf's `hyp2f1` for `x < -1` and
+# parameters up to 20 (f64 wrong by up to 1e9 times its a priori bound; the first is of the issue);
+# negative `a`, `b` or `c` up to 20 with `abs(x) < 1`; polynomials and a `c` near 0 that lost up to
+# 48 bits; and both sides of the switches at `x = -1`, `c = 0.25` and `max(abs(parameters)) = 20`.
+HYP_CANCEL_H2 = [
+    (-130.39783259281432, 734.2087674452899, 4.08652879678736, 0.5709883591669968),
+    (207.51923759972, -483.0083829919389, -44.34787906656827, 0.37693742439460043),
+    (-669.4410412709105, -680.2338802039699, -10.135581015336808, -0.7343453824000941),
+    (162.9881438475315, 20.10310382171295, -226.7387282114684, -2.388713359911762),
+    (-10.977865227857462, -8.306320393687788, -617.3620879774079, -6.111667201453613),
+    (295.5015605297375, 68.12656309588904, -4.474150350390765, -0.8463428662015282),
+    (111.50248934412457, 20.479584390625632, -352.50569459460985, -1.1228557145615454),
+    (-150.71891, 164.778459, -19.397462, 0.793399), (53.32793, 863.180268, -107.819811, -0.330625),
+    (82.527444, -58.297997, 29.17514, 0.975029), (57.432704, -91.597785, -17.839932, 0.941114),
+    (22.70095, 59.607218, -37.385875, -3.757239), (-56.734547, -20.222999, 37.716684, -3.139906),
+    (9.115724561185608, 8.88898824602451, 19.655020785207117, -2.4980662450722506),
+    (9.921408, 11.275519, 19.033488, -2.158176), (6.109026, 5.462214, 19.95217, -3.309799),
+    (18.983951, 7.317211, 0.602293, -384.797282), (15.912457, 4.07623, -17.715732, -1539.485834),
+    (10.112295, 10.477253, -9.416378, -1.409897), (-4.591939, -11.9045, 13.226966, -6.542108),
+    (-0.402169, -1.194707, -19.558017, 0.602739), (0.025154, -0.006155, -18.957267, 0.565324),
+    (-104.0, -97.173847, -117.468839, 0.642072), (-56.0, 27.018995, -26.583071, -0.360644),
+    (-19.023036, -15.53766, -5e-06, -2.486457), (-14.915466, -10.404624, -0.063151, -3.924443),
+    (3.484033, 8.717268, 0.356821, -1.540835), (-7.381559, -10.508187, -3.134593, -2.944945),
+] + [(p, 9.3, 17.6, x) for p in (12.4, 20.0, 20.0 + 2.0**-48) for x in (-1.0 - 2.0**-52, -1.0, -1.0 + 2.0**-53)] + [
+    (a, 7.3, c, -2.6) for a in (15.2, -15.2) for c in (0.25 - 2.0**-54, 0.25)] + [
+    (-1e-17, -1e-17, -3.0 + 2.0**-51, -1e8)]
+
 # `c` next to 0 (the full-run rehearsal of tenferro-sci-benchmark, #15, B set at the pin's
 # threshold 0): below `2^-1000` the series' first term `a b x / c` overflows; the values are near
 # the top of the range, finite.
@@ -3470,6 +3557,37 @@ HYP_NEAR_INTEGER_HU = [
     (-56.5, -20.9375, 5.0), (-56.5, -20.875, 5.0), (-44.76299033778368, -1.9519923876853773, 0.027079764092034914),
     (-30.25, 7.0625, 3.5), (-75.5, 3.96875, 1.25), (-40.125, -9.03125, 2.0),
     (5.125, ("dd", mp.mpf(1) + mp.mpf(10) ** -25), 1.25e-4), (0.75, ("dd", mp.mpf(-2) - mp.mpf(10) ** -20), 3e-5),
+]
+# #362: a negative integer `a` with `b < 0`, where the recurrence in the degree is not stable. The points of
+# the issue; both sides of the switches of `polynomial` (`x = -b`, `a = b`, an integer `b`); `b` next to an
+# integer; a tiny `b`; and the same for a negative integer `a - b + 1`.
+HYP_POLYNOMIAL_HU = [
+    (-41.0, -21.0390625, 0.09414663461840565), (-77.0, -30.046875, 1.411641539183024), (-42.9375, 8.0625, 0.27178727176933526),
+    *((-30.0, -12.5, x) for x in (0.01, _hnext(12.5, -1), 12.5, _hnext(12.5, 1), 60.0)),
+    *((-30.0, b, 3.0) for b in (-28.9375, -29.0, -29.0625, -30.0, -30.5, -45.25)),
+    (-90.0, -45.03125, 20.0), (-90.0, -45.03125, 60.0), (-90.0, -45.03125, 1e-5), (-150.0, -40.5, 1e-6), (-120.0, -119.5, 1.0),
+    (-140.0, -70.25, 8.0), (-25.0, -0.75, 0.5), (-60.0, -10.0 - 2.0**-30, 0.01), (-60.0, -10.0 + 2.0**-30, 2.0), (-60.0, -1.0 + 2.0**-40, 0.3),
+    (-60.0, -10.0, 2.0), (-100.0, -3.0, 50.0), (-120.0, -80.0, 1e-3), (-20.0, -20.0, 3.0), (-21.0, -20.0, 3.0), (-1.0, 0.0, 2.5), (-9.0, 0.0, 2.5),
+    (-20.0, -1e-20, 1e-21), (-20.0, -1e-20, 1e-3), (-1.0, -0.5, 0.25), (-2.0, -1.5, 0.25),
+    *((b - 1.0 - m, b, x) for m, b, x in ((60, 32.25, 0.5), (60, 32.25, 45.0), (40, 45.5, 2.0), (35, 9.0 + 2.0**-20, 0.125))),
+    (-35.0, ("dd", mp.mpf(-9) - mp.mpf(10) ** -20), 0.125), (-35.0, ("dd", mp.mpf(-1) + mp.mpf(10) ** -25), 0.125),
+]
+# #370: `hyp1f1` for a negative integer `a` and `b < 0`. The points of the issue; both sides of `a = b` and of
+# `x = -b`; `x < 0` where the finite sum, the transformed series, the recurrence in the degree and the form in two
+# parts are used; a zero of the polynomial between two points; integers `b < a`; `b` next to an integer; large `-a`.
+HYP_POLYNOMIAL_H1 = [
+    (-41.0, -21.0390625, 0.09375), (-88.0, -56.6171875, 0.115234375), (-300.0, -20.5, 0.25), (-41.0, -21.0390625, -0.09375), (-30.0, -12.5, -1.5),
+    *((-30.0, -12.5, x) for x in (_hnext(12.5, -1), 12.5, _hnext(12.5, 1), 60.0, -0.01, -6.0, -12.5, -60.0)),
+    *((-30.0, b, x) for b in (-28.9375, -29.0625, -30.5, -45.25, -31.0, -45.0) for x in (3.0, -3.0, -20.0)),
+    (-256.0, -166.9800543366063, -17.892078515892397), (-257.0, -154.94539762415445, -11.085571660536369), (-450.0, -279.35175925975284, -28.3761100165098),
+    (-450.0, -428.8838721729488, -136.02310177660306), (-300.0, -184.012020985751, -18.801112904280323), (-1000.0, -571.1115506516882, -41.49926995335073),
+    (-450.0, -515.0, 5.26705523685809e-237), (-260.0, -338.0, -154.32313675270788), (-300.0, -470.0, -255.00569917437775), (-200.0, -16136453.25, -9294736.75),
+    (-60.0, -10.0 - 2.0**-30, 0.01), (-60.0, -10.0 + 2.0**-30, 2.0), (-60.0, -10.0 + 2.0**-30, -2.0), (-130.0, -76.0 - 2.0**-40, -7.0),
+    (-35.0, ("dd", mp.mpf(-9) - mp.mpf(10) ** -20), 0.125), (-130.0, ("dd", mp.mpf(-76) + mp.mpf(10) ** -25), -7.0), (-1.0, -0.5, 0.25), (-2.0, -1.5, -0.25),
+    # Review of PR #382: `b` and `x` up to the largest number, where `b - x` overflows or cancels; also `b > 0`.
+    (-1.0, 1.5e308, -1.5e308), (-1.0, -1.5e308, 1.5e308), (-1.0, -1.5e308, -1.25e308), (-1.0, 3.0, 1.0e308), (-2.0, 1.5e308, -1.5e308), (-2.0, -1.5e308, 1.5e308),
+    (-2.0, -(2.0**1023), -_hnext(2.0**1023, -1)), (-5.0, -1.5e308, -1.25e308), (-5.0, 1.5e308, 1.25e308), (-8.0, 1.5e308, -6.0e306), (-3.0, 2.0**600, 2.0**600), (-20.0, -1.5e200, -1.25e200),
+    (-60.0, 2.0**1023, 2.0**512), (-60.0, -(2.0**1023), -(2.0**512)), (-200.0, 1.5e308, -1.0e308), (-2.0, 1.0e300, 0.5),
 ]
 # `hyp1f1`: the recurrences in `b` stepped down from `b + m`, which rounds the distance of `b` from 0
 # or a negative integer away. The points of the issue, and the same for `b` next to -1, -2, -3 and -9.
@@ -3649,6 +3767,44 @@ def _h2_points():
     pts += [("small-c", *p) for p in HYP_SMALL_C_H2]
     pts += [("pole-poly", *p) for p in HYP_POLE_POLY_H2]
     pts += [("review", *p) for p in HYP_REVIEW_H2]
+    hyp_extreme_367 = [
+        # #367 table (11 rows) + edge-grid regressions (tiny_c near a = 1, x = 1 offsets, large polynomials).
+        (1e-17, 20.0, 1.0, 0.8999999999999999),
+        (5e-324, 200.25, -200.25, 0.8999999999999999),
+        (-1e-17, 20.0, 1.0000000000000002, 0.99999),
+        (-1000.5, 200.25, 0.24999999999999997, 0.8999999999999999),
+        (20.0, 20.000000000000004, 0.24999999999999997, -1e8),
+        (5e-324, 1e-17, 1.0000000000000002, -1e100),
+        (1.0, 20.0, -2.9999999999999996, -225.0),
+        (-2.9999999999999996, 1.0, 1e6, -1e8),
+        (20.0, 20.000000000000004, 1000.5, -225.0),
+        (1.0, 1e6, 2.5, -0.5),
+        (0.5, 2.5, 1e6, -1e8),
+        (0.9999999999999999, 20.0, 2.2250738585072014e-308, -1e8),
+        (0.9999999999999999, 20.000000000000004, 5e-324, -1e300),
+        (-1000.5, 20.000000000000004, -2.9999999999999996, 1.0),
+        (-1000.5, 20.0, 1.0000000000000002, 1.0),
+        (-1000.5, 1e-17, -2.9999999999999996, 1.0),
+        (1e-17, 1.0, 1.0000000000000002, 1.0),
+        (-1e6, 1.0, -2.9999999999999996, 1.0),
+        (-1e6, 20.0, 1000.5, 1.0),
+        (-1e6, 2.2250738585072014e-308, 5e-324, 1.0),
+        (-1e6, 20.000000000000004, 5e-324, 1.0),
+        (-1e6, 20.0, 1e6, 0.8999999999999999),
+        (-1e6, 1.0, 2.5, 0.9999999999999999),
+        (-1e6, 20.0, 1000.5, 0.99999),
+        (-1e6, 1e6, 1.0000000000000002, 0.9999999999999999),
+        # Review #383 additions: sinpi threshold in chu_vandermonde_large, pow_sc near w = 1,
+        # and x = 1 low-word retention (cm / c - a / c - b / c - a - b).
+        (-3000.0, 2.25, 6e-11, 1.0),
+        (-1e6, 1.5, 5e-11, 1.0),
+        (1000000.5, 2000000.5, 2000000.5, -1e-8),
+        (-20000.0, 1.3, 2.7, 1.0),
+        (-10.823882575514354, 10.397718559623364, 76664.35094223073, 1.0),
+    ]
+    pts += [("cancel", *p) for p in HYP_CANCEL_H2]
+    pts += [("cancel", *p) for p in HYP_NEAR_POLE_H2]
+    pts += [("extreme367", *p) for p in hyp_extreme_367]
     return pts
 
 
@@ -3684,6 +3840,7 @@ def _h1_points():
     pts += [("benchmark", *p) for p in HYP_BENCH_H1]
     pts += [("review", *p) for p in HYP_REVIEW_H1]
     pts += [("near-integer", *p) for p in HYP_NEAR_INTEGER_H1]
+    pts += [("polynomial", *p) for p in HYP_POLYNOMIAL_H1]
     return pts
 
 
@@ -3726,6 +3883,7 @@ def _hu_points():
     pts += [("benchmark", *p) for p in HYP_BENCH_HU]
     pts += [("review", *p) for p in HYP_REVIEW_HU]
     pts += [("near-integer", *p) for p in HYP_NEAR_INTEGER_HU]
+    pts += [("polynomial", *p) for p in HYP_POLYNOMIAL_HU]
     return pts
 
 

@@ -136,6 +136,10 @@ fn special_degrees_and_ends<T: Real>() {
         s::eval_jacobi(t(1e12 + 0.5), t(-600.25), t(0.5), t(1.0)),
         0.0,
     );
+    // The leading term y^v / Γ(v + 1), where the logarithm of `y` needs care in `Df64`.
+    let v = s::eval_laguerre(t(0.5), t(-1e308)).approx_f64();
+    let want = 1e154 * core::f64::consts::FRAC_2_SQRT_PI;
+    assert!((v / want - 1.0).abs() < 1e-12, "{v:e}");
     // A path that is too long is NaN in both types, not the value of another kernel.
     assert!(s::eval_genlaguerre(t(5000.5), t(0.5), t(-3e6)).is_nan());
 }

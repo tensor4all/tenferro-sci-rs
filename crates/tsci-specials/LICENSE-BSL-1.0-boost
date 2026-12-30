@@ -9,6 +9,10 @@ and to src/xsf/incomplete_gamma_inverse.rs, ported from
 xsf include/xsf/cephes/igami.h:
 (C) Copyright John Maddock 2006.
 
+and to the prefactor and the continued fraction in src/xsf/incomplete_beta.rs,
+from Boost.Math 1.92.0 boost/math/special_functions/beta.hpp:
+(C) Copyright John Maddock 2006.
+
 and to the parts of src/xsf/scipy_iv.rs taken from Boost's
 boost/math/special_functions/detail/bessel_ik.hpp (temme_ik_series, CF1_ik,
 CF2_ik, ikv_temme), ported from xsf include/xsf/cephes/scipy_iv.h:
@@ -20,6 +24,10 @@ digamma_imp_1_2), ported from xsf include/xsf/cephes/psi.h, which took it from
 Boost's digamma implementation ("Rational approximation on [1, 2] taken from
 Boost", (C) Copyright John Maddock 2006). The rest of psi.rs is under
 LICENSE-BSD-3-Clause-xsf and LICENSE-BSD-3-Clause-cephes.
+
+and to src/xsf/boost_erfinv.rs, ported directly from Boost.Math 1.92.0
+boost/math/special_functions/detail/erf_inv.hpp:
+(C) Copyright John Maddock 2006, (C) Copyright Matt Borland 2024.
 
 and to the reference tables in tests/data/noncentral_boost.txt, Boost.Math's
 test/nccs.ipp and test/nccs_big.ipp as shipped in SciPy v1.16.3

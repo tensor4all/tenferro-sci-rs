@@ -137,6 +137,17 @@ paths = [
 ]
 
 [[check]]
+id = "erf-kolmogorov-range"
+name = "complex erf and Kolmogorov-Smirnov references at the ends of the range (Arb, mpmath)"
+timeout_minutes = 15
+commands = [
+  "uv run scripts/gen_erf_kolmogorov_range.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/erf_kolmogorov_range.csv",
+]
+
+[[check]]
 id = "incomplete-beta"
 name = "incomplete beta reference data (SciPy 1.16.3)"
 timeout_minutes = 25
@@ -170,6 +181,18 @@ commands = [
 paths = [
   "crates/tsci-specials/tests/data/incomplete_beta_small_shapes.csv",
   "crates/tsci-specials/tests/data/incomplete_beta_tiny_shape.csv",
+]
+
+[[check]]
+id = "incomplete-beta-fast-path"
+name = "incomplete beta fast path (Arb and mpmath)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_incomplete_beta_fast_path_reference.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/incomplete_beta_fast_path.csv",
+  "crates/tsci-specials/tests/data/incomplete_beta_fast_path_inverse.csv",
 ]
 
 [[check]]
@@ -404,6 +427,17 @@ paths = [
 ]
 
 [[check]]
+id = "tsci-specials-orthogonal-integer-degree"
+name = "tsci-specials references of the polynomials of an integer degree (mpmath)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_orthogonal_integer_degree.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/orthogonal_integer_degree.csv",
+]
+
+[[check]]
 id = "tsci-specials-orthogonal-real-degree"
 name = "tsci-specials references of the polynomials of a real degree (mpmath)"
 timeout_minutes = 10
@@ -423,6 +457,28 @@ commands = [
 ]
 paths = [
   "crates/tsci-specials/tests/data/lqn_range.csv",
+]
+
+[[check]]
+id = "tsci-specials-lqmn-near-one"
+name = "tsci-specials references of lqmn near |x| = 1 (mpmath and Arb)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_lqmn_near_one.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/lqmn_near_one.csv",
+]
+
+[[check]]
+id = "tsci-specials-lqmn-overflow"
+name = "tsci-specials references of lqmn overflow for |x| < 0.5 (mpmath and Arb)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_lqmn_overflow.py --check",
+]
+paths = [
+  "crates/tsci-specials/tests/data/lqmn_overflow.csv",
 ]
 
 [[check]]
@@ -824,4 +880,17 @@ paths = [
   "crates/tsci-integrate/tests/data/samples/cases.csv",
   "crates/tsci-integrate/tests/data/tanhsinh/nsum.csv",
   "crates/tsci-integrate/tests/data/tanhsinh/tanhsinh.csv",
+]
+
+[[check]]
+id = "tsci-specials-speed-385"
+name = "tsci-specials lgam1p, erfinv, digamma, and gammasgn references (mpmath and Arb)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_specials_speed_385.py --check",
+]
+paths = [
+  "crates/tsci-specials/src/xsf/lgam1p_coefficients.rs",
+  "crates/tsci-specials/src/xsf/psi_negroot_coefficients.rs",
+  "crates/tsci-specials/tests/data/specials_speed_385.csv",
 ]

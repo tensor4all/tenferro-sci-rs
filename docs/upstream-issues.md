@@ -24,6 +24,13 @@ SciPy's AI policy asks that issues there be written by a human.
   transformed/terminating sums use bounded extra precision from the existing
   `astro-float-num` dependency. Series tails and cancellation are checked;
   parameters of transformed sums are reconstructed at working precision.
+- **Every transformation cancels (#353):** for parameters above about 5 and
+  `|z|` around 1, the two terms of DLMF 15.8.2 and 15.8.4 can be `1e15` times
+  the result and more. For `(9,15.5;39.25;0.75-0.75i)` SciPy 1.16.3 returns
+  `1.23e26+2.03e26i`; the value is `-5.69759+5.24405i`. scipy/xsf#463
+  collects failures of this kind. Here the function is then continued from
+  the Gauss series along a path in `z` (`xsf/complex_hypergeom/continuation.rs`)
+  and is NaN where that declines and the digits are lost.
 - **Kummer recurrence/asymptotics:** the upstream complex 1F1 path gives
   approximately `-0.2930789517695113-1.791715379466666i` for
   `(a,b,z)=(10,250,10-15i)` instead of
@@ -416,7 +423,7 @@ out as `3e-3`; the true value is about `1e-300`. The integral now extends to
 `a + 60 sqrt(a) + 512` past its start. `--check` reproduces every committed
 incomplete-beta row, so no committed fixture was affected.
 
-## scipy/xsf: `smirnovc` and `smirnovp` lose relative accuracy at large `n`, and `kolmogc`/`kolmogp` flush tiny values to 0
+## scipy/xsf: `smirnovc` and `smirnovp` lose relative accuracy at large `n`
 
 Design limits of xsf's `cephes/kolmogorov.h`, kept by the port
 (`src/xsf/kolmogorov.rs`) and stated in the crate's mapping table:
@@ -434,11 +441,6 @@ Design limits of xsf's `cephes/kolmogorov.h`, kept by the port
 - Above `n = 10^6` the sum is replaced by `exp(-(6 n d + 1)^2/(18 n))`, which
   is not accurate to `f64` precision; it is not checked against mathematics
   here.
-- For `x <= π/√5968 = 0.0406…`, `kolmogc` returns 0 and `kolmogp` returns
-  `-0`, and `kolmogp` stays 0 up to `x = 0.0406900…` (where
-  `exp(-π²/(8x²))` underflows). The true values there are subnormal, below
-  1e-317 in magnitude (`kolmogc(0.04066637540590976) = 6.4e-323`).
-
 These are limits of the `f64` path only. The `Df64` path
 (`src/generic/kolmogorov.rs`) has its own algorithms and bounds.
 
@@ -891,10 +893,9 @@ These are limits of the `f64` path only. The `Df64` path
   normalized values are 1e16 times the result and `p` cancels. Only `alpha = -1`,
   `abs(beta) = 1` has a special case.
 - **Upstream:** not reported.
-- **Here:** the `f64` path is the faithful port and `f64_limit` of
-  `tests/orthogonal.rs` skips those rows; the `Df64` recurrence is the one of DLMF
-  18.9.2, which does not divide by `alpha + 1`, with the relation above at `alpha = -1`
-  and its mirror at `beta = -1`, and passes them.
+- **Here:** a deliberate deviation of both types (tensor4all/tenferro-sci-rs#350). At a negative integer
+  `alpha` or `beta` the relation above is applied in general form (Szego 4.22.2), and next to one the
+  normalization is a product that contains `alpha + 1` itself (`src/generic/orthogonal_integer.rs`).
 
 ## scipy/xsf: `eval_jacobi` and `eval_genlaguerre` (integer degree) are not finite where `binom(n + alpha, n)` overflows
 
@@ -906,10 +907,26 @@ These are limits of the `f64` path only. The `Df64` path
   by that binomial coefficient; `binom(2000, 1000) = 2.05e600` overflows while
   `p` is 1e-383 (underflow to 0, or `inf * 0 = NaN`), although the result is representable.
 - **Upstream:** not reported.
-- **Here:** `f64` keeps the behavior (never a wrong finite value: the result is not
-  finite there); `tests/orthogonal.rs` requires exactly that of rows where the binomial
-  coefficient overflows. `Df64` runs the unnormalized recurrence with a binary exponent,
-  and returns the value.
+- **Here:** a deliberate deviation of `f64` (tensor4all/tenferro-sci-rs#350): the recurrence and the
+  normalization carry a binary exponent. `Df64` does the same for the Jacobi polynomials and runs the
+  unnormalized recurrence with a binary exponent for the others.
+
+## scipy/xsf: `eval_jacobi`, `eval_sh_jacobi` and `eval_gegenbauer` (integer degree) are wrong for a parameter below `-1`, for a tiny Gegenbauer `alpha`, and where the normalized value underflows
+
+- **Affects:** xsf `31177fd9` (`include/xsf/orthogonal_eval.h`, `eval_jacobi_l`, `eval_sh_jacobi_l`,
+  `eval_gegenbauer_l`) and SciPy 1.16.3.
+- **Evidence** (mpmath 1.3.0; `crates/tsci-specials/tests/data/orthogonal_integer_degree.csv`):
+  `eval_jacobi(16, -7.99, 1.99, -0.74)` is `1.91636`, `eval_gegenbauer(28, 2.2107873e-7, 0.18718393)` is
+  `8.386280e-9`, `eval_gegenbauer(813, 385.5, -0.396)` is `-4.97399e250`, `eval_sh_jacobi(312, 908.5, 426, 0.5167)` is
+  `-6.90625e-262`; xsf returns values wrong in the leading digits, 0 or NaN.
+- **Cause:** the normalized recurrence divides by `k + alpha + 1` (or `k + 2 alpha`), which changes sign at a
+  degree below `n` for a parameter below `-1`; the polynomial is not the dominant solution from there on. The
+  normalization `binom(n + 2 alpha - 1, n)` rounds `2 alpha - 1`. The normalized value and the binomial
+  coefficients leave the range of `f64` separately.
+- **Upstream:** not reported.
+- **Here:** a deliberate deviation of both types (tensor4all/tenferro-sci-rs#350): for a parameter below `-1`
+  the differential equation is followed from a point where the polynomial dominates, or an explicit sum is used
+  where it does not cancel.
 
 ## scipy/xsf: `sph_legendre_p` and the normalized `assoc_legendre_p` are NaN from degree 646
 
@@ -927,22 +944,50 @@ These are limits of the `f64` path only. The `Df64` path
   `src/xsf/legendre.rs`); `tests/data/sph_legendre_p.csv` and `assoc_legendre_p*.csv`
   have rows at `n = 645`, `646`, `1025`, `1200`, `1500` and `2000`.
 
-## scipy/xsf: `lqmn` returns zeros for `-1.1 <= x <= -1.0001` and is accurate to only 1e-8 for `1.0001 <= abs(x) <= 1.1`
+## scipy/xsf: `lqmn` fails or loses accuracy for `|x|` near `1` (`-1.1 <= x <= -1.0001`, `1 < |x| <= 1.1`, and `1 - x^2` cancellation)
 
 - **Affects:** xsf `31177fd9` (`include/xsf/cpu/legendre.h`, `lqmn`, real argument)
   and SciPy 1.16.3 (`lqmn(1, 2, -1.05)` has zeros for `n >= 1`).
-- **Evidence** (xsf built locally; mpmath 1.3.0): `lqmn(1, 3, -1.0001)` has `Q_1^0 = Q_3^0 = Q_3^1 = 0`;
-  the values are `3.9522639525`, `3.1209068500` and `70.4017735162`. For `x = +1.0001` the
-  result is `Q_3^0 = 3.1209068417` against `3.1209068500`, a relative error of 2.6e-9.
-- **Cause:** the start index of the backward recurrence is `(40 + m + n) * (int)(-1 - 1.8 log(x - 1))`:
-  for negative `x` the logarithm is NaN and the cast is undefined behavior (a huge negative
-  index, so no iteration runs). For positive `x` the start index leaves a truncation error
-  `exp(-2 k acosh x)` of 1e-9 at `x = 1.0001`.
+- **Evidence** (xsf built locally; mpmath 1.3.0; Arb 0.9.0):
+  - `lqmn(1, 3, -1.0001)` has `Q_1^0 = Q_3^0 = Q_3^1 = 0`; the values are `3.9522639525`,
+    `3.1209068500` and `70.4017735162`. For `x = +1.0001` (`m = 0, n = 1`), the derivative
+    `Q_1^0'` is `-4995.298271` against `-4995.298219` (relative error `1.0e-8`; `1.6e-8` with the
+    earlier port).
+  - For `1 < abs(x) < 1.0001`, `lqmn(1, 1000, ±1.0000999)` gives `Q_1000^1 = -7.7644e-4`
+    against `-2.4680e-4` (215% relative error).
+  - Near `abs(x) = 1` on both sides (`1 ± 1e-8`), `lqmn(2, 10, 1.00000001)` derivative `Q_10^2'`
+    is `-1.00000002215e16` against `-1.00000001215e16` (`1.0e-8` relative error), and
+    `lqmn(2, 2, 0.99999999)` derivative `Q_2^2'` has `1.1e-9` relative error.
+- **Cause:** for `1.0001 <= abs(x) <= 1.1`, the backward start index is
+  `(40 + m + n) * (int)(-1 - 1.8 log(x - 1))`: for negative `x` the logarithm is NaN and the
+  cast is undefined behavior (no iteration runs), and for positive `x` the start index leaves a
+  truncation error `exp(-2 k acosh x)` around `1e-8` near `1.0001`. For `1 < abs(x) < 1.0001`,
+  xsf takes the forward recurrence in `n`, whose error grows like `exp(2 n acosh abs(x))`. On
+  both sides of `±1`, xsf forms `1 - x * x`, losing digits from `x^2` rounding near 1.
 - **Upstream:** not reported.
-- **Here:** the port uses `log(abs(x) - 1)` (so the negative arguments agree with the
-  positive ones, up to the odd/even symmetry) and keeps the start index; the tolerance
-  of the `f64` rows in this range follows that error (`q_f64_tolerance` in `tests/orthogonal.rs`).
-  The `Df64` path uses Miller's algorithm from `n + 40 / acosh abs(x)`.
+- **Here:** a deliberate deviation of the `f64` path (tensor4all/tenferro-sci-rs#372): for finite
+  `abs(x) >= 0.5`, `f64` `lqmn` delegates to `generic::legendre::lqmn`, which uses `(1 - x)(1 + x)`,
+  the difference recurrence in `Q_(k-1) - Q_k` on `0.5 <= abs(x) < 2`, and Miller's backward
+  recurrence from `n + ceil(20 / acosh abs(x)) + 5` (`n + ceil(40 / acosh abs(x)) + 5` in `Df64`)
+  for `abs(x) > 1` when `n acosh abs(x) > 0.5` (`2` in `Df64`). `tests/orthogonal.rs` checks
+  `1e-12` for all `abs(x) > 1` rows, and `tests/lqmn_near_one.rs` checks both sides near `±1`.
+
+## scipy/xsf: `lqmn` returns `NaN` or spurious infinities on overflow for `|x| < 0.5`
+
+- **Affects:** xsf `31177fd9` (`include/xsf/cpu/legendre.h`, `lqmn`, real argument)
+  and SciPy 1.16.3.
+- **Evidence** (mpmath 1.3.0; Arb 0.9.0; `crates/tsci-specials/tests/data/lqmn_overflow.csv`):
+  - `lqmn(160, 170, 0.3)` gives `Q_170^143 = NaN` (true `1.5895894187901441e+308`),
+    `Q_166^144 = inf` (true `1.7084538940924504e+308`), and `Q_163^145 = NaN`
+    (true `1.2449443924031602e+308`), with corresponding sign flips at `x = -0.3`.
+- **Cause:** the upward order recurrence and derivative sum run directly in unscaled `f64`,
+  turning intermediate overflows that later cancel back below `f64::MAX` into `±inf` or
+  `inf - inf = NaN`, and turning overflowing entries into `NaN`.
+- **Upstream:** not reported.
+- **Here:** a deliberate deviation of the `f64` path (tensor4all/tenferro-sci-rs#379): when any
+  row of values or derivatives in `xsf::legendre::lqmn` produces a non-finite entry, `f64`
+  delegates to `generic::legendre::lqmn`, which carries a binary exponent (`Sc`) through the
+  order and derivative recurrences (`tests/lqmn_overflow.rs`).
 
 ## scipy/xsf: `lqn` loses accuracy for large `n` just above `abs(x) = 1`
 
@@ -967,7 +1012,7 @@ These are limits of the `f64` path only. The `Df64` path
 - **Here:** a deliberate deviation of the `f64` path (tensor4all/tenferro-sci-rs#351): the backward
   recurrence carries a binary exponent and is normalized by `Q_0 = atanh(1/x)`. `Df64` already did.
   From `abs(x) = 2^500` on, where xsf's `lqmn` returns NaN (`lqmn(2, 2, 1e200)`) because the recurrence and
-  `x^2` overflow, `f64` `lqmn` takes the code of `Df64`, which scales `x`.
+  `x^2` overflow, `f64` `lqmn` already took the code of `Df64`, which scales `x` (now used for all finite `abs(x) >= 0.5`).
 
 ## scipy/xsf: `pmv` is 0 or NaN for a negative order from `v + abs(m)` of about 170, and loses digits next to an integer degree
 
@@ -1016,9 +1061,8 @@ These are limits of the `f64` path only. The `Df64` path
 - **Here:** a deliberate deviation of both types (tensor4all/tenferro-sci-rs#349). A non-negative integer-valued
   degree takes the integer-degree function. Any other degree takes the trigonometric form (Chebyshev), or the series
   near the origin and then Taylor steps along the differential equation (`src/generic/regular_solution.rs`).
-  The xsf kernels remain for non-finite arguments, `x <= -1` (`x < -1` for Chebyshev), poles of the
-  normalization, and the Jacobi polynomials of an integer-valued degree with `alpha` or `beta` below -0.999 in
-  `f64` (tensor4all/tenferro-sci-rs#350). `tests/orthogonal_real_degree.rs` checks it.
+  The xsf kernels remain for non-finite arguments, `x < -1` and poles of the series.
+  `tests/orthogonal_real_degree.rs` checks it.
 
 ## scipy/xsf: `legendre_p(n < 0, z)` returns `z`, and `assoc_legendre_p(n < 0, ...)` returns `0`
 
@@ -1363,10 +1407,11 @@ These are limits of the `f64` path only. The `Df64` path
   SciPy uses).
 - **Upstream:** not reported.
 - **Here:** `xsf/erfinv.rs` keeps the port as it is (the issue names `cephes/erfinv.h`), but
-  `tsci_specials::erfinv` does not return its value: the `f64` kernel is the generic one (Newton on `erf`
-  for `|y| <= 1/2`, `erfcinv` of the exact `1 - |y|` above), accurate to 1.1e-16 including
-  `erfinv(1 - 2^-53) = 5.8635847487551676`. `tests/erf_endpoints.rs` checks it against mpmath and
-  fails on the xsf value. `Df64` refines the `f64` value by Newton's method, 1e-30.
+  `tsci_specials::erfinv` does not return its value: the `f64` kernel uses Boost.Math's piecewise
+  rational approximation (`xsf/boost_erfinv.rs`), accurate to a few `ε` including
+  `erfinv(1 - 2^-53) = 5.8635847487551676`. `tests/erf_endpoints.rs` and
+  `tests/specials_speed_385.rs` check it against mpmath and Arb and fail on the xsf value.
+  `Df64` refines the `f64` value by Newton's method, 1e-30.
 
 ## scipy/xsf: `erfi(x)` is `±inf` for `26.64 < abs(x) <= 26.71`, where it is finite
 
@@ -1381,6 +1426,41 @@ These are limits of the `f64` path only. The `Df64` path
   6e-16 against mpmath, finite up to 26.71). `tests/erf_endpoints.rs` checks 26.0 to 26.7109 and
   the `±∞` beyond; `tests/erf.rs` still skips the xsf-overflow points in its `f64` xsf comparison
   (`f64_known_limit`), which no longer triggers. `Df64` computes `(e^{x²/2} c) e^{x²/2}`.
+
+## scipy/xsf: complex error functions overflow before the result does
+
+- **Affects:** xsf `31177fd9` (`include/xsf/faddeeva.h`: complex `w`, `erf`, `erfc`, `erfi`, `erfcx`,
+  `Dawson`), and SciPy 1.16.3, which keeps some of the finite components next to an infinite one
+  (`erfcx(-26.65+0.001i)`, `wofz(-0.001-26.65i)`, `dawsn(1e-12+27i)`).
+- **Cause:** the results are `exp(y² - x²)` times a factor that can be small (`w ≈ 1/(√π y)`, `√π/2`, or
+  the sine or cosine of `2 x y`). The exponential is formed first and overflows at 709.78, and the
+  imaginary axis is cut at `y² > 720`. Next to the axis `2 x y` is subnormal and rounded, and
+  `exp(y² - x²)` brings that error into the normal range. A large `2 x y` is rounded too: its error
+  is an absolute error of the phase, of order 1 from about 1e16, and `2 x y = ∞` gives NaN.
+- **Example:** `erf(26.65i)` is `inf i` (exact 5.91217e306 i), and `dawsn(2+26.75i)` has the real part
+  `inf` (exact 1.74530e308). `dawsn(5e-324+26.4i)` has the real part 1.12587e-19 (exact 1.12162e-19).
+  `wofz(10000000001-10000000001i)` has the wrong phase, although `exp(y² - x²)` is 1.
+- **Upstream:** not reported.
+- **Here:** `xsf/faddeeva.rs` applies the exponential in parts, for each component by itself, where its
+  exponent is above 700. The rounding error of `y² - x²` is carried along there, and a component far
+  smaller than the other is computed in more precision. The phase is reduced exactly there and
+  wherever `2 x y` is above 100. Next to the imaginary axis
+  (`|x| < 1e-150`; `Df64`: `2^-500`) the component that is proportional to `x` comes from the
+  derivative. Elsewhere nothing changed. `Df64` does the same. `tests/erf_kolmogorov_range.rs` (#355).
+
+## scipy/xsf: the Kolmogorov and Smirnov densities are 0 where they are subnormal
+
+- **Affects:** xsf `31177fd9` (`include/xsf/cephes/kolmogorov.h`), and SciPy 1.16.3.
+- **Cause:** a power or an exponential underflows before the large factor of the density is applied
+  (`π²/(4x³)` for `kolmogp`, `n/(1 - x)` for `smirnovp`), and `kolmogc` and `kolmogp` stop at
+  `x <= π/√5968 = 0.0406…`.
+- **Example:** `kolmogp(0.04069)` is `-0` (exact -5.56550e-318), and `smirnovp(44, 0.99999996)` is `-0`
+  (exact -3.40434e-317).
+- **Upstream:** not reported.
+- **Here:** `xsf/kolmogorov.rs` applies the exponential in halves, with its exponent in two words, and
+  scales the Smirnov sum by a power of two where its terms underflow; within 2 units of `2^-1074` in
+  `tests/erf_kolmogorov_range.rs` (#355). The two-word exponent also removes an error of up to 6e-14
+  from the tails of `kolmogorov` and `kolmogp`.
 
 ## scipy/xsref: wrong `owens_t` references for large `h`
 
@@ -1933,7 +2013,7 @@ The `scipy` column of the reference files is SciPy's value, and the parity compa
 - **Affects:** xsf `31177fd9` and SciPy 1.16.3 (`binom`, `lbeta`/`beta`, `radian`, `elliprc`/`elliprd`/`elliprf`, `ellipkinc`/`ellipeinc`, `pmv`, `eval_chebyt` and `eval_gegenbauer` of integer degree, `zeta`); found by the audit of tensor4all/tenferro-sci-rs#28.
 - **Evidence** (mpmath 1.4.1; `crates/tsci-specials/tests/data/finite_values.csv`, `scripts/gen_finite_values_61.py`): `binom(171, 1e15)` NaN (true 0; `Gamma(172)` is infinite and multiplies `sin(pi (k - n)) = 0`), `lbeta(1e308, 1e308)` NaN (`lgam(a + b)` overflows; true -1.386e308), `radian(0, MAX, 0)` inf (`60 m` overflows; true 5.229e304), `elliprc(0, MAX)` and `elliprf(1e-300, MAX, 1e300)` NaN (the centroid `(x + y + z)/3` overflows; true 1.17e-154, 8.12e-154), `ellipkinc`/`ellipeinc(1e-300, 1e300)` NaN (`m > 1` is rejected, `m sin^2 phi = 1e-300`; true 1e-300), `pmv(100, 150, 0.5)` NaN (`rg * r0` is `inf * tiny`; true -8.901446546425105e212), `eval_chebyt_int(0, MAX)` NaN (`2 x` overflows and `inf * 0`; true 1), `eval_gegenbauer_int(2, -0.5, 0.5)` NaN (normalization `binom(n + 2 alpha - 1, n)` is 0 and `k + 2 alpha` is 0; true 0.375), `zeta(1e100, 2)` NaN (every term underflows, `0/0`; true 0).
 - **Upstream:** not reported.
-- **Here:** `f64` returns the value in each case (see the changelog entry and `tests/finite_values.rs`); where the correct result is still NaN it is NaN (`binom` of a negative integer `n`, `ellipkinc` with `m sin^2 phi > 1`, `pmv` with `|x| > 1`, `zeta(s < 1)`), and the poles stay infinite (`lbeta(-1, 2)`, `zeta(1, q)`). `eval_gegenbauer_int` with `2 alpha <= -n` (a negative-integer `binom` top) stays NaN as in xsf and SciPy, although the value exists by continuity in `alpha`; not changed here. Not fixed on `Df64`: `lbeta`, `binom` and `elliprf` near `f64::MAX` (the double-double arithmetic itself overflows there).
+- **Here:** `f64` returns the value in each case (see the changelog entry and `tests/finite_values.rs`); where the correct result is still NaN it is NaN (`binom` of a negative integer `n`, `ellipkinc` with `m sin^2 phi > 1`, `pmv` with `|x| > 1`, `zeta(s < 1)`), and the poles stay infinite (`lbeta(-1, 2)`, `zeta(1, q)`). `eval_gegenbauer_int` with `2 alpha <= -n` (a negative-integer `binom` top), NaN in xsf and SciPy, is the value by continuity in `alpha` (tensor4all/tenferro-sci-rs#350). Not fixed on `Df64`: `lbeta`, `binom` and `elliprf` near `f64::MAX` (the double-double arithmetic itself overflows there).
 
 ## scipy/xsf: Kelvin functions are NaN, infinite or inaccurate at subnormal `x`, overflow early, and are NaN at `+inf`
 
@@ -2338,6 +2418,12 @@ calling the slow generic routine. Upstream: not reported.
   shifted `c + 1` and `c + 2` terms through low-loss series and ODE integration
   (`generic::hyp2f1::hyp2f1_small_c_term_f64`) rather than Cephes or high-cancellation series,
   keeping both positive and negative numerator parameters inside the crate's a priori bound.
+- **`x < -1`, and negative parameters, up to 20** (Cephes `hyp2f1`, #137): the transformations and
+  recurrences cancel without a check. `hyp2f1(9.115724561185608, 8.88898824602451,
+  19.655020785207117, -2.4980662450722506)` is 0.0023500863 where the value is 0.0023500921
+  (2.5e-6; SciPy the same); `hyp2f1(-0.402169, -1.194707, -19.558017, 0.602739)` is 0.94689292 where
+  the value is 0.94689139. On 2,264 random points with `x < -1` 22% exceed
+  `64 2^-52 (scale + m abs(f))`, by up to 1e7.
 - **Next to `x = 1`** (Cephes `hyp2f1`, parameters up to 20): wrong beyond the conditioning of the
   problem, not only at `c - a - b` near an integer. `hyp2f1(-0.025849458313335783,
   -0.03567158816276328, -0.005557246852885348, 0.9999999999999986)` is -1.968 where the value is
@@ -2359,12 +2445,10 @@ calling the slow generic routine. Upstream: not reported.
     with `c` a non-positive integer (`hyp2f1(10, -1, -10, -1) = 0`), the terminated sum itself for
     such a polynomial with `c` negative (#158: summed in two words, so exact zeros at `x = 1` stay
     zero; every point of the grid above within `64 2^-52 (scale + m abs(f))`) and the oscillating region
-    (`a`, `b` non-integers below `-5`, `x < 0`) routed to them. On the benchmark's random points
-    they return the kernel's value, wrong by more than `1e-2` or not finite, on 0.25% (`Df64`
-    0.18%; 2.00% and 1.87% before the second-run check of the recurrences, Euler's forms, the
-    recurrence in `c` and the integration of the equation): every range of `x` but `0.9 < x < 1`, most often `1/2 < x < 0.9` with large `a` and
-    `b` of opposite signs and `-1 < x < -1/2` with `a` and `b` of the same sign, where every
-    algorithm here fails its check. Stated in the mapping table, a follow-up after this PR.
+    (`a`, `b` non-integers below `-5`, `x < 0`), and with it every `x < -1` and every negative
+    `a`, `b` or `c` (#137), routed to them. Where all of them cancel, the best form of DLMF 15.8.1
+    is summed with the bits it cancels (`generic::hyp2f1_precise`), so that no value on the
+    benchmark's random points is wrong by more than `1e-2`.
   Each is a regression test in `tests/xsf_hypergeometric.rs`
   (`f64_returns_the_correct_value_where_xsf_is_wrong`; the unmodified kernel returns the values listed
   above, which the SciPy column of the data files shows) and a row of `tests/hypergeometric.rs`. The
@@ -2804,6 +2888,50 @@ CPython 3.12. None is reported upstream.
 - **Here:** the re-export is unchanged; [`lmbda`](../crates/tsci-specials/src/lmbda.rs)
   does not use it.
 
+## few_special_functions 0.2.3: numerical regressions fixed by 0.2.4 (#388)
+
+- **Dependency:** `tsci-specials` pins `few_special_functions` exactly to 0.2.4.
+- **Sources:** the reported defects are tracked in upstream issues
+  [#14](https://github.com/MartinMikkelsen/few_special_functions/issues/14),
+  [#15](https://github.com/MartinMikkelsen/few_special_functions/issues/15),
+  [#17](https://github.com/MartinMikkelsen/few_special_functions/issues/17),
+  [#18](https://github.com/MartinMikkelsen/few_special_functions/issues/18),
+  [#20](https://github.com/MartinMikkelsen/few_special_functions/issues/20),
+  [#22](https://github.com/MartinMikkelsen/few_special_functions/issues/22),
+  [#26](https://github.com/MartinMikkelsen/few_special_functions/issues/26) and
+  [#27](https://github.com/MartinMikkelsen/few_special_functions/issues/27).
+  Expected values are from the upstream 0.2.4 reference tables, generated with
+  mpmath 1.3.0 at 50 digits in release commit
+  [`6c1af68`](https://github.com/MartinMikkelsen/few_special_functions/tree/6c1af68c67d01e1a915014a47d0aba5017baa6da).
+- **Examples that failed with 0.2.3:**
+  - #14: `fresnel_c(3.2)` and `fresnel_s(3.2)` differ from their mpmath values
+    by about 2e-8 and 7e-9 relative.
+  - #15: complex Coulomb functions lose digits for integer and half-integer
+    orders; regressions use `ell = 0`, `eta = 0.5 + 0.1i`, `rho = 2 + 0.3i`
+    and `ell = 1`, `eta = -1.2`, `rho = 5 - 0.4i`.
+  - #17: `marcum_q(9.5, 8, 10)` returns `0.16950169167056098` instead of
+    `0.15978517388812877`; near `b = a`, `marcum_q(0.5, 8, next_down(8))`
+    returns `1.5` instead of `0.5000000000000003`. `dq_db(100, 0.01, 20)`
+    returns `-∞` instead of `-1.879841555125038e-14`.
+  - #18: `struve_h(0.75, 20)`, `parabolic_cylinder_d(0.996, 1.5)` and
+    `whittaker_w(0.495, 0, 0.1)` return NaN; `debye_function(2, 1.98, 1)`
+    returns NaN and `debye_function(2, 2.9999, 1)` has about 4.1e-5 relative
+    error.
+  - #20: `clausen(ClausenOrder::Two, -1e-8)` and `ci_complex(-i)` are wrong;
+    `clausen(ClausenOrder::One, 1e-15)` returns infinity instead of a finite
+    logarithmic value.
+  - #22: `struve_h(-2.49999999, 2)` and `struve_l(-2.49999999, 2)` have about
+    2.6e-9 relative error; real Coulomb `f` and `g` near `ell = -1` are also
+    inaccurate.
+  - #26: `dq_db(130, 30, 30)` returns `3.289223693259718` instead of
+    `-3.8952852880644494e-5`.
+  - #27: Coulomb `f(-0.5, 0.5, 0.2)` and `g(-0.5, 0.5, 0.2)` have about 2%
+    and 0.55% relative error.
+- **Here:** `tests/few_special_functions.rs` exercises each listed regression
+  through the `tsci-specials` re-exports. Further Whittaker and Marcum-Q fixes
+  under upstream review are not part of the 0.2.4 release and are not claimed
+  here.
+
 ## SciPy 1.16.3 / scipy/xsf: accuracy of the Box-Cox inverses and tiny `lmbda` (#20)
 
 - **Sources:** SciPy v1.16.3 `scipy/special/_boxcox.pxd`; xsf
@@ -2933,7 +3061,7 @@ CPython 3.12. None is reported upstream.
   `L_{-3/2}(x) = I_{3/2}(x)` (DLMF 11.4.3-4), which are 0 at `x = 0`.
 - **Upstream:** not reported.
 - **Here:** `struve::struve_h`, `struve::struve_l` and `modstruve` return the limit 0
-  (`few_special_functions` 0.2.3; checked in `tests/struve.rs`).
+  (`few_special_functions` 0.2.4; checked in `tests/struve.rs`).
 
 ## SciPy 1.16.3: `riccati_jn` and `riccati_yn` return stand-ins, NaN or unset memory
 

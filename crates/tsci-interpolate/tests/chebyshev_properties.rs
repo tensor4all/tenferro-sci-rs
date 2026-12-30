@@ -642,3 +642,140 @@ fn points_and_weights_fit_the_barycentric_interpolator() {
     let q = grid(a, b, 50);
     close(&p.eval(&q).unwrap(), &s.eval(&q).unwrap(), 1e-14);
 }
+
+/// Regression test for shinaoka's comment on #309: `[0, 1e308]` on `[-1, 1]` has constant
+/// derivative `1e308`, which used to overflow `(1e308 / 2) * 4` before halving `c'_0`.
+#[test]
+fn derivative_avoids_intermediate_overflow_before_halving() {
+    let s = ChebyshevSeries::from_coefficients(-1.0, 1.0, &[0.0, 1e308], &[]).unwrap();
+    let d = s.derivative(1).unwrap();
+    assert_eq!(d.degree(), 0);
+    assert_eq!(d.coefficients(), [1e308]);
+    assert_eq!(d.eval(&[-1.0, 0.0, 1.0]).unwrap(), [1e308, 1e308, 1e308]);
+
+    // Shifted interval [-2, 2] has analytic derivative 1e308 / 2 = 5e307
+    let s2 = ChebyshevSeries::from_coefficients(-2.0, 2.0, &[1e308, 1e308], &[]).unwrap();
+    let d2 = s2.derivative(1).unwrap();
+    assert_eq!(d2.coefficients(), [5e307]);
+
+    // Complex coefficients
+    let sc = ChebyshevSeries::from_coefficients(
+        -1.0,
+        1.0,
+        &[c64::new(0.0, 0.0), c64::new(1e308, -1e308)],
+        &[],
+    )
+    .unwrap();
+    let dc = sc.derivative(1).unwrap();
+    assert_eq!(dc.coefficients(), [c64::new(1e308, -1e308)]);
+
+    // Oversized batch buffer in 1D is rejected before sampling
+    let huge_batch = (isize::MAX as usize) / std::mem::size_of::<f64>() + 1;
+    let err = ChebyshevSeries::<f64>::interpolate_batch(|_, _| {}, -1.0, 1.0, &[huge_batch], 1)
+        .unwrap_err();
+    assert!(
+        matches!(err, ChebyshevError::SizeOverflow { .. }),
+        "{err:?}"
+    );
+}
+
+/// Range-preserving Clenshaw evaluation, derivative, antiderivative, and integral in 1D
+/// (real, complex, and batched).
+#[test]
+fn one_dimensional_preserves_dynamic_range() {
+    let c = 2.0_f64.powi(1023);
+    let sub = f64::from_bits(1);
+
+    // 1. Clenshaw eval avoids 2*t*b1 overflow at t = 0.9 when final value is finite
+    let s_big = ChebyshevSeries::from_coefficients(-c, c, &[0.0, 0.0, c], &[]).unwrap();
+    let vals = s_big.eval(&[c / 4.0, c / 2.0, 0.9 * c]).unwrap();
+    assert_eq!(vals[0], -(7.0 / 8.0) * c);
+    assert_eq!(vals[1], -0.5 * c);
+    assert!(((vals[2] / c) - 0.62).abs() < 16.0 * f64::EPSILON);
+
+    // 2. derivative avoids subnormal underflow before multiplying by 2*k (c_2 = sub on [-2, 2] -> d_1 = 2*sub)
+    let s_sub = ChebyshevSeries::from_coefficients(-2.0, 2.0, &[0.0, 0.0, sub], &[]).unwrap();
+    let d_sub = s_sub.derivative(1).unwrap();
+    assert_eq!(d_sub.coefficients(), [0.0, 2.0 * sub]);
+
+    // 3. Second derivative stays finite even if first derivative's constant term overflows
+    let s_d2 = ChebyshevSeries::from_coefficients(-0.25, 0.25, &[0.0, c, 1.0], &[]).unwrap();
+    assert_eq!(s_d2.derivative(2).unwrap().coefficients(), [64.0]);
+
+    // 4. antiderivative avoids 2*c_0 overflow before subtracting c_2
+    //    c + c T_2(x) = 2 c x^2 => antiderivative from -1 is (2/3) c (x^3 + 1) = (2/3) c + (1/2) c T_1 + (1/6) c T_3
+    let s_anti = ChebyshevSeries::from_coefficients(-1.0, 1.0, &[c, 0.0, c], &[]).unwrap();
+    let anti = s_anti.antiderivative().unwrap();
+    let want_anti = [(2.0 / 3.0) * c, 0.5 * c, 0.0, (1.0 / 6.0) * c];
+    for (got, want) in anti.coefficients().iter().zip(want_anti) {
+        assert!(
+            (got - want).abs() <= 4.0 * f64::EPSILON * c,
+            "{got} vs {want}"
+        );
+    }
+
+    // 5. integral avoids subnormal underflow of (c_0 - c_2/3) before multiplying by huge width
+    let s_int = ChebyshevSeries::from_coefficients(-1e300, 1e300, &[sub, 0.0, -sub], &[]).unwrap();
+    let got_int = s_int.integral().unwrap()[0];
+    let want_int = (4.0 / 3.0) * (sub * 2e300);
+    assert!(((got_int - want_int) / want_int).abs() < 4.0 * f64::EPSILON);
+
+    // 6. Batched complex combining huge and subnormal parts in eval and derivative
+    let sc = ChebyshevSeries::from_coefficients(
+        -4.0,
+        4.0,
+        &[
+            c64::new(0.0, 0.0),
+            c64::new(0.0, 0.0),
+            c64::new(0.0, 0.0),
+            c64::new(0.0, 0.0),
+            c64::new(c, sub),
+            c64::new(sub, c),
+        ],
+        &[2],
+    )
+    .unwrap();
+    let vc = sc.eval(&[3.6]).unwrap(); // t = 0.9, T_2(0.9) = 0.62
+    assert!(((vc[0].re / c) - 0.62).abs() < 16.0 * f64::EPSILON);
+    assert!(((vc[1].im / c) - 0.62).abs() < 16.0 * f64::EPSILON);
+    let dc = sc.derivative(1).unwrap();
+    assert_eq!(
+        dc.coefficients(),
+        [
+            c64::new(0.0, 0.0),
+            c64::new(0.0, 0.0),
+            c64::new(c, sub),
+            c64::new(sub, c),
+        ]
+    );
+
+    // 7. Coordinate normalization preserves tiny midpoint residuals on wide intervals and 1-ulp/subnormal intervals
+    let s_lin = ChebyshevSeries::from_coefficients(-c, c, &[0.0, c], &[]).unwrap();
+    assert_eq!(
+        s_lin.eval(&[2.0_f64.powi(-100), sub]).unwrap(),
+        [2.0_f64.powi(-100), sub]
+    );
+
+    let s_asym = ChebyshevSeries::from_coefficients(1.0, 1e300, &[0.0, 1e300], &[]).unwrap();
+    let got_asym = s_asym.eval(&[0.5e300]).unwrap()[0];
+    assert!((got_asym - (-1.0)).abs() <= 4.0 * f64::EPSILON);
+
+    let s_ulp =
+        ChebyshevSeries::from_coefficients(1.0, 1.0 + f64::EPSILON, &[2.0, 3.0], &[]).unwrap();
+    assert_eq!(s_ulp.eval(&[1.0, 1.0 + f64::EPSILON]).unwrap(), [-1.0, 5.0]);
+
+    let s_sub_int =
+        ChebyshevSeries::from_coefficients(sub, f64::from_bits(3), &[0.0, sub], &[]).unwrap();
+    assert_eq!(
+        s_sub_int
+            .eval(&[sub, f64::from_bits(2), f64::from_bits(3)])
+            .unwrap(),
+        [-sub, 0.0, sub]
+    );
+    let s_sub_ulp =
+        ChebyshevSeries::from_coefficients(sub, f64::from_bits(2), &[0.0, sub], &[]).unwrap();
+    assert_eq!(
+        s_sub_ulp.eval(&[sub, f64::from_bits(2)]).unwrap(),
+        [-sub, sub]
+    );
+}

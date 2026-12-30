@@ -67,6 +67,12 @@ fn hys2f1(mut a: f64, mut b: f64, c: f64, x: f64) -> (f64, f64) {
         let m = k + 1.0;
         u *= (f + k) * (g + k) * x / ((h + k) * m);
         s += u;
+        if u == 0.0 {
+            if s == 0.0 {
+                return (0.0, 1.0);
+            }
+            break;
+        }
         k = u.abs(); // remember largest term summed
         if k > umax {
             umax = k;
@@ -74,8 +80,8 @@ fn hys2f1(mut a: f64, mut b: f64, c: f64, x: f64) -> (f64, f64) {
         k = m;
         i += 1;
         if i > MAXITER {
-            // should never happen
-            return (s, 1.0);
+            // Non-convergent series: return NaN rather than an arbitrary partial sum.
+            return (f64::NAN, 1.0);
         }
         if !(s == 0.0 || (u / s).abs() > MACHEP) {
             break;

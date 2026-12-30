@@ -7,6 +7,9 @@
 //! gives the asymptotic zeros) and the weights `2 / ((1 - x^2) P_n'(x)^2)` (DLMF 18.9.16). No
 //! SciPy code is translated here.
 
+use std::collections::VecDeque;
+use std::sync::{Arc, OnceLock, RwLock};
+
 use crate::{Integrand, QuadratureError};
 
 /// Largest supported Gauss-Legendre order.
@@ -15,6 +18,29 @@ use crate::{Integrand, QuadratureError};
 /// assert_eq!(tsci_integrate::MAX_GAUSS_ORDER, 1000);
 /// ```
 pub const MAX_GAUSS_ORDER: usize = 1000;
+
+/// Small orders (`1..=SMALL_CACHE_LIMIT`) live in a lock-free `OnceLock` table (~33 KiB max).
+const SMALL_CACHE_LIMIT: usize = 64;
+
+/// Bounded FIFO capacity for orders above `SMALL_CACHE_LIMIT` (~1 MiB max at `n = 1000`).
+const LARGE_CACHE_CAPACITY: usize = 64;
+
+#[derive(Clone)]
+struct GaussLegendreRule {
+    order: usize,
+    nodes_and_weights: Arc<[f64]>,
+}
+
+impl GaussLegendreRule {
+    fn nodes_weights(&self) -> (&[f64], &[f64]) {
+        self.nodes_and_weights.split_at(self.order)
+    }
+}
+
+static SMALL_RULES: [OnceLock<GaussLegendreRule>; SMALL_CACHE_LIMIT] =
+    [const { OnceLock::new() }; SMALL_CACHE_LIMIT];
+
+static LARGE_RULES: OnceLock<RwLock<VecDeque<(usize, GaussLegendreRule)>>> = OnceLock::new();
 
 /// Legendre polynomial `P_n(x)` and its derivative.
 fn legendre_with_derivative(n: usize, x: f64) -> (f64, f64) {
@@ -33,8 +59,8 @@ fn legendre_with_derivative(n: usize, x: f64) -> (f64, f64) {
     (p, dp)
 }
 
-/// Gauss-Legendre nodes (increasing) and weights on `[-1, 1]`.
-pub(crate) fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
+/// Compute Gauss-Legendre nodes (increasing) and weights on `[-1, 1]` from scratch.
+fn compute_gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
     let mut nodes = vec![0.0; n];
     let mut weights = vec![0.0; n];
     let nf = n as f64;
@@ -64,11 +90,85 @@ pub(crate) fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
     (nodes, weights)
 }
 
+fn build_rule(n: usize) -> GaussLegendreRule {
+    let (nodes, weights) = compute_gauss_legendre(n);
+    let mut combined = Vec::with_capacity(2 * n);
+    combined.extend_from_slice(&nodes);
+    combined.extend_from_slice(&weights);
+    GaussLegendreRule {
+        order: n,
+        nodes_and_weights: Arc::from(combined),
+    }
+}
+
+/// Return cached Gauss-Legendre `(nodes, weights)` for `n >= 1`, computing on first miss.
+fn cached_rule(n: usize) -> GaussLegendreRule {
+    if (1..=SMALL_CACHE_LIMIT).contains(&n) {
+        return SMALL_RULES[n - 1].get_or_init(|| build_rule(n)).clone();
+    }
+    let cache =
+        LARGE_RULES.get_or_init(|| RwLock::new(VecDeque::with_capacity(LARGE_CACHE_CAPACITY)));
+    {
+        let guard = cache.read().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, rule)) = guard.iter().find(|&&(order, _)| order == n) {
+            return rule.clone();
+        }
+    }
+    let rule = build_rule(n);
+    let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing)) = guard.iter().find(|&&(order, _)| order == n) {
+        return existing.clone();
+    }
+    if guard.len() == LARGE_CACHE_CAPACITY {
+        guard.pop_front();
+    }
+    guard.push_back((n, rule.clone()));
+    rule
+}
+
+/// Gauss-Legendre nodes (increasing) and weights on `[-1, 1]`.
+pub(crate) fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let rule = cached_rule(n);
+    let (nodes, weights) = rule.nodes_weights();
+    (nodes.to_vec(), weights.to_vec())
+}
+
+fn eval_fixed_quad<F: Integrand + ?Sized>(
+    f: &mut F,
+    a: f64,
+    b: f64,
+    x: &[f64],
+    w: &[f64],
+    y: &mut [f64],
+    fy: &mut [f64],
+) -> f64 {
+    for (yi, &xi) in y.iter_mut().zip(x) {
+        *yi = (b - a) * (xi + 1.0) / 2.0 + a;
+    }
+    f.eval(y, fy);
+    // contraction-kernel-ok: n-term weighted sum of f over the nodes; a dot product of two length-n vectors, no matrix structure.
+    let sum: f64 = w.iter().zip(fy.iter()).map(|(wi, fi)| wi * fi).sum();
+    (b - a) / 2.0 * sum
+}
+
 /// Integrate `f` from `a` to `b` with `n`-point Gauss-Legendre quadrature, as
 /// `scipy.integrate.fixed_quad(f, a, b, n=n)`.
 ///
 /// The integrand is called once with all `n` nodes. `n` is limited to
 /// [`MAX_GAUSS_ORDER`].
+///
+/// # Caching
+///
+/// Computed Gauss-Legendre `(nodes, weights)` rules depend solely on `n` and are
+/// cached in process-wide tables owned by `tsci-integrate` (`SMALL_RULES` for
+/// `1..=64` and `LARGE_RULES` for `65..=MAX_GAUSS_ORDER`). Cached rules live for
+/// the lifetime of the process and cannot be cleared or reconfigured through
+/// this stateless SciPy-compatible signature. Memory is bounded by design: up to
+/// ~33 KiB for orders `1..=64`, and a FIFO cache of at most 64 entries (~1 MiB
+/// worst case) for orders above 64.
 ///
 /// # Errors
 ///
@@ -99,11 +199,27 @@ pub fn fixed_quad<F: Integrand + ?Sized>(
     if a.is_infinite() || b.is_infinite() {
         return Err(QuadratureError::InfiniteLimits);
     }
-    let (x, w) = gauss_legendre(n);
-    let y: Vec<f64> = x.iter().map(|&xi| (b - a) * (xi + 1.0) / 2.0 + a).collect();
+    if n <= SMALL_CACHE_LIMIT {
+        let rule = SMALL_RULES[n - 1].get_or_init(|| build_rule(n));
+        let (nodes, weights) = rule.nodes_weights();
+        let mut y = [0.0; SMALL_CACHE_LIMIT];
+        let mut fy = [0.0; SMALL_CACHE_LIMIT];
+        return Ok(eval_fixed_quad(
+            f,
+            a,
+            b,
+            nodes,
+            weights,
+            &mut y[..n],
+            &mut fy[..n],
+        ));
+    }
+    let rule = cached_rule(n);
+    let (nodes, weights) = rule.nodes_weights();
+    let mut y = vec![0.0; n];
     let mut fy = vec![0.0; n];
-    f.eval(&y, &mut fy);
-    // contraction-kernel-ok: n-term weighted sum of f over the nodes; a dot product of two length-n vectors, no matrix structure.
-    let sum: f64 = w.iter().zip(&fy).map(|(wi, fi)| wi * fi).sum();
-    Ok((b - a) / 2.0 * sum)
+    Ok(eval_fixed_quad(f, a, b, nodes, weights, &mut y, &mut fy))
 }
+
+#[cfg(test)]
+mod tests;

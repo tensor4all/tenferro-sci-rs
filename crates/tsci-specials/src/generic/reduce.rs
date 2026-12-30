@@ -106,6 +106,20 @@ fn binary_parts(v: f64) -> (u64, i64) {
 /// The signed fraction of `± m 2^e/(2π)` in `[-1/2, 1/2)` turns, as the two
 /// words of [`turns_f64`], for an integer `m < 2^53`.
 fn turns_bits(m: u64, e: i64, negative: bool) -> (f64, f64) {
+    turns_words(turns_fixed(m, e, negative))
+}
+
+/// A signed fraction in units of `2^-128` as two binary64 words.
+fn turns_words(s: i128) -> (f64, f64) {
+    let hi = s as f64;
+    let lo = s.wrapping_sub(hi as i128) as f64;
+    let scale = 2.0_f64.powi(-128);
+    (hi * scale, lo * scale)
+}
+
+/// The signed fraction of `± m 2^e/(2π)` in `[-1/2, 1/2)` turns, in units of `2^-128`, for an
+/// integer `m < 2^53`.
+fn turns_fixed(m: u64, e: i64, negative: bool) -> i128 {
     // v = ± m 2^e; the fractional part of m 2^e/(2π) = m Σ b_i 2^(e-i) only
     // involves the bits b_i with i > e. A 192-bit window gives 2^-139.
     let w0 = u128::from(inv_2pi_bits(e + 1));
@@ -117,14 +131,12 @@ fn turns_bits(m: u64, e: i64, negative: bool) -> (f64, f64) {
     let t2 = m * w0 + (t1 >> 64);
     // The top 128 bits of the fraction, as a signed fraction in [-1/2, 1/2).
     let top = ((t2 as u64 as u128) << 64) | (t1 as u64 as u128);
-    let mut s = top as i128;
+    let s = top as i128;
     if negative {
-        s = s.wrapping_neg();
+        s.wrapping_neg()
+    } else {
+        s
     }
-    let hi = s as f64;
-    let lo = s.wrapping_sub(hi as i128) as f64;
-    let scale = 2.0_f64.powi(-128);
-    (hi * scale, lo * scale)
 }
 
 /// `± m 2^e` modulo `2π`, in `[-π, π)`, for an integer `m < 2^53`.
@@ -167,4 +179,42 @@ pub(crate) fn reduce_overflowing_product(a: f64, b: f64) -> f64 {
     let hi = (product >> 53) as u64;
     let negative = a.is_sign_negative() != b.is_sign_negative();
     reduce_bits::<f64>(hi, ea + eb + 53, negative) + reduce_bits::<f64>(lo, ea + eb, negative)
+}
+
+/// `(cos, sin)` of `-2 x y` for finite `x` and `y`, whose product may overflow, each to about
+/// `2^-126` absolute (if the type has that) and to its own relative accuracy above that. The fraction
+/// of a turn is summed exactly and reduced to the nearest quarter turn before it is rounded.
+/// For `|x y|` near 1 or larger: a smaller phase has fewer digits here than in the type.
+pub(crate) fn cis_neg_2xy<T: Real>(x: T, y: T) -> (T, T) {
+    let words = |v: T| {
+        let hi = v.approx_f64();
+        [hi, (v - T::from_dd(hi, 0.0)).approx_f64()]
+    };
+    let mut turns = 0_i128;
+    for a in words(x) {
+        for b in words(y) {
+            if a == 0.0 || b == 0.0 {
+                continue;
+            }
+            let ((ma, ea), (mb, eb)) = (binary_parts(a), binary_parts(b));
+            let product = u128::from(ma) * u128::from(mb);
+            let lo = (product & ((1 << 53) - 1)) as u64;
+            let hi = (product >> 53) as u64;
+            // times -2
+            let negative = a.is_sign_negative() == b.is_sign_negative();
+            turns = turns
+                .wrapping_add(turns_fixed(hi, ea + eb + 54, negative))
+                .wrapping_add(turns_fixed(lo, ea + eb + 1, negative));
+        }
+    }
+    let quarter = turns.wrapping_add(1 << 125) >> 126;
+    let (hi, lo) = turns_words(turns.wrapping_sub(quarter << 126));
+    let angle = (T::from_dd(hi, 0.0) + T::from_dd(lo, 0.0)) * (T::PI() + T::PI());
+    let (s, c) = (angle.sin(), angle.cos());
+    match quarter.rem_euclid(4) {
+        0 => (c, s),
+        1 => (-s, c),
+        2 => (-c, -s),
+        _ => (s, -c),
+    }
 }
