@@ -27,8 +27,8 @@ pub(crate) mod lines;
 pub(crate) mod r2r;
 
 use crate::cache::{CachedFftPlanScalar, ExtensionFftPlanCache, FftPlanProvider};
-use crate::provider::FftExecutionCache;
 use crate::options::FftLineKind;
+use crate::provider::FftExecutionCache;
 use crate::{
     expected_dtype_description, fft_op_name, output_shape_c2c, output_shape_c2r, output_shape_r2c,
     transform_len, validate_c2r_spectrum_len, FftBackend, FftLines, FftNorm, FftOperation,
@@ -454,6 +454,7 @@ where
             values,
             &shape,
             axis,
+            None,
             spec.operation(),
             spec.norm(),
             plans,

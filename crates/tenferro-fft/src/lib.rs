@@ -212,7 +212,8 @@ pub use cache::{
 pub use eager_in_place::EagerFftInPlaceError;
 pub use frequency::{fftfreq, fftfreq_with, rfftfreq, rfftfreq_with};
 pub use options::{
-    DhtOptions, DhtnOptions, FftLines, FftOptions, FftnOptions, R2rOptions, R2rnOptions, ShiftOptions,
+    DhtOptions, DhtnOptions, FftLines, FftOptions, FftnOptions, R2rOptions, R2rnOptions,
+    ShiftOptions,
 };
 use provider::{FftBackend, FftExecutionCache};
 pub use spec::{FftNorm, FftOperation, FftPlanSpec, R2rKind, R2rNorm};

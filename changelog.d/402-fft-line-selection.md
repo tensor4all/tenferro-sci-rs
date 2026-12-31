@@ -1,0 +1,1 @@
+- `FftnOptions::lines` / `FftLines` add line-selective in-place batched C2C transforms on CPU: the caller names the lines along the first executed axis (`FftLines::nonzero_input`) or the last executed axis (`FftLines::needed_output`) and the kernel derives the other axes. Existing calls are unchanged (`lines: None` transforms the full box).

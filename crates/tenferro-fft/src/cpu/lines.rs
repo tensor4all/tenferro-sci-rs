@@ -11,11 +11,7 @@ type Result<T> = tenferro_tensor::Result<T>;
 
 fn checked_mul(name: &'static str, lhs: usize, rhs: usize) -> Result<usize> {
     lhs.checked_mul(rhs).ok_or_else(|| {
-        tenferro_tensor::Error::invalid_argument(
-            name,
-            "lines",
-            "line count overflows usize",
-        )
+        tenferro_tensor::Error::invalid_argument(name, "lines", "line count overflows usize")
     })
 }
 
@@ -28,12 +24,7 @@ fn transformed_sorted(axes: &[usize]) -> Vec<usize> {
 }
 
 /// Number of lines along `axis` for the transformed axes `sorted`.
-fn line_count(
-    name: &'static str,
-    shape: &[usize],
-    sorted: &[usize],
-    axis: usize,
-) -> Result<usize> {
+fn line_count(name: &'static str, shape: &[usize], sorted: &[usize], axis: usize) -> Result<usize> {
     let mut count = 1usize;
     for &other in sorted {
         if other != axis {
@@ -93,12 +84,7 @@ struct LineLayout {
 }
 
 impl LineLayout {
-    fn new(
-        name: &'static str,
-        shape: &[usize],
-        sorted: &[usize],
-        axis: usize,
-    ) -> Result<Self> {
+    fn new(name: &'static str, shape: &[usize], sorted: &[usize], axis: usize) -> Result<Self> {
         let mut entries = Vec::with_capacity(sorted.len().saturating_sub(1));
         let mut stride = 1usize;
         for &other in sorted {

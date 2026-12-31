@@ -267,15 +267,9 @@ fn execute(
     let mut slot = Some(data);
     #[cfg(feature = "cuda")]
     if !host {
-        if let Some(result) = execute_on_cuda(
-            name,
-            &mut slot,
-            &normalized,
-            lines,
-            operation,
-            norm,
-            engine,
-        ) {
+        if let Some(result) =
+            execute_on_cuda(name, &mut slot, &normalized, lines, operation, norm, engine)
+        {
             return result;
         }
     }
@@ -294,15 +288,9 @@ fn execute(
         }
         // A host buffer on a CUDA engine: its placement check rejects it.
         #[cfg(feature = "cuda")]
-        if let Some(result) = execute_on_cuda(
-            name,
-            &mut slot,
-            &normalized,
-            lines,
-            operation,
-            norm,
-            engine,
-        ) {
+        if let Some(result) =
+            execute_on_cuda(name, &mut slot, &normalized, lines, operation, norm, engine)
+        {
             return result;
         }
     }
@@ -323,6 +311,7 @@ fn consumed_buffer() -> tenferro_tensor::Error {
 
 /// Run the per-axis transforms if `engine` is a CPU engine (one visit); `None`
 /// leaves `slot` untouched.
+#[allow(clippy::too_many_arguments)]
 fn execute_on_cpu(
     name: &'static str,
     slot: &mut Option<TensorWrite<'_>>,
@@ -401,6 +390,19 @@ impl FftExecutor {
     /// copy is made, and only the view's logical span
     /// (`offset..offset + n_elements`) is read or written.
     ///
+    /// With `options.lines = Some(FftLines)`, only the named lines along one
+    /// axis and the lines derived for the other executed axes are transformed;
+    /// skipped lines are untouched. [`FftLines::needed_output`] names lines
+    /// along the last executed axis: the result is exact on those lines and
+    /// unspecified outside them. [`FftLines::nonzero_input`] names lines along
+    /// the first executed axis that may be nonzero; the result is exact
+    /// everywhere, and on a build with `debug_assertions` enabled a nonzero
+    /// input element outside the named lines is rejected with a validation
+    /// error before the first write (a release build does not perform that
+    /// scan). Line indices are always validated (strictly increasing and in
+    /// range) before the first write. Line selection is CPU-only; a CUDA engine
+    /// rejects `lines: Some(_)` with `Unsupported`.
+    ///
     /// On CUDA the scratch is cuFFT's work area. Batched transforms are split so
     /// that it stays within 256 MiB. A single transform that covers the whole
     /// buffer cannot be split: its work area can be as large as the buffer, or
@@ -423,11 +425,13 @@ impl FftExecutor {
     ///
     /// `Unsupported` for a dtype other than `C32`/`C64`, a non-compact view,
     /// device/managed/backend storage on a
-    /// [`CpuEngine`](tenferro_cpu::CpuEngine), an engine that is neither a
-    /// `CpuEngine` nor a `CudaEngine`, or a batched CUDA transform whose single
-    /// line exceeds the work-area limit; `Validation` for
-    /// rank 0, out-of-range or repeated axes, a selected zero extent, or
-    /// `shape` entries that differ from the existing extents; `RuntimeState`
+    /// [`CpuEngine`](tenferro_cpu::CpuEngine), `lines: Some(_)` on CUDA, an
+    /// engine that is neither a `CpuEngine` nor a `CudaEngine`, or a batched
+    /// CUDA transform whose single line exceeds the work-area limit;
+    /// `Validation` for rank 0, out-of-range or repeated axes, a selected zero
+    /// extent, `shape` entries that differ from the existing extents, or line
+    /// indices that are out of range, not strictly increasing, or (with
+    /// `debug_assertions`) nonzero input outside the named lines; `RuntimeState`
     /// for an FFT provider this build cannot run, or for host or foreign-runtime
     /// storage on a `CudaEngine`; `Io` and `BackendSource` when cuFFT cannot be
     /// loaded or fails.
@@ -475,7 +479,10 @@ impl FftExecutor {
 
     /// Inverse n-dimensional FFT of `data`, in place.
     ///
-    /// Same contract as [`fftn_in_place`](Self::fftn_in_place).
+    /// Same contract as [`fftn_in_place`](Self::fftn_in_place), including
+    /// `options.lines`: [`FftLines::nonzero_input`] is the sparse-input
+    /// G -> r direction and [`FftLines::needed_output`] the needed-output
+    /// direction.
     ///
     /// Definition (FFTW `FFTW_BACKWARD`): `x[n] = s * sum_k y[k] exp(+2 pi i n k / N)`
     /// per axis, with `s = 1 / N` for [`FftNorm::Backward`] (the default, so
