@@ -23,14 +23,16 @@ macro_rules! preset_scalar {
     };
 }
 mod lanes;
+pub(crate) mod lines;
 pub(crate) mod r2r;
 
 use crate::cache::{CachedFftPlanScalar, ExtensionFftPlanCache, FftPlanProvider};
 use crate::provider::FftExecutionCache;
+use crate::options::FftLineKind;
 use crate::{
     expected_dtype_description, fft_op_name, output_shape_c2c, output_shape_c2r, output_shape_r2c,
-    transform_len, validate_c2r_spectrum_len, FftBackend, FftNorm, FftOperation, FftPlanSpec,
-    R2rNorm,
+    transform_len, validate_c2r_spectrum_len, FftBackend, FftLines, FftNorm, FftOperation,
+    FftPlanSpec, R2rNorm,
 };
 use num_complex::Complex;
 use num_traits::{Float, FromPrimitive};
@@ -474,6 +476,7 @@ fn in_place_axis<T: CachedFftPlanScalar>(
     values: &mut [Complex<T>],
     shape: &[usize],
     axis: usize,
+    selected: Option<&[usize]>,
     operation: FftOperation,
     norm: FftNorm,
     plans: &mut (impl FftPlanProvider + ?Sized),
@@ -496,6 +499,7 @@ where
             None,
             shape,
             axis,
+            selected,
             len,
             len,
             operation,
@@ -537,11 +541,62 @@ fn in_place_view_span<'a, S: TensorScalar>(
 /// (`offset..offset + n_elements` of a view; the descriptor-bounded write
 /// guard of an owned tensor). The FFT provider installed on `session` is
 /// resolved before the first write.
+/// On a debug build, reject a `NonzeroInput` selection whose input has a
+/// nonzero element outside the named lines along the first executed axis.
+fn check_nonzero_input<T: Float>(
+    name: &'static str,
+    values: &[Complex<T>],
+    shape: &[usize],
+    axes: &[usize],
+    plan: Option<&lines::LinePlan>,
+) -> tenferro_tensor::Result<()> {
+    let Some(plan) = plan else {
+        return Ok(());
+    };
+    if plan.kind != FftLineKind::NonzeroInput {
+        return Ok(());
+    }
+    let axis = axes[0];
+    let Some(selected) = plan.per_axis[0].as_deref() else {
+        return Ok(());
+    };
+    let stride = checked_shape_product(name, "axis stride", &shape[..axis])?;
+    let outer = checked_shape_product(name, "outer lanes", &shape[axis + 1..])?;
+    let len = shape[axis];
+    let mut selected_index = 0usize;
+    for line in 0..outer.saturating_mul(stride) {
+        if selected.get(selected_index) == Some(&line) {
+            selected_index += 1;
+            continue;
+        }
+        let outer_index = line / stride;
+        let inner = line % stride;
+        let base = outer_index * stride * len + inner;
+        for row in 0..len {
+            let value = values[base + row * stride];
+            if value.re != T::zero() || value.im != T::zero() {
+                return Err(tenferro_tensor::Error::invalid_argument(
+                    name,
+                    "lines",
+                    format!(
+                        "input is nonzero outside the named lines at line {line}, element {row}"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: validated in-place C2C metadata and the caller's borrowed buffer.
 pub(crate) fn execute_in_place_axes(
     session: &mut CpuEngine,
+    name: &'static str,
     data: TensorWrite<'_>,
     shape: &[usize],
     axes: &[usize],
+    lines: Option<&FftLines>,
     operation: FftOperation,
     norm: FftNorm,
     store: &mut tenferro_runtime::ExtensionCacheStore,
@@ -551,15 +606,25 @@ pub(crate) fn execute_in_place_axes(
         FftOperation::C2cForward | FftOperation::C2cInverse
     ));
     let mut plans = ExtensionFftPlanCache::for_engine(store, session)?;
+    let line_plan = lines
+        .map(|lines| lines::LinePlan::new(name, shape, axes, lines))
+        .transpose()?;
     macro_rules! run {
         ($values:expr) => {{
             let values = $values;
+            if cfg!(debug_assertions) {
+                check_nonzero_input(name, &*values, shape, axes, line_plan.as_ref())?;
+            }
             session.with_linalg_pool(|exec, buffers| {
-                for &axis in axes {
+                for (index, &axis) in axes.iter().enumerate() {
+                    let selected = line_plan
+                        .as_ref()
+                        .and_then(|plan| plan.per_axis[index].as_deref());
                     in_place_axis(
                         &mut *values,
                         shape,
                         axis,
+                        selected,
                         operation,
                         norm,
                         &mut plans,
@@ -1283,6 +1348,7 @@ where
                 Some(input),
                 in_shape,
                 axis,
+                None,
                 fft_len,
                 out_axis_len,
                 spec.operation(),

@@ -74,6 +74,7 @@ pub(crate) fn n_axes(
     o: &FftnOptions,
     e: &mut dyn Engine,
 ) -> Res<Tensor> {
+    crate::reject_lines(op, o.lines.as_ref())?;
     let rank = a.shape().len();
     let axes = o.resolved_axes(rank);
     let fft_op = validated_fft_op(

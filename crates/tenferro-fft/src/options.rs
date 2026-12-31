@@ -93,6 +93,100 @@ impl FftOptions {
     }
 }
 
+/// Which line contract an in-place C2C [`FftLines`] selection uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FftLineKind {
+    /// G -> r: the named lines along the first executed axis may be nonzero on
+    /// input; skipped input lines are zero.
+    NonzeroInput,
+    /// r -> G: the named lines along the last executed axis are needed on
+    /// output; elements outside them are unspecified.
+    NeededOutput,
+}
+
+/// Line selection for an in-place batched C2C transform.
+///
+/// The caller names the lines of one axis only and the kernel derives the
+/// lines of the other transformed axes from the separability of the transform:
+///
+/// - [`FftLines::nonzero_input`] names lines along the **first executed** axis
+///   that may be nonzero on input. Elements outside those lines must be zero
+///   (checked when `debug_assertions` is enabled; a release build does not scan
+///   them). The result is the exact full-box transform everywhere.
+/// - [`FftLines::needed_output`] names lines along the **last executed** axis
+///   that are needed on output. The result is exact on those lines; elements
+///   outside them are unspecified.
+///
+/// A line index is the column-major index of the other transformed coordinates
+/// in increasing axis-number order (the lowest axis is fastest). Batch axes
+/// are not part of the index. The same list applies to every band.
+///
+/// The indices are always validated when the transform is called: they must be
+/// strictly increasing and in range, and a violation returns a validation error
+/// before any element is written.
+///
+/// # Examples
+///
+/// ```
+/// use tenferro_fft::FftLines;
+///
+/// let lines = FftLines::nonzero_input(vec![1, 4, 5]);
+/// assert_eq!(lines, FftLines::nonzero_input(vec![1, 4, 5]));
+/// assert_ne!(lines, FftLines::needed_output(vec![1, 4, 5]));
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FftLines {
+    pub(crate) kind: FftLineKind,
+    pub(crate) lines: Vec<usize>,
+}
+
+impl FftLines {
+    /// Lines along the first executed axis that may be nonzero on input.
+    ///
+    /// The list holds line indices for the first axis of `options.axes` (after
+    /// defaulting); the kernel derives the lines needed along every later
+    /// executed axis. On a debug build the call scans the input outside the
+    /// named lines and rejects a nonzero value with a validation error; a
+    /// release build does not perform that scan.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_fft::FftLines;
+    ///
+    /// let lines = FftLines::nonzero_input(vec![0, 2]);
+    /// assert_eq!(lines, FftLines::nonzero_input(vec![0, 2]));
+    /// ```
+    pub fn nonzero_input(lines: Vec<usize>) -> Self {
+        Self {
+            kind: FftLineKind::NonzeroInput,
+            lines,
+        }
+    }
+
+    /// Lines along the last executed axis that are needed on output.
+    ///
+    /// The list holds line indices for the last axis of `options.axes` (after
+    /// defaulting); the kernel derives the lines needed along every earlier
+    /// executed axis. Elements outside the named output lines are unspecified.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_fft::FftLines;
+    ///
+    /// let lines = FftLines::needed_output(vec![1, 3]);
+    /// assert_eq!(lines, FftLines::needed_output(vec![1, 3]));
+    /// ```
+    pub fn needed_output(lines: Vec<usize>) -> Self {
+        Self {
+            kind: FftLineKind::NeededOutput,
+            lines,
+        }
+    }
+}
+
 /// Options of the N-dimensional transforms `fftn`, `ifftn`, `rfftn` and
 /// `irfftn`.
 ///
@@ -103,18 +197,25 @@ impl FftOptions {
 ///   the last `shape.len()` axes. For the real transforms the last listed
 ///   axis is the real axis.
 /// - `norm`: the normalization, applied once to the whole transform.
+/// - `lines`: line selection for the in-place C2C transforms
+///   [`FftExecutor::fftn_in_place`](crate::FftExecutor::fftn_in_place) and
+///   [`FftExecutor::ifftn_in_place`](crate::FftExecutor::ifftn_in_place);
+///   `None` transforms the full box. Other entries reject `Some(_)` with
+///   `Unsupported`.
 ///
 /// # Examples
 ///
 /// ```
-/// use tenferro_fft::{FftNorm, FftnOptions};
+/// use tenferro_fft::{FftNorm, FftLines, FftnOptions};
 ///
 /// let opts = FftnOptions::default();
-/// assert!(opts.shape.is_none() && opts.axes.is_empty());
+/// assert!(opts.shape.is_none() && opts.axes.is_empty() && opts.lines.is_none());
 /// assert_eq!(opts.norm, FftNorm::Backward);
 ///
 /// let opts = FftnOptions::default().axes(vec![0, -1]).shape(Some(vec![4, 4]));
 /// assert_eq!(opts.axes, vec![0, -1]);
+/// let opts = opts.lines(Some(FftLines::needed_output(vec![0, 1])));
+/// assert!(opts.lines.is_some());
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -125,6 +226,9 @@ pub struct FftnOptions {
     pub axes: Vec<isize>,
     /// The normalization.
     pub norm: FftNorm,
+    /// Per-axis line selection for in-place C2C transforms; `None` transforms
+    /// the full box.
+    pub lines: Option<FftLines>,
 }
 
 impl FftnOptions {
@@ -167,6 +271,21 @@ impl FftnOptions {
     /// ```
     pub fn norm(mut self, norm: FftNorm) -> Self {
         self.norm = norm;
+        self
+    }
+
+    /// Return options with the requested line selection.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tenferro_fft::{FftLines, FftnOptions};
+    ///
+    /// let lines = FftLines::nonzero_input(vec![0]);
+    /// assert_eq!(FftnOptions::default().lines(Some(lines.clone())).lines, Some(lines));
+    /// ```
+    pub fn lines(mut self, lines: Option<FftLines>) -> Self {
+        self.lines = lines;
         self
     }
 }

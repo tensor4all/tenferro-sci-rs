@@ -16,7 +16,8 @@
 use tenferro_tensor::{AxisVec, DType, Engine, MemoryKind, ShapeVec, TensorWrite};
 
 use crate::{
-    DhtOptions, FftExecutor, FftNorm, FftOperation, FftOptions, FftnOptions, R2rNorm, R2rOptions,
+    DhtOptions, FftExecutor, FftLines, FftNorm, FftOperation, FftOptions, FftnOptions, R2rNorm,
+    R2rOptions,
 };
 
 type Result<T> = tenferro_tensor::Result<T>;
@@ -76,6 +77,7 @@ fn validate(
     data: &TensorWrite<'_>,
     axes: &[isize],
     lengths: Option<&[usize]>,
+    lines: Option<&FftLines>,
 ) -> Result<ShapeVec> {
     let dtype = data.dtype();
     if !matches!(dtype, DType::C32 | DType::C64) {
@@ -143,6 +145,9 @@ fn validate(
             "shape",
             format!("transform length must be positive (axis {axis} has extent 0)"),
         ));
+    }
+    if let Some(lines) = lines {
+        crate::cpu::lines::validate_lines(name, shape, &normalized, lines)?;
     }
     Ok(normalized)
 }
@@ -246,12 +251,13 @@ fn execute(
     data: TensorWrite<'_>,
     axes: &[isize],
     lengths: Option<&[usize]>,
+    lines: Option<&FftLines>,
     operation: FftOperation,
     norm: FftNorm,
     executor: &mut FftExecutor,
     engine: &mut dyn Engine,
 ) -> Result<()> {
-    let normalized = validate(name, &data, axes, lengths)?;
+    let normalized = validate(name, &data, axes, lengths, lines)?;
     // An engine need not expose the same capability twice (`native_engine` may
     // answer only once), so a valid call is decided and run within one visit.
     // The buffer's placement picks the engine to ask: a host buffer asks the
@@ -261,8 +267,15 @@ fn execute(
     let mut slot = Some(data);
     #[cfg(feature = "cuda")]
     if !host {
-        if let Some(result) = execute_on_cuda(name, &mut slot, &normalized, operation, norm, engine)
-        {
+        if let Some(result) = execute_on_cuda(
+            name,
+            &mut slot,
+            &normalized,
+            lines,
+            operation,
+            norm,
+            engine,
+        ) {
             return result;
         }
     }
@@ -271,6 +284,7 @@ fn execute(
             name,
             &mut slot,
             &normalized,
+            lines,
             operation,
             norm,
             executor,
@@ -280,8 +294,15 @@ fn execute(
         }
         // A host buffer on a CUDA engine: its placement check rejects it.
         #[cfg(feature = "cuda")]
-        if let Some(result) = execute_on_cuda(name, &mut slot, &normalized, operation, norm, engine)
-        {
+        if let Some(result) = execute_on_cuda(
+            name,
+            &mut slot,
+            &normalized,
+            lines,
+            operation,
+            norm,
+            engine,
+        ) {
             return result;
         }
     }
@@ -306,6 +327,7 @@ fn execute_on_cpu(
     name: &'static str,
     slot: &mut Option<TensorWrite<'_>>,
     normalized: &[usize],
+    lines: Option<&FftLines>,
     operation: FftOperation,
     norm: FftNorm,
     executor: &mut FftExecutor,
@@ -326,9 +348,11 @@ fn execute_on_cpu(
         }
         crate::cpu::execute_in_place_axes(
             cpu,
+            name,
             data,
             &shape,
             normalized,
+            lines,
             operation,
             norm,
             executor.plans.store_mut(),
@@ -344,11 +368,18 @@ fn execute_on_cuda(
     name: &'static str,
     slot: &mut Option<TensorWrite<'_>>,
     normalized: &[usize],
+    lines: Option<&FftLines>,
     operation: FftOperation,
     norm: FftNorm,
     engine: &mut dyn Engine,
 ) -> Option<Result<()>> {
     crate::with_cuda_engine(engine, |cuda| {
+        if lines.is_some() {
+            return Err(tenferro_tensor::Error::unsupported(
+                name,
+                "line-selective in-place FFT is CPU-only; CUDA does not support `lines`",
+            ));
+        }
         let data = slot.as_mut().ok_or_else(consumed_buffer)?;
         crate::cuda::in_place::execute_c2c(cuda, data, normalized, operation, norm, name)
     })
@@ -434,6 +465,7 @@ impl FftExecutor {
             data,
             &axes,
             options.shape.as_deref(),
+            options.lines.as_ref(),
             FftOperation::C2cForward,
             options.norm,
             self,
@@ -494,6 +526,7 @@ impl FftExecutor {
             data,
             &axes,
             options.shape.as_deref(),
+            options.lines.as_ref(),
             FftOperation::C2cInverse,
             options.norm,
             self,
@@ -547,6 +580,7 @@ impl FftExecutor {
             data,
             &[options.axis],
             options.n.as_ref().map(std::slice::from_ref),
+            None,
             FftOperation::C2cForward,
             options.norm,
             self,
@@ -598,6 +632,7 @@ impl FftExecutor {
             data,
             &[options.axis],
             options.n.as_ref().map(std::slice::from_ref),
+            None,
             FftOperation::C2cInverse,
             options.norm,
             self,
