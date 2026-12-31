@@ -4,8 +4,8 @@
 //! [`FftExecutor::fftn_in_place`] and its siblings transform a compact
 //! column-major `C32`/`C64` CPU buffer one axis at a time, in place, through
 //! the single-axis lane machinery (executing directly on the caller's lines
-//! when the axis has unit stride, and gathering/scattering through per-job pool
-//! scratch when strided).
+//! when the axis has unit stride and no line selection is active, and
+//! gathering/scattering through per-job pool scratch when strided or selected).
 //! [`FftExecutor::r2r_in_place`] and [`FftExecutor::dht_in_place`] transform a
 //! compact column-major `F32`/`F64`/`C32`/`C64` CPU buffer in place along one
 //! selected axis without caller-side staging buffers.
@@ -385,8 +385,9 @@ impl FftExecutor {
     /// runtime. Nothing is transferred.
     /// The axes follow [`FftnOptions`]: empty `axes` with `shape: None` means
     /// every axis. Each selected axis is transformed in turn, in place (on a
-    /// CPU directly on the caller's lines when unit-stride, and through per-lane
-    /// pool scratch when strided); no full-size intermediate tensor or whole-grid
+    /// CPU directly on the caller's lines when unit-stride and `lines` is
+    /// `None`, and through per-lane pool scratch when strided or line-selected);
+    /// no full-size intermediate tensor or whole-grid
     /// copy is made, and only the view's logical span
     /// (`offset..offset + n_elements`) is read or written.
     ///
@@ -494,11 +495,13 @@ impl FftExecutor {
     /// The same conditions as [`fftn_in_place`](Self::fftn_in_place):
     /// `Unsupported` for a dtype other than `C32`/`C64`, a non-compact view,
     /// device/managed/backend storage on a
-    /// [`CpuEngine`](tenferro_cpu::CpuEngine), an engine that is neither a
-    /// `CpuEngine` nor a `CudaEngine`, or a batched CUDA transform whose single
-    /// line exceeds the work-area limit; `Validation` for
-    /// rank 0, an out-of-range or repeated axis, a selected zero extent, or
-    /// a requested length that differs from the existing extent; `RuntimeState`
+    /// [`CpuEngine`](tenferro_cpu::CpuEngine), `lines: Some(_)` on CUDA, an
+    /// engine that is neither a `CpuEngine` nor a `CudaEngine`, or a batched
+    /// CUDA transform whose single line exceeds the work-area limit;
+    /// `Validation` for rank 0, an out-of-range or repeated axis, a selected
+    /// zero extent, `shape` entries that differ from the existing extents, or
+    /// line indices that are out of range, not strictly increasing, or (with
+    /// `debug_assertions`) nonzero input outside the named lines; `RuntimeState`
     /// for an FFT provider this build cannot run, or for host or foreign-runtime
     /// storage on a `CudaEngine`; `Io` and `BackendSource` when cuFFT cannot be
     /// loaded or fails.

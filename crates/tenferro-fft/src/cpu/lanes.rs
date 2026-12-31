@@ -577,7 +577,9 @@ where
                 scratch_len,
             )
         };
-        let start = job * per_job;
+        // A trailing job can start past the last lane when `per_job` is rounded
+        // up; clamp it to an empty range instead of slicing `start..end` backwards.
+        let start = (job * per_job).min(work_lanes);
         let end = start.saturating_add(per_job).min(work_lanes);
         let copy_len = in_len.min(fft_len);
         let mut process_pass = |pass: strided::Pass| {

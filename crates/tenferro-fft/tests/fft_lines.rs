@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 
 use num_complex::{Complex32, Complex64};
 use tenferro_cpu::CpuEngine;
-use tenferro_fft::{FftExecutor, FftLines, FftOps, FftnOptions};
-use tenferro_tensor::{Dest, ErrorKind, Tensor, TensorWrite};
+use tenferro_fft::{FftExecutor, FftLines, FftNorm, FftOps, FftnOptions};
+use tenferro_tensor::{Dest, ErrorKind, Tensor, TensorWrite, TypedTensorViewMut, TypedTensorWrite};
 
 fn c(re: f64, im: f64) -> Complex64 {
     Complex64::new(re, im)
@@ -399,6 +399,232 @@ fn parallel_selected_strided_axis_matches_the_full_transform_on_needed_lines() {
                 (selected[index] - full[index]).norm() <= 1e-10 * (1.0 + full[index].norm()),
                 "line {line}, element {i2}: {} != {}",
                 selected[index],
+                full[index]
+            );
+        }
+    }
+}
+
+#[test]
+fn parallel_selected_lines_with_remainder_job_match_the_full_transform() {
+    // 5 selected lines over 4 jobs gives per_job = 2 and a trailing job that
+    // starts past the line list.
+    let shape = [8192usize, 8];
+    let n0 = shape[0];
+    let count = n0 * shape[1];
+    let dense = ramp(count);
+    let lines: Vec<usize> = (0..5).collect();
+    let options = FftnOptions::default()
+        .axes(vec![1, 0])
+        .lines(Some(FftLines::needed_output(lines.clone())));
+    let mut tensor = Tensor::from_vec_col_major(shape.to_vec(), dense.clone()).unwrap();
+    let mut engine = CpuEngine::new(tenferro_cpu::Pool::builder().threads(4).build().unwrap());
+    FftExecutor::default()
+        .fftn_in_place(TensorWrite::from_tensor(&mut tensor), &options, &mut engine)
+        .unwrap();
+    let selected = tensor.as_slice::<Complex64>().unwrap();
+    let full = run_n(
+        &dense,
+        &shape,
+        &FftnOptions::default().axes(vec![1, 0]),
+        false,
+    );
+    for &line in &lines {
+        for i0 in 0..n0 {
+            let index = i0 + n0 * line;
+            assert!(
+                (selected[index] - full[index]).norm() <= 1e-10 * (1.0 + full[index].norm()),
+                "line {line}, element {i0}: {} != {}",
+                selected[index],
+                full[index]
+            );
+        }
+    }
+}
+
+#[test]
+fn needed_output_with_batch_axis_and_negative_axes_matches_full() {
+    let shape = [5usize, 2, 6, 4];
+    let [n0, _, n1, n2] = shape;
+    let (_, sticks) = sphere([n0, n1, n2], 5);
+    assert!(!sticks.is_empty() && sticks.len() < n1 * n2);
+    let count = n0 * 2 * n1 * n2;
+    let dense = ramp(count);
+    // Normalized to [3, 2, 0]; the last executed axis is 0.
+    let axes = vec![-1isize, -2, -4];
+    let options = FftnOptions::default()
+        .axes(axes.clone())
+        .lines(Some(FftLines::needed_output(sticks.clone())));
+    let selected = run_n(&dense, &shape, &options, false);
+    let full = run_n(&dense, &shape, &FftnOptions::default().axes(axes), false);
+    for band in 0..2 {
+        for &stick in &sticks {
+            let i1 = stick % n1;
+            let i2 = stick / n1;
+            for i0 in 0..n0 {
+                let index = i0 + n0 * (band + 2 * (i1 + n1 * i2));
+                assert!(
+                    (selected[index] - full[index]).norm() <= 1e-11 * (1.0 + full[index].norm()),
+                    "band {band}, stick {stick}, element {i0}: {} != {}",
+                    selected[index],
+                    full[index]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn complex32_needed_output_matches_the_full_transform() {
+    let shape = [5usize, 6, 4];
+    let [n0, n1, n2] = shape;
+    let dense: Vec<Complex32> = (0..n0 * n1 * n2)
+        .map(|i| {
+            Complex32::new(
+                ((i * 7) % 13) as f32 / 4.0 - 1.5,
+                ((i * 5) % 11) as f32 / 8.0 - 0.5,
+            )
+        })
+        .collect();
+    let lines: Vec<usize> = (0..6).collect();
+    let run = |options: &FftnOptions| {
+        let mut tensor = Tensor::from_vec_col_major(shape.to_vec(), dense.clone()).unwrap();
+        FftExecutor::default()
+            .fftn_in_place(
+                TensorWrite::from_tensor(&mut tensor),
+                options,
+                &mut CpuEngine::serial(),
+            )
+            .unwrap();
+        tensor.as_slice::<Complex32>().unwrap().to_vec()
+    };
+    let selected = run(&FftnOptions::default()
+        .axes(vec![0, 1, 2])
+        .lines(Some(FftLines::needed_output(lines.clone()))));
+    let full = run(&FftnOptions::default().axes(vec![0, 1, 2]));
+    for &line in &lines {
+        let i0 = line % n0;
+        let i1 = line / n0;
+        for i2 in 0..n2 {
+            let index = i0 + n0 * (i1 + n1 * i2);
+            assert!(
+                (selected[index] - full[index]).norm() <= 1e-4 * (1.0 + full[index].norm()),
+                "line {line}, element {i2}: {} != {}",
+                selected[index],
+                full[index]
+            );
+        }
+    }
+}
+
+#[test]
+fn line_selection_matches_full_for_forward_and_ortho_norms() {
+    let shape = [3usize, 4, 5];
+    let [n0, n1, n2] = shape;
+    let count = n0 * n1 * n2;
+    let axes = vec![1isize, 0, 2];
+    // needed_output names axis 2 (lines over axes [0, 1]); nonzero_input names
+    // axis 1 (lines over axes [0, 2]).
+    let output_lines: Vec<usize> = vec![0, 2, 5, n0 * n1 - 1];
+    let input_lines: Vec<usize> = vec![0, 1, n0, n0 * n2 - 1];
+    let mut sparse = vec![c(0.0, 0.0); count];
+    for (ordinal, &line) in input_lines.iter().enumerate() {
+        let i0 = line % n0;
+        let i2 = line / n0;
+        for i1 in 0..n1 {
+            let index = i0 + n0 * (i1 + n1 * i2);
+            sparse[index] = c(
+                i0 as f64 + 0.5 + ordinal as f64,
+                i1 as f64 - 0.25 * i2 as f64,
+            );
+        }
+    }
+    let dense = ramp(count);
+    for norm in [FftNorm::Forward, FftNorm::Ortho] {
+        let needed = FftnOptions::default()
+            .axes(axes.clone())
+            .norm(norm)
+            .lines(Some(FftLines::needed_output(output_lines.clone())));
+        let selected = run_n(&dense, &shape, &needed, false);
+        let full = run_n(
+            &dense,
+            &shape,
+            &FftnOptions::default().axes(axes.clone()).norm(norm),
+            false,
+        );
+        for &line in &output_lines {
+            let i0 = line % n0;
+            let i1 = line / n0;
+            for i2 in 0..n2 {
+                let index = i0 + n0 * (i1 + n1 * i2);
+                assert!(
+                    (selected[index] - full[index]).norm() <= 1e-11 * (1.0 + full[index].norm()),
+                    "{norm:?} output line {line}, element {i2}: {} != {}",
+                    selected[index],
+                    full[index]
+                );
+            }
+        }
+        let nonzero = FftnOptions::default()
+            .axes(axes.clone())
+            .norm(norm)
+            .lines(Some(FftLines::nonzero_input(input_lines.clone())));
+        let selected = run_n(&sparse, &shape, &nonzero, true);
+        let full = run_n(
+            &sparse,
+            &shape,
+            &FftnOptions::default().axes(axes.clone()).norm(norm),
+            true,
+        );
+        assert_close(&selected, &full, 1e-11);
+    }
+}
+
+#[test]
+fn line_selection_on_a_borrowed_view_with_offset_matches_full() {
+    let shape = [5usize, 6];
+    let [n0, n1] = shape;
+    let count = n0 * n1;
+    let offset = 3usize;
+    let sentinel = c(99.0, -7.0);
+    let dense = ramp(count);
+    let mut storage = vec![sentinel; offset + count + 2];
+    storage[offset..offset + count].copy_from_slice(&dense);
+    let lines: Vec<usize> = vec![0, 2, 4];
+    let options = FftnOptions::default()
+        .axes(vec![0, 1])
+        .lines(Some(FftLines::needed_output(lines.clone())));
+    {
+        let view = TypedTensorViewMut::from_slice(
+            shape,
+            [1isize, n0 as isize],
+            offset as isize,
+            &mut storage,
+        )
+        .unwrap();
+        let data = TypedTensorWrite::from_view(view).into_tensor_write();
+        FftExecutor::default()
+            .fftn_in_place(data, &options, &mut CpuEngine::serial())
+            .unwrap();
+    }
+    assert!(storage[..offset].iter().all(|&value| value == sentinel));
+    assert!(storage[offset + count..]
+        .iter()
+        .all(|&value| value == sentinel));
+    let full = run_n(
+        &dense,
+        &shape,
+        &FftnOptions::default().axes(vec![0, 1]),
+        false,
+    );
+    for &line in &lines {
+        for i1 in 0..n1 {
+            let index = line + n0 * i1;
+            assert!(
+                (storage[offset + index] - full[index]).norm()
+                    <= 1e-11 * (1.0 + full[index].norm()),
+                "line {line}, element {i1}: {} != {}",
+                storage[offset + index],
                 full[index]
             );
         }

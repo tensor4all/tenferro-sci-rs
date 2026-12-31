@@ -226,8 +226,9 @@ pub struct FftnOptions {
     pub axes: Vec<isize>,
     /// The normalization.
     pub norm: FftNorm,
-    /// Per-axis line selection for in-place C2C transforms; `None` transforms
-    /// the full box.
+    /// Line selection for in-place C2C transforms; `None` transforms the full
+    /// box. The named lines belong to one axis: the first executed axis for
+    /// [`FftLines::nonzero_input`], the last for [`FftLines::needed_output`].
     pub lines: Option<FftLines>,
 }
 

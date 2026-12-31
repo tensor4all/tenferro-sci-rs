@@ -534,14 +534,6 @@ fn in_place_view_span<'a, S: TensorScalar>(
         })
 }
 
-/// Run a validated multi-axis in-place C2C transform on a borrowed CPU buffer.
-///
-/// The caller ([`crate::executor_in_place`]) has validated dtype, placement,
-/// compactness, axes and lengths. This applies one shape-preserving
-/// transform per axis, in order, directly on `data`'s logical span
-/// (`offset..offset + n_elements` of a view; the descriptor-bounded write
-/// guard of an owned tensor). The FFT provider installed on `session` is
-/// resolved before the first write.
 /// On a debug build, reject a `NonzeroInput` selection whose input has a
 /// nonzero element outside the named lines along the first executed axis.
 fn check_nonzero_input<T: Float>(
@@ -589,6 +581,14 @@ fn check_nonzero_input<T: Float>(
     Ok(())
 }
 
+/// Run a validated multi-axis in-place C2C transform on a borrowed CPU buffer.
+///
+/// The caller ([`crate::executor_in_place`]) has validated dtype, placement,
+/// compactness, axes and lengths. This applies one shape-preserving
+/// transform per axis, in order, directly on `data`'s logical span
+/// (`offset..offset + n_elements` of a view; the descriptor-bounded write
+/// guard of an owned tensor). The FFT provider installed on `session` is
+/// resolved before the first write.
 #[allow(clippy::too_many_arguments)]
 // INVARIANT: validated in-place C2C metadata and the caller's borrowed buffer.
 pub(crate) fn execute_in_place_axes(

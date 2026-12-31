@@ -230,6 +230,62 @@ impl LinePlan {
     }
 }
 
+/// One axis of the physical line space other than the transformed axis.
+struct LineStep {
+    extent: usize,
+    stride: usize,
+    /// Issue stride for a transformed axis, `None` for a batch axis.
+    transformed: Option<usize>,
+}
+
+/// Visit the physical lines in ascending order, skipping transformed
+/// coordinate choices whose remaining lower axes contain no selected issue
+/// line.
+fn collect_physical_lines(
+    steps: &[LineStep],
+    index: usize,
+    line: usize,
+    issue: usize,
+    mask_prefix: &[usize],
+    selected: &mut Vec<usize>,
+) {
+    let Some(step) = steps.get(index) else {
+        selected.push(line);
+        return;
+    };
+    match step.transformed {
+        None => {
+            for coordinate in 0..step.extent {
+                collect_physical_lines(
+                    steps,
+                    index + 1,
+                    line + coordinate * step.stride,
+                    issue,
+                    mask_prefix,
+                    selected,
+                );
+            }
+        }
+        Some(issue_stride) => {
+            for coordinate in 0..step.extent {
+                let next_issue = issue + coordinate * issue_stride;
+                // The lower transformed axes cover a contiguous block of
+                // `issue_stride` issue lines starting at `next_issue`.
+                if mask_prefix[next_issue + issue_stride] > mask_prefix[next_issue] {
+                    collect_physical_lines(
+                        steps,
+                        index + 1,
+                        line + coordinate * step.stride,
+                        next_issue,
+                        mask_prefix,
+                        selected,
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Expand a mask over issue line indices (transformed axes only) into physical
 /// line indices of the full buffer (all other axes, including batch axes).
 fn physical_lines(
@@ -249,20 +305,121 @@ fn physical_lines(
         full_strides[other] = lanes;
         lanes = checked_mul(name, lanes, shape[other])?;
     }
-    let mut selected = Vec::new();
-    for line in 0..lanes {
-        let mut issue_index = 0usize;
-        for &(other, issue_stride, extent) in &layout.entries {
-            let coordinate = (line / full_strides[other]) % extent;
-            issue_index += coordinate * issue_stride;
-        }
-        if mask[issue_index] {
-            selected.push(line);
-        }
+    if lanes == 0 {
+        return Ok(None);
     }
-    if selected.len() == lanes {
-        Ok(None)
-    } else {
-        Ok(Some(selected))
+    let selected_count = mask.iter().filter(|&&selected| selected).count();
+    if selected_count == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    if selected_count == mask.len() {
+        return Ok(None);
+    }
+    let batch_lanes = lanes / mask.len();
+    let mut selected = Vec::with_capacity(batch_lanes * selected_count);
+    if batch_lanes == 1 {
+        // Without batch axes the physical line index is the issue index.
+        selected.extend(
+            mask.iter()
+                .enumerate()
+                .filter_map(|(line, &on)| on.then_some(line)),
+        );
+        return Ok(Some(selected));
+    }
+    let mut mask_prefix = Vec::with_capacity(mask.len() + 1);
+    mask_prefix.push(0);
+    let mut count = 0usize;
+    for &on in mask {
+        count += usize::from(on);
+        mask_prefix.push(count);
+    }
+    let mut steps = Vec::with_capacity(rank.saturating_sub(1));
+    let mut next_entry = layout.entries.len();
+    for other in (0..rank).rev() {
+        if other == axis {
+            continue;
+        }
+        let transformed = if next_entry > 0 && layout.entries[next_entry - 1].0 == other {
+            next_entry -= 1;
+            Some(layout.entries[next_entry].1)
+        } else {
+            None
+        };
+        steps.push(LineStep {
+            extent: shape[other],
+            stride: full_strides[other],
+            transformed,
+        });
+    }
+    collect_physical_lines(&steps, 0, 0, 0, &mask_prefix, &mut selected);
+    Ok(Some(selected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn naive_physical_lines(
+        shape: &[usize],
+        layout: &LineLayout,
+        mask: &[bool],
+    ) -> Option<Vec<usize>> {
+        let rank = shape.len();
+        let axis = layout.axis;
+        let mut full_strides = vec![0usize; rank];
+        let mut lanes = 1usize;
+        for other in 0..rank {
+            if other == axis {
+                continue;
+            }
+            full_strides[other] = lanes;
+            lanes *= shape[other];
+        }
+        let mut selected = Vec::new();
+        for line in 0..lanes {
+            let mut issue_index = 0usize;
+            for &(other, issue_stride, extent) in &layout.entries {
+                let coordinate = (line / full_strides[other]) % extent;
+                issue_index += coordinate * issue_stride;
+            }
+            if mask[issue_index] {
+                selected.push(line);
+            }
+        }
+        (selected.len() != lanes).then_some(selected)
+    }
+
+    #[test]
+    fn physical_lines_match_the_full_line_scan() {
+        let cases: &[(&[usize], &[usize])] = &[
+            (&[5, 2, 6, 4], &[0, 1, 2, 3]),
+            (&[5, 2, 6, 4], &[0, 2, 3]),
+            (&[5, 2, 6, 4], &[1, 3]),
+            (&[2, 5, 6, 4], &[1, 2, 3]),
+            (&[5, 6, 4, 2], &[0, 1, 2]),
+            (&[3, 2, 3, 2, 4], &[0, 2, 4]),
+            (&[4, 3, 2], &[0, 1, 2]),
+        ];
+        for &(shape, sorted) in cases {
+            for &axis in sorted {
+                let layout = LineLayout::new("fft", shape, sorted, axis).unwrap();
+                for pattern in 0..5 {
+                    let mask: Vec<bool> = (0..layout.count)
+                        .map(|line| match pattern {
+                            0 => false,
+                            1 => true,
+                            2 => line % 3 == 1,
+                            3 => line < layout.count / 2,
+                            _ => line == layout.count / 2,
+                        })
+                        .collect();
+                    assert_eq!(
+                        physical_lines("fft", shape, &layout, &mask).unwrap(),
+                        naive_physical_lines(shape, &layout, &mask),
+                        "shape={shape:?} sorted={sorted:?} axis={axis} pattern={pattern}"
+                    );
+                }
+            }
+        }
     }
 }
