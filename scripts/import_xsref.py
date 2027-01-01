@@ -1323,6 +1323,65 @@ FUNCS += [
 ]
 
 
+def _ref_pbdv_v(v, x):
+    """D_v(x) = U(-v - 1/2, x) (DLMF 12.1.1)."""
+    return mp.pcfd(mp.mpf(v), mp.mpf(x))
+
+
+def _ref_pbdv_d(v, x):
+    """D_v'(x) = (x / 2) D_v(x) - D_{v+1}(x) (DLMF 12.8.2)."""
+    v, x = mp.mpf(v), mp.mpf(x)
+    return mp.mpf("0.5") * x * mp.pcfd(v, x) - mp.pcfd(v + 1, x)
+
+
+def _ref_pbvv_v(v, x):
+    """V_v(x) = V(-v - 1/2, x) in DLMF notation (DLMF 12.2.15)."""
+    return mp.pcfv(-mp.mpf(v) - mp.mpf("0.5"), mp.mpf(x))
+
+
+def _ref_pbvv_d(v, x):
+    """V_v'(x) = (x / 2) V_v(x) - (v + 1) V_{v+1}(x) (DLMF 12.8.3)."""
+    v, x = mp.mpf(v), mp.mpf(x)
+    a = -v - mp.mpf("0.5")
+    return mp.mpf("0.5") * x * mp.pcfv(a, x) - (v + 1) * mp.pcfv(a - 1, x)
+
+
+def _ref_pbwa_v(a, x):
+    """W(a, x) (DLMF 12.14.1)."""
+    return mp.pcfw(mp.mpf(a), mp.mpf(x))
+
+
+def _ref_pbwa_d(a, x):
+    """W'(a, x) from DLMF 12.14.1-4 via exact 1F1 derivatives of y1 and y2."""
+    a, x = mp.mpf(a), mp.mpf(x)
+    g1 = abs(mp.gamma(mp.mpc(mp.mpf("0.25"), a / 2)))
+    g2 = abs(mp.gamma(mp.mpc(mp.mpf("0.75"), a / 2)))
+    c0 = mp.power(2, mp.mpf("-0.75")) * mp.sqrt(g1 / g2)
+    c1 = mp.power(2, mp.mpf("-0.25")) * mp.sqrt(g2 / g1)
+    z = mp.mpc(0, x * x / 2)
+    e = mp.exp(mp.mpc(0, -x * x / 4))
+    a1 = mp.mpc(mp.mpf("0.25"), -a / 2)
+    a2 = mp.mpc(mp.mpf("0.75"), -a / 2)
+    f1 = mp.hyp1f1(a1, mp.mpf("0.5"), z)
+    f1p = mp.hyp1f1(a1 + 1, mp.mpf("1.5"), z)
+    f2 = mp.hyp1f1(a2, mp.mpf("1.5"), z)
+    f2p = mp.hyp1f1(a2 + 1, mp.mpf("2.5"), z)
+    y1p = mp.re(e * (mp.mpc(0, -x / 2) * f1 + mp.mpc(0, x) * (a1 / mp.mpf("0.5")) * f1p))
+    y2p = mp.re(e * (mp.mpc(1, -x * x / 2) * f2 + mp.mpc(0, x * x) * (a2 / mp.mpf("1.5")) * f2p))
+    return c0 * y1p - c1 * y2p
+
+
+# Parabolic cylinder functions (#181): pbdv, pbvv, pbwa (two outputs each: value and derivative).
+FUNCS += [
+    ("pbdv_v", "pbdv", "d_d-d_d", _ref_pbdv_v, 0),
+    ("pbdv_d", "pbdv", "d_d-d_d", _ref_pbdv_d, 1),
+    ("pbvv_v", "pbvv", "d_d-d_d", _ref_pbvv_v, 0),
+    ("pbvv_d", "pbvv", "d_d-d_d", _ref_pbvv_d, 1),
+    ("pbwa_v", "pbwa", "d_d-d_d", _ref_pbwa_v, 0),
+    ("pbwa_d", "pbwa", "d_d-d_d", _ref_pbwa_d, 1),
+]
+
+
 def write_full_hyperu(xsref: Path, path: Path):
     """All rows of the hyperu table: `a,b,x,desired,tol_gcc-linux-x86_64`, for the ignored
     `hyperu_f64_matches_the_full_xsref_table` test (not committed: 250,814 rows)."""
@@ -2017,7 +2076,7 @@ def main(xsref: Path, only: list[str] | None = None):
         nargs = len(inp[0])
         if name.startswith("gammainc"):
             record_cases("xsref",name,[[(row[f"in{j}"],0.) for j in range(nargs)] for row in inp])
-        which = f" (output out{col})" if name.startswith(("ellipj_", "fresnel_", "sici_", "shichi_")) else ""
+        which = f" (output out{col})" if name.startswith(("ellipj_", "fresnel_", "sici_", "shichi_", "pbdv_", "pbvv_", "pbwa_")) else ""
         which += note
         lines = [
             f"# imported from scipy/xsref {commit} tables/{group}/{xname}/*_{sig}.parquet{which}\n",
