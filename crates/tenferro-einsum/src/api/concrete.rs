@@ -177,7 +177,7 @@ pub(crate) fn einsum_erased(
         return einsum_plain(reads, spec, exec).map_err(tensor_err);
     }
     check_mask(&options.conj, reads.len())?;
-    let subscripts = resolve(spec, &reads).map_err(tensor_err)?;
+    let subscripts = resolve(spec, reads).map_err(tensor_err)?;
     if !options.conj.is_none() && uses_default_order(&options.optimize) {
         if let Some(plan) = binary_dot_plan(reads, &subscripts) {
             let lhs_conj = options.conj.get(0).is_yes();
