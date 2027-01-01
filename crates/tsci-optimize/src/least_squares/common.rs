@@ -25,14 +25,21 @@ pub(super) fn norm2(x: &[f64]) -> f64 {
     let mut sum = 1.0;
     for value in x {
         let a = value.abs();
+        if a.is_nan() {
+            return f64::NAN;
+        }
         if a == 0.0 {
+            continue;
+        }
+        if a.is_infinite() {
+            scale = f64::INFINITY;
             continue;
         }
         if scale < a {
             let r = scale / a;
             sum = 1.0 + sum * r * r;
             scale = a;
-        } else {
+        } else if scale.is_finite() {
             let r = a / scale;
             sum += r * r;
         }
@@ -622,5 +629,16 @@ mod tests {
         let (_, rho1_huge, curvature_huge) = loss_terms(Loss::Arctan, 1e100, 1.0);
         assert!(rho1_huge.is_finite() && rho1_huge == 0.0);
         assert!(curvature_huge.is_finite() && curvature_huge == 0.0);
+    }
+
+    #[test]
+    fn norm2_handles_multiple_infinities_and_propagates_nan() {
+        assert_eq!(norm2(&[f64::INFINITY, f64::INFINITY]), f64::INFINITY);
+        assert_eq!(norm2(&[f64::NEG_INFINITY, f64::INFINITY]), f64::INFINITY);
+        assert!(norm2(&[f64::INFINITY, f64::NAN]).is_nan());
+        assert!(norm2(&[f64::NAN, f64::INFINITY]).is_nan());
+        assert!(norm2(&[1.0, f64::NAN]).is_nan());
+        assert!((norm2(&[3e200, 4e200]) / 5e200 - 1.0).abs() < 4.0 * EPS);
+        assert!((norm2(&[3e-200, 4e-200]) / 5e-200 - 1.0).abs() < 4.0 * EPS);
     }
 }

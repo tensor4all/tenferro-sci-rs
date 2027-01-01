@@ -235,8 +235,7 @@ where
             }
         }
 
-        let r_t_qtf = factor.r_transpose_qtf();
-        let gnorm = factor.gradient_norm(&r_t_qtf, fnorm);
+        let gnorm = factor.gradient_norm(fnorm);
         let gradient = transpose_matvec(&jac, m, n, &residual);
         let optimality = norm_inf(&gradient);
         if gnorm <= options.gtol {
@@ -281,7 +280,7 @@ where
                 ));
             }
 
-            let step = lmpar_step(&factor, diag, delta, damping, &r_t_qtf)?;
+            let step = lmpar_step(&factor, diag, delta, damping)?;
             damping = step.damping;
             let p = step.p;
             let pnorm = scaled_norm(&p, diag);
@@ -643,33 +642,51 @@ struct LmFactor {
 }
 
 impl LmFactor {
-    fn r_transpose_qtf(&self) -> Vec<f64> {
+    /// Computes `(R D⁻¹)ᵀ rhs` via `colmat::linalg::matmul`, where `D = diag(col_scales)`.
+    ///
+    /// Scaling each column of upper-triangular `R` before multiplying avoids
+    /// intermediate overflow or underflow in `Rᵀ rhs` when `R` and `col_scales`
+    /// share an extreme magnitude. Columns with a zero scale map to zero.
+    fn scaled_r_transpose_mul(&self, col_scales: &[f64], rhs: &[f64]) -> Vec<f64> {
         let n = self.permutation.len();
+        let mut scaled_r = Mat::<f64>::zeros(n, n);
+        for (j, &scale) in col_scales.iter().enumerate() {
+            if scale == 0.0 {
+                continue;
+            }
+            for i in 0..=j {
+                scaled_r[(i, j)] = self.r[(i, j)] / scale;
+            }
+        }
         let mut product = vec![0.0; n];
         matmul(
             MatMut::from_column_major_slice_mut(&mut product, n, 1),
             Accum::Replace,
-            self.r.as_ref().transpose(),
-            MatRef::from_column_major_slice(&self.qtf, n, 1),
+            scaled_r.as_ref().transpose(),
+            MatRef::from_column_major_slice(rhs, n, 1),
             1.0,
             Par::Seq,
         );
         product
     }
 
-    fn gradient_norm(&self, r_t_qtf: &[f64], fnorm: f64) -> f64 {
+    fn gradient_norm(&self, fnorm: f64) -> f64 {
         if fnorm == 0.0 {
             return 0.0;
         }
-        let mut max = 0.0_f64;
-        for (j, &column) in self.permutation.iter().enumerate() {
-            let colnorm = self.column_norms[column];
-            if colnorm == 0.0 {
-                continue;
-            }
-            max = max.max((r_t_qtf[j] / fnorm / colnorm).abs());
+        if !fnorm.is_finite() {
+            return f64::NAN;
         }
-        max
+        let mut col_scales = Vec::with_capacity(self.permutation.len());
+        for &column in &self.permutation {
+            let colnorm = self.column_norms[column];
+            if !colnorm.is_finite() {
+                return f64::NAN;
+            }
+            col_scales.push(colnorm);
+        }
+        let scaled_qtf: Vec<f64> = self.qtf.iter().map(|&q| q / fnorm).collect();
+        norm_inf(&self.scaled_r_transpose_mul(&col_scales, &scaled_qtf))
     }
 }
 
@@ -769,7 +786,6 @@ fn lmpar_step(
     diag: &[f64],
     delta: f64,
     current_damping: f64,
-    r_t_qtf: &[f64],
 ) -> Result<LmStep, Error> {
     let n = factor.permutation.len();
     let r = &factor.r;
@@ -819,10 +835,9 @@ fn lmpar_step(
         }
     }
 
-    // MINPACK's upper bound ||Rᵀ qtf / D|| / delta.
-    for j in 0..n {
-        scaled[j] = r_t_qtf[j] / diag[perm[j]];
-    }
+    // MINPACK's upper bound ||(R D⁻¹)ᵀ qtf|| / delta.
+    let perm_diag: Vec<f64> = perm.iter().map(|&j| diag[j]).collect();
+    let scaled = factor.scaled_r_transpose_mul(&perm_diag, &factor.qtf);
     let gnorm = norm2(&scaled);
     let mut paru = gnorm / delta;
     if paru == 0.0 {
@@ -930,14 +945,21 @@ fn norm2_iter(values: impl IntoIterator<Item = f64>) -> f64 {
     let mut sum = 1.0;
     for value in values {
         let a = value.abs();
+        if a.is_nan() {
+            return f64::NAN;
+        }
         if a == 0.0 {
+            continue;
+        }
+        if a.is_infinite() {
+            scale = f64::INFINITY;
             continue;
         }
         if scale < a {
             let r = scale / a;
             sum = 1.0 + sum * r * r;
             scale = a;
-        } else {
+        } else if scale.is_finite() {
             let r = a / scale;
             sum += r * r;
         }
@@ -946,7 +968,14 @@ fn norm2_iter(values: impl IntoIterator<Item = f64>) -> f64 {
 }
 
 fn norm_inf(x: &[f64]) -> f64 {
-    x.iter().fold(0.0_f64, |max, value| max.max(value.abs()))
+    x.iter().fold(0.0_f64, |max, value| {
+        let absolute = value.abs();
+        if max.is_nan() || absolute.is_nan() {
+            f64::NAN
+        } else {
+            max.max(absolute)
+        }
+    })
 }
 
 struct EvaluationCounts {
@@ -1744,5 +1773,135 @@ mod tests {
             precision_limited_status(0.0, 0.0, 0.0, EPS, 1.0, EPS),
             Some(LeastSquaresStatus::GtolTooSmall)
         );
+    }
+
+    #[test]
+    fn lm_solves_tiny_scale_linear_problem_without_gnorm_underflow() {
+        let scale = 1e-200;
+        let mut fun = |x: &[f64]| vec![scale * (x[0] - 10.0)];
+        let mut jac = |_x: &[f64]| vec![scale];
+        let report = lm(
+            &mut fun,
+            Some(&mut jac),
+            &[0.0],
+            &Options::default(),
+            Api::LeastSquares,
+        )
+        .expect("finite tiny-scale linear problem should succeed");
+        assert!(
+            (report.x[0] - 10.0).abs() < 1e-12,
+            "expected x ≈ 10.0, got x = {:?}, status = {:?}",
+            report.x,
+            report.status
+        );
+
+        // Constrained trust-region radius at tiny scale exercises `lmpar_step` scaling too.
+        let mut fun_tr = |x: &[f64]| vec![scale * (x[0] - 10.0)];
+        let mut jac_tr = |_x: &[f64]| vec![scale];
+        let opts_tr = Options {
+            factor: 1e-200,
+            ..Options::default()
+        };
+        let report_tr = lm(
+            &mut fun_tr,
+            Some(&mut jac_tr),
+            &[0.0],
+            &opts_tr,
+            Api::LeastSquares,
+        )
+        .expect("constrained tiny-scale linear problem should succeed");
+        assert!(
+            (report_tr.x[0] - 10.0).abs() < 1e-12,
+            "expected constrained tiny-scale x ≈ 10.0, got x = {:?}, status = {:?}",
+            report_tr.x,
+            report_tr.status
+        );
+
+        // Two-variable tiny-scale linear system: x0 + 2*x1 = 5, 3*x0 - x1 = 1 -> (1, 2).
+        let mut fun2 = |x: &[f64]| {
+            vec![
+                scale * (x[0] + 2.0 * x[1] - 5.0),
+                scale * (3.0 * x[0] - x[1] - 1.0),
+            ]
+        };
+        let mut jac2 = |_x: &[f64]| vec![scale, 3.0 * scale, 2.0 * scale, -scale];
+        let report2 = lm(
+            &mut fun2,
+            Some(&mut jac2),
+            &[0.0, 0.0],
+            &Options::default(),
+            Api::LeastSquares,
+        )
+        .expect("2D tiny-scale linear problem should succeed");
+        assert!(
+            (report2.x[0] - 1.0).abs() < 1e-12 && (report2.x[1] - 2.0).abs() < 1e-12,
+            "expected x ≈ [1.0, 2.0], got x = {:?}, status = {:?}",
+            report2.x,
+            report2.status
+        );
+    }
+
+    #[test]
+    fn lm_rejects_nan_gradient_instead_of_reporting_zero_optimality() {
+        // At x = [0.0], residual = [-1e150, 1e150] (cost = 1e300 is finite) and
+        // J = [1e200, 1e200], so J^T r = (-inf) + (+inf) = NaN.
+        let mut fun = |x: &[f64]| vec![1e150 * (1e50 * x[0] - 1.0), 1e150 * (1e50 * x[0] + 1.0)];
+        let mut jac = |_x: &[f64]| vec![1e200, 1e200];
+        let err = lm(
+            &mut fun,
+            Some(&mut jac),
+            &[0.0],
+            &Options::default(),
+            Api::LeastSquares,
+        )
+        .expect_err("NaN gradient must not be masked as optimality == 0.0");
+        assert!(
+            matches!(err, Error::NonFiniteResult),
+            "expected Error::NonFiniteResult, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn minpack_norms_propagate_nan_and_handle_multiple_infinities() {
+        assert!(norm_inf(&[1.0, f64::NAN, 2.0]).is_nan());
+        assert!(norm_inf(&[f64::NAN, 1.0]).is_nan());
+        assert!(norm_inf(&[f64::INFINITY, f64::NAN]).is_nan());
+        assert!(norm_inf(&[f64::NAN, f64::NEG_INFINITY]).is_nan());
+
+        assert_eq!(norm2(&[f64::INFINITY, f64::INFINITY]), f64::INFINITY);
+        assert_eq!(norm2(&[f64::NEG_INFINITY, f64::INFINITY]), f64::INFINITY);
+        assert!(norm2(&[f64::INFINITY, f64::NAN]).is_nan());
+        assert!(norm2(&[f64::NAN, f64::INFINITY]).is_nan());
+        assert!(norm2(&[1.0, f64::NAN]).is_nan());
+    }
+
+    #[test]
+    fn lm_factor_gradient_norm_avoids_overflow_and_propagates_nan() {
+        let mut r = Mat::<f64>::zeros(2, 2);
+        r[(0, 0)] = 1e200;
+        r[(0, 1)] = 1e200;
+        r[(1, 1)] = 1e200;
+        let factor = LmFactor {
+            r,
+            qtf: vec![1e200, -1e200],
+            permutation: vec![0, 1],
+            column_norms: vec![1e200, 2.0_f64.sqrt() * 1e200],
+        };
+        let fnorm = 2.0_f64.sqrt() * 1e200;
+        let gnorm = factor.gradient_norm(fnorm);
+        let expected = 1.0 / 2.0_f64.sqrt();
+        assert!(
+            (gnorm - expected).abs() <= 4.0 * EPS,
+            "expected {expected}, got {gnorm}"
+        );
+
+        let nan_factor = LmFactor {
+            r: Mat::<f64>::from_fn(1, 1, |_, _| 1.0),
+            qtf: vec![f64::NAN],
+            permutation: vec![0],
+            column_norms: vec![1.0],
+        };
+        assert!(nan_factor.gradient_norm(1.0).is_nan());
+        assert!(factor.gradient_norm(f64::INFINITY).is_nan());
     }
 }
