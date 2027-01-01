@@ -5,8 +5,12 @@
 //! overwriting or fresh result take the former entry for the input kind, so
 //! results are bit-identical to the former API: inputs that are all owned
 //! erased tensors take the owned route, every other input list (views, typed
-//! tensors) the borrowed-read route. Every other choice runs through a
-//! [`ConcreteEinsumPlan`] prepared with that order and conjugation.
+//! tensors) the borrowed-read route. Two-operand `einsum_into` calls with
+//! default contraction order, matching dtypes, and an exact-output ASCII spec
+//! share an allocation-free borrowed-label binary-dot fast path across plain
+//! and conjugated operands and all destination modes. Every other choice falls
+//! back to the general binary-dot shortcut or a [`ConcreteEinsumPlan`] prepared
+//! with that order and conjugation.
 
 use tenferro_tensor::{
     AsView, Conj, Dest, DestMode, Engine, Repr, Tensor, TensorRead, TensorWrite,
@@ -29,6 +33,7 @@ type Val<I> = <<I as EinsumInputs>::Repr as Repr>::Value;
 type Write<'a, I> = <<I as EinsumInputs>::Repr as Repr>::Write<'a>;
 
 const OP: &str = "einsum";
+const INTO_OP: &str = "einsum_into";
 
 pub(crate) fn tensor_err(error: Error) -> tenferro_tensor::Error {
     error.into_tensor_error(OP)
@@ -254,7 +259,11 @@ fn validate_fast_binary_dot_output<L: Copy + PartialEq>(
     out: &TensorWrite<'_>,
 ) -> Res<()> {
     if out.dtype() != dtype {
-        return Err(tensor_err(Error::dtype_mismatch(OP, dtype, out.dtype())));
+        return Err(tensor_err(Error::dtype_mismatch(
+            INTO_OP,
+            dtype,
+            out.dtype(),
+        )));
     }
     let lhs_shape = reads[0].shape();
     let rhs_shape = reads[1].shape();
@@ -273,13 +282,13 @@ fn validate_fast_binary_dot_output<L: Copy + PartialEq>(
             .collect::<Option<Vec<usize>>>()
             .ok_or_else(|| {
                 tensor_err(Error::invalid_argument(
-                    OP,
+                    INTO_OP,
                     "output labels",
                     "an output label is missing from all inputs",
                 ))
             })?;
         return Err(tensor_err(Error::shape_mismatch(
-            OP,
+            INTO_OP,
             expected_shape,
             out_shape.to_vec(),
         )));
@@ -304,9 +313,7 @@ fn try_einsum_into_fast_ascii<'a, R: Repr>(
     let Spec::Text(text) = spec else {
         return Ok(Err(dest));
     };
-    let Some((order, config, (lhs_labels, rhs_labels, output_labels))) =
-        fast_ascii_binary_dot_config(reads, text)
-    else {
+    let Some(fast) = fast_ascii_binary_dot_config(reads, text) else {
         return Ok(Err(dest));
     };
     let dtype = reads[0].dtype();
@@ -314,15 +321,36 @@ fn try_einsum_into_fast_ascii<'a, R: Repr>(
     let rhs_conj = options.conj.get(1);
     if !lhs_conj.is_yes() && !rhs_conj.is_yes() && dest.mode() == DestMode::Overwrite {
         let out = R::erase_write(dest.into_target());
-        validate_fast_binary_dot_output(reads, lhs_labels, rhs_labels, output_labels, dtype, &out)?;
-        execute_binary_dot_config_read_into(exec, reads, order, &config, out)
+        validate_fast_binary_dot_output(
+            reads,
+            fast.lhs_labels,
+            fast.rhs_labels,
+            fast.output_labels,
+            dtype,
+            &out,
+        )?;
+        execute_binary_dot_config_read_into(exec, reads, fast.order, &fast.config, out)
             .map_err(tensor_err)?;
         return Ok(Ok(()));
     }
     let (out, accumulation) = dest.into_accumulation(dtype, lhs_conj, rhs_conj)?;
     let out = R::erase_write(out);
-    validate_fast_binary_dot_output(reads, lhs_labels, rhs_labels, output_labels, dtype, &out)?;
-    execute_binary_dot_config_read_into_accum(exec, reads, order, &config, accumulation, out)?;
+    validate_fast_binary_dot_output(
+        reads,
+        fast.lhs_labels,
+        fast.rhs_labels,
+        fast.output_labels,
+        dtype,
+        &out,
+    )?;
+    execute_binary_dot_config_read_into_accum(
+        exec,
+        reads,
+        fast.order,
+        &fast.config,
+        accumulation,
+        out,
+    )?;
     Ok(Ok(()))
 }
 

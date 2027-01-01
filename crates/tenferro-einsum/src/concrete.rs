@@ -894,17 +894,23 @@ fn read_binary_dot_config(
     read_binary_dot_config_for_labels(inputs, lhs, rhs, &subscripts.output, out)
 }
 
+/// Borrowed-ASCII exact-output two-operand `dot_general` match (zero heap
+/// allocations).
+pub(crate) struct FastAsciiBinaryDot<'a> {
+    pub(crate) order: BinaryDotOperandOrder,
+    pub(crate) config: tenferro_tensor::DotGeneralConfig,
+    pub(crate) lhs_labels: &'a [u8],
+    pub(crate) rhs_labels: &'a [u8],
+    pub(crate) output_labels: &'a [u8],
+}
+
 /// Match a two-operand ASCII text spec that lowers directly to one exact-output
 /// `dot_general` with matching input dtypes and compatible contracting/batch
 /// dimensions (no heap allocation).
 pub(crate) fn fast_ascii_binary_dot_config<'a>(
     inputs: &[TensorRead<'_>],
     subscripts: &'a str,
-) -> Option<(
-    BinaryDotOperandOrder,
-    tenferro_tensor::DotGeneralConfig,
-    (&'a [u8], &'a [u8], &'a [u8]),
-)> {
+) -> Option<FastAsciiBinaryDot<'a>> {
     if inputs.len() != 2 || inputs[0].dtype() != inputs[1].dtype() {
         return None;
     }
@@ -916,7 +922,13 @@ pub(crate) fn fast_ascii_binary_dot_config<'a>(
         rhs_labels,
         output_labels,
     )?;
-    Some((order, config, (lhs_labels, rhs_labels, output_labels)))
+    Some(FastAsciiBinaryDot {
+        order,
+        config,
+        lhs_labels,
+        rhs_labels,
+        output_labels,
+    })
 }
 
 pub(crate) fn execute_binary_dot_config_read_into(
