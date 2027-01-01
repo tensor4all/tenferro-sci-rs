@@ -125,6 +125,10 @@ pub(crate) enum FftLineKind {
 /// strictly increasing and in range, and a violation returns a validation error
 /// before any element is written.
 ///
+/// Small boxes can be slower with line selection than with the full transform
+/// (16^3 with 8 bands at 8 threads: 1.19-1.37x the full transform, about 10 us);
+/// accepted.
+///
 /// # Examples
 ///
 /// ```
