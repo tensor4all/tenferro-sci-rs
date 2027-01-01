@@ -272,6 +272,9 @@
 //! | `ber_zeros(nt)`, `bei_zeros`, `ker_zeros`, `kei_zeros`, `berp_zeros`, `beip_zeros`, `kerp_zeros`, `keip_zeros`, `kelvin_zeros` | [`ber_zeros`], [`bei_zeros`], [`ker_zeros`], [`kei_zeros`], [`berp_zeros`], [`beip_zeros`], [`kerp_zeros`], [`keip_zeros`], [`kelvin_zeros`] | `f64` only; `8 ε` relative, checked against mpmath through the 5000th; SciPy parity `1e-10` relative |
 //! | `erf_zeros(nt)` | [`erf_zeros`] | `f64` only, no `Df64` version; `1e-13 / (2 abs(z)) + 4 ε abs(z)` (`ε = 2^-52`) in modulus, checked against mpmath up to `n = 100000`; SciPy parity `1e-8` relative |
 //! | `fresnel_zeros(nt)`, `fresnelc_zeros(nt)`, `fresnels_zeros(nt)` | [`fresnel_zeros`], [`fresnelc_zeros`], [`fresnels_zeros`] | `f64` only, no `Df64` version; each component `2e-13 / (π abs(z))` plus `4 ε` of itself, checked against mpmath up to `n = 100000`; SciPy parity `1e-8` relative |
+//! | `pbdv(v, x)` | [`pbdv`] | `f64`: xsref `pbdv` (`gcc-linux-x86_64`, value and derivative); `Df64`: `f64` fallback (f64-level accuracy) |
+//! | `pbvv(v, x)` | [`pbvv`] | `f64`: xsref `pbvv` (`gcc-linux-x86_64`, value and derivative); `Df64`: `f64` fallback (f64-level accuracy) |
+//! | `pbwa(a, x)` | [`pbwa`] | `f64`: xsref `pbwa` (`gcc-linux-x86_64`, value and derivative, with xsf's `1e5` factor on the fallback derivative table; NaN outside `[-5, 5] × [-5, 5]`); `Df64`: `f64` fallback (f64-level accuracy) |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
 //!
@@ -4312,6 +4315,86 @@ pub fn log_wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
         )),
         Strategy::Adaptive => generic::wright_bessel::log_wright_bessel(a, b, x),
     }
+}
+
+/// Parabolic cylinder function `D_v(x)` and its derivative `D_v'(x)`, as
+/// `scipy.special.pbdv(v, x)`.
+///
+/// `D_v(x) = U(-v - 1/2, x)` (DLMF 12.1.1). Returns `(D_v(x), D_v'(x))`.
+///
+/// For `Df64` (feature `xprec`), this uses the documented **`f64` fallback**:
+/// inputs are rounded to `f64`, evaluated by the ported xsf kernel, and
+/// converted back to `T` (`f64`-level accuracy).
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::pbdv;
+///
+/// // D_0(x) = exp(-x^2 / 4), D_0'(x) = -(x / 2) exp(-x^2 / 4)
+/// let (d, dp) = pbdv(0.0_f64, 1.0);
+/// let expected = (-0.25_f64).exp();
+/// assert!((d - expected).abs() < 1e-15);
+/// assert!((dp + 0.5 * expected).abs() < 1e-15);
+/// ```
+pub fn pbdv<T: Real>(v: T, x: T) -> (T, T) {
+    // Df64: documented f64 fallback.
+    let (d, dp) = xsf::par_cyl::pbdv(v.approx_f64(), x.approx_f64());
+    (k64(d), k64(dp))
+}
+
+/// Parabolic cylinder function `V_v(x)` and its derivative `V_v'(x)`, as
+/// `scipy.special.pbvv(v, x)`.
+///
+/// `V_v(x) = V(-v - 1/2, x)` in DLMF 12.2 notation. Returns
+/// `(V_v(x), V_v'(x))`.
+///
+/// For `Df64` (feature `xprec`), this uses the documented **`f64` fallback**:
+/// inputs are rounded to `f64`, evaluated by the ported xsf kernel, and
+/// converted back to `T` (`f64`-level accuracy).
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::pbvv;
+///
+/// // V_{-1}(x) = sqrt(2 / pi) exp(x^2 / 4)
+/// let (v, vp) = pbvv(-1.0_f64, 1.0);
+/// let expected = (2.0 / core::f64::consts::PI).sqrt() * 0.25_f64.exp();
+/// assert!((v - expected).abs() < 1e-14);
+/// assert!((vp - 0.5 * expected).abs() < 1e-14);
+/// ```
+pub fn pbvv<T: Real>(v: T, x: T) -> (T, T) {
+    // Df64: documented f64 fallback.
+    let (val, der) = xsf::par_cyl::pbvv(v.approx_f64(), x.approx_f64());
+    (k64(val), k64(der))
+}
+
+/// Parabolic cylinder function `W(a, x)` and its derivative `W'(a, x)`, as
+/// `scipy.special.pbwa(a, x)`.
+///
+/// Evaluates the DLMF 12.14 solution `W(a, x)` of `w'' + (x^2 / 4 - a) w = 0`
+/// and its derivative `W'(a, x)` for `|a| <= 5` and `|x| <= 5`; returns
+/// `(NaN, NaN)` outside that square (matching xsf / SciPy).
+///
+/// For `Df64` (feature `xprec`), this uses the documented **`f64` fallback**:
+/// inputs are rounded to `f64`, evaluated by the ported xsf kernel, and
+/// converted back to `T` (`f64`-level accuracy).
+///
+/// # Examples
+///
+/// ```
+/// use tsci_specials::pbwa;
+///
+/// let (w, wd) = pbwa(0.0_f64, 0.25);
+/// assert!((w - 0.9004707748272274).abs() < 1e-13);
+/// assert!((wd - (-0.49008286316884153)).abs() < 1e-13);
+/// assert!(pbwa(6.0_f64, 0.0).0.is_nan());
+/// ```
+pub fn pbwa<T: Real>(a: T, x: T) -> (T, T) {
+    // Df64: documented f64 fallback.
+    let (w, wd) = xsf::par_cyl::pbwa(a.approx_f64(), x.approx_f64());
+    (k64(w), k64(wd))
 }
 
 #[inline]

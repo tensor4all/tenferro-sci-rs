@@ -3641,3 +3641,35 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
 - **Cause:** the branch series takes the square root of `2 * (e*x + 1)`. Rounding the product
   and cancelling against 1 loses a large fraction of the small branch-point distance.
 - **Upstream:** no report was sent as part of this audit.
+
+## scipy/xsf & xsref: `pbvv` blow-up at positive integer `v` with `x < -7.5`, and `pbwa` fallback derivatives (#181)
+
+- **Affects:** xsf `31177fd9a458539cf05c04d215341245d0245e53` (`include/xsf/cpu/par_cyl.h`,
+  `vvla` and `pbwa`) and xsref `c5fde949accb98bcad515b19af1cd64bed8cb19d`
+  (`tables/scipy_special_tests/{pbdv,pbvv,pbwa}/*_d_d-d_d.parquet`).
+- **Evidence:**
+  - In `vvla(x, va)` for `x < 0`, the reflection step evaluates
+    `sin(pi * va)^2 * gamma2(-va) / pi * dvla(-x, va)`. When `va` is a positive
+    integer, `gamma2(-va)` returns the sentinel `1e300` while `sin(pi * va)` in
+    binary64 is `O(1e-16)` rather than exact zero (e.g., `sin(10 * pi) ≈ -1.22e-15`),
+    so `sin(pi * va)^2 * 1e300` produces `~1e260` instead of `0`. In xsref `pbvv`,
+    `(v=10.0, x=-10.0)` has `err0 = 9.09e259` and `out1 = -4.38e260` (SciPy fallback;
+    mpmath `V_10(-10) = -1.2381368827969215`, `V_10'(-10) = 4.602644454766671`), and
+    `(v=1.0, x=-10.0)` has `err0 = 1.12e249` and `out1 = 3.31e258` (mpmath
+    `V_1(-10) = 5.92679670346765e8`, `V_1'(-10) = -3.022949854135379e9`).
+  - All 146 `pbdv` rows and all 137 `pbvv` rows in xsref have `fallback=True`
+    (SciPy derivatives, `err1 = 0.0`). In `pbwa`, 129 of 142 rows have `fallback=True`;
+    after xsf improved `pbwa` (`atan2`, gh-102; `pbwa_ode`, gh-450), xsf's
+    `tests/scipy_special_tests/test_pbwa.cpp` widens `out1` by `factor = 1e5`
+    (`adjust_tolerance(tol1, 1e5)`) because xsf is now more accurate than the old SciPy
+    fallback stored in xsref `out1` (differing by up to `1.29e-10`). Sixteen `pbwa` rows
+    lie outside `[-5, 5]^2`, where xsf returns `(NaN, NaN)` while xsref stores finite
+    `out0` with `err0 = inf` and `out1 = NaN`.
+- **Upstream:** not reported.
+- **Here:** `tsci_specials::{pbdv, pbvv, pbwa}` faithfully port `xsf@31177fd9`'s
+  `cpu/par_cyl.h` (so all 850 xsref value/derivative checks pass at xsf's criterion in
+  `tests/par_cyl.rs`). Mathematical accuracy against two-precision mpmath is checked
+  separately on every row outside the two `pbvv` blow-up rows and the 16 out-of-range
+  `pbwa` rows, and all three functions are also cross-checked against
+  `few_special_functions::parabolic_cylinder` (which remains accurate at `pbvv(10, -10)`
+  and `pbvv(1, -10)`).
