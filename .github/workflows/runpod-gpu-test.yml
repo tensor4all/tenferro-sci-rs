@@ -226,7 +226,7 @@ jobs:
       # workflow_run resolves this checkout to trusted default-branch content.
       # Manual dispatch is rejected below unless the workflow ref is main.
       - name: Checkout trusted CI policy
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Check actor and PR source are allowed
         id: resolve_ref
@@ -671,7 +671,7 @@ jobs:
 
     steps:
       - name: Checkout trusted RunPod helpers
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
       - name: Validate GPU IDs and CUDA versions against live OpenAPI
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
@@ -815,7 +815,7 @@ jobs:
 
     steps:
       - name: Checkout tenferro-sci-rs
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.TENFERRO_REPO }}
           ref: ${{ env.TENFERRO_REF }}
@@ -1026,7 +1026,7 @@ jobs:
 
     steps:
       - name: Checkout tenferro-sci-rs
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.TENFERRO_REPO }}
           ref: ${{ env.TENFERRO_REF }}

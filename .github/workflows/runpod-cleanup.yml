@@ -24,7 +24,7 @@ jobs:
 
     steps:
       - name: Checkout trusted cleanup helper
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
