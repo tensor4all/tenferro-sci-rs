@@ -3,7 +3,7 @@
 
 use std::error::Error as StdError;
 
-use num_complex::Complex64;
+use num_complex::{Complex32, Complex64};
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext, TracedTensor};
 use tenferro_tensor::{
@@ -42,11 +42,21 @@ fn same_values(a: &Tensor, b: &Tensor) -> R<bool> {
         return Ok(false);
     }
     Ok(match a.dtype() {
+        DType::F32 => a
+            .as_slice::<f32>()?
+            .iter()
+            .zip(b.as_slice::<f32>()?)
+            .all(|(x, y)| x == y),
         DType::F64 => a
             .as_slice::<f64>()?
             .iter()
             .zip(b.as_slice::<f64>()?)
             .all(|(x, y)| x == y),
+        DType::C32 => a
+            .as_slice::<Complex32>()?
+            .iter()
+            .zip(b.as_slice::<Complex32>()?)
+            .all(|(x, y)| x.re == y.re && x.im == y.im),
         DType::C64 => a
             .as_slice::<Complex64>()?
             .iter()
@@ -448,14 +458,14 @@ fn conjugation_mask_conjugates_the_selected_operands_on_every_layer() -> R<()> {
         let mask = ConjMask::new([Conj::Yes, Conj::No, Conj::Yes]);
         let mask = ConjMask::new((0..inputs.len()).map(|i| mask.get(i)));
         let o = EinsumOptions::default().conj(mask);
-        let want = bits(&explicit.einsum(spec, &mut e)?)?;
-        assert_eq!(
-            bits(&inputs.einsum_with(spec, &o, &mut e)?)?,
-            want,
+        let want = explicit.einsum(spec, &mut e)?;
+        assert!(
+            same_values(&inputs.einsum_with(spec, &o, &mut e)?, &want)?,
             "concrete {spec}"
         );
-        // `_into`: the selected operands are conjugated first (#2580). The same
-        // route on explicitly conjugated inputs is the bit-exact reference.
+        // `_into`: the selected operands are conjugated by the contraction
+        // flags where the path supports them (#410); the explicit inputs are
+        // the value reference.
         let zero = || Tensor::from_vec_col_major(vec![2, 2], vec![Complex64::new(0.0, 0.0); 4]);
         let (mut out, mut want_into) = (zero()?, zero()?);
         inputs.einsum_into(spec, &o, &mut e, Dest::overwrite(&mut out))?;
@@ -465,14 +475,14 @@ fn conjugation_mask_conjugates_the_selected_operands_on_every_layer() -> R<()> {
             &mut e,
             Dest::overwrite(&mut want_into),
         )?;
-        assert_eq!(bits(&out)?, bits(&want_into)?, "concrete into {spec}");
-        assert!(
-            same_values(&out, &explicit.einsum(spec, &mut e)?)?,
-            "concrete into values {spec}"
-        );
+        assert!(same_values(&out, &want_into)?, "concrete into {spec}");
+        assert!(same_values(&out, &want)?, "concrete into values {spec}");
         // the plan
         let plan = ConcreteEinsumPlan::prepare(&inputs, spec, &o)?;
-        assert_eq!(bits(&plan.execute(&inputs, &mut e)?)?, want, "plan {spec}");
+        assert!(
+            same_values(&plan.execute(&inputs, &mut e)?, &want)?,
+            "plan {spec}"
+        );
         // traced
         let trace = TraceContext::new();
         let ts: Vec<TracedTensor> = inputs
@@ -481,8 +491,150 @@ fn conjugation_mask_conjugates_the_selected_operands_on_every_layer() -> R<()> {
             .collect::<R<_>>()?;
         let refs: Vec<&TracedTensor> = ts.iter().collect();
         let t = trace.einsum_with(&refs, spec, &o)?;
-        assert_eq!(bits(&run_traced(&[&t])?[0])?, want, "traced {spec}");
+        assert!(same_values(&run_traced(&[&t])?[0], &want)?, "traced {spec}");
     }
+    Ok(())
+}
+
+/// #410: a two-operand `dot_general` with a conjugation mask carries the flag
+/// to the contraction and keeps the values of the explicitly conjugated
+/// inputs for c32/c64, either or both operands conjugated, exact or permuted
+/// output, and every destination mode; real dtypes are unchanged.
+#[test]
+fn conjugated_two_operand_values_match_explicit_conjugation_for_c32_c64_and_real() -> R<()> {
+    let mut e = CpuEngine::serial();
+    let conj = |t: &Tensor, e: &mut CpuEngine| -> R<Tensor> {
+        Ok(tenferro_tensor::TensorElementwise::conj_read(
+            e,
+            TensorRead::from_tensor(t),
+        )?)
+    };
+    macro_rules! check_complex {
+        ($ty:ty, $alpha:expr, $beta:expr, $initial:expr, $zero:expr) => {{
+            let lhs = Tensor::from_vec_col_major(
+                vec![2, 3],
+                vec![
+                    <$ty>::new(1.0, -0.5),
+                    <$ty>::new(-2.0, 1.5),
+                    <$ty>::new(0.5, 2.0),
+                    <$ty>::new(3.0, 0.25),
+                    <$ty>::new(-1.0, -2.5),
+                    <$ty>::new(2.0, 1.0),
+                ],
+            )?;
+            let rhs = Tensor::from_vec_col_major(
+                vec![2, 4],
+                (0..8)
+                    .map(|i| {
+                        <$ty>::new(
+                            ((i as f64) * 0.5 - 1.0) as _,
+                            (0.75 - (i as f64) * 0.25) as _,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )?;
+            let (clhs, crhs) = (conj(&lhs, &mut e)?, conj(&rhs, &mut e)?);
+            for (lhs_conj, rhs_conj) in [(true, false), (false, true), (true, true)] {
+                let mask = ConjMask::new([
+                    if lhs_conj { Conj::Yes } else { Conj::No },
+                    if rhs_conj { Conj::Yes } else { Conj::No },
+                ]);
+                let options = EinsumOptions::default().conj(mask);
+                let plain = EinsumOptions::default();
+                let explicit = [
+                    if lhs_conj { &clhs } else { &lhs },
+                    if rhs_conj { &crhs } else { &rhs },
+                ];
+                for (spec, out_shape) in [("ki,kj->ij", vec![3, 4]), ("ki,kj->ji", vec![4, 3])] {
+                    let at = format!("{spec} conj=({lhs_conj}, {rhs_conj})");
+                    let owned = [&lhs, &rhs].einsum_with(spec, &options, &mut e)?;
+                    let want = explicit.einsum(spec, &mut e)?;
+                    assert!(same_values(&owned, &want)?, "owned {at}");
+                    let fill = |v: $ty| -> R<Tensor> {
+                        Tensor::from_vec_col_major(
+                            out_shape.clone(),
+                            vec![v; out_shape.iter().product()],
+                        )
+                        .map_err(Into::into)
+                    };
+                    let (mut out, mut want_out) = (fill($zero)?, fill($zero)?);
+                    [&lhs, &rhs].einsum_into(spec, &options, &mut e, Dest::overwrite(&mut out))?;
+                    explicit.einsum_into(spec, &plain, &mut e, Dest::overwrite(&mut want_out))?;
+                    assert!(same_values(&out, &want_out)?, "overwrite {at}");
+                    let (mut out, mut want_out) = (fill($initial)?, fill($initial)?);
+                    [&lhs, &rhs].einsum_into(spec, &options, &mut e, Dest::accumulate(&mut out))?;
+                    explicit.einsum_into(spec, &plain, &mut e, Dest::accumulate(&mut want_out))?;
+                    assert!(same_values(&out, &want_out)?, "accumulate {at}");
+                    let (mut out, mut want_out) = (fill($initial)?, fill($initial)?);
+                    [&lhs, &rhs].einsum_into(
+                        spec,
+                        &options,
+                        &mut e,
+                        Dest::scaled(&mut out, $alpha, $beta),
+                    )?;
+                    explicit.einsum_into(
+                        spec,
+                        &plain,
+                        &mut e,
+                        Dest::scaled(&mut want_out, $alpha, $beta),
+                    )?;
+                    assert!(same_values(&out, &want_out)?, "scaled {at}");
+                }
+            }
+        }};
+    }
+    check_complex!(
+        Complex32,
+        Complex32::new(2.0, 1.0),
+        Complex32::new(0.5, -0.25),
+        Complex32::new(1.0, -1.0),
+        Complex32::new(0.0, 0.0)
+    );
+    check_complex!(
+        Complex64,
+        Complex64::new(2.0, 1.0),
+        Complex64::new(0.5, -0.25),
+        Complex64::new(1.0, -1.0),
+        Complex64::new(0.0, 0.0)
+    );
+
+    // Real dtypes have no conjugation; the flagged route is the plain route.
+    macro_rules! check_real {
+        ($ty:ty) => {{
+            let lhs = Tensor::from_vec_col_major(
+                vec![2, 3],
+                vec![1.0, -2.0, 0.5, 3.0, -1.0, 2.0]
+                    .into_iter()
+                    .map(|value| value as $ty)
+                    .collect::<Vec<_>>(),
+            )?;
+            let rhs = Tensor::from_vec_col_major(
+                vec![2, 4],
+                (0..8).map(|i| i as $ty * 0.5 - 1.0).collect::<Vec<_>>(),
+            )?;
+            let options = EinsumOptions::default().conj(ConjMask::new([Conj::Yes, Conj::No]));
+            let plain = EinsumOptions::default();
+            for spec in ["ki,kj->ij", "ki,kj->ji"] {
+                let got = [&lhs, &rhs].einsum_with(spec, &options, &mut e)?;
+                let want = [&lhs, &rhs].einsum_with(spec, &plain, &mut e)?;
+                assert!(same_values(&got, &want)?, "real {spec}");
+                let shape = want.shape().to_vec();
+                let fill = || -> R<Tensor> {
+                    Tensor::from_vec_col_major(
+                        shape.clone(),
+                        vec![0.0 as $ty; shape.iter().product()],
+                    )
+                    .map_err(Into::into)
+                };
+                let (mut got_out, mut want_out) = (fill()?, fill()?);
+                [&lhs, &rhs].einsum_into(spec, &options, &mut e, Dest::overwrite(&mut got_out))?;
+                [&lhs, &rhs].einsum_into(spec, &plain, &mut e, Dest::overwrite(&mut want_out))?;
+                assert!(same_values(&got_out, &want_out)?, "real into {spec}");
+            }
+        }};
+    }
+    check_real!(f32);
+    check_real!(f64);
     Ok(())
 }
 
@@ -604,15 +756,14 @@ fn api_docs_are_current() {
     );
 }
 
-/// #2580: `einsum_into` with a conjugation mask gives the same bits as the
-/// same `_into` route on the explicitly conjugated inputs, for every
-/// destination mode, and the same values as the owned entrance (only the sign
-/// of an exact zero may differ between the allocating and `_into` routes).
-/// Exactly cancelling imaginary parts are where the former two-operand route
-/// (mask as contraction operand flags, evaluated as `conj(a b)`) wrote `-0.0`
-/// where the explicitly conjugated inputs write `+0.0`.
+/// `einsum_into` with a conjugation mask gives the same values as the same
+/// `_into` route on the explicitly conjugated inputs, for every destination
+/// mode, and the same values as the owned entrance. #410 passes the
+/// conjugation flag to the contraction for two-operand `dot_general` paths,
+/// so only the sign of an exactly cancelled zero may differ from an explicitly
+/// conjugated input (#2580).
 #[test]
-fn conjugation_mask_into_matches_explicit_conjugation_bit_for_bit_in_every_mode() -> R<()> {
+fn conjugation_mask_into_matches_explicit_conjugation_values_in_every_mode() -> R<()> {
     let mut e = CpuEngine::serial();
     let conj = |t: &Tensor, e: &mut CpuEngine| -> R<Tensor> {
         Ok(tenferro_tensor::TensorElementwise::conj_read(
@@ -657,13 +808,13 @@ fn conjugation_mask_into_matches_explicit_conjugation_bit_for_bit_in_every_mode(
                     let (mut out, mut want) = (fill(zero)?, fill(zero)?);
                     inputs.einsum_into(spec, &o, &mut e, Dest::overwrite(&mut out))?;
                     explicit.einsum_into(spec, &plain, &mut e, Dest::overwrite(&mut want))?;
-                    assert_eq!(bits(&out)?, bits(&want)?, "overwrite {at}");
+                    assert!(same_values(&out, &want)?, "overwrite {at}");
                     assert!(same_values(&out, &owned)?, "overwrite values {at}");
                     // accumulating modes: the same mode on the explicit inputs
                     let (mut got, mut want) = (fill(neg_zero)?, fill(neg_zero)?);
                     inputs.einsum_into(spec, &o, &mut e, Dest::accumulate(&mut got))?;
                     explicit.einsum_into(spec, &plain, &mut e, Dest::accumulate(&mut want))?;
-                    assert_eq!(bits(&got)?, bits(&want)?, "accumulate {at}");
+                    assert!(same_values(&got, &want)?, "accumulate {at}");
                     let (alpha, beta) = (Complex64::new(2.0, 0.0), Complex64::new(0.5, 0.0));
                     let (mut got, mut want) = (
                         fill(Complex64::new(1.0, -1.0))?,
@@ -676,7 +827,7 @@ fn conjugation_mask_into_matches_explicit_conjugation_bit_for_bit_in_every_mode(
                         &mut e,
                         Dest::scaled(&mut want, alpha, beta),
                     )?;
-                    assert_eq!(bits(&got)?, bits(&want)?, "scaled {at}");
+                    assert!(same_values(&got, &want)?, "scaled {at}");
                 }
             }
         }

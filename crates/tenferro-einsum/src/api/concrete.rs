@@ -16,6 +16,10 @@ use crate::concrete::{
     read_input_specs, resolve_read_notation, OwnedEinsum, OwnedEinsumInto, ReadEinsum,
     ReadEinsumInto,
 };
+use crate::eager::{
+    binary_dot_plan_for_shapes_general, execute_binary_dot_plan_with_conj,
+    execute_binary_dot_plan_with_conj_into_accum,
+};
 use crate::options::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec, Spec};
 use crate::{parse_einsum_notation, ConcreteEinsumPlan, Error, Subscripts, TensorDotAxes};
 
@@ -92,6 +96,52 @@ pub(crate) fn substituted<'a>(
         .collect()
 }
 
+/// Whether `optimize` is the automatic order without annealing, the default
+/// that takes the direct binary-dot route.
+fn uses_default_order(optimize: &crate::EinsumOptimize) -> bool {
+    matches!(optimize, crate::EinsumOptimize::Auto(options) if !options.anneals())
+}
+
+/// A two-operand contraction that lowers to one `dot_general`, including an
+/// output permutation of its result, with matching operand dtypes.
+fn binary_dot_plan(
+    reads: &[TensorRead<'_>],
+    subscripts: &Subscripts,
+) -> Option<crate::binary_dot::BinaryDotPlan> {
+    if reads.len() != 2 || subscripts.inputs.len() != 2 || reads[0].dtype() != reads[1].dtype() {
+        return None;
+    }
+    let shapes: [&[usize]; 2] = [reads[0].shape(), reads[1].shape()];
+    binary_dot_plan_for_shapes_general(&shapes, subscripts)
+}
+
+/// Output shape of `subscripts` on `reads` when every output label is unique.
+fn output_shape_for_reads(subscripts: &Subscripts, reads: &[TensorRead<'_>]) -> Option<Vec<usize>> {
+    let [lhs_labels, rhs_labels] = subscripts.inputs.as_slice() else {
+        return None;
+    };
+    let [lhs, rhs] = reads else {
+        return None;
+    };
+    subscripts
+        .output
+        .iter()
+        .map(|&label| {
+            let axis = lhs_labels
+                .iter()
+                .position(|candidate| *candidate == label)
+                .map(|axis| (lhs.shape(), axis))
+                .or_else(|| {
+                    rhs_labels
+                        .iter()
+                        .position(|candidate| *candidate == label)
+                        .map(|axis| (rhs.shape(), axis))
+                })?;
+            axis.0.get(axis.1).copied()
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------- einsum
 
 /// The former entries for default options.
@@ -126,17 +176,23 @@ pub(crate) fn einsum_erased(
     if options.is_plain() {
         return einsum_plain(reads, spec, exec).map_err(tensor_err);
     }
-    let conj = conjugate(reads, &options.conj, exec)?;
-    let reads = substituted(reads, &conj);
+    check_mask(&options.conj, reads.len())?;
     let subscripts = resolve(spec, &reads).map_err(tensor_err)?;
+    if !options.conj.is_none() && uses_default_order(&options.optimize) {
+        if let Some(plan) = binary_dot_plan(reads, &subscripts) {
+            let lhs_conj = options.conj.get(0).is_yes();
+            let rhs_conj = options.conj.get(1).is_yes();
+            return execute_binary_dot_plan_with_conj(exec, reads, &plan, lhs_conj, rhs_conj);
+        }
+    }
     let plan = ConcreteEinsumPlan::prepare_planned(
-        read_input_specs(&reads),
+        read_input_specs(reads),
         &subscripts,
         &options.optimize,
-        ConjMask::default(),
+        options.conj.clone(),
     )
     .map_err(tensor_err)?;
-    plan.run_reads(&reads[..], exec).map_err(tensor_err)
+    plan_reads(&plan, reads, exec)
 }
 
 pub(crate) fn einsum<I: EinsumInputs + ?Sized>(
@@ -201,6 +257,39 @@ pub(crate) fn einsum_into<I: EinsumInputs + ?Sized>(
     }
     check_mask(&options.conj, reads.len())?;
     let subscripts = resolve(spec, &reads).map_err(tensor_err)?;
+    if !options.conj.is_none() && uses_default_order(&options.optimize) {
+        if let Some(binary_dot) = binary_dot_plan(&reads, &subscripts) {
+            let dtype = reads[0].dtype();
+            let expected_shape = output_shape_for_reads(&subscripts, &reads).ok_or_else(|| {
+                tensor_err(Error::invalid_argument(
+                    OP,
+                    "output labels",
+                    "an output label is missing from all inputs",
+                ))
+            })?;
+            let (out, mut accumulation) = dest.into_accumulation(dtype, Conj::No, Conj::No)?;
+            let out = <I::Repr as Repr>::erase_write(out);
+            if out.dtype() != dtype {
+                return Err(tensor_err(Error::dtype_mismatch(OP, dtype, out.dtype())));
+            }
+            if out.shape() != expected_shape.as_slice() {
+                return Err(tensor_err(Error::shape_mismatch(
+                    OP,
+                    expected_shape,
+                    out.shape().to_vec(),
+                )));
+            }
+            accumulation.lhs_conj = options.conj.get(0).is_yes();
+            accumulation.rhs_conj = options.conj.get(1).is_yes();
+            return execute_binary_dot_plan_with_conj_into_accum(
+                exec,
+                &reads,
+                &binary_dot,
+                accumulation,
+                out,
+            );
+        }
+    }
     let plan = ConcreteEinsumPlan::prepare_planned(
         read_input_specs(&reads),
         &subscripts,
@@ -226,6 +315,12 @@ pub(crate) fn plan_reads(
         }
         .map_err(tensor_err);
     }
+    if let Some(result) = plan
+        .run_binary_dot_conj_reads(reads, exec)
+        .map_err(tensor_err)?
+    {
+        return Ok(result);
+    }
     let conj = conjugate(reads, plan.conj_mask(), exec)?;
     let reads = substituted(reads, &conj);
     plan.run_reads(&reads[..], exec).map_err(tensor_err)
@@ -233,16 +328,14 @@ pub(crate) fn plan_reads(
 
 /// Writes `plan` on borrowed reads into a destination of representation `R`.
 ///
-/// The selected operands are conjugated first, exactly as [`plan_reads`] and
-/// the owned entrance do, so `einsum` and `einsum_into` with the same options
-/// give equal values. Only the sign of an exact zero may differ between the
-/// allocating and `_into` routes: on some hosts (notably x86_64) the fresh
-/// route and the initialized beta-0 route round an exactly cancelled
-/// imaginary part to `+0.0` and `-0.0` respectively. The conjugation never travels as contraction
-/// operand flags: the flagged kernel evaluates `conj(a) conj(b)` as
-/// `conj(a b)`, which turns an exactly cancelled zero into `-0.0` where the
-/// owned entrance yields `+0.0` (#2580). Overwrite then writes the read
-/// route; accumulation is one unconjugated accumulating contraction.
+/// A conjugated two-operand contraction that lowers to one `dot_general` passes
+/// its conjugation flags to the contraction and allocates no operand copy; the
+/// output permutation, when any, is applied to the dot result. Other paths
+/// (more than two operands or a contraction that is not one `dot_general`)
+/// conjugate the selected operands first, exactly as [`plan_reads`] and the
+/// owned entrance do, so `einsum` and `einsum_into` with the same options give
+/// equal values. The sign of an exact zero may differ between the flag-carrying
+/// kernel and an explicitly conjugated input (#410, formerly #2580).
 pub(crate) fn plan_into_reads<R: Repr>(
     plan: &ConcreteEinsumPlan,
     reads: &[TensorRead<'_>],
@@ -257,6 +350,20 @@ pub(crate) fn plan_into_reads<R: Repr>(
             None => plan.run_reads_into(reads, exec, out),
         }
         .map_err(tensor_err);
+    }
+    if plan.conj_binary_dot_plan().is_some() {
+        let dtype = reads.first().map(TensorRead::dtype).ok_or_else(|| {
+            tensor_err(Error::invalid_argument(
+                OP,
+                "inputs",
+                "einsum requires at least one input tensor",
+            ))
+        })?;
+        let (out, accumulation) = dest.into_accumulation(dtype, Conj::No, Conj::No)?;
+        let out = R::erase_write(out);
+        return plan
+            .run_binary_dot_conj_into_accum(reads, exec, accumulation, out)
+            .map_err(tensor_err);
     }
     let conj = conjugate(reads, mask, exec)?;
     let reads = substituted(reads, &conj);
