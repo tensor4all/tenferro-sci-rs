@@ -1180,18 +1180,14 @@ pub(crate) fn try_binary_dot_shortcut(
     Some(execute_binary_dot_shortcut(exec, inputs, &plan))
 }
 
-pub(crate) fn binary_dot_config_for_into<L: Copy + PartialEq>(
+pub(crate) fn binary_dot_config_for_inputs<L: Copy + PartialEq>(
     lhs_shape: &[usize],
     rhs_shape: &[usize],
     lhs_labels: &[L],
     rhs_labels: &[L],
     output_labels: &[L],
-    output_shape: &[usize],
 ) -> Option<(BinaryDotOperandOrder, tenferro_tensor::DotGeneralConfig)> {
-    if lhs_shape.len() != lhs_labels.len()
-        || rhs_shape.len() != rhs_labels.len()
-        || output_shape.len() != output_labels.len()
-    {
+    if lhs_shape.len() != lhs_labels.len() || rhs_shape.len() != rhs_labels.len() {
         return None;
     }
     let (order, config) =
@@ -1210,18 +1206,44 @@ pub(crate) fn binary_dot_config_for_into<L: Copy + PartialEq>(
             return None;
         }
     }
+    Some((order, config))
+}
+
+pub(crate) fn binary_dot_output_dim<L: Copy + PartialEq>(
+    lhs_shape: &[usize],
+    rhs_shape: &[usize],
+    lhs_labels: &[L],
+    rhs_labels: &[L],
+    label: L,
+) -> Option<usize> {
+    lhs_labels
+        .iter()
+        .position(|&candidate| candidate == label)
+        .map(|input_axis| lhs_shape[input_axis])
+        .or_else(|| {
+            rhs_labels
+                .iter()
+                .position(|&candidate| candidate == label)
+                .map(|input_axis| rhs_shape[input_axis])
+        })
+}
+
+pub(crate) fn binary_dot_config_for_into<L: Copy + PartialEq>(
+    lhs_shape: &[usize],
+    rhs_shape: &[usize],
+    lhs_labels: &[L],
+    rhs_labels: &[L],
+    output_labels: &[L],
+    output_shape: &[usize],
+) -> Option<(BinaryDotOperandOrder, tenferro_tensor::DotGeneralConfig)> {
+    if output_shape.len() != output_labels.len() {
+        return None;
+    }
+    let (order, config) =
+        binary_dot_config_for_inputs(lhs_shape, rhs_shape, lhs_labels, rhs_labels, output_labels)?;
     for (axis, &label) in output_labels.iter().enumerate() {
-        let input_axis = lhs_labels
-            .iter()
-            .position(|&candidate| candidate == label)
-            .map(|input_axis| (lhs_shape, input_axis))
-            .or_else(|| {
-                rhs_labels
-                    .iter()
-                    .position(|&candidate| candidate == label)
-                    .map(|input_axis| (rhs_shape, input_axis))
-            })?;
-        if output_shape[axis] != input_axis.0[input_axis.1] {
+        let expected = binary_dot_output_dim(lhs_shape, rhs_shape, lhs_labels, rhs_labels, label)?;
+        if output_shape[axis] != expected {
             return None;
         }
     }
@@ -1273,23 +1295,43 @@ pub(crate) fn execute_binary_dot_read_into(
     exec.dot_general_read_into(lhs, rhs, &plan.config, out)
 }
 
-/// Accumulate a prepared exact-output binary dot into `out`. The conjugation
+/// Accumulate an exact-output binary dot config into `out`. The conjugation
 /// flags name the einsum inputs, so a swapped operand order swaps them too.
-pub(crate) fn execute_binary_dot_read_into_accum(
+pub(crate) fn execute_binary_dot_config_read_into_accum(
     exec: &mut dyn Engine,
     inputs: &[TensorRead<'_>],
-    plan: &BinaryDotPlan,
+    order: BinaryDotOperandOrder,
+    config: &DotGeneralConfig,
     mut accumulation: DotGeneralAccumulation,
     out: TensorWrite<'_>,
 ) -> Result<()> {
-    let (lhs, rhs) = match plan.operand_order {
+    let (lhs, rhs) = match order {
         BinaryDotOperandOrder::Original => (inputs[0].clone(), inputs[1].clone()),
         BinaryDotOperandOrder::Swapped => {
             std::mem::swap(&mut accumulation.lhs_conj, &mut accumulation.rhs_conj);
             (inputs[1].clone(), inputs[0].clone())
         }
     };
-    exec.dot_general_read_into_accum(lhs, rhs, &plan.config, accumulation, out)
+    exec.dot_general_read_into_accum(lhs, rhs, config, accumulation, out)
+}
+
+/// Accumulate a prepared exact-output binary dot into `out`. The conjugation
+/// flags name the einsum inputs, so a swapped operand order swaps them too.
+pub(crate) fn execute_binary_dot_read_into_accum(
+    exec: &mut dyn Engine,
+    inputs: &[TensorRead<'_>],
+    plan: &BinaryDotPlan,
+    accumulation: DotGeneralAccumulation,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    execute_binary_dot_config_read_into_accum(
+        exec,
+        inputs,
+        plan.operand_order,
+        &plan.config,
+        accumulation,
+        out,
+    )
 }
 
 pub(crate) fn eager_einsum_exec_read_into(

@@ -929,16 +929,27 @@ fn einsum_into_gemm_fast_path_uses_exact_output_operand_order() {
 
 #[test]
 fn ordinary_binary_read_into_dispatches_before_tree_preparation() {
-    let source = include_str!("concrete.rs");
-    let typed = source
-        // Typed views reach the borrowed-read entry through `EinsumOps` (#2552).
-        .split("ReadEinsumInto for [TensorRead")
+    let api_source = include_str!("api/concrete.rs");
+    let api_into = api_source
+        .split("pub(crate) fn einsum_into<")
         .nth(1)
-        .expect("non-AD borrowed-read implementation");
+        .expect("missing api einsum_into entry point");
     assert!(
-        typed.find("parse_fast_ascii_binary_labels").unwrap()
-            < typed.find("parse_einsum_notation").unwrap(),
-        "the measured non-AD string API must dispatch before the generic parser"
+        api_into.find("try_einsum_into_fast_ascii").unwrap()
+            < api_into.find("einsum_into_plain").unwrap(),
+        "the measured non-AD string API must dispatch to the fast ASCII path before the generic parser"
+    );
+    let source = include_str!("concrete.rs");
+    let fast_ascii = source
+        .split("pub(crate) fn fast_ascii_binary_dot_config")
+        .nth(1)
+        .expect("missing fast_ascii_binary_dot_config");
+    assert!(
+        fast_ascii.find("parse_fast_ascii_binary_labels").unwrap()
+            < fast_ascii
+                .find("pub(crate) fn execute_binary_dot_config_read_into")
+                .unwrap(),
+        "fast_ascii_binary_dot_config must use the borrowed ASCII label parser"
     );
     let start = source
         .find("fn tensor_read_einsum_into_subscripts(")

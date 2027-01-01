@@ -5,19 +5,24 @@
 //! overwriting or fresh result take the former entry for the input kind, so
 //! results are bit-identical to the former API: inputs that are all owned
 //! erased tensors take the owned route, every other input list (views, typed
-//! tensors) the borrowed-read route. Every other choice runs through a
-//! [`ConcreteEinsumPlan`] prepared with that order and conjugation.
+//! tensors) the borrowed-read route. Two-operand `einsum_into` calls with
+//! default contraction order, matching dtypes, and an exact-output ASCII spec
+//! share an allocation-free borrowed-label binary-dot fast path across plain
+//! and conjugated operands and all destination modes. Every other choice falls
+//! back to the general binary-dot shortcut or a [`ConcreteEinsumPlan`] prepared
+//! with that order and conjugation.
 
 use tenferro_tensor::{
     AsView, Conj, Dest, DestMode, Engine, Repr, Tensor, TensorRead, TensorWrite,
 };
 
 use crate::concrete::{
-    read_input_specs, resolve_read_notation, OwnedEinsum, OwnedEinsumInto, ReadEinsum,
-    ReadEinsumInto,
+    execute_binary_dot_config_read_into, execute_binary_dot_config_read_into_accum,
+    fast_ascii_binary_dot_config, read_input_specs, resolve_read_notation, OwnedEinsum,
+    OwnedEinsumInto, ReadEinsum, ReadEinsumInto,
 };
 use crate::eager::{
-    binary_dot_plan_for_shapes_general, execute_binary_dot_plan_with_conj,
+    binary_dot_output_dim, binary_dot_plan_for_shapes_general, execute_binary_dot_plan_with_conj,
     execute_binary_dot_plan_with_conj_into_accum,
 };
 use crate::options::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec, Spec};
@@ -28,6 +33,7 @@ type Val<I> = <<I as EinsumInputs>::Repr as Repr>::Value;
 type Write<'a, I> = <<I as EinsumInputs>::Repr as Repr>::Write<'a>;
 
 const OP: &str = "einsum";
+const INTO_OP: &str = "einsum_into";
 
 pub(crate) fn tensor_err(error: Error) -> tenferro_tensor::Error {
     error.into_tensor_error(OP)
@@ -242,6 +248,117 @@ pub(crate) fn einsum_at<I: EinsumInputs + ?Sized>(
     crate::SampledEinsumPlan::prepare(inputs, spec, samples, options)?.execute(inputs, exec)
 }
 
+/// Validate destination dtype and shape against a matched exact-output
+/// two-operand binary dot without allocating on the success path.
+fn validate_fast_binary_dot_output<L: Copy + PartialEq>(
+    reads: &[TensorRead<'_>],
+    lhs_labels: &[L],
+    rhs_labels: &[L],
+    output_labels: &[L],
+    dtype: tenferro_tensor::DType,
+    out: &TensorWrite<'_>,
+) -> Res<()> {
+    if out.dtype() != dtype {
+        return Err(tensor_err(Error::dtype_mismatch(
+            INTO_OP,
+            dtype,
+            out.dtype(),
+        )));
+    }
+    let lhs_shape = reads[0].shape();
+    let rhs_shape = reads[1].shape();
+    let out_shape = out.shape();
+    let shape_matches = out_shape.len() == output_labels.len()
+        && output_labels.iter().enumerate().all(|(axis, &label)| {
+            binary_dot_output_dim(lhs_shape, rhs_shape, lhs_labels, rhs_labels, label)
+                == Some(out_shape[axis])
+        });
+    if !shape_matches {
+        let expected_shape = output_labels
+            .iter()
+            .map(|&label| {
+                binary_dot_output_dim(lhs_shape, rhs_shape, lhs_labels, rhs_labels, label)
+            })
+            .collect::<Option<Vec<usize>>>()
+            .ok_or_else(|| {
+                tensor_err(Error::invalid_argument(
+                    INTO_OP,
+                    "output labels",
+                    "an output label is missing from all inputs",
+                ))
+            })?;
+        return Err(tensor_err(Error::shape_mismatch(
+            INTO_OP,
+            expected_shape,
+            out_shape.to_vec(),
+        )));
+    }
+    Ok(())
+}
+
+/// Shared allocation-free borrowed-ASCII binary-dot fast path for `einsum_into`
+/// (plain and conjugated, all destination modes).
+///
+/// Returns `Ok(Ok(()))` when handled directly, `Ok(Err(dest))` when the inputs
+/// or spec do not match the fast path (returning `dest` untouched for the
+/// fallback), or `Err` when destination validation or contraction execution
+/// fails.
+fn try_einsum_into_fast_ascii<'a, R: Repr>(
+    reads: &[TensorRead<'_>],
+    spec: Spec<'_>,
+    options: &EinsumOptions,
+    exec: &mut dyn Engine,
+    dest: Dest<R::Write<'a>>,
+) -> Res<Result<(), Dest<R::Write<'a>>>> {
+    let Spec::Text(text) = spec else {
+        return Ok(Err(dest));
+    };
+    let Some(fast) = fast_ascii_binary_dot_config(reads, text) else {
+        return Ok(Err(dest));
+    };
+    let dest = match dest {
+        Dest::Overwrite(out) => Dest::Overwrite(R::erase_write(out)),
+        Dest::Accumulate(out) => Dest::Accumulate(R::erase_write(out)),
+        Dest::Scaled { out, alpha, beta } => Dest::Scaled {
+            out: R::erase_write(out),
+            alpha,
+            beta,
+        },
+        other => return Ok(Err(other)),
+    };
+    let dtype = reads[0].dtype();
+    validate_fast_binary_dot_output(
+        reads,
+        fast.lhs_labels,
+        fast.rhs_labels,
+        fast.output_labels,
+        dtype,
+        dest.target(),
+    )?;
+    let lhs_conj = options.conj.get(0);
+    let rhs_conj = options.conj.get(1);
+    if !lhs_conj.is_yes() && !rhs_conj.is_yes() && dest.mode() == DestMode::Overwrite {
+        let out = dest.into_target();
+        execute_binary_dot_config_read_into(exec, reads, fast.order, &fast.config, out)
+            .map_err(tensor_err)?;
+        return Ok(Ok(()));
+    }
+    let (out, accumulation) = dest
+        .into_accumulation(dtype, lhs_conj, rhs_conj)
+        .map_err(Error::from)
+        .map_err(tensor_err)?;
+    execute_binary_dot_config_read_into_accum(
+        exec,
+        reads,
+        fast.order,
+        &fast.config,
+        accumulation,
+        out,
+    )
+    .map_err(tensor_err)?;
+    Ok(Ok(()))
+}
+
 pub(crate) fn einsum_into<I: EinsumInputs + ?Sized>(
     inputs: &I,
     spec: &(impl EinsumSpec + ?Sized),
@@ -251,11 +368,22 @@ pub(crate) fn einsum_into<I: EinsumInputs + ?Sized>(
 ) -> Res<()> {
     let reads = inputs.reads();
     let spec = spec.spec();
-    if options.is_plain() && dest.mode() == DestMode::Overwrite {
+    let is_plain_overwrite = options.is_plain() && dest.mode() == DestMode::Overwrite;
+    if !is_plain_overwrite {
+        check_mask(&options.conj, reads.len())?;
+    }
+    let dest = if uses_default_order(&options.optimize) {
+        match try_einsum_into_fast_ascii::<I::Repr>(&reads, spec, options, exec, dest)? {
+            Ok(()) => return Ok(()),
+            Err(dest) => dest,
+        }
+    } else {
+        dest
+    };
+    if is_plain_overwrite {
         let out = <I::Repr as Repr>::erase_write(dest.into_target());
         return einsum_into_plain(&reads, spec, exec, out).map_err(tensor_err);
     }
-    check_mask(&options.conj, reads.len())?;
     let subscripts = resolve(spec, &reads).map_err(tensor_err)?;
     if !options.conj.is_none() && uses_default_order(&options.optimize) {
         if let Some(binary_dot) = binary_dot_plan(&reads, &subscripts) {

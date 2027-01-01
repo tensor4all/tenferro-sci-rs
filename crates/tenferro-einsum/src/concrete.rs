@@ -15,12 +15,13 @@ use crate::eager::profile::{
     profile_eager_einsum_section, record_eager_einsum_profile,
 };
 use crate::eager::{
-    binary_dot_config_for_into, binary_dot_plan_for_shapes, binary_dot_plan_for_shapes_general,
-    eager_einsum_exec, eager_einsum_exec_read, eager_einsum_exec_read_into,
-    eager_einsum_exec_read_into_accum, execute_binary_dot_plan_with_conj,
-    execute_binary_dot_plan_with_conj_into_accum, execute_binary_dot_read_into,
-    execute_binary_dot_read_into_accum, execute_binary_dot_shortcut, plan_subscripts,
-    try_binary_dot_shortcut, ConjugatedOperands, EAGER_EINSUM_OP,
+    binary_dot_config_for_inputs, binary_dot_config_for_into, binary_dot_plan_for_shapes,
+    binary_dot_plan_for_shapes_general, eager_einsum_exec, eager_einsum_exec_read,
+    eager_einsum_exec_read_into, eager_einsum_exec_read_into_accum,
+    execute_binary_dot_config_read_into_accum as eager_execute_binary_dot_config_read_into_accum,
+    execute_binary_dot_plan_with_conj, execute_binary_dot_plan_with_conj_into_accum,
+    execute_binary_dot_read_into, execute_binary_dot_read_into_accum, execute_binary_dot_shortcut,
+    plan_subscripts, try_binary_dot_shortcut, ConjugatedOperands, EAGER_EINSUM_OP,
 };
 use crate::ellipsis::resolve_einsum_notation;
 use crate::TensorDotAxes;
@@ -136,13 +137,6 @@ impl OwnedEinsumInto for [&Tensor] {
         session: &mut dyn Engine,
         out: TensorWrite<'_>,
     ) -> Result<()> {
-        if let ([lhs, rhs], Some((a, b, c))) = (self, parse_fast_ascii_binary_labels(subscripts)) {
-            let reads = [TensorRead::from_tensor(lhs), TensorRead::from_tensor(rhs)];
-            if let Some((order, config)) = read_binary_dot_config_for_labels(&reads, a, b, c, &out)
-            {
-                return execute_binary_dot_config_read_into(session, &reads, order, &config, out);
-            }
-        }
         let notation = parse_einsum_notation(subscripts)?;
         self.einsum_into_notation(&notation, session, out)
     }
@@ -239,13 +233,6 @@ impl<'a> ReadEinsumInto for [TensorRead<'a>] {
         session: &mut dyn Engine,
         out: TensorWrite<'_>,
     ) -> Result<()> {
-        if let Some((lhs, rhs, output)) = parse_fast_ascii_binary_labels(subscripts) {
-            if let Some((order, config)) =
-                read_binary_dot_config_for_labels(self, lhs, rhs, output, &out)
-            {
-                return execute_binary_dot_config_read_into(session, self, order, &config, out);
-            }
-        }
         let notation = parse_einsum_notation(subscripts)?;
         self.einsum_read_into_notation(&notation, session, out)
     }
@@ -894,7 +881,44 @@ fn read_binary_dot_config(
     read_binary_dot_config_for_labels(inputs, lhs, rhs, &subscripts.output, out)
 }
 
-fn execute_binary_dot_config_read_into(
+/// Borrowed-ASCII exact-output two-operand `dot_general` match (zero heap
+/// allocations).
+pub(crate) struct FastAsciiBinaryDot<'a> {
+    pub(crate) order: BinaryDotOperandOrder,
+    pub(crate) config: tenferro_tensor::DotGeneralConfig,
+    pub(crate) lhs_labels: &'a [u8],
+    pub(crate) rhs_labels: &'a [u8],
+    pub(crate) output_labels: &'a [u8],
+}
+
+/// Match a two-operand ASCII text spec that lowers directly to one exact-output
+/// `dot_general` with matching input dtypes and compatible contracting/batch
+/// dimensions (no heap allocation).
+pub(crate) fn fast_ascii_binary_dot_config<'a>(
+    inputs: &[TensorRead<'_>],
+    subscripts: &'a str,
+) -> Option<FastAsciiBinaryDot<'a>> {
+    if inputs.len() != 2 || inputs[0].dtype() != inputs[1].dtype() {
+        return None;
+    }
+    let (lhs_labels, rhs_labels, output_labels) = parse_fast_ascii_binary_labels(subscripts)?;
+    let (order, config) = binary_dot_config_for_inputs(
+        inputs[0].shape(),
+        inputs[1].shape(),
+        lhs_labels,
+        rhs_labels,
+        output_labels,
+    )?;
+    Some(FastAsciiBinaryDot {
+        order,
+        config,
+        lhs_labels,
+        rhs_labels,
+        output_labels,
+    })
+}
+
+pub(crate) fn execute_binary_dot_config_read_into(
     session: &mut dyn Engine,
     inputs: &[TensorRead<'_>],
     order: BinaryDotOperandOrder,
@@ -908,6 +932,25 @@ fn execute_binary_dot_config_read_into(
     session
         .dot_general_read_into(inputs[lhs].clone(), inputs[rhs].clone(), config, out)
         .map_err(Error::from)
+}
+
+pub(crate) fn execute_binary_dot_config_read_into_accum(
+    session: &mut dyn Engine,
+    inputs: &[TensorRead<'_>],
+    order: BinaryDotOperandOrder,
+    config: &tenferro_tensor::DotGeneralConfig,
+    accumulation: DotGeneralAccumulation,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    eager_execute_binary_dot_config_read_into_accum(
+        session,
+        inputs,
+        order,
+        config,
+        accumulation,
+        out,
+    )
+    .map_err(Error::from)
 }
 
 fn tensor_einsum_into_subscripts(
