@@ -30,7 +30,7 @@ jobs:
         run: |
           set -o pipefail
           python3 scripts/ci/cufft_device_smoke.py | tee cufft-device-smoke.jsonl
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cufft-device-smoke-${{ github.sha }}
           path: cufft-device-smoke.jsonl
