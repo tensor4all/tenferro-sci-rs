@@ -137,13 +137,6 @@ impl OwnedEinsumInto for [&Tensor] {
         session: &mut dyn Engine,
         out: TensorWrite<'_>,
     ) -> Result<()> {
-        if let ([lhs, rhs], Some((a, b, c))) = (self, parse_fast_ascii_binary_labels(subscripts)) {
-            let reads = [TensorRead::from_tensor(lhs), TensorRead::from_tensor(rhs)];
-            if let Some((order, config)) = read_binary_dot_config_for_labels(&reads, a, b, c, &out)
-            {
-                return execute_binary_dot_config_read_into(session, &reads, order, &config, out);
-            }
-        }
         let notation = parse_einsum_notation(subscripts)?;
         self.einsum_into_notation(&notation, session, out)
     }
@@ -240,13 +233,6 @@ impl<'a> ReadEinsumInto for [TensorRead<'a>] {
         session: &mut dyn Engine,
         out: TensorWrite<'_>,
     ) -> Result<()> {
-        if let Some((lhs, rhs, output)) = parse_fast_ascii_binary_labels(subscripts) {
-            if let Some((order, config)) =
-                read_binary_dot_config_for_labels(self, lhs, rhs, output, &out)
-            {
-                return execute_binary_dot_config_read_into(session, self, order, &config, out);
-            }
-        }
         let notation = parse_einsum_notation(subscripts)?;
         self.einsum_read_into_notation(&notation, session, out)
     }

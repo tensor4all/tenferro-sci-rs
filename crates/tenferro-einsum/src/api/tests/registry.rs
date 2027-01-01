@@ -928,8 +928,9 @@ fn conjugated_two_operand_einsum_into_matches_explicit_conjugation_multithreaded
 }
 
 /// #410: fallback routes for conjugated two-operand `einsum_into` (parsed
-/// notation, integer subscripts, whitespace, ellipsis, non-default optimize,
-/// output permutation, size-1 broadcast) and fast-path error precedence.
+/// notation, integer subscripts, non-ASCII Unicode labels, ellipsis,
+/// non-default optimize, size-1 broadcast, unequal input dtypes) and fast-path
+/// error precedence.
 #[test]
 fn conjugated_two_operand_einsum_into_fallback_and_error_precedence() -> R<()> {
     let mut e = CpuEngine::serial();
@@ -1066,27 +1067,77 @@ fn conjugated_two_operand_einsum_into_fallback_and_error_precedence() -> R<()> {
     assert!(same_values(&out, &fill(&[4, 5], initial)?)?);
 
     // 8. Error precedence on the fast ASCII path: destination untouched on every refusal.
-    // Overlong mask (including all-No overlong mask) -> InvalidArgument before any write.
-    for overlong in [
-        ConjMask::new([Conj::Yes, Conj::No, Conj::No]),
-        ConjMask::new([Conj::No, Conj::No, Conj::No]),
-    ] {
-        let mut out = fill(&[4, 5], initial)?;
-        let err = [&lhs, &rhs]
-            .einsum_into(
-                "ki,kj->ij",
-                &EinsumOptions::default().conj(overlong),
-                &mut e,
-                Dest::overwrite(&mut out),
-            )
-            .expect_err("overlong conj mask");
-        assert_eq!(
-            err.kind(),
-            ErrorKind::Validation(ValidationKind::InvalidArgument),
-            "{err}"
-        );
-        assert!(same_values(&out, &fill(&[4, 5], initial)?)?);
-    }
+    // Overlong mask with Conj::Yes -> InvalidArgument before any write.
+    let mut out = fill(&[4, 5], initial)?;
+    let err = [&lhs, &rhs]
+        .einsum_into(
+            "ki,kj->ij",
+            &EinsumOptions::default().conj(ConjMask::new([Conj::Yes, Conj::No, Conj::No])),
+            &mut e,
+            Dest::overwrite(&mut out),
+        )
+        .expect_err("overlong conj mask with Conj::Yes");
+    assert_eq!(
+        err.kind(),
+        ErrorKind::Validation(ValidationKind::InvalidArgument),
+        "{err}"
+    );
+    assert!(same_values(&out, &fill(&[4, 5], initial)?)?);
+
+    // Overlong all-No mask on plain Overwrite preserves main/einsum_with
+    // behaviour and succeeds (both 2-input fast path and 3-input fallback),
+    // while non-Overwrite still rejects it.
+    let overlong_all_no =
+        EinsumOptions::default().conj(ConjMask::new([Conj::No, Conj::No, Conj::No]));
+    let (mut got, mut want) = (fill(&[4, 5], initial)?, fill(&[4, 5], initial)?);
+    [&lhs, &rhs].einsum_into(
+        "ki,kj->ij",
+        &overlong_all_no,
+        &mut e,
+        Dest::overwrite(&mut got),
+    )?;
+    [&lhs, &rhs].einsum_into("ki,kj->ij", &plain, &mut e, Dest::overwrite(&mut want))?;
+    assert!(
+        same_values(&got, &want)?,
+        "2-input overlong all-No overwrite"
+    );
+
+    let mut out = fill(&[4, 5], initial)?;
+    let err = [&lhs, &rhs]
+        .einsum_into(
+            "ki,kj->ij",
+            &overlong_all_no,
+            &mut e,
+            Dest::accumulate(&mut out),
+        )
+        .expect_err("overlong all-No mask on accumulate");
+    assert_eq!(
+        err.kind(),
+        ErrorKind::Validation(ValidationKind::InvalidArgument),
+        "{err}"
+    );
+    assert!(same_values(&out, &fill(&[4, 5], initial)?)?);
+
+    let third = cints(&[5, 2], 7)?;
+    let overlong_all_no_4 =
+        EinsumOptions::default().conj(ConjMask::new([Conj::No, Conj::No, Conj::No, Conj::No]));
+    let (mut got3, mut want3) = (fill(&[4, 2], initial)?, fill(&[4, 2], initial)?);
+    [&lhs, &rhs, &third].einsum_into(
+        "ki,kj,jl->il",
+        &overlong_all_no_4,
+        &mut e,
+        Dest::overwrite(&mut got3),
+    )?;
+    [&lhs, &rhs, &third].einsum_into(
+        "ki,kj,jl->il",
+        &plain,
+        &mut e,
+        Dest::overwrite(&mut want3),
+    )?;
+    assert!(
+        same_values(&got3, &want3)?,
+        "3-input overlong all-No overwrite"
+    );
 
     // Wrong output shape -> ShapeMismatch, destination untouched.
     let mut bad_shape_out = fill(&[5, 4], initial)?;

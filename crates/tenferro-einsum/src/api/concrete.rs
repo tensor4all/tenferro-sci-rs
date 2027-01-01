@@ -368,7 +368,10 @@ pub(crate) fn einsum_into<I: EinsumInputs + ?Sized>(
 ) -> Res<()> {
     let reads = inputs.reads();
     let spec = spec.spec();
-    check_mask(&options.conj, reads.len())?;
+    let is_plain_overwrite = options.is_plain() && dest.mode() == DestMode::Overwrite;
+    if !is_plain_overwrite {
+        check_mask(&options.conj, reads.len())?;
+    }
     let dest = if uses_default_order(&options.optimize) {
         match try_einsum_into_fast_ascii::<I::Repr>(&reads, spec, options, exec, dest)? {
             Ok(()) => return Ok(()),
@@ -377,7 +380,7 @@ pub(crate) fn einsum_into<I: EinsumInputs + ?Sized>(
     } else {
         dest
     };
-    if options.is_plain() && dest.mode() == DestMode::Overwrite {
+    if is_plain_overwrite {
         let out = <I::Repr as Repr>::erase_write(dest.into_target());
         return einsum_into_plain(&reads, spec, exec, out).map_err(tensor_err);
     }
