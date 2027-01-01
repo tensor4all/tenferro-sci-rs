@@ -1329,21 +1329,35 @@ def _ref_pbdv_v(v, x):
 
 
 def _ref_pbdv_d(v, x):
-    """D_v'(x) = (x / 2) D_v(x) - D_{v+1}(x) (DLMF 12.8.2)."""
+    """D_v'(x) via DLMF 12.2.6 at x = 0 and DLMF 12.8.2 elsewhere."""
     v, x = mp.mpf(v), mp.mpf(x)
-    return mp.mpf("0.5") * x * mp.pcfd(v, x) - mp.pcfd(v + 1, x)
+    if x == 0:
+        return -mp.sqrt(mp.pi) * mp.power(2, (v + 1) / 2) * mp.rgamma(-v / 2)
+    try:
+        return mp.mpf("0.5") * x * mp.pcfd(v, x) - mp.pcfd(v + 1, x)
+    except (ValueError, ZeroDivisionError, mp.libmp.NoConvergence):
+        return -mp.mpf("0.5") * x * mp.pcfd(v, x) + v * mp.pcfd(v - 1, x)
 
 
 def _ref_pbvv_v(v, x):
-    """V_v(x) = V(-v - 1/2, x) in DLMF notation (DLMF 12.2.15)."""
-    return mp.pcfv(-mp.mpf(v) - mp.mpf("0.5"), mp.mpf(x))
+    """V_v(x) = V(-v - 1/2, x) in DLMF notation (DLMF 12.2.7, 12.2.15)."""
+    v, x = mp.mpf(v), mp.mpf(x)
+    a = -v - mp.mpf("0.5")
+    if x == 0:
+        return mp.power(2, a / 2 + mp.mpf("0.25")) * mp.sinpi(mp.mpf("0.75") - a / 2) * mp.rgamma(mp.mpf("0.75") - a / 2)
+    return mp.pcfv(a, x)
 
 
 def _ref_pbvv_d(v, x):
-    """V_v'(x) = (x / 2) V_v(x) - (v + 1) V_{v+1}(x) (DLMF 12.8.3)."""
+    """V_v'(x) via DLMF 12.2.7 at x = 0 and DLMF 12.8.3 elsewhere."""
     v, x = mp.mpf(v), mp.mpf(x)
     a = -v - mp.mpf("0.5")
-    return mp.mpf("0.5") * x * mp.pcfv(a, x) - (v + 1) * mp.pcfv(a - 1, x)
+    if x == 0:
+        return mp.power(2, a / 2 + mp.mpf("0.75")) * mp.sinpi(mp.mpf("0.25") - a / 2) * mp.rgamma(mp.mpf("0.25") - a / 2)
+    try:
+        return mp.mpf("0.5") * x * mp.pcfv(a, x) - (v + 1) * mp.pcfv(a - 1, x)
+    except (ValueError, ZeroDivisionError, mp.libmp.NoConvergence):
+        return -mp.mpf("0.5") * x * mp.pcfv(a, x) + mp.pcfv(a + 1, x)
 
 
 def _ref_pbwa_v(a, x):
