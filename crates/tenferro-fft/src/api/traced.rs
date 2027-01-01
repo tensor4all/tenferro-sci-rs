@@ -31,6 +31,7 @@ fn one_axis(op: &'static str, a: &T, operation: FftOperation, o: &FftOptions) ->
 }
 
 fn n_axes(op: &'static str, a: &T, operation: FftOperation, o: &FftnOptions) -> Result<T> {
+    crate::reject_lines(op, o.lines.as_ref()).map_err(crate::graph_build_fft_error)?;
     let axes = o.resolved_axes(a.rank());
     apply_unary_fftn(op, a, operation, o.shape.as_deref(), "shape", &axes, o.norm)
 }

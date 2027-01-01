@@ -41,6 +41,7 @@ fn n_axes(
     operation: FftOperation,
     o: &FftnOptions,
 ) -> Result<T> {
+    crate::reject_lines(op, o.lines.as_ref()).map_err(graph_build_fft_error)?;
     let axes = o.resolved_axes(a.shape().len());
     let fft_op = validated_fft_op(
         op,

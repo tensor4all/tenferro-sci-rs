@@ -76,6 +76,61 @@ pub(super) fn passes(
     })
 }
 
+/// Iterator over passes covering only the selected physical lines of a job.
+///
+/// Consecutive selected lines inside one stride block are grouped into
+/// power-of-two passes of at most `width` lines, preserving the neighbour
+/// packing of [`passes`] when the selection contains runs.
+pub(super) struct SelectedPasses<'a> {
+    lines: &'a [usize],
+    stride: usize,
+    width: usize,
+    position: usize,
+}
+
+/// Split the sorted selected `lines` of one job into passes.
+pub(super) fn selected_passes<'a>(
+    lines: &'a [usize],
+    stride: usize,
+    width: usize,
+) -> SelectedPasses<'a> {
+    SelectedPasses {
+        lines,
+        stride,
+        width,
+        position: 0,
+    }
+}
+
+impl Iterator for SelectedPasses<'_> {
+    type Item = Pass;
+
+    fn next(&mut self) -> Option<Pass> {
+        let &start = self.lines.get(self.position)?;
+        let outer = start / self.stride;
+        let inner = start % self.stride;
+        let limit = self.width.min(self.stride - inner);
+        let mut run = 1usize;
+        while run < limit
+            && self
+                .lines
+                .get(self.position + run)
+                .is_some_and(|&line| line == start + run)
+        {
+            run += 1;
+        }
+        // INVARIANT: `run >= 1`, so `ilog2` is defined and `1 << ilog2` is a
+        // power of two no larger than `run <= width`.
+        let count = 1usize << run.ilog2();
+        self.position += count;
+        Some(Pass {
+            outer,
+            inner,
+            count,
+        })
+    }
+}
+
 /// Call `copy(row, line)` for every element of a pass, all lines of a row
 /// before the next row, so that each cache line of the array is used up at once.
 #[inline(always)]

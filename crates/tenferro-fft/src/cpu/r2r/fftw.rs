@@ -46,7 +46,7 @@ where
         layout.lanes,
         layout.output_len,
     );
-    let (jobs, threaded) = lane_parallelism(plans, lanes, output_len, &exec);
+    let (jobs, threaded) = lane_parallelism(plans, lanes, output_len, false, &exec);
     let Some((provider, cache)) = plans.fftw() else {
         return Err(tenferro_tensor::Error::Internal(
             "FFTW R2R lanes require an installed FFTW provider".into(),
@@ -170,7 +170,7 @@ where
         layout.lanes,
         layout.output_len,
     );
-    let (jobs, threaded) = lane_parallelism(plans, lanes, output_len, &exec);
+    let (jobs, threaded) = lane_parallelism(plans, lanes, output_len, false, &exec);
     let Some((provider, cache)) = plans.fftw() else {
         return Err(tenferro_tensor::Error::Internal(
             "FFTW R2R lanes require an installed FFTW provider".into(),

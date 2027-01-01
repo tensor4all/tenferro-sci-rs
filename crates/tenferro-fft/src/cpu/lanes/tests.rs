@@ -37,6 +37,7 @@ fn impulse_reference_covers_borrowed_and_consuming_lane_modes() {
                     input,
                     &shape,
                     0,
+                    None,
                     4,
                     4,
                     operation,
@@ -72,6 +73,20 @@ fn impulse_reference_covers_borrowed_and_consuming_lane_modes() {
 }
 
 #[test]
+fn selected_small_work_splits_lanes_before_the_full_box_threshold() {
+    let pool = tenferro_cpu::Pool::builder().threads(4).build().unwrap();
+    let exec = Exec::new(&pool, 4).unwrap();
+    let mut plans = FftPlanCache::default();
+    // 27^3, 4 bands, axis 0: 85 * 4 selected lines of length 27.
+    let selected_work = 85 * 4 * 27;
+    assert!(selected_work < MIN_PARALLEL_ELEMENTS);
+    let (jobs, _) = lane_parallelism(&mut plans, 85 * 4, selected_work, true, &exec);
+    assert_eq!(jobs, 4);
+    let (jobs, _) = lane_parallelism(&mut plans, 85 * 4, selected_work, false, &exec);
+    assert_eq!(jobs, 1);
+}
+
+#[test]
 fn checked_lane_boundary_rejects_mismatched_spans_and_overflow_before_writes() {
     // A real pool: eight lanes fork over an eight-slot token.
     let pool = tenferro_cpu::Pool::builder().threads(8).build().unwrap();
@@ -93,6 +108,7 @@ fn checked_lane_boundary_rejects_mismatched_spans_and_overflow_before_writes() {
                 Some(Input::Complex(&input)),
                 &shape,
                 1,
+                None,
                 2,
                 2,
                 FftOperation::C2cForward,
@@ -126,6 +142,7 @@ fn complex_lane_inverse_rejects_an_incomplete_initialized_spectrum() {
             Some(Input::Complex(&input)),
             &[1],
             0,
+            None,
             4,
             4,
             FftOperation::C2r,
@@ -160,6 +177,7 @@ fn complex_lane_invalid_transform_lengths_preserve_destination() {
                 Some(Input::Complex(&input)),
                 &[4],
                 0,
+                None,
                 fft_len,
                 out_axis_len,
                 FftOperation::C2cForward,
@@ -548,6 +566,7 @@ fn contiguous_c2c_output_runs_rustfft_on_the_destination() {
                         Some(Input::Complex(&input)),
                         &shape,
                         1,
+                        None,
                         fft_len,
                         fft_len,
                         op,
@@ -632,6 +651,7 @@ fn contiguous_in_place_executes_directly_on_caller_lines_without_scratch_copies(
                         None,
                         shape,
                         axis,
+                        None,
                         fft_len,
                         fft_len,
                         operation,
@@ -676,6 +696,7 @@ fn contiguous_in_place_executes_directly_on_caller_lines_without_scratch_copies(
                 None,
                 &shape,
                 1,
+                None,
                 32,
                 32,
                 FftOperation::C2cInverse,
@@ -718,6 +739,7 @@ fn contiguous_in_place_executes_directly_on_caller_lines_without_scratch_copies(
                 None,
                 &shape,
                 1,
+                None,
                 shape[1],
                 shape[1],
                 FftOperation::C2cForward,
@@ -798,6 +820,7 @@ fn contiguous_in_place_matches_scratch_path_across_directions_norms_and_widths()
                         None,
                         shape,
                         axis,
+                        None,
                         fft_len,
                         fft_len,
                         operation,
@@ -813,6 +836,7 @@ fn contiguous_in_place_matches_scratch_path_across_directions_norms_and_widths()
                         Some(Input::Complex(&input32)),
                         shape,
                         axis,
+                        None,
                         fft_len,
                         fft_len,
                         operation,
@@ -844,6 +868,7 @@ fn contiguous_in_place_matches_scratch_path_across_directions_norms_and_widths()
                         None,
                         shape,
                         axis,
+                        None,
                         fft_len,
                         fft_len,
                         operation,
@@ -859,6 +884,7 @@ fn contiguous_in_place_matches_scratch_path_across_directions_norms_and_widths()
                         Some(Input::Complex(&input64)),
                         shape,
                         axis,
+                        None,
                         fft_len,
                         fft_len,
                         operation,

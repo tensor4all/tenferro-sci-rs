@@ -2,7 +2,9 @@
 mod strided;
 #[cfg(test)]
 mod tests;
-use self::strided::{copy_lines, gather_lines, lines_per_pass, passes, scatter_lines};
+use self::strided::{
+    copy_lines, gather_lines, lines_per_pass, passes, scatter_lines, selected_passes,
+};
 use super::{lane_scratch, scale_for, zeroed_lane_scratch, LaneLayout};
 use crate::cache::{
     cached_fft_plan, cached_real_plan, CachedFftPlanScalar, FftPlanProvider, RealPlan,
@@ -157,6 +159,12 @@ impl<T> Output<'_, T> {
 // Below this grain spawning jobs costs more than the representative small FFTs.
 pub(super) const MIN_PARALLEL_ELEMENTS: usize = 32 * 1024;
 
+// A line-selected axis runs the same per-lane transforms as the full box over
+// only the selected lines. Its output can be far below the full-box grain while
+// still paying the fork cost once; the measured sweep of 27^3 with 2-16 bands
+// and 132^3 places the knee at 2048 selected elements.
+const MIN_PARALLEL_SELECTED_ELEMENTS: usize = 2048;
+
 // L1-friendly working set (in complex elements) for scaling contiguous
 // batches and transforming pairs of adjacent strided lines in place.
 const IN_PLACE_BLOCK_ELEMENTS: usize = 2048;
@@ -271,6 +279,7 @@ pub(super) fn lane_parallelism(
     _plans: &mut (impl FftPlanProvider + ?Sized),
     lanes: usize,
     output_len: usize,
+    selected: bool,
     exec: &Exec<'_>,
 ) -> (usize, bool) {
     #[cfg(feature = "fftw")]
@@ -281,7 +290,12 @@ pub(super) fn lane_parallelism(
     let threaded = false;
     let threaded = threaded && !(exec.is_serial() && exec.carries_team());
     let budget = exec.budget().get();
-    let lane_jobs = if output_len < MIN_PARALLEL_ELEMENTS {
+    let min_elements = if selected {
+        MIN_PARALLEL_SELECTED_ELEMENTS
+    } else {
+        MIN_PARALLEL_ELEMENTS
+    };
+    let lane_jobs = if output_len < min_elements {
         1
     } else {
         budget.min(lanes)
@@ -328,6 +342,7 @@ pub(super) unsafe fn execute<T, O>(
     input: Option<Input<'_, T>>,
     in_shape: &[usize],
     axis: usize,
+    selected: Option<&[usize]>,
     fft_len: usize,
     out_axis_len: usize,
     operation: FftOperation,
@@ -376,11 +391,20 @@ where
             "FFT buffers do not match validated lane coverage",
         ));
     }
-    if lanes == 0 {
+    if lanes == 0 || selected.is_some_and(<[usize]>::is_empty) {
         return Ok(());
     }
+    let work_lanes = selected.map_or(lanes, <[usize]>::len);
+    let work_output_len =
+        selected.map_or(output_len, |lines| lines.len().saturating_mul(out_axis_len));
     #[cfg_attr(not(feature = "fftw"), allow(unused_variables))]
-    let (jobs, fftw_threads) = lane_parallelism(plans, lanes, output_len, &exec);
+    let (jobs, fftw_threads) = lane_parallelism(
+        plans,
+        work_lanes,
+        work_output_len,
+        selected.is_some(),
+        &exec,
+    );
     let scale = scale_for::<T>(norm, operation.is_forward(), fft_len)?;
     // Every lane here is a full complex transform, including the mirrored
     // spectrum of `C2r`, so FFTW needs a c2c plan in the operation's direction.
@@ -390,7 +414,8 @@ where
     } else {
         FftOperation::C2cInverse
     };
-    let contiguous_c2c = stride == 1
+    let contiguous_c2c = selected.is_none()
+        && stride == 1
         && in_len == fft_len
         && out_axis_len == fft_len
         && matches!(
@@ -527,12 +552,13 @@ where
     // single line differently (lengths 24 and 32), so this rule, unlike the
     // width of a pass, is part of the result: pairs for unscaled in-place lines
     // of an even stride, as long as every job has one.
-    let call_lines = if input.is_none()
+    let call_lines = if selected.is_none()
+        && input.is_none()
         && scale == T::one()
         && stride.is_multiple_of(2)
         && fft_len <= IN_PLACE_BLOCK_ELEMENTS / 2
-        && lanes > 2
-        && lanes / 2 >= jobs
+        && work_lanes > 2
+        && work_lanes / 2 >= jobs
     {
         2
     } else {
@@ -541,7 +567,7 @@ where
     // The split into jobs counts calls, so it does not depend on the width. An
     // even start keeps the pairs together: with an even stride every pass of
     // such a job has an even number of lines.
-    let per_job = lanes.div_ceil(jobs).next_multiple_of(call_lines);
+    let per_job = work_lanes.div_ceil(jobs).next_multiple_of(call_lines);
     let width = lines_per_pass(fft_len, stride, per_job);
     let lane_len = super::checked_mul("fft", "lane storage", width, fft_len)?;
     let job_len = lane_len.checked_add(scratch_len).ok_or_else(|| {
@@ -569,10 +595,12 @@ where
                 scratch_len,
             )
         };
-        let start = job * per_job;
-        let end = start.saturating_add(per_job).min(lanes);
+        // A trailing job can start past the last lane when `per_job` is rounded
+        // up; clamp it to an empty range instead of slicing `start..end` backwards.
+        let start = (job * per_job).min(work_lanes);
+        let end = start.saturating_add(per_job).min(work_lanes);
         let copy_len = in_len.min(fft_len);
-        for pass in passes(start, end, stride, width) {
+        let mut process_pass = |pass: strided::Pass| {
             let input_base = pass.outer * in_block + pass.inner;
             let output_base = pass.outer * out_block + pass.inner;
             let gathered = &mut lane_storage[..pass.count * fft_len];
@@ -647,7 +675,7 @@ where
                 unsafe {
                     scatter_lines(lanes, fft_len, target, stride, out_axis_len, pass.count);
                 }
-                continue;
+                return;
             }
             let gathered = &*gathered;
             let read = |row: usize, line: usize| {
@@ -665,6 +693,15 @@ where
                     read,
                     |x| project.project(x),
                 );
+            }
+        };
+        if let Some(lines) = selected {
+            for pass in selected_passes(&lines[start..end], stride, width) {
+                process_pass(pass);
+            }
+        } else {
+            for pass in passes(start, end, stride, width) {
+                process_pass(pass);
             }
         }
     };
@@ -875,7 +912,7 @@ where
         return Ok(());
     }
     #[cfg_attr(not(feature = "fftw"), allow(unused_variables))]
-    let (jobs, fftw_threads) = lane_parallelism(plans, lanes, output_len, &exec);
+    let (jobs, fftw_threads) = lane_parallelism(plans, lanes, output_len, false, &exec);
     #[cfg(feature = "fftw")]
     let fftw = plans
         .fftw()

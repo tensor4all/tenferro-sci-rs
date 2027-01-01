@@ -212,7 +212,8 @@ pub use cache::{
 pub use eager_in_place::EagerFftInPlaceError;
 pub use frequency::{fftfreq, fftfreq_with, rfftfreq, rfftfreq_with};
 pub use options::{
-    DhtOptions, DhtnOptions, FftOptions, FftnOptions, R2rOptions, R2rnOptions, ShiftOptions,
+    DhtOptions, DhtnOptions, FftLines, FftOptions, FftnOptions, R2rOptions, R2rnOptions,
+    ShiftOptions,
 };
 use provider::{FftBackend, FftExecutionCache};
 pub use spec::{FftNorm, FftOperation, FftPlanSpec, R2rKind, R2rNorm};
@@ -304,6 +305,7 @@ impl FftExecutor {
         opts: &FftnOptions,
         exec: &mut dyn Engine,
     ) -> tenferro_tensor::Result<Tensor> {
+        reject_lines(op, opts.lines.as_ref())?;
         let input = input.as_read();
         let axes = opts.resolved_axes(input.shape().len());
         self.execute_nd(
@@ -1729,6 +1731,21 @@ fn validate_operation_dtype(
             expected_dtype_description(operation),
         ))
     }
+}
+
+/// Reject `lines: Some(_)` on entries that do not implement line-selective
+/// transforms (out-of-place, eager, traced, real and non-CPU paths).
+pub(crate) fn reject_lines(
+    op: &'static str,
+    lines: Option<&FftLines>,
+) -> tenferro_tensor::Result<()> {
+    if lines.is_some() {
+        return Err(tenferro_tensor::Error::unsupported(
+            op,
+            "line-selective FFT (`lines`) is supported only by the in-place CPU C2C `fftn_in_place` and `ifftn_in_place`",
+        ));
+    }
+    Ok(())
 }
 
 fn tensor_unsupported_dtype(

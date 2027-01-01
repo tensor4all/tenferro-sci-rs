@@ -53,6 +53,14 @@ impl Options<'_> {
                 o.shape.hash(state);
                 o.axes.hash(state);
                 (o.norm as u8).hash(state);
+                match &o.lines {
+                    None => 0_u8.hash(state),
+                    Some(lines) => {
+                        1_u8.hash(state);
+                        (lines.kind as u8).hash(state);
+                        lines.lines.hash(state);
+                    }
+                }
             }
             Self::R2r(o) => {
                 2_u8.hash(state);
@@ -143,6 +151,7 @@ impl Schedule {
                 )?
             }
             Options::Many(o) => {
+                crate::reject_lines(name, o.lines.as_ref())?;
                 let axes = o.resolved_axes(input.shape().len());
                 validated_fft_op(
                     name,
