@@ -101,7 +101,7 @@ jobs:
           echo "GPU runtime preparation source: $(git rev-parse HEAD)"
           bash scripts/ci/prepare_gpu_execution_payload.sh
       - name: Upload runtime common part 00
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-common-part00
           path: runtime-common/00/
@@ -109,7 +109,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime common part 01
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-common-part01
           path: runtime-common/01/
@@ -117,7 +117,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime common part 02
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-common-part02
           path: runtime-common/02/
@@ -125,7 +125,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime common part 03
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-common-part03
           path: runtime-common/03/
@@ -133,7 +133,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime common part 04
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-common-part04
           path: runtime-common/04/
@@ -141,7 +141,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime cuda12.6 part 00
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-cuda12.6-part00
           path: runtime-sdk-12.6/00/
@@ -149,7 +149,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime cuda12.6 part 01
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-cuda12.6-part01
           path: runtime-sdk-12.6/01/
@@ -157,7 +157,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime cuda12.6 part 02
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-cuda12.6-part02
           path: runtime-sdk-12.6/02/
@@ -165,7 +165,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime cuda12.6 part 03
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-cuda12.6-part03
           path: runtime-sdk-12.6/03/
@@ -173,7 +173,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime cuda12.6 part 04
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-cuda12.6-part04
           path: runtime-sdk-12.6/04/
@@ -181,7 +181,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime cuda12.8 part 00
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-cuda12.8-part00
           path: runtime-sdk-12.8/00/
@@ -189,7 +189,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime cuda12.8 part 01
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-cuda12.8-part01
           path: runtime-sdk-12.8/01/
@@ -197,7 +197,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime cuda12.8 part 02
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-cuda12.8-part02
           path: runtime-sdk-12.8/02/
@@ -205,7 +205,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime cuda12.8 part 03
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-cuda12.8-part03
           path: runtime-sdk-12.8/03/
@@ -213,7 +213,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Upload runtime cuda12.8 part 04
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpu-runtime-${{ github.run_id }}-cuda12.8-part04
           path: runtime-sdk-12.8/04/
