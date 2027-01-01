@@ -12,6 +12,7 @@ use crate::{Real, Strategy};
 /// where `M` is the larger of the value and the envelope `sqrt(2/(πx))` of
 /// `Y_v`; for `x < 70` and `v` not one of `-1/2, -3/2, ...` the bound is relative to the value
 /// itself, also next to a zero.
+/// Results below about `1e-292` have a subnormal low word: add four of the smallest subnormals.
 ///
 /// NaN for `x < 0` and a non-integer `v`. At `x = 0` the limit from the right: 0 for `v > -1` and
 /// for `v = -3/2, -5/2, ...`, `2/π` for `v = -1`, otherwise a signed infinity.
@@ -39,6 +40,7 @@ pub fn struve<T: Real>(v: T, x: T) -> T {
 /// `Df64` (`xprec` feature) has an error of at most `16 · 2^-106 (1 + min(|v|, 16384) + |ln M|) M`,
 /// where `M` is the larger of the value and `I_|v|(x)`; for `x < 70`
 /// the bound is relative to the value itself, also next to a zero.
+/// Results below about `1e-292` have a subnormal low word: add four of the smallest subnormals.
 ///
 /// NaN for `x < 0` and a non-integer `v`. At `x = 0` the limit from the right, as for [`struve()`].
 ///

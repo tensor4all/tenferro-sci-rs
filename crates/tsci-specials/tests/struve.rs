@@ -306,16 +306,25 @@ mod df64 {
     }
 
     /// Far outside the range of the type: no long sums, and the sign of the infinity.
+    /// Overflow and underflow, with the sign of `1/Γ(v+3/2)`.
     #[test]
     fn extreme_orders() {
+        let inf = f64::INFINITY;
         for (v, x, h, l) in [
-            (1e300, 1.0, 0.0, 0.0),
-            (1e6, 60.0, 0.0, 0.0),
-            (-1e6 - 0.25, 60.0, f64::NEG_INFINITY, f64::NEG_INFINITY),
-            (-1e6 - 1.25, 60.0, f64::INFINITY, f64::INFINITY),
+            ((1e300, 0.0), 1.0, 0.0, 0.0),
+            ((1e6, 0.0), 60.0, 0.0, 0.0),
+            ((-1e6 - 0.25, 0.0), 60.0, -inf, -inf),
+            ((-1e6 - 1.25, 0.0), 60.0, inf, inf),
+            // Integers that `v + 1/2` does not resolve: even, even, odd.
+            ((-1e100, 1e70), 1.0, -inf, -inf),
+            ((-1e300, 0.0), 1e-300, -inf, -inf),
+            ((-(2.0_f64.powi(107)), -1.0), 1.0, inf, inf),
+            // A half-integer only in the low word: the closed form, which underflows.
+            ((-(2.0_f64.powi(60)), 0.5), 1.0, 0.0, 0.0),
         ] {
-            assert_eq!(struve(Df64::new(v), Df64::new(x)).hi(), h, "H {v}, {x}");
-            assert_eq!(modstruve(Df64::new(v), Df64::new(x)).hi(), l, "L {v}, {x}");
+            let (order, at) = (Df64::new_full(v.0, v.1), Df64::new(x));
+            assert_eq!(struve(order, at).hi(), h, "H {v:?}, {x}");
+            assert_eq!(modstruve(order, at).hi(), l, "L {v:?}, {x}");
         }
     }
 }

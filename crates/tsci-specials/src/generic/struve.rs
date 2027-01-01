@@ -26,8 +26,7 @@ use astro_float_num::{BigFloat as B, Consts, RoundingMode};
 
 use super::bessel_ik::i_shifted_sc;
 use super::bessel_jv::second_kind::{j_shifted_sc, y_shifted_sc};
-use super::elementary::sinpi;
-use super::gamma::gammasgn;
+use super::elementary::cospi;
 use super::hyp2f1::Sc;
 use super::phase::to_scalar;
 use super::{div, mul};
@@ -42,6 +41,11 @@ const ASYMPTOTIC: f64 = 70.0;
 const I_ONLY: f64 = 100.0;
 /// Stirling's series is used from this argument, where its 12 terms reach `2^-113`.
 const STIRLING: f64 = 40.0;
+/// Limits of the work of the power series, far above what its region needs; NaN beyond them.
+const MAX_TERMS: u32 = 20_000;
+const MAX_BITS: i32 = 8192;
+/// Binary exponents beyond this are not resolved.
+const HUGE: f64 = 1e15;
 /// `B_2k`, `k = 1..=12`, as fractions.
 const BERNOULLI: [(f64, f64); 12] = [
     (1.0, 6.0),
@@ -65,8 +69,17 @@ pub(crate) enum Kind {
     L,
 }
 
+/// `x` exactly. `BigFloat::from_f64` of astro-float-num 0.3.7 is wrong for subnormal numbers
+/// (`docs/upstream-issues.md`).
 fn num(x: f64, p: usize) -> B {
-    B::from_f64(x, p)
+    if x == 0.0 || x.abs() >= f64::MIN_POSITIVE {
+        return B::from_f64(x, p);
+    }
+    let mut value = B::from_f64(x * 2.0_f64.powi(100), p);
+    if let Some(e) = value.exponent() {
+        value.set_exponent(e - 100);
+    }
+    value
 }
 
 fn words<T: Real>(x: T) -> (f64, f64) {
@@ -78,6 +91,18 @@ fn words<T: Real>(x: T) -> (f64, f64) {
 fn shifted<T: Real>(x: T, c: f64, p: usize) -> B {
     let (hi, lo) = words(x);
     num(hi, p).add(&num(c, p), p, R).add(&num(lo, p), p, R)
+}
+
+/// Whether `v` is one of `-1/2, -3/2, ...`, and whether `1/Γ(v+3/2)` is negative. From the order
+/// itself: the sum `v + 3/2` rounds for a large order, and a half-integer seems to be an integer.
+fn classify<T: Real>(v: T) -> (bool, bool) {
+    let floor = v.floor();
+    let fraction = v - floor;
+    let half = floor * k(0.5);
+    let odd = half != half.floor();
+    // floor(v + 3/2) is floor(v) + 1 or + 2; Γ is negative where it is odd and negative.
+    let negative = v < k(-1.5) && odd != (fraction < k(0.5));
+    (v < T::zero() && fraction == k(0.5), negative)
 }
 
 /// A multiprecision number as a scaled one.
@@ -122,7 +147,8 @@ fn gamma_factors(g: &B, p: usize, cc: &mut Consts) -> (B, B) {
     (l, two_pi.sqrt(p, R).div(&product, p, R))
 }
 
-/// `(x/2)^(v+a) / Γ(v+a+1/2)` for finite `v`, `x > 0` and a small integer `a`.
+/// `(x/2)^(v+a) / Γ(v+a+1/2)` for finite `v`, `x > 0` and `a` 0 or 1. Beyond `2^(±HUGE)` only the
+/// sign and the direction are right.
 fn prefactor<T: Real>(v: T, x: T, a: f64, cc: &mut Consts) -> Sc<T> {
     let big = v.approx_f64().abs().max(1.0);
     let p = 192 + big.log2() as usize;
@@ -146,6 +172,18 @@ fn prefactor<T: Real>(v: T, x: T, a: f64, cc: &mut Consts) -> Sc<T> {
     // exp(l) = 2^n exp(l - n ln 2)
     let ln2 = cc.ln_2(p, R);
     let n = to_scalar::<T>(&l.div(&ln2, p, R), cc).approx_f64().round();
+    // sin(π(v+a+1/2)) without the sum, which rounds for a large order
+    let sine = if a == 0.0 { cospi(v) } else { -cospi(v) };
+    if n.is_nan() || n.abs() > HUGE {
+        return Sc {
+            m: if reflect {
+                T::one().copysign(sine)
+            } else {
+                T::one()
+            },
+            e: HUGE.copysign(n) as i64,
+        };
+    }
     let m = l.sub(&num(n, p).mul(&ln2, p, R), p, R).exp(p, R, cc);
     let m = if reflect {
         m.mul(&c, p, R)
@@ -157,7 +195,7 @@ fn prefactor<T: Real>(v: T, x: T, a: f64, cc: &mut Consts) -> Sc<T> {
         e: n as i64,
     };
     if reflect {
-        value.scale(sinpi(v + k(a + 0.5)) * T::FRAC_1_PI())
+        value.scale(sine * T::FRAC_1_PI())
     } else {
         value.norm()
     }
@@ -207,7 +245,8 @@ fn power_series<T: Real>(v: T, x: T, kind: Kind, cc: &mut Consts) -> Sc<T> {
         let mut term = num(1.0, p);
         let mut sum = term.clone();
         let mut top = 1;
-        for j in 1_u32.. {
+        let mut done = false;
+        for j in 1..MAX_TERMS {
             let half = f64::from(j) + 0.5;
             // 4 (j + 1/2) (j + v + 1/2)
             let d = shifted(v, half, p).mul(&num(4.0 * half, p), p, R);
@@ -218,15 +257,22 @@ fn power_series<T: Real>(v: T, x: T, kind: Kind, cc: &mut Consts) -> Sc<T> {
             // From here on each term is less than half of the one before.
             let past = half + vf > 1.0 && half * (half + vf) > 2.0 * zf;
             if past && e < top - p as i32 {
+                done = true;
                 break;
             }
+        }
+        if !done {
+            break;
         }
         let size = if sum.is_zero() {
             top - p as i32
         } else {
             sum.exponent().unwrap_or(top)
         };
-        lost = top - size;
+        lost = top.saturating_sub(size);
+        if lost > MAX_BITS {
+            break;
+        }
         if p as i32 - lost >= GOOD_BITS + 16 {
             return scaled(&sum, cc);
         }
@@ -237,22 +283,43 @@ fn power_series<T: Real>(v: T, x: T, kind: Kind, cc: &mut Consts) -> Sc<T> {
 /// About the index of the largest term of the power series for `v >= -3/2`, times 2.
 fn peak(v: f64, x: f64) -> f64 {
     let v = v.max(0.0);
-    x * (x / (v + v.hypot(x)))
+    let a = v / x;
+    x / (a + a.hypot(1.0))
 }
 
-/// `ln` of the size of the first term of the power series, roughly; its sign.
-fn first_term<T: Real>(v: T, x: T) -> (f64, T) {
-    let g = v + k(1.5);
-    let size =
-        (v.approx_f64() + 1.0) * (0.5 * x.approx_f64()).ln() - super::gamma::lgamma(g).approx_f64();
-    (size, gammasgn(g))
+/// `ln` of the size of the first term of the power series, roughly.
+fn first_term<T: Real>(v: T, x: T) -> f64 {
+    let vf = v.approx_f64();
+    let power = (vf + 1.0) * (x.approx_f64().ln() - core::f64::consts::LN_2);
+    let ln_gamma = |g: T| super::gamma::lgamma(g).approx_f64();
+    if vf > -1.0 {
+        power - ln_gamma(v + k(1.5))
+    } else {
+        // 1/Γ(v+3/2) = -cos(πv) Γ(-v-1/2)/π
+        power + ln_gamma(-v - k(0.5)) + cospi(v).abs().approx_f64().ln()
+    }
+}
+
+/// `-A + I_abs(v)(x)` for `v < 0` where one of the two is beyond the exponents of [`Sc`]: the
+/// larger one, by the leading terms of `ln A` and `ln I`, each a multiple of the large `x`.
+fn larger<T: Real>(v: T, x: T, a: Sc<T>) -> T {
+    let r = (-v).approx_f64() / x.approx_f64();
+    let ln_a = r * ((2.0 * r).ln() - 1.0);
+    let ln_i = r.hypot(1.0) - r * r.asinh();
+    let sign = if ln_a > ln_i { -a.m } else { T::one() };
+    if ln_a.max(ln_i) > 0.0 {
+        T::infinity().copysign(sign)
+    } else {
+        T::zero().copysign(sign)
+    }
 }
 
 /// The function for finite `v` and finite `x > 0`.
 fn positive<T: Real>(v: T, x: T, kind: Kind) -> T {
     let (vf, xf) = (v.approx_f64(), x.approx_f64());
-    let n = -(v + k(0.5));
-    if n >= T::zero() && n == n.floor() {
+    let (half_integer, negative) = classify(v);
+    if half_integer {
+        let n = -(v + k(0.5));
         return match kind {
             Kind::H => {
                 let half = n * k(0.5);
@@ -284,19 +351,25 @@ fn positive<T: Real>(v: T, x: T, kind: Kind) -> T {
         return match kind {
             Kind::H if v > x => a,
             Kind::H => a.add(y_shifted_sc(v, 0, x, T::one())),
-            Kind::L => i_shifted_sc(-v, 0, x).add(a.scale(-T::one())),
+            Kind::L => {
+                let i = i_shifted_sc(-v, 0, x);
+                if !i.m.is_finite() || a.e.abs() as f64 >= HUGE {
+                    return larger(v, x, a);
+                }
+                i.add(a.scale(-T::one()))
+            }
         }
         .value();
     }
     // Results far outside the range of the type, whose factor would be costly or not finite.
-    let (size, sign) = first_term(v, x);
+    let size = first_term(v, x);
     if vf > 0.0 {
         // H_v <= first term, L_v <= first term * exp(z/(v + 3/2)), and the exponent is at most 200.
         if size < -1000.0 || size.is_nan() {
             return T::zero();
         }
-    } else if size > 1000.0 + 2.0 * xf {
-        return T::infinity().copysign(sign);
+    } else if size.is_nan() || size > 1000.0 + 2.0 * xf {
+        return signed_infinity(negative);
     }
     // (x/2)^(v+1) / (Γ(3/2) Γ(v+3/2))
     prefactor(v, x, 1.0, cc)
@@ -305,15 +378,23 @@ fn positive<T: Real>(v: T, x: T, kind: Kind) -> T {
         .value()
 }
 
+fn signed_infinity<T: Real>(negative: bool) -> T {
+    if negative {
+        T::neg_infinity()
+    } else {
+        T::infinity()
+    }
+}
+
 /// The value at `x = 0`, the limit from the right.
 fn at_zero<T: Real>(v: T) -> T {
-    let g = v + k(1.5);
-    if v > -T::one() || (g <= T::zero() && g == g.floor()) {
+    let (half_integer, negative) = classify(v);
+    if v > -T::one() || half_integer {
         T::zero()
     } else if v == -T::one() {
         T::FRAC_2_PI()
     } else {
-        T::infinity().copysign(gammasgn(g))
+        signed_infinity(negative)
     }
 }
 
