@@ -3642,34 +3642,56 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
   and cancelling against 1 loses a large fraction of the small branch-point distance.
 - **Upstream:** no report was sent as part of this audit.
 
-## scipy/xsf & xsref: `pbvv` blow-up at positive integer `v` with `x < -7.5`, and `pbwa` fallback derivatives (#181)
+## scipy/xsf & xsref: `pbvv` reflection blow-up, `pbdv`/`pbvv` switch inaccuracies, and `pbwa` fallback derivatives (#181)
 
 - **Affects:** xsf `31177fd9a458539cf05c04d215341245d0245e53` (`include/xsf/cpu/par_cyl.h`,
-  `vvla` and `pbwa`) and xsref `c5fde949accb98bcad515b19af1cd64bed8cb19d`
+  `pbdv`, `pbvv`, `vvla`, and `pbwa`) and xsref `c5fde949accb98bcad515b19af1cd64bed8cb19d`
   (`tables/scipy_special_tests/{pbdv,pbvv,pbwa}/*_d_d-d_d.parquet`).
 - **Evidence:**
-  - In `vvla(x, va)` for `x < 0`, the reflection step evaluates
+  - **`pbvv` blow-up at integer `v >= 0` with `x < -7.5`:** in `vvla(x, va)` for
+    `x < 0`, the reflection step evaluates
     `sin(pi * va)^2 * gamma2(-va) / pi * dvla(-x, va)`. When `va` is a positive
     integer, `gamma2(-va)` returns the sentinel `1e300` while `sin(pi * va)` in
-    binary64 is `O(1e-16)` rather than exact zero (e.g., `sin(10 * pi) ≈ -1.22e-15`),
-    so `sin(pi * va)^2 * 1e300` produces `~1e260` instead of `0`. In xsref `pbvv`,
+    binary64 is `O(1e-16)` rather than exact zero, so `sin(pi * va)^2 * 1e300`
+    produces `~1e257..1e262` instead of `0`. Because `pbvv(0, x)` computes `vv[1]`
+    (`va = 1`) for its derivative, `v = 0` is affected as well (`pbvv(0, -8)` gives
+    derivative `-4.30e261` instead of `3486828.5588366133`). In xsref `pbvv`,
     `(v=10.0, x=-10.0)` has `err0 = 9.09e259` and `out1 = -4.38e260` (SciPy fallback;
     mpmath `V_10(-10) = -1.2381368827969215`, `V_10'(-10) = 4.602644454766671`), and
     `(v=1.0, x=-10.0)` has `err0 = 1.12e249` and `out1 = 3.31e258` (mpmath
-    `V_1(-10) = 5.92679670346765e8`, `V_1'(-10) = -3.022949854135379e9`).
-  - All 146 `pbdv` rows and all 137 `pbvv` rows in xsref have `fallback=True`
-    (SciPy derivatives, `err1 = 0.0`). In `pbwa`, 129 of 142 rows have `fallback=True`;
-    after xsf improved `pbwa` (`atan2`, gh-102; `pbwa_ode`, gh-450), xsf's
-    `tests/scipy_special_tests/test_pbwa.cpp` widens `out1` by `factor = 1e5`
-    (`adjust_tolerance(tol1, 1e5)`) because xsf is now more accurate than the old SciPy
-    fallback stored in xsref `out1` (differing by up to `1.29e-10`). Sixteen `pbwa` rows
-    lie outside `[-5, 5]^2`, where xsf returns `(NaN, NaN)` while xsref stores finite
-    `out0` with `err0 = inf` and `out1 = NaN`.
+    `V_1(-10) = 592679670.346765`, `V_1'(-10) = -2841029363.647317`). In addition,
+    the `x < 0` upward recurrence loses digits at larger integer orders (`(10, -10)`
+    still has ~1.2% error even with the `vvla` pole term dropped).
+  - **`pbdv` and `pbvv` inaccuracies just past algorithm switches:**
+    - `pbdv` with positive non-integer `v` and `x < -5.8`: `pbdv(5.5, -6.0)` returns
+      `43.9612` (mpmath `43.2247`), `pbdv(10.5, -5.9)` returns `-1708.573` (mpmath
+      `-249.479`), and `pbdv(20.5, -10.0)` returns `4.664e13` (mpmath `-6.899e9`).
+    - `pbvv` with large `v > 0` just above `x = 7.5` (and `x < -7.5` for integer
+      `v >= 0` via parity reflection): `pbvv(15.0, 8.0)` returns `6.857e-7` (mpmath
+      `7.754e-7`) and `pbvv(20.0, 8.0)` returns `-4.318e-10` (mpmath `-2.463e-10`).
+  - **`pbwa` fallback derivatives:** all 146 `pbdv` rows and all 137 `pbvv` rows in
+    xsref have `fallback=True` (SciPy derivatives, `err1 = 0.0`). In `pbwa`, 129 of
+    142 rows have `fallback=True`; after xsf improved `pbwa` (`atan2`, gh-102;
+    `pbwa_ode`, gh-450), xsf's `tests/scipy_special_tests/test_pbwa.cpp` widens `out1`
+    by `factor = 1e5` (`adjust_tolerance(tol1, 1e5)`) because xsf is now more accurate
+    than the old SciPy fallback stored in xsref `out1` (differing by up to `1.29e-10`).
+    Sixteen `pbwa` rows lie outside `[-5, 5]^2`, where xsf returns `(NaN, NaN)` while
+    xsref stores finite `out0` with `err0 = inf` and `out1 = NaN`.
 - **Upstream:** not reported.
-- **Here:** `tsci_specials::{pbdv, pbvv, pbwa}` faithfully port `xsf@31177fd9`'s
-  `cpu/par_cyl.h` (so all 850 xsref value/derivative checks pass at xsf's criterion in
-  `tests/par_cyl.rs`). Mathematical accuracy against two-precision mpmath is checked
-  separately on every row outside the two `pbvv` blow-up rows and the 16 out-of-range
-  `pbwa` rows, and all three functions are also cross-checked against
-  `few_special_functions::parabolic_cylinder` (which remains accurate at `pbvv(10, -10)`
-  and `pbvv(1, -10)`).
+- **Here:**
+  - `pbvv` **fixes** the integer `v >= 0, x < -7.5` blow-up by guarding `vvla`'s
+    non-negative integer reflection term and using exact parity
+    `V_n(-x) = (-1)^(n + 1) V_n(x)`, `V_n'(-x) = (-1)^n V_n'(x)` via the `x > 7.5`
+    downward recurrence. In `tests/par_cyl.rs`, `f64_matches_mpmath_on_xsref_inputs`
+    and `cross_check_against_few_special_functions` check all 137 `pbvv` rows
+    mathematically with no skipped rows, `pbvv_nonneg_int_large_neg_x_reflection_regression`
+    pins `(1, -10)`, `(10, -10)`, `(0, -8)`, `(1, -8)`, `(0, -7.6)`, and `(2, -8)`,
+    and only the `pbvv_d` xsref parity check keeps a documented exception for the two
+    rows `(1, -10)` and `(10, -10)` where xsref stores SciPy's wrong `~1e258`/`-1e260`
+    fallback derivatives.
+  - The `pbdv` (`v > 0` non-integer, `x < -5.8`) and `pbvv` (large `v > 0`, just above
+    `|x| = 7.5`) algorithm-switch inaccuracies are kept as faithful xsf port behaviour,
+    documented in the public rustdoc and mapping table (naming
+    `few_special_functions::parabolic_cylinder` as the accurate alternative), and
+    pinned in `tests/par_cyl.rs::xsf_switch_inaccuracies_pinned` so a future upstream
+    xsf fix is noticed.

@@ -15,10 +15,19 @@
 //! Deviations from upstream:
 //! - Domain, loss-of-precision and allocation failures return `(NaN, NaN)`
 //!   without calling the process-global `sf_error`.
-//! - `pbdv` and `pbvv` reject non-finite `v` or `|v|` above [`MAX_ORDER`] and
-//!   allocate their recurrence workspace fallibly (`Vec::try_reserve_exact`),
+//! - `pbdv` and `pbvv` reject non-finite `v` or `|v| + 1` above [`MAX_ORDER`]
+//!   and allocate their recurrence workspace fallibly (`Vec::try_reserve_exact`),
 //!   avoiding C's `(int)v` undefined behaviour and allocation crashes while
 //!   returning the same `(NaN, NaN)` as xsf's `SF_ERROR_MEMORY` path.
+//! - For non-negative integer `v` with `x < -7.5`, xsf's `vvla(x, va)`
+//!   reflection multiplies `O(eps^2)` `sin(pi * va)^2` by `gamma2(-va) = 1e300`
+//!   (yielding `~1e257..1e262` blow-ups in `pbvv(0, x)` derivative and
+//!   `pbvv(n, x)` for integer `n >= 1`, such as `(1, -10)` and `(10, -10)`),
+//!   and its `x < 0` upward recurrence loses digits at larger integer orders.
+//!   Here `vvla` drops the mathematically zero reflection term for non-negative
+//!   integer `va`, and `pbvv` applies the exact parity identity
+//!   `V_n(-x) = (-1)^(n + 1) V_n(x)`, `V_n'(-x) = (-1)^n V_n'(x)` via the
+//!   `x > 7.5` downward recurrence.
 //! - `pbwa` checks `!((-5.0..=5.0).contains(&a) && (-5.0..=5.0).contains(&x))`
 //!   so NaN arguments return `(NaN, NaN)` directly as well as out-of-range
 //!   arguments.
@@ -131,11 +140,16 @@ fn vvla(x: f64, va: f64) -> f64 {
     }
     pv *= a0;
     if x < 0.0 {
-        let x1 = -x;
-        let pdl = dvla(x1, va);
-        let gl = gamma2(-va);
-        let dsl = (PI * va).sin() * (PI * va).sin();
-        pv = dsl * gl / PI * pdl - (PI * va).cos() * pv;
+        if va >= 0.0 && is_c_int(va) {
+            // Exact limit: sin(pi * n)^2 * Gamma(-n) / pi = 0 and -cos(pi * n) = (-1)^(n + 1).
+            pv = if (va % 2.0) == 0.0 { -pv } else { pv };
+        } else {
+            let x1 = -x;
+            let pdl = dvla(x1, va);
+            let gl = gamma2(-va);
+            let dsl = (PI * va).sin() * (PI * va).sin();
+            pv = dsl * gl / PI * pdl - (PI * va).cos() * pv;
+        }
     }
     pv
 }
@@ -320,6 +334,21 @@ pub(crate) fn pbvv(v: f64, x: f64) -> (f64, f64) {
     let nv = v_shifted as i32;
     let v0 = v_shifted - f64::from(nv);
     let na = nv.unsigned_abs() as usize;
+
+    // Deviation from xsf: for integer v >= 0 with x < -7.5, xsf's vvla
+    // reflection blows up (~1e257..1e262) via sin(pi * n)^2 * gamma2(-n) and
+    // its x < 0 upward recurrence loses digits at larger integer orders.
+    // Use exact parity V_n(-x) = (-1)^(n + 1) V_n(x), V_n'(-x) = (-1)^n V_n'(x)
+    // via the x > 7.5 downward recurrence.
+    if v >= 0.0 && v.fract() == 0.0 && x < -7.5 {
+        let (val, der) = pbvv(v, -x);
+        let sign = if (na - 1).is_multiple_of(2) {
+            -1.0
+        } else {
+            1.0
+        };
+        return (sign * val, -sign * der);
+    }
 
     let Some(mut vv) = try_alloc_zeros(na + 3) else {
         return (f64::NAN, f64::NAN);

@@ -44,10 +44,11 @@ fn xsref_tolerance(name: &str, tol: f64) -> f64 {
     }
 }
 
-/// Known xsf `pbvv` defect rows where `vvla` multiplies `gamma2(-v) = 1e300` by
-/// `sin(pi * v)^2` with floating-point rounding (`docs/upstream-issues.md`).
-fn is_known_pbvv_xsf_defect(v: f64, x: f64) -> bool {
-    (v == 10.0 && x == -10.0) || (v == 1.0 && x == -10.0)
+/// Known xsref `pbvv_d` parity-only exceptions where xsref `out1` stores
+/// SciPy's wrong `~1e258`/`-1e260` fallback derivative (`docs/upstream-issues.md`).
+/// Our `pbvv` fixes the reflection blow-up and matches mpmath at these rows.
+fn is_known_pbvv_d_xsref_parity_exception(name: &str, v: f64, x: f64) -> bool {
+    name == "pbvv_d" && ((v == 10.0 && x == -10.0) || (v == 1.0 && x == -10.0))
 }
 
 #[test]
@@ -61,6 +62,7 @@ fn f64_matches_xsref() {
         ("pbwa_d", 142),
     ];
 
+    let mut parity_exceptions = 0usize;
     let mut failures = Vec::new();
     for (name, expected_len) in expected_counts {
         let rows = xsref_rows(name);
@@ -68,6 +70,25 @@ fn f64_matches_xsref() {
         let mut worst_ratio = 0.0_f64;
         for r in &rows {
             let got = eval_f64(name, &r.args);
+            if is_known_pbvv_d_xsref_parity_exception(name, r.args[0], r.args[1]) {
+                parity_exceptions += 1;
+                // Confirm the xsref parity value is SciPy's blow-up while our
+                // result matches the two-precision mpmath derivative.
+                assert!(
+                    r.desired.abs() > 1e200,
+                    "expected SciPy blow-up in xsref {name}({:?}), got {:e}",
+                    r.args,
+                    r.desired
+                );
+                let mp_hi = r.dd.expect("mpmath value").0;
+                let mp_err = extended_relative_error(got, mp_hi);
+                assert!(
+                    mp_err <= 2e-8,
+                    "{name}({:?}) mpmath check: got {got:e}, mpmath {mp_hi:e}, err {mp_err:e}",
+                    r.args
+                );
+                continue;
+            }
             let err = extended_relative_error(got, r.desired);
             let tol = xsref_tolerance(name, r.tol);
             if err.is_nan() || err > tol {
@@ -84,6 +105,10 @@ fn f64_matches_xsref() {
             rows.len()
         );
     }
+    assert_eq!(
+        parity_exceptions, 2,
+        "only pbvv_d at (1, -10) and (10, -10) are xsref parity exceptions"
+    );
     assert!(
         failures.is_empty(),
         "xsref failures ({}):\n{}",
@@ -94,7 +119,6 @@ fn f64_matches_xsref() {
 
 #[test]
 fn f64_matches_mpmath_on_xsref_inputs() {
-    let mut pbvv_defect_rows = 0usize;
     let mut pbwa_out_of_range_rows = 0usize;
     let mut failures = Vec::new();
 
@@ -111,15 +135,6 @@ fn f64_matches_mpmath_on_xsref_inputs() {
         for r in &rows {
             let (a0, a1) = (r.args[0], r.args[1]);
             let got = eval_f64(name, &r.args);
-            if name.starts_with("pbvv_") && is_known_pbvv_xsf_defect(a0, a1) {
-                pbvv_defect_rows += 1;
-                // Pin that xsf's ported bug is indeed huge here (documented in upstream-issues.md).
-                assert!(
-                    got.abs() > 1e200,
-                    "{name}({a0}, {a1}) expected xsf blow-up, got {got:e}"
-                );
-                continue;
-            }
             if name.starts_with("pbwa_")
                 && !((-5.0..=5.0).contains(&a0) && (-5.0..=5.0).contains(&a1))
             {
@@ -146,7 +161,6 @@ fn f64_matches_mpmath_on_xsref_inputs() {
         eprintln!("{name}: worst relative error vs mpmath = {worst:.3e} (bound {tol:.1e})");
     }
 
-    assert_eq!(pbvv_defect_rows, 4, "2 rows x 2 outputs");
     assert_eq!(pbwa_out_of_range_rows, 32, "16 rows x 2 outputs");
     assert!(
         failures.is_empty(),
@@ -259,12 +273,6 @@ fn cross_check_against_few_special_functions() {
         let (f, d) = pbvv(v, x);
         let fsf_f = parabolic_cylinder::v(a, x);
         let fsf_d = parabolic_cylinder::dv(a, x);
-        if is_known_pbvv_xsf_defect(v, x) {
-            // Confirm the independent implementation stays finite and accurate where xsf blows up.
-            let mp_f = r.dd.expect("mpmath value").0;
-            assert!(extended_relative_error(fsf_f, mp_f) <= 1e-12);
-            continue;
-        }
         let ef = if fsf_f == 0.0 {
             f.abs()
         } else {
@@ -495,6 +503,127 @@ fn shifted_order_indexing_matches_scipy_and_mpmath() {
         assert!(
             ef <= 1e-12 && ed <= 1e-12,
             "pbvv({v}, {x}) = ({f:e}, {d:e}), want ({want_f:e}, {want_d:e}), err=({ef:e}, {ed:e})"
+        );
+    }
+}
+
+#[test]
+fn pbvv_nonneg_int_large_neg_x_reflection_regression() {
+    // Regression for B1: upstream xsf's vvla reflection blows up to ~1e257..1e262
+    // at integer v >= 0 with x < -7.5. Reference values: mpmath 1.3.0 at 256 bits.
+    let cases = [
+        (
+            0.0_f64,
+            -7.6_f64,
+            -199625.08250123772_f64,
+            731308.4254874195_f64,
+            1e-9_f64,
+        ),
+        (0.0, -8.0, -900815.457766133, 3486828.5588366133, 1e-10),
+        (1.0, -8.0, 116433.27222791885, -435082.3688544576, 1e-10),
+        (1.0, -10.0, 592679670.346765, -2841029363.647317, 1e-12),
+        (2.0, -8.0, -15325.360028608895, 55131.832113483266, 1e-10),
+        (10.0, -10.0, -1.2381368827969215, 4.602644454766671, 2e-8),
+    ];
+    for (v, x, want_f, want_d, tol) in cases {
+        let (f, d) = pbvv(v, x);
+        let ef = extended_relative_error(f, want_f);
+        let ed = extended_relative_error(d, want_d);
+        assert!(
+            ef <= tol && ed <= tol,
+            "pbvv({v}, {x}) = ({f:e}, {d:e}), want ({want_f:e}, {want_d:e}), err=({ef:e}, {ed:e}), tol={tol:e}"
+        );
+        // Exact parity identity: V_n(-x) = (-1)^(n + 1) V_n(x), V_n'(-x) = (-1)^n V_n'(x).
+        let (fp, dp) = pbvv(v, -x);
+        let sign = if (v as usize).is_multiple_of(2) {
+            -1.0
+        } else {
+            1.0
+        };
+        assert_eq!(f, sign * fp);
+        assert_eq!(d, -sign * dp);
+    }
+    // Signed zero v = -0.0 must match v = +0.0 on the reflected branch too.
+    assert_eq!(pbvv(-0.0_f64, -8.0), pbvv(0.0_f64, -8.0));
+}
+
+#[test]
+fn xsf_switch_inaccuracies_pinned() {
+    // Pin known xsf algorithm-switch inaccuracies kept by the faithful port
+    // (documented in rustdoc and docs/upstream-issues.md) so any future upstream
+    // xsf fix is noticed, while verifying that few_special_functions::parabolic_cylinder
+    // matches 256-bit mpmath at every point.
+    let pbdv_cases = [
+        (
+            5.5_f64,
+            -6.0_f64,
+            43.961249433532174_f64,
+            -59.281344913953035_f64,
+            43.22466079960734_f64,
+            -60.706340865198605_f64,
+        ),
+        (
+            10.5,
+            -5.9,
+            -1708.5732874459645,
+            4064.6166872928343,
+            -249.47869251198026,
+            3946.7239362834566,
+        ),
+        (
+            20.5,
+            -10.0,
+            46640066670335.46,
+            104787235934066.19,
+            -6898542497.807295,
+            11058976600.301954,
+        ),
+    ];
+    for (v, x, xsf_f, xsf_d, mp_f, mp_d) in pbdv_cases {
+        let (f, d) = pbdv(v, x);
+        assert!(
+            extended_relative_error(f, xsf_f) <= 1e-11
+                && extended_relative_error(d, xsf_d) <= 1e-11,
+            "pbdv({v}, {x}) drifted from pinned xsf value: got ({f:e}, {d:e}), pinned ({xsf_f:e}, {xsf_d:e})"
+        );
+        assert!(
+            extended_relative_error(parabolic_cylinder::parabolic_cylinder_d(v, x), mp_f) <= 1e-11
+                && extended_relative_error(parabolic_cylinder::d_parabolic_cylinder_d(v, x), mp_d)
+                    <= 1e-11,
+            "few_special_functions::parabolic_cylinder_d({v}, {x}) did not match mpmath"
+        );
+    }
+
+    let pbvv_cases = [
+        (
+            15.0_f64,
+            8.0_f64,
+            6.857216564764691e-7_f64,
+            9.138238736974339e-7_f64,
+            7.754493259374802e-7_f64,
+            7.946458755638958e-7_f64,
+        ),
+        (
+            20.0,
+            8.0,
+            -4.317969057904261e-10,
+            2.379261715741943e-10,
+            -2.4626227914129125e-10,
+            6.037327621746031e-10,
+        ),
+    ];
+    for (v, x, xsf_f, xsf_d, mp_f, mp_d) in pbvv_cases {
+        let (f, d) = pbvv(v, x);
+        assert!(
+            extended_relative_error(f, xsf_f) <= 1e-11
+                && extended_relative_error(d, xsf_d) <= 1e-11,
+            "pbvv({v}, {x}) drifted from pinned xsf value: got ({f:e}, {d:e}), pinned ({xsf_f:e}, {xsf_d:e})"
+        );
+        let a = -v - 0.5;
+        assert!(
+            extended_relative_error(parabolic_cylinder::v(a, x), mp_f) <= 1e-11
+                && extended_relative_error(parabolic_cylinder::dv(a, x), mp_d) <= 1e-11,
+            "few_special_functions::parabolic_cylinder::v({a}, {x}) did not match mpmath"
         );
     }
 }

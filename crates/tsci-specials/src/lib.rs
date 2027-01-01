@@ -272,8 +272,8 @@
 //! | `ber_zeros(nt)`, `bei_zeros`, `ker_zeros`, `kei_zeros`, `berp_zeros`, `beip_zeros`, `kerp_zeros`, `keip_zeros`, `kelvin_zeros` | [`ber_zeros`], [`bei_zeros`], [`ker_zeros`], [`kei_zeros`], [`berp_zeros`], [`beip_zeros`], [`kerp_zeros`], [`keip_zeros`], [`kelvin_zeros`] | `f64` only; `8 ε` relative, checked against mpmath through the 5000th; SciPy parity `1e-10` relative |
 //! | `erf_zeros(nt)` | [`erf_zeros`] | `f64` only, no `Df64` version; `1e-13 / (2 abs(z)) + 4 ε abs(z)` (`ε = 2^-52`) in modulus, checked against mpmath up to `n = 100000`; SciPy parity `1e-8` relative |
 //! | `fresnel_zeros(nt)`, `fresnelc_zeros(nt)`, `fresnels_zeros(nt)` | [`fresnel_zeros`], [`fresnelc_zeros`], [`fresnels_zeros`] | `f64` only, no `Df64` version; each component `2e-13 / (π abs(z))` plus `4 ε` of itself, checked against mpmath up to `n = 100000`; SciPy parity `1e-8` relative |
-//! | `pbdv(v, x)` | [`pbdv`] | `f64`: xsref `pbdv` (`gcc-linux-x86_64`, value and derivative); `Df64`: `f64` fallback (f64-level accuracy) |
-//! | `pbvv(v, x)` | [`pbvv`] | `f64`: xsref `pbvv` (`gcc-linux-x86_64`, value and derivative); `Df64`: `f64` fallback (f64-level accuracy) |
+//! | `pbdv(v, x)` | [`pbdv`] | `f64`: xsref `pbdv` (`gcc-linux-x86_64`, value and derivative); returns `(NaN, NaN)` for non-finite `v` or `abs(v) + 1 > 10_000_000`; inherits xsf's loss of accuracy for non-integer `v > 0` just below `x = -5.8` (use [`parabolic_cylinder::parabolic_cylinder_d`] there); `Df64`: `f64` fallback (f64-level accuracy) |
+//! | `pbvv(v, x)` | [`pbvv`] | `f64`: xsref `pbvv` (`gcc-linux-x86_64`, value and derivative, correcting xsf's `~1e257..1e262` blow-up at integer `v >= 0` with `x < -7.5`); returns `(NaN, NaN)` for non-finite `v` or `abs(v) + 1 > 10_000_000`; inherits xsf's loss of accuracy for large `v > 0` just above `abs(x) = 7.5` (use [`parabolic_cylinder::v`] there); `Df64`: `f64` fallback (f64-level accuracy) |
 //! | `pbwa(a, x)` | [`pbwa`] | `f64`: xsref `pbwa` (`gcc-linux-x86_64`, value and derivative, with xsf's `1e5` factor on the fallback derivative table; NaN outside `[-5, 5] × [-5, 5]`); `Df64`: `f64` fallback (f64-level accuracy) |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
@@ -4321,6 +4321,18 @@ pub fn log_wright_bessel<T: Real>(a: T, b: T, x: T) -> T {
 /// `scipy.special.pbdv(v, x)`.
 ///
 /// `D_v(x) = U(-v - 1/2, x)` (DLMF 12.1.1). Returns `(D_v(x), D_v'(x))`.
+/// Returns `(NaN, NaN)` if `v` or `x` is NaN, if `v` is infinite, or if
+/// `|v| + 1 > 10_000_000`.
+///
+/// # Accuracy and known xsf limits
+///
+/// Faithful port of `scipy/xsf`'s `cpu/par_cyl.h` (`pbdv`). Like upstream xsf,
+/// accuracy degrades for positive non-integer `v` just below the `x = -5.8`
+/// algorithm switch (for example `pbdv(10.5, -5.9)` returns `-1708.57` vs
+/// `-249.48` and `pbdv(20.5, -10.0)` returns `4.66e13` vs `-6.90e9`). Use
+/// [`parabolic_cylinder::parabolic_cylinder_d`] and
+/// [`parabolic_cylinder::d_parabolic_cylinder_d`] when accuracy in that region
+/// is required.
 ///
 /// For `Df64` (feature `xprec`), this uses the documented **`f64` fallback**:
 /// inputs are rounded to `f64`, evaluated by the ported xsf kernel, and
@@ -4347,7 +4359,20 @@ pub fn pbdv<T: Real>(v: T, x: T) -> (T, T) {
 /// `scipy.special.pbvv(v, x)`.
 ///
 /// `V_v(x) = V(-v - 1/2, x)` in DLMF 12.2 notation. Returns
-/// `(V_v(x), V_v'(x))`.
+/// `(V_v(x), V_v'(x))`. Returns `(NaN, NaN)` if `v` or `x` is NaN, if `v` is
+/// infinite, or if `|v| + 1 > 10_000_000`.
+///
+/// # Accuracy and known xsf limits
+///
+/// Ported from `scipy/xsf`'s `cpu/par_cyl.h` (`pbvv`), with exact parity
+/// reflection `V_n(-x) = (-1)^(n + 1) V_n(x)` for non-negative integer `v` with
+/// `x < -7.5` to avoid upstream xsf's `~1e257..1e262` blow-up there. Like
+/// upstream xsf, accuracy degrades for large `v > 0` just above the `x = 7.5`
+/// algorithm switch (and for integer `v >= 0` just below `x = -7.5` via
+/// reflection; for example `pbvv(15.0, 8.0)` returns `6.857e-7` vs `7.754e-7`
+/// and `pbvv(20.0, 8.0)` returns `-4.318e-10` vs `-2.463e-10`). Use
+/// [`parabolic_cylinder::v`] and [`parabolic_cylinder::dv`] at `a = -v - 0.5`
+/// when accuracy in that region is required.
 ///
 /// For `Df64` (feature `xprec`), this uses the documented **`f64` fallback**:
 /// inputs are rounded to `f64`, evaluated by the ported xsf kernel, and
