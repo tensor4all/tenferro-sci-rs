@@ -94,7 +94,7 @@ impl FftOptions {
 }
 
 /// Which line contract an in-place C2C [`FftLines`] selection uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum FftLineKind {
     /// G -> r: the named lines along the first executed axis may be nonzero on
     /// input; skipped input lines are zero.

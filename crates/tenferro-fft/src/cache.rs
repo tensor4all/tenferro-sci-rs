@@ -69,6 +69,8 @@ pub const fn fft_plan_cache_selector() -> ExtensionCacheSelector {
 /// cache-owned `Arc` handle; allocations opaque to RustFFT are excluded.
 /// FFTW plans use the same cache under the private `fftw-plans` namespace and
 /// are charged the same way, so FFTW's internal plan memory is also excluded.
+/// In-place line-selective C2C calls retain their derived line plans under the
+/// private `line-plans` namespace with the same entry and byte limits.
 /// The byte limit therefore does not bound memory held inside either
 /// provider's plans; the entry limit bounds how many plans are retained.
 /// The private `into-schedules` namespace accounts for owned request/spec
@@ -371,6 +373,18 @@ impl<'a> ExtensionFftPlanCache<'a> {
             "the CPU engine's FFT provider was not installed by `Fftw::install` \
              from this tenferro-fft build",
         ))
+    }
+
+    /// Return the cached line-selection plan for an in-place C2C request.
+    pub(crate) fn line_plan(
+        &mut self,
+        name: &'static str,
+        shape: &[usize],
+        axes: &[usize],
+        dtype: tenferro_tensor::DType,
+        lines: &crate::FftLines,
+    ) -> tenferro_tensor::Result<Arc<crate::cpu::lines::LinePlan>> {
+        crate::cpu::lines::cached_line_plan(self.entries, name, shape, axes, dtype, lines)
     }
 }
 
