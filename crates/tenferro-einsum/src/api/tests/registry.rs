@@ -1105,7 +1105,7 @@ fn conjugated_two_operand_einsum_into_fallback_and_error_precedence() -> R<()> {
     );
     assert!(same_values(&bad_shape_out, &fill(&[5, 4], initial)?)?);
 
-    // Wrong output dtype -> DTypeMismatch, destination untouched.
+    // Wrong output dtype -> DTypeMismatch (op: "einsum_into"), destination untouched.
     let mut bad_dtype_out = filled(&[4, 5], 7.0)?;
     let err = [&lhs, &rhs]
         .einsum_into(
@@ -1115,12 +1115,46 @@ fn conjugated_two_operand_einsum_into_fallback_and_error_precedence() -> R<()> {
             Dest::overwrite(&mut bad_dtype_out),
         )
         .expect_err("wrong output dtype");
-    assert_eq!(
-        err.kind(),
-        ErrorKind::Validation(ValidationKind::DTypeMismatch),
-        "{err}"
+    assert!(
+        matches!(
+            err,
+            tenferro_tensor::Error::Validation {
+                op: "einsum_into",
+                source: tenferro_tensor::ValidationError::DTypeMismatch {
+                    expected: DType::C64,
+                    actual: DType::F64,
+                },
+            }
+        ),
+        "expected einsum_into output dtype mismatch, got {err:?}"
     );
     assert_eq!(bad_dtype_out.as_slice::<f64>()?, &[7.0; 20]);
+
+    // Wrong output dtype with matching scaled scalars (f64 out + f64 scalars
+    // for c64 inputs) reports the output dtype mismatch before into_accumulation.
+    let mut bad_dtype_scaled_out = filled(&[4, 5], 7.0)?;
+    let err = [&lhs, &rhs]
+        .einsum_into(
+            "ki,kj->ij",
+            &options,
+            &mut e,
+            Dest::scaled(&mut bad_dtype_scaled_out, 1.0_f64, 0.0_f64),
+        )
+        .expect_err("wrong output dtype with matching scaled scalars");
+    assert!(
+        matches!(
+            err,
+            tenferro_tensor::Error::Validation {
+                op: "einsum_into",
+                source: tenferro_tensor::ValidationError::DTypeMismatch {
+                    expected: DType::C64,
+                    actual: DType::F64,
+                },
+            }
+        ),
+        "expected einsum_into output dtype mismatch before scalar check, got {err:?}"
+    );
+    assert_eq!(bad_dtype_scaled_out.as_slice::<f64>()?, &[7.0; 20]);
 
     // Wrong scaled scalar dtype -> DTypeMismatch, destination untouched.
     let mut out = fill(&[4, 5], initial)?;

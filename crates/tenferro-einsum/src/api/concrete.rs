@@ -17,12 +17,12 @@ use tenferro_tensor::{
 };
 
 use crate::concrete::{
-    execute_binary_dot_config_read_into, fast_ascii_binary_dot_config, read_input_specs,
-    resolve_read_notation, OwnedEinsum, OwnedEinsumInto, ReadEinsum, ReadEinsumInto,
+    execute_binary_dot_config_read_into, execute_binary_dot_config_read_into_accum,
+    fast_ascii_binary_dot_config, read_input_specs, resolve_read_notation, OwnedEinsum,
+    OwnedEinsumInto, ReadEinsum, ReadEinsumInto,
 };
 use crate::eager::{
-    binary_dot_output_dim, binary_dot_plan_for_shapes_general,
-    execute_binary_dot_config_read_into_accum, execute_binary_dot_plan_with_conj,
+    binary_dot_output_dim, binary_dot_plan_for_shapes_general, execute_binary_dot_plan_with_conj,
     execute_binary_dot_plan_with_conj_into_accum,
 };
 use crate::options::{ConjMask, EinsumInputs, EinsumOptions, EinsumSpec, Spec};
@@ -316,33 +316,37 @@ fn try_einsum_into_fast_ascii<'a, R: Repr>(
     let Some(fast) = fast_ascii_binary_dot_config(reads, text) else {
         return Ok(Err(dest));
     };
+    let dest = match dest {
+        Dest::Overwrite(out) => Dest::Overwrite(R::erase_write(out)),
+        Dest::Accumulate(out) => Dest::Accumulate(R::erase_write(out)),
+        Dest::Scaled { out, alpha, beta } => Dest::Scaled {
+            out: R::erase_write(out),
+            alpha,
+            beta,
+        },
+        other => return Ok(Err(other)),
+    };
     let dtype = reads[0].dtype();
-    let lhs_conj = options.conj.get(0);
-    let rhs_conj = options.conj.get(1);
-    if !lhs_conj.is_yes() && !rhs_conj.is_yes() && dest.mode() == DestMode::Overwrite {
-        let out = R::erase_write(dest.into_target());
-        validate_fast_binary_dot_output(
-            reads,
-            fast.lhs_labels,
-            fast.rhs_labels,
-            fast.output_labels,
-            dtype,
-            &out,
-        )?;
-        execute_binary_dot_config_read_into(exec, reads, fast.order, &fast.config, out)
-            .map_err(tensor_err)?;
-        return Ok(Ok(()));
-    }
-    let (out, accumulation) = dest.into_accumulation(dtype, lhs_conj, rhs_conj)?;
-    let out = R::erase_write(out);
     validate_fast_binary_dot_output(
         reads,
         fast.lhs_labels,
         fast.rhs_labels,
         fast.output_labels,
         dtype,
-        &out,
+        dest.target(),
     )?;
+    let lhs_conj = options.conj.get(0);
+    let rhs_conj = options.conj.get(1);
+    if !lhs_conj.is_yes() && !rhs_conj.is_yes() && dest.mode() == DestMode::Overwrite {
+        let out = dest.into_target();
+        execute_binary_dot_config_read_into(exec, reads, fast.order, &fast.config, out)
+            .map_err(tensor_err)?;
+        return Ok(Ok(()));
+    }
+    let (out, accumulation) = dest
+        .into_accumulation(dtype, lhs_conj, rhs_conj)
+        .map_err(Error::from)
+        .map_err(tensor_err)?;
     execute_binary_dot_config_read_into_accum(
         exec,
         reads,
@@ -350,7 +354,8 @@ fn try_einsum_into_fast_ascii<'a, R: Repr>(
         &fast.config,
         accumulation,
         out,
-    )?;
+    )
+    .map_err(tensor_err)?;
     Ok(Ok(()))
 }
 

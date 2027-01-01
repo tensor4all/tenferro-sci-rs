@@ -18,6 +18,7 @@ use crate::eager::{
     binary_dot_config_for_inputs, binary_dot_config_for_into, binary_dot_plan_for_shapes,
     binary_dot_plan_for_shapes_general, eager_einsum_exec, eager_einsum_exec_read,
     eager_einsum_exec_read_into, eager_einsum_exec_read_into_accum,
+    execute_binary_dot_config_read_into_accum as eager_execute_binary_dot_config_read_into_accum,
     execute_binary_dot_plan_with_conj, execute_binary_dot_plan_with_conj_into_accum,
     execute_binary_dot_read_into, execute_binary_dot_read_into_accum, execute_binary_dot_shortcut,
     plan_subscripts, try_binary_dot_shortcut, ConjugatedOperands, EAGER_EINSUM_OP,
@@ -945,6 +946,25 @@ pub(crate) fn execute_binary_dot_config_read_into(
     session
         .dot_general_read_into(inputs[lhs].clone(), inputs[rhs].clone(), config, out)
         .map_err(Error::from)
+}
+
+pub(crate) fn execute_binary_dot_config_read_into_accum(
+    session: &mut dyn Engine,
+    inputs: &[TensorRead<'_>],
+    order: BinaryDotOperandOrder,
+    config: &tenferro_tensor::DotGeneralConfig,
+    accumulation: DotGeneralAccumulation,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    eager_execute_binary_dot_config_read_into_accum(
+        session,
+        inputs,
+        order,
+        config,
+        accumulation,
+        out,
+    )
+    .map_err(Error::from)
 }
 
 fn tensor_einsum_into_subscripts(
