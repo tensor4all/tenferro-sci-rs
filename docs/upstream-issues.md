@@ -3662,13 +3662,30 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
     `V_1(-10) = 592679670.346765`, `V_1'(-10) = -2841029363.647317`). In addition,
     the `x < 0` upward recurrence loses digits at larger integer orders (`(10, -10)`
     still has ~1.2% error even with the `vvla` pole term dropped).
-  - **`pbdv` and `pbvv` inaccuracies just past algorithm switches:**
-    - `pbdv` with positive non-integer `v` and `x < -5.8`: `pbdv(5.5, -6.0)` returns
-      `43.9612` (mpmath `43.2247`), `pbdv(10.5, -5.9)` returns `-1708.573` (mpmath
-      `-249.479`), and `pbdv(20.5, -10.0)` returns `4.664e13` (mpmath `-6.899e9`).
-    - `pbvv` with large `v > 0` just above `x = 7.5` (and `x < -7.5` for integer
-      `v >= 0` via parity reflection): `pbvv(15.0, 8.0)` returns `6.857e-7` (mpmath
-      `7.754e-7`) and `pbvv(20.0, 8.0)` returns `-4.318e-10` (mpmath `-2.463e-10`).
+  - **`pbdv` and `pbvv` inaccuracies beyond algorithm switches:**
+    - `pbdv` for non-integer `v > 0` is unreliable for all `x < -5.8`; the error
+      grows with `v` and, for larger `v`, with `abs(x)`, up to many orders of
+      magnitude: `pbdv(5.5, -6.0)` returns `43.9612` (mpmath `43.2247`),
+      `pbdv(10.5, -5.9)` returns `-1708.573` (mpmath `-249.479`),
+      `pbdv(10.5, -15.0)` returns `-4.28e17` (mpmath `-1.069e18`),
+      `pbdv(10.3, -20.0)` returns `-3.08e37` (mpmath `-3.046e35`),
+      `pbdv(20.5, -10.0)` returns `4.664e13` (mpmath `-6.899e9`),
+      `pbdv(20.3, -20.0)` returns `-2.11e50` (mpmath `-3.821e34`), and
+      `pbdv(20.5, -30.0)` returns `1.18e108` (mpmath `-1.058e85`).
+    - `pbvv` for `v` of about 5 or more is unreliable above `abs(x) = 7.5` over a
+      range that widens with `v` (to about `x = 20` at `v = 100`, and for integer
+      `v >= 0` with `x < -7.5` via parity reflection): relative error is 3.2% at
+      `pbvv(8.0, 7.6)`, `pbvv(15.0, 8.0)` returns `6.857e-7` (mpmath `7.754e-7`),
+      `pbvv(20.0, 8.0)` returns `-4.318e-10` (mpmath `-2.463e-10`), 6.6% at
+      `pbvv(20.0, 10.0)`, 280% at `pbvv(50.0, 14.0)`, and 50% at
+      `pbvv(100.0, 20.0)`.
+    - `pbvv` for half-integer `v` with negative `x`, where `V` is tiny, can be
+      wrong by many orders of magnitude: for positive half-integer `v` with
+      `x < -7.5`, xsf loses accuracy severely (`pbvv(5.5, -10.0)` returns
+      `9.77e-7` vs mpmath `1.341e-8`, and `pbvv(5.5, -15.0)` returns `6.85e7` vs
+      mpmath `3.597e-21`); negative half-integer `v` with negative `x` is also far
+      off in relative terms due to ill-conditioning (`pbvv(-2.5, -10.0)` returns
+      `-3.34e-4` vs mpmath `1.78e-14`).
   - **`pbwa` fallback derivatives:** all 146 `pbdv` rows and all 137 `pbvv` rows in
     xsref have `fallback=True` (SciPy derivatives, `err1 = 0.0`). In `pbwa`, 129 of
     142 rows have `fallback=True`; after xsf improved `pbwa` (`atan2`, gh-102;
@@ -3689,9 +3706,10 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
     and only the `pbvv_d` xsref parity check keeps a documented exception for the two
     rows `(1, -10)` and `(10, -10)` where xsref stores SciPy's wrong `~1e258`/`-1e260`
     fallback derivatives.
-  - The `pbdv` (`v > 0` non-integer, `x < -5.8`) and `pbvv` (large `v > 0`, just above
-    `|x| = 7.5`) algorithm-switch inaccuracies are kept as faithful xsf port behaviour,
+  - The `pbdv` (non-integer `v > 0`, all `x < -5.8`) and `pbvv` (`v` of about 5 or
+    more above `abs(x) = 7.5` over a range widening with `v`, plus half-integer
+    `v` with negative `x`) inaccuracies are kept as faithful xsf port behaviour,
     documented in the public rustdoc and mapping table (naming
     `few_special_functions::parabolic_cylinder` as the accurate alternative), and
-    pinned in `tests/par_cyl.rs::xsf_switch_inaccuracies_pinned` so a future upstream
-    xsf fix is noticed.
+    pinned in `tests/par_cyl.rs::xsf_switch_inaccuracies_pinned` so a future
+    upstream xsf fix is noticed.
