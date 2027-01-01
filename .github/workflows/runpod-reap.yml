@@ -30,7 +30,7 @@ jobs:
       actions: write # Cancel an expired owning run only after confirmed pod deletion.
     steps:
       - name: Checkout trusted lifecycle helpers
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false

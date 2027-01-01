@@ -144,7 +144,7 @@ jobs:
           test "${CALLER_WORKFLOW}" = "${GITHUB_REPOSITORY}/.github/workflows/runpod-gpu-test.yml@refs/heads/main"
           case "${GITHUB_EVENT_NAME}" in workflow_run|workflow_dispatch) ;; *) exit 1 ;; esac
       - name: Checkout trusted RunPod client
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Decide whether the paid path runs
         id: paid_path
@@ -539,7 +539,7 @@ jobs:
     steps:
       - name: Checkout trusted setup watchdog
         timeout-minutes: 1
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
@@ -632,7 +632,7 @@ jobs:
       # are non-blocking, because a miss already has a fallback.
       - name: Checkout tenferro-sci-rs
         timeout-minutes: 3
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.TENFERRO_REPO }}
           ref: ${{ env.TENFERRO_REF }}
@@ -974,7 +974,7 @@ jobs:
       - name: Checkout trusted RunPod cleanup helpers
         if: always()
         timeout-minutes: 1
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
@@ -1017,7 +1017,7 @@ jobs:
         if: always() && steps.delete_pod.outputs.deleted_at != ''
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Report paid GPU CI cost by stage
         if: always() && steps.delete_pod.outputs.deleted_at != ''

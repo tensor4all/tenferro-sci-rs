@@ -14,7 +14,7 @@ jobs:
     env:
       CUDARC_CUDA_VERSION: '12080'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Run the tenferro CUDA integration smoke
