@@ -236,6 +236,9 @@ where
         }
 
         let gnorm = factor.gradient_norm(fnorm);
+        if !gnorm.is_finite() {
+            return Err(Error::NonFiniteResult);
+        }
         let gradient = transpose_matvec(&jac, m, n, &residual);
         let optimality = norm_inf(&gradient);
         if gnorm <= options.gtol {
@@ -641,32 +644,131 @@ struct LmFactor {
     column_norms: Vec<f64>,
 }
 
+/// Splits a positive finite nonzero `f64` into `(mantissa, exp)` with
+/// `mantissa in [1.0, 2.0)` and `x == mantissa * 2^exp` exactly.
+fn split_exp2(x: f64) -> (f64, i32) {
+    debug_assert!(x.is_finite() && x > 0.0);
+    let bits = x.to_bits();
+    let raw_exp = ((bits >> 52) & 0x7ff) as i32;
+    if raw_exp != 0 {
+        let mantissa = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | (1023u64 << 52));
+        (mantissa, raw_exp - 1023)
+    } else {
+        // Normalize subnormals bit-exactly by multiplying by 2^54.
+        let normalized = x * f64::from_bits((1023u64 + 54) << 52);
+        let nbits = normalized.to_bits();
+        let nexp = ((nbits >> 52) & 0x7ff) as i32;
+        let mantissa = f64::from_bits((nbits & 0x000f_ffff_ffff_ffff) | (1023u64 << 52));
+        (mantissa, nexp - 1023 - 54)
+    }
+}
+
+/// Multiplies `x` by `2^exp` without intermediate overflow, underflow, or
+/// subnormal double-rounding.
+fn scale_exp2(mut x: f64, mut exp: i32) -> f64 {
+    if !x.is_finite() || x == 0.0 || exp == 0 {
+        return x;
+    }
+    let pow2_pos_512 = f64::from_bits((1023u64 + 512) << 52);
+    let pow2_neg_512 = f64::from_bits((1023u64 - 512) << 52);
+    while exp > 1023 {
+        x *= pow2_pos_512;
+        exp -= 512;
+        if !x.is_finite() {
+            return x;
+        }
+    }
+    while exp < -1022 {
+        x *= pow2_neg_512;
+        exp += 512;
+        if x == 0.0 {
+            return x;
+        }
+    }
+    x * f64::from_bits(((exp + 1023) as u64) << 52)
+}
+
 impl LmFactor {
     /// Computes `(R D⁻¹)ᵀ rhs` via `colmat::linalg::matmul`, where `D = diag(col_scales)`.
     ///
-    /// Scaling each column of upper-triangular `R` before multiplying avoids
-    /// intermediate overflow or underflow in `Rᵀ rhs` when `R` and `col_scales`
-    /// share an extreme magnitude. Columns with a zero scale map to zero.
+    /// Normalizing each nonzero `rhs[i]` and each active column of upper-triangular
+    /// `R` by exact powers of two before multiplying avoids intermediate overflow or
+    /// underflow in both `Rᵀ rhs` and `R D⁻¹` across arbitrary scale combinations,
+    /// while preserving IEEE-754 non-finite propagation. Columns with a zero scale
+    /// map to zero.
     fn scaled_r_transpose_mul(&self, col_scales: &[f64], rhs: &[f64]) -> Vec<f64> {
         let n = self.permutation.len();
+        let all_finite = rhs.iter().all(|v| v.is_finite())
+            && col_scales.iter().enumerate().all(|(j, &scale)| {
+                scale == 0.0
+                    || (scale.is_finite()
+                        && scale > 0.0
+                        && (0..=j).all(|i| self.r[(i, j)].is_finite()))
+            });
+
         let mut scaled_r = Mat::<f64>::zeros(n, n);
-        for (j, &scale) in col_scales.iter().enumerate() {
-            if scale == 0.0 {
-                continue;
+        let mut scaled_rhs = vec![0.0; n];
+        let mut col_post_scale: Vec<Option<(f64, i32)>> = vec![None; n];
+
+        if !all_finite {
+            scaled_rhs.copy_from_slice(rhs);
+            for (j, &scale) in col_scales.iter().enumerate() {
+                if scale == 0.0 {
+                    continue;
+                }
+                for i in 0..=j {
+                    scaled_r[(i, j)] = self.r[(i, j)] / scale;
+                }
             }
-            for i in 0..=j {
-                scaled_r[(i, j)] = self.r[(i, j)] / scale;
+        } else {
+            let mut rhs_exp = vec![0i32; n];
+            for i in 0..n {
+                if rhs[i] != 0.0 {
+                    let (mantissa, exp) = split_exp2(rhs[i].abs());
+                    scaled_rhs[i] = mantissa.copysign(rhs[i]);
+                    rhs_exp[i] = exp;
+                }
+            }
+            for (j, &scale) in col_scales.iter().enumerate() {
+                if scale == 0.0 {
+                    continue;
+                }
+                let mut max_prod_exp: Option<i32> = None;
+                for i in 0..=j {
+                    let entry = self.r[(i, j)];
+                    if entry != 0.0 && rhs[i] != 0.0 {
+                        let (_, entry_exp) = split_exp2(entry.abs());
+                        let prod_exp = entry_exp + rhs_exp[i];
+                        max_prod_exp = Some(max_prod_exp.map_or(prod_exp, |m| m.max(prod_exp)));
+                    }
+                }
+                if let Some(pivot_exp) = max_prod_exp {
+                    for i in 0..=j {
+                        let entry = self.r[(i, j)];
+                        if entry != 0.0 && rhs[i] != 0.0 {
+                            scaled_r[(i, j)] = scale_exp2(entry, rhs_exp[i] - pivot_exp);
+                        }
+                    }
+                    let (scale_mantissa, scale_exp) = split_exp2(scale);
+                    col_post_scale[j] = Some((scale_mantissa, pivot_exp - scale_exp));
+                }
             }
         }
+
         let mut product = vec![0.0; n];
         matmul(
             MatMut::from_column_major_slice_mut(&mut product, n, 1),
             Accum::Replace,
             scaled_r.as_ref().transpose(),
-            MatRef::from_column_major_slice(rhs, n, 1),
+            MatRef::from_column_major_slice(&scaled_rhs, n, 1),
             1.0,
             Par::Seq,
         );
+        for (entry, post) in product.iter_mut().zip(col_post_scale) {
+            if let Some((scale_mantissa, net_exp)) = post {
+                *entry = scale_exp2(*entry / scale_mantissa, net_exp);
+            }
+        }
         product
     }
 
@@ -811,6 +913,9 @@ fn lmpar_step(
     let dxnorm = norm2(&dx);
     let mut fp = dxnorm - delta;
     if fp <= 0.1 * delta {
+        if !gn.iter().all(|v| v.is_finite()) {
+            return Err(Error::NonFiniteResult);
+        }
         return Ok(LmStep {
             p: gn.into_iter().map(|x| -x).collect(),
             damping: 0.0,
@@ -823,7 +928,7 @@ fn lmpar_step(
         // MINPACK's lower bound: ||R⁻ᵀ D² x / ||Dx||||⁻² * fp/delta.
         for j in 0..n {
             let original = perm[j];
-            scaled[j] = diag[original] * dx[original] / dxnorm;
+            scaled[j] = diag[original] * (dx[original] / dxnorm);
         }
         let mut rhs = MatMut::from_column_major_slice_mut(&mut scaled, n, 1);
         r.as_ref()
@@ -855,7 +960,13 @@ fn lmpar_step(
         }
         let sqrt_par = par.sqrt();
         let damping_rows: Vec<f64> = (0..n).map(|j| sqrt_par * diag[perm[j]]).collect();
+        if !par.is_finite() || !damping_rows.iter().all(|v| v.is_finite()) {
+            return Err(Error::NonFiniteResult);
+        }
         let damped = DampedSolve::new(r.as_ref(), &damping_rows, &factor.qtf);
+        if !damped.y.iter().all(|v| v.is_finite()) {
+            return Err(Error::NonFiniteResult);
+        }
         let mut gn_damped = vec![0.0; n];
         for j in 0..n {
             gn_damped[perm[j]] = damped.y[j];
@@ -875,9 +986,11 @@ fn lmpar_step(
         }
 
         let mut correction = vec![0.0; n];
-        for j in 0..n {
-            let original = perm[j];
-            correction[j] = diag[original] * dx[original] / new_dxnorm;
+        if new_dxnorm != 0.0 {
+            for j in 0..n {
+                let original = perm[j];
+                correction[j] = diag[original] * (dx[original] / new_dxnorm);
+            }
         }
         let temp_norm = damped.inverse_norm(&correction);
         if temp_norm == 0.0 {
@@ -1903,5 +2016,221 @@ mod tests {
         };
         assert!(nan_factor.gradient_norm(1.0).is_nan());
         assert!(factor.gradient_norm(f64::INFINITY).is_nan());
+    }
+
+    #[test]
+    fn lm_returns_non_finite_result_when_residual_or_jacobian_norm_overflows() {
+        // Case 1: finite residual whose L2 norm overflows, symmetric Jacobian.
+        let mut calls1 = 0usize;
+        let mut fun1 = |x: &[f64]| {
+            calls1 += 1;
+            vec![1.5e308 + x[0], 1.5e308 + x[0]]
+        };
+        let mut jac1 = |_x: &[f64]| vec![1.0, 1.0];
+        let err1 = lm(
+            &mut fun1,
+            Some(&mut jac1),
+            &[1.0],
+            &Options::default(),
+            Api::LeastSquares,
+        )
+        .expect_err("overflowing residual norm must return NonFiniteResult");
+        assert!(
+            matches!(err1, Error::NonFiniteResult),
+            "case 1: expected NonFiniteResult, got {err1:?}"
+        );
+        assert_eq!(calls1, 1, "case 1 should stop after the initial evaluation");
+
+        // Case 2: finite residual whose L2 norm overflows, partial Jacobian.
+        let mut calls2 = 0usize;
+        let mut fun2 = |x: &[f64]| {
+            calls2 += 1;
+            vec![1.5e308 + x[0], 1.5e308]
+        };
+        let mut jac2 = |_x: &[f64]| vec![1.0, 0.0];
+        let err2 = lm(
+            &mut fun2,
+            Some(&mut jac2),
+            &[1.0],
+            &Options::default(),
+            Api::LeastSquares,
+        )
+        .expect_err("overflowing residual norm (partial J) must return NonFiniteResult");
+        assert!(
+            matches!(err2, Error::NonFiniteResult),
+            "case 2: expected NonFiniteResult, got {err2:?}"
+        );
+        assert_eq!(calls2, 1, "case 2 should stop after the initial evaluation");
+
+        // Case 3: finite residual with finite norm, Jacobian column norm overflows.
+        let mut calls3 = 0usize;
+        let mut fun3 = |x: &[f64]| {
+            calls3 += 1;
+            vec![1.5e308 * x[0] - 1.0, 1.5e308 * x[0] - 1.0]
+        };
+        let mut jac3 = |_x: &[f64]| vec![1.5e308, 1.5e308];
+        let err3 = lm(
+            &mut fun3,
+            Some(&mut jac3),
+            &[1e-300],
+            &Options::default(),
+            Api::LeastSquares,
+        )
+        .expect_err("overflowing Jacobian column norm must return NonFiniteResult");
+        assert!(
+            matches!(err3, Error::NonFiniteResult),
+            "case 3: expected NonFiniteResult, got {err3:?}"
+        );
+        assert_eq!(calls3, 1, "case 3 should stop after the initial evaluation");
+    }
+
+    #[test]
+    fn lmpar_step_preserves_trust_region_bound_across_extreme_scales() {
+        for &scale in &[1.0, 1e-200, 1e200] {
+            // Rank-deficient 2x2: nsing = 1 < n = 2 forces parl = 0 so the step depends
+            // directly on paru = ||(R D^-1)^T qtf|| / delta = 10.0 and par = gnorm / dxnorm = 1.0.
+            let jac_rank1 = vec![scale, 0.0, 0.0, 0.0];
+            let residual_rank1 = vec![-10.0 * scale, 0.0];
+            let factor_rank1 = factor_jacobian(&jac_rank1, 2, 2, &residual_rank1);
+            let diag_rank1 = [scale, scale];
+            let delta = scale;
+            let step_rank1 = lmpar_step(&factor_rank1, &diag_rank1, delta, 0.0)
+                .expect("rank-deficient scaled lmpar_step should succeed");
+            assert!(
+                (step_rank1.p[0] - 1.0).abs() <= 1e-12 && step_rank1.p[1].abs() <= 1e-12,
+                "scale={scale:e}: expected p ≈ [1.0, 0.0], got {:?}",
+                step_rank1.p
+            );
+            assert!(
+                (step_rank1.damping - 9.0).abs() <= 1e-12,
+                "scale={scale:e}: expected damping ≈ 9.0, got {}",
+                step_rank1.damping
+            );
+            let pnorm = scaled_norm(&step_rank1.p, &diag_rank1);
+            assert!(
+                (pnorm - delta).abs() <= 1e-12 * delta,
+                "scale={scale:e}: step norm {pnorm:e} escaped trust region {delta:e}"
+            );
+
+            // Full-rank 1x1: exercises both parl and the Newton correction alongside paru.
+            let jac_full = vec![scale];
+            let residual_full = vec![-10.0 * scale];
+            let factor_full = factor_jacobian(&jac_full, 1, 1, &residual_full);
+            let diag_full = [scale];
+            let step_full = lmpar_step(&factor_full, &diag_full, delta, 0.0)
+                .expect("full-rank scaled lmpar_step should succeed");
+            assert!(
+                (step_full.p[0] - 1.0).abs() <= 1e-12,
+                "scale={scale:e}: expected full-rank p ≈ [1.0], got {:?}",
+                step_full.p
+            );
+            assert!(
+                (step_full.damping - 9.0).abs() <= 1e-12,
+                "scale={scale:e}: expected full-rank damping ≈ 9.0, got {}",
+                step_full.damping
+            );
+        }
+    }
+
+    #[test]
+    fn scaled_r_transpose_mul_and_lmpar_handle_fixed_xscale_without_r_over_diag_overflow() {
+        // Rank-deficient Jacobian with XScale::Fixed([1e200, 1, 1]) -> diag = [1e-200, 1, 1].
+        // Forming R / diag directly overflows (1e200 / 1e-200 = inf) even though (R^T qtf) / diag
+        // is finite: (-1e200, -1e3, 0).
+        let x0 = [0.0, 0.0, 0.0];
+        let residual = [-1e-200, -1e3, 0.0];
+        let jac = vec![1e200, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+        let diag = [1e-200, 1.0, 1.0];
+        let factor = factor_jacobian(&jac, 3, 3, &residual);
+        let perm_diag: Vec<f64> = factor.permutation.iter().map(|&j| diag[j]).collect();
+        let scaled = factor.scaled_r_transpose_mul(&perm_diag, &factor.qtf);
+        let expected_orig: [f64; 3] = [-1e200, -1e3, 0.0];
+        for (piv, &orig) in factor.permutation.iter().enumerate() {
+            let expected = expected_orig[orig];
+            let tol = 4.0 * EPS * expected.abs();
+            assert!(
+                scaled[piv].is_finite() && (scaled[piv] - expected).abs() <= tol,
+                "pivot {piv} (orig {orig}): expected {expected:e}, got {:e}",
+                scaled[piv]
+            );
+        }
+
+        let step = lmpar_step(&factor, &diag, 100.0, 0.0)
+            .expect("lmpar_step should remain finite with XScale::Fixed");
+        assert!(step.damping.is_finite(), "damping should be finite");
+        assert!(
+            step.p.iter().all(|v| v.is_finite()),
+            "step should be finite, got {:?}",
+            step.p
+        );
+
+        let mut fun = |x: &[f64]| vec![1e200 * x[0] - 1e-200, x[1] - 1e3, 0.0];
+        let mut jac_fn = |_x: &[f64]| jac.clone();
+        let opts = Options {
+            x_scale: XScale::Fixed(vec![1e200, 1.0, 1.0]),
+            ..Options::default()
+        };
+        let report = lm(&mut fun, Some(&mut jac_fn), &x0, &opts, Api::LeastSquares)
+            .expect("XScale::Fixed rank-deficient problem should not fail with NonFiniteInput");
+        assert!(
+            report.x.iter().all(|v| v.is_finite())
+                && report.fun.iter().all(|v| v.is_finite())
+                && report.cost.is_finite()
+                && report.optimality.is_finite(),
+            "report should be finite: {report:?}"
+        );
+
+        // Mixed-scale columns and rhs: col 0 would underflow R/d (1e-200 / 1e200),
+        // col 1 would overflow R/d (1e200 / 1e-200), and global rhs scaling would
+        // underflow qtf[1] = -1e-200 against qtf[0] = 1e200.
+        let mut r_mixed = Mat::<f64>::zeros(2, 2);
+        r_mixed[(0, 0)] = 1e-200;
+        r_mixed[(1, 1)] = 1e200;
+        let mixed = LmFactor {
+            r: r_mixed,
+            qtf: vec![1e200, -1e-200],
+            permutation: vec![0, 1],
+            column_norms: vec![1e-200, 1e200],
+        };
+        let mixed_scaled = mixed.scaled_r_transpose_mul(&[1e200, 1e-200], &mixed.qtf);
+        assert!((mixed_scaled[0] - 1e-200).abs() <= 4.0 * EPS * 1e-200);
+        assert!((mixed_scaled[1] + 1e200).abs() <= 4.0 * EPS * 1e200);
+
+        // Genuine overflow of ||(R D^-1)^T qtf|| (> f64::MAX) inside a constrained
+        // lmpar_step must return NonFiniteResult rather than leaking a NaN step into
+        // eval_residual. Here gn = [-1, 0], dxnorm = 1e-200 > 1.1 * delta = 1.1e-202,
+        // and |(R D^-1)^T qtf| = 1e600 overflows f64::MAX.
+        let mut r_ovf = Mat::<f64>::zeros(2, 2);
+        r_ovf[(0, 0)] = 1e200;
+        let ovf = LmFactor {
+            r: r_ovf,
+            qtf: vec![-1e200, 0.0],
+            permutation: vec![0, 1],
+            column_norms: vec![1e200, 0.0],
+        };
+        let err = match lmpar_step(&ovf, &[1e-200, 1.0], 1e-202, 0.0) {
+            Err(err) => err,
+            Ok(step) => panic!(
+                "truly overflowing damping parameter should return NonFiniteResult, got p={:?}, damping={}",
+                step.p, step.damping
+            ),
+        };
+        assert!(
+            matches!(err, Error::NonFiniteResult),
+            "expected NonFiniteResult, got {err:?}"
+        );
+
+        // Subnormal inputs to split_exp2 / scale_exp2 round-trip bit-exactly.
+        for &val in &[
+            f64::from_bits(1),
+            f64::MIN_POSITIVE * 0.5,
+            f64::MIN_POSITIVE,
+            1.5,
+            f64::MAX,
+        ] {
+            let (m, e) = split_exp2(val);
+            assert!((1.0..2.0).contains(&m));
+            assert_eq!(scale_exp2(m, e), val);
+        }
     }
 }
