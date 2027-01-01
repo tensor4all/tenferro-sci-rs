@@ -372,6 +372,18 @@ paths = [
 ]
 
 [[check]]
+id = "tsci-specials-struve"
+name = "tsci-specials struve and modstruve references (mpmath)"
+timeout_minutes = 10
+commands = [
+  "uv run scripts/gen_struve_reference.py --check",
+  "uv run scripts/gen_struve_reference.py --self-test",
+]
+paths = [
+  "crates/tsci-specials/tests/data/struve.csv",
+]
+
+[[check]]
 id = "tsci-specials-boxcox"
 name = "tsci-specials Box-Cox reference data (SciPy 1.16.3)"
 timeout_minutes = 10

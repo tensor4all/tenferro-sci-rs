@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["mpmath==1.3.0", "scipy==1.16.3"]
+# dependencies = ["mpmath==1.3.0"]
 # ///
 """References of struve (H_v) and modstruve (L_v) for real order, at double-double inputs.
 

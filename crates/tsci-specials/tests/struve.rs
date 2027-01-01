@@ -8,8 +8,9 @@
 //!
 //! `Df64` is checked with the documented bound against `scripts/gen_struve_reference.py` and
 //! against mpmath at the points of xsref's tables. xsf's regression cases are those of
-//! `tests/xsf_tests/test_struve_l.cpp` and `test_struve_h.cpp` at
-//! `31177fd9a458539cf05c04d215341245d0245e53` (BSD-3-Clause, see `LICENSE-BSD-3-Clause-xsf`).
+//! `tests/xsf_tests/test_struve_l.cpp` at `31177fd9a458539cf05c04d215341245d0245e53` and
+//! `test_struve_h.cpp` at `8b83283d1f86621788f37f2a644b8938d7a07f21` (BSD-3-Clause, see
+//! `LICENSE-BSD-3-Clause-xsf`).
 
 #[path = "../src/refdata.rs"]
 mod refdata;
