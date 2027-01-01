@@ -12,7 +12,7 @@ use tenferro_cpu::CpuEngine;
 use tenferro_einsum::{ConcreteEinsumPlan, ConjMask, EinsumOps, EinsumOptions};
 use tenferro_tensor::{
     Conj, DType, Dest, DotGeneralAccumulation, DotGeneralConfig, Tensor, TensorDot, TensorRead,
-    TensorWrite,
+    TensorView, TensorWrite,
 };
 
 struct Counting;
@@ -547,7 +547,25 @@ fn plain_swapped_output_einsum_into_stays_on_fast_ascii_path() {
     });
     println!("ij,jk->ki plain read overwrite: {read_stats:?}");
 
-    for (label, stats) in [("owned", owned_stats), ("read", read_stats)] {
+    let lhs_view = TensorRead::from_view(TensorView::C64(
+        lhs.as_typed::<Complex64>().expect("lhs c64").as_view(),
+    ));
+    let rhs_view = TensorRead::from_view(TensorView::C64(
+        rhs.as_typed::<Complex64>().expect("rhs c64").as_view(),
+    ));
+    engine.reset_buffer_pool();
+    let (_, view_stats) = measure(|| {
+        [lhs_view.clone(), rhs_view.clone()]
+            .einsum_into("ij,jk->ki", &plain, &mut engine, Dest::overwrite(&mut out))
+            .expect("plain ij,jk->ki view")
+    });
+    println!("ij,jk->ki plain view overwrite: {view_stats:?}");
+
+    for (label, stats) in [
+        ("owned", owned_stats),
+        ("read", read_stats),
+        ("view", view_stats),
+    ] {
         assert!(
             stats.allocs <= 2,
             "ij,jk->ki plain {label} overwrite should stay on fast ASCII path: {stats:?}"

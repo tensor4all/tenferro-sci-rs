@@ -7,8 +7,8 @@ use num_complex::{Complex32, Complex64};
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::{ExecutionEngine, GraphCompiler, Runtime, TraceContext, TracedTensor};
 use tenferro_tensor::{
-    Conj, DType, Dest, ErrorKind, StridedSliceSpec, Tensor, TensorRead, TensorScalar,
-    ValidationKind,
+    Conj, DType, Dest, ErrorKind, ShapeMismatch, StridedSliceSpec, Tensor, TensorRead,
+    TensorScalar, ValidationKind,
 };
 
 use crate::api::registry::{api_docs_sync, API_OPS};
@@ -1139,22 +1139,79 @@ fn conjugated_two_operand_einsum_into_fallback_and_error_precedence() -> R<()> {
         "3-input overlong all-No overwrite"
     );
 
-    // Wrong output shape -> ShapeMismatch, destination untouched.
-    let mut bad_shape_out = fill(&[5, 4], initial)?;
-    let err = [&lhs, &rhs]
-        .einsum_into(
-            "ki,kj->ij",
-            &options,
-            &mut e,
-            Dest::overwrite(&mut bad_shape_out),
-        )
-        .expect_err("wrong output shape");
-    assert_eq!(
-        err.kind(),
-        ErrorKind::Validation(ValidationKind::ShapeMismatch),
-        "{err}"
-    );
-    assert!(same_values(&bad_shape_out, &fill(&[5, 4], initial)?)?);
+    // Wrong output shape -> ShapeMismatch with (expected: [4, 5], actual: [5, 4])
+    // matching Error::shape_mismatch(op, expected, actual) and the conj binary-dot
+    // fallback (&notation); destination untouched.
+    for (label, err, expected_op) in [
+        (
+            "fast ASCII conj",
+            {
+                let mut bad_shape_out = fill(&[5, 4], initial)?;
+                let err = [&lhs, &rhs]
+                    .einsum_into(
+                        "ki,kj->ij",
+                        &options,
+                        &mut e,
+                        Dest::overwrite(&mut bad_shape_out),
+                    )
+                    .expect_err("wrong output shape (fast ASCII conj)");
+                assert!(same_values(&bad_shape_out, &fill(&[5, 4], initial)?)?);
+                err
+            },
+            "einsum_into",
+        ),
+        (
+            "fast ASCII plain",
+            {
+                let mut bad_shape_out = fill(&[5, 4], initial)?;
+                let err = [&lhs, &rhs]
+                    .einsum_into(
+                        "ki,kj->ij",
+                        &plain,
+                        &mut e,
+                        Dest::overwrite(&mut bad_shape_out),
+                    )
+                    .expect_err("wrong output shape (fast ASCII plain)");
+                assert!(same_values(&bad_shape_out, &fill(&[5, 4], initial)?)?);
+                err
+            },
+            "einsum_into",
+        ),
+        (
+            "conj binary-dot fallback",
+            {
+                let mut bad_shape_out = fill(&[5, 4], initial)?;
+                let err = [&lhs, &rhs]
+                    .einsum_into(
+                        &notation,
+                        &options,
+                        &mut e,
+                        Dest::overwrite(&mut bad_shape_out),
+                    )
+                    .expect_err("wrong output shape (conj binary-dot fallback)");
+                assert!(same_values(&bad_shape_out, &fill(&[5, 4], initial)?)?);
+                err
+            },
+            "einsum",
+        ),
+    ] {
+        match err {
+            tenferro_tensor::Error::Validation {
+                op,
+                source: tenferro_tensor::ValidationError::ShapeMismatch(mismatch),
+            } => {
+                assert_eq!(op, expected_op, "{label}: unexpected op");
+                match mismatch.as_ref() {
+                    ShapeMismatch::ExpectedActual { expected, actual } => {
+                        assert_eq!(expected.as_slice(), &[4, 5], "{label}: expected shape");
+                        assert_eq!(actual.as_slice(), &[5, 4], "{label}: actual shape");
+                    }
+                    other => panic!("{label}: expected ExpectedActual, got {other:?}"),
+                }
+            }
+            other => panic!("{label}: expected ShapeMismatch, got {other:?}"),
+        }
+    }
 
     // Wrong output dtype -> DTypeMismatch (op: "einsum_into"), destination untouched.
     let mut bad_dtype_out = filled(&[4, 5], 7.0)?;
