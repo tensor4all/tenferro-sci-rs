@@ -98,6 +98,9 @@ def dd(v):
     with mp.workprec(700):
         if abs(v) >= mp.ldexp(1, 1024) * (1 - mp.ldexp(1, -54)):
             return (math.copysign(math.inf, v), 0.0)
+        if abs(v) < mp.ldexp(1, -960):
+            # To the spacing of the subnormal numbers first: float() rounds to 53 bits before it.
+            v = mp.ldexp(mp.nint(mp.ldexp(v, 1074)), -1074)
         hi = float(v)
         return (hi, float(v - mp.mpf(hi))) if hi else (hi, 0.0)
 
@@ -165,6 +168,10 @@ def points():
                  (20000.7, 30000.0), (-20000.7, 30000.0), (13000.0, 10000.0),
                  (-30000.25, 20000.0), (-29000.7, 24000.0)):
         add(v, x)
+    # The smallest arguments: subnormal, and next to the smallest normal number.
+    for x in (5e-324, 1.5e-323, 1e-310, *near(2.0**-1022), 1e-305):
+        for v in (-1.9, -1.25, -1.0, -0.75, 0.0):
+            add(v, x)
     # Random: moderate, small x, negative orders, zeros in between.
     for count, v0, v1, e0, e1 in ((90, -3, 25, -2, 5), (50, -30, 0, -1, 5), (50, -160, 300, 4, 8), (20, -12, 30, -40, -3)):
         for _ in range(count):
