@@ -415,3 +415,96 @@ fn conjugated_permuted_binary_einsum_does_not_allocate_an_operand_sized_buffer()
         );
     }
 }
+
+#[test]
+fn conjugated_binary_einsum_into_uses_fast_ascii_path_without_planning_allocations() {
+    let _serial = SERIAL.lock().expect("serial test lock");
+    warm_this_thread();
+
+    // A^H B: lhs[k, i] (400x12) and rhs[k, j] (400x4) -> out[i, j] (12x4)
+    // and swapped exact output order ki,kj->ji -> out[j, i] (4x12).
+    let lhs = c64_tensor(&[400, 12], 1);
+    let rhs = c64_tensor(&[400, 4], 2);
+    let operand_bytes = 400 * 4 * std::mem::size_of::<Complex64>();
+
+    let mut engine = CpuEngine::serial();
+    warm_plans(&mut engine, &lhs, &rhs);
+
+    let plain = EinsumOptions::default();
+    let masks = [
+        ("lhs conj", ConjMask::new([Conj::Yes, Conj::No])),
+        ("rhs conj", ConjMask::new([Conj::No, Conj::Yes])),
+        ("both conj", ConjMask::new([Conj::Yes, Conj::Yes])),
+    ];
+
+    for (spec, out_shape) in [("ki,kj->ij", [12, 4]), ("ki,kj->ji", [4, 12])] {
+        let out_len: usize = out_shape.iter().product();
+        let mut out =
+            Tensor::from_vec_col_major(out_shape.to_vec(), vec![Complex64::new(0.0, 0.0); out_len])
+                .expect("out tensor");
+
+        engine.reset_buffer_pool();
+        let (_, plain_overwrite) = measure(|| {
+            [&lhs, &rhs]
+                .einsum_into(spec, &plain, &mut engine, Dest::overwrite(&mut out))
+                .expect("plain einsum_into overwrite")
+        });
+        println!("{spec} plain overwrite: {plain_overwrite:?}");
+        assert!(
+            plain_overwrite.allocs <= 2,
+            "{spec} plain overwrite should stay on fast ASCII path: {plain_overwrite:?}"
+        );
+
+        for (label, mask) in &masks {
+            let options = EinsumOptions::default().conj(mask.clone());
+
+            engine.reset_buffer_pool();
+            let (_, overwrite_stats) = measure(|| {
+                [&lhs, &rhs]
+                    .einsum_into(spec, &options, &mut engine, Dest::overwrite(&mut out))
+                    .expect("conj einsum_into overwrite")
+            });
+            println!("{spec} {label} overwrite: {overwrite_stats:?}");
+
+            engine.reset_buffer_pool();
+            let (_, accum_stats) = measure(|| {
+                [&lhs, &rhs]
+                    .einsum_into(spec, &options, &mut engine, Dest::accumulate(&mut out))
+                    .expect("conj einsum_into accumulate")
+            });
+            println!("{spec} {label} accumulate: {accum_stats:?}");
+
+            engine.reset_buffer_pool();
+            let (_, scaled_stats) = measure(|| {
+                [&lhs, &rhs]
+                    .einsum_into(
+                        spec,
+                        &options,
+                        &mut engine,
+                        Dest::scaled(&mut out, Complex64::new(2.0, 1.0), Complex64::new(0.5, 0.0)),
+                    )
+                    .expect("conj einsum_into scaled")
+            });
+            println!("{spec} {label} scaled: {scaled_stats:?}");
+
+            for (mode, stats) in [
+                ("overwrite", overwrite_stats),
+                ("accumulate", accum_stats),
+                ("scaled", scaled_stats),
+            ] {
+                assert!(
+                    stats.allocs <= 2,
+                    "{spec} {label} {mode}: expected <= 2 allocations on fast ASCII path, got {stats:?}"
+                );
+                assert_eq!(
+                    stats.allocs, plain_overwrite.allocs,
+                    "{spec} {label} {mode}: conj allocation count should match plain fast path: {stats:?} vs {plain_overwrite:?}"
+                );
+                assert!(
+                    stats.bytes < operand_bytes,
+                    "{spec} {label} {mode}: total allocation reached operand size: {stats:?}"
+                );
+            }
+        }
+    }
+}

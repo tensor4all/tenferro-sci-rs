@@ -15,12 +15,12 @@ use crate::eager::profile::{
     profile_eager_einsum_section, record_eager_einsum_profile,
 };
 use crate::eager::{
-    binary_dot_config_for_into, binary_dot_plan_for_shapes, binary_dot_plan_for_shapes_general,
-    eager_einsum_exec, eager_einsum_exec_read, eager_einsum_exec_read_into,
-    eager_einsum_exec_read_into_accum, execute_binary_dot_plan_with_conj,
-    execute_binary_dot_plan_with_conj_into_accum, execute_binary_dot_read_into,
-    execute_binary_dot_read_into_accum, execute_binary_dot_shortcut, plan_subscripts,
-    try_binary_dot_shortcut, ConjugatedOperands, EAGER_EINSUM_OP,
+    binary_dot_config_for_inputs, binary_dot_config_for_into, binary_dot_plan_for_shapes,
+    binary_dot_plan_for_shapes_general, eager_einsum_exec, eager_einsum_exec_read,
+    eager_einsum_exec_read_into, eager_einsum_exec_read_into_accum,
+    execute_binary_dot_plan_with_conj, execute_binary_dot_plan_with_conj_into_accum,
+    execute_binary_dot_read_into, execute_binary_dot_read_into_accum, execute_binary_dot_shortcut,
+    plan_subscripts, try_binary_dot_shortcut, ConjugatedOperands, EAGER_EINSUM_OP,
 };
 use crate::ellipsis::resolve_einsum_notation;
 use crate::TensorDotAxes;
@@ -894,7 +894,32 @@ fn read_binary_dot_config(
     read_binary_dot_config_for_labels(inputs, lhs, rhs, &subscripts.output, out)
 }
 
-fn execute_binary_dot_config_read_into(
+/// Match a two-operand ASCII text spec that lowers directly to one exact-output
+/// `dot_general` with matching input dtypes and compatible contracting/batch
+/// dimensions (no heap allocation).
+pub(crate) fn fast_ascii_binary_dot_config<'a>(
+    inputs: &[TensorRead<'_>],
+    subscripts: &'a str,
+) -> Option<(
+    BinaryDotOperandOrder,
+    tenferro_tensor::DotGeneralConfig,
+    (&'a [u8], &'a [u8], &'a [u8]),
+)> {
+    if inputs.len() != 2 || inputs[0].dtype() != inputs[1].dtype() {
+        return None;
+    }
+    let (lhs_labels, rhs_labels, output_labels) = parse_fast_ascii_binary_labels(subscripts)?;
+    let (order, config) = binary_dot_config_for_inputs(
+        inputs[0].shape(),
+        inputs[1].shape(),
+        lhs_labels,
+        rhs_labels,
+        output_labels,
+    )?;
+    Some((order, config, (lhs_labels, rhs_labels, output_labels)))
+}
+
+pub(crate) fn execute_binary_dot_config_read_into(
     session: &mut dyn Engine,
     inputs: &[TensorRead<'_>],
     order: BinaryDotOperandOrder,

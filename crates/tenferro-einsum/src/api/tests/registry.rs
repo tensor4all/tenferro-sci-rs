@@ -816,6 +816,352 @@ fn conjugated_permuted_two_operand_values_match_explicit_conjugation() -> R<()> 
     Ok(())
 }
 
+/// #410: fast ASCII `einsum_into` with conjugation matches explicit conjugation
+/// for `c32` and `c64`, either or both operands conjugated, original and
+/// swapped output orders, every destination mode, at 1 and 4 threads.
+#[test]
+fn conjugated_two_operand_einsum_into_matches_explicit_conjugation_multithreaded() -> R<()> {
+    let mut engines = [
+        ("1 thread", CpuEngine::serial()),
+        (
+            "4 threads",
+            CpuEngine::new(tenferro_cpu::Pool::builder().threads(4).build()?),
+        ),
+    ];
+    let conj = |t: &Tensor, e: &mut CpuEngine| -> R<Tensor> {
+        Ok(tenferro_tensor::TensorElementwise::conj_read(
+            e,
+            TensorRead::from_tensor(t),
+        )?)
+    };
+    macro_rules! check_complex {
+        ($ty:ty, $alpha:expr, $beta:expr, $initial:expr, $zero:expr) => {{
+            // Small exact integer components keep parallel and serial
+            // accumulation exact without loosening any tolerance.
+            let lhs = Tensor::from_vec_col_major(
+                vec![400, 12],
+                (0..400 * 12)
+                    .map(|i| <$ty>::new(((i % 7) as i32 - 3) as _, (((i * 3) % 5) as i32 - 2) as _))
+                    .collect::<Vec<_>>(),
+            )?;
+            let rhs = Tensor::from_vec_col_major(
+                vec![400, 4],
+                (0..400 * 4)
+                    .map(|i| {
+                        <$ty>::new(
+                            (((i * 5) % 7) as i32 - 3) as _,
+                            (((i * 2) % 5) as i32 - 2) as _,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )?;
+            for (thread_label, e) in &mut engines {
+                let (clhs, crhs) = (conj(&lhs, e)?, conj(&rhs, e)?);
+                for (lhs_conj, rhs_conj) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    let mask = ConjMask::new([
+                        if lhs_conj { Conj::Yes } else { Conj::No },
+                        if rhs_conj { Conj::Yes } else { Conj::No },
+                    ]);
+                    let options = EinsumOptions::default().conj(mask);
+                    let plain = EinsumOptions::default();
+                    let explicit = [
+                        if lhs_conj { &clhs } else { &lhs },
+                        if rhs_conj { &crhs } else { &rhs },
+                    ];
+                    for (spec, out_shape) in
+                        [("ki,kj->ij", vec![12, 4]), ("ki,kj->ji", vec![4, 12])]
+                    {
+                        let at = format!("{thread_label} {spec} conj=({lhs_conj}, {rhs_conj})");
+                        let fill = |v: $ty| -> R<Tensor> {
+                            Tensor::from_vec_col_major(
+                                out_shape.clone(),
+                                vec![v; out_shape.iter().product()],
+                            )
+                            .map_err(Into::into)
+                        };
+                        let (mut out, mut want) = (fill($zero)?, fill($zero)?);
+                        [&lhs, &rhs].einsum_into(spec, &options, e, Dest::overwrite(&mut out))?;
+                        explicit.einsum_into(spec, &plain, e, Dest::overwrite(&mut want))?;
+                        assert!(same_values(&out, &want)?, "overwrite {at}");
+
+                        let (mut out, mut want) = (fill($initial)?, fill($initial)?);
+                        [&lhs, &rhs].einsum_into(spec, &options, e, Dest::accumulate(&mut out))?;
+                        explicit.einsum_into(spec, &plain, e, Dest::accumulate(&mut want))?;
+                        assert!(same_values(&out, &want)?, "accumulate {at}");
+
+                        let (mut out, mut want) = (fill($initial)?, fill($initial)?);
+                        [&lhs, &rhs].einsum_into(
+                            spec,
+                            &options,
+                            e,
+                            Dest::scaled(&mut out, $alpha, $beta),
+                        )?;
+                        explicit.einsum_into(
+                            spec,
+                            &plain,
+                            e,
+                            Dest::scaled(&mut want, $alpha, $beta),
+                        )?;
+                        assert!(same_values(&out, &want)?, "scaled {at}");
+                    }
+                }
+            }
+        }};
+    }
+    check_complex!(
+        Complex32,
+        Complex32::new(2.0, -1.0),
+        Complex32::new(0.5, 0.25),
+        Complex32::new(1.0, -1.0),
+        Complex32::new(0.0, 0.0)
+    );
+    check_complex!(
+        Complex64,
+        Complex64::new(2.0, -1.0),
+        Complex64::new(0.5, 0.25),
+        Complex64::new(1.0, -1.0),
+        Complex64::new(0.0, 0.0)
+    );
+    Ok(())
+}
+
+/// #410: fallback routes for conjugated two-operand `einsum_into` (parsed
+/// notation, integer subscripts, whitespace, ellipsis, non-default optimize,
+/// output permutation, size-1 broadcast) and fast-path error precedence.
+#[test]
+fn conjugated_two_operand_einsum_into_fallback_and_error_precedence() -> R<()> {
+    let mut e = CpuEngine::serial();
+    let conj = |t: &Tensor, e: &mut CpuEngine| -> R<Tensor> {
+        Ok(tenferro_tensor::TensorElementwise::conj_read(
+            e,
+            TensorRead::from_tensor(t),
+        )?)
+    };
+    let lhs = cints(&[3, 4], 1)?;
+    let rhs = cints(&[3, 5], 2)?;
+    let (clhs, crhs) = (conj(&lhs, &mut e)?, conj(&rhs, &mut e)?);
+    let mask = ConjMask::new([Conj::Yes, Conj::No]);
+    let options = EinsumOptions::default().conj(mask.clone());
+    let plain = EinsumOptions::default();
+    let explicit = [&clhs, &rhs];
+    let fill = |shape: &[usize], v: Complex64| -> R<Tensor> {
+        Tensor::from_vec_col_major(shape.to_vec(), vec![v; shape.iter().product()])
+            .map_err(Into::into)
+    };
+    let zero = Complex64::new(0.0, 0.0);
+    let initial = Complex64::new(1.5, -0.5);
+    let alpha = Complex64::new(2.0, 1.0);
+    let beta = Complex64::new(0.5, -0.25);
+
+    // 1. Parsed EinsumNotation fallback.
+    let notation = crate::EinsumNotation::parse("ki,kj->ij")?;
+    for mode in ["overwrite", "accumulate", "scaled"] {
+        let (mut got, mut want) = (fill(&[4, 5], initial)?, fill(&[4, 5], initial)?);
+        match mode {
+            "overwrite" => {
+                [&lhs, &rhs].einsum_into(&notation, &options, &mut e, Dest::overwrite(&mut got))?;
+                explicit.einsum_into(&notation, &plain, &mut e, Dest::overwrite(&mut want))?;
+            }
+            "accumulate" => {
+                [&lhs, &rhs].einsum_into(
+                    &notation,
+                    &options,
+                    &mut e,
+                    Dest::accumulate(&mut got),
+                )?;
+                explicit.einsum_into(&notation, &plain, &mut e, Dest::accumulate(&mut want))?;
+            }
+            _ => {
+                [&lhs, &rhs].einsum_into(
+                    &notation,
+                    &options,
+                    &mut e,
+                    Dest::scaled(&mut got, alpha, beta),
+                )?;
+                explicit.einsum_into(
+                    &notation,
+                    &plain,
+                    &mut e,
+                    Dest::scaled(&mut want, alpha, beta),
+                )?;
+            }
+        }
+        assert!(same_values(&got, &want)?, "notation {mode}");
+    }
+
+    // 2. Integer EinsumSubscripts fallback.
+    let subscripts = crate::EinsumSubscripts::new(&[&[0, 1], &[0, 2]], &[1, 2]);
+    let (mut got, mut want) = (fill(&[4, 5], zero)?, fill(&[4, 5], zero)?);
+    [&lhs, &rhs].einsum_into(&subscripts, &options, &mut e, Dest::overwrite(&mut got))?;
+    explicit.einsum_into(&subscripts, &plain, &mut e, Dest::overwrite(&mut want))?;
+    assert!(same_values(&got, &want)?, "subscripts overwrite");
+
+    // 3. Non-ASCII Unicode label fallback.
+    let (mut got, mut want) = (fill(&[4, 5], zero)?, fill(&[4, 5], zero)?);
+    [&lhs, &rhs].einsum_into("αi,αj->ij", &options, &mut e, Dest::overwrite(&mut got))?;
+    explicit.einsum_into("αi,αj->ij", &plain, &mut e, Dest::overwrite(&mut want))?;
+    assert!(same_values(&got, &want)?, "non-ASCII Unicode text");
+
+    // 4. Ellipsis text fallback.
+    let blhs = cints(&[2, 3, 4], 3)?;
+    let brhs = cints(&[2, 3, 5], 4)?;
+    let cblhs = conj(&blhs, &mut e)?;
+    let (mut got, mut want) = (fill(&[2, 4, 5], zero)?, fill(&[2, 4, 5], zero)?);
+    [&blhs, &brhs].einsum_into(
+        "...ki,...kj->...ij",
+        &options,
+        &mut e,
+        Dest::overwrite(&mut got),
+    )?;
+    [&cblhs, &brhs].einsum_into(
+        "...ki,...kj->...ij",
+        &plain,
+        &mut e,
+        Dest::overwrite(&mut want),
+    )?;
+    assert!(same_values(&got, &want)?, "ellipsis text");
+
+    // 5. Non-default optimize fallback.
+    let non_default = EinsumOptions::default()
+        .optimize(EinsumOptimize::False)
+        .conj(mask.clone());
+    let (mut got, mut want) = (fill(&[4, 5], zero)?, fill(&[4, 5], zero)?);
+    [&lhs, &rhs].einsum_into("ki,kj->ij", &non_default, &mut e, Dest::overwrite(&mut got))?;
+    explicit.einsum_into("ki,kj->ij", &plain, &mut e, Dest::overwrite(&mut want))?;
+    assert!(same_values(&got, &want)?, "non-default optimize");
+
+    // 6. Size-1 broadcast fallback (rhs conj).
+    let bcast_lhs = cints(&[1, 4], 5)?;
+    let bcast_rhs = cints(&[3, 5], 6)?;
+    let cbcast_rhs = conj(&bcast_rhs, &mut e)?;
+    let rhs_conj_opts = EinsumOptions::default().conj(ConjMask::new([Conj::No, Conj::Yes]));
+    let (mut got, mut want) = (fill(&[4, 5], zero)?, fill(&[4, 5], zero)?);
+    [&bcast_lhs, &bcast_rhs].einsum_into(
+        "ki,kj->ij",
+        &rhs_conj_opts,
+        &mut e,
+        Dest::overwrite(&mut got),
+    )?;
+    [&bcast_lhs, &cbcast_rhs].einsum_into(
+        "ki,kj->ij",
+        &plain,
+        &mut e,
+        Dest::overwrite(&mut want),
+    )?;
+    assert!(same_values(&got, &want)?, "broadcast fallback");
+
+    // 7. Unequal input dtypes fallback -> DTypeMismatch, destination untouched.
+    let lhs_c32 = Tensor::from_vec_col_major(vec![3, 4], vec![Complex32::new(1.0, 2.0); 12])?;
+    let mut out = fill(&[4, 5], initial)?;
+    let err = [&lhs_c32, &rhs]
+        .einsum_into("ki,kj->ij", &options, &mut e, Dest::overwrite(&mut out))
+        .expect_err("unequal input dtypes");
+    assert_eq!(
+        err.kind(),
+        ErrorKind::Validation(ValidationKind::DTypeMismatch),
+        "{err}"
+    );
+    assert!(same_values(&out, &fill(&[4, 5], initial)?)?);
+
+    // 8. Error precedence on the fast ASCII path: destination untouched on every refusal.
+    // Overlong mask (including all-No overlong mask) -> InvalidArgument before any write.
+    for overlong in [
+        ConjMask::new([Conj::Yes, Conj::No, Conj::No]),
+        ConjMask::new([Conj::No, Conj::No, Conj::No]),
+    ] {
+        let mut out = fill(&[4, 5], initial)?;
+        let err = [&lhs, &rhs]
+            .einsum_into(
+                "ki,kj->ij",
+                &EinsumOptions::default().conj(overlong),
+                &mut e,
+                Dest::overwrite(&mut out),
+            )
+            .expect_err("overlong conj mask");
+        assert_eq!(
+            err.kind(),
+            ErrorKind::Validation(ValidationKind::InvalidArgument),
+            "{err}"
+        );
+        assert!(same_values(&out, &fill(&[4, 5], initial)?)?);
+    }
+
+    // Wrong output shape -> ShapeMismatch, destination untouched.
+    let mut bad_shape_out = fill(&[5, 4], initial)?;
+    let err = [&lhs, &rhs]
+        .einsum_into(
+            "ki,kj->ij",
+            &options,
+            &mut e,
+            Dest::overwrite(&mut bad_shape_out),
+        )
+        .expect_err("wrong output shape");
+    assert_eq!(
+        err.kind(),
+        ErrorKind::Validation(ValidationKind::ShapeMismatch),
+        "{err}"
+    );
+    assert!(same_values(&bad_shape_out, &fill(&[5, 4], initial)?)?);
+
+    // Wrong output dtype -> DTypeMismatch, destination untouched.
+    let mut bad_dtype_out = filled(&[4, 5], 7.0)?;
+    let err = [&lhs, &rhs]
+        .einsum_into(
+            "ki,kj->ij",
+            &options,
+            &mut e,
+            Dest::overwrite(&mut bad_dtype_out),
+        )
+        .expect_err("wrong output dtype");
+    assert_eq!(
+        err.kind(),
+        ErrorKind::Validation(ValidationKind::DTypeMismatch),
+        "{err}"
+    );
+    assert_eq!(bad_dtype_out.as_slice::<f64>()?, &[7.0; 20]);
+
+    // Wrong scaled scalar dtype -> DTypeMismatch, destination untouched.
+    let mut out = fill(&[4, 5], initial)?;
+    let err = [&lhs, &rhs]
+        .einsum_into(
+            "ki,kj->ij",
+            &options,
+            &mut e,
+            Dest::scaled(&mut out, 1.0_f64, 0.0_f64),
+        )
+        .expect_err("wrong scaled scalar dtype");
+    assert_eq!(
+        err.kind(),
+        ErrorKind::Validation(ValidationKind::DTypeMismatch),
+        "{err}"
+    );
+    assert!(same_values(&out, &fill(&[4, 5], initial)?)?);
+
+    // Invalid spec with conj -> InvalidSubscripts, destination untouched.
+    let mut out = fill(&[4, 5], initial)?;
+    let err = [&lhs, &rhs]
+        .einsum_into("ki,(kj)->ij", &options, &mut e, Dest::overwrite(&mut out))
+        .expect_err("invalid spec with conj");
+    assert_eq!(
+        err.kind(),
+        ErrorKind::Validation(ValidationKind::InvalidArgument),
+        "{err}"
+    );
+    assert!(is_invalid_subscripts(&err), "{err:?}");
+    assert!(same_values(&out, &fill(&[4, 5], initial)?)?);
+
+    // Both-conj notation fallback.
+    let both_conj = EinsumOptions::default().conj(ConjMask::new([Conj::Yes, Conj::Yes]));
+    let (mut got, mut want) = (fill(&[4, 5], zero)?, fill(&[4, 5], zero)?);
+    [&lhs, &rhs].einsum_into(&notation, &both_conj, &mut e, Dest::overwrite(&mut got))?;
+    [&clhs, &crhs].einsum_into(&notation, &plain, &mut e, Dest::overwrite(&mut want))?;
+    assert!(same_values(&got, &want)?, "notation both conj");
+
+    Ok(())
+}
+
 #[test]
 fn explicit_orders_are_used_and_give_the_automatic_values() -> R<()> {
     let mut e = CpuEngine::serial();
