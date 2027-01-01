@@ -106,6 +106,10 @@ name = "sliced_memory"
 path = "tests/sliced_memory.rs"
 
 [[test]]
+name = "conj_memory"
+path = "tests/conj_memory.rs"
+
+[[test]]
 name = "plan_cache_memory"
 path = "tests/plan_cache_memory.rs"
 

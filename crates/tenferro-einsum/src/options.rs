@@ -121,6 +121,14 @@ impl EinsumSpec for Spec<'_> {
 /// `i` is [`Conj::Yes`]. Missing entries are [`Conj::No`]; the default
 /// conjugates nothing.
 ///
+/// A two-operand contraction that lowers to one `dot_general` (including an
+/// output that permutes the dot result) passes the flag to the contraction
+/// without copying the operand. Other contractions — more than two operands,
+/// or a contraction that does not lower to one `dot_general` (unary, outer or
+/// Hadamard products, repeated-label diagonals, single-operand reductions,
+/// size-1 broadcasts) — keep the materialized-copy path: the selected operands
+/// are conjugated into copies before contracting.
+///
 /// # Examples
 ///
 /// ```
@@ -233,7 +241,14 @@ pub struct EinsumOptions {
     /// Contraction order: automatic (default), left to right, or an explicit
     /// path, nested grouping or tree. An explicit order is always honoured.
     pub optimize: EinsumOptimize,
-    /// Per-operand conjugation; the default conjugates nothing.
+    /// Per-operand conjugation; the default conjugates nothing. Two-operand
+    /// contractions that lower to one `dot_general` pass the flag to the
+    /// contraction without copying the operand. Other contractions — more than
+    /// two operands, or a contraction that does not lower to one `dot_general`
+    /// (unary, outer or Hadamard products, repeated-label diagonals,
+    /// single-operand reductions, size-1 broadcasts) — keep the
+    /// materialized-copy path and conjugate the selected operands into copies
+    /// before contracting.
     pub conj: ConjMask,
 }
 

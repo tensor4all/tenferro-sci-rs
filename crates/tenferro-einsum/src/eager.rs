@@ -1012,6 +1012,125 @@ pub(crate) fn binary_dot_plan_for_shapes(
     Some(plan)
 }
 
+/// Plan any two-operand contraction that lowers to one `dot_general`,
+/// including an output permutation of the `dot_general` result.
+///
+/// Exact-output plans (written or swapped operand order) are preferred, as in
+/// [`binary_dot_plan_for_shapes`]; otherwise the written operand order is
+/// returned with `result_labels != target_labels`, and the caller transposes
+/// the dot result to the target order.
+pub(crate) fn binary_dot_plan_for_shapes_general(
+    input_shapes: &[&[usize]],
+    subscripts: &Subscripts,
+) -> Option<BinaryDotPlan> {
+    if let Some(plan) = binary_dot_plan_for_shapes(input_shapes, subscripts) {
+        return Some(plan);
+    }
+    if input_shapes.len() != 2 || subscripts.inputs.len() != 2 {
+        return None;
+    }
+    let [lhs_labels, rhs_labels] = subscripts.inputs.as_slice() else {
+        return None;
+    };
+    if input_shapes[0].len() != lhs_labels.len() || input_shapes[1].len() != rhs_labels.len() {
+        return None;
+    }
+    let plan = try_build_binary_dot_plan(lhs_labels, rhs_labels, &subscripts.output)?;
+    for (&lhs_axis, &rhs_axis) in plan
+        .config
+        .lhs_contracting_dims
+        .iter()
+        .zip(&plan.config.rhs_contracting_dims)
+        .chain(
+            plan.config
+                .lhs_batch_dims
+                .iter()
+                .zip(&plan.config.rhs_batch_dims),
+        )
+    {
+        if input_shapes[0][lhs_axis] != input_shapes[1][rhs_axis] {
+            return None;
+        }
+    }
+    Some(plan)
+}
+
+/// Execute a two-operand binary dot plan with the operand conjugation flags
+/// carried by the contraction, transposing the result when the plan's target
+/// order differs from the dot result order.
+pub(crate) fn execute_binary_dot_plan_with_conj(
+    exec: &mut dyn Engine,
+    inputs: &[TensorRead<'_>],
+    plan: &BinaryDotPlan,
+    lhs_conj: bool,
+    rhs_conj: bool,
+) -> Result<Tensor> {
+    let (lhs, rhs, lhs_conj, rhs_conj) = match plan.operand_order {
+        BinaryDotOperandOrder::Original => {
+            (inputs[0].clone(), inputs[1].clone(), lhs_conj, rhs_conj)
+        }
+        BinaryDotOperandOrder::Swapped => {
+            (inputs[1].clone(), inputs[0].clone(), rhs_conj, lhs_conj)
+        }
+    };
+    let tensor = exec.dot_general_with_conj_read(lhs, rhs, &plan.config, lhs_conj, rhs_conj)?;
+    if plan.result_labels == plan.target_labels {
+        return Ok(tensor);
+    }
+    let perm = crate::util::map_label_occurrences(&plan.target_labels, &plan.result_labels)
+        .ok_or_else(|| {
+            eager_invalid_config(format!(
+                "cannot map result labels {:?} into target labels {:?}",
+                plan.result_labels, plan.target_labels
+            ))
+        })?;
+    if perm
+        .iter()
+        .enumerate()
+        .all(|(axis, target)| axis == *target)
+    {
+        return Ok(tensor);
+    }
+    let transposed = exec.transpose_read(TensorRead::from_tensor(&tensor), &perm)?;
+    exec.reclaim_buffer(tensor);
+    Ok(transposed)
+}
+
+/// Execute a two-operand binary dot plan into `out` with the accumulation's
+/// conjugation flags, transposing the dot result first when the plan target
+/// order differs from the dot result order. An overwriting write copies the
+/// permuted result into `out` through the engine, so non-host destinations and
+/// complex infinities keep the value without an `alpha` multiplication.
+pub(crate) fn execute_binary_dot_plan_with_conj_into_accum(
+    exec: &mut dyn Engine,
+    inputs: &[TensorRead<'_>],
+    plan: &BinaryDotPlan,
+    accumulation: DotGeneralAccumulation,
+    overwrite: bool,
+    out: TensorWrite<'_>,
+) -> Result<()> {
+    if plan.result_labels == plan.target_labels {
+        return execute_binary_dot_read_into_accum(exec, inputs, plan, accumulation, out);
+    }
+    let result = execute_binary_dot_plan_with_conj(
+        exec,
+        inputs,
+        plan,
+        accumulation.lhs_conj,
+        accumulation.rhs_conj,
+    )?;
+    if overwrite {
+        let status = exec.copy_read_into(TensorRead::from_tensor(&result), out);
+        exec.reclaim_buffer(result);
+        return status;
+    }
+    let mut out = out;
+    let status =
+        tenferro_tensor::backend::accumulate_dot_result_into(&result, accumulation, &mut out);
+    exec.reclaim_buffer(result);
+    status
+}
+
 /// Plan the two-operand shortcut for `inputs`: one `dot_general` whose result
 /// axes already equal the einsum output, in either written or swapped operand
 /// order (avoiding a full-size post-contraction `transpose_read` copy when

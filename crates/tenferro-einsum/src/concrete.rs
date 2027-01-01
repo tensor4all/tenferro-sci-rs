@@ -15,10 +15,12 @@ use crate::eager::profile::{
     profile_eager_einsum_section, record_eager_einsum_profile,
 };
 use crate::eager::{
-    binary_dot_config_for_into, binary_dot_plan_for_shapes, eager_einsum_exec,
-    eager_einsum_exec_read, eager_einsum_exec_read_into, eager_einsum_exec_read_into_accum,
-    execute_binary_dot_read_into, execute_binary_dot_read_into_accum, execute_binary_dot_shortcut,
-    plan_subscripts, try_binary_dot_shortcut, ConjugatedOperands, EAGER_EINSUM_OP,
+    binary_dot_config_for_into, binary_dot_plan_for_shapes, binary_dot_plan_for_shapes_general,
+    eager_einsum_exec, eager_einsum_exec_read, eager_einsum_exec_read_into,
+    eager_einsum_exec_read_into_accum, execute_binary_dot_plan_with_conj,
+    execute_binary_dot_plan_with_conj_into_accum, execute_binary_dot_read_into,
+    execute_binary_dot_read_into_accum, execute_binary_dot_shortcut, plan_subscripts,
+    try_binary_dot_shortcut, ConjugatedOperands, EAGER_EINSUM_OP,
 };
 use crate::ellipsis::resolve_einsum_notation;
 use crate::TensorDotAxes;
@@ -324,6 +326,7 @@ pub struct ConcreteEinsumPlan {
     inputs: Vec<ConcreteEinsumInputSpec>,
     output_shape: Vec<usize>,
     binary_dot: Option<crate::binary_dot::BinaryDotPlan>,
+    binary_dot_permuted: Option<crate::binary_dot::BinaryDotPlan>,
     cpu_plan: crate::cpu_concrete::Cache,
     /// Per-operand conjugation chosen at preparation (#2552 `EinsumOptions::conj`).
     conj: crate::options::ConjMask,
@@ -579,6 +582,7 @@ impl ConcreteEinsumPlan {
             inputs,
             output_shape,
             binary_dot,
+            binary_dot_permuted: None,
             cpu_plan: crate::cpu_concrete::Cache::default(),
             conj: crate::options::ConjMask::default(),
         })
@@ -628,18 +632,95 @@ impl ConcreteEinsumPlan {
                     inputs,
                     output_shape,
                     binary_dot,
+                    binary_dot_permuted: None,
                     cpu_plan: crate::cpu_concrete::Cache::default(),
                     conj: crate::options::ConjMask::default(),
                 }
             }
         };
         plan.conj = conj;
+        if !plan.conj.is_none() && plan.binary_dot.is_none() {
+            let shapes: Vec<&[usize]> = plan
+                .inputs
+                .iter()
+                .map(|input| input.shape.as_slice())
+                .collect();
+            plan.binary_dot_permuted = binary_dot_plan_for_shapes_general(&shapes, subscripts);
+        }
         Ok(plan)
     }
 
     /// The conjugation chosen at preparation.
     pub(crate) fn conj_mask(&self) -> &crate::options::ConjMask {
         &self.conj
+    }
+
+    /// The binary-dot plan to use for a conjugated two-operand contraction.
+    pub(crate) fn conj_binary_dot_plan(&self) -> Option<&crate::binary_dot::BinaryDotPlan> {
+        if self.conj.is_none() {
+            return None;
+        }
+        self.binary_dot
+            .as_ref()
+            .or(self.binary_dot_permuted.as_ref())
+    }
+
+    /// Run a conjugated two-operand binary dot on borrowed reads, if the plan
+    /// has one. The conjugation flags travel to the contraction instead of
+    /// materializing conjugated copies of the operands.
+    pub(crate) fn run_binary_dot_conj_reads(
+        &self,
+        inputs: &[TensorRead<'_>],
+        session: &mut dyn Engine,
+    ) -> Result<Option<Tensor>> {
+        let Some(binary_dot) = self.conj_binary_dot_plan() else {
+            return Ok(None);
+        };
+        self.validate_read_inputs(inputs, PLAN_EXECUTE_OP)?;
+        if inputs.len() != 2 || inputs[0].dtype() != inputs[1].dtype() {
+            return Ok(None);
+        }
+        let lhs_conj = self.conj.get(0).is_yes();
+        let rhs_conj = self.conj.get(1).is_yes();
+        let result =
+            execute_binary_dot_plan_with_conj(session, inputs, binary_dot, lhs_conj, rhs_conj)?;
+        Ok(Some(result))
+    }
+
+    /// Run a conjugated two-operand binary dot into `out` with `accumulation`.
+    /// The conjugation flags from the plan are applied to the contraction
+    /// operands, not to materialized copies.
+    pub(crate) fn run_binary_dot_conj_into_accum(
+        &self,
+        inputs: &[TensorRead<'_>],
+        session: &mut dyn Engine,
+        mut accumulation: DotGeneralAccumulation,
+        overwrite: bool,
+        out: TensorWrite<'_>,
+    ) -> Result<()> {
+        let binary_dot = self.conj_binary_dot_plan().ok_or_else(|| {
+            Error::invalid_argument(PLAN_EXECUTE_OP, "inputs", "not a binary dot")
+        })?;
+        self.validate_read_inputs(inputs, PLAN_EXECUTE_OP)?;
+        self.validate_cached_output(&out, PLAN_EXECUTE_OP)?;
+        if inputs.len() != 2 || inputs[0].dtype() != inputs[1].dtype() {
+            return Err(Error::invalid_argument(
+                PLAN_EXECUTE_OP,
+                "inputs",
+                "conjugated binary dot requires two inputs of the same dtype",
+            ));
+        }
+        accumulation.lhs_conj = self.conj.get(0).is_yes();
+        accumulation.rhs_conj = self.conj.get(1).is_yes();
+        execute_binary_dot_plan_with_conj_into_accum(
+            session,
+            inputs,
+            binary_dot,
+            accumulation,
+            overwrite,
+            out,
+        )
+        .map_err(Error::from)
     }
 
     /// The operand pair contracted at `step` of the prepared tree.
