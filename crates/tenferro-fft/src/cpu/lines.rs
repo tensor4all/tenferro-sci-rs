@@ -3,11 +3,21 @@
 //! The caller names the lines of one axis only ([`FftLines`]); this module
 //! validates those indices and derives the selected physical lines of every
 //! executed axis from the separability of the transform. The derivation runs
-//! once per call, never per band.
+//! once per cached plan, never per band.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use tenferro_runtime::{ExtensionCacheKey, ExtensionCacheStore};
+use tenferro_tensor::DType;
 
 use crate::options::{FftLineKind, FftLines};
+use crate::FFT_EXTENSION_FAMILY_ID;
 
 type Result<T> = tenferro_tensor::Result<T>;
+
+const LINE_PLAN_CACHE_NAME: &str = "line-plans";
 
 fn checked_mul(name: &'static str, lhs: usize, rhs: usize) -> Result<usize> {
     lhs.checked_mul(rhs).ok_or_else(|| {
@@ -23,17 +33,6 @@ fn transformed_sorted(axes: &[usize]) -> Vec<usize> {
     sorted
 }
 
-/// Number of lines along `axis` for the transformed axes `sorted`.
-fn line_count(name: &'static str, shape: &[usize], sorted: &[usize], axis: usize) -> Result<usize> {
-    let mut count = 1usize;
-    for &other in sorted {
-        if other != axis {
-            count = checked_mul(name, count, shape[other])?;
-        }
-    }
-    Ok(count)
-}
-
 /// Validate the line indices of one named axis: strictly increasing and in
 /// range. Called on every build before the first write.
 pub(crate) fn validate_lines(
@@ -42,12 +41,16 @@ pub(crate) fn validate_lines(
     axes: &[usize],
     lines: &FftLines,
 ) -> Result<()> {
-    let sorted = transformed_sorted(axes);
     let named_axis = match lines.kind {
         FftLineKind::NonzeroInput => axes[0],
         FftLineKind::NeededOutput => axes[axes.len() - 1],
     };
-    let count = line_count(name, shape, &sorted, named_axis)?;
+    let mut count = 1usize;
+    for &axis in axes {
+        if axis != named_axis {
+            count = checked_mul(name, count, shape[axis])?;
+        }
+    }
     let mut previous = None;
     for &line in &lines.lines {
         if line >= count {
@@ -257,6 +260,130 @@ fn derive_adjacent(
         &mut selected_lines,
     );
     Ok(Some(selected_lines))
+}
+
+/// Cache key of a derived line plan. Stored with the plan so a hash collision
+/// can never reuse a plan built for another request.
+struct LinePlanKey {
+    shape: Vec<usize>,
+    axes: Vec<usize>,
+    dtype: DType,
+    kind: FftLineKind,
+    lines: Vec<usize>,
+}
+
+impl LinePlanKey {
+    fn new(shape: &[usize], axes: &[usize], dtype: DType, lines: &FftLines) -> Self {
+        Self {
+            shape: shape.to_vec(),
+            axes: axes.to_vec(),
+            dtype,
+            kind: lines.kind,
+            lines: lines.lines.clone(),
+        }
+    }
+
+    fn matches(&self, shape: &[usize], axes: &[usize], dtype: DType, lines: &FftLines) -> bool {
+        self.dtype == dtype
+            && self.kind == lines.kind
+            && self.shape == shape
+            && self.axes == axes
+            && self.lines == lines.lines
+    }
+}
+
+struct CachedLinePlan {
+    key: LinePlanKey,
+    plan: Arc<LinePlan>,
+}
+
+fn line_plan_cache_key(
+    shape: &[usize],
+    axes: &[usize],
+    dtype: DType,
+    lines: &FftLines,
+) -> ExtensionCacheKey {
+    let mut hasher = DefaultHasher::new();
+    shape.hash(&mut hasher);
+    axes.hash(&mut hasher);
+    dtype.hash(&mut hasher);
+    lines.kind.hash(&mut hasher);
+    lines.lines.hash(&mut hasher);
+    ExtensionCacheKey::new(
+        FFT_EXTENSION_FAMILY_ID,
+        LINE_PLAN_CACHE_NAME,
+        hasher.finish(),
+    )
+}
+
+fn cached_line_plan_retained_bytes(key: &LinePlanKey, plan: &LinePlan) -> usize {
+    // `CachedLinePlan` holds `LinePlanKey` inline, so its struct size is
+    // already counted below; only the key's heap buffers are added here.
+    let key_bytes = key
+        .shape
+        .capacity()
+        .saturating_mul(std::mem::size_of::<usize>())
+        .saturating_add(
+            key.axes
+                .capacity()
+                .saturating_mul(std::mem::size_of::<usize>()),
+        )
+        .saturating_add(
+            key.lines
+                .capacity()
+                .saturating_mul(std::mem::size_of::<usize>()),
+        );
+    let plan_bytes = std::mem::size_of::<LinePlan>()
+        .saturating_add(
+            plan.per_axis
+                .capacity()
+                .saturating_mul(std::mem::size_of::<Option<Vec<usize>>>()),
+        )
+        .saturating_add(
+            plan.per_axis
+                .iter()
+                .map(|lines| {
+                    lines.as_ref().map_or(0, |lines| {
+                        lines
+                            .capacity()
+                            .saturating_mul(std::mem::size_of::<usize>())
+                    })
+                })
+                .fold(0usize, usize::saturating_add),
+        );
+    std::mem::size_of::<CachedLinePlan>()
+        .saturating_add(key_bytes)
+        .saturating_add(plan_bytes)
+}
+
+/// Return the line plan for this request from `entries`, building and caching
+/// it on a miss. A hit allocates nothing.
+pub(crate) fn cached_line_plan(
+    entries: &mut ExtensionCacheStore,
+    name: &'static str,
+    shape: &[usize],
+    axes: &[usize],
+    dtype: DType,
+    lines: &FftLines,
+) -> Result<Arc<LinePlan>> {
+    let cache_key = line_plan_cache_key(shape, axes, dtype, lines);
+    if let Some(cached) = entries.get::<CachedLinePlan>(&cache_key) {
+        if cached.key.matches(shape, axes, dtype, lines) {
+            return Ok(Arc::clone(&cached.plan));
+        }
+    }
+    let plan = Arc::new(LinePlan::new(name, shape, axes, lines)?);
+    let key = LinePlanKey::new(shape, axes, dtype, lines);
+    let retained_bytes = cached_line_plan_retained_bytes(&key, &plan);
+    entries.put(
+        cache_key,
+        CachedLinePlan {
+            key,
+            plan: Arc::clone(&plan),
+        },
+        retained_bytes,
+    );
+    Ok(plan)
 }
 
 /// Selected physical lines of every executed axis.
@@ -535,6 +662,28 @@ mod tests {
             }
         }
         (selected.len() != lanes).then_some(selected)
+    }
+
+    #[test]
+    fn cached_line_plan_matches_direct_plan_on_miss_and_hit() {
+        use tenferro_runtime::ExtensionCacheSelector;
+
+        let shape = [3usize, 4, 5];
+        let axes = [1usize, 0, 2];
+        let lines = FftLines::needed_output(vec![0, 2, 5, 11]);
+        let direct = LinePlan::new("fft", &shape, &axes, &lines).unwrap();
+        let mut entries = ExtensionCacheStore::default();
+        let first =
+            cached_line_plan(&mut entries, "fft", &shape, &axes, DType::C64, &lines).unwrap();
+        assert_eq!(first.kind, direct.kind);
+        assert_eq!(first.per_axis, direct.per_axis);
+        let miss = entries.stats(ExtensionCacheSelector::All);
+        assert_eq!((miss.entries, miss.hits, miss.misses), (1, 0, 1));
+        let second =
+            cached_line_plan(&mut entries, "fft", &shape, &axes, DType::C64, &lines).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        let hit = entries.stats(ExtensionCacheSelector::All);
+        assert_eq!((hit.entries, hit.hits, hit.misses), (1, 1, 1));
     }
 
     #[test]

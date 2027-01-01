@@ -606,15 +606,16 @@ pub(crate) fn execute_in_place_axes(
         operation,
         FftOperation::C2cForward | FftOperation::C2cInverse
     ));
+    let dtype = data.dtype();
     let mut plans = ExtensionFftPlanCache::for_engine(store, session)?;
     let line_plan = lines
-        .map(|lines| lines::LinePlan::new(name, shape, axes, lines))
+        .map(|lines| plans.line_plan(name, shape, axes, dtype, lines))
         .transpose()?;
     macro_rules! run {
         ($values:expr) => {{
             let values = $values;
             if cfg!(debug_assertions) {
-                check_nonzero_input(name, &*values, shape, axes, line_plan.as_ref())?;
+                check_nonzero_input(name, &*values, shape, axes, line_plan.as_deref())?;
             }
             session.with_linalg_pool(|exec, buffers| {
                 for (index, &axis) in axes.iter().enumerate() {
