@@ -23,11 +23,18 @@ BASE_SHA = "b" * 40
 
 
 class DependabotSkipTests(unittest.TestCase):
-    def run_authorize(self, files, pr_fail=False, files_fail=False):
+    def run_authorize(
+        self,
+        files,
+        pr_fail=False,
+        files_fail=False,
+        files_fail_after_output=False,
+        author="dependabot[bot]",
+    ):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         script = step_script(job(workflow, "authorize"), "Check actor and PR source are allowed")
         pr = {
-            "user": {"login": "dependabot[bot]"},
+            "user": {"login": author},
             "head": {"repo": {"full_name": REPO}, "sha": HEAD_SHA},
             "base": {"sha": BASE_SHA},
             "state": "open",
@@ -44,10 +51,20 @@ class DependabotSkipTests(unittest.TestCase):
                 '  *"/pulls/42/files"*)\n'
                 '    if [ "${FAKE_FILES_FAIL:-0}" = 1 ]; then echo "HTTP 500" >&2; exit 1; fi\n'
                 '    printf "%s\\n" "${FAKE_FILES}"\n'
+                '    if [ "${FAKE_FILES_FAIL_AFTER_OUTPUT:-0}" = 1 ]; then echo "HTTP 500" >&2; exit 1; fi\n'
                 '    ;;\n'
                 '  *"/pulls/42"*)\n'
                 '    if [ "${FAKE_PR_FAIL:-0}" = 1 ]; then echo "HTTP 500" >&2; exit 1; fi\n'
                 '    printf "%s\\n" "${FAKE_PR_JSON}"\n'
+                '    ;;\n'
+                '  *"/collaborators/"*"/permission"*)\n'
+                '    printf "write\\n"\n'
+                '    ;;\n'
+                '  *"/orgs/tensor4all/members/"*)\n'
+                '    exit 0\n'
+                '    ;;\n'
+                '  *"/git/ref/pull/42/merge"*)\n'
+                '    printf "%s\\n" "' + HEAD_SHA + '"\n'
                 '    ;;\n'
                 '  *) echo "unexpected gh call: ${all}" >&2; exit 99 ;;\n'
                 'esac\n',
@@ -67,7 +84,7 @@ class DependabotSkipTests(unittest.TestCase):
                 "MANUAL_TENFERRO_REF": "",
                 "MANUAL_GATE_HEAD_SHA": "",
                 "MANUAL_APPROVED_HEAD_SHA": "",
-                "WORKFLOW_RUN_ACTOR": "dependabot[bot]",
+                "WORKFLOW_RUN_ACTOR": author,
                 "WORKFLOW_RUN_EVENT": "pull_request",
                 "WORKFLOW_RUN_PULL_REQUESTS": json.dumps(
                     [{"number": 42, "head": {"sha": HEAD_SHA}, "base": {"sha": BASE_SHA}}]
@@ -79,6 +96,7 @@ class DependabotSkipTests(unittest.TestCase):
                 "FAKE_FILES": "\n".join(files),
                 "FAKE_PR_FAIL": "1" if pr_fail else "0",
                 "FAKE_FILES_FAIL": "1" if files_fail else "0",
+                "FAKE_FILES_FAIL_AFTER_OUTPUT": "1" if files_fail_after_output else "0",
             }
             run = subprocess.run(
                 ["bash", "-c", script],
@@ -115,6 +133,17 @@ class DependabotSkipTests(unittest.TestCase):
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
         self.assertIn("not trusted to launch RunPod CI", run.stdout)
         self.assertNotIn("run_gpu=false", outputs)
+
+    def test_partial_changed_files_failure_is_refused(self) -> None:
+        run, outputs = self.run_authorize(["README.md"], files_fail_after_output=True)
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn("not trusted to launch RunPod CI", run.stdout)
+        self.assertNotIn("run_gpu=false", outputs)
+
+    def test_trusted_author_failed_changed_files_lookup_fails(self) -> None:
+        run, outputs = self.run_authorize(["README.md"], author="alice", files_fail=True)
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertFalse(any(line.startswith("run_gpu=") for line in outputs))
 
 
 if __name__ == "__main__":

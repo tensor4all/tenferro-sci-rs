@@ -378,7 +378,7 @@ jobs:
             local changed_paths=/tmp/runpod-pr-changed-paths.txt
             gh api --paginate \
               "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}/files?per_page=100" \
-              --jq '.[].filename' > "${changed_paths}"
+              --jq '.[].filename' > "${changed_paths}" || return 1
             local policy_args=()
             while IFS= read -r path; do
               if [ -n "${path}" ]; then
@@ -394,7 +394,7 @@ jobs:
                 origin "${base_sha}" "${head_sha}"; then
                 policy_args+=(--base "${base_sha}" --head "${head_sha}")
               else
-                echo "::warning::Could not fetch PR endpoints; classifying by path only."
+                echo "::warning::Could not fetch PR endpoints; classifying by path only." >&2
               fi
             fi
             GITHUB_OUTPUT= python3 scripts/ci/change_policy.py "${policy_args[@]}"
