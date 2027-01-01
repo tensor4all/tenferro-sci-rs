@@ -443,6 +443,62 @@ fn parallel_selected_lines_with_remainder_job_match_the_full_transform() {
 }
 
 #[test]
+fn parallel_small_selected_work_is_bit_identical_across_threads_and_matches_full() {
+    // 27^3 with 4 bands: 85 selected sticks and 297 derived slabs, so both
+    // selected axes stay below the full-box parallel grain but above the
+    // selected-work grain.
+    let bands = 4usize;
+    let count = 27 * 27 * 27 * bands;
+    let mut sticks = Vec::new();
+    for row in 0..11 {
+        let i2 = 8 + row;
+        let width = if row < 8 { 8 } else { 7 };
+        let start = (27 - width) / 2;
+        for i1 in start..start + width {
+            sticks.push(i1 + 27 * i2);
+        }
+    }
+    sticks.sort_unstable();
+    let mut sparse = vec![c(0.0, 0.0); count];
+    for band in 0..bands {
+        for (ordinal, &stick) in sticks.iter().enumerate() {
+            for i0 in 0..27 {
+                let index = i0 + 27 * stick + 27 * 27 * 27 * band;
+                sparse[index] = c(
+                    i0 as f64 + 0.5 + ordinal as f64,
+                    band as f64 - 0.25 * i0 as f64,
+                );
+            }
+        }
+    }
+    let options = FftnOptions::default()
+        .axes(vec![0, 1, 2])
+        .lines(Some(FftLines::nonzero_input(sticks)));
+    let full_options = FftnOptions::default().axes(vec![0, 1, 2]);
+    let tensor_shape = vec![27, 27, 27, bands];
+    let run = |engine: &mut CpuEngine| {
+        let mut tensor = Tensor::from_vec_col_major(tensor_shape.clone(), sparse.clone()).unwrap();
+        FftExecutor::default()
+            .ifftn_in_place(TensorWrite::from_tensor(&mut tensor), &options, engine)
+            .unwrap();
+        tensor.as_slice::<Complex64>().unwrap().to_vec()
+    };
+    let serial = run(&mut CpuEngine::serial());
+    let mut parallel_engine =
+        CpuEngine::new(tenferro_cpu::Pool::builder().threads(4).build().unwrap());
+    let parallel = run(&mut parallel_engine);
+    for (index, (a, b)) in serial.iter().zip(&parallel).enumerate() {
+        assert_eq!(
+            (a.re.to_bits(), a.im.to_bits()),
+            (b.re.to_bits(), b.im.to_bits()),
+            "element {index}: {a} != {b}"
+        );
+    }
+    let full = run_n(&sparse, &tensor_shape, &full_options, true);
+    assert_close(&serial, &full, 1e-12);
+}
+
+#[test]
 fn needed_output_with_batch_axis_and_negative_axes_matches_full() {
     let shape = [5usize, 2, 6, 4];
     let [n0, _, n1, n2] = shape;

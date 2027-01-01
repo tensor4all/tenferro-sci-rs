@@ -73,6 +73,20 @@ fn impulse_reference_covers_borrowed_and_consuming_lane_modes() {
 }
 
 #[test]
+fn selected_small_work_splits_lanes_before_the_full_box_threshold() {
+    let pool = tenferro_cpu::Pool::builder().threads(4).build().unwrap();
+    let exec = Exec::new(&pool, 4).unwrap();
+    let mut plans = FftPlanCache::default();
+    // 27^3, 4 bands, axis 0: 85 * 4 selected lines of length 27.
+    let selected_work = 85 * 4 * 27;
+    assert!(selected_work < MIN_PARALLEL_ELEMENTS);
+    let (jobs, _) = lane_parallelism(&mut plans, 85 * 4, selected_work, true, &exec);
+    assert_eq!(jobs, 4);
+    let (jobs, _) = lane_parallelism(&mut plans, 85 * 4, selected_work, false, &exec);
+    assert_eq!(jobs, 1);
+}
+
+#[test]
 fn checked_lane_boundary_rejects_mismatched_spans_and_overflow_before_writes() {
     // A real pool: eight lanes fork over an eight-slot token.
     let pool = tenferro_cpu::Pool::builder().threads(8).build().unwrap();

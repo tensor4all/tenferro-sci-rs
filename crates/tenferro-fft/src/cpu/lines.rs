@@ -100,15 +100,91 @@ impl LineLayout {
             count: stride,
         })
     }
+}
 
-    /// Coordinate along `other_axis` of the line with this index.
-    fn coordinate(&self, line: usize, other_axis: usize) -> usize {
-        for &(axis, stride, extent) in &self.entries {
-            if axis == other_axis {
-                return (line / stride) % extent;
+/// Project the selected lines of `from` onto the common axes, returning a mask
+/// over the common-coordinate space.
+fn projected_coordinates(
+    from: &LineLayout,
+    selected: &[usize],
+    common: &[(usize, usize)],
+    common_count: usize,
+) -> Vec<u8> {
+    let mut projected = vec![0u8; common_count];
+    let slots: Vec<(usize, usize, usize)> = common
+        .iter()
+        .map(|&(axis, projected_stride)| {
+            let &(_, entry_stride, extent) = from
+                .entries
+                .iter()
+                .find(|&&(entry_axis, _, _)| entry_axis == axis)
+                .expect("a common axis is present in both line layouts");
+            (entry_stride, extent, projected_stride)
+        })
+        .collect();
+    for &line in selected {
+        let mut index = 0usize;
+        for &(entry_stride, extent, projected_stride) in &slots {
+            index += ((line / entry_stride) % extent) * projected_stride;
+        }
+        projected[index] = 1;
+    }
+    projected
+}
+
+/// Collect the `to` issue lines selected by `projected`, in ascending order.
+#[allow(clippy::too_many_arguments)]
+fn collect_selected_lines(
+    entries: &[(usize, usize, usize)],
+    projected_strides: &[Option<usize>],
+    common_below: &[bool],
+    projected: &[u8],
+    index: usize,
+    line: usize,
+    projected_index: usize,
+    selected: &mut Vec<usize>,
+) {
+    if index == 0 {
+        if projected[projected_index] != 0 {
+            selected.push(line);
+        }
+        return;
+    }
+    let entry = index - 1;
+    let &(_, line_stride, extent) = &entries[entry];
+    match projected_strides[entry] {
+        Some(projected_stride) => {
+            for coordinate in 0..extent {
+                let next_projected = projected_index + coordinate * projected_stride;
+                if !common_below[entry] && projected[next_projected] == 0 {
+                    continue;
+                }
+                collect_selected_lines(
+                    entries,
+                    projected_strides,
+                    common_below,
+                    projected,
+                    entry,
+                    line + coordinate * line_stride,
+                    next_projected,
+                    selected,
+                );
             }
         }
-        unreachable!("a common axis is present in both line layouts")
+        None => {
+            for coordinate in 0..extent {
+                collect_selected_lines(
+                    entries,
+                    projected_strides,
+                    common_below,
+                    projected,
+                    entry,
+                    line + coordinate * line_stride,
+                    projected_index,
+                    selected,
+                );
+            }
+        }
     }
 }
 
@@ -120,9 +196,15 @@ fn derive_adjacent(
     shape: &[usize],
     sorted: &[usize],
     from: &LineLayout,
-    from_mask: &[bool],
+    selected: Option<&[usize]>,
     to: &LineLayout,
-) -> Result<Vec<bool>> {
+) -> Result<Option<Vec<usize>>> {
+    let Some(selected) = selected else {
+        return Ok(None);
+    };
+    if selected.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
     let mut common = Vec::with_capacity(sorted.len().saturating_sub(2));
     let mut stride = 1usize;
     for &axis in sorted {
@@ -133,26 +215,48 @@ fn derive_adjacent(
         stride = checked_mul(name, stride, shape[axis])?;
     }
     let common_count = stride;
-    let mut projected = vec![false; common_count];
-    for (line, &selected) in from_mask.iter().enumerate() {
-        if !selected {
-            continue;
-        }
-        let mut index = 0usize;
-        for &(axis, stride) in &common {
-            index += from.coordinate(line, axis) * stride;
-        }
-        projected[index] = true;
+    let projected = projected_coordinates(from, selected, &common, common_count);
+    let active = projected.iter().filter(|&&value| value != 0).count();
+    if active == common_count {
+        return Ok(None);
     }
-    let mut to_mask = vec![false; to.count];
-    for (line, slot) in to_mask.iter_mut().enumerate() {
-        let mut index = 0usize;
-        for &(axis, stride) in &common {
-            index += to.coordinate(line, axis) * stride;
+    let mut projected_strides = Vec::with_capacity(to.entries.len());
+    for &(axis, _, _) in &to.entries {
+        if axis == from.axis {
+            projected_strides.push(None);
+        } else {
+            let &(_, projected_stride) = common
+                .iter()
+                .find(|&&(common_axis, _)| common_axis == axis)
+                .expect("a common axis is present in both line layouts");
+            projected_strides.push(Some(projected_stride));
         }
-        *slot = projected[index];
     }
-    Ok(to_mask)
+    let mut common_below = vec![false; to.entries.len()];
+    let mut seen_common = false;
+    for (slot, projected_stride) in projected_strides.iter().enumerate() {
+        common_below[slot] = seen_common;
+        if projected_stride.is_some() {
+            seen_common = true;
+        }
+    }
+    let from_extent = to
+        .entries
+        .iter()
+        .find(|&&(axis, _, _)| axis == from.axis)
+        .map_or(1, |&(_, _, extent)| extent);
+    let mut selected_lines = Vec::with_capacity(active * from_extent);
+    collect_selected_lines(
+        &to.entries,
+        &projected_strides,
+        &common_below,
+        &projected,
+        to.entries.len(),
+        0,
+        0,
+        &mut selected_lines,
+    );
+    Ok(Some(selected_lines))
 }
 
 /// Selected physical lines of every executed axis.
@@ -181,47 +285,41 @@ impl LinePlan {
             .map(|&axis| LineLayout::new(name, shape, &sorted, axis))
             .collect::<Result<_>>()?;
         let count = layouts.len();
-        let mut masks = vec![Vec::new(); count];
+        let mut issue_lists: Vec<Option<Vec<usize>>> = vec![None; count];
         match lines.kind {
             FftLineKind::NonzeroInput => {
-                let mut mask = vec![false; layouts[0].count];
-                for &line in &lines.lines {
-                    mask[line] = true;
-                }
-                masks[0] = mask;
+                issue_lists[0] =
+                    (lines.lines.len() != layouts[0].count).then(|| lines.lines.clone());
                 for index in 1..count {
-                    masks[index] = derive_adjacent(
+                    issue_lists[index] = derive_adjacent(
                         name,
                         shape,
                         &sorted,
                         &layouts[index - 1],
-                        &masks[index - 1],
+                        issue_lists[index - 1].as_deref(),
                         &layouts[index],
                     )?;
                 }
             }
             FftLineKind::NeededOutput => {
                 let last = count - 1;
-                let mut mask = vec![false; layouts[last].count];
-                for &line in &lines.lines {
-                    mask[line] = true;
-                }
-                masks[last] = mask;
+                issue_lists[last] =
+                    (lines.lines.len() != layouts[last].count).then(|| lines.lines.clone());
                 for index in (0..last).rev() {
-                    masks[index] = derive_adjacent(
+                    issue_lists[index] = derive_adjacent(
                         name,
                         shape,
                         &sorted,
                         &layouts[index + 1],
-                        &masks[index + 1],
+                        issue_lists[index + 1].as_deref(),
                         &layouts[index],
                     )?;
                 }
             }
         }
         let mut per_axis = Vec::with_capacity(count);
-        for (layout, mask) in layouts.iter().zip(&masks) {
-            per_axis.push(physical_lines(name, shape, layout, mask)?);
+        for (layout, issue_lines) in layouts.iter().zip(&issue_lists) {
+            per_axis.push(physical_lines(name, shape, layout, issue_lines.as_deref())?);
         }
         Ok(Self {
             kind: lines.kind,
@@ -286,13 +384,13 @@ fn collect_physical_lines(
     }
 }
 
-/// Expand a mask over issue line indices (transformed axes only) into physical
+/// Expand selected issue line indices (transformed axes only) into physical
 /// line indices of the full buffer (all other axes, including batch axes).
 fn physical_lines(
     name: &'static str,
     shape: &[usize],
     layout: &LineLayout,
-    mask: &[bool],
+    issue_lines: Option<&[usize]>,
 ) -> Result<Option<Vec<usize>>> {
     let rank = shape.len();
     let axis = layout.axis;
@@ -308,29 +406,79 @@ fn physical_lines(
     if lanes == 0 {
         return Ok(None);
     }
-    let selected_count = mask.iter().filter(|&&selected| selected).count();
-    if selected_count == 0 {
+    let Some(issue_lines) = issue_lines else {
+        return Ok(None);
+    };
+    if issue_lines.is_empty() {
         return Ok(Some(Vec::new()));
     }
-    if selected_count == mask.len() {
+    if issue_lines.len() == layout.count {
         return Ok(None);
     }
-    let batch_lanes = lanes / mask.len();
-    let mut selected = Vec::with_capacity(batch_lanes * selected_count);
+    let batch_lanes = lanes / layout.count;
+    let mut selected = Vec::with_capacity(batch_lanes * issue_lines.len());
     if batch_lanes == 1 {
         // Without batch axes the physical line index is the issue index.
-        selected.extend(
-            mask.iter()
-                .enumerate()
-                .filter_map(|(line, &on)| on.then_some(line)),
-        );
+        selected.extend_from_slice(issue_lines);
         return Ok(Some(selected));
     }
-    let mut mask_prefix = Vec::with_capacity(mask.len() + 1);
+    // When every batch axis is above every transformed axis, a selected issue
+    // line is the physical line at batch coordinate zero, and each batch
+    // coordinate adds a multiple of the issue-line count. Expand directly
+    // instead of walking every physical line.
+    let max_transformed = layout.entries.last().map_or(0, |&(axis, _, _)| axis);
+    let mut fast = true;
+    let mut entry_index = 0usize;
+    for other in 0..rank {
+        if other == axis {
+            continue;
+        }
+        if entry_index < layout.entries.len() && layout.entries[entry_index].0 == other {
+            entry_index += 1;
+        } else if other < max_transformed {
+            fast = false;
+            break;
+        }
+    }
+    if fast {
+        let mut batch_axes = Vec::with_capacity(rank - layout.entries.len() - 1);
+        let mut entry_index = 0usize;
+        for other in 0..rank {
+            if other == axis {
+                continue;
+            }
+            if entry_index < layout.entries.len() && layout.entries[entry_index].0 == other {
+                entry_index += 1;
+            } else {
+                batch_axes.push(other);
+            }
+        }
+        let mut coords = vec![0usize; batch_axes.len()];
+        let mut offset = 0usize;
+        for _ in 0..batch_lanes {
+            selected.extend(issue_lines.iter().map(|&base| base + offset));
+            for (coordinate, &other) in coords.iter_mut().zip(&batch_axes) {
+                *coordinate += 1;
+                let stride = full_strides[other];
+                offset += stride;
+                if *coordinate < shape[other] {
+                    break;
+                }
+                *coordinate = 0;
+                offset -= stride * shape[other];
+            }
+        }
+        return Ok(Some(selected));
+    }
+    let mut mask_prefix = Vec::with_capacity(layout.count + 1);
     mask_prefix.push(0);
     let mut count = 0usize;
-    for &on in mask {
-        count += usize::from(on);
+    let mut selected_index = 0usize;
+    for line in 0..layout.count {
+        if issue_lines.get(selected_index) == Some(&line) {
+            selected_index += 1;
+            count += 1;
+        }
         mask_prefix.push(count);
     }
     let mut steps = Vec::with_capacity(rank.saturating_sub(1));
@@ -362,7 +510,7 @@ mod tests {
     fn naive_physical_lines(
         shape: &[usize],
         layout: &LineLayout,
-        mask: &[bool],
+        mask: &[u8],
     ) -> Option<Vec<usize>> {
         let rank = shape.len();
         let axis = layout.axis;
@@ -382,7 +530,7 @@ mod tests {
                 let coordinate = (line / full_strides[other]) % extent;
                 issue_index += coordinate * issue_stride;
             }
-            if mask[issue_index] {
+            if mask[issue_index] != 0 {
                 selected.push(line);
             }
         }
@@ -404,17 +552,23 @@ mod tests {
             for &axis in sorted {
                 let layout = LineLayout::new("fft", shape, sorted, axis).unwrap();
                 for pattern in 0..5 {
-                    let mask: Vec<bool> = (0..layout.count)
+                    let mask: Vec<u8> = (0..layout.count)
                         .map(|line| match pattern {
-                            0 => false,
-                            1 => true,
-                            2 => line % 3 == 1,
-                            3 => line < layout.count / 2,
-                            _ => line == layout.count / 2,
+                            0 => 0,
+                            1 => 1,
+                            2 => u8::from(line % 3 == 1),
+                            3 => u8::from(line < layout.count / 2),
+                            _ => u8::from(line == layout.count / 2),
                         })
                         .collect();
+                    let issue_lines: Vec<usize> = mask
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(line, &on)| (on != 0).then_some(line))
+                        .collect();
+                    let issue_lines = (issue_lines.len() != mask.len()).then_some(issue_lines);
                     assert_eq!(
-                        physical_lines("fft", shape, &layout, &mask).unwrap(),
+                        physical_lines("fft", shape, &layout, issue_lines.as_deref()).unwrap(),
                         naive_physical_lines(shape, &layout, &mask),
                         "shape={shape:?} sorted={sorted:?} axis={axis} pattern={pattern}"
                     );

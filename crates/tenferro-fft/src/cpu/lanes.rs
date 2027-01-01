@@ -159,6 +159,12 @@ impl<T> Output<'_, T> {
 // Below this grain spawning jobs costs more than the representative small FFTs.
 pub(super) const MIN_PARALLEL_ELEMENTS: usize = 32 * 1024;
 
+// A line-selected axis runs the same per-lane transforms as the full box over
+// only the selected lines. Its output can be far below the full-box grain while
+// still paying the fork cost once; the measured sweep of 27^3 with 2-16 bands
+// and 132^3 places the knee at 2048 selected elements.
+const MIN_PARALLEL_SELECTED_ELEMENTS: usize = 2048;
+
 // L1-friendly working set (in complex elements) for scaling contiguous
 // batches and transforming pairs of adjacent strided lines in place.
 const IN_PLACE_BLOCK_ELEMENTS: usize = 2048;
@@ -273,6 +279,7 @@ pub(super) fn lane_parallelism(
     _plans: &mut (impl FftPlanProvider + ?Sized),
     lanes: usize,
     output_len: usize,
+    selected: bool,
     exec: &Exec<'_>,
 ) -> (usize, bool) {
     #[cfg(feature = "fftw")]
@@ -283,7 +290,12 @@ pub(super) fn lane_parallelism(
     let threaded = false;
     let threaded = threaded && !(exec.is_serial() && exec.carries_team());
     let budget = exec.budget().get();
-    let lane_jobs = if output_len < MIN_PARALLEL_ELEMENTS {
+    let min_elements = if selected {
+        MIN_PARALLEL_SELECTED_ELEMENTS
+    } else {
+        MIN_PARALLEL_ELEMENTS
+    };
+    let lane_jobs = if output_len < min_elements {
         1
     } else {
         budget.min(lanes)
@@ -386,7 +398,13 @@ where
     let work_output_len =
         selected.map_or(output_len, |lines| lines.len().saturating_mul(out_axis_len));
     #[cfg_attr(not(feature = "fftw"), allow(unused_variables))]
-    let (jobs, fftw_threads) = lane_parallelism(plans, work_lanes, work_output_len, &exec);
+    let (jobs, fftw_threads) = lane_parallelism(
+        plans,
+        work_lanes,
+        work_output_len,
+        selected.is_some(),
+        &exec,
+    );
     let scale = scale_for::<T>(norm, operation.is_forward(), fft_len)?;
     // Every lane here is a full complex transform, including the mirrored
     // spectrum of `C2r`, so FFTW needs a c2c plan in the operation's direction.
@@ -894,7 +912,7 @@ where
         return Ok(());
     }
     #[cfg_attr(not(feature = "fftw"), allow(unused_variables))]
-    let (jobs, fftw_threads) = lane_parallelism(plans, lanes, output_len, &exec);
+    let (jobs, fftw_threads) = lane_parallelism(plans, lanes, output_len, false, &exec);
     #[cfg(feature = "fftw")]
     let fftw = plans
         .fftw()
