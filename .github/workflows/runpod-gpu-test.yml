@@ -729,7 +729,7 @@ jobs:
 
       - name: Wait for prerequisite checks
         if: github.event_name == 'workflow_run'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             // Lint is the start gate for every hosted preparation job
