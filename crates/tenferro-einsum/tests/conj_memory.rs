@@ -508,3 +508,53 @@ fn conjugated_binary_einsum_into_uses_fast_ascii_path_without_planning_allocatio
         }
     }
 }
+
+#[test]
+fn plain_swapped_output_einsum_into_stays_on_fast_ascii_path() {
+    let _serial = SERIAL.lock().expect("serial test lock");
+    warm_this_thread();
+
+    // Swapped exact output order: ij,jk->ki lowers via Swapped dot_general
+    // (rhs[j, k], lhs[i, j] -> out[k, i]) directly through try_einsum_into_fast_ascii.
+    let lhs = c64_tensor(&[12, 400], 3);
+    let rhs = c64_tensor(&[400, 4], 4);
+    let operand_bytes = 400 * 4 * std::mem::size_of::<Complex64>();
+    let mut out = Tensor::from_vec_col_major(vec![4, 12], vec![Complex64::new(0.0, 0.0); 4 * 12])
+        .expect("out tensor");
+
+    let mut engine = CpuEngine::serial();
+    let plain = EinsumOptions::default();
+    // Warm the contraction plan for ij,jk->ki.
+    [&lhs, &rhs]
+        .einsum_into("ij,jk->ki", &plain, &mut engine, Dest::overwrite(&mut out))
+        .expect("warm ij,jk->ki");
+
+    engine.reset_buffer_pool();
+    let (_, owned_stats) = measure(|| {
+        [&lhs, &rhs]
+            .einsum_into("ij,jk->ki", &plain, &mut engine, Dest::overwrite(&mut out))
+            .expect("plain ij,jk->ki owned")
+    });
+    println!("ij,jk->ki plain owned overwrite: {owned_stats:?}");
+
+    let lhs_read = TensorRead::from_tensor(&lhs);
+    let rhs_read = TensorRead::from_tensor(&rhs);
+    engine.reset_buffer_pool();
+    let (_, read_stats) = measure(|| {
+        [lhs_read.clone(), rhs_read.clone()]
+            .einsum_into("ij,jk->ki", &plain, &mut engine, Dest::overwrite(&mut out))
+            .expect("plain ij,jk->ki read")
+    });
+    println!("ij,jk->ki plain read overwrite: {read_stats:?}");
+
+    for (label, stats) in [("owned", owned_stats), ("read", read_stats)] {
+        assert!(
+            stats.allocs <= 2,
+            "ij,jk->ki plain {label} overwrite should stay on fast ASCII path: {stats:?}"
+        );
+        assert!(
+            stats.bytes < operand_bytes,
+            "ij,jk->ki plain {label} overwrite allocated an operand-sized buffer: {stats:?}"
+        );
+    }
+}
