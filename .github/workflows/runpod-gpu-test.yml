@@ -82,6 +82,7 @@ run-name: "${{ inputs.approved_head_sha && format('Fork PR GPU approval #{0} @ {
 #     (scripts/ci/runpod_trust.py, workflow token only; a failed lookup is
 #     never authorization). Fork PRs are still rejected on `workflow_run`.
 #     This author check is a trust check, not an approval of the PR's code.
+#   * A `dependabot[bot]` PR on `workflow_run` is skipped with a notice and `run_gpu=false` only when trusted main code (`scripts/ci/change_policy.py` on its changed paths from the GitHub API) classifies it as needing no GPU lane; it is never added to the trusted set, and any lookup failure or GPU-lane need is refused as today.
 #   * A `workflow_run` whose PR had already merged or closed when GitHub
 #     created the triggering `pull_request` run (#3076) authorizes nothing:
 #     the open-PR lookup finds none, and one closed PR at exactly
@@ -318,6 +319,13 @@ jobs:
             python3 scripts/ci/runpod_dispatch_actor.py <<<"${facts}"
           }
 
+          refuse_untrusted() {
+            local login="$1"
+            local role="$2"
+            echo "::error::${role} ${login} is not trusted to launch RunPod CI without manual approval (needs write/maintain/admin role or tensor4all org membership)."
+            exit 1
+          }
+
           # workflow_run only: the PR author and the source actor are
           # authorized by scripts/ci/runpod_trust.py (admin/maintain/write role
           # or tensor4all org membership, read with the workflow token). Any
@@ -328,8 +336,7 @@ jobs:
             local login="$1"
             local role="$2"
             if ! python3 scripts/ci/runpod_trust.py "${GITHUB_REPOSITORY}" "${login}"; then
-              echo "::error::${role} ${login} is not trusted to launch RunPod CI without manual approval (needs write/maintain/admin role or tensor4all org membership)."
-              exit 1
+              refuse_untrusted "${login}" "${role}"
             fi
           }
 
@@ -361,15 +368,17 @@ jobs:
             exit 0
           }
 
-          classify_pr_paths() {
+          # Classify the PR's changed paths with trusted main code. The paths
+          # come from the GitHub API and change_policy.py runs with
+          # GITHUB_OUTPUT unset so the caller decides what to publish.
+          pr_path_policy() {
             local pr_number="$1"
             local base_sha="${2:-}"
             local head_sha="${3:-}"
-            local fork_pr="${4:-false}"
             local changed_paths=/tmp/runpod-pr-changed-paths.txt
             gh api --paginate \
               "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}/files?per_page=100" \
-              --jq '.[].filename' > "${changed_paths}"
+              --jq '.[].filename' > "${changed_paths}" || return 1
             local policy_args=()
             while IFS= read -r path; do
               if [ -n "${path}" ]; then
@@ -385,10 +394,20 @@ jobs:
                 origin "${base_sha}" "${head_sha}"; then
                 policy_args+=(--base "${base_sha}" --head "${head_sha}")
               else
-                echo "::warning::Could not fetch PR endpoints; classifying by path only."
+                echo "::warning::Could not fetch PR endpoints; classifying by path only." >&2
               fi
             fi
-            python3 scripts/ci/change_policy.py "${policy_args[@]}"
+            GITHUB_OUTPUT= python3 scripts/ci/change_policy.py "${policy_args[@]}"
+          }
+
+          classify_pr_paths() {
+            local pr_number="$1"
+            local base_sha="${2:-}"
+            local head_sha="${3:-}"
+            local fork_pr="${4:-false}"
+            local policy_json
+            policy_json="$(pr_path_policy "${pr_number}" "${base_sha}" "${head_sha}")"
+            jq -r '"run_gpu=\(.run_gpu)\nreason=\(.reason)"' <<<"${policy_json}" >> "${GITHUB_OUTPUT}"
 
             # A labelled PR takes its CI GPU gate from a maintainer's local GPU
             # run on its head, published by local-gpu-gate.yml
@@ -495,6 +514,25 @@ jobs:
               fi
               fork_pr=true
               echo "PR #${pr_number} is a fork PR (${pr_head_repo} -> ${GITHUB_REPOSITORY}); checking org membership."
+            fi
+
+            # A dependabot[bot] PR that trusted main code classifies as needing
+            # no GPU lane is skipped with a notice and run_gpu=false. The login
+            # is the PR author from the GitHub API, never the event payload or
+            # PR content; dependabot is not added to any trusted set, and a
+            # GPU-lane need or any failed lookup is refused below as before.
+            if [ "${pr_author}" = "dependabot[bot]" ]; then
+              if policy_json="$(pr_path_policy "${pr_number}" "${pr_base_sha}" "${pr_head_sha}")" \
+                && [ "$(jq -r '.run_gpu' <<<"${policy_json}")" = "false" ]; then
+                echo "::notice::PR #${pr_number} by dependabot[bot] needs no GPU lane (${policy_json}); skipping RunPod (run_gpu=false, no CI GPU gate publication)."
+                {
+                  echo "run_gpu=false"
+                  echo "reason=$(jq -r '.reason' <<<"${policy_json}")"
+                  echo "local_gpu_validation=false"
+                } >> "${GITHUB_OUTPUT}"
+                exit 0
+              fi
+              refuse_untrusted "${pr_author}" "PR author"
             fi
 
             if [ "${fork_pr}" = true ]; then
