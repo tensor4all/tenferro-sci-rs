@@ -201,41 +201,73 @@ fn multi_axis_in_place_allocates_no_grid_sized_buffer() {
 /// nothing once warm, on serial and threaded engines and for both line kinds.
 fn check_line_selective_allocations(engines: &mut [CpuEngine]) {
     let shape = [64usize, 32, 32];
+    let [n0, n1, _] = shape;
     let count: usize = shape.iter().product();
     let dense: Vec<Complex64> = (0..count)
         .map(|i| Complex64::new((i % 17) as f64, (i % 5) as f64))
         .collect();
-    let needed_lines: Vec<usize> = (0..1024).collect();
-    for (width, engine) in engines.iter_mut().enumerate() {
-        let options = FftnOptions::default()
-            .axes(vec![0, 1, 2])
-            .lines(Some(FftLines::needed_output(needed_lines.clone())));
-        let mut storage = dense.clone();
-        let mut executor = FftExecutor::default();
-        let call = |executor: &mut FftExecutor,
-                    storage: &mut [Complex64],
-                    engine: &mut CpuEngine| {
-            let view = TypedTensorViewMut::from_slice(shape, [1, 64, 2048], 0, storage).unwrap();
-            executor
-                .fftn_in_place(
-                    TypedTensorWrite::from_view(view).into_tensor_write(),
-                    &options,
-                    engine,
-                )
-                .unwrap();
-        };
-        for _ in 0..2 {
-            call(&mut executor, &mut storage, engine);
+    // These lists project onto proper subsets of the remaining axes, so every
+    // executed axis derives a nontrivial selected-line list.
+    let needed_lines: Vec<usize> = (0..8)
+        .flat_map(|i1| (0..8).map(move |i0| i0 + n0 * i1))
+        .collect();
+    let nonzero_lines: Vec<usize> = (0..8)
+        .flat_map(|i2| (0..8).map(move |i1| i1 + n1 * i2))
+        .collect();
+    let mut sparse = vec![Complex64::new(0.0, 0.0); count];
+    for &line in &nonzero_lines {
+        for i0 in 0..n0 {
+            let index = i0 + n0 * line;
+            sparse[index] = dense[index];
         }
-        let (warm_count, warm_bytes, _) = measure(|| {
-            for _ in 0..4 {
+    }
+    for (width, engine) in engines.iter_mut().enumerate() {
+        let cases: [(&str, &[Complex64], FftnOptions, bool); 2] = [
+            (
+                "needed_output",
+                &dense,
+                FftnOptions::default()
+                    .axes(vec![0isize, 1, 2])
+                    .lines(Some(FftLines::needed_output(needed_lines.clone()))),
+                false,
+            ),
+            (
+                "nonzero_input",
+                &sparse,
+                FftnOptions::default()
+                    .axes(vec![0isize, 1, 2])
+                    .lines(Some(FftLines::nonzero_input(nonzero_lines.clone()))),
+                true,
+            ),
+        ];
+        for (label, initial, options, inverse) in cases {
+            let mut storage = initial.to_vec();
+            let mut executor = FftExecutor::default();
+            let call =
+                |executor: &mut FftExecutor, storage: &mut [Complex64], engine: &mut CpuEngine| {
+                    storage.copy_from_slice(initial);
+                    let view =
+                        TypedTensorViewMut::from_slice(shape, [1, 64, 2048], 0, storage).unwrap();
+                    let data = TypedTensorWrite::from_view(view).into_tensor_write();
+                    if inverse {
+                        executor.ifftn_in_place(data, &options, engine).unwrap();
+                    } else {
+                        executor.fftn_in_place(data, &options, engine).unwrap();
+                    }
+                };
+            for _ in 0..2 {
                 call(&mut executor, &mut storage, engine);
             }
-        });
-        assert_eq!(
-            warm_count, 0,
-            "engine {width}: warmed line-selective FFT allocated {warm_count} times ({warm_bytes} B)"
-        );
+            let (warm_count, warm_bytes, _) = measure(|| {
+                for _ in 0..4 {
+                    call(&mut executor, &mut storage, engine);
+                }
+            });
+            assert_eq!(
+                warm_count, 0,
+                "engine {width}, {label}: warmed line-selective FFT allocated {warm_count} times ({warm_bytes} B)"
+            );
+        }
     }
 
     // Small serial shape: both line kinds, and the second and later calls with

@@ -69,14 +69,14 @@ pub const fn fft_plan_cache_selector() -> ExtensionCacheSelector {
 /// cache-owned `Arc` handle; allocations opaque to RustFFT are excluded.
 /// FFTW plans use the same cache under the private `fftw-plans` namespace and
 /// are charged the same way, so FFTW's internal plan memory is also excluded.
-/// In-place line-selective C2C calls retain their derived line plans under the
-/// private `line-plans` namespace with the same entry and byte limits.
 /// The byte limit therefore does not bound memory held inside either
 /// provider's plans; the entry limit bounds how many plans are retained.
 /// The private `into-schedules` namespace accounts for owned request/spec
-/// metadata and logical intermediate tensor bytes. These namespaces share the
-/// default 64-entry and 64-MiB limits, configurable through [`Self::set_limits`],
-/// cleared through [`Self::clear`] and reported by [`Self::stats`].
+/// metadata and logical intermediate tensor bytes, and in-place line-selective
+/// C2C calls retain their derived line plans under the private `line-plans`
+/// namespace. These namespaces share the default 64-entry and 64-MiB limits,
+/// configurable through [`Self::set_limits`], cleared through [`Self::clear`]
+/// and reported by [`Self::stats`].
 ///
 /// # Examples
 ///

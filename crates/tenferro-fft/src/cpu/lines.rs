@@ -317,12 +317,12 @@ fn line_plan_cache_key(
 }
 
 fn cached_line_plan_retained_bytes(key: &LinePlanKey, plan: &LinePlan) -> usize {
-    let key_bytes = std::mem::size_of::<LinePlanKey>()
-        .saturating_add(
-            key.shape
-                .capacity()
-                .saturating_mul(std::mem::size_of::<usize>()),
-        )
+    // `CachedLinePlan` holds `LinePlanKey` inline, so its struct size is
+    // already counted below; only the key's heap buffers are added here.
+    let key_bytes = key
+        .shape
+        .capacity()
+        .saturating_mul(std::mem::size_of::<usize>())
         .saturating_add(
             key.axes
                 .capacity()
@@ -662,6 +662,28 @@ mod tests {
             }
         }
         (selected.len() != lanes).then_some(selected)
+    }
+
+    #[test]
+    fn cached_line_plan_matches_direct_plan_on_miss_and_hit() {
+        use tenferro_runtime::ExtensionCacheSelector;
+
+        let shape = [3usize, 4, 5];
+        let axes = [1usize, 0, 2];
+        let lines = FftLines::needed_output(vec![0, 2, 5, 11]);
+        let direct = LinePlan::new("fft", &shape, &axes, &lines).unwrap();
+        let mut entries = ExtensionCacheStore::default();
+        let first =
+            cached_line_plan(&mut entries, "fft", &shape, &axes, DType::C64, &lines).unwrap();
+        assert_eq!(first.kind, direct.kind);
+        assert_eq!(first.per_axis, direct.per_axis);
+        let miss = entries.stats(ExtensionCacheSelector::All);
+        assert_eq!((miss.entries, miss.hits, miss.misses), (1, 0, 1));
+        let second =
+            cached_line_plan(&mut entries, "fft", &shape, &axes, DType::C64, &lines).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        let hit = entries.stats(ExtensionCacheSelector::All);
+        assert_eq!((hit.entries, hit.hits, hit.misses), (1, 1, 1));
     }
 
     #[test]
