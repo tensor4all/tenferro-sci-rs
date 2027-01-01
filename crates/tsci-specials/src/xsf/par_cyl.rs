@@ -188,6 +188,12 @@ pub(crate) fn pbdv(v: f64, x: f64) -> (f64, f64) {
         return (f64::NAN, f64::NAN);
     }
 
+    // Shift order outward by 1 so the recurrence builds through `v ± 1`,
+    // which the derivative formula `dp[na - 1]` needs alongside `dv[na - 1]`.
+    // `v0 = v_shifted - nv` keeps the fractional part (`0 <= v0 < 1` for
+    // `v >= 0`, `-1 < v0 <= 0` for `v < 0`), so `dv[k]` stores `D_{v0 + k}`
+    // (`v >= 0`) or `D_{v0 - k}` (`v < 0`), and at `k = na - 1 = |nv| - 1`
+    // we have `v0 ± (na - 1) = v_shifted ∓ 1 = v`.
     let xa = x.abs();
     let v_shifted = v + if v < 0.0 { -1.0 } else { 1.0 };
     if v_shifted.abs() > MAX_ORDER as f64 {
@@ -302,6 +308,10 @@ pub(crate) fn pbvv(v: f64, x: f64) -> (f64, f64) {
         return (f64::NAN, f64::NAN);
     }
 
+    // Shift order outward by 1 so the recurrence builds through `v ± 1`,
+    // needed for `vp[na - 1]`: `vv[k]` stores `V_{v0 + k}` (`v >= 0`) or
+    // `V_{v0 - k}` (`v < 0`), so `vv[na - 1]` is `V_v(x)` and `vv[na]` is
+    // `V_{v ± 1}(x)`.
     let xa = x.abs();
     let v_shifted = v + if v < 0.0 { -1.0 } else { 1.0 };
     if v_shifted.abs() > MAX_ORDER as f64 {

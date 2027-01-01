@@ -444,6 +444,62 @@ fn special_values_identities_and_boundaries() {
 }
 
 #[test]
+fn shifted_order_indexing_matches_scipy_and_mpmath() {
+    // Explicit verification of Zhang & Jin's outward-shifted order indexing
+    // (`dv[na - 1] = D_v`, `vv[na - 1] = V_v`) across fractional, integer,
+    // positive and negative orders, including all cases in (-2, 2).
+    // Reference values: mpmath 1.3.0 at 256 bits (verified against SciPy 1.16.3).
+    let pbdv_cases = [
+        (
+            0.5_f64,
+            1.0_f64,
+            0.8422032440698396_f64,
+            -0.09456560868523883_f64,
+        ),
+        (0.25, 5.79, 0.00035645889278475957, -0.0010168788693545757),
+        (-1.25, -1.0, 3.0329599780318848, -2.82942494565671),
+        (-1.25, 1.0, 0.4421550078058124, -0.4993224302930283),
+        (-1.25, 3.0, 0.023566294807657328, -0.043553744127460096),
+        (1.0, 1.0, 0.7788007830714049, 0.38940039153570244),
+        (1.5, 1.0, 0.5156672307201586, 1.0054712507446801),
+        (-0.5, 1.0, 0.6530720266993619, -0.5156672307201586),
+    ];
+    for (v, x, want_f, want_d) in pbdv_cases {
+        let (f, d) = pbdv(v, x);
+        let ef = extended_relative_error(f, want_f);
+        let ed = extended_relative_error(d, want_d);
+        assert!(
+            ef <= 1e-10 && ed <= 1e-10,
+            "pbdv({v}, {x}) = ({f:e}, {d:e}), want ({want_f:e}, {want_d:e}), err=({ef:e}, {ed:e})"
+        );
+    }
+
+    let pbvv_cases = [
+        (
+            0.5_f64,
+            1.0_f64,
+            0.22003508652565434_f64,
+            0.9226713556199727_f64,
+        ),
+        (1.0, 1.0, -0.2819655849504879, 0.8835212631783709),
+        (1.5, 1.0, -0.541769208238097, 0.49091969064470287),
+        (-1.25, 1.0, 0.9652651488581614, 0.7144689423863485),
+        (-1.25, -1.0, 0.7463301217011937, -0.4331743619268058),
+        (-0.5, 1.0, 1.0326888988828, 0.4063269061785728),
+        (0.25, 5.79, 405.93421493342055, 1080.3451480212202),
+    ];
+    for (v, x, want_f, want_d) in pbvv_cases {
+        let (f, d) = pbvv(v, x);
+        let ef = extended_relative_error(f, want_f);
+        let ed = extended_relative_error(d, want_d);
+        assert!(
+            ef <= 1e-12 && ed <= 1e-12,
+            "pbvv({v}, {x}) = ({f:e}, {d:e}), want ({want_f:e}, {want_d:e}), err=({ef:e}, {ed:e})"
+        );
+    }
+}
+
+#[test]
 fn comparator_rejects_wrong_results() {
     let sub = f64::from_bits(0x19e0f);
     assert!(extended_relative_error(0.0, sub) > 2.0 * f64::EPSILON);

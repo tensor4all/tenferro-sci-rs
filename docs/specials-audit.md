@@ -96,7 +96,7 @@ where they pin a boundary. A random sweep complements this set.
   | `kelvin.rs` (#66) | the eight tests of its `df64` module | Their tolerance (`8 · 2^-106 (1 + abs(x))` of the modulus) is a statement about `Df64`; the ten `f64` tests run without the feature. |
   | `wright_bessel.rs` (#20) | `df64_matches_mpmath`, `df64_comparison_rejects_wrong_results`, `df64_agrees_in_class_where_ln_gamma_overflows` | Their bounds (multiples of `2^-106`) are statements about `Df64`; the other tests run without the feature. |
   | `kolmogorov.rs` (#14) | the five tests of its `df64` module | Their bounds (multiples of `2^-106`) are statements about `Df64`; the other seven tests run without the feature. |
-  | `par_cyl.rs` (#181) | `df64_matches_f64_fallback_bit_for_bit` | Checks the documented `Df64` `f64`-fallback path bit for bit; the other six tests run their `f64` assertions without the feature. |
+  | `par_cyl.rs` (#181) | `df64_matches_f64_fallback_bit_for_bit` | Checks the documented `Df64` `f64`-fallback path bit for bit; the other seven tests run their `f64` assertions without the feature. |
 
   A test name that says `df64` but runs without `xprec` (for example
   `n1_zetac_df64_is_minus_infinity_where_f64_is`) checks only its `f64`
