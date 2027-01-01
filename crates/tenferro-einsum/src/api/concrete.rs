@@ -267,6 +267,7 @@ pub(crate) fn einsum_into<I: EinsumInputs + ?Sized>(
                     "an output label is missing from all inputs",
                 ))
             })?;
+            let overwrite = dest.mode() == DestMode::Overwrite;
             let (out, mut accumulation) = dest.into_accumulation(dtype, Conj::No, Conj::No)?;
             let out = <I::Repr as Repr>::erase_write(out);
             if out.dtype() != dtype {
@@ -286,6 +287,7 @@ pub(crate) fn einsum_into<I: EinsumInputs + ?Sized>(
                 &reads,
                 &binary_dot,
                 accumulation,
+                overwrite,
                 out,
             );
         }
@@ -359,10 +361,11 @@ pub(crate) fn plan_into_reads<R: Repr>(
                 "einsum requires at least one input tensor",
             ))
         })?;
+        let overwrite = dest.mode() == DestMode::Overwrite;
         let (out, accumulation) = dest.into_accumulation(dtype, Conj::No, Conj::No)?;
         let out = R::erase_write(out);
         return plan
-            .run_binary_dot_conj_into_accum(reads, exec, accumulation, out)
+            .run_binary_dot_conj_into_accum(reads, exec, accumulation, overwrite, out)
             .map_err(tensor_err);
     }
     let conj = conjugate(reads, mask, exec)?;

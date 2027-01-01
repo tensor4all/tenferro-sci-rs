@@ -89,28 +89,30 @@ fn warm_this_thread() {
         .expect("warmup einsum");
 }
 
-/// Populate the contraction plan cache for the measured shapes with both
-/// conjugation flags, then empty the buffer pool, so the measured call is not
-/// charged for a one-time plan build or a retained buffer.
-fn warm_plans(engine: &mut CpuEngine, lhs: &Tensor, rhs: &Tensor) {
-    let config = DotGeneralConfig {
-        lhs_contracting_dims: tinyvec::tiny_vec![0],
-        rhs_contracting_dims: tinyvec::tiny_vec![0],
-        lhs_batch_dims: Default::default(),
-        rhs_batch_dims: Default::default(),
-    };
+/// Warm the contraction kernels for one operand order and output shape with
+/// all conjugation flags, so the measured call is not charged for a one-time
+/// thread-local kernel initialization.
+fn warm_dot(
+    engine: &mut CpuEngine,
+    lhs: &Tensor,
+    rhs: &Tensor,
+    config: &DotGeneralConfig,
+    out_shape: &[usize],
+) {
+    let out_len: usize = out_shape.iter().product();
     for (lhs_conj, rhs_conj) in [(false, false), (true, false), (false, true), (true, true)] {
         let out = engine
             .dot_general_with_conj_read(
                 TensorRead::from_tensor(lhs),
                 TensorRead::from_tensor(rhs),
-                &config,
+                config,
                 lhs_conj,
                 rhs_conj,
             )
             .expect("warm dot");
-        let mut into = Tensor::from_vec_col_major(vec![12, 4], vec![Complex64::new(0.0, 0.0); 48])
-            .expect("warm out");
+        let mut into =
+            Tensor::from_vec_col_major(out_shape.to_vec(), vec![Complex64::new(0.0, 0.0); out_len])
+                .expect("warm out");
         let mut accumulation = DotGeneralAccumulation::overwrite(DType::C64).expect("overwrite");
         accumulation.lhs_conj = lhs_conj;
         accumulation.rhs_conj = rhs_conj;
@@ -118,13 +120,27 @@ fn warm_plans(engine: &mut CpuEngine, lhs: &Tensor, rhs: &Tensor) {
             .dot_general_read_into_accum(
                 TensorRead::from_tensor(lhs),
                 TensorRead::from_tensor(rhs),
-                &config,
+                config,
                 accumulation,
                 TensorWrite::from_tensor(&mut into),
             )
             .expect("warm dot into");
         drop(out);
     }
+}
+
+/// Populate the contraction plan cache for the measured shapes in both operand
+/// orders with both conjugation flags, then empty the buffer pool, so the
+/// measured call is not charged for a one-time plan build or a retained buffer.
+fn warm_plans(engine: &mut CpuEngine, lhs: &Tensor, rhs: &Tensor) {
+    let config = DotGeneralConfig {
+        lhs_contracting_dims: tinyvec::tiny_vec![0],
+        rhs_contracting_dims: tinyvec::tiny_vec![0],
+        lhs_batch_dims: Default::default(),
+        rhs_batch_dims: Default::default(),
+    };
+    warm_dot(engine, lhs, rhs, &config, &[lhs.shape()[1], rhs.shape()[1]]);
+    warm_dot(engine, rhs, lhs, &config, &[rhs.shape()[1], lhs.shape()[1]]);
     engine.reset_buffer_pool();
 }
 
@@ -269,4 +285,133 @@ fn conjugated_binary_einsum_does_not_allocate_an_operand_sized_buffer() {
         with_stats.allocs <= plain_stats.allocs,
         "conjugated einsum_with must stay on the plain planning path: {with_stats:?} vs {plain_stats:?}"
     );
+}
+
+#[test]
+fn conjugated_permuted_binary_einsum_does_not_allocate_an_operand_sized_buffer() {
+    let _serial = SERIAL.lock().expect("serial test lock");
+    warm_this_thread();
+
+    // Batched dot with an output permutation: lhs[b, i, j] (4x12x100) and
+    // rhs[b, j, k] (4x100x4) -> out[b, i, k] (4x12x4), while the dot result
+    // order is [i, k, b].
+    let lhs = c64_tensor(&[4, 12, 100], 1);
+    let rhs = c64_tensor(&[4, 100, 4], 2);
+    let out_shape = [4, 12, 4];
+    let out_len: usize = out_shape.iter().product();
+    let operand_bytes = 4 * 100 * 4 * std::mem::size_of::<Complex64>();
+    let spec = "bij,bjk->bik";
+    let options = EinsumOptions::default().conj(ConjMask::new([Conj::Yes, Conj::No]));
+
+    let mut engine = CpuEngine::serial();
+    let config = DotGeneralConfig {
+        lhs_contracting_dims: tinyvec::tiny_vec![2],
+        rhs_contracting_dims: tinyvec::tiny_vec![1],
+        lhs_batch_dims: tinyvec::tiny_vec![0],
+        rhs_batch_dims: tinyvec::tiny_vec![0],
+    };
+    warm_dot(&mut engine, &lhs, &rhs, &config, &[12, 4, 4]);
+    let plan = ConcreteEinsumPlan::prepare(&[&lhs, &rhs], spec, &options)
+        .expect("prepare permuted conj plan");
+    let fill = || {
+        Tensor::from_vec_col_major(out_shape.to_vec(), vec![Complex64::new(0.0, 0.0); out_len])
+            .expect("out tensor")
+    };
+
+    engine.reset_buffer_pool();
+    let (value, with_stats) = measure(|| {
+        [&lhs, &rhs]
+            .einsum_with(spec, &options, &mut engine)
+            .expect("einsum_with permuted conj")
+    });
+    assert_eq!(value.shape(), out_shape);
+    println!("einsum_with permuted conj: {with_stats:?} (operand bytes {operand_bytes})");
+
+    engine.reset_buffer_pool();
+    let mut out = fill();
+    let (_, into_stats) = measure(|| {
+        [&lhs, &rhs]
+            .einsum_into(spec, &options, &mut engine, Dest::overwrite(&mut out))
+            .expect("einsum_into permuted overwrite")
+    });
+    println!("einsum_into permuted overwrite: {into_stats:?}");
+
+    engine.reset_buffer_pool();
+    let mut out = fill();
+    let (_, accum_stats) = measure(|| {
+        [&lhs, &rhs]
+            .einsum_into(spec, &options, &mut engine, Dest::accumulate(&mut out))
+            .expect("einsum_into permuted accumulate")
+    });
+    println!("einsum_into permuted accumulate: {accum_stats:?}");
+
+    engine.reset_buffer_pool();
+    let mut out = fill();
+    let (_, scaled_stats) = measure(|| {
+        [&lhs, &rhs]
+            .einsum_into(
+                spec,
+                &options,
+                &mut engine,
+                Dest::scaled(&mut out, Complex64::new(2.0, 1.0), Complex64::new(0.5, 0.0)),
+            )
+            .expect("einsum_into permuted scaled")
+    });
+    println!("einsum_into permuted scaled: {scaled_stats:?}");
+
+    engine.reset_buffer_pool();
+    let (_, plan_stats) = measure(|| {
+        plan.execute(&[&lhs, &rhs], &mut engine)
+            .expect("plan execute permuted conj")
+    });
+    println!("plan.execute permuted conj: {plan_stats:?}");
+
+    engine.reset_buffer_pool();
+    let mut out = fill();
+    let (_, plan_into_stats) = measure(|| {
+        plan.execute_into(&[&lhs, &rhs], &mut engine, Dest::overwrite(&mut out))
+            .expect("plan execute_into permuted overwrite")
+    });
+    println!("plan.execute_into permuted overwrite: {plan_into_stats:?}");
+
+    engine.reset_buffer_pool();
+    let mut out = fill();
+    let (_, plan_accum_stats) = measure(|| {
+        plan.execute_into(&[&lhs, &rhs], &mut engine, Dest::accumulate(&mut out))
+            .expect("plan execute_into permuted accumulate")
+    });
+    println!("plan.execute_into permuted accumulate: {plan_accum_stats:?}");
+
+    engine.reset_buffer_pool();
+    let mut out = fill();
+    let (_, plan_scaled_stats) = measure(|| {
+        plan.execute_into(
+            &[&lhs, &rhs],
+            &mut engine,
+            Dest::scaled(&mut out, Complex64::new(2.0, 1.0), Complex64::new(0.5, 0.0)),
+        )
+        .expect("plan execute_into permuted scaled")
+    });
+    println!("plan.execute_into permuted scaled: {plan_scaled_stats:?}");
+
+    let all = [
+        ("einsum_with", with_stats),
+        ("einsum_into overwrite", into_stats),
+        ("einsum_into accumulate", accum_stats),
+        ("einsum_into scaled", scaled_stats),
+        ("plan.execute", plan_stats),
+        ("plan.execute_into overwrite", plan_into_stats),
+        ("plan.execute_into accumulate", plan_accum_stats),
+        ("plan.execute_into scaled", plan_scaled_stats),
+    ];
+    for (name, stats) in all {
+        assert!(
+            stats.max_single < operand_bytes,
+            "{name}: an operand-sized buffer was allocated: {stats:?}, operand bytes {operand_bytes}"
+        );
+        assert!(
+            stats.bytes < operand_bytes,
+            "{name}: total allocation reached an operand-sized buffer: {stats:?}, operand bytes {operand_bytes}"
+        );
+    }
 }

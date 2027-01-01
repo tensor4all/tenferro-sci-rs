@@ -1091,17 +1091,22 @@ pub(crate) fn execute_binary_dot_plan_with_conj(
     {
         return Ok(tensor);
     }
-    exec.transpose_read(TensorRead::from_tensor(&tensor), &perm)
+    let transposed = exec.transpose_read(TensorRead::from_tensor(&tensor), &perm)?;
+    exec.reclaim_buffer(tensor);
+    Ok(transposed)
 }
 
 /// Execute a two-operand binary dot plan into `out` with the accumulation's
 /// conjugation flags, transposing the dot result first when the plan target
-/// order differs from the dot result order.
+/// order differs from the dot result order. An overwriting write copies the
+/// permuted result into `out` through the engine, so non-host destinations and
+/// complex infinities keep the value without an `alpha` multiplication.
 pub(crate) fn execute_binary_dot_plan_with_conj_into_accum(
     exec: &mut dyn Engine,
     inputs: &[TensorRead<'_>],
     plan: &BinaryDotPlan,
     accumulation: DotGeneralAccumulation,
+    overwrite: bool,
     out: TensorWrite<'_>,
 ) -> Result<()> {
     if plan.result_labels == plan.target_labels {
@@ -1114,8 +1119,16 @@ pub(crate) fn execute_binary_dot_plan_with_conj_into_accum(
         accumulation.lhs_conj,
         accumulation.rhs_conj,
     )?;
+    if overwrite {
+        let status = exec.copy_read_into(TensorRead::from_tensor(&result), out);
+        exec.reclaim_buffer(result);
+        return status;
+    }
     let mut out = out;
-    tenferro_tensor::backend::accumulate_dot_result_into(&result, accumulation, &mut out)
+    let status =
+        tenferro_tensor::backend::accumulate_dot_result_into(&result, accumulation, &mut out);
+    exec.reclaim_buffer(result);
+    status
 }
 
 /// Plan the two-operand shortcut for `inputs`: one `dot_general` whose result

@@ -695,6 +695,7 @@ impl ConcreteEinsumPlan {
         inputs: &[TensorRead<'_>],
         session: &mut dyn Engine,
         mut accumulation: DotGeneralAccumulation,
+        overwrite: bool,
         out: TensorWrite<'_>,
     ) -> Result<()> {
         let binary_dot = self.conj_binary_dot_plan().ok_or_else(|| {
@@ -711,8 +712,15 @@ impl ConcreteEinsumPlan {
         }
         accumulation.lhs_conj = self.conj.get(0).is_yes();
         accumulation.rhs_conj = self.conj.get(1).is_yes();
-        execute_binary_dot_plan_with_conj_into_accum(session, inputs, binary_dot, accumulation, out)
-            .map_err(Error::from)
+        execute_binary_dot_plan_with_conj_into_accum(
+            session,
+            inputs,
+            binary_dot,
+            accumulation,
+            overwrite,
+            out,
+        )
+        .map_err(Error::from)
     }
 
     /// The operand pair contracted at `step` of the prepared tree.
