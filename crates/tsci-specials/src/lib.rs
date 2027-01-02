@@ -276,7 +276,7 @@
 //! | `pbvv(v, x)` | [`pbvv`] | `f64`: xsref `pbvv` (`gcc-linux-x86_64`, value and derivative, correcting xsf's `~1e257..1e262` blow-up at integer `v >= 0` with `x < -7.5`); returns `(NaN, NaN)` for non-finite `v` or `abs(v) + 1 > 10_000_000`; inherits xsf's inaccuracy: for `v` of about 5 or more, unreliable for positive `x` above 7.5 over a range that widens with `v` (to about `x = 20` at `v = 100`), and for `v` of about 55 or more also at positive `x` below 7.5 (from about `x = 4` at `v = 100`); integer `v >= 0` with `x < -7.5` has the same errors as `-x`; for non-integer `v` of about 5 or more, unreliable for all `x < -7.5`, with error growing with `v` and, for larger `v`, with `abs(x)`, up to many orders of magnitude; for half-integer `v` with negative `x`, where `V` is tiny, the result can be wrong by many orders of magnitude (use [`parabolic_cylinder::v`] there); `Df64`: `f64` fallback (f64-level accuracy) |
 //! | `pbwa(a, x)` | [`pbwa`] | `f64`: xsref `pbwa` (`gcc-linux-x86_64`, value and derivative, with xsf's `1e5` factor on the fallback derivative table; NaN outside `[-5, 5] × [-5, 5]`); `Df64`: `f64` fallback (f64-level accuracy) |
 //! | `mathieu_a(m, q)`, `mathieu_b(m, q)` | [`mathieu_a`], [`mathieu_b`] | `f64`: `1e-13 max(1, m², abs(q))`; xsref `cem_cva`, `sem_cva` (`gcc-linux-x86_64`); replaces SciPy's value where it is not the characteristic value of order `m`; NaN for `m > 100_000`; `Df64`: `f64` fallback (f64-level accuracy) |
-//! | `mathieu_cem(m, q, x)`, `mathieu_sem(m, q, x)` | [`mathieu_cem`], [`mathieu_sem`] | `x` in degrees; `f64`: `1e-8` absolute, `1e-8 max(1, m)` for the derivative; xsref `cem`, `sem` (`gcc-linux-x86_64`, value and derivative; on macOS `clang-darwin-aarch64`, since Apple's `sin` and `cos` move 9 of the 17,250 values by up to `3.25e-15` relative); replaces SciPy's value where it is wrong; NaN above 251 coefficients, as SciPy; `Df64`: `f64` fallback (f64-level accuracy) |
+//! | `mathieu_cem(m, q, x)`, `mathieu_sem(m, q, x)` | [`mathieu_cem`], [`mathieu_sem`] | `x` in degrees; `f64`: `1e-8` absolute, `1e-8 max(1, m)` for the derivative; xsref `cem`, `sem` (`gcc-linux-x86_64`, value and derivative; on macOS `clang-darwin-aarch64`, since 9 of the 17,250 values differ there by up to `3.25e-15` relative; suspected cause, not confirmed on a Mac: Apple's `sin` and `cos`); replaces SciPy's value where it is wrong; NaN above 251 coefficients, as SciPy; `Df64`: `f64` fallback (f64-level accuracy) |
 //! | `mathieu_modcem1(m, q, x)`, `mathieu_modcem2`, `mathieu_modsem1`, `mathieu_modsem2` | [`mathieu_modcem1`], [`mathieu_modcem2`], [`mathieu_modsem1`], [`mathieu_modsem2`] | `f64`: `1e-6`, relative to the size given in [`mathieu_modcem1`]; xsref `mcm1`, `mcm2`, `msm1`, `msm2` (`gcc-linux-x86_64`, value and derivative) except the second kind at `x = -10`, where SciPy is wrong by `1e57` and more; NaN above 251 coefficients, as SciPy; `Df64`: `f64` fallback (f64-level accuracy) |
 //! | `jn(n, x)` | not provided: xsf computes it through the real-order `jv` | - |
 //! | `round(x)` | not provided: use [`f64::round_ties_even`] (exact; `-0` where SciPy gives `+0` for `-1/2 <= x < 0`) | - |
@@ -424,8 +424,9 @@
 //!   and two `pmv` rows because of another libm function; those three rows
 //!   alone are checked against a per-row allowance of their observed error
 //!   there (see `docs/upstream-issues.md`). [`mathieu_cem`] and [`mathieu_sem`]
-//!   exceed them in 9 rows on macOS, by Apple's `sin` and `cos`; there these two
-//!   are checked at xsref's `clang-darwin-aarch64` tolerances.
+//!   exceed them in 9 rows on macOS (Apple's `sin` and `cos` are suspected, not
+//!   confirmed on a Mac); there these two are checked at xsref's
+//!   `clang-darwin-aarch64` tolerances.
 //! * **`Df64`** (feature `xprec`; run with `cargo test -p tsci-specials --features xprec`) is checked against mpmath double-double values at the same
 //!   xsref points and at points chosen for the double-double algorithms: both
 //!   sides of every switch between algorithms, arguments whose low word

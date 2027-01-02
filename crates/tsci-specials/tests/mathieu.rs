@@ -93,14 +93,14 @@ fn xsref_is_wrong(name: &str, args: &[f64], desired: f64) -> bool {
 /// table, line and relative error seen there (Apple M5 Max, macOS 26.7.2, rustc 1.100.0). The
 /// largest is 3.25e-15; all other rows of the eight tables are within that bound there too.
 ///
-/// The cause is the platform's `sin` and `cos`, inferred on Linux; which calls differ in Apple's
-/// libm was not recorded on a Mac. Besides `+ - * / sqrt`, whose rounding IEEE 754 fixes, the
-/// kernel calls only `sin`, `cos` and, for the four rows with `m = 9` and 10, `pow`, and its
-/// `aarch64-apple-darwin` code has no fused multiply-add. With glibc all nine equal xsref bit for
-/// bit. There, moving `pow` by up to 8 ulp changes none of them, while moving one `sin` or `cos`
-/// result of the Fourier sum by 1 ulp (two for `cem_d` line 352) gives the error below to its
-/// four digits. So do `sin` and `cos` of the pure-Rust `libm` crate for `cem_d` 2939, `sem_v`
-/// 3838 and `sem_d` 1247 and 3273.
+/// The suspected cause, not confirmed on a Mac, is the platform's `sin` and `cos`; which calls
+/// differ in Apple's libm was not recorded. The evidence is from Linux. Besides `+ - * / sqrt`,
+/// whose rounding IEEE 754 fixes, the kernel calls only `sin`, `cos` and, for the four rows with
+/// `m = 9` and 10, `pow`, and its `aarch64-apple-darwin` code has no fused multiply-add. With glibc
+/// all nine equal xsref bit for bit. There, moving `pow` by up to 8 ulp changes none of them, while
+/// moving one `sin` or `cos` result of the Fourier sum by 1 ulp (two for `cem_d` line 352) gives
+/// the error below to its four digits. So do `sin` and `cos` of the pure-Rust `libm` crate for
+/// `cem_d` 2939, `sem_v` 3838 and `sem_d` 1247 and 3273.
 const MACOS_ROWS: [(&str, usize, f64); 9] = [
     ("cem_d", 352, 3.246e-15),
     ("cem_d", 1448, 1.862e-15),
