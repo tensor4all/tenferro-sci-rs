@@ -9,7 +9,7 @@
 use astro_float_num::{BigFloat as B, RoundingMode as R};
 use num_complex::Complex;
 
-use super::{WideComplex, ONE};
+use super::{wide, WideComplex, ONE};
 
 /// Working precisions in bits; each is accepted by comparison with the one before.
 const PRECISIONS: [usize; 5] = [192, 320, 640, 1_280, 2_560];
@@ -90,7 +90,7 @@ fn sums(
 
 /// `F` at the end of `points` with `p` bits.
 fn run(a: f64, b: f64, c: f64, points: &[Complex<f64>], p: usize) -> Option<WideComplex> {
-    let real = |v: f64| B::from_f64(v, p);
+    let real = |v: f64| wide(v, p);
     let (aa, bb, cc, one) = (real(a), real(b), real(c), real(1.0));
     let settled = (a.abs() + b.abs() + c.abs()) as usize + 2;
     let start = WideComplex::new(*points.first()?, p);

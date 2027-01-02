@@ -255,6 +255,19 @@ impl HypergeometricSeries {
     }
 }
 
+/// `x` exactly, for `p >= 53`. `BigFloat::from_f64` of astro-float-num 0.3.7 halves subnormal
+/// numbers (`docs/upstream-issues.md`).
+fn wide(x: f64, p: usize) -> B {
+    if !x.is_subnormal() {
+        return B::from_f64(x, p);
+    }
+    let mut value = B::from_f64(x * 2.0_f64.powi(100), p);
+    if let Some(e) = value.exponent() {
+        value.set_exponent(e - 100);
+    }
+    value
+}
+
 // Independently implemented from the defining series (DLMF 13.2.2,
 // 15.2.1). As in generic/{hyp1f1,hyp2f1}, convergence is tested only after
 // the last possible ratio peak; cancellation consumes working precision.
@@ -268,8 +281,8 @@ struct WideComplex {
 impl WideComplex {
     fn new(z: Complex<f64>, p: usize) -> Self {
         Self {
-            re: B::from_f64(z.re, p),
-            im: B::from_f64(z.im, p),
+            re: wide(z.re, p),
+            im: wide(z.im, p),
         }
     }
     fn add(&self, rhs: &Self, p: usize) -> Self {
@@ -389,21 +402,20 @@ fn rounded_shifted(x: &B, shift: i32, cc: &mut Consts) -> f64 {
             return if sign == Sign::Neg { -0.0 } else { 0.0 };
         }
     }
+    // The digits after the point, then one scaling: `2^e` itself underflows for a subnormal result.
     let mut value = 0.0;
     for (j, chunk) in digits.chunks(32).take(3).enumerate() {
         let n = chunk.iter().fold(0_u64, |a, &b| (a << 1) | u64::from(b));
-        if n == 0 {
-            continue;
-        }
-        // Scale after converting the chunk, preserving subnormals.
-        let e = shifted_exp - (j * 32 + chunk.len()) as i32;
-        value += if e < -1022 {
-            (n as f64 * 2.0_f64.powi(e + 64)) * 2.0_f64.powi(-64)
-        } else if e > 1023 {
-            f64::INFINITY
-        } else {
-            n as f64 * 2.0_f64.powi(e)
-        };
+        value += n as f64 * 2.0_f64.powi(-((j * 32 + chunk.len()) as i32));
+    }
+    if value == 0.0 {
+        // zero digits only, whatever the exponent
+    } else if shifted_exp < -900 {
+        value = value * 2.0_f64.powi(shifted_exp + 100) * 2.0_f64.powi(-100);
+    } else if shifted_exp > 900 {
+        value = value * 2.0_f64.powi(shifted_exp - 100) * 2.0_f64.powi(100);
+    } else {
+        value *= 2.0_f64.powi(shifted_exp);
     }
     if sign == Sign::Neg {
         -value
@@ -423,7 +435,7 @@ fn add_scaled_ln2(x: f64, shift: i32) -> f64 {
     };
     const P: usize = 128;
     let ln2 = B::from_f64(2.0, P).ln(P, R::ToEven, &mut cc);
-    let sum = B::from_f64(x, P).add(
+    let sum = wide(x, P).add(
         &B::from_f64(f64::from(shift), P).mul(&ln2, P, R::ToEven),
         P,
         R::ToEven,
@@ -437,9 +449,9 @@ fn add_scaled_ln2(x: f64, shift: i32) -> f64 {
 fn precise_series(a: f64, b: Option<f64>, c: f64, z: Complex<f64>) -> Option<Complex<f64>> {
     precise_series_with(a, b, c, z, |p| {
         (
-            B::from_f64(a, p),
-            b.map(|b| B::from_f64(b, p)),
-            B::from_f64(c, p),
+            wide(a, p),
+            b.map(|b| wide(b, p)),
+            wide(c, p),
             WideComplex::new(z, p),
         )
     })
@@ -577,10 +589,10 @@ fn precise_lopez_temme(
         return None;
     }
     for p in [256, 512, 1024] {
-        let cc = B::from_f64(c, p);
+        let cc = wide(c, p);
         // `c - a` rounded to binary64 can lose an `a` next to an integer.
         let parameter = |v: f64| {
-            let v = B::from_f64(v, p);
+            let v = wide(v, p);
             if euler {
                 cc.sub(&v, p, R::ToEven)
             } else {
@@ -894,14 +906,14 @@ fn log_pow_one_minus_add_ln2(z: Complex<f64>, power: f64, fallback_re: f64, shif
         return add_scaled_ln2(fallback_re, shift);
     };
     const P: usize = 128;
-    let omz_re = B::from_f64(1.0, P).sub(&B::from_f64(z.re, P), P, R::ToEven);
+    let omz_re = B::from_f64(1.0, P).sub(&wide(z.re, P), P, R::ToEven);
     let ln_norm = if z.im == 0.0 {
         if omz_re.is_zero() {
             return add_scaled_ln2(fallback_re, shift);
         }
         omz_re.abs().ln(P, R::ToEven, &mut cc)
     } else {
-        let im = B::from_f64(z.im, P);
+        let im = wide(z.im, P);
         let norm_sq =
             omz_re
                 .mul(&omz_re, P, R::ToEven)
@@ -914,7 +926,7 @@ fn log_pow_one_minus_add_ln2(z: Complex<f64>, power: f64, fallback_re: f64, shif
             .mul(&B::from_f64(0.5, P), P, R::ToEven)
     };
     let ln2 = B::from_f64(2.0, P).ln(P, R::ToEven, &mut cc);
-    let total = B::from_f64(power, P).mul(&ln_norm, P, R::ToEven).add(
+    let total = wide(power, P).mul(&ln_norm, P, R::ToEven).add(
         &B::from_f64(f64::from(shift), P).mul(&ln2, P, R::ToEven),
         P,
         R::ToEven,
@@ -1004,12 +1016,12 @@ fn pfaff_precise(
         c,
         w,
         |p| {
-            let cc = B::from_f64(c, p);
+            let cc = wide(c, p);
             let zz = WideComplex::new(z, p);
             let denominator = zz.add(&WideComplex::new(Complex::new(-1.0, 0.0), p), p);
             (
-                B::from_f64(a, p),
-                Some(cc.sub(&B::from_f64(b, p), p, R::ToEven)),
+                wide(a, p),
+                Some(cc.sub(&wide(b, p), p, R::ToEven)),
                 cc,
                 zz.div(&denominator, p),
             )
@@ -1060,9 +1072,9 @@ fn long_series(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Complex<f64>> 
             z,
             |p| {
                 (
-                    B::from_f64(a, p),
-                    Some(B::from_f64(b, p)),
-                    B::from_f64(c, p),
+                    wide(a, p),
+                    Some(wide(b, p)),
+                    wide(c, p),
                     WideComplex::new(z, p),
                 )
             },
@@ -1329,14 +1341,10 @@ fn transform2(a: f64, b: f64, c: f64, z: Complex<f64>) -> Complex<f64> {
 
 fn precise_inverse_series(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Complex<f64>> {
     precise_series_with(a, Some(a - c + 1.0), a - b + 1.0, cdiv(ONE, z), |p| {
-        let aa = B::from_f64(a, p);
+        let aa = wide(a, p);
         let one = B::from_f64(1.0, p);
-        let ac = aa
-            .sub(&B::from_f64(c, p), p, R::ToEven)
-            .add(&one, p, R::ToEven);
-        let ab = aa
-            .sub(&B::from_f64(b, p), p, R::ToEven)
-            .add(&one, p, R::ToEven);
+        let ac = aa.sub(&wide(c, p), p, R::ToEven).add(&one, p, R::ToEven);
+        let ab = aa.sub(&wide(b, p), p, R::ToEven).add(&one, p, R::ToEven);
         (
             aa,
             Some(ac),
@@ -1529,10 +1537,10 @@ pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex
             c,
             z,
             |p| {
-                let cc = B::from_f64(c, p);
+                let cc = wide(c, p);
                 (
-                    cc.sub(&B::from_f64(a, p), p, R::ToEven),
-                    Some(cc.sub(&B::from_f64(b, p), p, R::ToEven)),
+                    cc.sub(&wide(a, p), p, R::ToEven),
+                    Some(cc.sub(&wide(b, p), p, R::ToEven)),
                     cc,
                     WideComplex::new(z, p),
                 )
@@ -1610,12 +1618,12 @@ pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex
             c,
             w,
             |p| {
-                let cc = B::from_f64(c, p);
+                let cc = wide(c, p);
                 let zz = WideComplex::new(z, p);
                 let denominator = zz.add(&WideComplex::new(Complex::new(-1.0, 0.0), p), p);
                 (
-                    B::from_f64(a, p),
-                    Some(cc.sub(&B::from_f64(b, p), p, R::ToEven)),
+                    wide(a, p),
+                    Some(cc.sub(&wide(b, p), p, R::ToEven)),
                     cc,
                     zz.div(&denominator, p),
                 )
@@ -1855,8 +1863,8 @@ fn asymptotic_2f0(p: f64, q: f64, z: Complex<f64>, neg_inv: bool) -> AsympSum {
     }
     if needs_wide {
         for &prec in &[256_usize, 512] {
-            let pp = B::from_f64(p, prec);
-            let qq = B::from_f64(q, prec);
+            let pp = wide(p, prec);
+            let qq = wide(q, prec);
             let num = WideComplex::new(if neg_inv { -ONE } else { ONE }, prec);
             let ww = num.div(&WideComplex::new(z, prec), prec);
             let mut w_term = WideComplex::new(ONE, prec);
@@ -2074,14 +2082,7 @@ fn kummer_reflected_series(a: f64, b: f64, z: Complex<f64>) -> Option<Complex<f6
             None,
             b,
             z,
-            |p| {
-                (
-                    B::from_f64(a, p),
-                    None,
-                    B::from_f64(b, p),
-                    WideComplex::new(z, p),
-                )
-            },
+            |p| (wide(a, p), None, wide(b, p), WideComplex::new(z, p)),
             &precisions,
             max_iter,
         )
@@ -2096,9 +2097,9 @@ fn kummer_reflected_series(a: f64, b: f64, z: Complex<f64>) -> Option<Complex<f6
         b,
         -z,
         |p| {
-            let bb = B::from_f64(b, p);
+            let bb = wide(b, p);
             (
-                bb.sub(&B::from_f64(a, p), p, R::ToEven),
+                bb.sub(&wide(a, p), p, R::ToEven),
                 None,
                 bb,
                 WideComplex::new(-z, p),
@@ -2176,14 +2177,7 @@ fn cchg(mut a: f64, b: f64, mut z: Complex<f64>) -> Complex<f64> {
             None,
             b,
             z,
-            |p| {
-                (
-                    B::from_f64(a, p),
-                    None,
-                    B::from_f64(b, p),
-                    WideComplex::new(z, p),
-                )
-            },
+            |p| (wide(a, p), None, wide(b, p), WideComplex::new(z, p)),
             &[256, 512, 1024, 2048, 4096],
             (-a) as usize + 1,
         )
