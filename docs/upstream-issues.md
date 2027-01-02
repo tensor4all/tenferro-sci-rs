@@ -86,6 +86,12 @@ SciPy's AI policy asks that issues there be written by a human.
   GCC parity tolerance, and checks 328 generated cut/switch/transformation
   probes. Both scalar types use the documented rounded-input f64 path.
   No existing fixture or tolerance was changed to accommodate these defects.
+- **astro-float-num 0.3.7 subnormal numbers:** `BigFloat::from_f64` returns half of every subnormal
+  input, for example `2^-1075` for `2^-1074`, because it gives them an exponent one too low. The
+  imaginary parts of the complex `hyp1f1` and `hyp2f1` were halved at a subnormal imaginary part.
+  `wide` in `src/xsf/complex_hypergeom.rs` now converts through a scaled normal number; the
+  regression is `hypergeometric_functions_at_a_subnormal_imaginary_part`. Already reported by others
+  as [astro-float #49](https://github.com/stencillogic/astro-float/issues/49).
 
 ## SciPy 1.16.3: numerical edge cases in optimize
 

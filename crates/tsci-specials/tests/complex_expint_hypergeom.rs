@@ -1101,3 +1101,50 @@ fn hyp2f1_is_nan_where_no_method_keeps_the_digits() {
     #[cfg(feature = "xprec")]
     check::<Df64>();
 }
+
+/// `F(x + iy) = F(x) + iy F'(x)` for a tiny `y`, with `F'` from DLMF 13.3.15 and 15.5.1. The
+/// imaginary part was half of that for a subnormal `y`.
+#[test]
+fn hypergeometric_functions_at_a_subnormal_imaginary_part() {
+    fn check(name: &str, got: Complex<f64>, value: f64, slope: f64, y: f64) {
+        assert!(
+            (got.re - value).abs() <= 1e-12 * value.abs(),
+            "{name}, {y:e}: {got:e}"
+        );
+        let want = slope * y;
+        // and the spacing of the subnormal numbers
+        let tolerance = 1e-12 * want.abs() + 4.0 * f64::from_bits(1);
+        assert!(
+            (got.im - want).abs() <= tolerance,
+            "{name}, {y:e}: {got:e}, im {want:e}"
+        );
+    }
+    for y in [1e-300, 3e-308, 1.7e-308, 1e-310, -1e-310, 1e-322, 5e-324] {
+        for (a, b, c, x) in [
+            (0.5, 1.5, 2.5, 0.3),
+            (30.3, 40.7, 1.2, 0.3),
+            (30.3, 40.7, 1.2, 0.9),
+        ] {
+            let f = |k: f64| complex::hyp2f1(a + k, b + k, c + k, Complex::new(x, 0.0)).re;
+            let got = complex::hyp2f1(a, b, c, Complex::new(x, y));
+            check(
+                &format!("2F1({a}, {b}; {c}; {x})"),
+                got,
+                f(0.0),
+                a * b / c * f(1.0),
+                y,
+            );
+        }
+        for (a, b, x) in [(1.25, 2.3, 43.4), (3.4, 0.6, 11.1), (14.1, 8.1, 29.7)] {
+            let f = |k: f64| complex::hyp1f1(a + k, b + k, Complex::new(x, 0.0)).re;
+            let got = complex::hyp1f1(a, b, Complex::new(x, y));
+            check(
+                &format!("1F1({a}; {b}; {x})"),
+                got,
+                f(0.0),
+                a / b * f(1.0),
+                y,
+            );
+        }
+    }
+}
