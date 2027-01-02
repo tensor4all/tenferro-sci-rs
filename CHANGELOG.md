@@ -2,6 +2,52 @@
 
 User-visible changes per release. Per-change notes, including those of earlier releases, are in [`changelog.d/`](changelog.d/).
 
+## 0.19.1
+
+All ten library crates of this workspace are released at 0.19.1 (`tenferro-gpu-smoke` is test-only and not published). Changes since 0.19.0:
+
+### Added
+
+- `tenferro-fft`: `FftnOptions::lines` and `FftLines` add line-selective in-place batched C2C transforms on CPU (`FftLines::nonzero_input` along the first executed axis or `FftLines::needed_output` along the last executed axis, with the kernel deriving the remaining axes); `lines: None` leaves full-box transforms unchanged. Small boxes can be slower than the full transform (16³ with 8 bands at 8 threads: 1.21–1.41× the full transform, about 10 µs). Existing full-box transforms are unchanged within noise: in the evo2 before/after sweep for #403, 2 of 240 rows were more than 3 % slower (at most 3.6 %) (#402, #403).
+- `tsci-specials`: real parabolic cylinder functions `pbdv`, `pbvv` and `pbwa` (values and derivatives), ported from SciPy's `xsf` `cpu/par_cyl.h` with `Df64` `f64`-fallback support and a parity-reflection fix for `pbvv` at non-negative integer `v` with `x < -7.5` (#181, #416).
+- `tenferro-krylov`: `autodiff` feature with `semantic_ad_rules` differentiating traced linear solves (`linsolve`, `shifted_linsolve`) by implicit differentiation in forward and reverse mode and to higher order (in the right-hand side, parameters and shift; unconverged solves fail with `Error::NotConverged`) (#3, #375), and differentiating the traced Hermitian `eigsolve` in the parameters in forward and reverse mode and to higher order (a loss depending on the phase of a complex eigenvector fails with `Error::PhaseDependentCotangent`) (#3, #398).
+- `tenferro-nn`: `silu` out-of-tree activation op for concrete, eager and traced `f32` and `f64` tensors, with reverse-mode autodiff saving only the input and static-shape StableHLO lowering through `tenferro-xla` (#265).
+- `tsci-optimize`: Hager–Zhang `CG_DESCENT` optimizer (`cg_descent`) and scalar line search (`linesearch::HagerZhang` and `linesearch::scalar_search_hager_zhang`) on a caller-owned vector context (#395).
+- `tsci-interpolate`: `ChebyshevSeriesNd` for multi-dimensional fixed-degree tensor-product Chebyshev interpolation on a box with combined value and gradient evaluation (ported from `FastChebInterp.jl`'s `Jevaluate`), plus an intermediate overflow fix in `ChebyshevSeries::derivative` and `isize::MAX` byte-size guards on Chebyshev buffers (#309, #371).
+
+### Changed
+
+- Workspace `tenferro-*` dependencies now require `0.19.1`, which adds derivatives through sub-programs for `tenferro-krylov` autodiff (#375).
+- `tsci-specials`: updated pinned `few_special_functions` to `0.2.4` with mpmath regressions for the upstream numerical fixes (#388, #393).
+
+### Fixed
+
+- `tenferro-nn`, `tenferro-special`: restore the 0.19.0 behavior of `default-features = false` (the #342/#347 forward-only gating returns in 0.20.0, #421), and give the new `silu` methods on `NnOps`, `TracedNnOps` and `EagerNnOps` default implementations so 0.19.1 adds no required trait method.
+- `tenferro-einsum`: two-operand contractions that lower to one `dot_general` pass `ConjMask` conjugation flags directly to `dot_general` instead of conjugating operands into materialized copies (#411).
+- `tenferro-krylov`: implicit linear-solve derivatives now use a scale-relative convergence bound so small tangent and cotangent seeds no longer silently produce zero derivatives; the primal traced `linsolve` keeps its absolute residual tolerance (#400).
+- `tsci-optimize`: `tnc::minimize_numerical` and `tnc::fmin_tnc` without a gradient now hold coordinates with equal lower and upper bounds fixed (reporting gradient 0) instead of failing with `StartError::Evaluation` (#356, #357).
+- `tsci-specials`: real `hyp2f1` in `f64` and `Df64` where every series, recurrence and transformation cancels, near non-positive integer `c` with tiny `a`/`b`, and at extreme or subnormal parameters (#137, #365, #367, #383).
+- `tsci-specials`: `complex::hyp2f1` extended-precision path continuation where every transformation cancels (`|z|` near 1, parameters above ~5) and underflow/early-stop fixes for large negative parameters (#353, #378).
+- `tsci-specials`: `hyperu` and `hyp1f1` in `f64` and `Df64` for `b` close to an integer (#352, #361), and for negative integer `a` with negative `b` or extreme parameters (#362, #377, #370, #382).
+- `tsci-specials`: `lqn` for `|x| > 1` and large `|x|` (#351, #358), `lqmn` in `f64` near `|x| = 1` (#372, #374) and overflow handling for `|x| < 0.5` (#379, #381), and `pmv` at negative orders and near-integer degrees in `f64` and `Df64` (#351, #363).
+- `tsci-specials`: real-degree orthogonal polynomials without series cancellation and with `Df64` accuracy (#349, #359), and integer-degree Jacobi, shifted Jacobi, Gegenbauer and Laguerre polynomials at large, tiny and negative parameters (#350, #366).
+- `tsci-specials`: `complex::lambertw` near the branch point `-1/e` and `complex::riemann_zeta` for `34 < |Im z| <= 50`, near poles/zeros and infinite imaginary parts (#354, #360).
+- `tsci-specials`: complex `erf`, `erfc`, `erfi`, `erfcx`, `wofz` and `dawsn` at overflow boundaries, large `2 x y` phases and near the axes (#355, #368), `complex::dawsn` imaginary accuracy near the real axis (#380, #397), and subnormal `f64` results for `kolmogorov`, `kolmogc`, `kolmogp` and `smirnovp` (#355, #368).
+- `tsci-specials`: `cotdg` near 0 and multiples of 180° and `tandg` near odd multiples of 90° in `f64` (#28, #364).
+
+### Performance
+
+- `tenferro-fft`: cache line-selection plans and make line validation allocation-free (#413).
+- `tenferro-fft`: gather blocks of up to 16 neighbouring lines for strided CPU axes (in-place, out-of-place, scaled, real and FFTW provider; bitwise unchanged). Accepted regression: `strided_width 36864:192:1` `c32` on 1 thread is a median 2.5 % slower, with 6 of 16 widths more than 3 % slower (at most 6.5 %) (#394, #396).
+- `tenferro-einsum`: use the fast ASCII binary-dot path for conjugated `einsum_into` (#410, #412).
+- `tsci-specials`: fast `f64` path for `betainc`, `betaincc`, `betaincinv` and `betainccinv` (#384, #390), and faster `f64` `lgam1p`, `erfinv`, `digamma` near negative roots, and `gammasgn` (#385, #389).
+- `tsci-integrate`: cache Gauss–Legendre rules in `fixed_quad` (#386, #391).
+- `tsci-interpolate`: speed up `RegularGridInterpolator` cubic evaluation (`rgi_cubic`) and `PPoly::eval` (#387, #392).
+
+### Documentation
+
+- `tsci-specials`: clarify `hyp2f1` precision-loss documentation and record audited upstream issues (#399).
+
 ## 0.19.0
 
 All library crates of this workspace are released at 0.19.0 (`tenferro-gpu-smoke` is test-only and not published). Changes since 0.18.0:
