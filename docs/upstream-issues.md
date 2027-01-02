@@ -3642,6 +3642,18 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
   and cancelling against 1 loses a large fraction of the small branch-point distance.
 - **Upstream:** no report was sent as part of this audit.
 
+## astro-float-num: `BigFloat::from_f64` halves subnormal numbers
+
+- **Affects:** astro-float-num 0.3.7, `BigFloatNumber::from_f64` in `src/num.rs`.
+- **Reproducer:** `BigFloat::from_f64(f64::from_bits(1), 192)` is `2^-1075` instead of `2^-1074`.
+  Every subnormal input is half its value; `f64::MIN_POSITIVE` is exact.
+- **Cause:** the exponent is raised by one only for normal numbers, but subnormal numbers have the
+  exponent of the smallest normal ones, not one less.
+- **Here:** `num` in `crates/tsci-specials/src/generic/struve.rs` converts subnormal numbers through
+  a scaled normal one. Regression: the rows of `tests/data/struve.csv` with the smallest `x`.
+- **Upstream:** already reported by others as
+  [astro-float #49](https://github.com/stencillogic/astro-float/issues/49).
+
 ## scipy/xsf & xsref: `pbvv` reflection blow-up, `pbdv`/`pbvv` switch inaccuracies, and `pbwa` fallback derivatives (#181)
 
 - **Affects:** xsf `31177fd9a458539cf05c04d215341245d0245e53` (`include/xsf/cpu/par_cyl.h`,
