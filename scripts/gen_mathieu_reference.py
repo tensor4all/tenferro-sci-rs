@@ -427,6 +427,20 @@ def extra_points():
                 for name in ("mcm1", "mcm2", "msm1", "msm2"):
                     if m or name.startswith("mc"):
                         points.append((name, (float(m), q, x)))
+    # q < 0 is reflected about 45 degrees: whole turns (2^60 is 136 degrees and turns) come first.
+    for m in (1, 2, 3, 4):
+        for q in (-1.0, -1e-20):
+            for x in (0.0, 136.0, 360.0 * 2.0**55, 2.0**60, -(2.0**60)):
+                points += [(name, (float(m), q, x)) for name in ("cem", "sem")]
+    # Finite results whose series have Bessel functions, coefficients or products outside binary64.
+    tiny = [(m, 1e-150, x) for m in (0, 1, 2, 3, 4) for x in (0.0, 1.0, -1.0)]
+    tiny += [(m, 1e-300, x) for m in (0, 1, 2) for x in (0.0, 1.0, -0.25)]
+    tiny += [(m, 1e-300, x) for m in (0, 1) for x in (345.0, -345.0)]
+    tiny += [(2, 1e-302, 0.0), (6, 1e-100, 0.0), (10, 1e-58, 0.0), (150, 1.0, 0.0)]
+    for m, q, x in tiny:
+        for name in ("mcm1", "mcm2", "msm1", "msm2"):
+            if m or name.startswith("mc"):
+                points.append((name, (float(m), q, x)))
     return points
 
 
