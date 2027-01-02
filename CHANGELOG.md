@@ -2,7 +2,7 @@
 
 User-visible changes per release. Per-change notes, including those of earlier releases, are in [`changelog.d/`](changelog.d/).
 
-## 0.19.1 (2027-01-02)
+## 0.19.1
 
 All ten library crates of this workspace are released at 0.19.1 (`tenferro-gpu-smoke` is test-only and not published). Changes since 0.19.0:
 
