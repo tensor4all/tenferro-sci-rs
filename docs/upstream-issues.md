@@ -3729,3 +3729,38 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
     table (naming `few_special_functions::parabolic_cylinder` as the accurate
     alternative), and pinned in `tests/par_cyl.rs::xsf_switch_inaccuracies_pinned`
     so a future upstream xsf fix is noticed.
+
+## scipy/xsf & xsref: the Mathieu functions are wrong without a sign of it in parts of their range (#179)
+
+- **Affects:** xsf `31177fd9a458539cf05c04d215341245d0245e53`
+  (`include/xsf/cpu/specfun/specfun.h`, `cva2`, `mtu0`, `mtu12`, called by
+  `include/xsf/cpu/mathieu_legacy.h`), SciPy 1.16.3, and xsref
+  `c5fde949accb98bcad515b19af1cd64bed8cb19d`
+  (`tables/scipy_special_tests/{mcm2,msm2}/*_d_d_d-d_d.parquet`).
+- **Evidence** (values of SciPy 1.16.3; the references are those of
+  `scripts/gen_mathieu_reference.py`):
+  - **Characteristic values (`cva2`):** the secant iteration can end at another order.
+    `mathieu_a(12, 56.234)` returns `120.70`; the value is `155.81`, just above
+    `b_12 = 155.64`. Other such points are `m = 17, q = 178`, `m = 19, q = 200`,
+    `m = 30, q = 400` and `m = 7, q = 1400`; for `q` above about 3000 many orders up to 20
+    are affected.
+  - **`ce_m`, `se_m` (`mtu0`):** wrong for the same `m` and `q`, and for large `m` also at small
+    `q`: `mathieu_cem(150, 1, x)` and `mathieu_sem(150, 1, x)` return `(0, 0)`.
+  - **Modified functions (`mtu12`):** the series of products of Bessel functions is normalized
+    by the first Fourier coefficient, which is tiny for `m^2` well above `q`, and its terms
+    cancel. The Wronskian of `mathieu_modcem1` and `mathieu_modcem2`, which is `2/pi`, is
+    wrong at `x = 0` by a factor of `10` at `m = 10, q = 0.1`, `4e14` at `m = 20, q = 1` and
+    `2e208` at `m = 100, q = 1`.
+  - **Second kind for `x < 0`:** the same series cancels for every order, from `x` of about -1
+    or -2. `mathieu_modcem2(10, 10, -10)` returns `4.06e104`; the value is `-98313.64`.
+  - **xsref:** the four rows `(m, q) = (1,1), (1,10), (10,1), (10,10)` at `x = -10` of `mcm2`
+    and of `msm2` hold such values (`fallback=True`, those of SciPy), wrong by factors of
+    `1e57` to `1e104`.
+- **Here:** `mathieu_scipy.rs` compares each result of the port with a second evaluation
+  (`mathieu_fourier.rs`: characteristic value of `few_special_functions`, coefficients from a
+  twisted factorization, DLMF 28.24 normalized by the largest coefficient, reflection for
+  `x < 0`), returns xsf's value where the two agree and the second one elsewhere. All other
+  rows of the eight xsref tables are reproduced bit for bit on x86-64 Linux. The failures are
+  pinned in `mathieu_fourier/tests.rs`, the exempted rows in
+  `tests/mathieu.rs::f64_matches_xsref`, where they are checked against mpmath.
+- **Upstream:** not reported.

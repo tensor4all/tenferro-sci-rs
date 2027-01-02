@@ -481,7 +481,8 @@ fn xsf_kernels_fail_where_the_second_evaluation_is_needed() {
         mtu0(CeEven, 150, 1.0, 37.0),
         angular(CeEven, 150, 1.0, 37.0),
     );
-    assert!(!((wrong.0 - right.0).abs() < 0.1), "ce_150: {wrong:?}");
+    let error = (wrong.0 - right.0).abs();
+    assert!(error.is_nan() || error >= 0.1, "ce_150: {wrong:?}");
 
     for (kc, m, q, x) in [
         (Radial::First, 20, 1.0, 0.5),
@@ -490,8 +491,9 @@ fn xsf_kernels_fail_where_the_second_evaluation_is_needed() {
         let kd = Kind::ce(m);
         let wrong = mtu12(kd, kc, m, q, x);
         let right = radial(kd, kc, m, q, x);
+        let error = (wrong.0 / right.0 - 1.0).abs();
         assert!(
-            !((wrong.0 / right.0 - 1.0).abs() < 0.1),
+            error.is_nan() || error >= 0.1,
             "{kc:?} kind, Mc_{m}({x}, {q}): {wrong:?} and {right:?}"
         );
     }

@@ -21,8 +21,8 @@
 //!   use all of them; here it exists and is 0;
 //! - a failure is NaN, without the process-global `sf_error`.
 
-// Keep upstream decimal literals verbatim.
-#![allow(clippy::excessive_precision)]
+// Keep upstream decimal literals and loops verbatim.
+#![allow(clippy::excessive_precision, clippy::needless_range_loop)]
 
 use super::specfun_msta::{msta1, msta2};
 

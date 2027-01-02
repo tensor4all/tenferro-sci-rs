@@ -159,7 +159,7 @@ fn pair<T: Real>((value, derivative): (f64, f64)) -> (T, T) {
 ///
 /// The error is at most `1e-13 max(1, m^2, |q|)`. SciPy returns the characteristic value of
 /// another order, or no characteristic value at all, at scattered points (`m = 12, q = 56.234`)
-/// and for most `|q|` above about 3000; here such a value is replaced by that of
+/// and for many orders at `|q|` above about 3000; here such a value is replaced by that of
 /// [`mathieu::mathieu_a`](crate::mathieu::mathieu_a), which takes `m` as an integer.
 ///
 /// `Df64` (feature `xprec`) uses the **`f64` fallback**: the arguments are rounded to `f64`
@@ -270,8 +270,8 @@ pub fn mathieu_sem<T: Real>(m: T, q: T, x: T) -> (T, T) {
 /// # Accuracy
 ///
 /// The value `f` has an error of at most `1e-6 (|f| + |f'| / w)` and the derivative `f'` of at
-/// most `1e-6 (|f'| + w |f|)`, `w = 1 + sqrt(q) (e^x + e^-x)`, as long as `w` is below about
-/// `1e6`; above, the error grows like `ε w`, because `sqrt(q) e^|x|` is rounded. Most results
+/// most `1e-6 (|f'| + w |f|)`, `w = 1 + sqrt(q) (e^x + e^-x)`. This is checked for `w` up to
+/// `7e5`; for much larger `w` the rounding of `sqrt(q) e^|x|` alone gives about `ε w`. Most results
 /// are good to `1e-13`. The larger errors occur where the series of products of Bessel
 /// functions cancel (`m` above about `sqrt(q)`, small `|x|`).
 ///

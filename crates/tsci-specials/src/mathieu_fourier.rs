@@ -295,7 +295,7 @@ fn radial_series(kd: Kind, kc: Radial, m: i32, q: f64, f: &Coefficients, x: f64)
     let term = |l: usize| {
         let low = l as isize - s as isize;
         let high = (l + s + shift) as isize;
-        let w = if l % 2 == 0 { c[l] } else { -c[l] } / c[s];
+        let w = if l.is_multiple_of(2) { c[l] } else { -c[l] } / c[s];
         let value = first.at(low) * second.at(high) + sign * first.at(high) * second.at(low);
         let outer = first.at(low) * second.derivative(high)
             + sign * first.at(high) * second.derivative(low);
@@ -303,7 +303,11 @@ fn radial_series(kd: Kind, kc: Radial, m: i32, q: f64, f: &Coefficients, x: f64)
             + sign * first.derivative(high) * second.at(low);
         (w * value, w * (u2 * outer - u1 * inner))
     };
-    let mut scale = if kd.index(m) % 2 == 0 { 1.0 } else { -1.0 };
+    let mut scale = if kd.index(m).is_multiple_of(2) {
+        1.0
+    } else {
+        -1.0
+    };
     if kd == Kind::CeEven && s == 0 {
         scale = 0.5;
     }
