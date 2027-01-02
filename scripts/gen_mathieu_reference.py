@@ -25,8 +25,9 @@ xsf and of Zhang and Jin's code:
 * ``ce_m``, ``se_m``: the Fourier series DLMF 28.4.1-4, normalized by DLMF 28.2.30
   (mean square 1/2), with ``ce_m(0, q) > 0`` and ``se_m'(0, q) > 0``;
 * ``Mc_m^(j)``, ``Ms_m^(j)``: the series of products of Bessel functions DLMF 28.24.2-5 with
-  ``s = 0`` for ``x >= 0``, and for ``x < 0`` the parity of the first kind and the matching
-  reflection of the second.
+  ``s`` at the order of the function for ``x >= 0``, and for ``x < 0`` the parity of the first
+  kind and the matching reflection of the second. The self-tests check that the series does not
+  depend on ``s``, the Wronskian and both differential equations.
 
 Every value is computed at increasing precision until two agree to 2^-150.
 """
@@ -34,7 +35,6 @@ Every value is computed at increasing precision until two agree to 2^-150.
 from __future__ import annotations
 
 import argparse
-import csv
 import datetime
 import functools
 import math
@@ -49,7 +49,7 @@ from scipy.linalg import eigh_tridiagonal
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "crates/tsci-specials/tests/data"
-PRECISIONS = (256, 640, 1600, 4000)
+PRECISIONS = (220, 360, 720, 1600, 4000)
 
 
 def matrix(even: bool, m: int, q, low: int, n: int):
@@ -267,7 +267,9 @@ def radial_series(even: bool, kind: int, m: int, q: float, x, prec: int, s: int 
 
 @functools.lru_cache(maxsize=4096)
 def radial_at(even: bool, kind: int, m: int, q: float, x: float, prec: int):
-    return radial_series(even, kind, m, q, mp.mpf(x), prec)
+    # The result does not depend on s (self_test); this one keeps the precision for a small A_0.
+    s = m // 2 if even else (m - 1) // 2
+    return radial_series(even, kind, m, q, mp.mpf(x), prec, s)
 
 
 def radial(even: bool, kind: int, m: int, q: float, x: float, prec: int):
@@ -314,19 +316,33 @@ def evaluate(name: str, args, prec: int):
         return tuple(+v for v in pair)
 
 
+def is_zero(name: str, args, component: int) -> bool:
+    """The zeros that follow from parity, where a computed value is rounding noise."""
+    if name.endswith("_cva"):
+        return False
+    m, x = args[0], args[2]
+    if name in ("cem", "sem"):
+        if name == "sem" and m == 0:
+            return True
+        # Even or odd about 0, and about 90 degrees with the parity of the order.
+        odd = (name == "sem") != (component == 1)
+        return (x % 180 == 0 and odd) or (x % 180 == 90 and odd != (m % 2 == 1))
+    # The first kind is even (Mc) or odd (Ms) in x; the second is neither.
+    return x == 0 and name.endswith("1") and component == (1 if name.startswith("mcm") else 0)
+
+
 @functools.lru_cache(maxsize=4)
 def reference(name: str, *args: float):
     """All outputs, at a precision at which they no longer change."""
     previous = None
     for prec in PRECISIONS:
-        now = evaluate(name, args, prec)
+        now = tuple(
+            mp.mpf(0) if is_zero(name, args, k) else v for k, v in enumerate(evaluate(name, args, prec))
+        )
         if previous is not None and all(
-            a == b or abs(a - b) <= abs(a) * mp.mpf(2) ** -150 or max(abs(a), abs(b)) < mp.mpf(2) ** -200
-            for a, b in zip(now, previous)
+            a == b or abs(a - b) <= abs(a) * mp.mpf(2) ** -150 for a, b in zip(now, previous)
         ):
-            # An exact zero (se_m(0), ce_m'(0), ...) leaves rounding noise of the working precision.
-            return tuple(mp.mpf(0) if abs(v) < mp.mpf(2) ** -200 and abs(p) > 2 * abs(v) else v
-                         for v, p in zip(now, previous))
+            return now
         previous = now
     raise RuntimeError(f"reference did not converge: {name}{args}")
 
@@ -356,8 +372,9 @@ def self_test():
                     assert close(one[0] * two[1] - one[1] * two[0], 2 / mp.pi), (even, m, q, x)
                     # The series does not depend on s, and holds for x < 0.
                     for kind, want in ((1, one), (2, two)):
-                        got = radial_series(even, kind, m, q, mp.mpf(x), 640, s=2)
-                        assert all(close(g, w) for g, w in zip(got, want)), (even, m, q, x, kind)
+                        for s in (0, 5):
+                            got = radial_series(even, kind, m, q, mp.mpf(x), 640, s)
+                            assert all(close(g, w) for g, w in zip(got, want)), (even, m, q, x, kind, s)
                 for kind in (1, 2):
                     got = radial_series(even, kind, m, q, mp.mpf(-0.25), 640)
                     assert all(close(g, w) for g, w in zip(got, radial(even, kind, m, q, -0.25, 640)))
@@ -378,6 +395,107 @@ def self_test():
                 assert abs(second - want) <= mp.mpf(10) ** -25 * (1 + abs(want)), (even, m, q)
 
 
+def near(x: float) -> list[float]:
+    """x and its neighbours: both sides of a switch."""
+    return [math.nextafter(x, -math.inf), x, math.nextafter(x, math.inf)]
+
+
+def extra_points():
+    """Points outside the xsref tables: every regime where xsf's kernels fail, the switches of
+    `cva2`, `fcoef` and of the matrix, and the neighbourhood where the kernels are right."""
+    points = []
+    for m in (0, 1, 2, 3, 5, 7, 8, 12, 13, 17, 25, 30, 50, 70, 100, 300, 1000, 20000, 100000):
+        qs = {1e-10, 0.3, 30.0, 56.23413251903491, 1400.0, 3162.2776601683795, 1e4, 1e6, -56.23413251903491, -1400.0}
+        for switch in (1.0, 3.0 * m, float(m * m), 2e-3 if m == 2 else 10.0):
+            qs |= set(near(switch)) if 0 < switch < 1e6 else set()
+        if m > 1000:
+            qs = {1.0, 2.5 * m, 0.3 * m * m, 0.7 * m * m} if m == 20000 else {1.0, 2.5 * m}
+        if m in (0, 5, 50):
+            qs |= {1e8, math.nextafter(1e8, math.inf)}
+        for name in ("cem_cva", "sem_cva"):
+            points += [(name, (float(m), q)) for q in sorted(qs) if m or name == "cem_cva"]
+    for m in (0, 1, 2, 7, 12, 17, 30, 70, 150, 300, 480):
+        qs = [1e-8, *near(1e-7), 1e-3, 0.3, *near(1.0), 56.23413251903491, 200.0, 1400.0, -5.0, -1400.0]
+        for q in qs:
+            for x in (0.0, 37.0, 90.0, -200.5, 1000000.25):
+                # Above 251 coefficients xsf and the port return NaN.
+                if m <= 150 or abs(q) <= (200 if m == 300 else 1e-3):
+                    points += [(name, (float(m), q, x)) for name in ("cem", "sem") if m or name == "cem"]
+    for m in (0, 1, 2, 5, 8, 12, 20, 50, 100):
+        for q in (1e-6, 1e-3, 0.1, 1.0, 10.0, 100.0, 400.0, 1500.0):
+            for x in (0.0, 0.5, 2.0, 6.0, -0.7, -2.0, -6.0):
+                for name in ("mcm1", "mcm2", "msm1", "msm2"):
+                    if m or name.startswith("mc"):
+                        points.append((name, (float(m), q, x)))
+    return points
+
+
+HEADER = """\
+# Mathieu functions (#179) at points outside the xsref tables.
+# by scripts/gen_mathieu_reference.py --write on {date}: mpmath {mpmath} at two agreeing precisions;
+# python {python}, numpy {numpy}, scipy {scipy} (binary64 eigenvalue to start from only).
+# columns: function (xsf's name), m, q, x (empty for *_cva), value_hi, value_lo, derivative_hi, derivative_lo
+"""
+
+
+def extra_lines() -> list[str]:
+    points = extra_points()
+    lines = []
+    for (name, args), row in zip(points, dd_rows(points)):
+        cells = [name] + [repr(a) for a in args] + [""] * (3 - len(args))
+        cells += [repr(c) for v in row for c in v]
+        lines.append(",".join(cells + [""] * (8 - len(cells))))
+    return lines
+
+
+def check_xsref() -> int:
+    tasks, stored = [], []
+    for table in ("cem_cva", "sem_cva", "cem", "sem", "mcm1", "mcm2", "msm1", "msm2"):
+        names = [table] if table.endswith("_cva") else [f"{table}_v", f"{table}_d"]
+        nargs = 2 if table.endswith("_cva") else 3
+        columns = []
+        for name in names:
+            text = (DATA / "xsref" / f"{name}.csv").read_text().splitlines()
+            columns.append([line.split(",") for line in text if not line.startswith("#")])
+        for rows in zip(*columns, strict=True):
+            args = [tuple(float(c) for c in r[:nargs]) for r in rows]
+            assert len(set(map(repr, args))) == 1, (table, args)
+            tasks.append((table, args[0]))
+            stored.append([(r[-2], r[-1]) for r in rows])
+    for task, want, got in zip(tasks, stored, dd_rows(tasks), strict=True):
+        cells = [("", "")] * len(want) if got is None else [(repr(h), repr(l)) for h, l in got]
+        if cells != want:
+            raise SystemExit(f"xsref reference of {task} is {want}, computed {cells}")
+    return len(tasks)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="mpmath references of the Mathieu functions")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true", help="verify the committed references")
+    mode.add_argument("--write", action="store_true", help="write tests/data/mathieu.csv")
+    args = parser.parse_args()
+    self_test()
+    path = DATA / "mathieu.csv"
+    lines = extra_lines()
+    if args.write:
+        header = HEADER.format(
+            date=datetime.date.today().isoformat(),
+            mpmath=mp.__version__,
+            python=platform.python_version(),
+            numpy=np.__version__,
+            scipy=scipy.__version__,
+        )
+        path.write_text(header + "\n".join(lines) + "\n")
+        print(f"wrote {len(lines)} rows")
+        return
+    committed = [line for line in path.read_text().splitlines() if not line.startswith("#")]
+    for want, got in zip(committed, lines, strict=True):
+        if want != got:
+            raise SystemExit(f"{path.name}: {want} is now {got}")
+    print(f"Mathieu references ok ({check_xsref()} xsref rows, {len(lines)} other rows)")
+
+
 def dd_row(task):
     """The double-doubles of every output for (name, args), or None where undefined."""
     name, args = task
@@ -394,3 +512,7 @@ def dd_rows(tasks):
     for i, r in zip(order, found):
         out[i] = r
     return out
+
+
+if __name__ == "__main__":
+    main()

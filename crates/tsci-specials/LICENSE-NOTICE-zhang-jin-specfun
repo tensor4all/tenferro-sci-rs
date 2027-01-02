@@ -6,7 +6,9 @@ src/xsf/legendre.rs) and include/xsf/cpu/kelvin.h (klvna, after Zhang and Jin's
 KLVNA, in src/xsf/kelvin.rs; kelvin.h carries no header of its own and is part
 of xsf under its license), `include/xsf/cpu/par_cyl.h` (`pbdv`, `pbvv`, `pbwa`
 and their helpers `dvsa`, `dvla`, `vvsa`, `vvla`, after Zhang and Jin's PBDV,
-PBVV, PBWA, in `src/xsf/par_cyl.rs`), and msta1 and msta2 (Zhang and Jin's MSTA1
+PBVV, PBWA, in `src/xsf/par_cyl.rs`), the Mathieu routines of specfun.h (cva2,
+cv0, cvql, cvqm, cvf, refine, fcoef, mtu0, mtu12, jynb, jynbh, in
+src/xsf/mathieu.rs), and msta1 and msta2 (Zhang and Jin's MSTA1
 and MSTA2, the starting order of Miller's recurrence, used by xsf's besselpoly)
 in src/xsf/specfun_msta.rs.
 

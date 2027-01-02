@@ -2,16 +2,24 @@
 //! Mathieu's equation for `f64`.
 //!
 //! Ported from xsf (scipy/xsf at `31177fd9a458539cf05c04d215341245d0245e53`):
-//! `include/xsf/cpu/mathieu_legacy.h` (the wrappers `cem_cva`, `sem_cva`, `cem`,
-//! `sem`, `mcm1`, `mcm2`, `msm1`, `msm2`) and the routines it calls in
-//! `include/xsf/cpu/specfun/specfun.h` (`cva2`, `cv0`, `cvql`, `cvqm`, `cvf`,
-//! `refine`, `fcoef`, `mtu0`, `mtu12`, `jynb`, `jynbh`).
+//! the routines of `include/xsf/cpu/specfun/specfun.h` that
+//! `include/xsf/cpu/mathieu_legacy.h` calls (`cva2`, `cv0`, `cvql`, `cvqm`, `cvf`,
+//! `refine`, `fcoef`, `mtu0`, `mtu12`, `jynb`, `jynbh`). The wrappers of
+//! `mathieu_legacy.h` are in `mathieu_scipy.rs`, which also replaces the results
+//! that these routines get wrong.
 //!
 //! `specfun.h` is SciPy's C++ translation (Copyright (C) 2024 SciPy developers,
 //! BSD-3-Clause; `LICENSE-BSD-3-Clause-xsf`) of the Fortran code of Shanjie Zhang
 //! and Jianming Jin, "Computation of Special Functions" (Wiley, 1996),
 //! "Copyrighted but permission granted to use code in programs"; see
 //! `LICENSE-NOTICE-zhang-jin-specfun`.
+//!
+//! The arithmetic is kept operation by operation: on x86-64 Linux every value of
+//! the eight xsref tables is reproduced bit for bit. Deviations from upstream:
+//! - `m * m`, which overflows C's `int` for `m > 46340`, is computed in `f64`;
+//! - `fcoef` and `mtu0` read one element behind their 251 coefficients when they
+//!   use all of them; here it exists and is 0;
+//! - a failure is NaN, without the process-global `sf_error`.
 
 // Keep upstream decimal literals verbatim.
 #![allow(clippy::excessive_precision)]
@@ -21,12 +29,9 @@ use super::specfun_msta::{msta1, msta2};
 /// Number of expansion coefficients of `fcoef`.
 const NCOEF: usize = 251;
 
-/// Largest order accepted by the characteristic values.
-pub(crate) const MAX_ORDER: f64 = 1_000_000.0;
-
 /// Zhang and Jin's case code `KD`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     /// `ce_m`, `m` even (`KD = 1`).
     CeEven,
     /// `ce_m`, `m` odd (`KD = 2`).
@@ -40,7 +45,7 @@ enum Kind {
 use Kind::{CeEven, CeOdd, SeEven, SeOdd};
 
 impl Kind {
-    fn ce(m: i32) -> Self {
+    pub(crate) fn ce(m: i32) -> Self {
         if m % 2 == 0 {
             CeEven
         } else {
@@ -48,7 +53,7 @@ impl Kind {
         }
     }
 
-    fn se(m: i32) -> Self {
+    pub(crate) fn se(m: i32) -> Self {
         if m % 2 == 0 {
             SeEven
         } else {
@@ -206,7 +211,7 @@ fn cv0(kd: Kind, m: i32, q: f64) -> f64 {
 }
 
 /// Characteristic value of order `m` for `q >= 0` (`cva2`).
-fn cva2(kd: Kind, m: i32, q: f64) -> f64 {
+pub(crate) fn cva2(kd: Kind, m: i32, q: f64) -> f64 {
     let fm = f64::from(m);
     if m <= 12 || q <= 3.0 * fm || q > fm * fm {
         let a = cv0(kd, m, q);
@@ -292,7 +297,7 @@ fn cvf(kd: Kind, m: i32, q: f64, a: f64, mj: i32) -> f64 {
 }
 
 /// Large-`q` expansion of the characteristic value (`cvql`).
-fn cvql(kd: Kind, m: i32, q: f64) -> f64 {
+pub(crate) fn cvql(kd: Kind, m: i32, q: f64) -> f64 {
     let fm = f64::from(m);
     let w = match kd {
         CeEven | CeOdd => 2.0 * fm + 1.0,
@@ -321,10 +326,7 @@ fn cvqm(m: i32, q: f64) -> f64 {
     let hm1 = 0.5 * q / (m * m - 1.0);
     let hm3 = 0.25 * hm1.powf(3.0) / (m * m - 4.0);
     let hm5 = hm1 * hm3 * q / ((m * m - 1.0) * (m * m - 9.0));
-    m * m
-        + q * (hm1
-            + (5.0 * m * m + 7.0) * hm3
-            + (9.0 * m.powf(4.0) + 58.0 * m * m + 29.0) * hm5)
+    m * m + q * (hm1 + (5.0 * m * m + 7.0) * hm3 + (9.0 * m.powf(4.0) + 58.0 * m * m + 29.0) * hm5)
 }
 
 /// Secant iteration on the characteristic equation (`refine`).
@@ -360,6 +362,12 @@ fn coefficient_count(m: i32, q: f64) -> i32 {
         17.0 + 3.1 * sq - 0.126 * q + 0.0037 * sq * q
     };
     (qm + 0.5 * f64::from(m)) as i32
+}
+
+/// True where xsf returns NaN because its tables are too short: in `mtu0` above 251
+/// coefficients, and in `mtu12` from 251 on.
+pub(crate) fn too_many_coefficients(m: i32, q: f64) -> bool {
+    coefficient_count(m, q) > NCOEF as i32
 }
 
 /// Expansion coefficients (`fcoef`). Two zeros follow the `NCOEF` coefficients,
@@ -548,7 +556,7 @@ fn make_first_positive(fc: &mut [f64], km: usize) {
 const NAN2: (f64, f64) = (f64::NAN, f64::NAN);
 
 /// `ce_m(x, q)` or `se_m(x, q)` and its derivative, `x` in degrees, `q >= 0` (`mtu0`).
-fn mtu0(kd: Kind, m: i32, q: f64, x: f64) -> (f64, f64) {
+pub(crate) fn mtu0(kd: Kind, m: i32, q: f64, x: f64) -> (f64, f64) {
     let eps = 1.0e-14;
     let rd = 1.74532925199433e-2;
 
@@ -732,7 +740,7 @@ pub(crate) enum Radial {
 }
 
 /// `Mc_m^(1,2)(x, q)` or `Ms_m^(1,2)(x, q)` and its derivative, `q >= 0` (`mtu12`).
-fn mtu12(kd: Kind, kc: Radial, m: i32, q: f64, x: f64) -> (f64, f64) {
+pub(crate) fn mtu12(kd: Kind, kc: Radial, m: i32, q: f64, x: f64) -> (f64, f64) {
     let eps = 1.0e-14;
 
     let km = coefficient_count(m, q);
@@ -752,7 +760,13 @@ fn mtu12(kd: Kind, kc: Radial, m: i32, q: f64, x: f64) -> (f64, f64) {
         Radial::First => (&t2.j, &t2.dj),
         Radial::Second => (&t2.y, &t2.dy),
     };
-    let sign = |k: usize| if (ic + k).is_multiple_of(2) { 1.0 } else { -1.0 };
+    let sign = |k: usize| {
+        if (ic + k).is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        }
+    };
     // The bilinear form of term `k` in a Bessel table of u1 and one of u2.
     let pair = |f: &[f64], g: &[f64], k: usize| match kd {
         CeEven => f[k - 1] * g[k - 1],
@@ -796,106 +810,4 @@ fn mtu12(kd: Kind, kc: Radial, m: i32, q: f64, x: f64) -> (f64, f64) {
         Radial::Second => derivative * q.sqrt() / fg[0],
     };
     (value, derivative)
-}
-
-/// The order as an integer, if it is one in `min..=MAX_ORDER`.
-fn order(m: f64, min: f64) -> Option<i32> {
-    (m >= min && m <= MAX_ORDER && m == m.floor()).then_some(m as i32)
-}
-
-/// `a_m(q)` (`cem_cva`).
-pub(crate) fn cem_cva(m: f64, q: f64) -> f64 {
-    let Some(n) = order(m, 0.0) else {
-        return f64::NAN;
-    };
-    if !q.is_finite() {
-        return f64::NAN;
-    }
-    // DLMF 28.2.26 for q < 0.
-    let kd = if q < 0.0 && n % 2 != 0 {
-        Kind::se(n)
-    } else {
-        Kind::ce(n)
-    };
-    cva2(kd, n, q.abs())
-}
-
-/// `b_m(q)` (`sem_cva`).
-pub(crate) fn sem_cva(m: f64, q: f64) -> f64 {
-    let Some(n) = order(m, 1.0) else {
-        return f64::NAN;
-    };
-    if !q.is_finite() {
-        return f64::NAN;
-    }
-    // DLMF 28.2.26 for q < 0.
-    let kd = if q < 0.0 && n % 2 != 0 {
-        Kind::ce(n)
-    } else {
-        Kind::se(n)
-    };
-    cva2(kd, n, q.abs())
-}
-
-/// `ce_m(x, q)` and its derivative, `x` in degrees (`cem`).
-pub(crate) fn cem(m: f64, q: f64, x: f64) -> (f64, f64) {
-    let Some(n) = order(m, 0.0) else {
-        return NAN2;
-    };
-    if !q.is_finite() {
-        return NAN2;
-    }
-    if q >= 0.0 {
-        return mtu0(Kind::ce(n), n, q, x);
-    }
-    // DLMF 28.2.34.
-    let kd = if n % 2 == 0 {
-        Kind::ce(n)
-    } else {
-        Kind::se(n)
-    };
-    let (f, d) = mtu0(kd, n, -q, 90.0 - x);
-    let sgn = if (n / 2) % 2 == 0 { 1.0 } else { -1.0 };
-    (sgn * f, -sgn * d)
-}
-
-/// `se_m(x, q)` and its derivative, `x` in degrees; zero for `m = 0` (`sem`).
-pub(crate) fn sem(m: f64, q: f64, x: f64) -> (f64, f64) {
-    let Some(n) = order(m, 0.0) else {
-        return NAN2;
-    };
-    if n == 0 {
-        return (0.0, 0.0);
-    }
-    if !q.is_finite() {
-        return NAN2;
-    }
-    if q >= 0.0 {
-        return mtu0(Kind::se(n), n, q, x);
-    }
-    // DLMF 28.2.34.
-    let half_even = (n / 2) % 2 == 0;
-    let (kd, sgn) = if n % 2 == 0 {
-        (Kind::se(n), if half_even { -1.0 } else { 1.0 })
-    } else {
-        (Kind::ce(n), if half_even { 1.0 } else { -1.0 })
-    };
-    let (f, d) = mtu0(kd, n, -q, 90.0 - x);
-    (sgn * f, -sgn * d)
-}
-
-/// `Mc_m^(1)(x, q)` or `Mc_m^(2)(x, q)` and its derivative (`mcm1`, `mcm2`).
-pub(crate) fn mcm(kc: Radial, m: f64, q: f64, x: f64) -> (f64, f64) {
-    match order(m, 0.0) {
-        Some(n) if q >= 0.0 && q.is_finite() => mtu12(Kind::ce(n), kc, n, q, x),
-        _ => NAN2,
-    }
-}
-
-/// `Ms_m^(1)(x, q)` or `Ms_m^(2)(x, q)` and its derivative (`msm1`, `msm2`).
-pub(crate) fn msm(kc: Radial, m: f64, q: f64, x: f64) -> (f64, f64) {
-    match order(m, 1.0) {
-        Some(n) if q >= 0.0 && q.is_finite() => mtu12(Kind::se(n), kc, n, q, x),
-        _ => NAN2,
-    }
 }
