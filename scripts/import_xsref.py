@@ -46,6 +46,7 @@ from incomplete_gamma_reference import gamma_ratio, gamma_inverse, record_cases
 import besselpoly_reference
 import gen_struve_integrals_reference as struve_reference
 import gen_bessel_integrals_reference as bessel_integrals_reference
+import gen_mathieu_reference as mathieu_reference
 import gen_wright_bessel_reference as wright_reference
 import pyarrow.parquet as pq
 
@@ -2044,6 +2045,46 @@ def real_airy_reference(x: float, k: int, scaled: bool):
     return values[1]
 
 
+# Mathieu functions (#179): xsref table -> the CSVs of its outputs.
+MATHIEU_TABLES = {
+    "cem_cva": ["cem_cva"],
+    "sem_cva": ["sem_cva"],
+    **{t: [f"{t}_v", f"{t}_d"] for t in ("cem", "sem", "mcm1", "mcm2", "msm1", "msm2")},
+}
+
+
+def import_mathieu_tables(xsref: Path, commit: str, only: list[str] | None = None):
+    """The eight Mathieu tables, all rows; the references are computed in parallel."""
+    for table, names in MATHIEU_TABLES.items():
+        if only and not set(only) & {table, *names}:
+            continue
+        sig = "d_d-d" if len(names) == 1 else "d_d_d-d_d"
+        d = xsref / "src" / "xsref" / "tables" / "scipy_special_tests" / table
+        inp = pq.read_table(d / f"In_{sig}.parquet").to_pylist()
+        out = pq.read_table(d / f"Out_{sig}.parquet").to_pylist()
+        tols = [pq.read_table(d / f"Err_{sig}_{p}.parquet").to_pylist() for p in PLATFORMS]
+        args = [tuple(row[f"in{j}"] for j in range(len(row))) for row in inp]
+        refs = mathieu_reference.dd_rows([(table, a) for a in args])
+        for col, name in enumerate(names):
+            lines = [
+                f"# imported from scipy/xsref {commit} tables/scipy_special_tests/{table}/*_{sig}.parquet (output out{col})\n",
+                f"# by scripts/import_xsref.py on {datetime.date.today().isoformat()}; xsref is BSD-3-Clause.\n",
+                f"# dd_hi,dd_lo: scripts/gen_mathieu_reference.py (mpmath {mp.__version__} at two agreeing precisions; empty: undefined); python {platform.python_version()}, scipy {scipy.__version__} (binary64 eigenvalue to start from only).\n",
+                "# columns: "
+                + ",".join(f"a{i}" for i in range(len(args[0])))
+                + ",desired,fallback,"
+                + ",".join(f"tol_{p}" for p in PLATFORMS)
+                + ",dd_hi,dd_lo\n",
+            ]
+            for i, a in enumerate(args):
+                cells = [fmt(v) for v in a] + [fmt(out[i][f"out{col}"]), str(int(out[i]["fallback"]))]
+                cells += [fmt(t[i][f"err{col}"]) for t in tols]
+                cells += [fmt(c) for c in refs[i][col]] if refs[i] else ["", ""]
+                lines.append(",".join(cells) + "\n")
+            (OUT / f"{name}.csv").write_text("".join(lines))
+            print(name, len(args), flush=True)
+
+
 def main(xsref: Path, only: list[str] | None = None):
     commit = subprocess.run(
         ["git", "-C", str(xsref), "rev-parse", "HEAD"],
@@ -2060,6 +2101,7 @@ def main(xsref: Path, only: list[str] | None = None):
     import_complex_multi_tables(xsref, commit, only)
     import_amos_tables(xsref, commit, only)
     import_real_airy_tables(xsref, commit, only)
+    import_mathieu_tables(xsref, commit, only)
     for name, xname, sig, ref, col in FUNCS:
         if only and name not in only:
             continue

@@ -482,6 +482,7 @@ mod generic;
 mod kelvin_zeros;
 mod kolmogorov;
 mod legendre_derivatives;
+mod mathieu_scipy;
 mod noncentral;
 mod noncentral_inverses;
 mod parameter_inverses;
@@ -540,6 +541,10 @@ pub use legendre_derivatives::{
     sph_legendre_p_all, LegendreAllError,
 };
 pub use lmbda::{lmbda, LmbdaError};
+pub use mathieu_scipy::{
+    mathieu_a, mathieu_b, mathieu_cem, mathieu_modcem1, mathieu_modcem2, mathieu_modsem1,
+    mathieu_modsem2, mathieu_sem,
+};
 pub use noncentral::{chndtr, ncfdtr, nctdtr};
 pub use noncentral_inverses::{
     chndtridf, chndtrinc, chndtrix, ncfdtri, ncfdtridfd, ncfdtridfn, ncfdtrinc, nctdtridf,
