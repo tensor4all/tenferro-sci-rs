@@ -1,0 +1,1 @@
+Add real parabolic cylinder functions `pbdv`, `pbvv`, and `pbwa` (values and derivatives) to `tsci-specials`, ported from SciPy's `xsf` `cpu/par_cyl.h` with `Df64` `f64`-fallback support and a parity-reflection fix for `pbvv` at non-negative integer `v` with `x < -7.5`.

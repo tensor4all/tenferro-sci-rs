@@ -3653,3 +3653,85 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
   a scaled normal one. Regression: the rows of `tests/data/struve.csv` with the smallest `x`.
 - **Upstream:** already reported by others as
   [astro-float #49](https://github.com/stencillogic/astro-float/issues/49).
+
+## scipy/xsf & xsref: `pbvv` reflection blow-up, `pbdv`/`pbvv` switch inaccuracies, and `pbwa` fallback derivatives (#181)
+
+- **Affects:** xsf `31177fd9a458539cf05c04d215341245d0245e53` (`include/xsf/cpu/par_cyl.h`,
+  `pbdv`, `pbvv`, `vvla`, and `pbwa`) and xsref `c5fde949accb98bcad515b19af1cd64bed8cb19d`
+  (`tables/scipy_special_tests/{pbdv,pbvv,pbwa}/*_d_d-d_d.parquet`).
+- **Evidence:**
+  - **`pbvv` blow-up at integer `v >= 0` with `x < -7.5`:** in `vvla(x, va)` for
+    `x < 0`, the reflection step evaluates
+    `sin(pi * va)^2 * gamma2(-va) / pi * dvla(-x, va)`. When `va` is a positive
+    integer, `gamma2(-va)` returns the sentinel `1e300` while `sin(pi * va)` in
+    binary64 is `O(1e-16)` rather than exact zero, so `sin(pi * va)^2 * 1e300`
+    produces `~1e257..1e262` instead of `0`. Because `pbvv(0, x)` computes `vv[1]`
+    (`va = 1`) for its derivative, `v = 0` is affected as well (`pbvv(0, -8)` gives
+    derivative `-4.30e261` instead of `3486828.5588366133`). In xsref `pbvv`,
+    `(v=10.0, x=-10.0)` has `err0 = 9.09e259` and `out1 = -4.38e260` (SciPy fallback;
+    mpmath `V_10(-10) = -1.2381368827969215`, `V_10'(-10) = 4.602644454766671`), and
+    `(v=1.0, x=-10.0)` has `err0 = 1.12e249` and `out1 = 3.31e258` (mpmath
+    `V_1(-10) = 592679670.346765`, `V_1'(-10) = -2841029363.647317`). In addition,
+    the `x < 0` upward recurrence loses digits at larger integer orders (`(10, -10)`
+    still has ~1.2% error even with the `vvla` pole term dropped).
+  - **`pbdv` and `pbvv` inaccuracies beyond algorithm switches:**
+    - `pbdv` for non-integer `v > 0` is unreliable for all `x < -5.8`; the error
+      grows with `v` and, for larger `v`, with `abs(x)`, up to many orders of
+      magnitude: `pbdv(5.5, -6.0)` returns `43.9612` (mpmath `43.2247`),
+      `pbdv(10.5, -5.9)` returns `-1708.573` (mpmath `-249.479`),
+      `pbdv(10.5, -15.0)` returns `-4.28e17` (mpmath `-1.069e18`),
+      `pbdv(10.3, -20.0)` returns `-3.08e37` (mpmath `-3.046e35`),
+      `pbdv(20.5, -10.0)` returns `4.664e13` (mpmath `-6.899e9`),
+      `pbdv(20.3, -20.0)` returns `-2.11e50` (mpmath `-3.821e34`), and
+      `pbdv(20.5, -30.0)` returns `1.18e108` (mpmath `-1.058e85`).
+    - `pbvv` for `v` of about 5 or more is unreliable for positive `x` above 7.5
+      over a range that widens with `v` (to about `x = 20` at `v = 100`), and for
+      `v` of about 55 or more also at positive `x` below 7.5 (from about `x = 4`
+      at `v = 100`); integer `v >= 0` with `x < -7.5` has the same errors as `-x`
+      via parity reflection: relative error is 3.2% at `pbvv(8.0, 7.6)`,
+      `pbvv(15.0, 8.0)` returns `6.857e-7` (mpmath `7.754e-7`),
+      `pbvv(20.0, 8.0)` returns `-4.318e-10` (mpmath `-2.463e-10`), 6.6% at
+      `pbvv(20.0, 10.0)`, 280% at `pbvv(50.0, 14.0)`, 50% at `pbvv(100.0, 20.0)`,
+      `pbvv(70.0, 7.0)` returns `-1.10e-51` (mpmath `-1.36e-51`), and
+      `pbvv(100.0, 7.4)` returns `3.63e-76` (mpmath `-6.26e-81`).
+    - `pbvv` for non-integer `v` of about 5 or more is unreliable for all
+      `x < -7.5`, with error growing with `v` and, for larger `v`, with `abs(x)`,
+      up to many orders of magnitude: `pbvv(10.3, -20.0)` returns `-2.54e30`
+      (mpmath `-3.00e28`), and `pbvv(20.3, -20.0)` returns `-2.12e31` (mpmath
+      `-4.60e15`).
+    - `pbvv` for half-integer `v` with negative `x`, where `V` is tiny, can be
+      wrong by many orders of magnitude: for positive half-integer `v` with
+      `x < -7.5`, xsf loses accuracy severely (`pbvv(5.5, -10.0)` returns
+      `9.77e-7` vs mpmath `1.341e-8`, and `pbvv(5.5, -15.0)` returns `6.85e7` vs
+      mpmath `3.597e-21`); negative half-integer `v` with negative `x` is also far
+      off in relative terms due to ill-conditioning (`pbvv(-2.5, -10.0)` returns
+      `-3.34e-4` vs mpmath `1.78e-14`).
+  - **`pbwa` fallback derivatives:** all 146 `pbdv` rows and all 137 `pbvv` rows in
+    xsref have `fallback=True` (SciPy derivatives, `err1 = 0.0`). In `pbwa`, 129 of
+    142 rows have `fallback=True`; after xsf improved `pbwa` (`atan2`, gh-102;
+    `pbwa_ode`, gh-450), xsf's `tests/scipy_special_tests/test_pbwa.cpp` widens `out1`
+    by `factor = 1e5` (`adjust_tolerance(tol1, 1e5)`) because xsf is now more accurate
+    than the old SciPy fallback stored in xsref `out1` (differing by up to `1.29e-10`).
+    Sixteen `pbwa` rows lie outside `[-5, 5]^2`, where xsf returns `(NaN, NaN)` while
+    xsref stores finite `out0` with `err0 = inf` and `out1 = NaN`.
+- **Upstream:** not reported.
+- **Here:**
+  - `pbvv` **fixes** the integer `v >= 0, x < -7.5` blow-up by guarding `vvla`'s
+    non-negative integer reflection term and using exact parity
+    `V_n(-x) = (-1)^(n + 1) V_n(x)`, `V_n'(-x) = (-1)^n V_n'(x)` via the `x > 7.5`
+    downward recurrence. In `tests/par_cyl.rs`, `f64_matches_mpmath_on_xsref_inputs`
+    and `cross_check_against_few_special_functions` check all 137 `pbvv` rows
+    mathematically with no skipped rows, `pbvv_nonneg_int_large_neg_x_reflection_regression`
+    pins `(1, -10)`, `(10, -10)`, `(0, -8)`, `(1, -8)`, `(0, -7.6)`, and `(2, -8)`,
+    and only the `pbvv_d` xsref parity check keeps a documented exception for the two
+    rows `(1, -10)` and `(10, -10)` where xsref stores SciPy's wrong `~1e258`/`-1e260`
+    fallback derivatives.
+  - The `pbdv` (non-integer `v > 0`, all `x < -5.8`) and `pbvv` (`v` of about 5 or
+    more for positive `x` above 7.5 over a range widening with `v` and for `v` of
+    about 55 or more also at positive `x` below 7.5; integer `v >= 0` with
+    `x < -7.5` matching `-x`; non-integer `v` of about 5 or more for all
+    `x < -7.5`; plus half-integer `v` with negative `x`) inaccuracies are kept as
+    faithful xsf port behaviour, documented in the public rustdoc and mapping
+    table (naming `few_special_functions::parabolic_cylinder` as the accurate
+    alternative), and pinned in `tests/par_cyl.rs::xsf_switch_inaccuracies_pinned`
+    so a future upstream xsf fix is noticed.

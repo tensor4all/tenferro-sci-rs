@@ -76,3 +76,9 @@ include/xsf/wright_bessel.h, original implementation by Christian Lorentzen)
 and the regression cases in tests/wright_bessel.rs derived from
 tests/xsf_tests/test_wright_bessel.cpp, both at
 scipy/xsf@92888e60c07b78ee6c6709b1d50a4f6079abf43d.
+
+Scope also includes src/xsf/par_cyl.rs (ported from
+include/xsf/cpu/par_cyl.h; see LICENSE-NOTICE-zhang-jin-specfun for the
+Zhang-Jin notice) and the regression cases in tests/par_cyl.rs derived from
+tests/xsf_tests/test_par_cyl.cpp and tests/scipy_special_tests/test_pb*.cpp,
+all at scipy/xsf@31177fd9a458539cf05c04d215341245d0245e53.

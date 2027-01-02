@@ -46,7 +46,7 @@ fn c_int(x: f64) -> i32 {
 }
 
 /// `(int)x == x` with [`c_int`].
-fn is_c_int(x: f64) -> bool {
+pub(super) fn is_c_int(x: f64) -> bool {
     f64::from(c_int(x)) == x
 }
 
@@ -747,7 +747,7 @@ const GAMMA2_G: [f64; 26] = [
 ];
 
 /// `Γ(x)` for `x` not a non-positive integer (`gamma2`); `1e300` there.
-fn gamma2(x: f64) -> f64 {
+pub(super) fn gamma2(x: f64) -> f64 {
     // Deviation: from `|x| = 2^20` on, the product below has overflowed long before its end (at
     // `|x| > 171.6`), and `c_int` of `|x| >= 2^31` is `INT_MIN` (the loop would not run, and
     // `m + 1` overflows at `2^31 - 1`): the limits directly. `1e300` at the poles, as below.

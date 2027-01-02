@@ -579,6 +579,13 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         "itairy_bpt" => (include_str!("../tests/data/xsref/itairy_bpt.csv"), 1),
         "itairy_ant" => (include_str!("../tests/data/xsref/itairy_ant.csv"), 1),
         "itairy_bnt" => (include_str!("../tests/data/xsref/itairy_bnt.csv"), 1),
+        // Parabolic cylinder functions (#181): value and derivative tables.
+        "pbdv_v" => (include_str!("../tests/data/xsref/pbdv_v.csv"), 2),
+        "pbdv_d" => (include_str!("../tests/data/xsref/pbdv_d.csv"), 2),
+        "pbvv_v" => (include_str!("../tests/data/xsref/pbvv_v.csv"), 2),
+        "pbvv_d" => (include_str!("../tests/data/xsref/pbvv_d.csv"), 2),
+        "pbwa_v" => (include_str!("../tests/data/xsref/pbwa_v.csv"), 2),
+        "pbwa_d" => (include_str!("../tests/data/xsref/pbwa_d.csv"), 2),
         _ => panic!("no xsref table for {name}"),
     };
     text.lines()
