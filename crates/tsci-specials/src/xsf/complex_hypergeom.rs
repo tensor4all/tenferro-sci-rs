@@ -50,7 +50,7 @@ use super::poch::poch;
 use super::psi::digamma;
 use super::specfun::{cgama_ln, MAX_RECURRENCE, MAX_TERMINATING};
 use super::unity::{cosm1, expm1};
-use crate::generic::hyp2f1::{exp_sc, Sc};
+use crate::generic::hyp2f1::Sc;
 use crate::generic::phase::exact;
 
 mod continuation;
@@ -1482,16 +1482,32 @@ fn slope(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Sc<f64>> {
     };
     // (1-z)^(c-a-b-1) F(c-a, c-b; c+1; z), DLMF 15.8.1.
     let turned = || {
-        let power = c - a - b - 1.0;
         let rest = hyp2f1(c - a, c - b, c + 1.0, side);
         if !rest.re.is_normal() || !rest.im.is_finite() {
             return None;
         }
-        let phase = if z.re < 1.0 { 0.0 } else { power };
-        let rest = Sc::new(rest.re)
-            .scale(super::cospi(phase))
-            .add(Sc::new(rest.im).scale(super::sinpi(phase) * z.im.signum()));
-        Some(power_sc((1.0 - z.re).abs(), power).mul(rest))
+        let rest = if z.re < 1.0 {
+            Sc::new(rest.re)
+        } else {
+            // the phase of the power, from `c - a - b - 1 = near + offset - 1`
+            let (near, offset) = excess(a, b, c);
+            let sign = if (near * 0.5).fract() == 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            Sc::new(rest.re)
+                .scale(sign * super::cospi(offset))
+                .add(Sc::new(rest.im).scale(sign * super::sinpi(offset) * z.im.signum()))
+        };
+        let base = if z.re < 1.0 {
+            [1.0, -z.re]
+        } else {
+            [z.re, -1.0]
+        };
+        let mut power = Product::new()?;
+        power.power(&base, &[c, -a, -b, -1.0]);
+        Some(power.value().mul(rest))
     };
     // `a + 1` and `c + 1` can round away a small `c - a`, which decides next to 1.
     let value = if (c - a).abs().min((c - b).abs()) < 1e-3 {
@@ -1503,24 +1519,125 @@ fn slope(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Sc<f64>> {
     Some(value.scale(a).scale(b).over(Sc::new(c)))
 }
 
-/// `base^power` for `base > 0`.
-fn power_sc(base: f64, power: f64) -> Sc<f64> {
-    let direct = base.powf(power);
-    if direct.is_normal() {
-        Sc::new(direct)
-    } else {
-        exp_sc(power * base.ln())
-    }
+/// `c - a - b` as an integer and the rest, with the rounding errors of both differences: next to a
+/// pole of `Γ(c-a-b+1)` they decide.
+fn excess(a: f64, b: f64, c: f64) -> (f64, f64) {
+    let (first, e1) = difference(c, a);
+    let (s, e2) = difference(first, b);
+    let near = s.round();
+    (near, (s - near) + (e1 + e2))
 }
 
-/// `Γ(v)`.
-fn gamma_sc(v: f64) -> Sc<f64> {
-    if v.abs() < 1e-300 {
-        Sc::new(1.0).over(Sc::new(v))
-    } else if v.abs() < 100.0 {
-        Sc::new(gamma(v))
-    } else {
-        exp_sc(gammaln(v)).scale(gammasgn(v))
+/// A product of Gamma functions and powers of any size. The logarithms of large factors are summed in
+/// multiprecision: in `f64`, `ln Γ(1e10) = 2e11` leaves no digits of `Γ`.
+struct Product {
+    ln: B,
+    rest: Sc<f64>,
+    consts: Consts,
+}
+
+impl Product {
+    /// Bits of the logarithms: their integer part has at most 50.
+    const P: usize = 256;
+
+    fn new() -> Option<Self> {
+        Some(Self {
+            ln: B::from_f64(0.0, Self::P),
+            rest: Sc::new(1.0),
+            consts: Consts::new().ok()?,
+        })
+    }
+
+    fn scale(&mut self, factor: f64) {
+        self.rest = self.rest.scale(factor);
+    }
+
+    /// Multiply by `Γ(v + error)`, or divide by it if `inverse`. The product is 0 after a division at
+    /// a pole.
+    fn gamma(&mut self, v: f64, error: f64, inverse: bool) {
+        if v < 0.5 {
+            // 1/Γ(v) = sin(πv) Γ(1-v) / π
+            let near = v.round();
+            let offset = (v - near) + error;
+            let sign = if (near * 0.5).fract() == 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let sine = if offset.abs() < 1e-100 {
+                Sc::new(sign * offset) // sin(πv) would round in the subnormal range
+            } else {
+                Sc::new(sign * super::sinpi(offset)).scale(FRAC_1_PI)
+            };
+            self.rest = if inverse {
+                self.rest.mul(sine)
+            } else {
+                self.rest.over(sine)
+            };
+            let (reflected, e) = difference(1.0, v);
+            self.positive_gamma(reflected, e - error, !inverse);
+        } else {
+            self.positive_gamma(v, error, inverse);
+        }
+    }
+
+    fn positive_gamma(&mut self, v: f64, error: f64, inverse: bool) {
+        if v < 100.0 {
+            let value = Sc::new(gamma(v + error));
+            self.rest = if inverse {
+                self.rest.over(value)
+            } else {
+                self.rest.mul(value)
+            };
+            return;
+        }
+        // Stirling's series, DLMF 5.11.1. Its sum is small enough for `f64`.
+        let p = Self::P;
+        let v_rounded = v + error;
+        let r = 1.0 / (v_rounded * v_rounded);
+        let tail = 0.5 * (2.0 * PI).ln()
+            + (1.0 / 12.0 - r * (1.0 / 360.0 - r * (1.0 / 1260.0 - r / 1680.0))) / v_rounded;
+        let big = exact_sum(&[v, error], p);
+        let ln = big
+            .ln(p, R::ToEven, &mut self.consts)
+            .mul(&exact_sum(&[v, error, -0.5], p), p, R::ToEven)
+            .sub(&big, p, R::ToEven)
+            .add(&exact(tail, p), p, R::ToEven);
+        self.ln = if inverse {
+            self.ln.sub(&ln, p, R::ToEven)
+        } else {
+            self.ln.add(&ln, p, R::ToEven)
+        };
+    }
+
+    /// Multiply by a power, with base and exponent given as exact sums.
+    fn power(&mut self, base: &[f64], exponent: &[f64]) {
+        let p = Self::P;
+        let ln = exact_sum(base, p).ln(p, R::ToEven, &mut self.consts);
+        self.ln = self
+            .ln
+            .add(&ln.mul(&exact_sum(exponent, p), p, R::ToEven), p, R::ToEven);
+    }
+
+    fn value(mut self) -> Sc<f64> {
+        if self.rest.m == 0.0 || self.ln.is_zero() {
+            return self.rest;
+        }
+        // e^ln = 2^k e^r
+        let p = Self::P;
+        let ln2 = B::from_f64(2.0, p).ln(p, R::ToEven, &mut self.consts);
+        let k = rounded_shifted(&self.ln.div(&ln2, p, R::ToEven), 0, &mut self.consts).round();
+        let r = self
+            .ln
+            .sub(&ln2.mul(&exact(k, p), p, R::ToEven), p, R::ToEven);
+        let r = rounded_shifted(&r, 0, &mut self.consts);
+        if !k.is_finite() {
+            return Sc::new(f64::NAN);
+        }
+        self.rest.mul(Sc {
+            m: r.exp(),
+            e: k as i64,
+        })
     }
 }
 
@@ -1534,38 +1651,38 @@ fn exact_sum(terms: &[f64], p: usize) -> B {
 /// `Im F(a, b; c; x + i0)` for `x > 1`: with `s = c - a - b`,
 /// `π Γ(c) / (Γ(a) Γ(b) Γ(s+1)) (x-1)^s F(c-a, c-b; s+1; 1-x)`.
 fn half_jump(a: f64, b: f64, c: f64, x: f64) -> Option<Sc<f64>> {
-    let y = x - 1.0;
-    // `s` is `near + offset` for an integer `near`, with the rounding errors of both differences:
-    // next to a pole of `Γ(s+1)` they decide.
-    let (first, e1) = difference(c, a);
-    let (s, e2) = difference(first, b);
-    let near = s.round();
-    let offset = (s - near) + (e1 + e2);
-    let gammas = gamma_sc(c).over(gamma_sc(a)).over(gamma_sc(b)).scale(PI);
-    let w = Complex::new(y / x, 0.0);
+    let (near, offset) = excess(a, b, c);
+    let s = near + offset;
+    let (ca, e_ca) = difference(c, a);
+    let (cb, e_cb) = difference(c, b);
+    let argument = Complex::new(1.0 - x, 0.0);
+    let w = Complex::new((x - 1.0) / x, 0.0);
     let bits: &[usize] = if offset.abs() < 1e-40 {
         &[1280, 2560]
     } else {
         &[256, 512, 1024]
     };
+    let mut factor = Product::new()?;
+    factor.scale(PI);
+    factor.gamma(c, 0.0, false);
     if s < -0.5 && offset == 0.0 {
         // F/Γ(s+1) for s = -n is (c-a)_n (c-b)_n / n! (1-x)^n F(a, b; n+1; 1-x), DLMF 15.2.3_5,
-        // with c - a = b - n and c - b = a - n.
+        // with (c-a)_n = Γ(b) / Γ(c-a) and (c-b)_n = Γ(a) / Γ(c-b). It vanishes where `F` is a power
+        // of `1-z` times a polynomial.
         let n = -near;
-        if n > 1e5 {
-            return None;
-        }
-        let mut factor = gammas;
-        for k in 1..=n as u32 {
-            let k = f64::from(k);
-            factor = factor.scale(-(a - k)).scale((b - k) / k);
-        }
-        if factor.m == 0.0 {
+        factor.gamma(ca, e_ca, true);
+        factor.gamma(cb, e_cb, true);
+        if factor.rest.m == 0.0 {
             return Some(Sc::zero());
         }
-        let f = hyp2f1(a, b, n + 1.0, Complex::new(-y, 0.0)).re;
+        factor.gamma(n + 1.0, 0.0, true);
+        if (n * 0.5).fract() != 0.0 {
+            factor.scale(-1.0);
+        }
+        let f = hyp2f1(a, b, n + 1.0, argument).re;
         if f.is_normal() {
-            return Some(factor.scale(f));
+            factor.scale(f);
+            return Some(factor.value());
         }
         // x^(-a) F(a, n+1-b; n+1; (x-1)/x), DLMF 15.8.1.
         let sum = precise_series_wide(
@@ -1585,31 +1702,32 @@ fn half_jump(a: f64, b: f64, c: f64, x: f64) -> Option<Sc<f64>> {
             bits,
             LONG_ITER,
         )?;
-        return Some(factor.mul(power_sc(x, -a)).mul(sum.real_sc()));
+        factor.power(&[x], &[-a]);
+        return Some(factor.value().mul(sum.real_sc()));
     }
-    let pole = s < -0.5 && offset.abs() < 1e-3;
-    let factor = gammas.mul(power_sc(y, s));
-    let factor = if s < -0.5 {
-        // 1/Γ(s+1) = sin(π(s+1)) Γ(-s) / π
-        let sign = if (near * 0.5).fract() == 0.0 {
-            -1.0
-        } else {
-            1.0
-        };
-        factor
-            .mul(gamma_sc(-s))
-            .scale(sign * super::sinpi(offset) * FRAC_1_PI)
-    } else {
-        factor.over(gamma_sc(s + 1.0))
-    };
-    if !pole {
-        let f = hyp2f1(c - a, c - b, s + 1.0, Complex::new(-y, 0.0)).re;
+    factor.gamma(a, 0.0, true);
+    factor.gamma(b, 0.0, true);
+    factor.gamma(near + 1.0, offset, true);
+    factor.power(&[x, -1.0], &[c, -a, -b]);
+    if factor.rest.m == 0.0 {
+        return Some(Sc::zero());
+    }
+    // Next to a pole of Γ(s+1), the rounding of `s + 1` is too large for the general function.
+    if s >= -0.5 || offset.abs() >= 1e-3 {
+        let f = hyp2f1(ca, cb, s + 1.0, argument).re;
         if f.is_normal() {
-            return Some(factor.scale(f));
+            factor.scale(f);
+            return Some(factor.value());
         }
     }
-    // x^(a-c) F(c-a, 1-a; s+1; (x-1)/x), DLMF 15.8.1, or the same with `a` and `b` exchanged.
-    [(a, b), (b, a)].into_iter().find_map(|(a, b)| {
+    // x^(a-c) F(c-a, 1-a; s+1; (x-1)/x), DLMF 15.8.1, or the same with `a` and `b` exchanged. The one
+    // with the smaller first parameter, 0 for a power of `1-z`, needs fewer terms.
+    let orders = if ca.abs() <= cb.abs() {
+        [(a, b), (b, a)]
+    } else {
+        [(b, a), (a, b)]
+    };
+    let (a, sum) = orders.into_iter().find_map(|(a, b)| {
         let sum = precise_series_wide(
             c - a,
             Some(1.0 - a),
@@ -1626,8 +1744,10 @@ fn half_jump(a: f64, b: f64, c: f64, x: f64) -> Option<Sc<f64>> {
             bits,
             LONG_ITER,
         )?;
-        Some(factor.mul(power_sc(x, a - c)).mul(sum.real_sc()))
-    })
+        Some((a, sum))
+    })?;
+    factor.power(&[x], &[a, -c]);
+    Some(factor.value().mul(sum.real_sc()))
 }
 
 /// `(x - 1) / x`.

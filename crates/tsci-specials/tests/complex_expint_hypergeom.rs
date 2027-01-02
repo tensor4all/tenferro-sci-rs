@@ -1204,6 +1204,17 @@ fn hyp2f1_imaginary_part_next_to_the_axis() {
             (1.0 + f64::EPSILON, 5e-324),
             1.1059455573558807e-9,
         ),
+        // (1-z)^(-100002), without a jump
+        ((1.0, 100_002.0, 1.0), (2.0, 1e-310), -1.00002e-305),
+        // (1-z)^(-b) is i or -i; the logarithms of Γ have no digits left in `f64`
+        ((84.5, 652.0, 652.0), (2.0, 1e-300), 1.0),
+        (
+            (2391516789.5, 1706.8026674928738, 1706.8026674928738),
+            (2.0, -5e-324),
+            1.0,
+        ),
+        // the jump for subnormal `a` and `c`
+        ((5e-324, 2.5, 1e-320), (1.75, 1e-310), 0.001014229721896576),
         // `c - a - b` next to -2 and to -1, where its rounding error decides
         (
             (3.6188309664098166, 4.5, 6.118830966409817),
