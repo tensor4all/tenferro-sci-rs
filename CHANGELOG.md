@@ -8,11 +8,11 @@ All ten library crates of this workspace are released at 0.19.1 (`tenferro-gpu-s
 
 ### Added
 
-- `tenferro-fft`: `FftnOptions::lines` and `FftLines` add line-selective in-place batched C2C transforms on CPU (`FftLines::nonzero_input` along the first executed axis or `FftLines::needed_output` along the last executed axis, with the kernel deriving the remaining axes); `lines: None` leaves full-box transforms unchanged. Small boxes can be slower than the full transform (16³ with 8 bands at 8 threads: 1.19–1.37× the full transform, about 10 µs); in the evo2 FFT benchmark sweep, 2 of 240 rows exceed 3 % (at most 3.6 %) (#402, #403).
+- `tenferro-fft`: `FftnOptions::lines` and `FftLines` add line-selective in-place batched C2C transforms on CPU (`FftLines::nonzero_input` along the first executed axis or `FftLines::needed_output` along the last executed axis, with the kernel deriving the remaining axes); `lines: None` leaves full-box transforms unchanged. Small boxes can be slower than the full transform (16³ with 8 bands at 8 threads: 1.21–1.41× the full transform, about 10 µs). Existing full-box transforms are unchanged within noise: in the evo2 before/after sweep for #403, 2 of 240 rows were more than 3 % slower (at most 3.6 %) (#402, #403).
 - `tsci-specials`: real parabolic cylinder functions `pbdv`, `pbvv` and `pbwa` (values and derivatives), ported from SciPy's `xsf` `cpu/par_cyl.h` with `Df64` `f64`-fallback support and a parity-reflection fix for `pbvv` at non-negative integer `v` with `x < -7.5` (#181, #416).
 - `tenferro-krylov`: `autodiff` feature with `semantic_ad_rules` differentiating traced linear solves (`linsolve`, `shifted_linsolve`) by implicit differentiation in forward and reverse mode and to higher order (in the right-hand side, parameters and shift; unconverged solves fail with `Error::NotConverged`) (#3, #375), and differentiating the traced Hermitian `eigsolve` in the parameters in forward and reverse mode and to higher order (a loss depending on the phase of a complex eigenvector fails with `Error::PhaseDependentCotangent`) (#3, #398).
 - `tenferro-nn`: `silu` out-of-tree activation op for concrete, eager and traced `f32` and `f64` tensors, with reverse-mode autodiff saving only the input and static-shape StableHLO lowering through `tenferro-xla` (#265).
-- `tsci-optimize`: Hager–Zhang `CG_DESCENT` optimizer (`cg_descent`) and scalar line search (`linesearch::hager_zhang`) on a caller-owned vector context (#395).
+- `tsci-optimize`: Hager–Zhang `CG_DESCENT` optimizer (`cg_descent`) and scalar line search (`linesearch::HagerZhang` and `linesearch::scalar_search_hager_zhang`) on a caller-owned vector context (#395).
 - `tsci-interpolate`: `ChebyshevSeriesNd` for multi-dimensional fixed-degree tensor-product Chebyshev interpolation on a box with combined value and gradient evaluation (ported from `FastChebInterp.jl`'s `Jevaluate`), plus an intermediate overflow fix in `ChebyshevSeries::derivative` and `isize::MAX` byte-size guards on Chebyshev buffers (#309, #371).
 
 ### Changed
@@ -38,7 +38,7 @@ All ten library crates of this workspace are released at 0.19.1 (`tenferro-gpu-s
 ### Performance
 
 - `tenferro-fft`: cache line-selection plans and make line validation allocation-free (#413).
-- `tenferro-fft`: gather blocks of up to 16 neighbouring lines for strided CPU axes (in-place, out-of-place, scaled, real and FFTW provider; bitwise unchanged) (#394, #396).
+- `tenferro-fft`: gather blocks of up to 16 neighbouring lines for strided CPU axes (in-place, out-of-place, scaled, real and FFTW provider; bitwise unchanged). Accepted regression: `strided_width 36864:192:1` `c32` on 1 thread is a median 2.5 % slower, with 6 of 16 widths more than 3 % slower (at most 6.5 %) (#394, #396).
 - `tenferro-einsum`: use the fast ASCII binary-dot path for conjugated `einsum_into` (#410, #412).
 - `tsci-specials`: fast `f64` path for `betainc`, `betaincc`, `betaincinv` and `betainccinv` (#384, #390), and faster `f64` `lgam1p`, `erfinv`, `digamma` near negative roots, and `gammasgn` (#385, #389).
 - `tsci-integrate`: cache Gauss–Legendre rules in `fixed_quad` (#386, #391).
