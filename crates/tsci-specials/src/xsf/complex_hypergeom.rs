@@ -1509,14 +1509,41 @@ fn slope(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Sc<f64>> {
         power.power(&base, &[c, -a, -b, -1.0]);
         Some(power.value().mul(rest))
     };
-    // `a + 1` and `c + 1` can round away a small `c - a`, which decides next to 1.
-    let value = if (c - a).abs().min((c - b).abs()) < 1e-3 {
+    // `Im F(x + ih) / h` at the exact parameters, without a cut. It loses digits where `F'` is much
+    // smaller than `F`. The next term is smaller by about `(h p^2 / (1 - x))^2`.
+    let step = || {
+        let h = 1e-60;
+        if z.re > 1.0 {
+            return None;
+        }
+        let im = off_axis(a, b, c, Complex::new(z.re, h)).im;
+        im.is_normal().then(|| {
+            Sc::new(im)
+                .scale(1.0 / h)
+                .scale(c)
+                .over(Sc::new(a))
+                .over(Sc::new(b))
+        })
+    };
+    // Where `c - a` or `c - b` is 0, -1, ..., the second form is a power times a polynomial, and the
+    // first can lose all digits. Next to these values the rounding of `a + 1` and `c + 1` decides.
+    let (ca, e_ca) = difference(c, a);
+    let (cb, e_cb) = difference(c, b);
+    let polynomial = (e_ca == 0.0 && is_nonpos_int(ca)) || (e_cb == 0.0 && is_nonpos_int(cb));
+    let nearly = |v: f64| v < 0.5 && (v - v.round()).abs() < 1e-3;
+    let value = if polynomial || ca.abs().min(cb.abs()) < 1e-3 {
         turned().or_else(direct)
+    } else if (nearly(ca) || nearly(cb)) && a.abs().min(b.abs()) > 1e-3 {
+        step().or_else(turned).or_else(direct)
     } else {
         // `direct` is out of range where `F` is, as next to 1.
         direct().or_else(turned)
     }?;
     Some(value.scale(a).scale(b).over(Sc::new(c)))
+}
+
+fn next_to_an_integer(v: f64) -> bool {
+    v != v.round() && (v - v.round()).abs() < 1e-3
 }
 
 /// `c - a - b` as an integer and the rest, with the rounding errors of both differences: next to a
@@ -1712,13 +1739,16 @@ fn half_jump(a: f64, b: f64, c: f64, x: f64) -> Option<Sc<f64>> {
     if factor.rest.m == 0.0 {
         return Some(Sc::zero());
     }
-    // Next to a pole of Γ(s+1), the rounding of `s + 1` is too large for the general function.
-    if s >= -0.5 || offset.abs() >= 1e-3 {
+    let general = || {
         let f = hyp2f1(ca, cb, s + 1.0, argument).re;
-        if f.is_normal() {
-            factor.scale(f);
-            return Some(factor.value());
-        }
+        f.is_normal().then(|| Sc::new(f))
+    };
+    // Next to a pole of Γ(s+1), or to parameters where the series ends, the rounding of `s + 1` is too
+    // large for the general function.
+    let pole = s < -0.5 && offset.abs() < 1e-3;
+    let rounding_decides = pole || [a, b, ca, cb].into_iter().any(next_to_an_integer);
+    if !rounding_decides && let Some(f) = general() {
+        return Some(factor.value().mul(f));
     }
     // x^(a-c) F(c-a, 1-a; s+1; (x-1)/x), DLMF 15.8.1, or the same with `a` and `b` exchanged. The one
     // with the smaller first parameter, 0 for a power of `1-z`, needs fewer terms.
@@ -1727,7 +1757,7 @@ fn half_jump(a: f64, b: f64, c: f64, x: f64) -> Option<Sc<f64>> {
     } else {
         [(b, a), (a, b)]
     };
-    let (a, sum) = orders.into_iter().find_map(|(a, b)| {
+    let precise = orders.into_iter().find_map(|(a, b)| {
         let sum = precise_series_wide(
             c - a,
             Some(1.0 - a),
@@ -1745,7 +1775,11 @@ fn half_jump(a: f64, b: f64, c: f64, x: f64) -> Option<Sc<f64>> {
             LONG_ITER,
         )?;
         Some((a, sum))
-    })?;
+    });
+    let Some((a, sum)) = precise else {
+        // too slow for large `x`
+        return if pole { None } else { general() }.map(|f| factor.value().mul(f));
+    };
     factor.power(&[x], &[a, -c]);
     Some(factor.value().mul(sum.real_sc()))
 }

@@ -1213,6 +1213,23 @@ fn hyp2f1_imaginary_part_next_to_the_axis() {
             (2.0, -5e-324),
             1.0,
         ),
+        // a power of `1-z` times `1 - (c-a)z/c`, where `F(a+1, b+1; c+1; z)` loses all digits
+        (
+            (3735.0000000000005, 7.000000000000001, 6.000000000000001),
+            (2.129, -1e-150),
+            -2.5840321401962633e-206,
+        ),
+        // parameters one rounding error from an integer: the derivative and the jump
+        (
+            (53.5, 2.0, 1.0000000000000002),
+            (-5.5, 1e-150),
+            -1.0090320678029236e-171,
+        ),
+        (
+            (4.000000000000001, 2780.5, 9.0),
+            (3.0, -1e-150),
+            -9.73598749132438e-28,
+        ),
         // the jump for subnormal `a` and `c`
         ((5e-324, 2.5, 1e-320), (1.75, 1e-310), 0.001014229721896576),
         // `c - a - b` next to -2 and to -1, where its rounding error decides
