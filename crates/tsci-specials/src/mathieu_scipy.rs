@@ -234,9 +234,10 @@ pub fn mathieu_b<T: Real>(m: T, q: T) -> T {
 /// The results depend on the platform's `sin` and `cos` in the last digits. On Linux (glibc,
 /// x86-64) the xsref tables of this function and [`mathieu_sem`] are reproduced bit for bit. On
 /// macOS 9 of their 17,250 values (8 of them derivatives) differ by more than `4 ε = 8.9e-16`
-/// relative, `ε = 2^-52`; the largest difference seen is `3.25e-15`. The suspected cause, not
-/// confirmed on a Mac, is the rounding of `sin` and `cos` in Apple's libm: on Linux, moving one or
-/// two of these results by 1 ulp gives the same differences.
+/// relative, `ε = 2^-52`; the largest difference seen is `3.25e-15`. They come from
+/// `sin` and `cos` results that differ by one ulp between Apple's libm (measured on an Apple M5
+/// Max, macOS 26.7.2) and glibc 2.39: with Apple's result in one call, or in two for the largest
+/// difference, the kernel gives the same 9 differences on Linux.
 ///
 /// `Df64` (feature `xprec`) uses the **`f64` fallback**: the arguments are rounded to `f64`
 /// and the result has `f64`-level accuracy.

@@ -3730,29 +3730,48 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
     alternative), and pinned in `tests/par_cyl.rs::xsf_switch_inaccuracies_pinned`
     so a future upstream xsf fix is noticed.
 
-## Apple libm (suspected): 9 xsref rows of `cem` and `sem` exceed the `gcc-linux-x86_64` bound (#179)
+## Apple libm: 9 xsref rows of `cem` and `sem` exceed the `gcc-linux-x86_64` bound (#179)
 
 - **Affects:** macOS (aarch64) libm `sin` and `cos`, through the Fourier sums of xsf's `mtu0`.
 - **Rows:** `cem_d.csv` lines 352, 1448, 1698 and 2939, `sem_v.csv` line 3838, `sem_d.csv` lines
   1247, 1721, 3273 and 3572; errors 1.09e-15 to 3.25e-15 (`cem_d` line 352) against the bound
-  8.9e-16 (Apple M5 Max, macOS 26.7.2). All other rows of the eight Mathieu tables are within the
-  bound there, except the 16 values that xsref has wrong (next entry).
-- **Evidence** (all from Linux; the cause is suspected, not confirmed, because which calls differ in
-  Apple's libm was not recorded on a Mac): besides `+ - * / sqrt`, which IEEE 754 rounds correctly,
-  the kernel calls only `sin`, `cos` and, for the four rows with `m = 9` and 10, `pow` (in the
-  starting value of a secant iteration). Its code for `aarch64-apple-darwin` (rustc, `opt-level` 0
-  and 3) has no fused multiply-add. With glibc on x86-64 all nine values equal xsref bit for bit.
-  There, moving the `pow` results by up to 8 ulp changes none of them. Moving one `sin` or `cos`
-  result by 1 ulp (two for `cem_d` line 352) gives the error seen on macOS to the four digits
-  recorded, with a moved result within 0.65 ulp of the exact one in every row. Taking `sin` and
-  `cos` from the pure-Rust `libm` crate 0.2.16 gives that error for `cem_d` line 2939, `sem_v` line
-  3838 and `sem_d` lines 1247 and 3273.
+  8.9e-16 (Apple M5 Max, macOS 26.7.2, rustc 1.100.0). All other rows of the eight
+  Mathieu tables are within the bound there, except the 16 values that xsref has wrong (next
+  entry), which are checked against mpmath.
+- **Cause:** `sin` or `cos` of `harmonic * xr` in these sums, `xr = x * 0.0174532925199433` (with
+  `90 - x` for `x` where `q < 0`), differs by 1 ulp between Apple's libm and glibc:
+
+  | Row | Call | Argument bits | Apple | glibc | Correctly rounded |
+  | --- | --- | --- | --- | --- | --- |
+  | `cem_d` 1448 | `sin(2004.9415926535903)` | `409f53c430dd554c` | `3fe23687c3f48cff` | `3fe23687c3f48cfe` | as glibc |
+  | `cem_d` 1698 | `cos(2.8539816339744832)` | `4006d4f452aa70bd` | `bfeeaf81f5e09934` | `bfeeaf81f5e09933` | as glibc |
+  | `cem_d` 2939, `sem_v` 3838 | `cos(-10.22124040525614)` | `c02471466c224200` | `bfe6602ca1806790` | `bfe6602ca1806791` | as glibc |
+  | `sem_d` 1247, 3273 | `cos(±15.000000000000004)` | `402e000000000002` (`+`) | `bfe84f5d069ca508` | `bfe84f5d069ca507` | as glibc |
+  | `sem_d` 1721, 3572 | `cos(±2.4434609527920617)` | `40038c35418a5bf7` (`+`) | `bfe8836fa2cf503a` | `bfe8836fa2cf503b` | as glibc |
+  | `cem_d` 352 | `cos(17.995574287564278)` | `4031feddf4ddd3bb` | `3fe50608c26d0a12` | `3fe50608c26d0a11` | as glibc |
+  | `cem_d` 352 | `cos(7.7123889803846915)` | `401ed97c7f3321d4` | `3fc210386db6d523` | `3fc210386db6d522` | as Apple |
+
+- **Measured on the Mac** (the machine above): the Apple column, with errors of 0.50 to 0.65 ulp
+  where it is not correctly rounded. In `sem_d` lines 1721 and 3572 Apple's
+  `cos(±3.4906585039886595)` and `cos(±5.585053606381855)` are 1 ulp off as well. With correctly
+  rounded values in these calls only, 8 of the 9 rows equal xsref bit for bit; `cem_d` line 352
+  does not.
+- **Measured on Linux** (x86-64, glibc 2.39; correct rounding from mpmath 1.3.0 at 400 bits): the
+  glibc column. In the last call the exact value is close to a midpoint: Apple's result is off by
+  0.498 ulp and glibc's by 0.502 ulp, and xsref agrees with glibc's. With glibc all nine values
+  equal xsref bit for bit. With the Apple column put into the kernel on Linux, all nine errors seen
+  on macOS come out to the four digits recorded. So the nine rows are fully explained: 8 by
+  Apple's rounding, and `cem_d` line 352 by Apple's rounding in one call and glibc's in another.
+- **Other operations:** besides `+ - * / sqrt`, which IEEE 754 rounds correctly, the kernel calls
+  only `sin`, `cos` and, for the four rows with `m = 9` and 10, `pow` (in the starting value of a
+  secant iteration). Its code for `aarch64-apple-darwin` (rustc, `opt-level` 0 and 3) has no fused
+  multiply-add, and on Linux moving the `pow` results by up to 8 ulp changes none of the nine.
 - **Upstream:** not reported (not a bug: C does not require `sin` and `cos` to be correctly
   rounded).
-- **Here:** on macOS `tests/mathieu.rs` checks `cem` and `sem` at xsref's `clang-darwin-aarch64`
-  column (at most 1.95e-14) with the same factor 4. The modified functions keep the
-  `gcc-linux-x86_64` bound, which they pass on macOS; their Darwin column is 0.25 or more, up
-  to infinity, in 188 rows and would check nothing there.
+- **Here:** on macOS `tests/mathieu.rs` checks every row of `cem` and `sem`, not only these nine,
+  at xsref's `clang-darwin-aarch64` column (at most 1.95e-14) with the same factor 4. The
+  modified functions keep the `gcc-linux-x86_64` bound, which they pass on macOS; their Darwin
+  column is 0.25 or more, up to infinity, in 188 rows and would check nothing there.
 
 ## scipy/xsf & xsref: the Mathieu functions are wrong without a sign of it in parts of their range (#179)
 

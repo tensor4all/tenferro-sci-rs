@@ -91,16 +91,17 @@ fn xsref_is_wrong(name: &str, args: &[f64], desired: f64) -> bool {
 
 /// Rows of `cem` and `sem` that exceed the `gcc-linux-x86_64` bound `4 eps = 8.9e-16` on macOS:
 /// table, line and relative error seen there (Apple M5 Max, macOS 26.7.2, rustc 1.100.0). The
-/// largest is 3.25e-15; all other rows of the eight tables are within that bound there too.
+/// largest is 3.25e-15. All other rows of the eight tables are within that bound there too, except
+/// the 16 values that xsref has wrong, which are checked against mpmath ([`xsref_is_wrong`]).
 ///
-/// The suspected cause, not confirmed on a Mac, is the platform's `sin` and `cos`; which calls
-/// differ in Apple's libm was not recorded. The evidence is from Linux. Besides `+ - * / sqrt`,
-/// whose rounding IEEE 754 fixes, the kernel calls only `sin`, `cos` and, for the four rows with
-/// `m = 9` and 10, `pow`, and its `aarch64-apple-darwin` code has no fused multiply-add. With glibc
-/// all nine equal xsref bit for bit. There, moving `pow` by up to 8 ulp changes none of them, while
-/// moving one `sin` or `cos` result of the Fourier sum by 1 ulp (two for `cem_d` line 352) gives
-/// the error below to its four digits. So do `sin` and `cos` of the pure-Rust `libm` crate for
-/// `cem_d` 2939, `sem_v` 3838 and `sem_d` 1247 and 3273.
+/// The cause is the rounding of `sin` and `cos`. Measured on that Mac: in each row at least one
+/// call of the Fourier sum returns the neighbour of the correctly rounded value (error 0.50 to
+/// 0.65 ulp), and with correctly rounded values in these calls all rows but `cem_d` line 352
+/// equal xsref bit for bit. Measured on Linux (x86-64, glibc 2.39): glibc rounds these calls
+/// correctly. Line 352 has a second call, `cos(7.7123889803846915)`, close to a midpoint, where
+/// Apple's result is the correctly rounded one (0.498 ulp) and glibc's, which xsref matches, is
+/// its neighbour (0.502 ulp). With Apple's results put into the kernel on Linux, all nine errors
+/// below come out to their four digits. The arguments and bits are in `docs/upstream-issues.md`.
 const MACOS_ROWS: [(&str, usize, f64); 9] = [
     ("cem_d", 352, 3.246e-15),
     ("cem_d", 1448, 1.862e-15),
@@ -114,7 +115,8 @@ const MACOS_ROWS: [(&str, usize, f64); 9] = [
 ];
 
 /// The bound of a row against xsref. On macOS, `cem` and `sem` take xsref's
-/// `clang-darwin-aarch64` column (at most 1.95e-14) with the same factor, for [`MACOS_ROWS`].
+/// `clang-darwin-aarch64` column (at most 1.95e-14) with the same factor, in every row, value and
+/// derivative. [`MACOS_ROWS`] are the reason for this policy, not its scope.
 ///
 /// The other tables keep `gcc-linux-x86_64`, which they pass on macOS. Their Darwin column is
 /// 0.25 or more, up to infinity, in 188 rows, where xsref's value is 0 or rounding noise: with
