@@ -52,29 +52,32 @@ DATA = ROOT / "crates/tsci-specials/tests/data"
 PRECISIONS = (256, 640, 1600, 4000)
 
 
-def matrix(even: bool, m: int, q, n: int):
-    """Diagonal and off-diagonal of the recurrence of ce_m (`even`) or se_m (DLMF 28.4.5-8)."""
-    odd_order = m % 2 == 1
-    if odd_order:
-        diag = [mp.mpf((2 * j + 1) ** 2) for j in range(n)]
+def matrix(even: bool, m: int, q, low: int, n: int):
+    """Diagonal and off-diagonal of the recurrence of ce_m (`even`) or se_m (DLMF 28.4.5-8),
+    rows `low` to `n - 1`."""
+    first = 1 if m % 2 else 0 if even else 2
+    diag = [mp.mpf((2 * j + first) ** 2) for j in range(low, n)]
+    off = [q] * (n - low - 1)
+    if low == 0 and first == 1:
         diag[0] += q if even else -q
-    elif even:
-        diag = [mp.mpf((2 * j) ** 2) for j in range(n)]
-    else:
-        diag = [mp.mpf((2 * j + 2) ** 2) for j in range(n)]
-    off = [q] * (n - 1)
-    if even and not odd_order:
+    elif low == 0 and first == 0:
         off[0] = mp.sqrt(2) * q
     return diag, off
 
 
-def matrix_size(index: int, q: float, bits: int) -> int:
-    """Rows after which the coefficients are below 2^-bits of the largest."""
-    n, lost = index + math.ceil(math.sqrt(abs(q))) + 2, 0.0
-    while lost < bits + 40:
-        n += 1
-        lost += math.log2(max(4.0 * n * n - 4.0 * index * index, 2.0) / abs(q)) if q else bits
-    return n + 4
+def matrix_rows(index: int, q: float, bits: int) -> tuple[int, int]:
+    """Range of the rows outside which the coefficients are below 2^-bits of the largest."""
+    guard = bits + 60
+    # |c_(j+1) / c_j| is about q / (4 (j^2 - index^2)) away from row `index`.
+    high, lost = index + math.ceil(math.sqrt(q)) + 2, 0.0
+    while lost < guard:
+        high += 1
+        lost += math.log2(max(4.0 * (high * high - index * index) / q, 1.0))
+    low, lost = index, 0.0
+    while low > 0 and lost < guard:
+        low -= 1
+        lost += max(math.log2(4.0 * (index * index - low * low) / q) - 1.0, 0.0)
+    return low, high + 4
 
 
 def sturm_count(diag, off, x) -> int:
@@ -98,8 +101,9 @@ def eigenpair(even: bool, m: int, q: float, prec: int):
             vec[index] = mp.mpf(1)
             value = mp.mpf(m * m)
         else:
-            n = matrix_size(index, q, prec)
-            diag, off = matrix(even, m, mp.mpf(q), n)
+            low, high = matrix_rows(index, q, prec)
+            diag, off = matrix(even, m, mp.mpf(q), low, high)
+            index -= low
             guess = eigh_tridiagonal(
                 np.array([float(d) for d in diag]),
                 np.array([float(e) for e in off]),
@@ -108,6 +112,7 @@ def eigenpair(even: bool, m: int, q: float, prec: int):
                 eigvals_only=True,
             )[0]
             value, vec = refine(diag, off, mp.mpf(float(guess)), prec)
+            vec = [mp.mpf(0)] * low + vec
             if prec == PRECISIONS[0]:
                 delta = mp.mpf(10) ** -25 * (1 + abs(value))
                 below, above = sturm_count(diag, off, value - delta), sturm_count(diag, off, value + delta)
