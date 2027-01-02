@@ -28,6 +28,7 @@
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 mod tables;
 
+use super::phase::exact;
 use astro_float_num::{BigFloat, Consts, Radix, RoundingMode, Sign};
 
 use super::reduce::reduce_2pi;
@@ -305,7 +306,7 @@ fn i_head<T: Real>(x: T, over_t: bool) -> T {
 fn big<T: Real>(x: T, p: usize) -> BigFloat {
     let hi = x.approx_f64();
     let lo = (x - T::from_dd(hi, 0.0)).approx_f64();
-    BigFloat::from_f64(hi, p).add(&BigFloat::from_f64(lo, p), p, RoundingMode::ToEven)
+    exact(hi, p).add(&exact(lo, p), p, RoundingMode::ToEven)
 }
 
 /// The leading 192 bits of `v`, rounded into `T` (NaN if the conversion fails).

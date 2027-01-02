@@ -50,6 +50,8 @@ use super::poch::poch;
 use super::psi::digamma;
 use super::specfun::{cgama_ln, MAX_RECURRENCE, MAX_TERMINATING};
 use super::unity::{cosm1, expm1};
+use crate::generic::hyp2f1::Sc;
+use crate::generic::phase::exact;
 
 mod continuation;
 use continuation::continued;
@@ -255,19 +257,6 @@ impl HypergeometricSeries {
     }
 }
 
-/// `x` exactly, for `p >= 53`. `BigFloat::from_f64` of astro-float-num 0.3.7 halves subnormal
-/// numbers (`docs/upstream-issues.md`).
-fn wide(x: f64, p: usize) -> B {
-    if !x.is_subnormal() {
-        return B::from_f64(x, p);
-    }
-    let mut value = B::from_f64(x * 2.0_f64.powi(100), p);
-    if let Some(e) = value.exponent() {
-        value.set_exponent(e - 100);
-    }
-    value
-}
-
 // Independently implemented from the defining series (DLMF 13.2.2,
 // 15.2.1). As in generic/{hyp1f1,hyp2f1}, convergence is tested only after
 // the last possible ratio peak; cancellation consumes working precision.
@@ -281,8 +270,8 @@ struct WideComplex {
 impl WideComplex {
     fn new(z: Complex<f64>, p: usize) -> Self {
         Self {
-            re: wide(z.re, p),
-            im: wide(z.im, p),
+            re: exact(z.re, p),
+            im: exact(z.im, p),
         }
     }
     fn add(&self, rhs: &Self, p: usize) -> Self {
@@ -346,6 +335,14 @@ impl WideComplex {
             rounded_shifted(&self.re, 0, &mut cc),
             rounded_shifted(&self.im, 0, &mut cc),
         )
+    }
+    /// The real part.
+    fn real_sc(&self) -> Sc<f64> {
+        let (value, shift) = self.scaled_value();
+        Sc {
+            m: value.re,
+            e: i64::from(shift),
+        }
     }
     /// Return `(mantissa, shift)` with `self ≈ mantissa * 2^shift` and
     /// `mantissa` normalized into `max(|re|, |im|) ∈ [0.5, 1)` (or `(0, 0)`).
@@ -435,7 +432,7 @@ fn add_scaled_ln2(x: f64, shift: i32) -> f64 {
     };
     const P: usize = 128;
     let ln2 = B::from_f64(2.0, P).ln(P, R::ToEven, &mut cc);
-    let sum = wide(x, P).add(
+    let sum = exact(x, P).add(
         &B::from_f64(f64::from(shift), P).mul(&ln2, P, R::ToEven),
         P,
         R::ToEven,
@@ -449,9 +446,9 @@ fn add_scaled_ln2(x: f64, shift: i32) -> f64 {
 fn precise_series(a: f64, b: Option<f64>, c: f64, z: Complex<f64>) -> Option<Complex<f64>> {
     precise_series_with(a, b, c, z, |p| {
         (
-            wide(a, p),
-            b.map(|b| wide(b, p)),
-            wide(c, p),
+            exact(a, p),
+            b.map(|b| exact(b, p)),
+            exact(c, p),
             WideComplex::new(z, p),
         )
     })
@@ -589,10 +586,10 @@ fn precise_lopez_temme(
         return None;
     }
     for p in [256, 512, 1024] {
-        let cc = wide(c, p);
+        let cc = exact(c, p);
         // `c - a` rounded to binary64 can lose an `a` next to an integer.
         let parameter = |v: f64| {
-            let v = wide(v, p);
+            let v = exact(v, p);
             if euler {
                 cc.sub(&v, p, R::ToEven)
             } else {
@@ -906,14 +903,14 @@ fn log_pow_one_minus_add_ln2(z: Complex<f64>, power: f64, fallback_re: f64, shif
         return add_scaled_ln2(fallback_re, shift);
     };
     const P: usize = 128;
-    let omz_re = B::from_f64(1.0, P).sub(&wide(z.re, P), P, R::ToEven);
+    let omz_re = B::from_f64(1.0, P).sub(&exact(z.re, P), P, R::ToEven);
     let ln_norm = if z.im == 0.0 {
         if omz_re.is_zero() {
             return add_scaled_ln2(fallback_re, shift);
         }
         omz_re.abs().ln(P, R::ToEven, &mut cc)
     } else {
-        let im = wide(z.im, P);
+        let im = exact(z.im, P);
         let norm_sq =
             omz_re
                 .mul(&omz_re, P, R::ToEven)
@@ -926,7 +923,7 @@ fn log_pow_one_minus_add_ln2(z: Complex<f64>, power: f64, fallback_re: f64, shif
             .mul(&B::from_f64(0.5, P), P, R::ToEven)
     };
     let ln2 = B::from_f64(2.0, P).ln(P, R::ToEven, &mut cc);
-    let total = wide(power, P).mul(&ln_norm, P, R::ToEven).add(
+    let total = exact(power, P).mul(&ln_norm, P, R::ToEven).add(
         &B::from_f64(f64::from(shift), P).mul(&ln2, P, R::ToEven),
         P,
         R::ToEven,
@@ -1016,12 +1013,12 @@ fn pfaff_precise(
         c,
         w,
         |p| {
-            let cc = wide(c, p);
+            let cc = exact(c, p);
             let zz = WideComplex::new(z, p);
             let denominator = zz.add(&WideComplex::new(Complex::new(-1.0, 0.0), p), p);
             (
-                wide(a, p),
-                Some(cc.sub(&wide(b, p), p, R::ToEven)),
+                exact(a, p),
+                Some(cc.sub(&exact(b, p), p, R::ToEven)),
                 cc,
                 zz.div(&denominator, p),
             )
@@ -1072,9 +1069,9 @@ fn long_series(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Complex<f64>> 
             z,
             |p| {
                 (
-                    wide(a, p),
-                    Some(wide(b, p)),
-                    wide(c, p),
+                    exact(a, p),
+                    Some(exact(b, p)),
+                    exact(c, p),
                     WideComplex::new(z, p),
                 )
             },
@@ -1341,10 +1338,10 @@ fn transform2(a: f64, b: f64, c: f64, z: Complex<f64>) -> Complex<f64> {
 
 fn precise_inverse_series(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Complex<f64>> {
     precise_series_with(a, Some(a - c + 1.0), a - b + 1.0, cdiv(ONE, z), |p| {
-        let aa = wide(a, p);
+        let aa = exact(a, p);
         let one = B::from_f64(1.0, p);
-        let ac = aa.sub(&wide(c, p), p, R::ToEven).add(&one, p, R::ToEven);
-        let ab = aa.sub(&wide(b, p), p, R::ToEven).add(&one, p, R::ToEven);
+        let ac = aa.sub(&exact(c, p), p, R::ToEven).add(&one, p, R::ToEven);
+        let ab = aa.sub(&exact(b, p), p, R::ToEven).add(&one, p, R::ToEven);
         (
             aa,
             Some(ac),
@@ -1455,8 +1452,356 @@ fn transform2_limit(a: f64, b: f64, c: f64, m: f64, z: Complex<f64>) -> Complex<
     checked_gamma_sum(sum, size, || extended(a, b, c, z))
 }
 
+/// `Im F(a, b; c; x + iy)` for a tiny `y != 0`, to first order in `y`: `y F'(x)` (DLMF 15.5.1), plus
+/// half of the jump across the cut for `x > 1` (DLMF 15.2.3). `None` where that does not apply.
+///
+/// The transformations of the complex `z` round a subnormal `y`, and their phases leave about
+/// `1e-16 |F|` in the imaginary part, however small it is.
+fn imaginary_next_to_the_axis(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<f64> {
+    // The next term is smaller by about `(y p^2 / (1 - x))^2` for parameters up to `p`.
+    let tiny = z.im != 0.0 && z.im.abs() < 1e-100;
+    if !tiny || z.re == 1.0 || a.abs().max(b.abs()).max(c.abs()) > 1e10 {
+        return None;
+    }
+    let linear = slope(a, b, c, z)?.scale(z.im);
+    let im = if z.re < 1.0 {
+        linear
+    } else {
+        half_jump(a, b, c, z.re)?.scale(z.im.signum()).add(linear)
+    };
+    let im = im.value();
+    (!im.is_nan()).then_some(im)
+}
+
+/// `Re F'(x)` for `z = x + i0` or `x - i0` (DLMF 15.5.1).
+fn slope(a: f64, b: f64, c: f64, z: Complex<f64>) -> Option<Sc<f64>> {
+    let side = Complex::new(z.re, 0.0_f64.copysign(z.im));
+    let direct = || {
+        let value = hyp2f1(a + 1.0, b + 1.0, c + 1.0, side).re;
+        value.is_normal().then(|| Sc::new(value))
+    };
+    // (1-z)^(c-a-b-1) F(c-a, c-b; c+1; z), DLMF 15.8.1.
+    let turned = || {
+        let rest = hyp2f1(c - a, c - b, c + 1.0, side);
+        if !rest.re.is_normal() || !rest.im.is_finite() {
+            return None;
+        }
+        let rest = if z.re < 1.0 {
+            Sc::new(rest.re)
+        } else {
+            // the phase of the power, from `c - a - b - 1 = near + offset - 1`
+            let (near, offset) = excess(a, b, c);
+            let sign = if (near * 0.5).fract() == 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            Sc::new(rest.re)
+                .scale(sign * super::cospi(offset))
+                .add(Sc::new(rest.im).scale(sign * super::sinpi(offset) * z.im.signum()))
+        };
+        let base = if z.re < 1.0 {
+            [1.0, -z.re]
+        } else {
+            [z.re, -1.0]
+        };
+        let mut power = Product::new()?;
+        power.power(&base, &[c, -a, -b, -1.0]);
+        Some(power.value().mul(rest))
+    };
+    // `Im F(x + ih) / h` at the exact parameters, without a cut. It loses digits where `F'` is much
+    // smaller than `F`. The next term is smaller by about `(h p^2 / (1 - x))^2`.
+    let step = || {
+        let h = 1e-60;
+        if z.re > 1.0 {
+            return None;
+        }
+        let im = off_axis(a, b, c, Complex::new(z.re, h)).im;
+        im.is_normal().then(|| {
+            Sc::new(im)
+                .scale(1.0 / h)
+                .scale(c)
+                .over(Sc::new(a))
+                .over(Sc::new(b))
+        })
+    };
+    // Where `c - a` or `c - b` is 0, -1, ..., the second form is a power times a polynomial, and the
+    // first can lose all digits. Next to these values the rounding of `a + 1` and `c + 1` decides.
+    let (ca, e_ca) = difference(c, a);
+    let (cb, e_cb) = difference(c, b);
+    let polynomial = (e_ca == 0.0 && is_nonpos_int(ca)) || (e_cb == 0.0 && is_nonpos_int(cb));
+    let nearly = |v: f64| v < 0.5 && (v - v.round()).abs() < 1e-3;
+    let value = if polynomial || ca.abs().min(cb.abs()) < 1e-3 {
+        turned().or_else(direct)
+    } else if (nearly(ca) || nearly(cb)) && a.abs().min(b.abs()) > 1e-3 {
+        step().or_else(turned).or_else(direct)
+    } else {
+        // `direct` is out of range where `F` is, as next to 1.
+        direct().or_else(turned)
+    }?;
+    Some(value.scale(a).scale(b).over(Sc::new(c)))
+}
+
+fn next_to_an_integer(v: f64) -> bool {
+    v != v.round() && (v - v.round()).abs() < 1e-3
+}
+
+/// `c - a - b` as an integer and the rest, with the rounding errors of both differences: next to a
+/// pole of `Γ(c-a-b+1)` they decide.
+fn excess(a: f64, b: f64, c: f64) -> (f64, f64) {
+    let (first, e1) = difference(c, a);
+    let (s, e2) = difference(first, b);
+    let near = s.round();
+    (near, (s - near) + (e1 + e2))
+}
+
+/// A product of Gamma functions and powers of any size. The logarithms of large factors are summed in
+/// multiprecision: in `f64`, `ln Γ(1e10) = 2e11` leaves no digits of `Γ`.
+struct Product {
+    ln: B,
+    rest: Sc<f64>,
+    consts: Consts,
+}
+
+impl Product {
+    /// Bits of the logarithms: their integer part has at most 50.
+    const P: usize = 256;
+
+    fn new() -> Option<Self> {
+        Some(Self {
+            ln: B::from_f64(0.0, Self::P),
+            rest: Sc::new(1.0),
+            consts: Consts::new().ok()?,
+        })
+    }
+
+    fn scale(&mut self, factor: f64) {
+        self.rest = self.rest.scale(factor);
+    }
+
+    /// Multiply by `Γ(v + error)`, or divide by it if `inverse`. The product is 0 after a division at
+    /// a pole.
+    fn gamma(&mut self, v: f64, error: f64, inverse: bool) {
+        if v < 0.5 {
+            // 1/Γ(v) = sin(πv) Γ(1-v) / π
+            let near = v.round();
+            let offset = (v - near) + error;
+            let sign = if (near * 0.5).fract() == 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let sine = if offset.abs() < 1e-100 {
+                Sc::new(sign * offset) // sin(πv) would round in the subnormal range
+            } else {
+                Sc::new(sign * super::sinpi(offset)).scale(FRAC_1_PI)
+            };
+            self.rest = if inverse {
+                self.rest.mul(sine)
+            } else {
+                self.rest.over(sine)
+            };
+            let (reflected, e) = difference(1.0, v);
+            self.positive_gamma(reflected, e - error, !inverse);
+        } else {
+            self.positive_gamma(v, error, inverse);
+        }
+    }
+
+    fn positive_gamma(&mut self, v: f64, error: f64, inverse: bool) {
+        if v < 100.0 {
+            let value = Sc::new(gamma(v + error));
+            self.rest = if inverse {
+                self.rest.over(value)
+            } else {
+                self.rest.mul(value)
+            };
+            return;
+        }
+        // Stirling's series, DLMF 5.11.1. Its sum is small enough for `f64`.
+        let p = Self::P;
+        let v_rounded = v + error;
+        let r = 1.0 / (v_rounded * v_rounded);
+        let tail = 0.5 * (2.0 * PI).ln()
+            + (1.0 / 12.0 - r * (1.0 / 360.0 - r * (1.0 / 1260.0 - r / 1680.0))) / v_rounded;
+        let big = exact_sum(&[v, error], p);
+        let ln = big
+            .ln(p, R::ToEven, &mut self.consts)
+            .mul(&exact_sum(&[v, error, -0.5], p), p, R::ToEven)
+            .sub(&big, p, R::ToEven)
+            .add(&exact(tail, p), p, R::ToEven);
+        self.ln = if inverse {
+            self.ln.sub(&ln, p, R::ToEven)
+        } else {
+            self.ln.add(&ln, p, R::ToEven)
+        };
+    }
+
+    /// Multiply by a power, with base and exponent given as exact sums.
+    fn power(&mut self, base: &[f64], exponent: &[f64]) {
+        let p = Self::P;
+        let ln = exact_sum(base, p).ln(p, R::ToEven, &mut self.consts);
+        self.ln = self
+            .ln
+            .add(&ln.mul(&exact_sum(exponent, p), p, R::ToEven), p, R::ToEven);
+    }
+
+    fn value(mut self) -> Sc<f64> {
+        if self.rest.m == 0.0 || self.ln.is_zero() {
+            return self.rest;
+        }
+        // e^ln = 2^k e^r
+        let p = Self::P;
+        let ln2 = B::from_f64(2.0, p).ln(p, R::ToEven, &mut self.consts);
+        let k = rounded_shifted(&self.ln.div(&ln2, p, R::ToEven), 0, &mut self.consts).round();
+        let r = self
+            .ln
+            .sub(&ln2.mul(&exact(k, p), p, R::ToEven), p, R::ToEven);
+        let r = rounded_shifted(&r, 0, &mut self.consts);
+        if !k.is_finite() {
+            return Sc::new(f64::NAN);
+        }
+        self.rest.mul(Sc {
+            m: r.exp(),
+            e: k as i64,
+        })
+    }
+}
+
+/// The exact sum of `terms`, for a working precision `p` that holds it.
+fn exact_sum(terms: &[f64], p: usize) -> B {
+    terms.iter().fold(B::from_f64(0.0, p), |sum, &t| {
+        sum.add(&exact(t, p), p, R::ToEven)
+    })
+}
+
+/// `Im F(a, b; c; x + i0)` for `x > 1`: with `s = c - a - b`,
+/// `π Γ(c) / (Γ(a) Γ(b) Γ(s+1)) (x-1)^s F(c-a, c-b; s+1; 1-x)`.
+fn half_jump(a: f64, b: f64, c: f64, x: f64) -> Option<Sc<f64>> {
+    let (near, offset) = excess(a, b, c);
+    let s = near + offset;
+    let (ca, e_ca) = difference(c, a);
+    let (cb, e_cb) = difference(c, b);
+    let argument = Complex::new(1.0 - x, 0.0);
+    let w = Complex::new((x - 1.0) / x, 0.0);
+    let bits: &[usize] = if offset.abs() < 1e-40 {
+        &[1280, 2560]
+    } else {
+        &[256, 512, 1024]
+    };
+    let mut factor = Product::new()?;
+    factor.scale(PI);
+    factor.gamma(c, 0.0, false);
+    if s < -0.5 && offset == 0.0 {
+        // F/Γ(s+1) for s = -n is (c-a)_n (c-b)_n / n! (1-x)^n F(a, b; n+1; 1-x), DLMF 15.2.3_5,
+        // with (c-a)_n = Γ(b) / Γ(c-a) and (c-b)_n = Γ(a) / Γ(c-b). It vanishes where `F` is a power
+        // of `1-z` times a polynomial.
+        let n = -near;
+        factor.gamma(ca, e_ca, true);
+        factor.gamma(cb, e_cb, true);
+        if factor.rest.m == 0.0 {
+            return Some(Sc::zero());
+        }
+        factor.gamma(n + 1.0, 0.0, true);
+        if (n * 0.5).fract() != 0.0 {
+            factor.scale(-1.0);
+        }
+        let f = hyp2f1(a, b, n + 1.0, argument).re;
+        if f.is_normal() {
+            factor.scale(f);
+            return Some(factor.value());
+        }
+        // x^(-a) F(a, n+1-b; n+1; (x-1)/x), DLMF 15.8.1.
+        let sum = precise_series_wide(
+            a,
+            Some(n + 1.0 - b),
+            n + 1.0,
+            w,
+            |p| {
+                let c = exact_sum(&[n, 1.0], p);
+                (
+                    exact(a, p),
+                    Some(exact_sum(&[n, 1.0, -b], p)),
+                    c,
+                    ratio(x, p),
+                )
+            },
+            bits,
+            LONG_ITER,
+        )?;
+        factor.power(&[x], &[-a]);
+        return Some(factor.value().mul(sum.real_sc()));
+    }
+    factor.gamma(a, 0.0, true);
+    factor.gamma(b, 0.0, true);
+    factor.gamma(near + 1.0, offset, true);
+    factor.power(&[x, -1.0], &[c, -a, -b]);
+    if factor.rest.m == 0.0 {
+        return Some(Sc::zero());
+    }
+    let general = || {
+        let f = hyp2f1(ca, cb, s + 1.0, argument).re;
+        f.is_normal().then(|| Sc::new(f))
+    };
+    // Next to a pole of Γ(s+1), or to parameters where the series ends, the rounding of `s + 1` is too
+    // large for the general function.
+    let pole = s < -0.5 && offset.abs() < 1e-3;
+    let rounding_decides = pole || [a, b, ca, cb].into_iter().any(next_to_an_integer);
+    if !rounding_decides && let Some(f) = general() {
+        return Some(factor.value().mul(f));
+    }
+    // x^(a-c) F(c-a, 1-a; s+1; (x-1)/x), DLMF 15.8.1, or the same with `a` and `b` exchanged. The one
+    // with the smaller first parameter, 0 for a power of `1-z`, needs fewer terms.
+    let orders = if ca.abs() <= cb.abs() {
+        [(a, b), (b, a)]
+    } else {
+        [(b, a), (a, b)]
+    };
+    let precise = orders.into_iter().find_map(|(a, b)| {
+        let sum = precise_series_wide(
+            c - a,
+            Some(1.0 - a),
+            s + 1.0,
+            w,
+            |p| {
+                (
+                    exact_sum(&[c, -a], p),
+                    Some(exact_sum(&[1.0, -a], p)),
+                    exact_sum(&[c, -a, -b, 1.0], p),
+                    ratio(x, p),
+                )
+            },
+            bits,
+            LONG_ITER,
+        )?;
+        Some((a, sum))
+    });
+    let Some((a, sum)) = precise else {
+        // too slow for large `x`
+        return if pole { None } else { general() }.map(|f| factor.value().mul(f));
+    };
+    factor.power(&[x], &[a, -c]);
+    Some(factor.value().mul(sum.real_sc()))
+}
+
+/// `(x - 1) / x`.
+fn ratio(x: f64, p: usize) -> WideComplex {
+    let y = exact_sum(&[x, -1.0], p);
+    WideComplex {
+        re: y.div(&exact(x, p), p, R::ToEven),
+        im: B::from_f64(0.0, p),
+    }
+}
+
+/// `a - b` and its rounding error.
+fn difference(a: f64, b: f64) -> (f64, f64) {
+    let d = a - b;
+    let t = d - a;
+    (d, (a - (d - t)) - (b + t))
+}
+
 /// Gauss's hypergeometric function for complex z and real parameters.
-pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex<f64> {
+pub(crate) fn hyp2f1(a: f64, b: f64, c: f64, z: Complex<f64>) -> Complex<f64> {
     if a.is_nan() || b.is_nan() || c.is_nan() || z.re.is_nan() || z.im.is_nan() {
         return cnan();
     }
@@ -1500,18 +1845,44 @@ pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex
         let (sum, peak) = HypergeometricSeries::new(a, b, c, z).sum_of(degree + 1.0);
         return checked_sum(sum, peak, || extended(a, b, c, z));
     }
-    // Kummer's theorem, DLMF 15.4.26.
+    // Kummer's theorem, DLMF 15.4.26, for the real part. The imaginary part is `F'(-1) Im z`; the
+    // next term is smaller by about `(Im z p^2)^2` for parameters up to `p`.
     if (z + 1.0).norm() < EPS && (1.0 + a - b - c).abs() < EPS && !c_non_pos_int {
-        return Complex::new(
-            four_gammas(a - b + 1.0, 0.5 * a + 1.0, a + 1.0, 0.5 * a - b + 1.0),
-            0.0,
-        );
+        let re = four_gammas(a - b + 1.0, 0.5 * a + 1.0, a + 1.0, 0.5 * a - b + 1.0);
+        let im = if z.im == 0.0 {
+            0.0
+        } else if a.abs().max(b.abs()).max(c.abs()) <= 1e4
+            && let Some(slope) = slope(a, b, c, z)
+        {
+            slope.scale(z.im).value()
+        } else {
+            imaginary_next_to_the_axis(a, b, c, z).unwrap_or_else(|| off_axis(a, b, c, z).im)
+        };
+        return Complex::new(re, im);
     }
     // Unlike xsf's tolerance shortcut, no finite neighbor is called divergent.
     // Handle the pole before the power identities can form infinity * zero.
     if z == ONE && c - a - b <= 0.0 && !c_non_pos_int {
         return Complex::new(f64::INFINITY, 0.0);
     }
+    let value = off_axis(a, b, c, z);
+    if z_abs >= 0.98
+        && !value.re.is_nan()
+        && let Some(im) = imaginary_next_to_the_axis(a, b, c, z)
+    {
+        // Where the two agree, the transformations have lost nothing, and need fewer logarithms.
+        let agree = (value.im - im).abs() <= 1e-11 * im.abs();
+        if !agree {
+            return Complex::new(value.re, im);
+        }
+    }
+    value
+}
+
+/// [`hyp2f1`] after its special values.
+fn off_axis(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex<f64> {
+    let z_abs = z.norm();
+    let c_non_pos_int = is_nonpos_int(c);
     // DLMF 15.4.6, after polynomial/pole handling (cancellation of a
     // nonpositive integer denominator has a different terminating convention).
     if a == c {
@@ -1537,10 +1908,10 @@ pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex
             c,
             z,
             |p| {
-                let cc = wide(c, p);
+                let cc = exact(c, p);
                 (
-                    cc.sub(&wide(a, p), p, R::ToEven),
-                    Some(cc.sub(&wide(b, p), p, R::ToEven)),
+                    cc.sub(&exact(a, p), p, R::ToEven),
+                    Some(cc.sub(&exact(b, p), p, R::ToEven)),
                     cc,
                     WideComplex::new(z, p),
                 )
@@ -1618,12 +1989,12 @@ pub(crate) fn hyp2f1(mut a: f64, mut b: f64, c: f64, z: Complex<f64>) -> Complex
             c,
             w,
             |p| {
-                let cc = wide(c, p);
+                let cc = exact(c, p);
                 let zz = WideComplex::new(z, p);
                 let denominator = zz.add(&WideComplex::new(Complex::new(-1.0, 0.0), p), p);
                 (
-                    wide(a, p),
-                    Some(cc.sub(&wide(b, p), p, R::ToEven)),
+                    exact(a, p),
+                    Some(cc.sub(&exact(b, p), p, R::ToEven)),
                     cc,
                     zz.div(&denominator, p),
                 )
@@ -1863,8 +2234,8 @@ fn asymptotic_2f0(p: f64, q: f64, z: Complex<f64>, neg_inv: bool) -> AsympSum {
     }
     if needs_wide {
         for &prec in &[256_usize, 512] {
-            let pp = wide(p, prec);
-            let qq = wide(q, prec);
+            let pp = exact(p, prec);
+            let qq = exact(q, prec);
             let num = WideComplex::new(if neg_inv { -ONE } else { ONE }, prec);
             let ww = num.div(&WideComplex::new(z, prec), prec);
             let mut w_term = WideComplex::new(ONE, prec);
@@ -2082,7 +2453,7 @@ fn kummer_reflected_series(a: f64, b: f64, z: Complex<f64>) -> Option<Complex<f6
             None,
             b,
             z,
-            |p| (wide(a, p), None, wide(b, p), WideComplex::new(z, p)),
+            |p| (exact(a, p), None, exact(b, p), WideComplex::new(z, p)),
             &precisions,
             max_iter,
         )
@@ -2097,9 +2468,9 @@ fn kummer_reflected_series(a: f64, b: f64, z: Complex<f64>) -> Option<Complex<f6
         b,
         -z,
         |p| {
-            let bb = wide(b, p);
+            let bb = exact(b, p);
             (
-                bb.sub(&wide(a, p), p, R::ToEven),
+                bb.sub(&exact(a, p), p, R::ToEven),
                 None,
                 bb,
                 WideComplex::new(-z, p),
@@ -2177,7 +2548,7 @@ fn cchg(mut a: f64, b: f64, mut z: Complex<f64>) -> Complex<f64> {
             None,
             b,
             z,
-            |p| (wide(a, p), None, wide(b, p), WideComplex::new(z, p)),
+            |p| (exact(a, p), None, exact(b, p), WideComplex::new(z, p)),
             &[256, 512, 1024, 2048, 4096],
             (-a) as usize + 1,
         )

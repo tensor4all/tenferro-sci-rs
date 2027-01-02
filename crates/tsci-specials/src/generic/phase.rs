@@ -6,11 +6,24 @@
 use crate::real::{Real, Strategy};
 use astro_float_num::{BigFloat as B, Consts, Radix, RoundingMode as R, Sign};
 
+/// `x` exactly, for `p >= 53`. `BigFloat::from_f64` of astro-float-num 0.3.7 halves subnormal
+/// numbers (`docs/upstream-issues.md`).
+pub(crate) fn exact(x: f64, p: usize) -> B {
+    if !x.is_subnormal() {
+        return B::from_f64(x, p);
+    }
+    let mut value = B::from_f64(x * 2.0_f64.powi(100), p);
+    if let Some(e) = value.exponent() {
+        value.set_exponent(e - 100);
+    }
+    value
+}
+
 /// `x`, both words, as a number of `p` bits.
 pub(super) fn input<T: Real>(x: T, p: usize) -> B {
     let h = x.approx_f64();
     let l = (x - T::from_dd(h, 0.)).approx_f64();
-    B::from_f64(h, p).add(&B::from_f64(l, p), p, R::ToEven)
+    exact(h, p).add(&exact(l, p), p, R::ToEven)
 }
 /// sqrt(x^2-v^2)-v*atan(sqrt(x^2-v^2)/v)-pi/4, modulo 2*pi.
 /// With p=ceil(log2(x))+256, all discarded absolute input/phase bits

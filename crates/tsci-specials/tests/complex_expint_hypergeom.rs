@@ -1148,3 +1148,121 @@ fn hypergeometric_functions_at_a_subnormal_imaginary_part() {
         }
     }
 }
+
+/// The imaginary part of 2F1 next to the real axis for `|z| >= 0.98` (#423): a derivative times `y`
+/// below the cut, half of the jump on it.
+#[test]
+fn hyp2f1_imaginary_part_next_to_the_axis() {
+    fn check(p: (f64, f64, f64), z: (f64, f64), im: f64) {
+        for side in [1.0, -1.0] {
+            let got = complex::hyp2f1(p.0, p.1, p.2, Complex::new(z.0, side * z.1)).im;
+            // and the spacing of the subnormal numbers
+            let tolerance = 1e-11 * im.abs() + 4.0 * f64::from_bits(1);
+            assert!(
+                (got - side * im).abs() <= tolerance,
+                "2F1{p:?} at {z:?}, side {side}: {got:e}, want {im:e}"
+            );
+        }
+    }
+    // mpmath 1.3.0 at 400 digits, at 1e-150 from the axis and moved to `y` with DLMF 15.5.1. The
+    // first two are the reproducers of the issue.
+    for (p, z, im) in [
+        ((2.25, 4.57, 6.24), (-5.13, -1.94e-316), -2.243473e-318),
+        ((1.44, 7.58, 5.1), (0.985, -5e-324), -1.4773692e-315),
+        (
+            (1.0, 3.0, 5.0),
+            (-2.9336649588980133, -1e-310),
+            -7.725148884835e-312,
+        ),
+        ((1.5, -30.25, 2.5), (1.05, -1e-310), 7.112603456138076e-43),
+        (
+            (4.0, -1.5, 29.57205897166905),
+            (1.0000016683281172, -1e-322),
+            -1.2849096506272309e-155,
+        ),
+        // the jump needs logarithms
+        (
+            (0.3204558290057733, 5.0, 241.5199667883017),
+            (1.5, 3e-308),
+            3.101826666719337e-105,
+        ),
+        // (1-z)^(-1/4); `a b` underflows before the division by `c`
+        (
+            (5e-324, 0.25, 5e-324),
+            (0.99, 1e-310),
+            7.905694150420915e-309,
+        ),
+        // (1-z)^(-a); `c - a - b` rounds to -1
+        (
+            (1.0 + f64::EPSILON, 4.0, 4.0),
+            (1.25, 1e-310),
+            -2.7902947984069064e-15,
+        ),
+        // (1-z)^(-19); the derivative overflows
+        (
+            (2.0, 19.0, 2.0),
+            (1.0 + f64::EPSILON, 5e-324),
+            1.1059455573558807e-9,
+        ),
+        // (1-z)^(-100002), without a jump
+        ((1.0, 100_002.0, 1.0), (2.0, 1e-310), -1.00002e-305),
+        // (1-z)^(-b) is i or -i; the logarithms of Γ have no digits left in `f64`
+        ((84.5, 652.0, 652.0), (2.0, 1e-300), 1.0),
+        (
+            (2391516789.5, 1706.8026674928738, 1706.8026674928738),
+            (2.0, -5e-324),
+            1.0,
+        ),
+        // a power of `1-z` times `1 - (c-a)z/c`, where `F(a+1, b+1; c+1; z)` loses all digits
+        (
+            (3735.0000000000005, 7.000000000000001, 6.000000000000001),
+            (2.129, -1e-150),
+            -2.5840321401962633e-206,
+        ),
+        // parameters one rounding error from an integer: the derivative and the jump
+        (
+            (53.5, 2.0, 1.0000000000000002),
+            (-5.5, 1e-150),
+            -1.0090320678029236e-171,
+        ),
+        (
+            (4.000000000000001, 2780.5, 9.0),
+            (3.0, -1e-150),
+            -9.73598749132438e-28,
+        ),
+        // the jump for subnormal `a` and `c`
+        ((5e-324, 2.5, 1e-320), (1.75, 1e-310), 0.001014229721896576),
+        // `c - a - b` next to -2 and to -1, where its rounding error decides
+        (
+            (3.6188309664098166, 4.5, 6.118830966409817),
+            (1.0000000000136522, 1e-285),
+            -24936883.7190247,
+        ),
+        // c - a - b = -2, and not small
+        ((1.5, 2.5, 2.0), (3.0, 1e-310), -0.06045171826925652),
+    ] {
+        check(p, z, im);
+    }
+    for y in [5e-324, 1e-310, 1e-300, 1e-150] {
+        // (1-z)^-b for a = c, a real power on the cut for an integer b
+        for x in [-7.5, -1.0, 0.99, 1.25, 4.0] {
+            check((2.5, 3.0, 2.5), (x, y), 3.0 * y * (1.0 - x).powi(-4));
+        }
+        // -ln(1-z)/z
+        for x in [-7.5_f64, -1.0, 0.99] {
+            let slope = (1.0 / (1.0 - x) + (-x).ln_1p() / x) / x;
+            check((1.0, 1.0, 2.0), (x, y), y * slope);
+        }
+        for x in [1.25, 4.0, 1e5] {
+            check((1.0, 1.0, 2.0), (x, y), std::f64::consts::PI / x);
+        }
+        // Kummer's theorem gives the real part at z = -1: 2F1(1, 1/2; 3/2; -t^2) = atan(t)/t
+        let slope = 0.5 * (std::f64::consts::FRAC_PI_4 - 0.5);
+        check((1.0, 0.5, 1.5), (-1.0, y), y * slope);
+    }
+    // The same theorem at larger `y`, still within 1e-15 of -1.
+    for y in [1e-99, 1e-40, 1e-16, 9e-16] {
+        let slope = 0.5 * (std::f64::consts::FRAC_PI_4 - 0.5);
+        check((1.0, 0.5, 1.5), (-1.0, y), y * slope);
+    }
+}
