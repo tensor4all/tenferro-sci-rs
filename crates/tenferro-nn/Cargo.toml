@@ -9,25 +9,13 @@ license = "MIT OR Apache-2.0"
 keywords = ["neural-network", "activation", "tensor", "gelu", "silu"]
 categories = ["mathematics", "science"]
 
-[features]
-default = ["autodiff", "tenferro-cpu/full", "tenferro-ad?/full"]
-autodiff = ["dep:tenferro-ad", "tenferro-ad/autodiff"]
-
 [dependencies]
 computegraph.workspace = true
-tenferro-ad = { workspace = true, optional = true }
-tenferro-cpu.workspace = true
+tenferro-ad = { workspace = true, default-features = true }
+tenferro-cpu = { workspace = true, default-features = true }
 tenferro-runtime.workspace = true
 tenferro-tensor.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 tenferro-xla.workspace = true
-
-[[test]]
-name = "gelu_tanh"
-required-features = ["autodiff"]
-
-[[test]]
-name = "silu"
-required-features = ["autodiff"]
