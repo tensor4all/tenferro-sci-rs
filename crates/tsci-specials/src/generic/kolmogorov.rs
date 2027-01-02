@@ -23,7 +23,7 @@ use super::elementary::{log1p, log1pmx};
 use super::gamma::{stirling_tail, STIRLING_MIN};
 use super::incomplete_beta_quadrature::GL32;
 use super::incomplete_gamma::exp;
-use super::phase::to_scalar;
+use super::phase::{exact, to_scalar};
 use super::tables::{LN_SQRT_2PI, SQRT_2PI};
 use super::{ln, mul};
 use crate::real::{c, k, Real};
@@ -613,12 +613,12 @@ fn upper_sum<T: Real>(n: i64, d: T, t: T) -> Option<(T, T)> {
     let integer = |v: i64| {
         let hi = v as f64;
         let lo = (i128::from(v) - hi as i128) as f64;
-        B::from_f64(hi, p).add(&B::from_f64(lo, p), p, rm)
+        exact(hi, p).add(&exact(lo, p), p, rm)
     };
     let dh = d.approx_f64();
     let dl = (d - k::<T>(dh)).approx_f64();
     let nb = integer(n);
-    let tb = nb.mul(&B::from_f64(dh, p).add(&B::from_f64(dl, p), p, rm), p, rm);
+    let tb = nb.mul(&exact(dh, p).add(&exact(dl, p), p, rm), p, rm);
     let one = B::from_f64(1.0, p);
     let lead = tb.div(&nb, p, rm);
     let mut choose = one.clone(); // C(n, m) / n^m
@@ -630,10 +630,11 @@ fn upper_sum<T: Real>(n: i64, d: T, t: T) -> Option<(T, T)> {
         }
         // `n d - m` from the two words of `d`: `tb - m` would round a tiny
         // positive gap to zero, and `1 / gap` below to infinity.
-        let gap = nb
-            .mul(&B::from_f64(dh, p), p, rm)
-            .sub(&integer(m), p, rm)
-            .add(&nb.mul(&B::from_f64(dl, p), p, rm), p, rm);
+        let gap = nb.mul(&exact(dh, p), p, rm).sub(&integer(m), p, rm).add(
+            &nb.mul(&exact(dl, p), p, rm),
+            p,
+            rm,
+        );
         let base = nb.add(&gap, p, rm);
         let power = base.div(&nb, p, rm).powi((n - m - 1) as usize, p, rm);
         let mut term = lead

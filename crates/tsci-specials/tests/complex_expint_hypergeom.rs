@@ -1148,3 +1148,64 @@ fn hypergeometric_functions_at_a_subnormal_imaginary_part() {
         }
     }
 }
+
+/// The imaginary part of 2F1 next to the real axis for `|z| >= 0.98` (#423): a derivative times `y`
+/// below the cut, half of the jump on it.
+#[test]
+fn hyp2f1_imaginary_part_next_to_the_axis() {
+    fn check(p: (f64, f64, f64), z: (f64, f64), im: f64) {
+        for side in [1.0, -1.0] {
+            let got = complex::hyp2f1(p.0, p.1, p.2, Complex::new(z.0, side * z.1)).im;
+            // and the spacing of the subnormal numbers
+            let tolerance = 1e-11 * im.abs() + 4.0 * f64::from_bits(1);
+            assert!(
+                (got - side * im).abs() <= tolerance,
+                "2F1{p:?} at {z:?}, side {side}: {got:e}, want {im:e}"
+            );
+        }
+    }
+    // mpmath 1.3.0 at 400 digits, at 1e-150 from the axis and moved to `y` with DLMF 15.5.1. The
+    // first two are the reproducers of the issue.
+    for (p, z, im) in [
+        ((2.25, 4.57, 6.24), (-5.13, -1.94e-316), -2.243473e-318),
+        ((1.44, 7.58, 5.1), (0.985, -5e-324), -1.4773692e-315),
+        (
+            (1.0, 3.0, 5.0),
+            (-2.9336649588980133, -1e-310),
+            -7.725148884835e-312,
+        ),
+        ((1.5, -30.25, 2.5), (1.05, -1e-310), 7.112603456138076e-43),
+        (
+            (4.0, -1.5, 29.57205897166905),
+            (1.0000016683281172, -1e-322),
+            -1.2849096506272309e-155,
+        ),
+        // the jump needs logarithms
+        (
+            (0.3204558290057733, 5.0, 241.5199667883017),
+            (1.5, 3e-308),
+            3.101826666719337e-105,
+        ),
+        // c - a - b = -2, and not small
+        ((1.5, 2.5, 2.0), (3.0, 1e-310), -0.06045171826925652),
+    ] {
+        check(p, z, im);
+    }
+    for y in [5e-324, 1e-310, 1e-300, 1e-150] {
+        // (1-z)^-b for a = c, a real power on the cut for an integer b
+        for x in [-7.5, -1.0, 0.99, 1.25, 4.0] {
+            check((2.5, 3.0, 2.5), (x, y), 3.0 * y * (1.0 - x).powi(-4));
+        }
+        // -ln(1-z)/z
+        for x in [-7.5_f64, -1.0, 0.99] {
+            let slope = (1.0 / (1.0 - x) + (-x).ln_1p() / x) / x;
+            check((1.0, 1.0, 2.0), (x, y), y * slope);
+        }
+        for x in [1.25, 4.0, 1e5] {
+            check((1.0, 1.0, 2.0), (x, y), std::f64::consts::PI / x);
+        }
+        // Kummer's theorem gives the real part at z = -1: 2F1(1, 1/2; 3/2; -t^2) = atan(t)/t
+        let slope = 0.5 * (std::f64::consts::FRAC_PI_4 - 0.5);
+        check((1.0, 0.5, 1.5), (-1.0, y), y * slope);
+    }
+}

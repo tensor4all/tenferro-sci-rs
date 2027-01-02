@@ -89,7 +89,7 @@ SciPy's AI policy asks that issues there be written by a human.
 - **astro-float-num 0.3.7 subnormal numbers:** `BigFloat::from_f64` returns half of every subnormal
   input, for example `2^-1075` for `2^-1074`, because it gives them an exponent one too low. The
   imaginary parts of the complex `hyp1f1` and `hyp2f1` were halved at a subnormal imaginary part.
-  `wide` in `src/xsf/complex_hypergeom.rs` now converts through a scaled normal number; the
+  `exact` in `src/generic/phase.rs` now converts through a scaled normal number; the
   regression is `hypergeometric_functions_at_a_subnormal_imaginary_part`. Already reported by others
   as [astro-float #49](https://github.com/stencillogic/astro-float/issues/49).
 
