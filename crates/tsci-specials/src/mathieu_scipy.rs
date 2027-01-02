@@ -65,13 +65,22 @@ fn characteristic(even: bool, m: f64, q: f64) -> f64 {
     )
 }
 
-/// `ce_m` or `se_m` and its derivative at `x` degrees, for `q >= 0`.
-fn angular(kd: Kind, m: i32, q: f64, x: f64) -> (f64, f64) {
+/// `ce_m` or `se_m` and its derivative for `q >= 0` at `x` degrees or, if `reflect`, at
+/// `90 - x` degrees.
+fn angular(kd: Kind, m: i32, q: f64, x: f64, reflect: bool) -> (f64, f64) {
     if kernel::too_many_coefficients(m, q) || !x.is_finite() {
         return NAN2;
     }
-    let (f, d) = kernel::mtu0(kd, m, q, x);
-    let (cf, cd) = fourier::angular(kd, m, q, x);
+    // `90 - x` loses the 90 degrees for large `|x|`. xsf computes it all the same; the second
+    // evaluation takes out the whole turns first, which is exact.
+    let turn = x % 360.0;
+    let (at, turn) = if reflect {
+        (90.0 - x, 90.0 - turn)
+    } else {
+        (x, turn)
+    };
+    let (f, d) = kernel::mtu0(kd, m, q, at);
+    let (cf, cd) = fourier::angular(kd, m, q, turn);
     let slope = f64::from(m.max(1));
     (
         confirmed(f, cf, ANGULAR_TOLERANCE),
@@ -88,11 +97,11 @@ fn cem(m: f64, q: f64, x: f64) -> (f64, f64) {
         return NAN2;
     }
     if q >= 0.0 {
-        return angular(Kind::ce(n), n, q, x);
+        return angular(Kind::ce(n), n, q, x, false);
     }
     // DLMF 28.2.34 and 28.2.35.
     let kd = if n % 2 == 0 { Kind::ce(n) } else { Kind::se(n) };
-    let (f, d) = angular(kd, n, -q, 90.0 - x);
+    let (f, d) = angular(kd, n, -q, x, true);
     let sgn = if (n / 2) % 2 == 0 { 1.0 } else { -1.0 };
     (sgn * f, -sgn * d)
 }
@@ -109,7 +118,7 @@ fn sem(m: f64, q: f64, x: f64) -> (f64, f64) {
         return NAN2;
     }
     if q >= 0.0 {
-        return angular(Kind::se(n), n, q, x);
+        return angular(Kind::se(n), n, q, x, false);
     }
     // DLMF 28.2.36 and 28.2.37.
     let half = if (n / 2) % 2 == 0 { 1.0 } else { -1.0 };
@@ -118,7 +127,7 @@ fn sem(m: f64, q: f64, x: f64) -> (f64, f64) {
     } else {
         (Kind::ce(n), half)
     };
-    let (f, d) = angular(kd, n, -q, 90.0 - x);
+    let (f, d) = angular(kd, n, -q, x, true);
     (sgn * f, -sgn * d)
 }
 

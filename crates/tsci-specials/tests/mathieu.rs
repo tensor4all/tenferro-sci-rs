@@ -108,15 +108,8 @@ fn f64_matches_xsref() {
                 continue;
             }
             let error = extended_relative_error(got, r.desired);
-            // Cancellation in xsf's kernels magnifies the rounding of Apple's libm; the
-            // next test bounds the error there.
-            let tolerance = if cfg!(target_os = "macos") && got.is_finite() {
-                f64::INFINITY
-            } else {
-                adjust_tolerance(r.tol)
-            };
             assert!(
-                error <= tolerance,
+                error <= adjust_tolerance(r.tol),
                 "{name} line {} {:?}: got {got:e}, xsref {:e}, error {error:e}",
                 r.line,
                 r.args,
@@ -268,6 +261,29 @@ fn identities_and_symmetries() {
     assert!((c - core::f64::consts::FRAC_1_SQRT_2).abs() <= 1e-15 && cd == 0.0);
     let (s, sd) = mathieu_sem(3.0, 0.0, 30.0);
     assert!((s - 1.0).abs() <= 1e-14 && sd.abs() <= 1e-13);
+}
+
+/// `x` of many turns: a multiple of 360 degrees must not change the result, also where `q < 0`
+/// is reflected about 45 degrees.
+#[test]
+fn angular_functions_are_periodic_at_large_angles() {
+    let turns = 360.0 * 2.0_f64.powi(55);
+    let odd = 2.0_f64.powi(60);
+    assert_eq!((turns % 360.0, odd % 360.0), (0.0, 136.0));
+    for name in ["cem", "sem"] {
+        for m in [1.0, 2.0, 3.0, 4.0, 15.0] {
+            for q in [-1e-20, -1.0, -30.0, 1.0] {
+                for (x, reduced) in [(turns, 0.0), (-turns, 0.0), (odd, 136.0), (-odd, -136.0)] {
+                    let (f, d) = pair(name, m, q, x);
+                    let (g, e) = pair(name, m, q, reduced);
+                    assert!(
+                        (f - g).abs() <= ANGULAR_BOUND && (d - e).abs() <= ANGULAR_BOUND * m,
+                        "{name}({m}, {q}, {x}) = ({f:e}, {d:e}), at {reduced}: ({g:e}, {e:e})"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
