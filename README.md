@@ -66,9 +66,6 @@ batching and traced use on top.
 | [`tenferro-einsum`](crates/tenferro-einsum) | Einstein summation (`Subscripts`, contraction-order planning via `omeco`, concrete/eager/traced APIs, `EinsumPlan`, slicing, sampled einsum, extension runtime, semantic AD rules behind `autodiff`, CUDA execution behind `cuda`, and StableHLO/PJRT XLA lowering tests against `tenferro-xla`). Guide and tutorials: [`docs/guides/einsum.md`](docs/guides/einsum.md), [`docs/tutorials/einsum-subscripts-to-gradients.md`](docs/tutorials/einsum-subscripts-to-gradients.md), [`docs/tutorials/xla-einsum-backend.md`](docs/tutorials/xla-einsum-backend.md). Migrated from `tensor4all/tenferro-rs` (`01ed8d9f`). | published on crates.io (0.18.0) |
 | [`tenferro-ext-tropical`](crates/tenferro-ext-tropical) | Tropical semiring extension (`MaxPlus`, `MinPlus`, `MaxMul`), eager tropical einsum with argmax, compositional and fused traced tropical matmul/einsum extension ops, optional `tropical-gemm` acceleration, optional semantic AD rules (`autodiff`), and CUDA compositional coverage (`cuda`). Tutorial: [`docs/tutorials/tropical-extension.md`](docs/tutorials/tropical-extension.md). Migrated from `tensor4all/tenferro-rs` (`01ed8d9f`). | published on crates.io (0.18.0) |
 
-On `main`, [forward-only CPU builds](docs/guides/forward-only-cpu.md) of `tenferro-nn` and
-`tenferro-special` can omit the autodiff dependency.
-
 ## Using `tsci-specials`: `f64` by default, double-double opt-in
 
 ```toml

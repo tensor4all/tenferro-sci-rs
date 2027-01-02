@@ -18,11 +18,11 @@ All ten library crates of this workspace are released at 0.19.1 (`tenferro-gpu-s
 ### Changed
 
 - Workspace `tenferro-*` dependencies now require `0.19.1`, which adds derivatives through sub-programs for `tenferro-krylov` autodiff (#375).
-- `tenferro-nn` and `tenferro-special`: support forward-only CPU builds with `default-features = false` and the matching `tenferro-cpu` dtype feature; enabling `autodiff` restores the eager extension traits and `semantic_ad_rules` (#342, #347).
 - `tsci-specials`: updated pinned `few_special_functions` to `0.2.4` with mpmath regressions for the upstream numerical fixes (#388, #393).
 
 ### Fixed
 
+- `tenferro-nn`, `tenferro-special`: restore the 0.19.0 behavior of `default-features = false` (the #342/#347 forward-only gating returns in 0.20.0, #421), and give the new `silu` methods on `NnOps`, `TracedNnOps` and `EagerNnOps` default implementations so 0.19.1 adds no required trait method.
 - `tenferro-einsum`: two-operand contractions that lower to one `dot_general` pass `ConjMask` conjugation flags directly to `dot_general` instead of conjugating operands into materialized copies (#411).
 - `tenferro-krylov`: implicit linear-solve derivatives now use a scale-relative convergence bound so small tangent and cotangent seeds no longer silently produce zero derivatives; the primal traced `linsolve` keeps its absolute residual tolerance (#400).
 - `tsci-optimize`: `tnc::minimize_numerical` and `tnc::fmin_tnc` without a gradient now hold coordinates with equal lower and upper bounds fixed (reporting gradient 0) instead of failing with `StartError::Evaluation` (#356, #357).

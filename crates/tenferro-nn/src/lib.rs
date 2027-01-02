@@ -7,8 +7,8 @@
 //!
 //! The ops are [`gelu_tanh`] (`0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`)
 //! and [`silu`] (`x * sigmoid(x)`), exposed across the direct concrete
-//! ([`NnOps`]) and traced ([`TracedNnOps`] / [`gelu_tanh`] / [`silu`])
-//! layers as single semantic nodes ([`GeluTanh`], [`Silu`]).
+//! ([`NnOps`]), traced ([`TracedNnOps`] / [`gelu_tanh`] / [`silu`]), and eager
+//! ([`EagerNnOps`]) layers as single semantic nodes ([`GeluTanh`], [`Silu`]).
 //! Each op's body is built by one constructor ([`gelu_tanh_body`],
 //! [`silu_body`]), which serves both paths:
 //!
@@ -24,14 +24,9 @@
 //! activations per operation. The standalone and planned paths use the same
 //! kernel. To execute both traced activations, install both runtime modules.
 //!
-//! # Cargo features
-//!
-//! The default features enable the full CPU kernel set and `autodiff`, which
-//! exposes `EagerNnOps` and `semantic_ad_rules`. The AD rules for [`GeluTanh`]
-//! and [`Silu`] save the primal input `x` and emit derivatives over core ops.
-//! For forward-only CPU evaluation, disable this crate's default features.
-//! The CPU backend requires a dtype feature to build. Enable `dtype-f64` on
-//! your `tenferro-cpu` dependency for `F64` inputs.
+//! [`semantic_ad_rules`] registers the semantic AD rules for both [`GeluTanh`]
+//! and [`Silu`]: each saves only the primal input `x` and emits the derivative
+//! over core semantic ops.
 //!
 //! # Examples
 //!
@@ -71,10 +66,8 @@
 
 #![deny(missing_docs)]
 
-#[cfg(feature = "autodiff")]
 mod ad;
 mod lowering;
-#[cfg(feature = "autodiff")]
 pub use ad::semantic_ad_rules;
 
 use std::any::Any;
@@ -83,9 +76,7 @@ use std::sync::{Arc, LazyLock};
 
 use computegraph::graph::GraphBuilder;
 use computegraph::types::ValueRef;
-#[cfg(feature = "autodiff")]
 use tenferro_ad::{EagerSession, EagerTensor};
-#[cfg(feature = "autodiff")]
 use tenferro_cpu::CpuEngine;
 use tenferro_runtime::extension::{
     execute_fusible_body, ExtensionAliasDeclaration, ExtensionEffectDeclaration,
@@ -503,7 +494,12 @@ pub trait NnOps: AsView {
     /// assert_eq!(y.as_slice::<f64>()?[0], 0.0);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    fn silu(&self, engine: &mut dyn Engine) -> tenferro_tensor::Result<Tensor>;
+    fn silu(&self, engine: &mut dyn Engine) -> tenferro_tensor::Result<Tensor> {
+        let mut outputs = execute_fusible_body(&Silu, &[self.as_read()], engine)?;
+        outputs.pop().ok_or_else(|| {
+            tenferro_tensor::Error::runtime_state(SILU, "silu extension produced no output")
+        })
+    }
 }
 
 impl<X: AsView + ?Sized> NnOps for X {
@@ -582,7 +578,17 @@ pub trait TracedNnOps {
     /// assert_eq!(y.dtype(), DType::F64);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    fn silu(&self) -> Result<TracedTensor>;
+    ///
+    /// The default implementation returns an unsupported error so that adding
+    /// `silu` does not require existing out-of-tree implementers to change;
+    /// override it to provide SiLU tracing.
+    fn silu(&self) -> Result<TracedTensor> {
+        Err(Error::Runtime(tenferro_runtime::Error::unsupported(
+            SILU,
+            tenferro_runtime::ErrorPhase::Execution,
+            "silu is not implemented for this TracedNnOps implementation",
+        )))
+    }
 }
 
 impl TracedNnOps for TracedTensor {
@@ -616,7 +622,6 @@ impl TracedNnOps for TracedTensor {
 /// assert_eq!(y.value()?.as_slice::<f64>()?[0], 0.0);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[cfg(feature = "autodiff")]
 pub trait EagerNnOps {
     /// Elementwise GELU tanh approximation inside an eager session.
     ///
@@ -662,10 +667,19 @@ pub trait EagerNnOps {
     /// assert!((y.value()?.as_slice::<f64>()?[1] - 0.7310585786300049).abs() < 1e-15);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    fn silu(&mut self, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor>;
+    ///
+    /// The default implementation returns an unsupported error so that adding
+    /// `silu` does not require existing out-of-tree implementers to change;
+    /// override it to provide eager SiLU execution.
+    fn silu(&mut self, _input: &EagerTensor) -> tenferro_ad::Result<EagerTensor> {
+        Err(tenferro_ad::Error::unsupported(
+            SILU,
+            tenferro_ad::ErrorPhase::Execution,
+            "silu is not implemented for this EagerNnOps implementation",
+        ))
+    }
 }
 
-#[cfg(feature = "autodiff")]
 fn eager_activation(
     session: &mut EagerSession<'_>,
     input: &EagerTensor,
@@ -728,7 +742,6 @@ fn eager_activation(
     }
 }
 
-#[cfg(feature = "autodiff")]
 impl EagerNnOps for EagerSession<'_> {
     fn gelu_tanh(&mut self, input: &EagerTensor) -> tenferro_ad::Result<EagerTensor> {
         eager_activation(
