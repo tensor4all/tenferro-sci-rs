@@ -441,7 +441,22 @@ pub struct XsrefRow {
     pub line: usize,
 }
 
-/// Column of the xsref tolerance to use: `gcc-linux-x86_64`, on every platform.
+impl XsrefRow {
+    /// `tol_darwin` on macOS, `tol` elsewhere.
+    ///
+    /// Only for tables where the platform's libm is known to move rows over `tol` and where
+    /// `tol_darwin` still is a bound: it is the error of xsf itself, up to infinity.
+    pub fn platform_tol(&self) -> f64 {
+        if cfg!(target_os = "macos") {
+            self.tol_darwin
+        } else {
+            self.tol
+        }
+    }
+}
+
+/// Column of the xsref tolerance to use: `gcc-linux-x86_64`, on every platform
+/// ([`XsrefRow::platform_tol`] is the exception, for the Mathieu functions `cem` and `sem`).
 ///
 /// xsref's tolerances record the error xsf itself showed on each platform.
 /// Clang on aarch64 contracts `a*b + c` into FMA; gcc on x86-64 (no `-mfma`)
@@ -586,6 +601,20 @@ pub fn xsref_rows(name: &str) -> Vec<XsrefRow> {
         "pbvv_d" => (include_str!("../tests/data/xsref/pbvv_d.csv"), 2),
         "pbwa_v" => (include_str!("../tests/data/xsref/pbwa_v.csv"), 2),
         "pbwa_d" => (include_str!("../tests/data/xsref/pbwa_d.csv"), 2),
+        "cem_cva" => (include_str!("../tests/data/xsref/cem_cva.csv"), 2),
+        "sem_cva" => (include_str!("../tests/data/xsref/sem_cva.csv"), 2),
+        "cem_v" => (include_str!("../tests/data/xsref/cem_v.csv"), 3),
+        "cem_d" => (include_str!("../tests/data/xsref/cem_d.csv"), 3),
+        "sem_v" => (include_str!("../tests/data/xsref/sem_v.csv"), 3),
+        "sem_d" => (include_str!("../tests/data/xsref/sem_d.csv"), 3),
+        "mcm1_v" => (include_str!("../tests/data/xsref/mcm1_v.csv"), 3),
+        "mcm1_d" => (include_str!("../tests/data/xsref/mcm1_d.csv"), 3),
+        "mcm2_v" => (include_str!("../tests/data/xsref/mcm2_v.csv"), 3),
+        "mcm2_d" => (include_str!("../tests/data/xsref/mcm2_d.csv"), 3),
+        "msm1_v" => (include_str!("../tests/data/xsref/msm1_v.csv"), 3),
+        "msm1_d" => (include_str!("../tests/data/xsref/msm1_d.csv"), 3),
+        "msm2_v" => (include_str!("../tests/data/xsref/msm2_v.csv"), 3),
+        "msm2_d" => (include_str!("../tests/data/xsref/msm2_d.csv"), 3),
         _ => panic!("no xsref table for {name}"),
     };
     text.lines()

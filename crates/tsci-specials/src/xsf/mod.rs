@@ -9,9 +9,10 @@
 //! `boost_erfinv` is ported directly from Boost.Math 1.92.0 `erf_inv.hpp`
 //! (`LICENSE-BSL-1.0-boost`).
 //!
-//! `specfun.rs`, `par_cyl.rs` and the `lqn` and `lqmn` routines of `legendre.rs`
-//! derive from the Fortran code of Zhang and Jin, through xsf's `specfun.h` and
-//! `cpu/par_cyl.h` (`LICENSE-NOTICE-zhang-jin-specfun`).
+//! `specfun.rs`, `par_cyl.rs`, `mathieu.rs` and the `lqn` and `lqmn` routines of
+//! `legendre.rs` derive from the Fortran code of Zhang and Jin, through xsf's
+//! `specfun.h`, `cpu/par_cyl.h` and `cpu/mathieu_legacy.h`
+//! (`LICENSE-NOTICE-zhang-jin-specfun`).
 //!
 //! `amos` derives from Donald E. Amos's TOMS Algorithm 644 Fortran package,
 //! through xsf's `include/xsf/cpu/amos/amos.h` at commit
@@ -87,6 +88,7 @@ pub(crate) mod lanczos;
 pub(crate) mod legendre;
 pub(crate) mod log;
 pub(crate) mod log_exp;
+pub(crate) mod mathieu;
 pub(crate) mod ndtr;
 pub(crate) mod ndtri;
 pub(crate) mod orthogonal_eval;

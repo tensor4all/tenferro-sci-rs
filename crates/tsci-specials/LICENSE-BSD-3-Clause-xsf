@@ -82,3 +82,9 @@ include/xsf/cpu/par_cyl.h; see LICENSE-NOTICE-zhang-jin-specfun for the
 Zhang-Jin notice) and the regression cases in tests/par_cyl.rs derived from
 tests/xsf_tests/test_par_cyl.cpp and tests/scipy_special_tests/test_pb*.cpp,
 all at scipy/xsf@31177fd9a458539cf05c04d215341245d0245e53.
+
+Scope also includes src/xsf/mathieu.rs, src/mathieu_scipy.rs (the wrappers of
+include/xsf/cpu/mathieu_legacy.h), make_matrix and sum_fourier_series in
+src/mathieu_fourier.rs (include/xsf/mathieu.h) and the cases in
+src/mathieu_fourier/tests.rs derived from tests/xsf_tests/test_mathieu.cpp, all at
+scipy/xsf@31177fd9a458539cf05c04d215341245d0245e53.
