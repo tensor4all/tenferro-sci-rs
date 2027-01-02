@@ -1691,12 +1691,20 @@ pub(crate) fn hyp2f1(a: f64, b: f64, c: f64, z: Complex<f64>) -> Complex<f64> {
         let (sum, peak) = HypergeometricSeries::new(a, b, c, z).sum_of(degree + 1.0);
         return checked_sum(sum, peak, || extended(a, b, c, z));
     }
-    // Kummer's theorem, DLMF 15.4.26.
+    // Kummer's theorem, DLMF 15.4.26, for the real part. The imaginary part is `F'(-1) Im z`; the
+    // next term is smaller by about `(Im z p^2)^2` for parameters up to `p`.
     if (z + 1.0).norm() < EPS && (1.0 + a - b - c).abs() < EPS && !c_non_pos_int {
-        return Complex::new(
-            four_gammas(a - b + 1.0, 0.5 * a + 1.0, a + 1.0, 0.5 * a - b + 1.0),
-            imaginary_next_to_the_axis(a, b, c, z).unwrap_or(0.0),
-        );
+        let re = four_gammas(a - b + 1.0, 0.5 * a + 1.0, a + 1.0, 0.5 * a - b + 1.0);
+        let im = if z.im == 0.0 {
+            0.0
+        } else if a.abs().max(b.abs()).max(c.abs()) <= 1e4
+            && let Some(slope) = slope(a, b, c, z)
+        {
+            slope.scale(z.im).value()
+        } else {
+            imaginary_next_to_the_axis(a, b, c, z).unwrap_or_else(|| off_axis(a, b, c, z).im)
+        };
+        return Complex::new(re, im);
     }
     // Unlike xsf's tolerance shortcut, no finite neighbor is called divergent.
     // Handle the pole before the power identities can form infinity * zero.

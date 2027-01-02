@@ -1232,4 +1232,9 @@ fn hyp2f1_imaginary_part_next_to_the_axis() {
         let slope = 0.5 * (std::f64::consts::FRAC_PI_4 - 0.5);
         check((1.0, 0.5, 1.5), (-1.0, y), y * slope);
     }
+    // The same theorem at larger `y`, still within 1e-15 of -1.
+    for y in [1e-99, 1e-40, 1e-16, 9e-16] {
+        let slope = 0.5 * (std::f64::consts::FRAC_PI_4 - 0.5);
+        check((1.0, 0.5, 1.5), (-1.0, y), y * slope);
+    }
 }
