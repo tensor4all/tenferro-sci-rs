@@ -502,15 +502,21 @@ fn xsf_kernels_fail_where_the_second_evaluation_is_needed() {
 #[test]
 fn bessel_tables_keep_tiny_values() {
     // J_100(1), J_2(1e-100) underflow-free; mpmath 1.3.0: besselj(100, 1), besselj(40, 30.5).
-    let j = bessel_j(120, 1.0);
+    let values = |t: Vec<Wide>| t.into_iter().map(Wide::to_f64).collect::<Vec<_>>();
+    let j = values(bessel_j(120, 1.0));
     assert!(extended_relative_error(j[100], 8.431828789626658e-189) <= 1e-13);
-    assert_eq!(bessel_j(3, 0.0), [1.0, 0.0, 0.0, 0.0]);
-    assert_eq!(bessel_j(3, 1e-200), [1.0, 5e-201, 0.0, 0.0]);
+    assert_eq!(values(bessel_j(3, 0.0)), [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(values(bessel_j(3, 1e-200)), [1.0, 5e-201, 0.0, 0.0]);
+    // x^2 / 8 on both sides of the switch.
+    for x in [0.99e-150, 1.01e-150] {
+        assert!(extended_relative_error(values(bessel_j(3, x))[2], x * x / 8.0) <= 1e-7);
+    }
     // The Wronskian J_(k+1) Y_k - J_k Y_(k+1) = 2 / (pi x), on both branches of `bessel_j`.
-    for x in [0.01, 3.0, 39.5, 40.5, 200.0] {
+    // At small x the tables leave the range of f64, in both directions.
+    for x in [1e-200, 1e-140, 0.01, 3.0, 39.5, 40.5, 200.0] {
         let (j, y) = (bessel_j(40, x), bessel_y(40, x));
         for k in [0, 7, 39] {
-            let w = (j[k + 1] * y[k] - j[k] * y[k + 1]) / Y_SCALE;
+            let w = (j[k + 1] * y[k] - j[k] * y[k + 1]).to_f64();
             let want = 2.0 / (core::f64::consts::PI * x);
             assert!(
                 (w / want - 1.0).abs() <= 1e-12,
@@ -518,4 +524,49 @@ fn bessel_tables_keep_tiny_values() {
             );
         }
     }
+}
+
+#[test]
+fn wide_arithmetic_matches_f64_and_keeps_the_exponent() {
+    let w = Wide::from;
+    let samples = [
+        0.0,
+        1.0,
+        -0.1,
+        3e-7,
+        -1.7e50,
+        2.0_f64.powi(256),
+        -(2.0_f64.powi(-256)),
+        1e77,
+        1e-78,
+        1e150,
+        -1e-150,
+        f64::MIN_POSITIVE,
+        f64::from_bits(1),
+        -f64::MAX,
+    ];
+    for a in samples {
+        assert_eq!(w(a).to_f64(), a);
+        for b in samples {
+            assert_eq!((w(a) + w(b)).to_f64(), a + b, "{a:e} + {b:e}");
+            assert_eq!((w(a) - w(b)).to_f64(), a - b, "{a:e} - {b:e}");
+            assert_eq!((w(a) * w(b)).to_f64(), a * b, "{a:e} * {b:e}");
+            if b != 0.0 {
+                assert_eq!((w(a) / w(b)).to_f64(), a / b, "{a:e} / {b:e}");
+            }
+            let want = a.abs() <= 1e-18 * b.abs();
+            assert_eq!(w(a).is_negligible(w(b), 1e-18), want, "{a:e} in {b:e}");
+        }
+    }
+    // Through 1e-3000 and 1e3000 and back.
+    let (tiny, huge) = (w(1e-300), w(-1e300));
+    let (mut low, mut high) = (Wide::ONE, Wide::ONE);
+    for _ in 0..10 {
+        (low, high) = (low * tiny, high * huge);
+    }
+    assert_eq!((low.to_f64(), high.to_f64()), (0.0, f64::INFINITY));
+    assert_eq!((high * huge).to_f64(), f64::NEG_INFINITY);
+    assert!(((low * high).to_f64() - 1.0).abs() <= 1e-14);
+    assert_eq!((low + Wide::ZERO).to_f64(), 0.0);
+    assert!(((low + Wide::ZERO) * high).to_f64() > 0.5);
 }

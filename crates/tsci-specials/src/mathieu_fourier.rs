@@ -15,7 +15,8 @@
 //! - the modified functions are the series DLMF 28.24.2-5 with `s` at the
 //!   largest coefficient. Zhang and Jin take `s = 0`, where the terms cancel
 //!   as soon as `A_0` is small. For `x < 0`, where the series of the second kind
-//!   cancels for every `s`, parity and the value at 0 give the result.
+//!   cancels for every `s`, parity and the value at 0 give the result. The sums are formed in
+//!   a larger exponent range ([`wide::Wide`]): Bessel functions overflow where they do not.
 
 use few_special_functions::mathieu::{MathieuFunction, Parity};
 
@@ -24,6 +25,7 @@ use crate::xsf::j0::{j0, y0};
 use crate::xsf::j1::{j1, y1};
 use crate::xsf::mathieu::{cvql, Kind, Radial};
 use crate::xsf::sinpi;
+use wide::Wide;
 
 /// From this `q` on, orders that are small against `sqrt(q)` use DLMF 28.8.1.
 const EXPANSION_Q: f64 = 1.0e8;
@@ -195,73 +197,70 @@ pub(crate) fn angular(kd: Kind, m: i32, q: f64, x: f64) -> (f64, f64) {
     sum_fourier_series(kd, &coefficients(kd, m, q).c, x % 360.0)
 }
 
-/// `J_0(x), ..., J_n(x)`, `x >= 0`.
-fn bessel_j(n: usize, x: f64) -> Vec<f64> {
-    let mut f = vec![0.0; n + 1];
+/// The arguments `sqrt(q) exp(-x)` and `sqrt(q) exp(x)` of the Bessel functions.
+pub(crate) fn bessel_arguments(q: f64, x: f64) -> (f64, f64) {
+    let root = q.sqrt();
+    if x.abs() <= 700.0 {
+        return (root * (-x).exp(), root * x.exp());
+    }
+    // exp(x) alone can leave the range of f64.
+    let (down, up) = ((-0.5 * x).exp(), (0.5 * x).exp());
+    (root * down * down, root * up * up)
+}
+
+/// `J_0(x), ..., J_n(x)`, `x >= 0`, `n >= 1`.
+fn bessel_j(n: usize, x: f64) -> Vec<Wide> {
+    let mut f = vec![Wide::ZERO; n + 1];
     if x < 1.0e-150 {
-        // J_2 and above underflow; the quotients below would overflow.
-        f[0] = 1.0;
-        f[1] = 0.5 * x;
+        // The leading term (x/2)^k / k!; the quotients below would overflow.
+        f[0] = Wide::ONE;
+        for k in 1..=n {
+            f[k] = f[k - 1] * Wide::from(x) * Wide::from(0.5 / k as f64);
+        }
         return f;
     }
     if x > n as f64 {
-        f[0] = j0(x);
-        f[1] = j1(x);
+        f[0] = j0(x).into();
+        f[1] = j1(x).into();
         for k in 2..=n {
-            f[k] = 2.0 * (k as f64 - 1.0) / x * f[k - 1] - f[k - 2];
+            f[k] = Wide::from(2.0 * (k as f64 - 1.0) / x) * f[k - 1] - f[k - 2];
         }
         return f;
     }
     // Miller's recurrence, normalized by J_0 + 2 J_2 + 2 J_4 + ... = 1.
     let top = (n + 40) / 2 * 2;
-    let (mut above, mut here, mut sum) = (0.0_f64, 1.0e-200_f64, 0.0_f64);
+    let (mut above, mut here, mut sum) = (Wide::ZERO, Wide::ONE, Wide::ZERO);
     for k in (0..=top).rev() {
         if k <= n {
             f[k] = here;
         }
         if k % 2 == 0 {
-            sum += if k == 0 { here } else { 2.0 * here };
+            sum = sum + if k == 0 { here } else { here + here };
         }
         if k > 0 {
-            (above, here) = (here, 2.0 * k as f64 / x * here - above);
-            if here.abs() > 1.0e100 {
-                // The scale stays above 1, so that no representable J_k underflows.
-                const DOWN: f64 = 1.0e-100;
-                above *= DOWN;
-                here *= DOWN;
-                sum *= DOWN;
-                f.iter_mut().skip(k).for_each(|v| *v *= DOWN);
-            }
+            (above, here) = (here, Wide::from(2.0 * k as f64 / x) * here - above);
         }
     }
-    f.iter_mut().for_each(|v| *v /= sum);
+    f.iter_mut().for_each(|v| *v = *v / sum);
     f
 }
 
-/// Scale of [`bessel_y`], `2^-600`: the terms of a series can exceed `f64` where
-/// their sum does not.
-const Y_SCALE: f64 = f64::from_bits((1023 - 600) << 52);
-
-/// `Y_SCALE` times `Y_0(x), ..., Y_n(x)`, `x > 0`.
-fn bessel_y(n: usize, x: f64) -> Vec<f64> {
-    let mut f = vec![0.0; n + 1];
-    f[0] = y0(x) * Y_SCALE;
-    f[1] = y1(x) * Y_SCALE;
+/// `Y_0(x), ..., Y_n(x)`, `x > 0`, `n >= 1`.
+fn bessel_y(n: usize, x: f64) -> Vec<Wide> {
+    let mut f = vec![Wide::ZERO; n + 1];
+    f[0] = y0(x).into();
+    f[1] = y1(x).into();
     for k in 2..=n {
-        f[k] = 2.0 * (k as f64 - 1.0) / x * f[k - 1] - f[k - 2];
-        if f[k].is_infinite() {
-            f[k..].fill(f64::NEG_INFINITY);
-            break;
-        }
+        f[k] = Wide::from(2.0 * (k as f64 - 1.0) / x) * f[k - 1] - f[k - 2];
     }
     f
 }
 
 /// A table of `C_k` extended to negative `k` by `C_-k = (-1)^k C_k`.
-struct Cylinder(Vec<f64>);
+struct Cylinder(Vec<Wide>);
 
 impl Cylinder {
-    fn at(&self, k: isize) -> f64 {
+    fn at(&self, k: isize) -> Wide {
         let v = self.0[k.unsigned_abs()];
         if k < 0 && k % 2 != 0 {
             -v
@@ -270,19 +269,16 @@ impl Cylinder {
         }
     }
 
-    fn derivative(&self, k: isize) -> f64 {
-        0.5 * (self.at(k - 1) - self.at(k + 1))
+    fn derivative(&self, k: isize) -> Wide {
+        (self.at(k - 1) - self.at(k + 1)) * Wide::from(0.5)
     }
 }
 
-/// DLMF 28.24.2-5 with `s` at the largest coefficient, for `x >= 0`, `q > 0`.
-fn radial_series(kd: Kind, kc: Radial, m: i32, q: f64, f: &Coefficients, x: f64) -> (f64, f64) {
+/// DLMF 28.24.2-5 with `s` at the largest coefficient, for `x >= 0`, `q > 0` and a finite
+/// `sqrt(q) exp(x)`.
+fn radial_series(kd: Kind, kc: Radial, m: i32, q: f64, f: &Coefficients, x: f64) -> (Wide, Wide) {
     let (c, s) = (&f.c, f.largest);
-    let root = q.sqrt();
-    let (u1, u2) = (root * (-x).exp(), root * x.exp());
-    if !u2.is_finite() {
-        return (f64::NAN, f64::NAN);
-    }
+    let (u1, u2) = bessel_arguments(q, x);
     // C_(l+s+shift) is the larger order.
     let shift = kd.first();
     let n = c.len() + s + shift + 1;
@@ -291,40 +287,28 @@ fn radial_series(kd: Kind, kc: Radial, m: i32, q: f64, f: &Coefficients, x: f64)
         Radial::First => bessel_j(n, u2),
         Radial::Second => bessel_y(n, u2),
     });
-    let sign = if kd.is_even() { 1.0 } else { -1.0 };
+    let (u1, u2) = (Wide::from(u1), Wide::from(u2));
+    let signed = |v: Wide| if kd.is_even() { v } else { -v };
     let term = |l: usize| {
         let low = l as isize - s as isize;
         let high = (l + s + shift) as isize;
-        let w = if l.is_multiple_of(2) { c[l] } else { -c[l] } / c[s];
-        let value = first.at(low) * second.at(high) + sign * first.at(high) * second.at(low);
+        let w = Wide::from(if l.is_multiple_of(2) { c[l] } else { -c[l] } / c[s]);
+        let value = first.at(low) * second.at(high) + signed(first.at(high) * second.at(low));
         let outer = first.at(low) * second.derivative(high)
-            + sign * first.at(high) * second.derivative(low);
+            + signed(first.at(high) * second.derivative(low));
         let inner = first.derivative(low) * second.at(high)
-            + sign * first.derivative(high) * second.at(low);
+            + signed(first.derivative(high) * second.at(low));
         (w * value, w * (u2 * outer - u1 * inner))
     };
-    let mut scale = if kd.index(m).is_multiple_of(2) {
-        1.0
-    } else {
-        -1.0
-    };
-    if kd == Kind::CeEven && s == 0 {
-        scale = 0.5;
-    }
     // Outwards from s, until the terms no longer count.
     let (mut value, mut slope) = term(s);
-    let mut overflow = !value.is_finite() || !slope.is_finite();
     let mut add = |range: &mut dyn Iterator<Item = usize>| {
         let mut small = 0;
         for l in range {
             let (v, d) = term(l);
-            if !v.is_finite() || !d.is_finite() {
-                overflow = true;
-                break;
-            }
-            value += v;
-            slope += d;
-            let done = v.abs() <= 1e-18 * value.abs() && d.abs() <= 1e-18 * slope.abs();
+            value = value + v;
+            slope = slope + d;
+            let done = v.is_negligible(value, 1e-18) && d.is_negligible(slope, 1e-18);
             small = if done { small + 1 } else { 0 };
             if small == 3 {
                 break;
@@ -333,58 +317,56 @@ fn radial_series(kd: Kind, kc: Radial, m: i32, q: f64, f: &Coefficients, x: f64)
     };
     add(&mut (s + 1..c.len()));
     add(&mut (0..s).rev());
-    if overflow {
-        // Only Y can overflow, and only where x is so small that the second kind is
-        // still monotonic, negative and rising like Y_m.
-        return (f64::NEG_INFINITY, f64::INFINITY);
-    }
-    if kc == Radial::Second {
-        scale /= Y_SCALE;
-    }
+    let size = if kd == Kind::CeEven && s == 0 {
+        0.5
+    } else {
+        1.0
+    };
+    let scale = Wide::from(if kd.index(m).is_multiple_of(2) {
+        size
+    } else {
+        -size
+    });
     (scale * value, scale * slope)
 }
 
-/// `Mc_m^(1,2)` or `Ms_m^(1,2)` and the derivative for `q > 0`.
+/// `Mc_m^(1,2)` or `Ms_m^(1,2)` and the derivative for `q > 0`; NaN if `sqrt(q) exp(|x|)`
+/// overflows.
 pub(crate) fn radial(kd: Kind, kc: Radial, m: i32, q: f64, x: f64) -> (f64, f64) {
+    if !bessel_arguments(q, x.abs()).1.is_finite() {
+        return (f64::NAN, f64::NAN);
+    }
     let f = coefficients(kd, m, q);
     let at = |kc, x| radial_series(kd, kc, m, q, &f, x);
     if x >= 0.0 {
-        return at(kc, x);
+        let (value, slope) = at(kc, x);
+        return (value.to_f64(), slope.to_f64());
     }
-    let parity = if kd.is_even() { 1.0 } else { -1.0 };
+    // (value, derivative) at -x gives (parity value, -parity derivative) at x.
+    let reflect = |value: Wide, slope: Wide| {
+        if kd.is_even() {
+            (value.to_f64(), -slope.to_f64())
+        } else {
+            (-value.to_f64(), slope.to_f64())
+        }
+    };
     let (v1, d1) = at(Radial::First, -x);
     if kc == Radial::First {
-        return (parity * v1, -parity * d1);
+        return reflect(v1, d1);
     }
     // The second kind is c times the first kind plus a solution of the other
     // parity: Mc(2)(0) = c Mc(1)(0), and Ms(2)'(0) = c Ms(1)'(0).
     let (o1, o2) = (at(Radial::First, 0.0), at(Radial::Second, 0.0));
-    let (o1, o2) = if kd.is_even() {
-        (o1.0, o2.0)
+    let c = if kd.is_even() {
+        o2.0 / o1.0
     } else {
-        (o1.1, o2.1)
+        o2.1 / o1.1
     };
     let (v2, d2) = at(Radial::Second, -x);
-    let combine = |first: f64, second: f64| {
-        // c = o2 / o1 alone can overflow. Where o1 underflows, c times the first kind does.
-        let t = if o1 == 0.0 {
-            o2 * if first < 0.0 {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            }
-        } else {
-            2.0 * o2 * (first / o1)
-        };
-        // c times the first kind dominates where it overflows.
-        if t.is_finite() {
-            t - second
-        } else {
-            t
-        }
-    };
-    (parity * combine(v1, v2), -parity * combine(d1, d2))
+    let twice = c + c;
+    reflect(twice * v1 - v2, twice * d1 - d2)
 }
 
 #[cfg(test)]
 mod tests;
+mod wide;

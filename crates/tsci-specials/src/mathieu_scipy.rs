@@ -28,9 +28,9 @@ const RADIAL_TOLERANCE: f64 = 1e-6;
 
 const NAN2: (f64, f64) = (f64::NAN, f64::NAN);
 
-/// `xsf` if it is within `tolerance` of `check`, else `check`.
+/// `xsf` if it is within a finite `tolerance` of `check`, else `check`.
 fn confirmed(xsf: f64, check: f64, tolerance: f64) -> f64 {
-    if check.is_finite() && (xsf - check).abs() <= tolerance {
+    if check.is_finite() && tolerance.is_finite() && (xsf - check).abs() <= tolerance {
         xsf
     } else {
         check
@@ -147,10 +147,13 @@ fn modified(even: bool, kc: Radial, m: f64, q: f64, x: f64) -> (f64, f64) {
     let (cf, cd) = fourier::radial(kd, kc, n, q, x);
     // The function and its derivative do not vanish together. The derivative is
     // larger by a factor of up to the Bessel arguments sqrt(q) exp(+-x).
-    let wave = 1.0 + q.sqrt() * (x.exp() + (-x).exp());
+    let (u1, u2) = fourier::bessel_arguments(q, x);
+    let wave = 1.0 + u1 + u2;
+    // The tolerance comes first: the sizes can be close to the largest f64.
+    let (size, slope) = (RADIAL_TOLERANCE * cf.abs(), RADIAL_TOLERANCE * cd.abs());
     (
-        confirmed(f, cf, RADIAL_TOLERANCE * (cf.abs() + cd.abs() / wave)),
-        confirmed(d, cd, RADIAL_TOLERANCE * (cd.abs() + cf.abs() * wave)),
+        confirmed(f, cf, size + slope / wave),
+        confirmed(d, cd, slope + size * wave),
     )
 }
 

@@ -286,6 +286,76 @@ fn angular_functions_are_periodic_at_large_angles() {
     }
 }
 
+/// The Bessel functions of the series overflow here; the results do not. The values are rows
+/// of `tests/data/mathieu.csv`.
+#[test]
+fn second_kind_is_finite_where_its_series_overflows() {
+    for (m, q, value, derivative) in [
+        (4.0, 1e-150, -3.0557749073643905e301, 1.2223099629457562e302),
+        (2.0, 1e-300, -1.2732395447351627e300, 2.5464790894703253e300),
+    ] {
+        for name in ["mcm2", "msm2"] {
+            let (f, d) = pair(name, m, q, 0.0);
+            assert!(
+                extended_relative_error(f, value) <= 1e-13
+                    && extended_relative_error(d, derivative) <= 1e-13,
+                "{name}({m}, {q:e}, 0) = ({f:e}, {d:e})"
+            );
+        }
+    }
+    // A result out of range is infinite, negative and rising for x >= 0, like Y_4.
+    for name in ["mcm2", "msm2"] {
+        for x in [0.0, 1.0, -1.0] {
+            let got = pair(name, 4.0, 1e-160, x);
+            assert_eq!(got, (f64::NEG_INFINITY, f64::INFINITY), "{name} x={x}");
+        }
+    }
+}
+
+/// `exp(x)` overflows but `u = sqrt(q) exp(x)` does not. The phase `u` is lost to rounding, the
+/// amplitude is not: DLMF 28.20.11 and 28.20.12 give `f^2 + (f'/u)^2 = 2 / (pi u)`, and the
+/// Wronskian is `2 / pi`.
+#[test]
+fn modified_functions_reach_the_overflow_of_the_scaled_argument() {
+    for (m, q, x) in [
+        (0.0, 1e-20, 710.0),
+        (3.0, 1e-20, 720.0),
+        (2.0, 1e-300, 1000.0),
+    ] {
+        let u = (x + 0.5 * f64::ln(q)).exp();
+        for (first, second) in [("mcm1", "mcm2"), ("msm1", "msm2")] {
+            if m == 0.0 && first == "msm1" {
+                continue;
+            }
+            let (f, fd) = pair(first, m, q, x);
+            let (g, gd) = pair(second, m, q, x);
+            for (v, d) in [(f, fd), (g, gd)] {
+                // Scaled by sqrt(u), since the squares underflow.
+                let (v, d) = (v * u.sqrt(), d / u.sqrt());
+                let amplitude = v * v + d * d;
+                assert!(
+                    (amplitude / core::f64::consts::FRAC_2_PI - 1.0).abs() <= 1e-11,
+                    "m={m} q={q:e} x={x}: {amplitude:e}"
+                );
+            }
+            let w = f * gd - fd * g;
+            assert!(
+                (w / core::f64::consts::FRAC_2_PI - 1.0).abs() <= 1e-12,
+                "m={m} q={q:e} x={x}: {w:e}"
+            );
+            // The first kind has a parity.
+            let sign = if first == "mcm1" { 1.0 } else { -1.0 };
+            assert_eq!(pair(first, m, q, -x), (sign * f, -sign * fd));
+        }
+    }
+    for name in ["mcm1", "mcm2"] {
+        for x in [760.0, -760.0] {
+            let (f, d) = pair(name, 0.0, 1e-20, x);
+            assert!(f.is_nan() && d.is_nan(), "{name} x={x}: u overflows");
+        }
+    }
+}
+
 #[test]
 fn angular_functions_match_few_special_functions() {
     use core::num::NonZeroU32;
