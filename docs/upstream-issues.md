@@ -3737,19 +3737,22 @@ All are in xsf and SciPy; mpmath 1.3.0 is the reference. Not reported upstream.
   1247, 1721, 3273 and 3572; errors 1.09e-15 to 3.25e-15 (`cem_d` line 352) against the bound
   8.9e-16 (Apple M5 Max, macOS 26.7.2). All other rows of the eight Mathieu tables are within the
   bound there, except the 16 values that xsref has wrong (next entry).
-- **Evidence:** for these orders (`m <= 12`) the kernel uses only `+ - * / sqrt`, which IEEE 754
-  rounds correctly, and `sin` and `cos`; Rust does not contract to FMA. With glibc on x86-64 all
-  nine values equal xsref bit for bit. There, moving one `sin` or `cos` result by 1 ulp (two for
-  `cem_d` line 352) gives the error seen on macOS to the four digits recorded. Taking `sin` and
-  `cos` from the pure-Rust `libm` crate 0.2.16 gives exactly that error for `cem_d` line 2939,
-  `sem_v` line 3838 and `sem_d` lines 1247 and 3273. Which calls differ in Apple's libm was not
-  recorded on a Mac.
+- **Evidence** (the cause is inferred on Linux; which calls differ in Apple's libm was not
+  recorded on a Mac): besides `+ - * / sqrt`, which IEEE 754 rounds correctly, the kernel calls
+  only `sin`, `cos` and, for the four rows with `m = 9` and 10, `pow` (in the starting value of a
+  secant iteration). Its code for `aarch64-apple-darwin` (rustc, `opt-level` 0 and 3) has no fused
+  multiply-add. With glibc on x86-64 all nine values equal xsref bit for bit. There, moving the
+  `pow` results by up to 8 ulp changes none of them. Moving one `sin` or `cos` result by 1 ulp (two
+  for `cem_d` line 352) gives the error seen on macOS to the four digits recorded, with a moved
+  result within 0.65 ulp of the exact one in every row. Taking `sin` and `cos` from the pure-Rust
+  `libm` crate 0.2.16 gives that error for `cem_d` line 2939, `sem_v` line 3838 and `sem_d` lines
+  1247 and 3273.
 - **Upstream:** not reported (not a bug: C does not require `sin` and `cos` to be correctly
   rounded).
 - **Here:** on macOS `tests/mathieu.rs` checks `cem` and `sem` at xsref's `clang-darwin-aarch64`
   column (at most 1.95e-14) with the same factor 4. The modified functions keep the
-  `gcc-linux-x86_64` bound, which they pass on macOS; their Darwin column is infinite or of order
-  1 to 1e308 in 188 rows and would check nothing there.
+  `gcc-linux-x86_64` bound, which they pass on macOS; their Darwin column is 0.25 or more, up
+  to infinity, in 188 rows and would check nothing there.
 
 ## scipy/xsf & xsref: the Mathieu functions are wrong without a sign of it in parts of their range (#179)
 
