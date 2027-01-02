@@ -1,7 +1,8 @@
 //! Tests of the Mathieu functions in SciPy's form (#179).
 //!
 //! - every row of the eight xsref tables, against xsref's value at the crate's
-//!   `gcc-linux-x86_64` tolerance column and, separately, against mpmath;
+//!   `gcc-linux-x86_64` tolerance column (`cem` and `sem` on macOS: [`tolerance`]) and,
+//!   separately, against mpmath;
 //! - mpmath references outside the tables (`tests/data/mathieu.csv`): both sides of each
 //!   switch, and the regions where xsf's kernels fail;
 //! - identities, special values, `few_special_functions` and the `Df64` fallback.
@@ -11,7 +12,7 @@
 #[path = "../src/refdata.rs"]
 mod refdata;
 
-use refdata::{adjust_tolerance, extended_relative_error, xsref_rows};
+use refdata::{adjust_tolerance, extended_relative_error, xsref_rows, XsrefRow};
 use tsci_specials::{
     mathieu, mathieu_a, mathieu_b, mathieu_cem, mathieu_modcem1, mathieu_modcem2, mathieu_modsem1,
     mathieu_modsem2, mathieu_sem, Real,
@@ -88,6 +89,59 @@ fn xsref_is_wrong(name: &str, args: &[f64], desired: f64) -> bool {
         && desired.is_finite()
 }
 
+/// Rows of `cem` and `sem` that exceed the `gcc-linux-x86_64` bound `4 eps = 8.9e-16` on macOS:
+/// table, line and relative error seen there (Apple M5 Max, macOS 26.7.2, rustc 1.100.0). The
+/// largest is 3.25e-15; all other rows of the eight tables are within that bound there too.
+///
+/// The cause is the platform's `sin` and `cos`. They are the only operations behind these
+/// results whose rounding IEEE 754 does not fix: for `m <= 12` the kernel uses `+ - * / sqrt`
+/// besides, and Rust does not contract to FMA. With glibc all nine equal xsref bit for bit.
+/// There, moving one `sin` or `cos` result of the Fourier sum by 1 ulp (two for `cem_d` line
+/// 352) gives the error below to its four digits. So do `sin` and `cos` of the pure-Rust `libm`
+/// crate for `cem_d` 2939, `sem_v` 3838 and `sem_d` 1247 and 3273. Which calls differ in Apple's
+/// libm was not recorded on a Mac.
+const MACOS_ROWS: [(&str, usize, f64); 9] = [
+    ("cem_d", 352, 3.246e-15),
+    ("cem_d", 1448, 1.862e-15),
+    ("cem_d", 1698, 1.528e-15),
+    ("cem_d", 2939, 1.711e-15),
+    ("sem_v", 3838, 1.092e-15),
+    ("sem_d", 1247, 2.516e-15),
+    ("sem_d", 1721, 1.949e-15),
+    ("sem_d", 3273, 2.516e-15),
+    ("sem_d", 3572, 1.949e-15),
+];
+
+/// The bound of a row against xsref. On macOS, `cem` and `sem` take xsref's
+/// `clang-darwin-aarch64` column (at most 1.95e-14) with the same factor, for [`MACOS_ROWS`].
+///
+/// The other tables keep `gcc-linux-x86_64`, which they pass on macOS. Their Darwin column is
+/// infinite or of order 1 to 1e308 in 188 rows, where xsref's value is 0 or rounding noise:
+/// with it these rows would not be checked.
+fn tolerance(name: &str, row: &XsrefRow) -> f64 {
+    adjust_tolerance(match name {
+        "cem_v" | "cem_d" | "sem_v" | "sem_d" => row.platform_tol(),
+        _ => row.tol,
+    })
+}
+
+/// On every platform: the macOS errors need the Darwin column, and are within it.
+#[test]
+fn macos_rows_are_within_the_darwin_column() {
+    for (name, line, seen) in MACOS_ROWS {
+        let rows = xsref_rows(name);
+        let row = rows.iter().find(|r| r.line == line).expect("row");
+        assert!(seen > adjust_tolerance(row.tol), "{name} line {line}");
+        assert!(
+            seen <= adjust_tolerance(row.tol_darwin),
+            "{name} line {line}"
+        );
+    }
+    for name in ["cem_v", "cem_d", "sem_v", "sem_d"] {
+        assert!(xsref_rows(name).iter().all(|r| r.tol_darwin < 2e-14));
+    }
+}
+
 #[test]
 fn f64_matches_xsref() {
     let mut exceptions = 0;
@@ -109,7 +163,7 @@ fn f64_matches_xsref() {
             }
             let error = extended_relative_error(got, r.desired);
             assert!(
-                error <= adjust_tolerance(r.tol),
+                error <= tolerance(name, r),
                 "{name} line {} {:?}: got {got:e}, xsref {:e}, error {error:e}",
                 r.line,
                 r.args,

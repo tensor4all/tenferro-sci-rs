@@ -231,6 +231,12 @@ pub fn mathieu_b<T: Real>(m: T, q: T) -> T {
 /// elsewhere: SciPy is wrong by the size of the function, for example, for `m = 12, q = 56.234`
 /// and `m = 150, q = 1`.
 ///
+/// The results depend on the platform's `sin` and `cos` in the last digits. On Linux (glibc,
+/// x86-64) the xsref tables of this function and [`mathieu_sem`] are reproduced bit for bit. On
+/// macOS 9 of their 17,250 values (8 of them derivatives) differ by more than `4 ε = 8.9e-16`
+/// relative, `ε = 2^-52`, because Apple's libm rounds `sin` and `cos` differently; the largest
+/// difference seen is `3.25e-15`.
+///
 /// `Df64` (feature `xprec`) uses the **`f64` fallback**: the arguments are rounded to `f64`
 /// and the result has `f64`-level accuracy.
 ///
@@ -251,8 +257,10 @@ pub fn mathieu_cem<T: Real>(m: T, q: T, x: T) -> (T, T) {
 /// Odd Mathieu function `se_m(x, q)` and its derivative, as
 /// `scipy.special.mathieu_sem(m, q, x)`.
 ///
-/// As [`mathieu_cem`], with `x` in degrees and the same accuracy and limits. The sign is that
-/// of `se_m'(0, q) > 0`. `se_0` is `(0, 0)`, as in SciPy.
+/// As [`mathieu_cem`], with `x` in degrees and the same accuracy, limits and dependence on the
+/// platform's libm (on macOS 5 of the 9 xsref values named there are of `se_m`, with a largest
+/// difference of `2.52e-15`). The sign is that of `se_m'(0, q) > 0`. `se_0` is `(0, 0)`, as in
+/// SciPy.
 ///
 /// `Df64` (feature `xprec`) uses the **`f64` fallback**: the arguments are rounded to `f64`
 /// and the result has `f64`-level accuracy.
@@ -281,11 +289,12 @@ pub fn mathieu_sem<T: Real>(m: T, q: T, x: T) -> (T, T) {
 ///
 /// # Accuracy
 ///
-/// The value `f` has an error of at most `1e-6 (|f| + |f'| / w)` and the derivative `f'` of at
-/// most `1e-6 (|f'| + w |f|)`, `w = 1 + sqrt(q) (e^x + e^-x)`. This is checked for `w` up to
-/// `7e5`; for much larger `w` the rounding of `sqrt(q) e^|x|` alone gives about `ε w`. Most results
-/// are good to `1e-13`. The larger errors occur where the series of products of Bessel
-/// functions cancel (`m` above about `sqrt(q)`, small `|x|`).
+/// Let `w = 1 + sqrt(q) (e^x + e^-x)`. For `w <= 7e5`, the range validated against mpmath, the
+/// value `f` has an error of at most `1e-6 (|f| + |f'| / w)` and the derivative `f'` of at most
+/// `1e-6 (|f'| + w |f|)`. No bound is stated for larger `w`, where the rounding of
+/// `sqrt(q) e^|x|` alone gives about `ε w`. Most results are good to `1e-13`. The larger errors
+/// occur where the series of products of Bessel functions cancel (`m` above about `sqrt(q)`,
+/// small `|x|`).
 ///
 /// SciPy's own value is returned where a second evaluation (DLMF 28.24 about the largest
 /// Fourier coefficient) confirms it within that bound, and the second evaluation elsewhere.

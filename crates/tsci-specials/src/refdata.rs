@@ -441,7 +441,22 @@ pub struct XsrefRow {
     pub line: usize,
 }
 
-/// Column of the xsref tolerance to use: `gcc-linux-x86_64`, on every platform.
+impl XsrefRow {
+    /// `tol_darwin` on macOS, `tol` elsewhere.
+    ///
+    /// Only for tables where the platform's libm is known to move rows over `tol` and where
+    /// `tol_darwin` still is a bound: it is the error of xsf itself, up to infinity.
+    pub fn platform_tol(&self) -> f64 {
+        if cfg!(target_os = "macos") {
+            self.tol_darwin
+        } else {
+            self.tol
+        }
+    }
+}
+
+/// Column of the xsref tolerance to use: `gcc-linux-x86_64`, on every platform
+/// ([`XsrefRow::platform_tol`] is the exception, for the Mathieu functions `cem` and `sem`).
 ///
 /// xsref's tolerances record the error xsf itself showed on each platform.
 /// Clang on aarch64 contracts `a*b + c` into FMA; gcc on x86-64 (no `-mfma`)
