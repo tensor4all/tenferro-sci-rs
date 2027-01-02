@@ -51,7 +51,6 @@ pub(crate) mod regular_solution;
 pub(crate) mod spence;
 pub(crate) mod spherical_bessel;
 pub(crate) mod stirling2;
-pub(crate) mod struve;
 pub(crate) mod struve_integrals;
 #[rustfmt::skip]
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
